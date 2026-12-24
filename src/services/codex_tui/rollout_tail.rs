@@ -1,108 +1,54 @@
 mod confirmed_dead_pane;
 mod discovery;
-mod options;
 use confirmed_dead_pane::ConfirmedDeadPane;
 pub use discovery::find_rollout_by_session_id_under;
-pub use discovery::{default_codex_home, observe_rollout_turn_state};
-pub use discovery::{default_codex_sessions_dir, find_rollout_by_session_id};
+pub use discovery::{default_codex_home, default_codex_sessions_dir, find_rollout_by_session_id};
 
-#[cfg(test)]
-use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::provider::{CancelToken, ReadOutputResult, cancel_requested};
 use crate::services::session_host::HostLiveness;
 pub use parser::RolloutRecordDecoder;
 use parser::{
-    RolloutParseState, emit_done, process_rollout_line_bytes,
-    task_complete_fallback_supersedes_final_text,
+    RolloutParseState, process_rollout_line_bytes, task_complete_fallback_supersedes_final_text,
 };
 
 mod parser;
 pub(crate) mod provenance;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RolloutTailOutcome {
-    pub rollout_path: PathBuf,
-    pub harvest: crate::services::session_backend::ReadHarvestStats,
-    pub lines_read: usize,
-    pub bytes_read: u64,
-    pub final_offset: u64,
-    pub session_id: Option<String>,
-}
-
 pub type UserMessageSink = Box<dyn FnMut(&str) + Send>;
-
-pub struct RolloutTailOptions {
-    pub terminal_drain: Duration,
-    /// Maximum time the tailer waits at EOF for the assistant text to begin
-    /// streaming. `None` disables the deadline (used by `replay_rollout_file`).
-    pub assistant_response_deadline: Option<Duration>,
-    /// #2419 follow-up: bounded recovery deadline for a pending tool call
-    /// that never resolves (hung tool / malformed line / call_id skew).
-    /// Measured as inactivity since the last lifecycle event. `None`
-    /// disables the deadline; used by `replay_rollout_file` and by tests
-    /// that want the legacy unbounded behaviour.
-    pub pending_tool_call_deadline: Option<Duration>,
-    /// #2423: when `true` (default), the tail loop interprets an explicit
-    /// `event_msg/task_complete` rollout entry — combined with a zero
-    /// outstanding tool-call balance — as an immediate `Done` signal,
-    /// bypassing `terminal_drain`. Set to `false` to force the legacy
-    /// drain-only behaviour as an emergency runtime escape hatch.
-    pub enable_task_complete_fast_path: bool,
-    /// #2453: extended drain budget applied when the tail observes ZERO
-    /// `event_msg` records during the turn (legacy Codex CLI fingerprint).
-    /// Modern CLIs emit at least one `event_msg` (typically `token_count`)
-    /// per message, so this branch only activates against legacy/unknown
-    /// rollout writers. Setting this to `terminal_drain` (or `None`)
-    /// restores the pre-#2453 behaviour where a single uniform drain
-    /// governs every variant.
-    pub legacy_terminal_drain: Option<Duration>,
-    /// #2429 (HIGH 2 follow-up): also enforce the pending-tool-call deadline
-    /// when no assistant text has been observed yet. Previously the
-    /// recovery branch was guarded on `state.saw_assistant_text`, which
-    /// meant a tool-first stuck call could pin the turn until the global
-    /// `assistant_response_deadline` (30 min). Defaults to `true` so a
-    /// tool-only hang surfaces inside the bounded pending-tool budget.
-    pub apply_pending_tool_deadline_without_assistant_text: bool,
-    /// Optional tmux session owner used to classify rollout user messages as
-    /// SSH-direct input versus Discord-routed duplicates.
-    pub tmux_session_name: Option<String>,
-    /// Discord-origin prompt that launched this Codex TUI turn. Initial
-    /// launch/resume can take longer than the short global pending TTL, so
-    /// the tail keeps a turn-local copy until the matching rollout user
-    /// message is observed.
-    pub discord_origin_prompt: Option<String>,
-    on_user_message: Option<UserMessageSink>,
-    terminal_range_eligible: bool,
-    /// The Codex native turn a direct input's tail answers; its reply ends with that turn.
-    own_turn: Option<String>,
-}
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn replay_rollout_file(
     rollout_path: &Path,
     start_offset: u64,
     sender: &Sender<StreamMessage>,
-) -> Result<RolloutTailOutcome, String> {
-    let (result, outcome) = tail_rollout(
-        rollout_path,
-        start_offset,
-        None,
-        sender,
-        None,
-        || false,
-        RolloutTailOptions::replay(Duration::ZERO, None),
-    )?;
-    match result {
-        ReadOutputResult::Completed { .. } | ReadOutputResult::SessionDied { .. } => Ok(outcome),
-        ReadOutputResult::Cancelled { .. } => Err("rollout replay cancelled".to_string()),
+) -> Result<(), String> {
+    let mut file = std::fs::File::open(rollout_path).map_err(|error| error.to_string())?;
+    let start = super::session::checkpoint::boundary(&mut file, start_offset)
+        .map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    file.seek(SeekFrom::Start(start))
+        .and_then(|_| file.read_to_end(&mut bytes))
+        .map_err(|error| error.to_string())?;
+    let mut decoder = RolloutRecordDecoder::default();
+    for line in bytes
+        .split_inclusive(|byte| *byte == b'\n')
+        .filter(|line| line.ends_with(b"\n"))
+    {
+        let Ok(record) = serde_json::from_slice(line) else {
+            continue;
+        };
+        for message in decoder.decode(&record).unwrap_or_default() {
+            let _ = sender.send(message);
+        }
     }
+    Ok(())
 }
 
 pub fn tail_rollout_file_from_offset<L: Into<HostLiveness>>(
@@ -114,39 +60,17 @@ pub fn tail_rollout_file_from_offset<L: Into<HostLiveness>>(
     is_alive: impl FnMut() -> L,
     on_user_message: Option<UserMessageSink>,
 ) -> Result<ReadOutputResult, String> {
-    tail_rollout(
-        rollout_path,
-        start_offset,
-        session_id.map(str::to_owned),
+    following_source::tail_with_clock(
+        (rollout_path, start_offset, session_id.map(str::to_owned)),
         &sender,
         cancel_token,
         is_alive,
-        RolloutTailOptions {
-            on_user_message,
-            ..Default::default()
-        },
+        on_user_message,
+        &following_source::SystemTailClock,
     )
-    .map(|result| result.0)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl RolloutTailOptions {
-    fn replay(terminal_drain: Duration, assistant_response_deadline: Option<Duration>) -> Self {
-        Self {
-            terminal_drain,
-            assistant_response_deadline,
-            pending_tool_call_deadline: None,
-            enable_task_complete_fast_path: true,
-            legacy_terminal_drain: None,
-            apply_pending_tool_deadline_without_assistant_text: true,
-            tmux_session_name: None,
-            discord_origin_prompt: None,
-            ..Self::default()
-        }
-    }
-}
 mod following_source;
-use following_source::tail_rollout;
 
 /// Relay suppression wrapper for `Sender<StreamMessage>` used by the Codex
 /// TUI rollout tail.
@@ -190,141 +114,6 @@ impl<'a> RelaySuppressionSender<'a> {
         }
         let _ = self.inner.send(message);
     }
-}
-
-fn try_process_complete_partial_line(
-    partial: &mut Vec<u8>,
-    sender: &RelaySuppressionSender<'_>,
-    state: &mut RolloutParseState,
-    accept: &parser::RecordAcceptance<'_>,
-) -> bool {
-    if !partial.ends_with(b"\n")
-        || accept.accept_next_record(state) == parser::NextRecord::StopBefore
-    {
-        return false;
-    }
-    let line = std::mem::take(partial);
-    state.record(line.len());
-    process_rollout_line_bytes(&line, sender, state)
-}
-
-/// The durable cursor ends after the last accepted newline, including on recovery joins.
-fn outcome(state: &RolloutParseState, source_start: u64, path: &Path) -> RolloutTailOutcome {
-    RolloutTailOutcome {
-        rollout_path: path.to_path_buf(),
-        harvest: state.harvest,
-        lines_read: state.lines_read,
-        bytes_read: state.bytes_read,
-        final_offset: source_start.saturating_add(state.bytes_read),
-        session_id: state.session_id.clone(),
-    }
-}
-
-enum_labels!(
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum RolloutFinalizePath {
-        Hook => "hook",
-        Envelope => "envelope",
-        Heuristic => "heuristic",
-    }
-    fn as_str(self) -> &'static str
-);
-
-fn observe_codex_completion_hooks(
-    hook_events: &mut tokio::sync::broadcast::Receiver<
-        crate::services::claude_tui::hook_server::HookEvent,
-    >,
-    state: &mut RolloutParseState,
-) {
-    crate::services::claude_tui::hook_server::drain_matching_hooks(
-        hook_events,
-        |event| {
-            if codex_completion_hook_matches(event, state) {
-                state.hook_completion_seen = true;
-                state.lifecycle_activity = true;
-                tracing::debug!(
-                    session_id = %event.session_id,
-                    event = event.kind.as_str(),
-                    "codex rollout tail observed completion hook"
-                );
-            }
-            false
-        },
-        |skipped| {
-            tracing::warn!(
-                skipped,
-                "codex rollout tail lagged while reading hook completion events"
-            );
-        },
-    );
-}
-fn codex_completion_hook_matches(
-    event: &crate::services::claude_tui::hook_server::HookEvent,
-    state: &RolloutParseState,
-) -> bool {
-    if event.provider != "codex" {
-        return false;
-    }
-    if !matches!(
-        event.kind,
-        crate::services::claude_tui::hook_server::HookEventKind::Stop
-            | crate::services::claude_tui::hook_server::HookEventKind::SubagentStop
-    ) {
-        return false;
-    }
-    state
-        .session_id
-        .as_deref()
-        .is_some_and(|session_id| session_id == event.session_id)
-        || state
-            .tmux_session_name
-            .as_deref()
-            .is_some_and(|tmux_session_name| tmux_session_name == event.session_id)
-}
-
-fn explicit_finalize_path(
-    state: &mut RolloutParseState,
-    enable_task_complete_fast_path: bool,
-) -> Option<RolloutFinalizePath> {
-    if state.terminal_error.is_some() {
-        return Some(RolloutFinalizePath::Envelope);
-    }
-    if state.has_pending_tool_call() {
-        return None;
-    }
-
-    // The Stop hook can beat the turn's `task_complete` record; a writer that emits event records
-    // ends only after reading it, so the reader's range covers the decoded terminal.
-    if state.hook_completion_seen
-        && state.saw_assistant_text
-        && (state.turn_complete_seen || !state.seen_any_event_msg)
-    {
-        return Some(RolloutFinalizePath::Hook);
-    }
-
-    let envelope_completion_seen = state.explicit_composer_ready_seen
-        || (enable_task_complete_fast_path && state.synthetic_composer_ready_seen);
-    if !envelope_completion_seen {
-        return None;
-    }
-
-    promote_task_complete_fallback_text(state);
-
-    // A bodyless terminal needs the managed input's own native completion witness.
-    if !parser::managed_empty::body_or_verified_empty(state) {
-        if !state.explicit_completion_missing_text_warned {
-            tracing::warn!(
-                hook_completion_seen = state.hook_completion_seen,
-                explicit_composer_ready_seen = state.explicit_composer_ready_seen,
-                synthetic_composer_ready_seen = state.synthetic_composer_ready_seen,
-                "codex rollout explicit completion signal missing assistant text; falling back to drain"
-            );
-            state.explicit_completion_missing_text_warned = true;
-        }
-        return None;
-    }
-
-    Some(RolloutFinalizePath::Envelope)
 }
 
 fn promote_task_complete_fallback_text(state: &mut RolloutParseState) {
@@ -384,48 +173,31 @@ fn task_complete_fallback_already_mirrored(final_text: &str, fallback_text: &str
     boundary.is_empty() || boundary.ends_with('\n')
 }
 
-fn heuristic_finalize_allowed(
-    state: &mut RolloutParseState,
-    rollout_path: &Path,
-    offset: u64,
-) -> bool {
-    let Some(tmux_session_name) = state.tmux_session_name.as_deref() else {
-        return true;
-    };
-    if !state.seen_any_event_msg {
-        return true;
-    }
-
-    if !state.heuristic_finalize_waiting_for_completion_logged {
-        tracing::warn!(
-            rollout_path = %rollout_path.display(),
-            offset,
-            tmux_session_name,
-            "codex rollout heuristic Done deferred until explicit modern TUI completion"
-        );
-        state.heuristic_finalize_waiting_for_completion_logged = true;
-    }
-    false
-}
-
 #[cfg(test)]
 mod tests {
-    use super::parser::{observe_rollout_user_prompt, token_count_status};
+    #[cfg(unix)]
+    use super::parser::herdr_terminal_tests::{
+        append, event, herdr_token, read_rollout, record, reply, terminal_frames,
+    };
+    use super::parser::token_count_status;
     use super::*;
     use std::io::Write;
     use std::sync::mpsc;
 
+    #[cfg(unix)]
     #[test]
     fn codex_liveness_confirmed_death_requires_three_probes() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let (tx, _rx) = mpsc::channel();
+        let token = herdr_token(false);
         let mut calls = 0;
         let dead = || {
             calls += 1;
             HostLiveness::DeadOrAbsent
         };
         let result =
-            tail_rollout_file_from_offset(file.path(), 0, None, tx, None, dead, None).unwrap();
+            tail_rollout_file_from_offset(file.path(), 0, None, tx, Some(token), dead, None)
+                .unwrap();
         assert!(matches!(
             result,
             ReadOutputResult::SessionDied { offset: 0 }
@@ -433,41 +205,43 @@ mod tests {
         assert_eq!(calls, 3, "a single negative must not end the tail");
     }
 
+    #[cfg(unix)]
     #[test]
     fn codex_liveness_growth_during_final_probe_is_read_before_death() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let (tx, rx) = mpsc::channel();
+        let token = herdr_token(false);
+        let turn = event("task_started", Some("t1"))
+            + &reply("late answer")
+            + &event("task_complete", Some("t1"));
         let mut calls = 0;
         let dead = || {
             calls += 1;
             if calls == 3 {
-                std::fs::write(file.path(), concat!(
-                    "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"late answer\"}]}}\n",
-                    "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"last_agent_message\":\"late answer\"}}\n"
-                )).unwrap();
+                std::fs::write(file.path(), &turn).unwrap();
             }
             HostLiveness::DeadOrAbsent
         };
         let result =
-            tail_rollout_file_from_offset(file.path(), 0, None, tx, None, dead, None).unwrap();
+            tail_rollout_file_from_offset(file.path(), 0, None, tx, Some(token), dead, None)
+                .unwrap();
         assert!(
             matches!(result, ReadOutputResult::Completed { .. }),
             "growth during the death probe was lost: {result:?}"
         );
-        let done: Vec<_> = rx
-            .try_iter()
-            .filter_map(|m| match m {
-                StreamMessage::Done { result, .. } => Some(result),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(done, ["late answer"]);
+        let frames: Vec<_> = rx.try_iter().collect();
+        assert_eq!(terminal_frames(&frames), ["native:Completed:late answer"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn codex_temporary_eof_accepts_later_output_once() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let (tx, rx) = mpsc::channel();
+        let token = herdr_token(false);
+        let turn = event("task_started", Some("t1"))
+            + &reply("after EOF")
+            + &event("task_complete", Some("t1"));
         let mut probes = 0;
         let seen = || {
             probes += 1;
@@ -475,34 +249,20 @@ mod tests {
                 1 => HostLiveness::DeadOrAbsent,
                 2 => HostLiveness::Live,
                 3 => {
-                    std::fs::write(
-                        file.path(),
-                        concat!(
-                            "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"after EOF\"}]}}\n",
-                            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"last_agent_message\":\"after EOF\"}}\n",
-                        ),
-                    )
-                    .unwrap();
+                    std::fs::write(file.path(), &turn).unwrap();
                     HostLiveness::Live
                 }
                 _ => HostLiveness::DeadOrAbsent,
             }
         };
         let result =
-            tail_rollout_file_from_offset(file.path(), 0, None, tx, None, seen, None).unwrap();
+            tail_rollout_file_from_offset(file.path(), 0, None, tx, Some(token), seen, None)
+                .unwrap();
         assert!(probes >= 3);
-        assert!(
-            matches!(result, ReadOutputResult::Completed { offset } if offset == file.as_file().metadata().unwrap().len())
-        );
-        assert_eq!(
-            rx.try_iter()
-                .filter_map(|message| match message {
-                    StreamMessage::Done { result, .. } => Some(result),
-                    _ => None,
-                })
-                .collect::<Vec<_>>(),
-            ["after EOF"]
-        );
+        let offset = turn.len() as u64;
+        assert_eq!(result, ReadOutputResult::Completed { offset });
+        let frames: Vec<_> = rx.try_iter().collect();
+        assert_eq!(terminal_frames(&frames), ["native:Completed:after EOF"]);
     }
 
     fn collect_rollout(lines: &str, start_offset: u64) -> Vec<StreamMessage> {
@@ -515,78 +275,53 @@ mod tests {
         rx.iter().collect()
     }
 
-    /// #5264 PR-B: `outcome()` reports `source_start + state.bytes_read` — the
-    /// end of the last COMPLETE rollout record — while `ReadOutputResult`
-    /// carries `current_offset`, every raw byte the loop consumed. The two are
-    /// equal on every sealed input and diverge only when a torn write leaves
-    /// the tail parked mid-record, which is why no suite noticed the
-    /// distinction until this test existed.
-    ///
-    /// The divergence is the whole point: `final_offset` is what the next tail
-    /// seeks to. Seeking to the raw offset lands inside the torn record, and
-    /// that record is then lost forever — the partial prefix never parses, so
-    /// it is never re-emitted either.
+    #[cfg(unix)]
     #[test]
     fn codex_tui_final_offset_stops_at_the_last_complete_record_5264() {
-        const META: &str =
-            r#"{"type":"session_meta","payload":{"id":"final-offset-5264","cwd":"/tmp/repo"}}"#;
-        const FIRST: &str = r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"first answer"}]}}"#;
-        const SECOND: &str = r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"second answer"}]}}"#;
-
-        // `(current_offset, final_offset)` from one tail that runs to
-        // completion. `is_alive` is false and the drain is zero, so the tail
-        // finalizes on the first EOF.
-        fn tail(body: &str, start_offset: u64) -> (u64, u64) {
+        fn tail(body: &str, start_offset: u64) -> u64 {
             let file = tempfile::NamedTempFile::new().unwrap();
             std::fs::write(file.path(), body).unwrap();
             let (tx, _rx) = mpsc::channel();
-            let (result, outcome) = tail_rollout(
+            let token = Some(herdr_token(false));
+            let result = tail_rollout_file_from_offset(
                 file.path(),
                 start_offset,
                 None,
-                &tx,
-                None,
+                tx,
+                token,
                 || false,
-                RolloutTailOptions::replay(Duration::ZERO, None),
+                None,
             )
             .unwrap();
-            let ReadOutputResult::Completed { offset } = result else {
-                panic!("rollout tail did not complete: {result:?}");
+            let ReadOutputResult::SessionDied { offset } = result else {
+                panic!("a dead provider without a terminal ends the read: {result:?}");
             };
-            (offset, outcome.final_offset)
+            offset
         }
 
-        let sealed = format!("{META}\n{FIRST}\n{SECOND}\n");
-        // The same bytes, but the writer died 40 bytes into `SECOND` and never
-        // wrote its newline — the canonical torn-write shape.
-        let torn = format!("{META}\n{FIRST}\n{}", &SECOND[..40]);
+        let meta = record(serde_json::json!({
+            "type": "session_meta", "payload": {"id": "final-offset-5264", "cwd": "/tmp/repo"}
+        }));
+        let first_two = meta.clone() + &reply("first answer");
+        let second = reply("second answer");
+        let sealed = first_two.clone() + &second;
+        let torn = first_two.clone() + &second[..40];
         assert!(
-            serde_json::from_str::<Value>(&SECOND[..40]).is_err(),
+            serde_json::from_str::<serde_json::Value>(&second[..40]).is_err(),
             "the trailing fragment must be unparseable, or it is not a torn record"
         );
-        let first_two_records = (META.len() + 1 + FIRST.len() + 1) as u64;
-        let all_three_records = sealed.len() as u64;
-        let torn_len = torn.len() as u64;
-
-        let sealed_tail = tail(&sealed, 0);
-        let torn_tail = tail(&torn, 0);
-        // Resuming mid-file: `final_offset` is source-absolute, not a count of
-        // bytes read on this pass.
-        let resumed_tail = tail(&torn, (META.len() + 1) as u64);
-
         assert_eq!(
-            (sealed_tail, torn_tail, resumed_tail),
             (
-                (all_three_records, all_three_records),
-                (torn_len, first_two_records),
-                (torn_len, first_two_records),
+                tail(&sealed, 0),
+                tail(&torn, 0),
+                tail(&torn, meta.len() as u64)
             ),
-            "final_offset must be the end of the last COMPLETE record: equal to the raw \
-             consumed offset on sealed input, and strictly behind it ({first_two_records} vs \
-             {torn_len}) when a torn record trails. Handing back the raw offset instead would \
-             seek the next tail into the middle of that record and lose it permanently, since \
-             a partial line never parses and so is never re-emitted; handing back the seek \
-             offset would replay every record of this turn."
+            (
+                sealed.len() as u64,
+                first_two.len() as u64,
+                first_two.len() as u64
+            ),
+            "the next read starts here, so a torn record must stay ahead of it"
         );
     }
 
@@ -611,7 +346,14 @@ mod tests {
         assert_eq!(resolved.as_deref(), Some(target.as_path()));
     }
 
-    fn write_rollout(root: &Path, relative: &str, id: &str, cwd: &Path, body: &str) -> PathBuf {
+    #[cfg(unix)]
+    fn write_rollout(
+        root: &Path,
+        relative: &str,
+        id: &str,
+        cwd: &Path,
+        body: &str,
+    ) -> std::path::PathBuf {
         let path = root.join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
@@ -711,47 +453,35 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn resumed_tail_reads_prior_rollout_append_from_known_offset() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = tempfile::tempdir().unwrap();
-        let stale = concat!(
-            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"stale"}]}}"#,
-            "\n",
-        );
         let prior = write_rollout(
             dir.path(),
             "rollout-old.jsonl",
             "session-1",
             cwd.path(),
-            stale,
+            &reply("stale"),
         );
         let offset = std::fs::metadata(&prior).unwrap().len();
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&prior)
-            .unwrap()
-            .write_all(
-                concat!(
-                    r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"fresh append"}]}}"#,
-                    "\n",
-                )
-                .as_bytes(),
-            )
-            .unwrap();
+        let turn = event("task_started", Some("t1"))
+            + &reply("fresh append")
+            + &event("task_complete", Some("t1"));
+        append(&prior, &turn);
         let (tx, rx) = mpsc::channel();
 
-        tail_rollout(
+        tail_rollout_file_from_offset(
             &prior,
             offset,
-            Some("session-1".to_owned()),
-            &tx,
+            Some("session-1"),
+            tx,
+            Some(herdr_token(false)),
+            || true,
             None,
-            || false,
-            RolloutTailOptions::replay(Duration::ZERO, None),
         )
         .unwrap();
-        drop(tx);
 
         let messages = rx.iter().collect::<Vec<_>>();
         assert!(messages.iter().all(
@@ -759,145 +489,36 @@ mod tests {
         ));
         assert!(matches!(
             messages.last(),
-            Some(StreamMessage::Done { result, session_id })
+            Some(StreamMessage::CodexTuiTerminalDone { result, session_id, .. })
                 if result == "fresh append" && session_id.as_deref() == Some("session-1")
         ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn terminal_drain_holds_final_line_without_newline() {
-        let messages = collect_rollout(
-            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"final no newline"}]}}"#,
-            0,
-        );
-
-        assert!(!messages.iter().any(
-            |message| matches!(message, StreamMessage::Text { content } if content == "final no newline")
-        ));
-        assert!(
-            !messages
-                .iter()
-                .any(|message| matches!(message, StreamMessage::Done { .. }))
-        );
-    }
-
-    #[test]
-    fn assistant_response_deadline_emits_timeout_done() {
-        // #2182 follow-up: when the rollout stays at EOF past the deadline
-        // and no assistant text has appeared, the tailer must emit a
-        // terminal Done so the upstream turn unblocks.
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-        let rollout = write_rollout(
-            dir.path(),
-            "rollout-timeout.jsonl",
-            "session-timeout",
-            cwd.path(),
-            "",
-        );
-        let (tx, rx) = mpsc::channel();
-        let (result, _) = tail_rollout(
-            &rollout,
-            0,
-            None,
-            &tx,
-            None,
-            || true,
-            RolloutTailOptions::replay(Duration::ZERO, Some(Duration::from_millis(150))),
-        )
-        .unwrap();
-        drop(tx);
-        assert!(matches!(result, ReadOutputResult::Completed { .. }));
-        let messages: Vec<_> = rx.iter().collect();
-        let done = messages
-            .iter()
-            .rev()
-            .find(|message| matches!(message, StreamMessage::Done { .. }));
-        assert!(matches!(
-            done,
-            Some(StreamMessage::Done { result, .. }) if result.contains("timed out")
-        ));
-    }
-
-    /// Activity refreshes the idle clock; the total active window exceeds the deadline.
-    #[test]
-    fn idle_deadline_survives_continuous_nonassistant_activity() {
-        use std::cell::Cell;
-        use std::io::Write;
-        struct ActivityClock<'a> {
-            at: Cell<Instant>,
-            records: Cell<usize>,
-            rollout: &'a Path,
-        }
-        impl following_source::TailClock for ActivityClock<'_> {
-            fn now(&self) -> Instant {
-                self.at.get()
-            }
-            fn sleep(&self, duration: Duration) {
-                self.at.set(self.at.get() + duration);
-                if self.records.get() < 5 {
-                    let mut file = std::fs::OpenOptions::new()
-                        .append(true)
-                        .open(self.rollout)
-                        .unwrap();
-                    file.write_all(
-                        b"{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\"}}\n",
-                    )
-                    .unwrap();
-                    self.records.set(self.records.get() + 1);
-                }
-            }
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-        let rollout = write_rollout(
-            dir.path(),
-            "rollout-idle-active.jsonl",
-            "session-idle-active",
-            cwd.path(),
-            "",
-        );
-        let started = Instant::now();
-        let clock = ActivityClock {
-            at: Cell::new(started),
-            records: Cell::new(0),
-            rollout: &rollout,
-        };
-        let (tx, rx) = mpsc::channel();
-        let (result, outcome) = following_source::tail_with_clock(
-            (&rollout, 0, None),
-            &tx,
-            None,
-            || clock.records.get() < 5,
-            RolloutTailOptions {
-                terminal_drain: Duration::ZERO,
-                assistant_response_deadline: Some(Duration::from_millis(200)),
-                ..Default::default()
-            },
-            &clock,
-        )
-        .unwrap();
-        drop(tx);
-        let messages: Vec<_> = rx.iter().collect();
-        assert_eq!(clock.records.get(), 5);
-        assert!(clock.at.get().duration_since(started) > Duration::from_millis(200));
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let rollout = event("task_started", Some("t1")) + reply("final no newline").trim_end();
+        std::fs::write(file.path(), &rollout).unwrap();
+        let held = |message: &StreamMessage| matches!(message, StreamMessage::Text { content } if content == "final no newline");
+        let mut probes = 0;
+        let (result, frames) = read_rollout(file.path(), &herdr_token(false), |_, frames| {
+            probes += 1;
+            let writing = probes <= 4;
+            assert!(!writing || !frames.try_iter().any(|message| held(&message)));
+            writing
+        });
+        let offset = rollout.len() as u64;
+        assert_eq!(result, ReadOutputResult::SessionDied { offset });
         assert_eq!(
-            outcome.final_offset,
-            std::fs::metadata(&rollout).unwrap().len()
+            frames.iter().filter(|message| held(message)).count(),
+            1,
+            "{frames:?}"
         );
-        assert!(
-            matches!(result, ReadOutputResult::SessionDied { .. }),
-            "live activity must keep the idle timer from firing; got {result:?}"
-        );
-        assert!(
-            !messages
-                .iter()
-                .any(|m| matches!(m, StreamMessage::Done { result, .. }
-            if result.contains("timed out") || result.contains("idle"))),
-            "no timeout during activity: {messages:?}"
-        );
+        assert!(terminal_frames(&frames).is_empty(), "{frames:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn relay_suppression_drops_post_cancel_output() {
         // #2172 cancel boundary: once the cancel token flips, the rollout
@@ -913,7 +534,7 @@ mod tests {
         let rollout = dir.path().join("rollout-cancel.jsonl");
         std::fs::write(&rollout, &prefix).unwrap();
 
-        let token = Arc::new(CancelToken::new());
+        let token = herdr_token(false);
         let (tx, rx) = mpsc::channel();
 
         // Spawn the tail. We cancel before any assistant text appears, then
@@ -922,15 +543,7 @@ mod tests {
         let tail_token = token.clone();
         let tail_path = rollout.clone();
         let handle = std::thread::spawn(move || {
-            tail_rollout(
-                &tail_path,
-                0,
-                None,
-                &tx,
-                Some(tail_token),
-                || true,
-                RolloutTailOptions::replay(Duration::ZERO, Some(Duration::from_secs(5))),
-            )
+            tail_rollout_file_from_offset(&tail_path, 0, None, tx, Some(tail_token), || true, None)
         });
 
         // Let the tail consume session_meta and reach the EOF wait.
@@ -957,7 +570,7 @@ mod tests {
         .unwrap();
         drop(file);
 
-        let (result, _outcome) = handle.join().unwrap().unwrap();
+        let result = handle.join().unwrap().unwrap();
         assert!(
             matches!(result, ReadOutputResult::Cancelled { .. }),
             "tail must surface Cancelled after the token flips, got {:?}",
@@ -974,398 +587,106 @@ mod tests {
             messages
         );
         assert!(
-            messages
-                .iter()
-                .all(|m| !matches!(m, StreamMessage::Done { .. })),
+            messages.iter().all(|m| !matches!(
+                m,
+                StreamMessage::Done { .. } | StreamMessage::CodexTuiTerminalDone { .. }
+            )),
             "post-cancel Done must NOT be relayed; got messages={:?}",
             messages
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn two_segments_with_long_pause_emits_full_response() {
-        // #2419 regression: codex CLI emits assistant text in
-        // burst-pause-burst patterns. With the old 750ms drain a >1s inter-
-        // segment silence caused the tailer to emit Done and shut down,
-        // truncating Discord relay. With drain=2s the second segment must
-        // still land in the same turn after a 1s pause.
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-        let prefix = serde_json::json!({"type": "session_meta", "payload": {"id": "two-seg", "cwd": cwd.path()}}).to_string() + "\n";
-        let rollout = dir.path().join("rollout-two-seg.jsonl");
-        std::fs::write(&rollout, &prefix).unwrap();
-        // First segment is present from the start so the tail picks it up
-        // and starts the drain countdown.
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&rollout)
-            .unwrap();
-        file.write_all(
-            br#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"segment1"}]}}
-"#,
-        )
-        .unwrap();
-        drop(file);
-
-        let (tx, rx) = mpsc::channel();
-        let tail_path = rollout.clone();
-        let handle = std::thread::spawn(move || {
-            tail_rollout(
-                &tail_path,
-                0,
-                None,
-                &tx,
-                None,
-                || true,
-                RolloutTailOptions::replay(Duration::from_secs(2), Some(Duration::from_secs(10))),
-            )
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let first = event("task_started", Some("t1")) + &reply("segment1");
+        std::fs::write(file.path(), first).unwrap();
+        let mut second = Some(reply("segment2") + &event("task_complete", Some("t1")));
+        let (result, messages) = read_rollout(file.path(), &herdr_token(false), |elapsed, _| {
+            if elapsed >= Duration::from_secs(20)
+                && let Some(second) = second.take()
+            {
+                append(file.path(), &second);
+            }
+            true
         });
-
-        // Pause longer than the old 750ms default but shorter than the new
-        // 2s drain used here. The tailer must NOT have finished yet.
-        std::thread::sleep(Duration::from_millis(1100));
-
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&rollout)
-            .unwrap();
-        file.write_all(
-            br#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"segment2"}]}}
-"#,
-        )
-        .unwrap();
-        drop(file);
-
-        let (result, _outcome) = handle.join().unwrap().unwrap();
         assert!(matches!(result, ReadOutputResult::Completed { .. }));
-        let messages: Vec<_> = rx.iter().collect();
-        assert!(
-            messages
-                .iter()
-                .any(|m| matches!(m, StreamMessage::Text { content } if content == "segment1")),
-            "segment1 must be emitted; got {:?}",
-            messages
+        assert_eq!(
+            streamed_text_chunks(&messages),
+            ["segment1", "\n\nsegment2"]
         );
-        assert!(
-            messages.iter().any(
-                |m| matches!(m, StreamMessage::Text { content } if content.trim() == "segment2")
-            ),
-            "segment2 must be emitted after the inter-segment pause; got {:?}",
-            messages
+        assert_eq!(
+            terminal_frames(&messages),
+            ["native:Completed:segment1\n\nsegment2"]
         );
-        // Done's `result` accumulates both segments separated by blank line.
-        assert!(matches!(
-            messages.last(),
-            Some(StreamMessage::Done { result, .. })
-                if result.contains("segment1") && result.contains("segment2")
-        ));
     }
 
+    #[cfg(unix)]
     #[test]
     fn tool_search_pause_does_not_emit_premature_done() {
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-        let prefix = serde_json::json!({"type": "session_meta", "payload": {"id": "tool-search-pause", "cwd": cwd.path()}}).to_string() + "\n";
-        let rollout = dir.path().join("rollout-tool-search-pause.jsonl");
-        std::fs::write(&rollout, &prefix).unwrap();
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&rollout)
-            .unwrap();
-        file.write_all(
-            br#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"segment1"}]}}
-{"type":"response_item","payload":{"type":"tool_search_call","call_id":"search-1","status":"in_progress"}}
-"#,
-        )
-        .unwrap();
-        drop(file);
-
-        let (tx, rx) = mpsc::channel();
-        let tail_path = rollout.clone();
-        let handle = std::thread::spawn(move || {
-            tail_rollout(
-                &tail_path,
-                0,
-                None,
-                &tx,
-                None,
-                || true,
-                RolloutTailOptions::replay(
-                    Duration::from_millis(150),
-                    Some(Duration::from_secs(10)),
-                ),
-            )
-        });
-
-        std::thread::sleep(Duration::from_millis(600));
-
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&rollout)
-            .unwrap();
-        file.write_all(
-            br#"{"type":"response_item","payload":{"type":"tool_search_output","call_id":"search-1","status":"completed"}}
-{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"segment2"}]}}
-"#,
-        )
-        .unwrap();
-        drop(file);
-
-        let (result, _outcome) = handle.join().unwrap().unwrap();
-        assert!(matches!(result, ReadOutputResult::Completed { .. }));
-        let messages: Vec<_> = rx.iter().collect();
-        assert!(
-            messages.iter().any(
-                |m| matches!(m, StreamMessage::Text { content } if content.trim() == "segment2")
-            ),
-            "segment2 must be emitted after the tool_search output resolves; got {:?}",
-            messages
-        );
-        assert!(matches!(
-            messages.last(),
-            Some(StreamMessage::Done { result, .. })
-                if result.contains("segment1") && result.contains("segment2")
-        ));
-    }
-
-    #[test]
-    fn progress_event_msg_refreshes_drain_clock() {
-        // #2477: Codex progress/subagent event_msg records may not produce a
-        // visible StreamMessage. They still indicate the turn is active, so
-        // they must refresh the drain clock between assistant bursts.
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-        let prefix = serde_json::json!({"type": "session_meta", "payload": {"id": "progress-pause", "cwd": cwd.path()}}).to_string() + "\n";
-        let rollout = dir.path().join("rollout-progress-pause.jsonl");
-        std::fs::write(&rollout, &prefix).unwrap();
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&rollout)
-            .unwrap();
-        file.write_all(
-            br#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"segment1"}]}}
-"#,
-        )
-        .unwrap();
-        drop(file);
-
-        let (tx, rx) = mpsc::channel();
-        let tail_path = rollout.clone();
-        let handle = std::thread::spawn(move || {
-            tail_rollout(
-                &tail_path,
-                0,
-                None,
-                &tx,
-                None,
-                || true,
-                RolloutTailOptions::replay(
-                    Duration::from_millis(300),
-                    Some(Duration::from_secs(10)),
-                ),
-            )
-        });
-
-        std::thread::sleep(Duration::from_millis(150));
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&rollout)
-            .unwrap();
-        file.write_all(
-            br#"{"type":"event_msg","payload":{"type":"exec_command_progress","message":"still running"}}
-"#,
-        )
-        .unwrap();
-        drop(file);
-
-        std::thread::sleep(Duration::from_millis(200));
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&rollout)
-            .unwrap();
-        file.write_all(
-            br#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"segment2"}]}}
-{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"segment1\n\nsegment2"}}
-"#,
-        )
-        .unwrap();
-        drop(file);
-
-        let (result, _outcome) = handle.join().unwrap().unwrap();
-        assert!(matches!(result, ReadOutputResult::Completed { .. }));
-        let messages: Vec<_> = rx.iter().collect();
-        assert!(
-            messages.iter().any(
-                |m| matches!(m, StreamMessage::Text { content } if content.trim() == "segment2")
-            ),
-            "segment2 must be emitted after progress-only activity refreshes drain; got {:?}",
-            messages
-        );
-        assert!(matches!(
-            messages.last(),
-            Some(StreamMessage::Done { result, .. })
-                if result.contains("segment1") && result.contains("segment2")
-        ));
-    }
-
-    #[test]
-    fn launch_discord_prompt_suppresses_late_rollout_user_message() {
-        let tmux_session_name = format!("AgentDesk-codex-launch-dedupe-{}", std::process::id());
-        let json = serde_json::json!({
-            "type": "response_item",
-            "payload": {
-                "type": "message",
-                "role": "user",
-                "content": [
-                    { "type": "input_text", "text": "slow launch prompt" }
-                ]
-            }
-        });
-        let mut state = RolloutParseState {
-            tmux_session_name: Some(tmux_session_name.clone()),
-            discord_origin_prompt: Some("slow launch prompt".to_string()),
-            ..RolloutParseState::default()
-        };
-
-        observe_rollout_user_prompt(&json, &mut state);
-
-        assert!(state.discord_origin_prompt.is_none());
-        assert_eq!(
-            crate::services::tui_prompt_dedupe::observe_prompt_by_tmux(
-                "codex",
-                &tmux_session_name,
-                "slow launch prompt",
-            ),
-            crate::services::tui_prompt_dedupe::PromptObservation::SuppressedRecentDuplicate
-        );
-    }
-
-    /// Helper that exercises the real read loop (not `replay_rollout_file`),
-    /// so we can observe the EOF drain vs `task_complete` fast-path
-    /// interaction. The `is_alive` closure flips to `false` once the rollout
-    /// has been fully written, mirroring the production `pane_alive` signal.
-    fn run_tail_with_options(
-        body: &str,
-        drain: Duration,
-        deadline: Option<Duration>,
-        enable_task_complete_fast_path: bool,
-    ) -> (Vec<StreamMessage>, Duration) {
         let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(
-            file.path(),
-            format!(
-                "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"task-complete-test\",\"cwd\":\"/tmp/repo\"}}}}\n{}",
-                body
-            ),
-        )
-        .unwrap();
-        let (tx, rx) = mpsc::channel();
-        let started = Instant::now();
-        let alive = std::sync::atomic::AtomicBool::new(true);
-        // pane stays alive for the entire read — only the fast-path / drain
-        // should be able to terminate the tail. Once the read returns we
-        // capture the elapsed wall time so the assertion can verify the
-        // fast-path beat the drain.
-        let (result, _) = tail_rollout(
-            file.path(),
-            0,
-            None,
-            &tx,
-            None,
-            || alive.load(std::sync::atomic::Ordering::Relaxed),
-            RolloutTailOptions {
-                enable_task_complete_fast_path,
-                ..RolloutTailOptions::replay(drain, deadline)
-            },
-        )
-        .unwrap();
-        let elapsed = started.elapsed();
-        drop(tx);
+        let search = |kind: &str, status: &str| {
+            record(serde_json::json!({"type": "response_item", "payload": {
+                "type": kind, "call_id": "search-1", "status": status
+            }}))
+        };
+        let open = event("task_started", Some("t1"))
+            + &reply("segment1")
+            + &search("tool_search_call", "in_progress");
+        std::fs::write(file.path(), open).unwrap();
+        let mut rest = Some(
+            search("tool_search_output", "completed")
+                + &reply("segment2")
+                + &event("task_complete", Some("t1")),
+        );
+        let (result, messages) = read_rollout(file.path(), &herdr_token(false), |elapsed, _| {
+            if elapsed >= Duration::from_secs(20)
+                && let Some(rest) = rest.take()
+            {
+                append(file.path(), &rest);
+            }
+            true
+        });
         assert!(matches!(result, ReadOutputResult::Completed { .. }));
-        (rx.iter().collect(), elapsed)
+        assert_eq!(
+            terminal_frames(&messages),
+            ["native:Completed:segment1\n\nsegment2"]
+        );
     }
 
+    #[cfg(unix)]
     #[test]
     fn commentary_phase_does_not_finalize_before_final_answer() {
-        // Codex TUI can emit an intermediate assistant message with
-        // `phase=commentary` long before the final answer. The EOF drain
-        // must not treat that progress update as the final Done payload.
         let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(
-            file.path(),
-            concat!(
-                r#"{"type":"session_meta","payload":{"id":"commentary-final","cwd":"/tmp/repo"}}"#,
-                "\n",
-                r#"{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"working first"}]}}"#,
-                "\n",
-            ),
-        )
-        .unwrap();
-        let (tx, rx) = mpsc::channel();
-        let path = file.path().to_path_buf();
-        let handle = std::thread::spawn(move || {
-            tail_rollout(
-                &path,
-                0,
-                None,
-                &tx,
-                None,
-                || true,
-                RolloutTailOptions::replay(
-                    Duration::from_millis(100),
-                    Some(Duration::from_secs(5)),
-                ),
-            )
+        let message = |phase: &str, text: &str| {
+            record(serde_json::json!({"type": "response_item", "payload": {
+                "type": "message", "role": "assistant", "phase": phase,
+                "content": [{"type": "output_text", "text": text}]
+            }}))
+        };
+        let commentary =
+            event("task_started", Some("t1")) + &message("commentary", "working first");
+        std::fs::write(file.path(), commentary).unwrap();
+        let complete = record(serde_json::json!({"type": "event_msg", "payload": {
+            "type": "task_complete", "turn_id": "t1", "last_agent_message": "final answer"
+        }}));
+        let mut ending = Some(message("final_answer", "final answer") + &complete);
+        let (result, remaining) = read_rollout(file.path(), &herdr_token(false), |elapsed, rx| {
+            if elapsed >= Duration::from_secs(20)
+                && let Some(ending) = ending.take()
+            {
+                let early: Vec<_> = rx.try_iter().collect();
+                assert_eq!(streamed_text_chunks(&early), ["working first"]);
+                assert!(terminal_frames(&early).is_empty(), "{early:?}");
+                append(file.path(), &ending);
+            }
+            true
         });
-
-        std::thread::sleep(Duration::from_millis(350));
-        let early_messages = rx.try_iter().collect::<Vec<_>>();
-        assert!(
-            early_messages
-                .iter()
-                .any(|message| matches!(message, StreamMessage::Text { content } if content == "working first")),
-            "commentary text should still stream: {:?}",
-            early_messages
-        );
-        assert!(
-            early_messages
-                .iter()
-                .all(|message| !matches!(message, StreamMessage::Done { .. })),
-            "commentary must not finalize the turn: {:?}",
-            early_messages
-        );
-
-        let mut writer = std::fs::OpenOptions::new()
-            .append(true)
-            .open(file.path())
-            .unwrap();
-        writer
-            .write_all(
-                br#"{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"final answer"}]}}
-{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"final answer"}}
-"#,
-            )
-            .unwrap();
-        drop(writer);
-
-        let (result, _outcome) = handle.join().unwrap().unwrap();
         assert!(matches!(result, ReadOutputResult::Completed { .. }));
-        let remaining = rx.iter().collect::<Vec<_>>();
-        // #3343 round 2: commentary is now part of BOTH the streamed surface and
-        // `final_text` (the mirror property — the frozen consumer push_str's
-        // every Text chunk, commentary included, into `full_response`). The
-        // canonical body is therefore the boundary-joined commentary + final
-        // answer, which is exactly what the streamed accumulation produces. The
-        // test's core invariant — commentary must NOT finalize the turn before
-        // the final answer arrives — is still asserted by the pre-final-answer
-        // `early_messages` check above.
-        assert!(
-            matches!(
-                remaining.last(),
-                Some(StreamMessage::Done { result, .. }) if result == "working first\n\nfinal answer"
-            ),
-            "final Done must carry the boundary-joined commentary + final answer, got {:?}",
-            remaining
+        assert_eq!(
+            terminal_frames(&remaining),
+            ["native:Completed:working first\n\nfinal answer"]
         );
     }
 
@@ -1422,273 +743,31 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn codex_stop_hook_emits_done_before_drain() {
-        use axum::body::Body;
-        use axum::http::{Method, Request};
-        use tower::ServiceExt;
-
-        let session = format!(
-            "agentdesk-codex-rollout-hook-done-{}",
-            uuid::Uuid::new_v4().simple()
-        );
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(
-            file.path(),
-            concat!(
-                r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ready by hook"}]}}"#,
-                "\n",
-            ),
-        )
-        .unwrap();
-        let (tx, rx) = mpsc::channel();
-        let path = file.path().to_path_buf();
-        let started = Instant::now();
-        let tail_session = session.clone();
-        let handle = std::thread::spawn(move || {
-            tail_rollout(
-                &path,
-                0,
-                None,
-                &tx,
-                None,
-                || true,
-                RolloutTailOptions {
-                    tmux_session_name: Some(tail_session),
-                    ..RolloutTailOptions::replay(
-                        Duration::from_secs(30),
-                        Some(Duration::from_secs(60)),
-                    )
-                },
-            )
-        });
-
-        std::thread::sleep(Duration::from_millis(250));
-        let app = crate::services::claude_tui::hook_server::hook_receiver_router();
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri(format!("/hooks/codex/Stop?session_id={session}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"hook_event_name":"Stop"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
-
-        let (result, _outcome) = handle.join().unwrap().unwrap();
-        assert!(matches!(result, ReadOutputResult::Completed { .. }));
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "Codex Stop hook must short-circuit the 30s drain (took {:?})",
-            elapsed
-        );
-
-        let messages = rx.iter().collect::<Vec<_>>();
-        assert!(matches!(
-            messages.last(),
-            Some(StreamMessage::Done { result, .. }) if result == "ready by hook"
-        ));
-    }
-
+    #[cfg(unix)]
     #[test]
     fn task_complete_waits_for_pending_tool_call_output() {
-        // #2423: codex may emit `task_complete` while the matching
-        // `function_call_output` line is still buffered. The
-        // `pending_tool_call_depth` guard must hold the fast-path until
-        // the output is observed so the relay does not drop the final
-        // tool result.
+        let file = tempfile::NamedTempFile::new().unwrap();
         let body = concat!(
+            r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}"#,
+            "\n",
             r#"{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"date\"}","call_id":"call-1"}}"#,
             "\n",
             r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"after tool"}}"#,
             "\n",
             r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"call-1","output":"final tool output"}}"#,
             "\n",
-            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"after tool"}]}}"#,
-            "\n",
         );
-        // Use a long drain so the fast-path is the only thing that can
-        // terminate the tail in a reasonable amount of time.
-        let (messages, elapsed) = run_tail_with_options(
-            body,
-            Duration::from_secs(30),
-            Some(Duration::from_secs(60)),
-            true,
-        );
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "fast-path should fire once tool depth drains (took {:?})",
-            elapsed
-        );
-
-        // Final tool output MUST have been relayed before Done.
-        let tool_result_idx = messages
-            .iter()
-            .position(|m| matches!(m, StreamMessage::ToolResult { content, .. } if content.contains("final tool output")));
-        let done_idx = messages
-            .iter()
-            .position(|m| matches!(m, StreamMessage::Done { .. }));
-        assert!(
-            tool_result_idx.is_some(),
-            "final ToolResult must be in the stream: {:?}",
-            messages
-        );
-        assert!(done_idx.is_some(), "Done must be emitted: {:?}", messages);
-        assert!(
-            tool_result_idx.unwrap() < done_idx.unwrap(),
-            "ToolResult MUST precede Done (got {:?})",
-            messages
-        );
-        assert!(matches!(
-            messages.last(),
-            Some(StreamMessage::Done { result, .. }) if result == "after tool"
-        ));
-    }
-
-    #[test]
-    fn legacy_cli_long_pause_does_not_emit_premature_done() {
-        // #2453: a legacy Codex CLI (no `event_msg` records at all) emits
-        // assistant text in burst-pause-burst. With the old uniform 5s
-        // terminal drain a >5s pause would Done after burst1, truncating
-        // burst2. The `legacy_terminal_drain` bump (15s default) must
-        // absorb a 6s inter-burst pause and let burst2 land in the same
-        // turn.
-        use std::io::Write;
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-        let prefix = serde_json::json!({"type": "session_meta", "payload": {"id": "legacy-burst", "cwd": cwd.path()}}).to_string() + "\n";
-        let rollout = dir.path().join("rollout-legacy-burst.jsonl");
-        std::fs::write(&rollout, &prefix).unwrap();
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&rollout)
-            .unwrap();
-        file.write_all(
-            br#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"burst1"}]}}
-"#,
-        )
-        .unwrap();
-        drop(file);
-
-        let (tx, rx) = mpsc::channel();
-        let tail_path = rollout.clone();
-        let handle = std::thread::spawn(move || {
-            tail_rollout(
-                &tail_path,
-                0,
-                None,
-                &tx,
-                None,
-                || true,
-                RolloutTailOptions {
-                    legacy_terminal_drain: Some(Duration::from_secs(3)),
-                    ..RolloutTailOptions::replay(
-                        Duration::from_secs(1),
-                        Some(Duration::from_secs(30)),
-                    )
-                },
-            )
+        std::fs::write(file.path(), body).unwrap();
+        let (result, messages) = read_rollout(file.path(), &herdr_token(false), |_, _| true);
+        let offset = body.len() as u64;
+        assert_eq!(result, ReadOutputResult::Completed { offset });
+        let tool_result = messages.iter().position(|m| {
+            matches!(m, StreamMessage::ToolResult { content, .. } if content.contains("final tool output"))
         });
-
-        // Sleep 1.5s — past the base 1s drain but well inside the legacy 3s
-        // drain. Without #2453, burst1's Done would already have fired.
-        std::thread::sleep(Duration::from_millis(1500));
-
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&rollout)
-            .unwrap();
-        file.write_all(
-            br#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"burst2"}]}}
-"#,
-        )
-        .unwrap();
-        drop(file);
-
-        let (result, _outcome) = handle.join().unwrap().unwrap();
-        assert!(matches!(result, ReadOutputResult::Completed { .. }));
-        let messages: Vec<_> = rx.iter().collect();
+        assert_eq!(terminal_frames(&messages), ["native:Completed:after tool"]);
         assert!(
-            messages
-                .iter()
-                .any(|m| matches!(m, StreamMessage::Text { content } if content == "burst1")),
-            "burst1 must be emitted; got {:?}",
-            messages
-        );
-        assert!(
-            messages.iter().any(
-                |m| matches!(m, StreamMessage::Text { content } if content.trim() == "burst2")
-            ),
-            "burst2 must be emitted after the legacy-drain-protected pause; got {:?}",
-            messages
-        );
-        assert!(matches!(
-            messages.last(),
-            Some(StreamMessage::Done { result, .. })
-                if result.contains("burst1") && result.contains("burst2")
-        ));
-    }
-
-    #[test]
-    fn tool_first_pending_call_deadline_fires_without_assistant_text() {
-        // #2429 HIGH 2: a `function_call` emitted BEFORE any assistant
-        // text that never resolves used to fall back to the 30 min
-        // assistant_response_deadline. With
-        // `apply_pending_tool_deadline_without_assistant_text=true` (the
-        // default) the bounded pending-tool deadline now fires, surfacing
-        // a tool-first warning so the bridge can advance.
-        use std::io::Write;
-        let dir = tempfile::tempdir().unwrap();
-        let rollout = dir.path().join("rollout-tool-first.jsonl");
-        let initial = concat!(
-            r#"{"type":"session_meta","payload":{"id":"tool-first","cwd":"/tmp/repo"}}"#,
-            "\n",
-            r#"{"type":"response_item","payload":{"type":"function_call","name":"hang","arguments":"{}","call_id":"hang-1"}}"#,
-            "\n",
-        );
-        std::fs::write(&rollout, initial).unwrap();
-        let mut writer = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&rollout)
-            .unwrap();
-        writer.write_all(b"").unwrap();
-        drop(writer);
-
-        let (tx, rx) = mpsc::channel();
-        let (result, _) = tail_rollout(
-            &rollout,
-            0,
-            None,
-            &tx,
-            None,
-            || true,
-            RolloutTailOptions {
-                pending_tool_call_deadline: Some(Duration::from_millis(200)),
-                ..RolloutTailOptions::replay(Duration::from_secs(60), Some(Duration::from_secs(60)))
-            },
-        )
-        .unwrap();
-        drop(tx);
-        assert!(matches!(result, ReadOutputResult::Completed { .. }));
-        let messages: Vec<_> = rx.iter().collect();
-        let done = messages
-            .iter()
-            .find_map(|m| {
-                if let StreamMessage::Done { result, .. } = m {
-                    Some(result.as_str())
-                } else {
-                    None
-                }
-            })
-            .expect("tool-first Done must be emitted by the pending-tool deadline");
-        assert!(
-            done.contains("before any assistant text"),
-            "tool-first Done should carry the no-text warning copy; got {:?}",
-            done
+            tool_result.is_some_and(|at| at + 1 < messages.len()),
+            "ToolResult MUST precede the terminal: {messages:?}"
         );
     }
 
@@ -1755,12 +834,7 @@ mod tests {
             r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"중간 점검 코멘트입니다."}}"#,
             "\n",
         );
-        let (messages, _elapsed) = run_tail_with_options(
-            body,
-            Duration::from_secs(30),
-            Some(Duration::from_secs(60)),
-            true,
-        );
+        let messages = collect_rollout(body, 0);
         let Some(StreamMessage::Done { result, .. }) = messages.last() else {
             panic!("turn must finalize with Done, got {messages:?}");
         };
@@ -1777,12 +851,7 @@ mod tests {
             r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"서문.\n\n코멘트 본문."}}"#,
             "\n",
         );
-        let (messages, _elapsed) = run_tail_with_options(
-            body,
-            Duration::from_secs(30),
-            Some(Duration::from_secs(60)),
-            true,
-        );
+        let messages = collect_rollout(body, 0);
         let Some(StreamMessage::Done { result, .. }) = messages.last() else {
             panic!("turn must finalize with Done, got {messages:?}");
         };
@@ -1807,12 +876,7 @@ mod tests {
             r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"VERDICT: CLEAN"}}"#,
             "\n",
         );
-        let (messages, _elapsed) = run_tail_with_options(
-            body,
-            Duration::from_secs(30),
-            Some(Duration::from_secs(60)),
-            true,
-        );
+        let messages = collect_rollout(body, 0);
         let Some(StreamMessage::Done { result, .. }) = messages.last() else {
             panic!("turn must finalize with Done, got {messages:?}");
         };
@@ -1832,12 +896,7 @@ mod tests {
             r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"VERDICT: CLEAN"}}"#,
             "\n",
         );
-        let (messages, _elapsed) = run_tail_with_options(
-            body,
-            Duration::from_secs(30),
-            Some(Duration::from_secs(60)),
-            true,
-        );
+        let messages = collect_rollout(body, 0);
         let Some(StreamMessage::Done { result, .. }) = messages.last() else {
             panic!("turn must finalize with Done, got {messages:?}");
         };

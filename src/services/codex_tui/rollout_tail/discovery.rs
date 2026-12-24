@@ -19,12 +19,6 @@ pub fn default_codex_sessions_dir() -> Option<PathBuf> {
     default_codex_home().map(|home| home.join("sessions"))
 }
 
-pub fn observe_rollout_turn_state(
-    rollout_path: &Path,
-) -> crate::services::tui_turn_state::TuiTurnState {
-    crate::services::tui_turn_state::observe_codex_jsonl_turn_state(rollout_path)
-}
-
 /// Returns the first matching `rollout-*-<session_id>.jsonl` whose filename
 /// ends with the session UUID — codex assigns one rollout per session id.
 pub fn find_rollout_by_session_id(session_id: &str) -> Option<PathBuf> {

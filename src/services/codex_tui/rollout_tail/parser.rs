@@ -7,9 +7,8 @@ use crate::services::agent_protocol::{
 };
 use crate::services::provider::ReadOutputResult;
 
-use super::{RelaySuppressionSender, RolloutFinalizePath};
+use super::RelaySuppressionSender;
 use std::path::Path;
-pub(super) mod managed_empty;
 
 #[derive(Debug, Default, Clone)]
 pub struct RolloutRecordDecoder(RolloutParseState);
@@ -50,7 +49,7 @@ impl RolloutRecordDecoder {
                 ..RolloutParseState::default()
             };
         }
-        let mut messages = decode_rollout_record(record, &mut self.0);
+        let mut messages = rollout_messages(record, &mut self.0);
         if let Some(error) = &self.0.terminal_error {
             messages.push(error.clone().into());
             return Some(messages);
@@ -60,12 +59,15 @@ impl RolloutRecordDecoder {
         // pending tools may defer that witnessed completion until their output.
         if self.0.turn_complete_seen
             && !self.0.dropped_assistant_content
-            && super::explicit_finalize_path(&mut self.0, true).is_some()
+            && !self.0.has_pending_tool_call()
         {
-            messages.push(StreamMessage::Done {
-                result: self.0.final_text.clone(),
-                session_id: self.0.session_id.clone(),
-            });
+            super::promote_task_complete_fallback_text(&mut self.0);
+            if self.0.saw_assistant_text {
+                messages.push(StreamMessage::Done {
+                    result: self.0.final_text.clone(),
+                    session_id: self.0.session_id.clone(),
+                });
+            }
         }
         Some(messages)
     }
@@ -100,29 +102,18 @@ pub(super) fn task_complete_fallback_supersedes_final_text(
 
 #[derive(Debug, Default, Clone)]
 pub(super) struct RolloutParseState {
-    pub(super) harvest: crate::services::session_backend::ReadHarvestStats,
+    pub(super) source_file: Option<crate::services::cluster::stream_relay::SourceFileIdentity>,
     pub(super) session_id: Option<String>,
     pub(super) final_text: String,
     pub(super) saw_assistant_text: bool,
     pub(super) dropped_assistant_content: bool,
-    pub(super) lines_read: usize,
     pub(super) bytes_read: u64,
     pub(super) pending_tool_calls: HashSet<String>,
     pub(super) pending_tool_calls_unkeyed: usize,
-    pub(super) lifecycle_activity: bool,
     pub(super) turn_complete_seen: bool,
     pub(super) task_complete_fallback_text: Option<String>,
     pub(super) terminal_error: Option<CodexTurnError>,
-    pub(super) seen_any_event_msg: bool,
-    pub(super) composer_ready_seen: bool,
-    pub(super) explicit_composer_ready_seen: bool,
-    pub(super) synthetic_composer_ready_seen: bool,
-    pub(super) hook_completion_seen: bool,
-    pub(super) explicit_completion_missing_text_warned: bool,
     pub(super) agent_message_item_completed_seen: bool,
-    pub(super) tmux_session_name: Option<String>,
-    pub(super) discord_origin_prompt: Option<String>,
-    pub(super) heuristic_finalize_waiting_for_completion_logged: bool,
     pub(super) last_emitted_text_ended_with_newline: Option<bool>,
     /// Byte offset in `final_text` where the most recent message text begins.
     pub(super) last_message_start: usize,
@@ -138,9 +129,6 @@ pub(super) struct RolloutParseState {
     pub(super) mixed_turn: bool,
     /// The most recent `task_started` turn id: the turn a user record read now belongs to.
     pub(super) latest_turn: Option<String>,
-    /// A direct input's tail seeded `started_turn` with its native turn before reading.
-    pub(super) native_seeded: bool,
-    pub(super) managed_turn: Option<String>,
     pub(super) turn_model: Option<String>,
     pub(super) conflicting_model: bool,
 }
@@ -157,7 +145,6 @@ impl RolloutParseState {
     }
 
     pub(super) fn record(&mut self, line_len: usize) {
-        self.lines_read += 1;
         self.bytes_read += line_len as u64;
     }
 
@@ -186,47 +173,22 @@ pub(super) fn process_rollout_line_bytes(
     line: &[u8],
     sender: &RelaySuppressionSender<'_>,
     state: &mut RolloutParseState,
-) -> bool {
+) {
     let Ok(line) = std::str::from_utf8(line) else {
         tracing::debug!("ignoring non-UTF-8 Codex rollout line");
-        return false;
+        return;
     };
-    process_rollout_line(line, sender, state)
-}
-
-fn process_rollout_line(
-    line: &str,
-    sender: &RelaySuppressionSender<'_>,
-    state: &mut RolloutParseState,
-) -> bool {
     let trimmed = line.trim();
     if trimmed.is_empty() {
-        return false;
+        return;
     }
     let Ok(json) = serde_json::from_str::<Value>(trimmed) else {
         tracing::debug!("ignoring malformed Codex rollout line");
-        return false;
+        return;
     };
-
-    state.lifecycle_activity = false;
-    let messages = decode_rollout_record(&json, state);
-    let emitted = !messages.is_empty();
-    for message in messages {
+    for message in rollout_messages(&json, state) {
         sender.send(message);
     }
-    let activity = emitted || state.lifecycle_activity;
-    state.lifecycle_activity = false;
-    activity
-}
-
-pub(super) fn decode_rollout_record(
-    json: &Value,
-    state: &mut RolloutParseState,
-) -> Vec<StreamMessage> {
-    let messages = rollout_messages(json, state);
-    observe_rollout_user_prompt(json, state);
-    maybe_observe_synthetic_composer_ready(state);
-    messages
 }
 
 fn rollout_messages(json: &Value, state: &mut RolloutParseState) -> Vec<StreamMessage> {
@@ -241,62 +203,6 @@ fn rollout_messages(json: &Value, state: &mut RolloutParseState) -> Vec<StreamMe
         }
         _ => Vec::new(),
     }
-}
-
-pub(super) fn observe_rollout_user_prompt(json: &Value, state: &mut RolloutParseState) {
-    let Some(tmux_session_name) = state.tmux_session_name.clone() else {
-        return;
-    };
-    let Some((prompt, entry_id, record)) =
-        crate::services::tui_prompt_dedupe::extract_codex_rollout_user_prompt_with_evidence(json)
-    else {
-        return;
-    };
-    if state
-        .discord_origin_prompt
-        .as_deref()
-        .is_some_and(|expected| {
-            crate::services::tui_prompt_dedupe::prompts_match(expected, &prompt)
-        })
-    {
-        crate::services::tui_prompt_dedupe::record_suppressed_discord_origin_prompt(
-            "codex",
-            &tmux_session_name,
-            &prompt,
-        );
-        // Suppression and the handoff bind are separate; an older record of the same text
-        // stays suppressed but leaves the origin for this submission's own record.
-        let outcome = crate::services::tui_prompt_dedupe::bind_discord_handoff_record(
-            &tmux_session_name,
-            &prompt,
-            &record,
-        );
-        managed_empty::bind(state, &record, outcome);
-        if outcome != crate::services::tui_prompt_dedupe::BindOutcome::Stale {
-            state.discord_origin_prompt = None;
-        }
-        tracing::debug!(
-            tmux_session_name,
-            outcome = ?outcome,
-            "suppressed Codex launch prompt observed in rollout"
-        );
-        return;
-    }
-    // The record names its own turn; without that, the latest `task_started`'s turn.
-    let observation = crate::services::tui_prompt_dedupe::observe_codex_record_prompt_at(
-        &tmux_session_name,
-        &prompt,
-        entry_id.as_deref(),
-        state.latest_turn.as_deref(),
-        &record,
-        chrono::Utc::now(),
-    );
-    tracing::debug!(
-        tmux_session_name,
-        observation = ?observation,
-        entry_id = entry_id.as_deref().unwrap_or(""),
-        "observed Codex rollout user prompt"
-    );
 }
 
 fn session_meta_message(json: &Value, state: &mut RolloutParseState) -> Option<StreamMessage> {
@@ -340,7 +246,6 @@ fn response_item_messages(json: &Value, state: &mut RolloutParseState) -> Vec<St
                         state.pending_tool_calls_unkeyed.saturating_add(1);
                 }
             }
-            state.lifecycle_activity = true;
             tool_call_message(payload).into_iter().collect()
         }
         "function_call_output" | "custom_tool_call_output" | "tool_search_output" => {
@@ -353,13 +258,9 @@ fn response_item_messages(json: &Value, state: &mut RolloutParseState) -> Vec<St
                         state.pending_tool_calls_unkeyed.saturating_sub(1);
                 }
             }
-            state.lifecycle_activity = true;
             tool_result_message(payload).into_iter().collect()
         }
-        "reasoning" => {
-            state.lifecycle_activity = true;
-            vec![StreamMessage::redacted_thinking()]
-        }
+        "reasoning" => vec![StreamMessage::redacted_thinking()],
         _ => Vec::new(),
     }
 }
@@ -399,8 +300,6 @@ fn response_message_items(payload: &Value, state: &mut RolloutParseState) -> Vec
             let emitted = state.push_message_text(&text);
             if !commentary_phase {
                 state.saw_assistant_text = true;
-            } else {
-                state.lifecycle_activity = true;
             }
             Some(StreamMessage::Text { content: emitted })
         })
@@ -411,7 +310,6 @@ fn item_completed_message(json: &Value, state: &mut RolloutParseState) -> Option
     let item = json.get("item")?;
     if item.get("type").and_then(Value::as_str) == Some("agent_message") {
         state.agent_message_item_completed_seen = true;
-        state.lifecycle_activity = true;
     }
     None
 }
@@ -466,26 +364,9 @@ pub(super) fn tool_result_message(payload: &Value) -> Option<StreamMessage> {
 
 fn event_msg_message(json: &Value, state: &mut RolloutParseState) -> Option<StreamMessage> {
     let payload = json.get("payload")?;
-    let synthetic = payload
-        .get("synthetic")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if !synthetic {
-        state.seen_any_event_msg = true;
-    }
     match payload.get("type").and_then(Value::as_str)? {
         "token_count" => token_count_status(payload),
         "agent_reasoning" => Some(StreamMessage::redacted_thinking()),
-        "composer_ready" => {
-            state.composer_ready_seen = true;
-            if synthetic {
-                state.synthetic_composer_ready_seen = true;
-            } else {
-                state.explicit_composer_ready_seen = true;
-            }
-            state.lifecycle_activity = true;
-            None
-        }
         "task_started" => {
             let turn = codex_payload_turn_id(payload).map(str::to_owned);
             if state.started_turn.is_none() {
@@ -497,29 +378,12 @@ fn event_msg_message(json: &Value, state: &mut RolloutParseState) -> Option<Stre
             if turn.is_some() {
                 state.latest_turn = turn;
             }
-            state.lifecycle_activity = true;
             None
         }
         "turn_aborted" => {
             // An abort ends this reader's turn only when it and the started turn name the same turn.
             state.turn_aborted_seen |= started_turn_named_by(state, payload);
             state.mixed_turn |= state.started_turn.is_none();
-            state.lifecycle_activity = true;
-            None
-        }
-        // Ignore a different named turn; legacy unnamed completion still finishes a body.
-        "task_complete"
-            if (state.native_seeded
-                || state.managed_turn.is_some()
-                || state.discord_origin_prompt.is_some())
-                && (codex_payload_turn_id(payload).is_some() || !state.saw_assistant_text)
-                && !(started_turn_named_by(state, payload)
-                    || same_codex_turn(
-                        state.managed_turn.as_deref(),
-                        codex_payload_turn_id(payload),
-                    )) =>
-        {
-            state.lifecycle_activity = true;
             None
         }
         "task_complete" => {
@@ -528,16 +392,11 @@ fn event_msg_message(json: &Value, state: &mut RolloutParseState) -> Option<Stre
                 if !state.mixed_turn
                     && !state.turn_aborted_seen
                     && !state.own_turn_complete_seen
-                    && (own
-                        || same_codex_turn(
-                            state.managed_turn.as_deref(),
-                            codex_payload_turn_id(payload),
-                        ))
+                    && own
                 {
                     state.terminal_error = Some(CodexTurnError { message, code });
                     state.own_turn_complete_seen = true;
                     state.turn_complete_seen = true;
-                    state.lifecycle_activity = true;
                 }
                 return None;
             }
@@ -558,10 +417,7 @@ fn event_msg_message(json: &Value, state: &mut RolloutParseState) -> Option<Stre
             }
             None
         }
-        _ => {
-            state.lifecycle_activity = true;
-            None
-        }
+        _ => None,
     }
 }
 
@@ -589,74 +445,37 @@ pub(super) fn herdr_terminal_kind(state: &RolloutParseState) -> Option<NativeTer
     .then_some(NativeTerminalKind::Completed)
 }
 
-/// A seeded native turn ended: its own abort or completion with no tool open, or a newer turn.
-fn native_turn_ended(state: &RolloutParseState) -> bool {
-    herdr_terminal_kind(state).is_some()
-        || state.latest_turn.as_deref() != state.started_turn.as_ref().and_then(Option::as_deref)
-}
-
-/// One EOF of a direct input's tail in its native turn: once that turn ended, the reply ends at the
-/// last accepted record through the ordinary `emit_done` guards; otherwise the legacy judgement runs.
-pub(super) fn native_turn_eof(
-    sender: &RelaySuppressionSender<'_>,
-    state: &mut RolloutParseState,
-    rollout_path: &Path,
-    terminal_range: (u64, Option<&str>, bool),
-    accept: &RecordAcceptance<'_>,
-) -> Option<ReadOutputResult> {
-    accept.own_turn?;
-    if !native_turn_ended(state) {
-        return None;
-    }
-    let offset = terminal_range.0.saturating_add(state.bytes_read);
-    // An abort or a newer turn closes the turn as a completion would.
-    state.turn_complete_seen = true;
-    super::promote_task_complete_fallback_text(state);
-    let path = if state.saw_assistant_text {
-        RolloutFinalizePath::Envelope
-    } else {
-        RolloutFinalizePath::Heuristic
-    };
-    emit_done(sender, state, path, rollout_path, offset, terminal_range);
-    Some(ReadOutputResult::Completed { offset })
-}
-
-/// One EOF of a Herdr turn's tail under settlement: `None` keeps the legacy judgement, `Some(None)`
-/// reads on, `Some(Some(_))` ends on the provider's record or, for a dead pane, unconfirmed.
 pub(super) fn herdr_eof(
     sender: &RelaySuppressionSender<'_>,
     (state, partial_line): (&mut RolloutParseState, &mut Vec<u8>),
     rollout_path: &Path,
-    turn: (u64, Option<&str>),
+    (source_start, turn_nonce, logical): (u64, Option<&str>, &str),
     accept: &RecordAcceptance<'_>,
     is_alive: &mut dyn FnMut() -> bool,
     wait_for_append: impl FnOnce(),
-) -> Option<Option<ReadOutputResult>> {
-    let actor = accept.token?;
-    let logical = crate::services::provider::herdr_provider_terminal_only(Some(actor))?;
+) -> Option<ReadOutputResult> {
+    let actor = accept.token;
     if let Some(kind) = herdr_terminal_kind(state) {
         let terminal = HerdrTerminal {
             kind,
             actor,
             logical,
         };
+        let turn = (source_start, turn_nonce);
         let offset = emit_herdr_terminal(sender, state, terminal, rollout_path, turn);
-        return Some(Some(ReadOutputResult::Completed { offset }));
+        return Some(ReadOutputResult::Completed { offset });
     }
     // The turn's own start is read and nothing ended it: a stop that met it unbound runs now.
-    let progress = turn.0.saturating_add(state.bytes_read);
+    let progress = source_start.saturating_add(state.bytes_read);
     if let Some(Some(turn_id)) = state.started_turn.as_ref()
         && !state.mixed_turn
         && let Some(herdr) = actor.herdr_interrupt_state()
     {
         herdr.own_start_observed(progress, turn_id);
     }
-    if super::try_process_complete_partial_line(partial_line, sender, state, accept) {
-        return Some(None);
-    }
     let gone = || !is_alive();
     if herdr_replay::take_whole_tail(partial_line, (sender, state), accept, gone) {
-        return Some(None);
+        return None;
     }
     // No drain, deadline or idle wait ends a Herdr turn, nor a dead writer once its input went to an
     // execution: the row pass settles that turn.
@@ -665,11 +484,10 @@ pub(super) fn herdr_eof(
         input.execution.is_some()
     });
     if !submitted && !is_alive() {
-        let offset = turn.0.saturating_add(state.bytes_read);
-        return Some(Some(ReadOutputResult::SessionDied { offset }));
+        return Some(ReadOutputResult::SessionDied { offset: progress });
     }
     wait_for_append();
-    Some(None)
+    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -681,47 +499,20 @@ pub(super) enum NextRecord {
 /// The one judgement every complete record passes before the tail accepts it; each stop rule is
 /// one predicate in `accept_next_record`, so neither the record loop nor the EOF flush changes.
 pub(super) struct RecordAcceptance<'a> {
-    token: Option<&'a std::sync::Arc<crate::services::provider::CancelToken>>,
-    /// The Codex native turn a direct input's tail answers.
-    own_turn: Option<&'a str>,
+    token: &'a std::sync::Arc<crate::services::provider::CancelToken>,
 }
 
 impl<'a> RecordAcceptance<'a> {
-    pub(super) fn new(
-        token: Option<&'a std::sync::Arc<crate::services::provider::CancelToken>>,
-    ) -> Self {
-        Self {
-            token,
-            own_turn: None,
-        }
-    }
-
-    /// The tail starts inside `own_turn` after its prompt, so that turn is seeded as started.
-    pub(super) fn with_own_turn(
-        mut self,
-        own_turn: Option<&'a str>,
-        state: &mut RolloutParseState,
-    ) -> Self {
-        if let Some(turn) = own_turn {
-            state.started_turn = Some(Some(turn.to_owned()));
-            state.latest_turn = Some(turn.to_owned());
-            state.native_seeded = true;
-        }
-        self.own_turn = own_turn;
-        self
+    pub(super) fn new(token: &'a std::sync::Arc<crate::services::provider::CancelToken>) -> Self {
+        Self { token }
     }
 
     pub(super) fn accept_next_record(&self, state: &RolloutParseState) -> NextRecord {
         if state.terminal_error.is_some() {
             return NextRecord::StopBefore;
         }
-        // A direct input's turn ends at its own terminal or once another turn has started.
-        if self.own_turn.is_some() && native_turn_ended(state) {
-            return NextRecord::StopBefore;
-        }
         // A Herdr turn's reply stops at its terminal record; later lines are another turn's.
-        let token = self.token.map(std::sync::Arc::as_ref);
-        if crate::services::provider::herdr_provider_terminal_only(token).is_some()
+        if crate::services::provider::herdr_provider_terminal_only(Some(self.token)).is_some()
             && herdr_terminal_kind(state).is_some()
         {
             return NextRecord::StopBefore;
@@ -734,7 +525,7 @@ impl<'a> RecordAcceptance<'a> {
 struct HerdrTerminal<'a> {
     kind: NativeTerminalKind,
     actor: &'a std::sync::Arc<crate::services::provider::CancelToken>,
-    logical: String,
+    logical: &'a str,
 }
 
 /// Sends a Herdr turn's provider terminal ending at its record, completion and abort alike, as a
@@ -752,14 +543,14 @@ fn emit_herdr_terminal(
     }
     let (source_file_dev, source_file_ino) =
         crate::services::provider::cancel_token_claude_interrupt::opened_file_identity(
-            state.harvest.source_file.as_ref(),
+            state.source_file.as_ref(),
         );
     sender.send(StreamMessage::CodexTuiTerminalDone {
         error: state.terminal_error.clone(),
         result: state.final_text.clone(),
         session_id: state.session_id.clone(),
         rollout_path: rollout_path.display().to_string(),
-        tmux_session_name: terminal.logical,
+        tmux_session_name: terminal.logical.to_owned(),
         turn_nonce: turn_nonce.unwrap_or_default().to_owned(),
         source_start,
         complete_record_end,
@@ -772,23 +563,6 @@ fn emit_herdr_terminal(
         kind: terminal.kind,
     });
     complete_record_end
-}
-
-fn maybe_observe_synthetic_composer_ready(state: &mut RolloutParseState) {
-    if state.composer_ready_seen || state.has_pending_tool_call() {
-        return;
-    }
-    if !state.turn_complete_seen && !state.agent_message_item_completed_seen {
-        return;
-    }
-    let synthetic = serde_json::json!({
-        "type": "event_msg",
-        "payload": {
-            "type": "composer_ready",
-            "synthetic": true,
-        },
-    });
-    let _ = event_msg_message(&synthetic, state);
 }
 
 pub(super) fn token_count_status(payload: &Value) -> Option<StreamMessage> {
@@ -836,81 +610,7 @@ fn compact_json_or_string(value: &Value) -> String {
         .unwrap_or_else(|| serde_json::to_string(value).unwrap_or_default())
 }
 
-pub(super) fn emit_done(
-    sender: &RelaySuppressionSender<'_>,
-    state: &mut RolloutParseState,
-    finalize_path: RolloutFinalizePath,
-    rollout_path: &Path,
-    offset: u64,
-    terminal_range: (u64, Option<&str>, bool),
-) {
-    let (source_start, turn_nonce, terminal_range_eligible) = terminal_range;
-    let complete_record_end = source_start.saturating_add(state.bytes_read);
-    state.harvest.decoded_terminal = finalize_path != RolloutFinalizePath::Heuristic
-        && offset == complete_record_end
-        && !state.has_pending_tool_call()
-        && !state.dropped_assistant_content
-        && state.turn_complete_seen;
-    tracing::info!(
-        rollout_path = %rollout_path.display(),
-        offset,
-        finalize_path = finalize_path.as_str(),
-        session_id = state.session_id.as_deref(),
-        lines_read = state.lines_read,
-        bytes_read = state.bytes_read,
-        source_start,
-        complete_record_end,
-        saw_assistant_text = state.saw_assistant_text,
-        hook_completion_seen = state.hook_completion_seen,
-        composer_ready_seen = state.composer_ready_seen,
-        final_text_len = state.final_text.len(),
-        task_complete_fallback_len = state
-            .task_complete_fallback_text
-            .as_deref()
-            .map(str::len)
-            .unwrap_or(0),
-        "codex rollout tail emitting Done"
-    );
-    let identity = state
-        .tmux_session_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .zip(turn_nonce.map(str::trim).filter(|value| !value.is_empty()));
-    if terminal_range_eligible
-        && (state.terminal_error.is_some()
-            || (finalize_path != RolloutFinalizePath::Heuristic
-                && managed_empty::body_or_verified_empty(state)))
-        && offset == complete_record_end
-        && complete_record_end > source_start
-        && let Some((tmux_session_name, turn_nonce)) = identity
-    {
-        sender.send(StreamMessage::CodexTuiTerminalDone {
-            error: state.terminal_error.clone(),
-            result: state.final_text.clone(),
-            session_id: state.session_id.clone(),
-            rollout_path: rollout_path.display().to_string(),
-            tmux_session_name: tmux_session_name.to_string(),
-            turn_nonce: turn_nonce.to_string(),
-            source_start,
-            complete_record_end,
-            captured_source: None,
-            kind: NativeTerminalKind::Completed,
-        });
-    } else if let Some(error) = &state.terminal_error {
-        sender.send(error.clone().into());
-    } else {
-        sender.send(StreamMessage::Done {
-            result: state.final_text.clone(),
-            session_id: state.session_id.clone(),
-        });
-    }
-}
-
 mod herdr_replay;
 
 #[cfg(all(test, unix))]
-mod herdr_terminal_tests;
-
-#[cfg(test)]
-mod handoff_binding_tests;
+pub(super) mod herdr_terminal_tests;
