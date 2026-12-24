@@ -1,4 +1,3 @@
-//! Cross-boundary regressions for per-agent placement; every fixture is an isolated DB.
 use super::pg_tests::{
     ctx_for_channel, seed_agent_with_preference, seed_worker_node_with_capabilities,
 };

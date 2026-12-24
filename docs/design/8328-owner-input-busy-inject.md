@@ -1,5 +1,6 @@
 # #8328 1단계 설계 (w5): owner 입력 바쁜 중 주입 — S1(Claude 바로 합류 + 답 anchor 귀속) 먼저, S2(Codex 항상 Tab + 채널 lease)는 뒤로
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/router/intake_gate/stale_turn.rs src/services/codex_tui/busy_inject/screen.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/operator_release.rs -->
 
 <!-- doc-path-refs: proposed src/services/claude_tui/hosting/deferred_source.rs src/services/cluster/execution_capacity/channel_lease.rs src/services/tui_input/human_frame/history/v2/key_admit.rs src/services/codex_tui/busy_inject/tab_protocol.rs src/services/discord/recovery_engine/awaiting_echo_boot.rs src/services/discord/router/message_handler/intake_turn/owned_busy/late_start.rs src/services/discord/router/message_handler/provider_dispatch/owner_input/inject.rs src/services/turn_orchestrator/queued_head/v2/awaiting_echo.rs -->
 
@@ -18,6 +19,10 @@ flowchart LR
     IdleGate -->|예| Keep["유지"]
     IdleGate -->|아니요| Close["입력창 확인 없이 워크스페이스 종료"]
 ```
+
+## #8081 적용 기준 (2026-12-24)
+
+Claude와 Codex 입력은 화면을 읽지 않는다. Claude는 권한 창이나 질문 창이 떠 있어도 바로 넣고, 들어갔는지는 transcript로만 확인한다. Claude의 `/compact`·`/effort`·`/fast`는 입력창의 글을 `Ctrl+S`로 먼저 치워 둔다. Codex는 승인 창일 때만 보류하며, 훅과 창 제목으로 안다. 위 그림의 모달 확인과 아래 본문에서 화면을 읽어 보류하는 부분(H2, 모달 보류의 probe)은 이력이다. 지금 규칙은 [Claude 입력 신호](../statecharts/input-single-path/claude-input-signal.report.md)와 [Codex 입력 신호](../statecharts/input-single-path/codex-input-signal.report.md)에 있다.
 
 - 기준 코드: `origin/main` = `82702fe252`. 브랜치는 `wt/i8328-design`이다(w1 `cafed27b40`, w2 `1113953fa4`, w3 `9b934cfcb8`, w4 `c603bfb08c` 위에 이어서).
 - 결정 출처:

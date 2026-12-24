@@ -6,18 +6,15 @@ import copy
 import datetime as dt
 import json
 import os
-import re
 import subprocess
 import time
 import urllib.error
 
+from .mailbox_evidence import observed_target_mailbox
 from . import assertions, channel_reset, clear_fresh_session, discord, health_readiness, herdr_stop, http_auth, known_gap, preflight_evidence, restart_guard
 
 RESTART_SCENARIOS = {"E-8", "E-9", "E-19", "E-63"}
 DRAINED_SCENARIOS = RESTART_SCENARIOS | {"E-20", "E-53"}
-# Server reasons name a channel only as its raw Discord id; provider and counter aggregates never do.
-AGGREGATE_REASON_PREFIXES = ("provider:", "global_active_counter_", "no_providers_registered")
-CHANNEL_ID = re.compile(r"\d{17,}")
 # Legacy text !clear refusal prefix.
 CLEAR_REFUSAL_PREFIXES = ("세션을 초기화하지 못했어요:",)
 PARTIAL_CLEAR_PREFIX = "대기 메시지 수를 확인하지 못했어요.\n"
@@ -42,91 +39,6 @@ def hosts_channel(health, channel_id):
                                                 log=lambda _action: None)
 
 
-def add_degraded_reason_arguments(parser):
-    parser.add_argument(
-        "--herdr-allowed-degraded-reason", action="append", metavar="PATTERN",
-        help="Waive a Herdr detail degraded reason (exact or trailing-* prefix). Repeatable. "
-             "Herdr and target-channel reasons are never waived.")
-    parser.add_argument(
-        "--herdr-foreign-degraded-only", action="store_true",
-        help="Require same-response evidence that each waived reason belongs to another channel.")
-
-
-def validate_arguments(parser, args):
-    allowed = args.herdr_allowed_degraded_reason or []
-    if (allowed or getattr(args, "herdr_foreign_degraded_only", False)) and not args.cell.endswith("-herdr"):
-        parser.error("--herdr-allowed-degraded-reason applies only to Herdr cells")
-    if any(pattern.strip() in ("", "*") for pattern in allowed):
-        parser.error("--herdr-allowed-degraded-reason must name a reason or prefix; empty or bare '*' waives everything")
-
-
-def detail_ready(driver, http_status, payload, *, allowed, channel, foreign_only=False):
-    """Return the degraded reasons waived by the operator allowlist; raise unless detail health is ready."""
-    if not allowed:
-        if (http_status != 200 or payload.get("status") != "healthy"
-                or payload.get("fully_recovered") is not True
-                or ("ok" in payload and payload["ok"] is not True)
-                or ("degraded" in payload and payload["degraded"] is not False)
-                or payload.get("degraded_reasons") != []):
-            raise assertions.AssertionError("Herdr detail health readiness failed or incomplete")
-        return []
-    state, reasons = payload.get("status"), payload.get("degraded_reasons")
-    if not isinstance(reasons, list) or any(not isinstance(r, str) for r in reasons):
-        raise assertions.AssertionError("Herdr detail degraded_reasons must be a list of strings")
-    # Detail omits ok/degraded on the registry path; standalone sets ok only when healthy.
-    healthy = state == "healthy"
-    if (http_status != 200 or state not in ("healthy", "degraded")
-            or payload.get("fully_recovered") is not True
-            or ("ok" in payload and payload["ok"] is not healthy)
-            or ("degraded" in payload and payload["degraded"] is not (state == "degraded"))
-            or healthy == bool(reasons)):
-        raise assertions.AssertionError("Herdr detail health readiness failed or incomplete")
-    if foreign_only:
-        patterns = tuple(allowed)
-        # Cell alarms carry a channel directly, outside the node's degraded reason strings.
-        blocked = sorted({
-            (code, scope) for reason, code, scope in health_readiness.classify_degraded_reasons(payload, channel)
-            if scope != "foreign" or (code != "e2e_cell_alarm"
-                                      and (reason is None or not driver._health_reason_allowed(reason, patterns)))
-        })
-        if blocked:
-            raise assertions.AssertionError(f"Herdr detail degraded_reasons not waived: {blocked}")
-        return reasons
-    error = health_readiness.unknown_error(payload, channel)
-    if error:
-        raise assertions.AssertionError(f"Herdr detail degraded_reasons never_waived: {error}")
-    hard = [r for r in reasons if not health_readiness.unknown_family(r)
-            and ("herdr" in r.lower() or str(channel) in r)]
-    unmatched = [r for r in reasons if r not in hard and not driver._health_reason_allowed(r, tuple(allowed))
-                 and not health_readiness.target_queue_waived(payload, r, allowed, channel)]
-    if hard or unmatched:
-        raise assertions.AssertionError(
-            f"Herdr detail degraded_reasons not waived: never_waived={hard} unmatched={unmatched}")
-    return reasons
-
-
-def unattributed(reasons):
-    """Waived reasons whose text cannot show they are not the target's; the operator checks those."""
-    return [r for r in reasons if r.startswith(AGGREGATE_REASON_PREFIXES) or not CHANNEL_ID.search(r)]
-
-
-def waiver_summary(args, observations):
-    allowed = list(getattr(args, "herdr_allowed_degraded_reason", None) or [])
-    readiness = [o.get("readiness") or {} for o in observations if isinstance(o, dict)]
-    ignored = sorted({r for item in readiness for r in item.get("ignored_degraded_reasons", [])})
-    # Derived from the union, so observations recorded before the marker existed are still marked.
-    return {"degraded_reason_waiver": "applied" if ignored else ("unused" if allowed else "none"),
-            "allowed_degraded_reasons": allowed, "ignored_degraded_reasons": ignored,
-            "ignored_degraded_reasons_unattributed": [] if getattr(args, "herdr_foreign_degraded_only", False)
-            else unattributed(ignored)}
-
-
-def report_waiver(args, result):
-    result["herdr_readiness_waiver"] = summary = waiver_summary(args, result.get("herdr_observations", []))
-    if summary["allowed_degraded_reasons"]:
-        print(f"[e2e]   herdr readiness waiver: {json.dumps(summary, ensure_ascii=False)}")
-
-
 def local_channel_endpoint(block, channel):
     if not isinstance(block, dict) or health_readiness.channel_id(channel) is None:
         return None
@@ -142,8 +54,8 @@ def ready(payload, *, endpoint, channel):
     block = payload.get("herdr") if isinstance(payload, dict) else None
     if not isinstance(block, dict):
         raise assertions.AssertionError("health missing herdr block")
-    if block.get("admission") != "open" or block.get("restart_required") is not False:
-        raise assertions.AssertionError("Herdr admission closed or restart required/unknown")
+    if block.get("admission") != "open":
+        raise assertions.AssertionError("Herdr admission closed or unknown")
     if not endpoint or local_channel_endpoint(block, channel) != endpoint:
         raise assertions.AssertionError("Herdr channel endpoint must be explicitly selected and local")
     channels = block.get("configured_channels")
@@ -152,49 +64,34 @@ def ready(payload, *, endpoint, channel):
     return block
 
 
-def clean_turn(block):
-    if type(block.get("input_holds")) is not int or block["input_holds"] != 0:
-        raise assertions.AssertionError("Herdr input_holds must be measured zero")
-
-
-def reconnect_counts(block):
-    counts = block.get("reconnect")
-    keys = ("channels", "published", "withheld", "unknown", "pending")
-    if not isinstance(counts, dict) or any(type(counts.get(k)) is not int or counts[k] < 0 for k in keys):
-        raise assertions.AssertionError("Herdr reconnect counts missing or invalid")
-    return counts
-
-
-def published_row(block, status, *, channel, provider):
-    counts = reconnect_counts(block)
-    if counts["withheld"] or counts["unknown"] or counts["pending"] or not counts["published"]:
-        raise assertions.AssertionError("Herdr reconnect has unpublished rows")
-    if counts["channels"] != counts["published"]:
-        raise assertions.AssertionError("Herdr reconnect did not publish every row")
-    return current_row(status, channel=channel, provider=provider)
-
-
-def current_row(status, *, channel, provider, cold=False):
+def current_row(status, *, channel, provider, cold=False, wait_pending=False):
     rows = status.get("executions") if isinstance(status, dict) else None
-    holds = status.get("other_input_holds") if isinstance(status, dict) else None
-    if not isinstance(rows, list) or not isinstance(holds, list):
-        raise assertions.AssertionError("Herdr status executions/other_input_holds missing")
-    if holds:
-        raise assertions.AssertionError("Herdr current CLI status has other input holds")
+    target = health_readiness.channel_id(channel)
+    if target is None or not isinstance(rows, list):
+        raise assertions.AssertionError("Herdr target or status executions missing")
+    matches, unscoped = [], False
     for row in rows:
-        if (not isinstance(row, dict) or row.get("record") == "unreadable"
-                or any(key not in row for key in ("channel", "provider", "state", "input_hold"))
-                or not isinstance(row.get("channel"), (str, int)) or isinstance(row.get("channel"), bool)
-                or not str(row["channel"]) or not row.get("provider") or not row.get("state")):
-            raise assertions.AssertionError("Herdr status row unreadable or incomplete")
+        owner = health_readiness.channel_id(row.get("channel")) if isinstance(row, dict) else None
+        if owner is None:
+            unscoped = True
+            continue
+        if owner != target:
+            continue
+        if not row.get("provider") or not row.get("state") or "input_hold" not in row or row.get("record") == "unreadable":
+            raise assertions.AssertionError("Herdr target status row unreadable or incomplete")
         if row["input_hold"] is not None:
-            raise assertions.AssertionError("Herdr current CLI status has an input hold")
-    matches = [r for r in rows if str(r["channel"]) == str(channel) and r["state"] != "retired"]
+            raise assertions.AssertionError("Herdr target CLI status has an input hold")
+        if row["state"] != "retired":
+            matches.append(row)
     if not matches and cold:
+        if unscoped:
+            raise assertions.AssertionError("Herdr target absence cannot be proved from unreadable rows")
         return None
     if len(matches) != 1:
         raise assertions.AssertionError("Herdr target row missing or ambiguous")
     row = matches[0]
+    if wait_pending and row["provider"] == provider and row["state"] == "pending":
+        return None
     if (row["provider"] != provider or row["state"] != "bound" or row.get("pane") != "provider_running"
             or row.get("launch_evidence") != "recorded"
             or not isinstance(row.get("nonce"), str) or not row["nonce"]):
@@ -203,9 +100,9 @@ def current_row(status, *, channel, provider, cold=False):
 
 
 def execution_identity(observation, *, channel, provider):
-    if not isinstance(observation, dict) or observation.get("validated") is not True:
+    if not measured_turn(observation, channel=channel):
         raise assertions.AssertionError("Herdr execution observation missing or invalid")
-    row = current_row({"executions": [observation.get("row")], "other_input_holds": []},
+    row = current_row({"executions": [observation.get("row")]},
                       channel=channel, provider=provider)
     pane = row.get("pane_id")
     if not isinstance(pane, str) or not pane.strip():
@@ -215,15 +112,22 @@ def execution_identity(observation, *, channel, provider):
     return pane, row["nonce"]
 
 
+def measured_turn(observation, *, channel):
+    if not isinstance(observation, dict):
+        return False
+    try:
+        ready(observation, endpoint=local_channel_endpoint(observation.get("herdr"), channel), channel=channel)
+    except assertions.AssertionError:
+        return False
+    return (observation.get("validated") is True and observation.get("http_status") == 200
+            and observation.get("surface") == "GET /api/health/detail"
+            and observation.get("status_surface") == "agentdesk herdr status"
+            and type(observation.get("current_input_holds")) is int and observation["current_input_holds"] == 0)
+
+
 def validate_warm_turn_lineage(evidence, *, channel, provider):
     if not isinstance(evidence, dict) or set(evidence) != {"T1", "T2", "AFTER_CLEAR"}:
         raise assertions.AssertionError("Herdr execution witnesses missing for T1/T2/AFTER_CLEAR")
-    for observation in evidence.values():
-        if (not isinstance(observation, dict) or observation.get("surface") != "GET /api/health/detail"
-                or observation.get("status_surface") != "agentdesk herdr status"
-                or type(observation.get("current_input_holds")) is not int or observation["current_input_holds"] != 0):
-            raise assertions.AssertionError("Herdr turn observation lacks detail/CLI evidence")
-        clean_turn(observation.get("herdr", {}))
     first, followup, fresh = (execution_identity(evidence[label], channel=channel, provider=provider)
                               for label in ("T1", "T2", "AFTER_CLEAR"))
     if first != followup:
@@ -233,9 +137,6 @@ def validate_warm_turn_lineage(evidence, *, channel, provider):
 
 
 def validate_restart_continuity(before, after, *, channel, provider):
-    if not all(isinstance(observation, dict) and observation.get("validated") is True
-               for observation in (before, after)):
-        raise assertions.AssertionError("Herdr before/after observations missing or invalid")
     identities = []
     boots = []
     for observation in (before, after):
@@ -244,29 +145,17 @@ def validate_restart_continuity(before, after, *, channel, provider):
         if not isinstance(boot, str) or not boot.strip():
             raise assertions.AssertionError("dcserver boot incarnation missing")
         boots.append(boot)
+    if local_channel_endpoint(before["herdr"], channel) != local_channel_endpoint(after["herdr"], channel):
+        raise assertions.AssertionError("Herdr target endpoint changed")
     if identities[0] != identities[1]:
         raise assertions.AssertionError("Herdr pane or execution nonce changed")
     if boots[0] == boots[1]:
         raise assertions.AssertionError("dcserver boot incarnation unchanged")
-    block = after.get("herdr")
-    if not isinstance(block, dict):
-        raise assertions.AssertionError("Herdr reconnect evidence missing")
-    clean_turn(block)
-    published_row(block, {"executions": [after["row"]], "other_input_holds": []},
-                  channel=channel, provider=provider)
 
 
-def observe(driver, args, *, reconnected=False, cold=False, waivable=True, target_queue=()):
-    # Scenario-declared health steps keep their strict meaning; the waiver is withheld there.
-    operator = list(getattr(args, "herdr_allowed_degraded_reason", None) or [])
-    allowed = operator if waivable else list(target_queue)
-    foreign_only = waivable and getattr(args, "herdr_foreign_degraded_only", False)
-    # Waiver metadata precedes the request so refused or failed requests still record it.
+def observe(driver, args, *, cold=False, restart_queue_depth=None):
     evidence = {"surface": "GET /api/health/detail", "status_surface": "agentdesk herdr status",
-                "observed_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-                "readiness": {"degraded_reason_waiver": ("unused" if waivable else "withheld") if operator else "none",
-                              "allowed_degraded_reasons": allowed, "ignored_degraded_reasons": [],
-                              "ignored_degraded_reasons_unattributed": []}}
+                "observed_at": dt.datetime.now(dt.timezone.utc).isoformat()}
     stage, status, payload = "health_read", None, None
     try:
         if not http_auth.loopback_origin(args.base_url):
@@ -274,70 +163,48 @@ def observe(driver, args, *, reconnected=False, cold=False, waivable=True, targe
         status, payload = driver._read_api_json(args.base_url, "/api/health/detail", timeout=5)
         stage = "detail_readiness"
         evidence["http_status"] = status
-        if not isinstance(payload, dict):
-            raise assertions.AssertionError("Herdr detail health must be an object")
-        evidence["readiness"].update({k: payload[k] for k in
-                                      ("status", "ok", "fully_recovered", "degraded", "degraded_reasons") if k in payload})
+        if status != 200 or not isinstance(payload, dict):
+            raise assertions.AssertionError(f"Herdr detail requires HTTP 200 and an object; got HTTP {status}")
         evidence["server_values"] = {k: payload[k] for k in
                                      ("uptime_secs", "started_at", "process_started_at_unix", "boot_incarnation") if k in payload}
-        ignored = detail_ready(driver, status, payload, allowed=allowed, channel=args.channel_id,
-                               foreign_only=foreign_only)
-        if ignored:
-            evidence["readiness"].update(degraded_reason_waiver="applied", ignored_degraded_reasons=list(ignored),
-                                         ignored_degraded_reasons_unattributed=[] if foreign_only else unattributed(ignored))
-            if any(health_readiness.unknown_family(r) for r in ignored):
-                evidence["readiness"]["presence_unknown_waiver"] = "verified_foreign"
-        if cold and foreign_only and allowed:
+        provider = driver.cell_provider(args.cell)
+        measure = getattr(args, "measure_target_mailbox", False)
+        if measure or (cold and "mailboxes" in payload):
             stage = "busy"
-            mailboxes = payload.get("mailboxes")
-            target = health_readiness.channel_id(args.channel_id)
-            if target is None or not isinstance(mailboxes, list):
-                raise assertions.AssertionError("Herdr target mailbox state unavailable")
-            for box in mailboxes:
-                channel = health_readiness.channel_id(box.get("channel_id")) if isinstance(box, dict) else None
-                if channel is None:
-                    raise assertions.AssertionError("Herdr mailbox channel unavailable")
-                if channel == target and driver._mailbox_busy_reasons(box):
-                    raise assertions.AssertionError("Herdr target mailbox is busy")
-        if getattr(args, "measure_target_mailbox", False):
-            mailboxes = restart_guard.observed_mailboxes(payload)
-            target = health_readiness.channel_id(args.channel_id)
-            provider = driver.cell_provider(args.cell)
-            boxes = [box for box in mailboxes if isinstance(box, dict)
-                     and health_readiness.channel_id(box.get("channel_id")) == target
-                     and driver._mailbox_provider(box) == provider]
-            malformed = target is None or any(
-                not isinstance(box, dict) or health_readiness.channel_id(box.get("channel_id")) is None
-                for box in mailboxes
-            )
-            if malformed or len(boxes) > 1:
-                raise assertions.AssertionError("target mailbox incomplete or ambiguous")
-            if boxes and type(boxes[0].get("queue_holds_input")) is not bool:
-                raise assertions.AssertionError("target mailbox queue_holds_input unavailable")
-            evidence["target_mailbox_busy_reasons"] = (
-                driver._mailbox_busy_reasons(boxes[0]) if boxes
-                else driver._persisted_queue_violations(provider, args.channel_id, payload.get("persisted_queues"))
-            )
+            box = observed_target_mailbox(payload, args.channel_id, provider)
+            if box is not None:
+                if type(box.get("queue_holds_input")) is not bool:
+                    raise assertions.AssertionError("target mailbox queue_holds_input unavailable")
+                busy = driver._mailbox_busy_reasons(box)
+            elif measure or "persisted_queues" in payload:
+                busy = driver._persisted_queue_violations(provider, args.channel_id, payload.get("persisted_queues"))
+            else:
+                busy = []
+            if measure:
+                evidence["target_mailbox_busy_reasons"] = busy
+            elif busy:
+                raise assertions.AssertionError(f"Herdr target mailbox is busy: {busy}")
+        if restart_queue_depth is not None:
+            stage = "busy"
+            driver._assert_health_target_idle(payload, channel_id=args.channel_id, cell=args.cell,
+                                              allowed_target_queue_depth=restart_queue_depth, allow_active=True)
         stage = "herdr_readiness"
-        block = ready(payload, endpoint=getattr(args, "herdr_endpoint", None), channel=args.channel_id)
-        evidence["herdr"] = {k: block[k] for k in
-                             ("admission", "restart_required", "configured_channels", "channel_endpoints",
-                              "endpoints", "input_holds", "reconnect") if k in block}
-        clean_turn(block)
-        reconnect_counts(block)
+        endpoint = getattr(args, "herdr_endpoint", None)
+        block = ready(payload, endpoint=endpoint, channel=args.channel_id)
+        evidence["herdr"] = {"admission": block["admission"], "configured_channels": [str(args.channel_id)],
+                             "channel_endpoints": {str(args.channel_id): endpoint},
+                             "endpoints": {endpoint: {"local": True}}}
         stage = "herdr_status"
         proc = subprocess.run([getattr(args, "herdr_status_bin", "agentdesk"), "herdr", "status"],
                               capture_output=True, text=True, check=True, timeout=30)
         current = json.loads(proc.stdout)
         evidence["row"] = current_row(current, channel=args.channel_id,
-                                      provider=driver.cell_provider(args.cell), cold=cold and not reconnected)
+                                      provider=provider, cold=cold)
         evidence["current_input_holds"] = 0
-        if reconnected:
-            published_row(block, current, channel=args.channel_id, provider=driver.cell_provider(args.cell))
         evidence["validated"] = True
         return evidence
     except Exception as error:
-        evidence["readiness"]["error"] = str(error)
+        evidence["error"] = str(error)
         error.herdr_observation = evidence
         if getattr(args, "capture_preflight_failure", False):
             error.herdr_preflight_failure = preflight_evidence.capture(stage, payload, channel=args.channel_id,
@@ -399,9 +266,6 @@ def omissions(scenario):
                       "reason": "Claude JSONL and intake log join is not a Herdr observation"})
         items.append({"check": "queued_followup_commit_order", "status": "not_applicable",
                       "reason": "Discord publication cannot prove queued intake commit/native execution order"})
-    if scenario.get("id") not in DRAINED_SCENARIOS and any("assert_health" in s for s in scenario.get("steps", [])):
-        items.append({"check": "legacy_global_mailbox_idle", "status": "not_applicable",
-                      "reason": "legacy global/detail mailbox counters are not Herdr row health"})
     return items
 
 
@@ -471,7 +335,6 @@ def _run_stop_cases(driver, scenario, args, client, run_id, result, cases):
 
 def _finish(driver, scenario, args, result, cases):
     merge_cases(driver, scenario, args, result, cases)
-    result["herdr_readiness_waiver"] = waiver_summary(args, result["herdr_observations"])
     statuses = {case["status"] for case in cases}
     result["status"] = next((s for s in ("fail", "skipped", "unexpected_pass", "known_gap", "not_applicable", "dry_run")
                              if s in statuses), "pass")
@@ -480,14 +343,6 @@ def _finish(driver, scenario, args, result, cases):
 
 
 def _run(driver, scenario, args, client, run_id, result):
-    """Every exit, early refusals and skips included, records the waiver summary."""
-    try:
-        return _run_checked(driver, scenario, args, client, run_id, result)
-    finally:
-        report_waiver(args, result)
-
-
-def _run_checked(driver, scenario, args, client, run_id, result):
     result["not_applicable"] = omissions(scenario)
     result["coverage_scope"] = "Discord relay + Herdr health/status; not legacy disk/native evidence"
     profile = known_gap.herdr_profile(scenario["id"], args.cell)
@@ -515,7 +370,7 @@ def _run_checked(driver, scenario, args, client, run_id, result):
             print(f"[dry-run] expected-fail (execute, do not skip): {profile['issue']}")
         for item in result["not_applicable"]:
             print(f"[dry-run] not_applicable: {item['check']}: {item['reason']}")
-        print("[dry-run] planned: assertions; input_holds=0; teardown (no actions executed)")
+        print("[dry-run] planned: assertions; no target input hold; teardown (no actions executed)")
         if scenario["id"] == "E-18":
             print("[dry-run] Herdr override: HTTP cancel force=false (HostOwned follow-up, not P10-3)")
         if any("restart_dcserver" in step for step in scenario.get("steps", [])):
@@ -770,9 +625,8 @@ def _run_checked(driver, scenario, args, client, run_id, result):
             elif "restart_dcserver" in step:
                 if not getattr(args, "herdr_isolated_server", False):
                     raise ValueError("Herdr restart requires --herdr-isolated-server; never use a shared production server")
-                target_queue = health_readiness.target_queue_allowance(
-                    step["restart_dcserver"] or {}, driver.cell_provider(args.cell))
-                before = observe(driver, args, waivable=False, target_queue=target_queue)
+                queue_depth = (step["restart_dcserver"] or {}).get("allowed_target_queue_depth", 0)
+                before = observe(driver, args, restart_queue_depth=queue_depth)
                 proc = subprocess.run([getattr(args, "herdr_status_bin", "agentdesk"), "herdr", "status"],
                                       capture_output=True, text=True, check=True, timeout=30)
                 rows = json.loads(proc.stdout).get("executions")
@@ -783,9 +637,8 @@ def _run_checked(driver, scenario, args, client, run_id, result):
                 target = restart_guard.target(step["restart_dcserver"], args)
                 running_restart = driver.restart_dcserver_for_e2e(
                     target=target, args=args, cell=args.cell, base_url=args.base_url, channel_id=args.channel_id,
-                    require_status=("healthy", "degraded") if target_queue else ("healthy",),
-                    allowed_degraded_reasons=target_queue)
-                after = observe(driver, args, reconnected=True, waivable=False, target_queue=target_queue)
+                    allowed_target_queue_depth=queue_depth)
+                after = observe(driver, args, restart_queue_depth=queue_depth)
                 validate_restart_continuity(before, after, channel=args.channel_id,
                                             provider=driver.cell_provider(args.cell))
                 if (running_restart["before"] != before["server_values"]["boot_incarnation"]
@@ -795,7 +648,8 @@ def _run_checked(driver, scenario, args, client, run_id, result):
                 result["herdr_restart_continuity"] = {"before": before, "after": after}
                 result["herdr_observations"].extend((before, after))
             elif "assert_health" in step:
-                result["herdr_observations"].append(observe(driver, args, waivable=False))
+                driver.assert_health(args.base_url, step["assert_health"], channel_id=args.channel_id, cell=args.cell)
+                result["herdr_observations"].append(observe(driver, args))
             elif "assert_turn_active" in step:
                 driver.assert_turn_active_step(client, step, cell=args.cell, run_id=run_id, channel_id=args.channel_id,
                                                record=result, after_id=after_id, ingest=ingest)

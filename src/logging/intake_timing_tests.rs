@@ -70,13 +70,11 @@ fn one_line_per_message_follows_the_trace_across_tasks_and_threads() {
         mark(Stage::Route);
         mark(Stage::Owner);
     });
-    // The owner drive runs the front in another task, found again by message.
     mark_message(MESSAGE, Stage::Front);
     span_for(MESSAGE).in_scope(|| {
         for stage in [Stage::Route, Stage::Claim, Stage::Strategy, Stage::Prep] {
             mark(stage);
         }
-        // A held front's later grant re-marks it while its trace is open; the first stage stays.
         std::thread::sleep(std::time::Duration::from_millis(5));
         mark_message(MESSAGE, Stage::Front);
         let carried = carry();

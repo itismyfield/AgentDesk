@@ -112,59 +112,6 @@ mod tests {
         assert_eq!(error, "prompt must contain non-whitespace text");
     }
 
-    // An MCP auth banner above an empty composer, at full or wrapped narrow width, no longer
-    // holds the first key; the same submit's receipt window settles a dropped prompt unconfirmed.
-    #[test]
-    fn mcp_banner_does_not_block_prompt_submission() {
-        let rule = "─".repeat(52);
-        let wide = format!(
-            "╭─── Claude Code v2.1.195 ───╮\n╰────────────────────────────\n\n \
-             ⚠ 1 MCP server needs authentication · run /mcp\n\n{rule}\n❯\u{a0}\n{rule}\n  \
-             🤖 Opus(H) │ 0% │ MCP: 2 │ ⏵⏵ bypass permissions on"
-        );
-        let narrow_rule = "─".repeat(30);
-        let narrow = format!(
-            " ⚠ 1 MCP server needs\n authentication · run /mcp\n\n{narrow_rule}\n❯\u{a0}\n\
-             {narrow_rule}\n  🤖 Opus(H) │ 0% │ MCP: 2\n  ⏵⏵ bypass permissions on\n  \
-             (shift+tab to cycle)"
-        );
-        for (width, pane) in [("wide", &wide), ("narrow", &narrow)] {
-            assert!(!super::super::busy_inject::modal(pane), "{width}");
-        }
-        use crate::services::claude_tui::busy_inject::{ReceiptError, await_receipt, frame};
-        let _runtime = crate::config::TestRuntimeRootGuard::new();
-        let dir = tempfile::tempdir().unwrap();
-        let transcript = dir.path().join("transcript.jsonl");
-        std::fs::write(&transcript, "").unwrap();
-        let nonce = "a8081b01";
-        let text = frame("discord", "8081", "ann", nonce, "question");
-        let session = format!("mcp-banner-{}", uuid::Uuid::new_v4());
-        crate::services::tui_input::human_frame::history::register(
-            ("claude", &session, nonce, "8081"),
-            &transcript,
-            0,
-            &text,
-        )
-        .unwrap();
-        let window = || std::time::Instant::now() + Duration::from_millis(50);
-        let poll = Duration::from_millis(10);
-        assert_eq!(
-            await_receipt((&transcript, 0, nonce, &text), window(), poll),
-            Err(ReceiptError::NotObserved)
-        );
-        let record = serde_json::json!({"type": "user", "message": {"content": text}});
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&transcript)
-            .unwrap();
-        std::io::Write::write_all(&mut file, format!("{record}\n").as_bytes()).unwrap();
-        let settled = std::time::Instant::now() + crate::test_support::wait::WAIT_CAP;
-        assert_eq!(
-            await_receipt((&transcript, 0, nonce, &text), settled, poll),
-            Ok(())
-        );
-    }
-
     #[test]
     fn prompt_rejects_terminal_control_characters() {
         for prompt in [

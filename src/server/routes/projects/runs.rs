@@ -2,16 +2,48 @@ use axum::Json;
 use axum::extract::{Path, Query};
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
-use super::{Author, Body, Reply, Scope, error, ok, strict_body};
+use super::{Author, Body, Scope, error, strict_body};
 use crate::db::projects::evals::{self, EvalInput};
 use crate::db::projects::runs;
-use crate::domain::pipeline::Owner;
+use crate::domain::pipeline::{Owner, Run};
 use crate::error::AppResult;
 use crate::services::project_engine::work::brief;
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectRunsResponse {
+    runs: Vec<Run>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectRunDetailResponse {
+    run: Run,
+    work: Value,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectNextRunsResponse {
+    next: Vec<Run>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectRunSubmitResponse {
+    accepted: bool,
+    run: Run,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectEvalBatchResponse {
+    batch: Uuid,
+}
 
 #[derive(Deserialize)]
 pub struct Listed {
@@ -19,17 +51,22 @@ pub struct Listed {
     since: Option<DateTime<Utc>>,
 }
 
-pub async fn list(scope: Scope, Query(query): Query<Listed>) -> AppResult<Reply> {
+pub async fn list(
+    scope: Scope,
+    Query(query): Query<Listed>,
+) -> AppResult<Json<ProjectRunsResponse>> {
     let listed = runs::since(&scope.pool, query.stage.as_deref(), query.since).await;
-    Ok(ok(json!({"runs": listed.map_err(error)?})))
+    Ok(Json(ProjectRunsResponse {
+        runs: listed.map_err(error)?,
+    }))
 }
 
-pub async fn get(scope: Scope, Path(id): Path<Uuid>) -> AppResult<Reply> {
+pub async fn get(scope: Scope, Path(id): Path<Uuid>) -> AppResult<Json<ProjectRunDetailResponse>> {
     let run = runs::get(&scope.pool, id).await.map_err(error)?;
     let open = runs::look(&scope.pool, &scope.config.workspaces, id).await;
     let url = scope.config.server.local_base_url();
     let work = brief(&open.map_err(error)?, &run, &url);
-    Ok(ok(json!({"run": run, "work": work})))
+    Ok(Json(ProjectRunDetailResponse { run, work }))
 }
 
 #[derive(Deserialize)]
@@ -41,10 +78,12 @@ pub async fn next(
     scope: Scope,
     Path(id): Path<String>,
     Query(query): Query<For>,
-) -> AppResult<Reply> {
+) -> AppResult<Json<ProjectNextRunsResponse>> {
     let workspaces = &scope.config.workspaces;
     let runs = runs::next(&scope.pool, workspaces, &id, query.owner).await;
-    Ok(ok(json!({"next": runs.map_err(error)?})))
+    Ok(Json(ProjectNextRunsResponse {
+        next: runs.map_err(error)?,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -59,14 +98,14 @@ pub async fn submit(
     Author(actor): Author,
     Path(id): Path<Uuid>,
     body: Body<Submit>,
-) -> AppResult<Reply> {
+) -> AppResult<Json<ProjectRunSubmitResponse>> {
     let body = strict_body(body)?;
     let workspaces = &scope.config.workspaces;
     let token = body.token.as_deref();
     let sent = runs::submit(&scope.pool, workspaces, id, token, &body.report, &actor).await;
     let (accepted, _) = sent.map_err(error)?;
     let run = runs::get(&scope.pool, id).await.map_err(error)?;
-    Ok(ok(json!({"accepted": accepted, "run": run})))
+    Ok(Json(ProjectRunSubmitResponse { accepted, run }))
 }
 
 pub async fn evaluate(
@@ -74,14 +113,21 @@ pub async fn evaluate(
     Author(actor): Author,
     Path(id): Path<String>,
     body: Body<EvalInput>,
-) -> AppResult<Reply> {
+) -> AppResult<(StatusCode, Json<ProjectEvalBatchResponse>)> {
     let (pool, workspaces) = (&scope.pool, &scope.config.workspaces);
     let batch = evals::create(pool, workspaces, &id, strict_body(body)?, &actor).await;
-    let batch = json!({"batch": batch.map_err(error)?});
-    Ok((StatusCode::CREATED, Json(batch)))
+    Ok((
+        StatusCode::CREATED,
+        Json(ProjectEvalBatchResponse {
+            batch: batch.map_err(error)?,
+        }),
+    ))
 }
 
-pub async fn evaluated(scope: Scope, Path(id): Path<String>) -> AppResult<Reply> {
+pub async fn evaluated(
+    scope: Scope,
+    Path(id): Path<String>,
+) -> AppResult<Json<evals::ProjectEvalReportResponse>> {
     let report = evals::report(&scope.pool, &id).await;
-    Ok(ok(report.map_err(error)?))
+    Ok(Json(report.map_err(error)?))
 }

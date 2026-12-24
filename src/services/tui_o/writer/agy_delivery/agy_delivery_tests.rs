@@ -354,7 +354,7 @@ impl Projection for Effects {
         _: crate::db::turns::TerminalOutcome,
         body: Option<&str>,
         _: (&[u64], [u8; 32]),
-        usage: Option<crate::db::turns::TurnTokenUsage>,
+        (usage, _): (Option<crate::db::turns::TurnTokenUsage>, Option<&str>),
     ) -> impl Future<Output = Result<(), String>> + Send {
         self.delivered_usage.set(usage);
         *self.transcript.borrow_mut() = body.map(str::to_owned);
@@ -2349,7 +2349,7 @@ async fn no_reply_only_turn_posts_only_its_footer() {
     use std::process::Stdio;
 
     let session = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
-    for (body, rendered) in [
+    for (chunks, rendered) in [
         (
             "[System Message]: task\n> app@1.0.0 build\n> tsc\n[End System Message]\nCurrent local time: 09:30\nNO_REPLY",
             None,
@@ -2417,21 +2417,24 @@ async fn no_reply_only_turn_posts_only_its_footer() {
             "[a.rs:190](file:///tmp/a.rs#L190) · ![화면](file:///tmp/s.png) · [![x](file:///tmp/x) ![y](file:///tmp/y)](file:///tmp/z)",
             Some("`a.rs:190` · `화면` · `x y`"),
         ),
-    ] {
+    ].into_iter().map(|(text, expected)| (vec![(None, text)], expected)).chain([(
+        vec![(Some("step-10"), "QUEUE_10196_A_OK"), (Some("step-12"), "QUEUE_10196_B_OK")],
+        Some("QUEUE_10196_A_OK\nQUEUE_10196_B_OK"),
+    )]) {
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let relay_dir = root.path().join("relay");
         let execution = Uuid::new_v4();
         let header = Header::new(7, execution, "fixture".into());
         let relay = Relay::create(&relay_dir, header.clone()).unwrap();
-        let chunk = serde_json::json!({
+        let frames = chunks.iter().map(|(message, text)| serde_json::json!({
             "jsonrpc": "2.0", "method": "session/update", "params": {
                 "sessionId": session,
                 "update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": { "type": "text", "text": body }
+                    "sessionUpdate": "agent_message_chunk", "messageId": message,
+                    "content": { "type": "text", "text": text }
                 }
             }
-        });
+        }).to_string()).collect::<Vec<_>>().join("\n");
         let end = r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#;
         let child = tokio::process::Command::new("/bin/sh")
             .args([
@@ -2439,7 +2442,7 @@ async fn no_reply_only_turn_posts_only_its_footer() {
                 r#"IFS= read -r prompt; printf '%s\n' "$1" "$2"; IFS= read -r hold"#,
                 "agy",
             ])
-            .args([chunk.to_string().as_str(), end])
+            .args([frames.as_str(), end])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -2528,7 +2531,7 @@ async fn no_reply_only_turn_posts_only_its_footer() {
         let posts: Vec<_> = messages.iter().map(|m| m.content.as_str()).collect();
         let footer = plan.footer.payload.as_str();
         let expected: Vec<_> = rendered.into_iter().chain([footer]).collect();
-        assert_eq!(posts, expected, "{body:?}");
+        assert_eq!(posts, expected, "{chunks:?}");
         running.abort();
     }
 }

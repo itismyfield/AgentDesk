@@ -49,8 +49,6 @@ impl Sampler {
                 .into(),
             physical_cores: self.physical_cores,
             logical_cores: self.system.cpus().len(),
-            // A CPU percentage requires two distinct samples. Do not present
-            // the first refresh's placeholder value as a measured idle host.
             usage_percent: (self.primed && !self.system.cpus().is_empty())
                 .then(|| self.system.global_cpu_usage())
                 .and_then(super::valid_percent),
@@ -96,8 +94,6 @@ impl Sampler {
         }
     }
 
-    /// No sysinfo fallback: its macOS available figure is the one that read 0 B, so a failed host
-    /// read hides the row rather than showing that number.
     #[cfg(target_os = "macos")]
     fn memory(&self, total: u64) -> Option<MemoryResources> {
         use super::memory;
@@ -120,7 +116,5 @@ impl Sampler {
 }
 
 fn visible_mount(mount: &str) -> bool {
-    // APFS system support volumes share the root container. Showing them as
-    // independent disks multiplies the same capacity and obscures real drives.
     !cfg!(target_os = "macos") || !mount.starts_with("/System/Volumes/")
 }

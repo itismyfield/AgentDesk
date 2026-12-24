@@ -807,6 +807,16 @@ class ResourceAuthorityTests(ResourceFixture):
                 self.owner().start()
         spawn.assert_not_called()
 
+    def test_existing_data_is_rejected_before_keeper_takes_the_lock(self):
+        from scripts.dev_instance import keeper
+        marker = self.root / "postgres/data/foreign"
+        marker.write_text("untouched")
+        with mock.patch.object(keeper, "ResourceLock", side_effect=AssertionError("lock taken")) as lock:
+            with self.assertRaisesRegex(InstanceError, "existing resources"):
+                keeper.serve(mock.Mock(), self.manifest, self.spec, str(uuid.uuid4()))
+        lock.assert_not_called()
+        self.assertEqual(marker.read_text(), "untouched")
+
     def test_disk_pid_is_never_adopted_or_signalled(self):
         marker = self.root / "postgres/data/postmaster.pid"
         marker.write_text("424242\nforeign sentinel remains\n")
@@ -997,6 +1007,78 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
         with mock.patch.object(lifecycle.os, 'stat', side_effect=PermissionError('synthetic socket probe error')):
             with self.assertRaises(lifecycle.CleanupPending):
                 self.run_verified_stop(False, {'/synthetic/unknown-owned.sock':(17, 18)})
+
+    def run_home_cycle(self, changed=False):
+        import io
+        from scripts.dev_instance import identity, keeper
+
+        root = "/synthetic/owned"
+        manifest = {"root":root, "profile":{"name":"agy-acp","features":{"preferred_node":"test-home","capacity_aware":True}},
+                    "head":"a"*40, "config_path":root+"/config/agentdesk.yaml", "postgres":{"data_dir":root+"/postgres/data"}}
+        lease = mock.Mock(fd=11, nonce=str(uuid.uuid4()))
+        db = {"data_directory":root+"/postgres/data","peer_pid":7654,"database":"synthetic"}
+        witness = {"state":"RUNNING","sockets":{},"postgres":db,"resources":[{"kind":"postgres","pid":7654,"state":"LIVE"}],"purpose":"gateway","root":root,"nonce":lease.nonce}
+        children = [mock.Mock(pid=n, returncode=None) for n in (21,22,23)]
+        for child in children:
+            child.poll.side_effect = lambda c=child: c.returncode
+            child.wait.side_effect = lambda c=child, **kw: c.returncode
+        frames = [(20,"agy-standby"),(21,"agy-home"),(21,"agy-standby"),(21,"agy-home"),(22,"agy-home")]
+        stream = io.StringIO()
+        threads = []
+        def select_frame(*args):
+            if not frames:
+                return [control], [], []
+            pid, action = frames.pop(0)
+            stream.seek(0); stream.truncate()
+            stream.write(json.dumps(dict(root=root,nonce=lease.nonce,pid=pid,action=action))+"\n"); stream.seek(0)
+            threads[0]()
+            return [], [], []
+        def thread(*, target, daemon):
+            threads.append(target)
+            return mock.Mock()
+        def stop(m,n,c,*args,**kw):
+            c.returncode = 0
+        def spawn(*args, **kw):
+            calls.append(kw["env"]["AGENTDESK_CONFIG"])
+            index = len(calls)-1
+            if index:
+                self.assertEqual(children[index-1].returncode, 0)
+            return children[index]
+        calls, control, process = [], mock.Mock(), mock.Mock()
+        process.wait.return_value = 0
+        with (
+            mock.patch.object(lifecycle,"resource_spec",return_value=({"stop_grace":1,"startup_timeout":1},None)),
+            mock.patch.object(keeper,"launch",return_value=(process,control)) as launch,
+            mock.patch.object(keeper,"request",return_value=({**witness,"postgres":{**db,"peer_pid":999}} if changed else witness)),
+            mock.patch.object(keeper,"receive",side_effect=[witness,{"action":"stop","nonce":lease.nonce,"deadline":10.5},
+                                                             {"state":"STOPPED","known_resources_closed":True}]),
+            mock.patch.object(keeper,"send"),
+            mock.patch.object(identity,"cooperative_stop",side_effect=stop),
+            mock.patch.object(identity,"wait_health",side_effect=lambda m,n,pid,*a,**k:dict(pid=pid,nonce=n)),
+            mock.patch.object(lifecycle,"publish_runtime",return_value=(1,2)),
+            mock.patch.object(lifecycle,"validate",return_value=manifest),
+            mock.patch.object(lifecycle,"time",mock.Mock(monotonic=lambda:10)),
+            mock.patch.object(lifecycle,"_verified_sigterm",return_value=contextlib.nullcontext(threading.Event())),
+            mock.patch.object(lifecycle.threading,"Thread",side_effect=thread),
+            mock.patch.object(lifecycle.select,"select",side_effect=select_frame),
+        ):
+            def supervise():
+                return lifecycle._supervise_resources(manifest,{},Path("/synthetic/bin"),{"AGENTDESK_CONFIG":manifest["config_path"]},
+                                                     lease,20,1,spawn,stream,verification=(3,"c"*64,[]))
+            if changed:
+                with self.assertRaisesRegex(lifecycle._VerificationRefused,"lost its owned database"):
+                    supervise()
+            else:
+                self.assertEqual(supervise()["restarts"],2)
+        launch.assert_called_once()
+        return calls
+
+    def test_home_cycle_reaps_each_gateway_but_keeps_one_owned_database(self):
+        home = "/synthetic/owned/config/agentdesk.yaml"
+        self.assertEqual(self.run_home_cycle(),[home,"/synthetic/owned/config/standby.yaml",home])
+
+    def test_home_cycle_does_not_start_standby_on_changed_database(self):
+        self.assertEqual(self.run_home_cycle(changed=True),["/synthetic/owned/config/agentdesk.yaml"])
 
     def test_opt_in_planned_restart_keeps_the_keeper_and_requires_exact_turn_after_old_exit(self):
         import io

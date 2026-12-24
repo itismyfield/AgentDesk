@@ -4,9 +4,8 @@ use std::path::PathBuf;
 use super::{Cause, Completion, Leaf, NoKey, refused};
 use crate::services::claude_tui::busy_inject;
 use crate::services::claude_tui::host_input::busy::BusyRefusal;
-use crate::services::claude_tui::host_input::{BusyOperation, BusyOutcome, InputRefusal};
+use crate::services::claude_tui::host_input::{BusyOperation, BusyOutcome};
 use crate::services::claude_tui::owner_input;
-use crate::services::claude_tui::readiness::WaitCause;
 
 pub type ProbeGuard = Box<
     dyn FnOnce(
@@ -106,13 +105,10 @@ impl BusyClaude {
                             Veto::InvalidInput => Cause::Other,
                             Veto::LockContended => Cause::WriterBusy,
                             Veto::PaneUnavailable => Cause::PaneUnavailable,
-                            Veto::Modal => Cause::Modal,
                             Veto::NotBusy => Cause::NotBusy,
                             Veto::TranscriptUnavailable => Cause::TranscriptUnavailable,
                             Veto::LoadFailed => Cause::BufferUnavailable,
-                            Veto::CopyMode => Cause::CopyMode,
                         },
-                        BusyRefusal::Target(InputRefusal::Waits(WaitCause::Modal)) => Cause::Dialog,
                         BusyRefusal::Owner => Cause::OwnerRefused,
                         BusyRefusal::TargetChanged => Cause::TargetChanged,
                         BusyRefusal::Target(_) | BusyRefusal::Other(_) => Cause::Other,

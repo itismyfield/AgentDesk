@@ -1258,7 +1258,7 @@ class ScenarioFilterFailClosed(unittest.TestCase):
     def test_real_matrix_cli_uses_last_filter_and_global_orchestrator_ids(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            config = root / "agentdesk.yaml"
+            config = root / "channels.yaml"
             agents = (("adk-claude-pipe-e2e", "claude", "111"), ("adk-claude-tui-e2e", "claude", "222"),
                       ("adk-codex-pipe-e2e", "codex", "444"),
                       ("adk-codex-tui-e2e", "codex", "555"))
@@ -1301,7 +1301,7 @@ class TargetHealthContract(unittest.TestCase):
         detail = _health_detail(*(mailboxes if mailboxes is not None else [_idle_mailbox()]))
         detail.update(counters or {"global_active": 1, "global_finalizing": 1})
         public = {"status": "healthy", "ok": True, "fully_recovered": True, **(health or {})}
-        params = {"global_active_max": 0, "global_finalizing_max": 0, **(options or {})}
+        params = options or {}
         binding = {"channel_id": "42", "cell": "codex-pipe", **target}
         with patch.object(driver.urllib.request, "urlopen", _fake_urlopen_for({
             "/api/health": [(200, public)], "/api/health/detail": [(200, detail)],
@@ -1310,7 +1310,7 @@ class TargetHealthContract(unittest.TestCase):
 
     def test_foreign_occupancy_preserves_global_evidence(self):
         result = self.probe([_idle_mailbox(), _busy_mailbox()])
-        self.assertEqual((result["global_active"], result["global_finalizing"]), (1, 1))
+        self.assertNotIn("global_active", result)
         self.assertEqual(result["target_mailbox_idle"]["channel_id"], "42")
         self.assertEqual(result["target_mailbox_idle"]["provider"], "codex")
 
@@ -1360,36 +1360,23 @@ class TargetHealthContract(unittest.TestCase):
                         {"channel_id": "٤٢"}, {"cell": None}, {"cell": "invalid"}):
             with self.subTest(binding=binding), self.assertRaises(assertions.AssertionError):
                 self.probe(**binding)
-        with patch.object(driver, "_read_health_detail", return_value={"mailboxes": {}}):
-            with self.assertRaisesRegex(assertions.AssertionError, "list of objects"):
+        with patch.object(driver, "_read_api_json", return_value=(200, {"mailboxes": {}})):
+            with self.assertRaisesRegex(assertions.AssertionError, "target mailbox observation unavailable"):
                 self.probe()
 
-    def test_public_health_recovery_and_forbidden_reasons_remain_guards(self):
+    def test_node_health_noise_does_not_block_valid_target(self):
         for health in ({"status": "unhealthy"}, {"ok": False}, {"fully_recovered": False},
                        {"degraded": True}, {"degraded_reasons": ["global_active_counter_out_of_bounds"]}):
-            with self.subTest(health=health), self.assertRaises(assertions.AssertionError):
-                self.probe(health=health, options={"forbid_degraded_reasons": ["global_active_counter_out_of_bounds"]})
+            with self.subTest(health=health):
+                self.assertEqual(self.probe(health=health)["target_mailbox_idle"]["status"], "idle")
 
-    def test_positive_and_mixed_global_bounds_keep_numeric_limits(self):
-        positive = {"global_active_max": 1, "global_finalizing_max": 1}
-        result = self.probe([], options=positive, channel_id=None, cell=None)
-        self.assertNotIn("target_mailbox_idle", result)
-        for active_bound, final_bound in ((1, 1), (0, 1), (1, 0)):
-            options = {"global_active_max": active_bound, "global_finalizing_max": final_bound}
-            self.probe(options=options)
-            counters = {"global_active": 2 if active_bound else 1,
-                        "global_finalizing": 2 if final_bound else 1}
-            with self.subTest(options=options), self.assertRaisesRegex(assertions.AssertionError, "> 1"):
-                self.probe(options=options, counters=counters)
-
-    @patch.dict("os.environ", {"AGENTDESK_E2E_RELAY_POLICY": '{"allowed_degraded_reasons":[]}'})
-    def test_all_zero_bound_consumers_bind_thread_and_provider_in_real_runner(self):
+    def test_all_health_consumers_bind_thread_and_provider_in_real_runner(self):
         consumers = []
         for path in (ROOT / "tests/e2e/tui_relay/scenarios").glob("*.yaml"):
             scenario = driver.yaml.safe_load(path.read_text(encoding="utf-8"))
             for step in scenario.get("steps", []):
                 params = step.get("assert_health", {})
-                if params.get("global_active_max") == params.get("global_finalizing_max") == 0:
+                if "assert_health" in step:
                     consumers.append((scenario["id"], step))
         self.assertTrue(consumers)
         for sid, step in consumers:
@@ -1414,7 +1401,7 @@ class TargetHealthContract(unittest.TestCase):
                         result = driver.run_scenario(scenario, args=args, run_id="target-binding", client=client)
                     self.assertEqual(result["status"], "pass", result)
                     evidence = result["health_assertions"][0]
-                    self.assertEqual((evidence["global_active"], evidence["global_finalizing"]), (1, 1))
+                    self.assertNotIn("global_active", evidence)
                     self.assertEqual((evidence["target_mailbox_idle"]["channel_id"], evidence["target_mailbox_idle"]["provider"]), ("84", provider))
 
 
@@ -1444,7 +1431,7 @@ class TargetHealthR2Contract(unittest.TestCase):
             return driver.run_scenario(scenario, args=args, run_id="identity-and-bounds", client=client)
 
     def test_nested_serialized_identity_must_match_resolved_thread_and_provider(self):
-        options = {"global_active_max": 0, "global_finalizing_max": 0}
+        options = {}
         valid = self.run_health(options)
         self.assertEqual(valid["status"], "pass", valid["reason"])
         self.assertEqual(valid["post_scenario_idle"]["channel_id"], "84")
@@ -1457,23 +1444,11 @@ class TargetHealthR2Contract(unittest.TestCase):
                 self.assertEqual(result["status"], "fail", result["reason"])
                 self.assertIn("target relay identity", result["reason"])
 
-    def test_only_original_integer_zero_selects_target_policy(self):
-        for key, other in (("global_active_max", "global_finalizing_max"),
-                           ("global_finalizing_max", "global_active_max")):
-            for value in (0.5, 0.0, False, "0"):
-                for other_bound in (None, 0, 1):
-                    with self.subTest(key=key, value=value, other=other_bound):
-                        options = {key: value}
-                        if other_bound is not None:
-                            options[other] = other_bound
-                        result = self.run_health(options)
-                        self.assertEqual(result["status"], "fail", result["reason"])
-                        self.assertIn(f"{key.removesuffix('_max')}=1 > 0", result["reason"])
-            for value in (0, 1, 1.5):
-                result = self.run_health({key: value, other: 0})
-                self.assertEqual(result["status"], "pass", result["reason"])
-                observed = result["health_assertions"][0]
-                self.assertEqual((observed["global_active"], observed["global_finalizing"]), (1, 1))
+    def test_obsolete_global_options_rejected_by_schema(self):
+        for key in ("global_active_max", "global_finalizing_max", "require_status", "allowed_degraded_reasons",
+                    "forbid_degraded_reasons"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "unsupported assert_health options"):
+                driver.validate_scenario_schema({"steps": [{"assert_health": {key: 0}}]})
 
 
 class E35CurrentRunContract(unittest.TestCase):
@@ -1841,23 +1816,21 @@ class HerdrHealthAssertions(unittest.TestCase):
     def fixture(self):
         return {'status': 'healthy', 'fully_recovered': True, 'degraded_reasons': [], 'herdr': {'admission': 'open', 'restart_required': False,
                 'configured_channels': ['41'], 'channel_endpoints': {'41': 'test'}, 'endpoints': {'test': {'local': True}},
-                'input_holds': 0, 'reconnect': {'channels': 1, 'published': 1,
+                'reconnect': {'channels': 1, 'published': 1,
                 'withheld': 0, 'unknown': 0, 'pending': 0}}}
 
     def row(self):
         return {'other_input_holds': [], 'executions': [{'channel': '41', 'provider': 'claude', 'state': 'bound',
                  'pane': 'provider_running', 'launch_evidence': 'recorded', 'nonce': 'one', 'input_hold': None}]}
 
-    def test_ready_and_clean_and_published(self):
+    def test_ready_and_published(self):
         from tui_relay import herdr
-        block = herdr.ready(self.fixture(), endpoint='test', channel='41')
-        herdr.clean_turn(block)
-        self.assertEqual(herdr.published_row(block, self.row(), channel='41', provider='claude')['nonce'], 'one')
+        herdr.ready(self.fixture(), endpoint='test', channel='41')
+        self.assertEqual(herdr.current_row(self.row(), channel='41', provider='claude')['nonce'], 'one')
 
     def test_preflight_fails_closed(self):
         from tui_relay import herdr
-        for key, value in [('admission', 'stopped(env)'), ('restart_required', True),
-                           ('restart_required', None), ('configured_channels', ['42']),
+        for key, value in [('admission', 'stopped(env)'), ('configured_channels', ['42']),
                            ('endpoints', {'other': {'local': True}}), ('endpoints', None),
                            ('channel_endpoints', None), ('channel_endpoints', {}),
                            ('channel_endpoints', {'41': []}), ('channel_endpoints', {'41': 'unknown'})]:
@@ -1868,33 +1841,25 @@ class HerdrHealthAssertions(unittest.TestCase):
         with self.assertRaises(assertions.AssertionError):
             herdr.ready({}, endpoint='test', channel='41')
 
-    def test_input_holds_unknown_is_not_zero(self):
+    def test_missing_cli_hold_is_not_proof_of_a_clean_target(self):
         from tui_relay import herdr
-        for value in (None, False, '0', 'unreadable', 'not_counted_yet', 1, -1):
-            with self.subTest(value=value), self.assertRaises(assertions.AssertionError):
-                herdr.clean_turn({'input_holds': value})
+        status = self.row()
+        del status['executions'][0]['input_hold']
+        with self.assertRaisesRegex(assertions.AssertionError, 'incomplete'):
+            herdr.current_row(status, channel='41', provider='claude', cold=True)
 
     def test_restart_counts_do_not_prove_target_row_alone(self):
         from tui_relay import herdr
         for status in ({}, {'executions': []}, {'executions': self.row()['executions'] * 2}):
             with self.assertRaises(assertions.AssertionError):
-                herdr.published_row(self.fixture()['herdr'], status, channel='41', provider='claude')
+                herdr.current_row(status, channel='41', provider='claude')
         for key, value in [('channel', '42'), ('provider', 'codex'), ('state', 'pending'),
                            ('pane', 'root_replaced'), ('pane', 'unreadable'), ('launch_evidence', 'none'),
                            ('input_hold', {}), ('nonce', '')]:
             status = self.row()
             status['executions'][0][key] = value
             with self.subTest(key=key), self.assertRaises(assertions.AssertionError):
-                herdr.published_row(self.fixture()['herdr'], status, channel='41', provider='claude')
-
-    def test_restart_rejects_incomplete_or_ambiguous_aggregate(self):
-        from tui_relay import herdr
-        for key, value in [('withheld', 1), ('unknown', 1), ('pending', 1), ('published', 0),
-                           ('published', True), ('channels', 2), ('unknown', None)]:
-            block = self.fixture()['herdr']
-            block['reconnect'][key] = value
-            with self.subTest(key=key), self.assertRaises(assertions.AssertionError):
-                herdr.published_row(block, self.row(), channel='41', provider='claude')
+                herdr.current_row(status, channel='41', provider='claude')
 
     def test_mixed_endpoints_accept_only_the_channels_own_local_binding(self):
         from tui_relay import herdr
@@ -1923,7 +1888,7 @@ class HerdrHealthAssertions(unittest.TestCase):
                          herdr_endpoint='test', herdr_status_bin='/test/agentdesk')
         with patch.object(driver, '_read_api_json', return_value=(200, self.fixture())) as health, \
              patch.object(herdr.subprocess, 'run', return_value=Namespace(stdout=json.dumps(self.row()))) as status:
-            result = herdr.observe(driver, args, reconnected=True)
+            result = herdr.observe(driver, args)
         health.assert_called_once_with(args.base_url, '/api/health/detail', timeout=5)
         status.assert_called_once_with(['/test/agentdesk', 'herdr', 'status'], capture_output=True, text=True, check=True, timeout=30)
         self.assertEqual(result['row']['nonce'], 'one')

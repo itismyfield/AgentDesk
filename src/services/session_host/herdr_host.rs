@@ -34,13 +34,8 @@ pub(super) fn typed_key_name(key: super::HostKey) -> &'static str {
     match key {
         HostKey::Enter => "enter",
         HostKey::Escape => "esc",
+        HostKey::CtrlS => "ctrl+s",
         HostKey::CtrlU => "ctrl+u",
-        HostKey::CtrlE => "ctrl+e",
-        HostKey::Left => "left",
-        HostKey::Right => "right",
-        HostKey::Up => "up",
-        HostKey::Down => "down",
-        HostKey::Backspace => "backspace",
     }
 }
 
@@ -315,13 +310,9 @@ fn idle_workspace_panes<'a>(
         .collect();
     (!panes.is_empty()
         && panes.len() == workspace.pane_count as usize
-        && panes.iter().all(|pane| {
-            !request.current.iter().any(|(id, _)| id == &pane.pane_id)
-                && matches!(
-                    pane.agent_status.as_deref(),
-                    Some("idle" | "done" | "unknown")
-                )
-        }))
+        && panes
+            .iter()
+            .all(|pane| !request.current.iter().any(|(id, _)| id == &pane.pane_id)))
     .then_some(panes)
 }
 

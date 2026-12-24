@@ -109,6 +109,8 @@ pub(in crate::services::discord::router) fn acp_child(
         .collect::<Vec<_>>()
         .join(&tool);
     if !reply.is_empty() {
+        reply.insert_str(0, &line(json!({"sessionUpdate":"config_option_update","configOptions":[
+            {"id":"model","type":"select","currentValue":"agy-fixture","options":[{"value":"agy-fixture"}]}]})));
         let done = json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn","usage":{
             "inputTokens":20,"cachedReadTokens":3,"cachedWriteTokens":2,"outputTokens":7,"totalTokens":27}}});
         reply.push_str(&format!("{done}\n"));
@@ -144,13 +146,13 @@ pub(in crate::services::discord::router) async fn steer_bot(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     id: u64,
-) {
+) -> Box<serenity::Message> {
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     let mock = discord_mock::DiscordMockState::new();
     mock.allow_guild_channel(channel.get(), "agy-fixture");
     let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
-    let mut bot = message(channel.get(), "bot update", 0);
+    let mut bot = Box::new(message(channel.get(), "bot update", 0));
     bot.id = MessageId::new(id);
     bot.author.bot = true;
     let input = live(&bot, &[]);
@@ -166,4 +168,5 @@ pub(in crate::services::discord::router) async fn steer_bot(
     assert!(snapshot.intervention_queue.is_empty());
     assert!(mock.written_texts().is_empty());
     server.abort();
+    bot
 }

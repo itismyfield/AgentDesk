@@ -1162,6 +1162,7 @@ mod tests {
             discord_thread_id: None,
             timeout_secs: None,
             lease_expires_at: Utc::now(),
+            screen_generation: None,
         };
 
         let message = run_js_action_section(
@@ -1197,6 +1198,7 @@ mod tests {
             discord_thread_id: None,
             timeout_secs: None,
             lease_expires_at: Utc::now(),
+            screen_generation: None,
         };
         let checkpoint = json!({
             "candidates": {
@@ -1233,6 +1235,7 @@ mod tests {
             discord_thread_id: None,
             timeout_secs: None,
             lease_expires_at: Utc::now(),
+            screen_generation: None,
         };
 
         let message = run_started_section(&claimed);

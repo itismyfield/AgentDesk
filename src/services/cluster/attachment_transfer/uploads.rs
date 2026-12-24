@@ -1,9 +1,5 @@
-//! Durable references survive queue merge, requeue, and process restart.
-//! Legacy local records retain their JSON string representation.
 use serde::{Deserialize, Serialize};
 
-/// The message a bundle belongs to. Every field is compared, so a bundle can
-/// never be consumed against another bot, channel, or message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentMessageIdentity {
     pub provider: String,

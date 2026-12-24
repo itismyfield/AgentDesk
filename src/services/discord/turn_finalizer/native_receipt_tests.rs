@@ -955,12 +955,6 @@ async fn receipt_pane(
         .bind(&key).bind(&shared.token_hash).bind(CHANNEL.to_string()).bind(test_support::wire(&record)).execute(pool).await.unwrap();
     rig.run_provider(&launch.path, false);
     rig.show_panes(&[PANE]);
-    let screen = Path::new(crate::runtime_layout::REPO_ROOT)
-        .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt");
-    rig.answer("pane.read", json!({"type":"pane_read","read":{
-        "pane_id":PANE, "source":"recent_unwrapped","text":std::fs::read_to_string(screen).unwrap(),
-        "revision":1,"truncated":false
-    }}));
     for (ext, value) in [("host_kind", "herdr"), ("spawn_nonce", nonce.as_str())] {
         let marker = crate::services::session_host::session_temp_path(&logical, ext);
         std::fs::write(marker, value).unwrap();
@@ -1505,6 +1499,7 @@ fn codex_rollout(f: &Fixture) -> (u64, u64) {
         json!({"type":"session_meta","payload":{"id":source.session_id}}),
         json!({"type":"event_msg","timestamp":"2026-12-05T03:00:00.250Z",
             "payload":{"type":"task_started","turn_id":"one"}}),
+        json!({"type":"turn_context","payload":{"turn_id":"one","model":"gpt-native"}}),
     ] {
         writeln!(file, "{row}").unwrap();
     }
@@ -1662,8 +1657,8 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
         .await
         .unwrap();
     let saved = receipts(&pool, turn).await;
-    let answers = sqlx::query_as::<_, (String, Value)>(
-        "SELECT assistant_message, events_json->0 FROM session_transcripts WHERE turn_id = $1",
+    let answers = sqlx::query_as::<_, (String, Value, Value)>(
+        "SELECT assistant_message, events_json->0, jsonb_path_query_array(events_json, '$[*].model') FROM session_transcripts WHERE turn_id = $1",
     )
     .bind(turn_id)
     .fetch_all(&pool)
@@ -1685,7 +1680,7 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
     assert_eq!(
         (answers, selector),
         (
-            vec![("codex answer".to_owned(), span)],
+            vec![("codex answer".to_owned(), span, json!(["gpt-native"]))],
             Some(source.session_id.clone())
         )
     );
