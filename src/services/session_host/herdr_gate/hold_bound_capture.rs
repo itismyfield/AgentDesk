@@ -332,9 +332,10 @@ mod tests {
     #[test]
     fn an_idle_codex_session_expires_beside_resident_children_and_any_screen() {
         let rig = HerdrRig::start();
-        let _registry = rig.registry_on_this_thread();
+        let registry = rig.registry_on_this_thread();
         let idle = rig.idle_codex();
         let target = herdr_registry::registry().target(&idle.row).unwrap();
+        drop(registry);
         rig.provider_seen(&idle.context, true);
         rig.foreground(&[PROVIDER, 30]);
         rig.show_text("• Working (1s • esc to interrupt)");

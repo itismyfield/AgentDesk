@@ -789,6 +789,9 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                     sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE id = $1")
                         .bind(id).bind(wire(&rebound)).execute(&pool).await.unwrap();
                     crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert!(tui_prompt_dedupe::clear_tmux_runtime_binding(logical));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
                     assert_eq!(read_row().await.unwrap(), preserved());
                     assert_eq!(closes(), 0);
                     pool.close().await;

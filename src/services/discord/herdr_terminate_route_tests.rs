@@ -555,15 +555,18 @@ fn idle_cleanup_defers_same_refusal_but_rechecks_replacement_pg() {
             .iter()
             .map(|event| {
                 assert_eq!(event["result"], "refused");
-                assert_eq!(event["detail"], "idle_threshold_not_met");
-                event["execution_nonce"].as_str()
+                (
+                    event["execution_nonce"].as_str().unwrap(),
+                    event["detail"].as_str().unwrap(),
+                )
             })
             .collect();
         assert_eq!(
             refusals,
             [
-                "81280600000000000000000000000001",
-                "81280600000000000000000000000002"
+                ("81280600000000000000000000000001", "idle_threshold_not_met"),
+                ("81280600000000000000000000000002", "idle_threshold_not_met"),
+                ("81280600000000000000000000000002", "binding_unavailable"),
             ]
         );
     }
