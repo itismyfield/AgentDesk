@@ -2436,3 +2436,37 @@ agentdesk::e2e smoke_test::fake_discord::fake_discord_codex_approve_consent_afte
 agentdesk::e2e smoke_test::fake_discord::fake_discord_codex_blank_pane_retains_unsent_input_pg | removed | #8081: Renamed to fake_discord_codex_blank_pane_takes_the_next_input_pg. 빈 화면이 입력을 막던 규칙을 삭제해 결과를 반대로 확인한다.
 agentdesk::e2e smoke_test::fake_discord::fake_discord_codex_consent_after_restart_pg | removed | #10202 N-SH1: 승인·거절 버튼의 restart 후 적용/held 입력 해제 전용 E2E 삭제. 일반 provider restart·전달 E2E 유지.
 agentdesk::e2e smoke_test::fake_discord::fake_discord_herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs_pg | removed | #8081: Renamed to fake_discord_herdr_restart_mid_turn_joins_each_input_once_pg. Claude는 진행 중 턴에 바로 들어가므로 재시작 앞뒤의 두 입력이 각각 한 번 합류하는지 확인한다.
+adk-discord services::discord::placeholder_controller::edit_retry_tests::cancelled_edit_releases_incarnation_mutex_without_claiming_wire_result | removed | #9307: 대기 카드 컨트롤러의 잠금을 삭제했다. 메시지 수정 재시도 시험은 유지한다.
+adk-discord services::discord::queue_overflow_dlq::tests::placeholder_backed_overflow_is_excluded_from_the_orphan_notice | removed | #9307: 카드가 있는 입력만 넘침 안내에서 빼던 분기를 삭제했다. 안내 자체의 시험은 유지한다.
+adk-discord services::discord::queue_reactions::queue_status_presentation::tests::queued_user_messages_never_render_status_cards | removed | #9307: 항상 거짓이던 카드 표시 함수를 삭제했다.
+adk-discord services::discord::queued_placeholder_cluster_characterization_tests::insert_remove_queued_placeholder_round_trip_with_sidecar | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+adk-discord services::discord::queued_placeholder_cluster_characterization_tests::queue_exit_placeholder_clears_round_trip_with_sidecar | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+adk-discord services::discord::queued_placeholder_cluster_characterization_tests::queued_placeholder_still_owned_branches | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+adk-discord services::discord::queued_placeholder_cluster_characterization_tests::queued_placeholders_persist_lock_identity | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+adk-discord services::discord::queued_placeholders_store::tests::placeholder_snapshots_match_and_malformed_or_empty_files_are_removed | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+adk-discord services::discord::queued_placeholders_store::tests::shared_async_accessory_writes_through_card_and_pending_clear_files | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::dl_recovery_engine_test_host::queued_card_gate_tests::t1_exit_body_failure_table_parks_only_on_double_failure | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::dl_recovery_engine_test_host::queued_card_gate_tests::t1_t1b_t2_t5_t8_queue_exit_verdicts_over_the_whole_queue | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::dl_recovery_engine_test_host::queued_card_gate_tests::t2_parked_row_is_deleted_by_the_next_pending_drain | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::dl_recovery_engine_test_host::queued_card_gate_tests::t2b_recipient_preference_is_a_hop_optimisation_not_a_safety_property | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::dl_recovery_engine_test_host::queued_card_gate_tests::t2b_retry_deleter_treats_unknown_message_as_cleared | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::dl_recovery_engine_test_host::queued_card_gate_tests::t3_dequeued_card_goes_to_the_cardless_survivor_not_the_carded_newest | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::dl_recovery_engine_test_host::queued_card_gate_tests::t4_merged_drain_releases_only_when_every_survivor_still_holds_a_card | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::dl_recovery_engine_test_host::queued_card_gate_tests::t6_bootstrap_stale_card_is_rekeyed_not_deleted_when_a_live_entry_is_cardless | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::dl_recovery_engine_test_host::queued_card_gate_tests::t9_t10a_t10b_gated_helpers_wait_for_the_persist_lock | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::dl_recovery_engine_test_host::queued_card_gate_unanswered_tests::an_unanswered_mailbox_keeps_queued_cards_and_an_answered_empty_one_releases_them | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::runtime_bootstrap::bootstrap_tests::delete_stale_queued_placeholder_cards_with_deletes_only_supplied_stale_cards | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::runtime_bootstrap::bootstrap_tests::filter_restored_queued_placeholders_preserves_live_and_reports_stale | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::runtime_bootstrap::queued_placeholders::scoped_recovery_tests::s3act_b1_checked_reads_distinguish_absence_from_corruption | removed | #9307: queued_recovery::scoped_recovery_tests로 옮기고 카드 저장 파일 단언만 뺐다. 큐·표식 읽기 단언은 유지한다.
+agentdesk services::discord::runtime_bootstrap::queued_placeholders::scoped_recovery_tests::s3act_b1_scoped_readers_preserve_foreign_files_and_mailboxes | removed | #9307: queued_recovery::scoped_recovery_tests로 옮기고 카드 저장 파일 단언만 뺐다. 큐·표식 읽기 단언은 유지한다.
+agentdesk services::discord::runtime_bootstrap::queued_placeholders::tests::n3bc_tests::stale_cleanup_unprotected_success_and_error_keep_existing_detach_policy | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::runtime_bootstrap::queued_placeholders::tests::restore_rows_and_cleanup_preserve_current_owners | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::runtime_bootstrap::queued_placeholders::tests::restore_waits_for_channel_lock_and_keeps_other_channel | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::runtime_bootstrap::queued_recovery::held::tests::a_cleared_held_queue_settles_and_cleans_its_card | removed | #9307: Renamed to a_cleared_held_queue_settles_without_its_input. 카드 대신 대기 입력의 보존과 실행 상태를 확인한다.
+agentdesk services::discord::runtime_bootstrap::queued_recovery::held::tests::a_failed_merge_installs_its_rows_before_a_live_handoff_can_save | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::runtime_bootstrap::queued_recovery::held::tests::a_healed_held_queue_settles_and_keeps_its_card | removed | #9307: Renamed to a_healed_held_queue_settles_with_its_input_once. 카드 대신 대기 입력의 보존과 실행 상태를 확인한다.
+agentdesk services::discord::runtime_bootstrap::queued_recovery::held::tests::an_orphaned_reservation_with_its_marker_settles_with_the_card_kept | removed | #9307: Renamed to an_orphaned_reservation_with_its_marker_settles_with_its_input_queued. 카드 대신 대기 입력의 보존과 실행 상태를 확인한다.
+agentdesk services::discord::runtime_bootstrap::queued_recovery::held::tests::an_orphaned_reservation_without_a_marker_settles_with_the_card_cleaned | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::runtime_bootstrap::queued_recovery::held::tests::held_rows_survive_another_save_and_a_restart_judges_them_again | removed | #9307: Renamed to a_torn_queue_is_held_with_its_input_and_a_restart_restores_it. 카드 대신 대기 입력의 보존과 실행 상태를 확인한다.
+agentdesk services::discord::runtime_bootstrap::queued_recovery::held::tests::uninstalled_restored_cards_reach_cleanup_and_a_live_owner_keeps_its_card | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::runtime_bootstrap::spawns::tests::t4_retry_interval_parse_contract | removed | #9307: 대기 카드 삭제 재시도 주기 설정을 없앴다.

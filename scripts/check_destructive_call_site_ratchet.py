@@ -96,19 +96,12 @@ ending in a raw Discord message delete spelling (``delete_message``,
 ``delete_channel_message``, ``delete_rollback_channel_message``) or edit spelling
 (``edit_message``, ``edit_channel_message``, ``edit_outbound_message``,
 ``edit_outbound_message_classified``) followed by ``(``. Definitions count too.
-A queued placeholder card may only be destroyed through ``queued_card_gate``'s
-teardown token, and that gate file is itself pinned here, so a new raw call in any
-file needs a reviewed baseline diff. ``placeholder_controller.rs`` must not call
-``.detach_by_message(`` at all (comments aside, tests included); that check has no
-baseline, fails whatever the map says, and fails when that file is missing. Limits:
-a count-preserving move inside one file (a raw call relocated into a gated region
-while another leaves), a removed gate call that is not replaced by a raw spelling,
-and calls through aliases, re-exports or other wrappers stay unseen.
+Limits: a count-preserving move inside one file and calls through aliases, re-exports or
+other wrappers stay unseen.
 
 ``--check`` rejects growth in an existing file, every UNLISTED file, any
-host_terminate spelling outside its declared sites, any identity/delivery pairing
-mismatch, and any controller ``detach_by_message`` call.  A decrease is allowed for
-growth: this is a no-growth ratchet.  For an intentional change, run
+host_terminate spelling outside its declared sites, and any identity/delivery pairing
+mismatch.  A decrease is allowed for growth: this is a no-growth ratchet.  For an intentional change, run
 ``--write-baseline`` and review the JSON diff in the same commit.
 
 Unchanged canonical snapshots retain their measurement SHA, so regeneration
@@ -219,9 +212,6 @@ DISCORD_MESSAGE_EDIT_PATTERN = re.compile(
     r"\w*(?:edit_message|edit_channel_message|edit_outbound_message"
     r"|edit_outbound_message_classified)\s*\("
 )
-# Queued cards leave the controller only through the queued-card gate's teardown.
-CONTROLLER_PATH = "src/services/discord/placeholder_controller.rs"
-CONTROLLER_DETACH_PATTERN = re.compile(r"\.\s*detach_by_message\s*\(")
 HOST_TERMINATE_OWNER = "src/services/termination_audit/host_terminate.rs"
 # Fixed model, judged leaf and test spellings need no baseline growth;
 # any additional spelling still exceeds a measured per-file ceiling.
@@ -779,25 +769,6 @@ def owner_only_errors(
     return errors
 
 
-def controller_detach_errors(repo_root: Path) -> list[str]:
-    """``placeholder_controller.rs`` calls no ``.detach_by_message(``; no baseline relaxes it."""
-    path = Path(repo_root) / CONTROLLER_PATH
-    if not path.is_file():
-        # A moved controller would otherwise lift this check silently.
-        return [
-            f"discord_message_ops: {CONTROLLER_PATH} is missing; "
-            "point CONTROLLER_PATH at the moved controller"
-        ]
-    stripped = _stripped_text(path.read_text(encoding="utf-8"))
-    found = len(CONTROLLER_DETACH_PATTERN.findall(stripped))
-    if not found:
-        return []
-    return [
-        f"discord_message_ops: {CONTROLLER_PATH} calls .detach_by_message( {found}x; "
-        "queued cards detach only through queued_card_gate's teardown token"
-    ]
-
-
 def _snapshot(
     counts: Mapping[str, Mapping[str, int]],
     registry_subcounts: Mapping[str, int],
@@ -848,8 +819,7 @@ def _snapshot(
                     "Production identifiers ending in delete_message, "
                     "delete_channel_message or delete_rollback_channel_message "
                     "followed by '('; test files and cfg(test) code are excluded. "
-                    "Queued cards are destroyed only through queued_card_gate.rs, "
-                    "which is listed here too. See the module docstring for limits."
+                    "See the module docstring for limits."
                 ),
                 "files": dict(sorted(counts["discord_message_delete"].items())),
             },
@@ -953,7 +923,6 @@ def main(argv: Sequence[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
             + managed_tmux_kill_errors(counts)
             + owner_only_errors(counts, baseline)
             + pairing_errors(counts)
-            + controller_detach_errors(root)
         )
     except Exception as exc:
         print(f"FAIL: destructive call-site ratchet: {type(exc).__name__}: {exc}", file=sys.stderr)

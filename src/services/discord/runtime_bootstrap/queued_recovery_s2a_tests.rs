@@ -53,8 +53,7 @@ fn s2a_actual_boot_reports_quarantined_channels_with_no_restorable_queue() {
     let http = Arc::new(serenity::Http::new("Bot test-token"));
     tracing::subscriber::with_default(subscriber, || {
         runtime.block_on(async {
-            let stale_cards = restore_queued_work(&http, &shared, &provider).await;
-            assert!(stale_cards.is_empty());
+            restore_queued_work(&http, &shared, &provider).await;
             assert!(shared.mailboxes.snapshot_all().await.is_empty());
         });
     });
@@ -484,11 +483,7 @@ async fn queued_recovery_legacy_preserves_fifo() {
     )
     .unwrap();
     let http = Arc::new(serenity::Http::new("Bot test-token"));
-    let result = restore_queued_work(&http, &shared, &provider).await;
-    assert!(
-        result.is_empty(),
-        "legacy_startup_junction_keeps_stale_card_result_contract"
-    );
+    restore_queued_work(&http, &shared, &provider).await;
     let live = shared
         .mailbox(ChannelId::new(channel))
         .try_snapshot()

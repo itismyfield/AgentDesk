@@ -26,7 +26,6 @@ mod o_writer_host;
 mod orphan_recovery;
 mod owner_cleanup;
 pub(super) mod owner_execution;
-mod queued_placeholders;
 mod queued_recovery;
 
 #[cfg(all(test, unix))]
@@ -34,7 +33,7 @@ pub(in crate::services::discord) async fn restore_queued_and_inflight_for_tests(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-) -> Vec<(ChannelId, MessageId, MessageId)> {
+) {
     queued_recovery::restore_queued_work(http, shared, provider).await
 }
 
@@ -60,11 +59,6 @@ pub(crate) use self::gateway_lease::{GatewayReleaseError, request_gateway_releas
 use self::gateway_lease_recovery::spawn_standby_gateway_retry;
 use self::gateway_runtime::run_bot_start_gateway_runtime;
 use self::intake::run_bot_maybe_spawn_intake_worker;
-#[allow(unused_imports)]
-pub(in crate::services::discord) use self::queued_placeholders::{
-    FilteredQueuedPlaceholders, StalePlaceholderDeleter, delete_stale_queued_placeholder_cards,
-    delete_stale_queued_placeholder_cards_with, filter_restored_queued_placeholders,
-};
 pub(in crate::services::discord) use self::restored_state::{
     restore_model_overrides, restored_model_overrides,
 };
@@ -458,45 +452,12 @@ pub(in crate::services::discord) async fn register_standby_and_settle_reconcile(
 #[cfg(test)]
 mod bootstrap_tests {
     use super::*;
-    use std::collections::{HashMap, HashSet, VecDeque};
 
     fn sorted_channel_ids(channels: Vec<ChannelId>) -> Vec<u64> {
         channels
             .into_iter()
             .map(|channel_id| channel_id.get())
             .collect()
-    }
-
-    fn sorted_placeholder_pairs(
-        pairs: Vec<((ChannelId, MessageId), MessageId)>,
-    ) -> Vec<(u64, u64, u64)> {
-        let mut pairs: Vec<(u64, u64, u64)> = pairs
-            .into_iter()
-            .map(|((channel_id, user_msg_id), placeholder_msg_id)| {
-                (
-                    channel_id.get(),
-                    user_msg_id.get(),
-                    placeholder_msg_id.get(),
-                )
-            })
-            .collect();
-        pairs.sort_unstable();
-        pairs
-    }
-
-    fn sorted_stale_cards(cards: Vec<(ChannelId, MessageId, MessageId)>) -> Vec<(u64, u64, u64)> {
-        let mut cards: Vec<(u64, u64, u64)> = cards
-            .into_iter()
-            .map(|(channel_id, user_msg_id, placeholder_msg_id)| {
-                (
-                    channel_id.get(),
-                    user_msg_id.get(),
-                    placeholder_msg_id.get(),
-                )
-            })
-            .collect();
-        cards.sort_unstable();
-        cards
     }
 
     #[test]
@@ -595,39 +556,6 @@ mod bootstrap_tests {
     }
 
     #[test]
-    fn filter_restored_queued_placeholders_preserves_live_and_reports_stale() {
-        let channel_live = ChannelId::new(10);
-        let channel_stale = ChannelId::new(20);
-        let mut loaded = HashMap::new();
-        loaded.insert((channel_live, MessageId::new(100)), MessageId::new(1_000));
-        loaded.insert((channel_live, MessageId::new(101)), MessageId::new(1_001));
-        loaded.insert((channel_stale, MessageId::new(200)), MessageId::new(2_000));
-
-        let mut live_queue_ids = HashMap::new();
-        live_queue_ids.insert(channel_live, HashSet::from([100_u64]));
-
-        let outcome = filter_restored_queued_placeholders(loaded, &live_queue_ids);
-
-        assert_eq!(outcome.stale_count, 2);
-        assert_eq!(
-            outcome
-                .channels_with_stale
-                .iter()
-                .map(|channel_id| channel_id.get())
-                .collect::<HashSet<_>>(),
-            HashSet::from([10, 20])
-        );
-        assert_eq!(
-            sorted_placeholder_pairs(outcome.live),
-            vec![(10, 100, 1_000)]
-        );
-        assert_eq!(
-            sorted_stale_cards(outcome.stale_cards),
-            vec![(10, 101, 1_001), (20, 200, 2_000)]
-        );
-    }
-
-    #[test]
     fn reaction_status_removal_cannot_cancel_gateway_contract() {
         let intents = discord_gateway_intents();
         assert!(
@@ -644,80 +572,6 @@ mod bootstrap_tests {
             | serenity::GatewayIntents::DIRECT_MESSAGES
             | serenity::GatewayIntents::MESSAGE_CONTENT;
         assert_eq!(intents, expected);
-    }
-
-    struct RecordingStalePlaceholderDeleter {
-        calls: std::sync::Mutex<Vec<(u64, u64)>>,
-        results: std::sync::Mutex<VecDeque<Result<(), String>>>,
-    }
-
-    impl RecordingStalePlaceholderDeleter {
-        fn new(results: impl IntoIterator<Item = Result<(), String>>) -> Self {
-            Self {
-                calls: std::sync::Mutex::new(Vec::new()),
-                results: std::sync::Mutex::new(results.into_iter().collect()),
-            }
-        }
-
-        fn calls(&self) -> Vec<(u64, u64)> {
-            self.calls
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .clone()
-        }
-    }
-
-    impl StalePlaceholderDeleter for RecordingStalePlaceholderDeleter {
-        fn delete<'a>(
-            &'a self,
-            channel_id: ChannelId,
-            placeholder_msg_id: MessageId,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
-        {
-            Box::pin(async move {
-                self.calls
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .push((channel_id.get(), placeholder_msg_id.get()));
-                self.results
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .pop_front()
-                    .unwrap_or(Ok(()))
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn delete_stale_queued_placeholder_cards_with_deletes_only_supplied_stale_cards() {
-        // #5035: the helper re-gates each card. Neither channel has a mailbox,
-        // so both queues are empty and every card is released — the original
-        // per-card assertions are unchanged.
-        let shared = make_shared_data_for_tests();
-        let deleter = RecordingStalePlaceholderDeleter::new([Ok(()), Err("gone".to_string())]);
-        let stale_cards = vec![
-            (
-                ChannelId::new(10),
-                MessageId::new(100),
-                MessageId::new(1_000),
-            ),
-            (
-                ChannelId::new(20),
-                MessageId::new(200),
-                MessageId::new(2_000),
-            ),
-        ];
-
-        delete_stale_queued_placeholder_cards_with(&deleter, &shared, &stale_cards).await;
-
-        assert_eq!(deleter.calls(), vec![(10, 1_000), (20, 2_000)]);
-
-        let empty_deleter = RecordingStalePlaceholderDeleter::new([]);
-        delete_stale_queued_placeholder_cards_with(&empty_deleter, &shared, &[]).await;
-        assert!(
-            empty_deleter.calls().is_empty(),
-            "empty stale-card input must preserve all visible cards"
-        );
     }
 
     #[tokio::test(flavor = "current_thread", start_paused = false)]
@@ -860,8 +714,8 @@ mod restart_lifecycle_characterization_tests {
     //! #3038 S3-0 — characterization tests for the restart-lifecycle cluster
     //! (cluster E) BEFORE the thirteen fields are lifted into
     //! `shared_state::RestartLifecycle`. The same tests passing unchanged
-    //! after the move is the behaviour-equivalence proof (the S1
-    //! `QueuedPlaceholderState` / S2 `SessionOverrideState` characterization
+    //! after the move is the behaviour-equivalence proof (the S2
+    //! `SessionOverrideState` characterization
     //! standard, #3294/#3295 lineage).
     //!
     //! The tests never read `SharedData` fields. State is observed through

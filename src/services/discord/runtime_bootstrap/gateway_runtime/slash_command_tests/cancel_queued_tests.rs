@@ -515,23 +515,6 @@ fn cancel_queued_t7_clear_retained_is_durable_quiet_and_preserves_evidence() {
         let data = authorized().await;
         let (handle, path) = seeded(&data).await;
         let before = snapshot(&handle).await;
-        let card = serenity::MessageId::new(7678007);
-        let legacy_card = serenity::MessageId::new(7678008);
-        rig.mock.seed_message(card.get(), "📬 메시지 대기 중");
-        rig.mock.seed_message(
-            legacy_card.get(),
-            "🚫 **큐에서 제거됨** — 사용자 취소로 처리되지 않습니다.",
-        );
-        let lock = data.shared.queued_placeholders_persist_lock(channel());
-        let guard = lock.lock().await;
-        data.shared
-            .insert_queued_placeholder_locked(channel(), serenity::MessageId::new(E), card);
-        data.shared.insert_queued_placeholder_locked(
-            channel(),
-            serenity::MessageId::new(D),
-            legacy_card,
-        );
-        drop(guard);
         let result = rig.invoke_cancel(&data, None).await;
         let reply = content(&result);
         assert!(
@@ -539,29 +522,6 @@ fn cancel_queued_t7_clear_retained_is_durable_quiet_and_preserves_evidence() {
             "{result}"
         );
         assert!(reply.contains("불확정"), "{reply}");
-        {
-            let edits = rig.edits.lock().unwrap();
-            let (_, body) = edits
-                .iter()
-                .find(|(uri, _)| uri.ends_with(&format!("/messages/{card}")))
-                .expect("the Unconfirmed input's placeholder must be edited");
-            let body = body["content"].as_str().unwrap();
-            assert!(
-                body.contains("사용자 요청으로 대기 목록에서 제외했습니다."),
-                "{body}"
-            );
-            assert!(!body.contains("처리되지 않습니다"), "{body}");
-            assert!(
-                edits.iter().any(
-                    |(uri, body)| uri.ends_with(&format!("/messages/{legacy_card}"))
-                        && body["content"]
-                            .as_str()
-                            .unwrap()
-                            .contains("사용자 요청으로 대기 목록에서 제외했습니다.")
-                ),
-                "legacy card must still be cleared"
-            );
-        }
         let state = snapshot(&handle).await;
         assert_eq!(ids(&state), [A]);
         assert_eq!(state["head_injection"], before["head_injection"]);

@@ -541,7 +541,7 @@ I-set은 A~G 전환 뒤 old 이름의 잔여 재수출/상위 import만 정리�
 | `src/services/discord/router/herdr_consent.rs` | `run:94` (95); `recover:388` (389) | C2 보류 |
 | `src/services/discord/router/herdr_consent/startup.rs` | `restore:91` (92); `restore_excluding:99` (100); `restore_only:131` (132) | P → P2-G |
 | `src/services/discord/runtime_bootstrap.rs` | `restore_queued_and_inflight_for_tests:26` (27) [T] | T |
-| `src/services/discord/runtime_bootstrap/queued_placeholders.rs` | `delete_stale_queued_placeholder_cards:103` (104) | A |
+| [대기 카드 정리 (#9307에서 삭제)](https://github.com/itismyfield/AgentDesk/blob/a8b5e3eba649890c3ed2dd6fc12980c2d348352d/src/services/discord/runtime_bootstrap/queued_placeholders.rs#L103) | `delete_stale_queued_placeholder_cards:103` (104) | A |
 | `src/services/discord/runtime_bootstrap/queued_recovery.rs` | `restore_queued_and_inflight_work:26` (27); `restore_and_hold:57` (58) | P → P2-G |
 | [조사 당시의 부팅 큐 초안 복구 시험 (#9791에서 삭제)](https://github.com/itismyfield/AgentDesk/blob/d40c06eb47a358373a740b8596144640a3b8ba63/src/services/discord/runtime_bootstrap/queued_recovery_draft_tests.rs#L383-L461) | `run:383` (384) [T]; `catch_up_missed_messages:401` (402) [T]; `delete_stale_queued_placeholder_cards:418` (419) [T]; `flush_restart_reports:436` (436) [T]; `restore_queued_and_inflight_work:442` (443) [T]; `restore_tmux_watchers:461` (461) [T] | T |
 | `src/services/discord/runtime_bootstrap/queued_recovery_held.rs` | `spawn_retries:109` (110) | P → P2-G |
@@ -638,7 +638,7 @@ main에서 이미 충족된 부분은 다시 만들지 않는다. **d40c06eb47**
 
 행동 변경이 없는 이전이라도 ID/옵션/closure wiring을 실제로 틀리게 만드는 뮤턴트는 유효하다. 같은 Arc 대신 새 registry 생성, nonce 옵션 누락, reference+nonce→nonce 단독 dispatch, UTF16→bytes, rollback 실패→성공, partial continuation→Edited, deferred fallback을 권한 재검증 전에 실행하는 변이를 각각 해당 대상 시험에서 RED로 확인하고 원복 SHA256를 남긴다. 재현 가능한 기존 결함을 수정하게 되면 별도 RED→GREEN→원인 제거 뮤턴트 RED가 필요하며 문서만으로 수정됐다고 하지 않는다.
 
-기존 결함을 넓히지 않는 범위: nonce 미지원 client default(`src/domain/outbound/port.rs:106`), fake delete default Ok(`src/services/discord/gateway.rs:156`), bounded flush timeout, transitional SDK ID map, provider당 bot 배치 관계는 이번에 강한 보장으로 바꾸지 않는다. 신규 Slack delivery의 exactly-once/ledger 보장은 아직 설계하지 않았으며 지금 nonce를 일반 멱등 보장으로 이름만 바꾸지 않는다.
+기존 결함을 넓히지 않는 범위: nonce 미지원 client default(`src/domain/outbound/port.rs:106`), fake delete default Ok(`src/services/discord/gateway.rs`), bounded flush timeout, transitional SDK ID map, provider당 bot 배치 관계는 이번에 강한 보장으로 바꾸지 않는다. 신규 Slack delivery의 exactly-once/ledger 보장은 아직 설계하지 않았으며 지금 nonce를 일반 멱등 보장으로 이름만 바꾸지 않는다.
 
 코디네이터는 2026-11-17 혼합 실행 객체 잔류와 P0-C1/C2 분할, cancel-handoff custody의 Discord wrapper 잔류를 승인했다. C1에서 private 폐쇄나 파일/층 승인이 추가로 필요하면 DESIGN_DELTA/FILES를 따로 보고한다. C2는 C1 리뷰 뒤 진행하며, P2의 실행 확장 보존과 나머지 공유 파일 슬롯은 각 조각의 입력을 따른다.
 

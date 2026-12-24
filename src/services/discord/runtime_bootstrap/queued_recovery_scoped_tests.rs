@@ -1,6 +1,6 @@
 use super::*;
-use crate::services::discord::make_shared_data_for_tests;
 use crate::services::discord::runtime_bootstrap::test_fixture::queued_intervention as item;
+use crate::services::discord::{make_shared_data_for_tests, runtime_store};
 use crate::services::turn_orchestrator as queues;
 use std::fs;
 use std::path::Path;
@@ -47,14 +47,7 @@ async fn s3act_b1_scoped_readers_preserve_foreign_files_and_mailboxes() {
         .unwrap()
         .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
         .unwrap();
-    let placeholder = runtime_store::discord_queued_placeholders_root()
-        .unwrap()
-        .join(provider.as_str())
-        .join(token)
-        .join(format!("{}.json", other.get()));
-    fs::create_dir_all(placeholder.parent().unwrap()).unwrap();
-    fs::write(&placeholder, "malformed foreign placeholder").unwrap();
-    let before = [&tmp, &placeholder].map(|path| fingerprint(path));
+    let before = fingerprint(&tmp);
     let (queued, role) =
         queues::test_support::load_channel_pending_queue_checked(provider, token, target).unwrap();
     assert_eq!(queued.len(), 1);
@@ -64,15 +57,8 @@ async fn s3act_b1_scoped_readers_preserve_foreign_files_and_mailboxes() {
             .unwrap()
             .is_some()
     );
-    assert!(
-        queued_placeholders_store::load_channel_queued_placeholders_checked(
-            provider, token, target
-        )
-        .unwrap()
-        .is_empty()
-    );
     assert_eq!(
-        [&tmp, &placeholder].map(|path| fingerprint(path)),
+        fingerprint(&tmp),
         before,
         "scope must precede foreign cleanup"
     );
@@ -80,7 +66,6 @@ async fn s3act_b1_scoped_readers_preserve_foreign_files_and_mailboxes() {
         shared.mailboxes.snapshot_all().await.is_empty(),
         "readers install nothing"
     );
-    assert!(shared.queued.queued_placeholders.is_empty());
 }
 
 #[test]
@@ -118,28 +103,4 @@ fn s3act_b1_checked_reads_distinguish_absence_from_corruption() {
         )
         .is_err()
     );
-    let path = runtime_store::discord_queued_placeholders_root()
-        .unwrap()
-        .join(provider.as_str())
-        .join(token)
-        .join(format!("{}.json", target.get()));
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    for bytes in [
-        "bad",
-        "[{\"user_message_id\":0,\"placeholder_message_id\":5}]",
-    ] {
-        fs::write(&path, bytes).unwrap();
-        assert!(
-            queued_placeholders_store::load_channel_queued_placeholders_checked(
-                &provider, token, target
-            )
-            .is_err(),
-            "malformed scoped placeholder must not read as empty"
-        );
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            bytes,
-            "failed read must not delete evidence"
-        );
-    }
 }

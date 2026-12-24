@@ -249,17 +249,6 @@ async fn kickoff_queue_channel_inner(
             &source_message_generations,
         )
         .await;
-
-        let drained_cards = gateway::drain_merged_queued_placeholders(
-            shared,
-            channel_id,
-            intervention.message_id,
-            &intervention.source_message_ids,
-        )
-        .await;
-        for teardown in drained_cards {
-            let _ = queued_card_gate::teardown_delete(deps.http, shared, teardown).await;
-        }
     });
     let admission = QueuedAdmission {
         provider: provider.clone(),

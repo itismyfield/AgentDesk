@@ -62,7 +62,7 @@ begin relevant test modules.
 | `discord/catch_up/recovery.rs` `recover_messages`, `discord/catch_up/o_threads.rs` `enqueue_recovered_message` | Both sweep phases replay through the catch-up API. |
 | `discord/catch_up/api.rs:95` | Replay with the classifying snapshot's claim observation. |
 | `discord/health/turn_deliver.rs:373` | Ordinary receipt through the shared adapter. |
-| `discord/queue_exit.rs:308` | Replay of the same original id for internal history recovery. |
+| `discord/queue_exit.rs` | Replay of the same original id for internal history recovery. |
 | `discord/router/intake_dispatch.rs` | Deferred live input, including absorbed sources; refusal leaves checkpoint unread. |
 | `discord/router/intake_gate/queue_effects.rs:121` | Replay of a soft intake input. |
 | `discord/router/message_handler/intake_turn/race_loss.rs:51,62` | Ordinary receipt; refusal no longer abandons the pending owner. |
