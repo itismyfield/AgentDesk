@@ -94,3 +94,80 @@ async fn owner_return_preserves_marker_rejects_wrong_lease_and_runs_once() {
     shared.mailboxes.remove_fixture_for_test(channel);
     shared.mailboxes.remove_fixture_for_test(other);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_race_lost_input_is_queued_once_without_a_placeholder() {
+    use crate::services::discord::admin_host_guard::tests::Recorder;
+
+    let root = tempfile::tempdir().unwrap();
+    let _env = crate::config::set_agentdesk_root_for_test(root.path());
+    for (channel, reachable) in [(9_307_211, false), (9_307_201, true)] {
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let recorder = Recorder::start().await;
+        let channel = ChannelId::new(channel);
+        let (owner, input) = (UserId::new(7), MessageId::new(channel.get() + 1));
+        if reachable {
+            let winner = Arc::new(crate::services::provider::CancelToken::new());
+            let mailbox = shared.mailbox(channel);
+            assert!(
+                mailbox
+                    .try_start_turn(winner, owner, MessageId::new(1))
+                    .await
+            );
+        } else {
+            shared.mailboxes.insert_unreachable_for_test(channel);
+        }
+        let result = handle_race_loss_enqueue(
+            &recorder.http,
+            &shared,
+            "test-token",
+            &ProviderKind::Claude,
+            channel,
+            owner,
+            input,
+            "race lost",
+            &None,
+            false,
+            false,
+            &[],
+            false,
+            false,
+            QueuedIntakeCause::RaceLoss,
+            crate::services::turn_orchestrator::QueuedRoute {
+                target: channel,
+                parent: None,
+                role: None,
+            },
+        )
+        .await;
+
+        let calls = recorder.take();
+        let posts = calls
+            .iter()
+            .filter(|call| call.starts_with("POST "))
+            .count();
+        let deletes = calls
+            .iter()
+            .filter(|call| call.starts_with("DELETE "))
+            .count();
+        let ops = shared.turn_view_reconciler.ops();
+        let marks = ops.iter().filter(|op| op.add && op.emoji == '📬').count();
+        assert_eq!(result.is_ok(), reachable, "{result:?}");
+        assert_eq!((posts, deletes), (usize::from(!reachable), 0), "{calls:?}");
+        assert_eq!(marks, usize::from(reachable), "{ops:?}");
+        if reachable {
+            let queue = shared.mailbox(channel).snapshot().await.intervention_queue;
+            assert_eq!(
+                queue.iter().map(|item| item.message_id).collect::<Vec<_>>(),
+                [input]
+            );
+        } else {
+            assert!(
+                calls.iter().any(|call| call.contains("다시 보내")),
+                "{calls:?}"
+            );
+        }
+        shared.mailboxes.remove_fixture_for_test(channel);
+    }
+}

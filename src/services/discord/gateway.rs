@@ -7,9 +7,7 @@ use serenity::{ChannelId, MessageId};
 
 use super::SharedData;
 use super::outbound::delivery::{deliver_outbound, first_raw_message_id};
-use super::outbound::message::{
-    DiscordOutboundMessage, OutboundOperation, OutboundReferenceContext,
-};
+use super::outbound::message::{DiscordOutboundMessage, OutboundOperation};
 use super::outbound::policy::DiscordOutboundPolicy;
 use super::outbound::{SerenityOutboundClient, parse_message_id, shared_outbound_deduper};
 use crate::domain::outbound::result::DeliveryResult;
@@ -17,8 +15,7 @@ use crate::domain::outbound::result::DeliveryResult;
 mod outbound_messages;
 pub use self::outbound_messages::{
     ClassifiedOutboundEditError, ClassifiedOutboundPostError, edit_intake_placeholder,
-    edit_outbound_message_classified, send_intake_placeholder,
-    send_outbound_message_with_nonce_classified,
+    edit_outbound_message_classified, send_outbound_message_with_nonce_classified,
 };
 use outbound_messages::outbound_delivery_error;
 

@@ -114,7 +114,7 @@ fn request(row: &outbox::IntakeOutboxRow) -> IntakeRequest {
         reply_context: None,
         has_reply_boundary: false,
         dm_hint: Some(false),
-        turn_kind: TurnKind::Foreground,
+        turn_kind: crate::services::discord::TurnKind::Foreground,
         prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
         preserve_on_cancel: false,
     }
