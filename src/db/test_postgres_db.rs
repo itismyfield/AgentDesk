@@ -79,6 +79,20 @@ impl TestPostgresDb {
         .expect("connect + migrate postgres auto_queue test db")
     }
 
+    pub async fn assert_disconnected(&self) {
+        let admin = postgres::connect_test_pool(&self.admin_url, "fixture session census")
+            .await
+            .expect("connect to fixture admin database");
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname = $1")
+                .bind(&self.database_name)
+                .fetch_one(&admin)
+                .await
+                .expect("count remaining fixture sessions");
+        admin.close().await;
+        assert_eq!(count, 0, "open sessions before fixture DROP");
+    }
+
     pub async fn drop(mut self) {
         let drop_result = crate::db::postgres::drop_test_database(
             &self.admin_url,
