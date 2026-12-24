@@ -107,6 +107,8 @@ operator에게 직접 보내는 전송은 아직 없다.
 
 agy는 E-50/E-51과 별도 시험 instance에서 돈다. 전용 셀 호스트에서 `AGENTDESK_E2E_AGY_CONFIG`로 설정 파일을 지정하거나 기본 전용 설정을 둔다. 켜진 셀의 `profile.channels`에는 시험 채널 ID 하나가 필요하다. `runner.resource.parents`는 같은 ID 하나, `bot_set`은 프로필의 시험 agy 봇을 포함해야 한다. `runner.cell`과 프로필 이름은 같아야 하며, `agy-acp`는 시험 입력자 `human_user`도 선언한다. `runner.rotation_interval_s`는 1~86,400초다. 권장 43,200초 설정에서 E-66이 12시간마다 대상이 되며 예산·임대·배포 락은 그대로 적용된다.
 
+agy 셀은 빌드하지 않는다. `runner.release_host.binary`(기본 `~/.adk/release/bin/agentdesk`) 옆 `.source.json`의 소스 SHA와 실행 파일 바이트를 대조한다. 호스트 URL이 설정돼 있으면 health/detail이 보고한 배포 SHA도 요청 head와 같아야 한다. 검증된 바이트만 전용 worktree의 `target/debug/agentdesk`에 복사해 prepare·up이 같은 실행 파일을 사용한다. 배포 SHA를 증명하지 못하면 입력 0건으로 E-65는 요청별 `SKIPPED`와 사유를 남기고, E-66은 `DEFERRED_DEPLOY`로 다음 tick에 다시 확인한다.
+
 배포 후크는 E-65 요청을 넣고 tick은 배포 락이 풀린 뒤 짧은 답·긴 분할 답·후속 답을 검증한다. `SUBMITTED`는 PASS가 아니다. 응답 누락·복제·미종료는 배포 head와 함께 `state_dir/results/deploy-<stamp>.json`에 FAIL로 남는다. 요청 시 명시한 파일이 없거나 선언한 채널·주기가 유효하지 않으면 배포 증거 로그에 `E-65=FAIL`을 남기며 배포를 되돌리지 않는다. 대상이 아닌 호스트나 명시적으로 꺼 둔 셀에는 입력하지 않는다.
 
 ## agy ACP 장기 턴 배포 확인 (#9802)

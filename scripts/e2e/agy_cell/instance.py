@@ -12,16 +12,18 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
+from scripts import release_source
 from scripts.dev_instance import lease as pool_lease, manifest
 from scripts.dev_instance.files import (AGY_CREDENTIAL_NAMES, AGY_PROVIDER_CREDENTIAL_NAMES, InstanceError, instance_root,
                                         safe_absolute)
 from scripts.dev_instance.profile import validate_profile
-from scripts.e2e.continuous import channel_lock, companion, inbox, plan, runner
+from scripts.e2e.continuous import channel_lock, companion, inbox, plan, release_host, runner
 from scripts.e2e.continuous.release_host import deploying
 from scripts.e2e.continuous.store import read_json, write_json
 
@@ -156,13 +158,17 @@ def _drain(config, run_request, now, free):
         return {"status": "DEFERRED_NOT_IDLE", "request_id": newest["request_id"], "transmissions": 0}
     else:
         result = run_request(newest)
-    status = "PASS" if result.get("status") == "PASS" else f"FAIL({result.get('status')})"
+    outcome = result.get("status")
+    if outcome in ("DEFERRED_BUSY", "DEFERRED_DEPLOY") and result.get("transmissions") == 0:
+        return {**result, "request_id": newest["request_id"]}
+    skipped = outcome == "SKIPPED" and result.get("transmissions") == 0
+    status = outcome if outcome == "PASS" or skipped else f"FAIL({outcome})"
     write_json(state / "results" / f"{newest['request_id']}.json",
                {**result, "request_id": newest["request_id"], "head": newest["deploy_sha"],
                 "verdict": status, "completed_at": now})
     inbox.record(state, {**updates, newest["request_id"]: status})
     return {"status": status, "request_id": newest["request_id"], "superseded": sorted(updates),
-            "transmissions": result.get("transmissions")}
+            "transmissions": result.get("transmissions"), **({"reason": result["reason"]} if "reason" in result else {})}
 
 
 def _execute(argv, timeout, env=None, cwd=None):
@@ -200,10 +206,65 @@ def instance_env(config):
     return {"PATH": os.pathsep.join(map(str, dict.fromkeys(paths))), "HOME": str(home), "LC_ALL": "C"}
 
 
+class DeploymentUnavailable(InstanceError):
+    pass
+
+
+def deployed_image(config, head):
+    rotation = config.get("runner", {})
+    host = rotation.get("release_host", {}) if isinstance(rotation, dict) else None
+    if not isinstance(host, dict):
+        raise DeploymentUnavailable("DEPLOYED_HEAD_UNAVAILABLE")
+    if "base_url" in host:
+        try:
+            if not isinstance(host["base_url"], str):
+                raise ValueError()
+            observed = release_host.deployed_head(release_host.detail(host["base_url"]))
+            if not isinstance(observed, str) or not SHA.fullmatch(observed):
+                raise ValueError()
+        except (OSError, ValueError, KeyError, TypeError):
+            raise DeploymentUnavailable("DEPLOYED_HEAD_UNAVAILABLE") from None
+        if observed != head:
+            raise DeploymentUnavailable("DEPLOYED_HEAD_MISMATCH")
+    location = host.get("binary", str(Path.home() / ".adk/release/bin/agentdesk"))
+    if not isinstance(location, str) or not location:
+        raise DeploymentUnavailable("DEPLOYED_BINARY_UNAVAILABLE")
+    binary = Path(location)
+    if not binary.is_file() or binary != binary.resolve() or not os.access(binary, os.X_OK):
+        raise DeploymentUnavailable("DEPLOYED_BINARY_UNAVAILABLE")
+    proof = release_source.verified(release_source.sidecar(binary), binary)
+    if proof is None:
+        raise DeploymentUnavailable("DEPLOYED_BINARY_UNVERIFIED")
+    if proof["source_sha"] != head:
+        raise DeploymentUnavailable("DEPLOYED_HEAD_MISMATCH")
+    return binary, proof["sha256"]
+
+
+def stage_image(binary, digest, target):
+    target = safe_absolute(target)
+    if (target.is_file() and target.stat().st_nlink == 1 and os.access(target, os.X_OK)
+            and release_source.digest(target) == digest):
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as handle:
+        staged = Path(handle.name)
+    try:
+        shutil.copyfile(binary, staged)
+        if release_source.digest(staged) != digest:
+            raise DeploymentUnavailable("DEPLOYED_BINARY_CHANGED")
+        staged.chmod(0o755)
+        os.replace(staged, target)
+    except FileNotFoundError:
+        raise DeploymentUnavailable("DEPLOYED_BINARY_CHANGED") from None
+    finally:
+        staged.unlink(missing_ok=True)
+
+
 def ensure(config, head, *, execute=_execute, pipe=_pipe):
     """Prepare the worktree, binary and a validated instance for exactly this head."""
     if not isinstance(head, str) or not SHA.fullmatch(head):
         raise InstanceError("ensure needs a full lowercase head")
+    release, digest = deployed_image(config, head)
     worktree, state = config["worktree"], config["state_dir"]
     script, env = worktree / "scripts/dev-instance.sh", instance_env(config)
     # References only, never values: a changed reference set needs a freshly written instance.
@@ -211,14 +272,15 @@ def ensure(config, head, *, execute=_execute, pipe=_pipe):
     profile = hashlib.sha256(config["profile"].read_bytes()).hexdigest()
     references = hashlib.sha256(json.dumps([config["credentials"], profile], sort_keys=True).encode()).hexdigest()
     current = read_json(state / "instance.json", {})
-    if current.get("head") == head and current.get("credentials") == references:
-        return current["instance_id"]
-    execute(["git", "-C", worktree, "fetch", "origin"], 120)
-    execute(["git", "-C", worktree, "checkout", "--detach", head], 60)
+    if execute(["git", "-C", worktree, "rev-parse", "HEAD"], 30).strip() != head:
+        execute(["git", "-C", worktree, "fetch", "origin"], 120)
+        execute(["git", "-C", worktree, "checkout", "--detach", head], 60)
     if (execute(["git", "-C", worktree, "rev-parse", "HEAD"], 30).strip() != head
             or execute(["git", "-C", worktree, "status", "--porcelain"], 30).strip()):
         raise InstanceError("agy cell worktree is not the clean requested head")
-    execute(["cargo", "build", "--bin", "agentdesk"], 1800, cwd=worktree)
+    stage_image(release, digest, worktree / "target/debug/agentdesk")
+    if current.get("head") == head and current.get("credentials") == references and current.get("binary_sha256") == digest:
+        return current["instance_id"]
     instance_id = json.loads(execute([script, "prepare", worktree, "--profile", config["profile"], "--agy-login"],
                                      120, env=env))["instance_id"]
     for name in sorted(config["credentials"]):
@@ -227,7 +289,7 @@ def ensure(config, head, *, execute=_execute, pipe=_pipe):
     if json.loads(execute([script, "validate", "--instance", instance_id], 60, env=env))["status"] != "DECLARATION_VALID":
         raise InstanceError("prepared agy instance did not validate")
     stale = [item for item in current.get("stale_instances", []) if item.get("instance_id") != instance_id]
-    record = {"head": head, "instance_id": instance_id, "credentials": references}
+    record = {"head": head, "instance_id": instance_id, "credentials": references, "binary_sha256": digest}
     write_json(state / "instance.json", {**record, **({"stale_instances": stale} if stale else {})})
     previous = current.get("instance_id")
     if previous and previous != instance_id:
@@ -288,8 +350,11 @@ def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clo
     A record left by an earlier run (another nonce, or no longer live) never counts as this run's start.
     """
     worktree = config["worktree"]
-    binary = worktree / "target/debug/agentdesk"
-    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    prepared = read_json(config["state_dir"] / "instance.json", {})
+    digest = prepared.get("binary_sha256")
+    if (prepared.get("instance_id") != instance_id or prepared.get("head") != head
+            or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+        raise DeploymentUnavailable("DEPLOYED_BINARY_UNVERIFIED")
     frame = json.dumps(json.loads(config["admission"].read_text()), separators=(",", ":")) + "\n"
     if agy_acp_restart_once:
         profile = read_json(config["profile"], {})

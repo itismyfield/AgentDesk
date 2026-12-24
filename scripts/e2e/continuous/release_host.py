@@ -29,12 +29,16 @@ def detail(base_url):
     return value
 
 
+def deployed_head(observed):
+    return observed["release_source"]["deployed_repo_head"]
+
+
 def identity(host, observed):
     """Identity of the server a run talks to, as that server reports it."""
     source = observed["release_source"]
     profile = json.dumps([host["base_url"], host["cells"]], sort_keys=True)
     return {"instance_id": f"release@{source['node_hostname']}", "boot_id": observed["boot_incarnation"],
-            "head": source["deployed_repo_head"],
+            "head": deployed_head(observed),
             "binary_sha256": hashlib.sha256(Path(host["binary"]).read_bytes()).hexdigest(),
             "profile_hash": hashlib.sha256(profile.encode()).hexdigest()}
 
@@ -93,7 +97,7 @@ def tick(config_path, now=None):
     try:
         observed = detail(host["base_url"])
         # An Antigravity cell only takes the deployed head here; its run identity is the test instance's own.
-        seen = ({"head": observed["release_source"]["deployed_repo_head"]} if plan.agy_cell(config)
+        seen = ({"head": deployed_head(observed)} if plan.agy_cell(config)
                 else identity(host, observed))
     except (OSError, ValueError, KeyError, TypeError):
         # No heartbeat: an unobservable server must surface as a stale supervisor, not a kept result.

@@ -8,7 +8,7 @@ import time
 from scripts.dev_instance.driver_admission import IdentityRefused, admit
 from scripts.dev_instance.files import InstanceError, safe_absolute
 
-from . import instance, scenario
+from . import driver, instance, scenario
 
 
 def preflight(base, instance_id, spec):
@@ -61,19 +61,14 @@ def main(argv=None):
             if args.command == "ensure":
                 result = {"status": "READY", "instance_id": instance.ensure(config, args.head)}
             else:
-                def run_request(request):
-                    try:
-                        instance_id = instance.ensure(config, request["deploy_sha"])
-                    except (InstanceError, OSError, ValueError, KeyError):
-                        return {"status": "INSTANCE_UNAVAILABLE", "transmissions": 0}
-                    return instance.live_run(config, instance_id, request["deploy_sha"],
-                                             lambda uuid: scenario.execute(base, uuid, spec, profiles=scenario.AGY_PROFILES))
-                result = instance.drain(config, run_request)
+                result = instance.drain(config, lambda request: driver.deploy_run(config, request))
+    except instance.DeploymentUnavailable as error:
+        result = {"status": "SKIPPED", "reason": str(error), "transmissions": 0}
     except (InstanceError, OSError, ValueError) as error:
         result = {"status": "REJECTED", "reason": type(error).__name__}
     print(json.dumps(result, sort_keys=True, ensure_ascii=False))
     return 0 if result.get("status") in ("PASS", "PRECHECK_OK", "READY", "SUBMITTED", "DISABLED", "IDLE",
-                                          "DEFERRED_DEPLOY", "DEFERRED_BUSY") else 3
+                                          "DEFERRED_DEPLOY", "DEFERRED_BUSY", "SKIPPED") else 3
 
 
 if __name__ == "__main__":

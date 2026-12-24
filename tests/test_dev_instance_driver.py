@@ -1,7 +1,7 @@
 """Instance-only Discord adapter; credentials and remote effects are synthetic."""
 import contextlib
 import copy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import importlib
 import importlib.util
 import io
@@ -683,10 +683,13 @@ class DriverTests(unittest.TestCase):
             "ok", "both", "both_no_launch", "both_timeout", "tmux", "no_response", "wrong_bot", "other_turn",
             "no_assistant", "no_launch", "stale_launch", "old_incarnation", "failed_probe", "wrong_channel",
             "wrong_session", "foreign_instance", "unrelated_first", "ambiguous_launch", "quoted_log",
+            "prior_launch", "prior_wrong_channel", "prior_wrong_session", "prior_foreign_instance",
+            "prior_foreign_owner", "prior_old_incarnation", "prior_stale_context", "prior_ambiguous_launch",
+            "prior_unknown_birth", "prior_reused_pid", "prior_missing_timestamp",
         ))
 
     def test_codex_channel_requires_its_own_herdr_launch(self):
-        self._channel_launch_cases("codex", ("ok", "no_launch", "claude_launch", "tmux"))
+        self._channel_launch_cases("codex", ("ok", "no_launch", "claude_launch", "tmux", "prior_launch"))
 
     def test_codex_writer_not_ready_waits_for_observed_turn(self):
         self._channel_launch_cases("codex", ("writer_not_ready",))
@@ -717,9 +720,24 @@ class DriverTests(unittest.TestCase):
                         manifest["profile"]["features"].update(herdr_claude=True, herdr_codex=False)
                 admitted = SimpleNamespace(manifest=manifest, run=self.record, observed=self.observed)
                 context = dict(schema=1, provider=provider, execution_nonce=nonce, channel_id=int(
-                    foreign if case == "wrong_channel" else parent), tmux_session="other" if case == "wrong_session" else session,
-                    owner_runtime_root=str(self.root), host="foreign" if case == "foreign_instance" else self.root.name)
+                    foreign if case.endswith("wrong_channel") else parent), tmux_session="other" if case.endswith("wrong_session") else session,
+                    owner_runtime_root="/foreign" if case == "prior_foreign_owner" else str(self.root),
+                    host="foreign" if case.endswith("foreign_instance") else self.root.name)
                 output.write_text(launch + "\n" if case == "stale_launch" else "")
+                boot = datetime.now(timezone.utc) - timedelta(minutes=1)
+                prior = case.startswith("prior_")
+                if prior:
+                    observed_at = boot + timedelta(seconds=20 if case != "prior_old_incarnation" else -20)
+                    created_at = observed_at + timedelta(seconds=1 if case == "prior_stale_context" else -1)
+                    context["created_at"] = created_at.isoformat()
+                    line = ("" if case == "prior_missing_timestamp" else observed_at.isoformat()) + launch[launch.index(" "):]
+                    fixture_json(folder, nonce + ".json", context)
+                    output.write_text(line + "\n")
+                    if case == "prior_ambiguous_launch":
+                        other = "c" * 32
+                        fixture_json(folder, other + ".json", {**context, "execution_nonce": other})
+                        with output.open("a") as stream:
+                            print(line.replace(nonce, other), file=stream)
                 sent, clients, now = [], [], [1000.0]
                 both = case.startswith("both")
                 thread = self.client(admitted, None)
@@ -737,9 +755,10 @@ class DriverTests(unittest.TestCase):
                     if method == "POST":
                         self.assertEqual((role, path), ("notify", f"/channels/{parent}/messages"))
                         sent.append(body["content"].split()[-1])
-                        context['created_at'] = '2000-01-01T00:00:00Z' if case == 'old_incarnation' else datetime.now(timezone.utc).isoformat()
-                        fixture_json(folder, nonce + ".json", context)
-                        if case not in ("stale_launch", "no_launch", "both_no_launch", "tmux"):
+                        if not prior:
+                            context['created_at'] = '2000-01-01T00:00:00Z' if case == 'old_incarnation' else datetime.now(timezone.utc).isoformat()
+                            fixture_json(folder, nonce + ".json", context)
+                        if not prior and case not in ("stale_launch", "no_launch", "both_no_launch", "tmux"):
                             with output.open("a") as stream:
                                 if case == "writer_not_ready":
                                     print("WARN adk_discord::router::message_handler::intake_turn::host_refusal: "
@@ -778,7 +797,17 @@ class DriverTests(unittest.TestCase):
                         "session_key": key, "user_message": sent[0],
                         "assistant_message": "" if case == "no_assistant" else sent[0]}, *self.claude_transcripts]}
 
+                birth = {"platform": "darwin", "seconds": int(boot.timestamp()), "micros": boot.microsecond}
+                probes = []
+                def process_start(pid):
+                    self.assertEqual(pid, self.record['pid'])
+                    probes.append(pid)
+                    if case == "prior_unknown_birth":
+                        raise driver.InstanceError("instance process birth unavailable")
+                    return {**birth, "seconds": birth["seconds"] + len(probes) if case == "prior_reused_pid" else birth["seconds"]}
+
                 with mock.patch.object(driver, "admit", side_effect=[admitted, driver.IdentityRefused("already admitted")]), \
+                     mock.patch("scripts.dev_instance.host.process_start", side_effect=process_start), \
                      mock.patch.object(driver, "request_json", side_effect=transcript), \
                      mock.patch.object(driver.discord_rest, "Client", side_effect=factory), \
                      mock.patch.object(driver.time, "monotonic", side_effect=lambda: now[0]), \
@@ -810,17 +839,18 @@ class DriverTests(unittest.TestCase):
                 self.assertNotIn("thread_id", result)
                 self.assertNotIn("lifecycle_steps", result)
                 self.assertEqual((result["transmissions"], len(sent)), (1, 1))
-                self.assertEqual(rc == 0, case in ("ok", "tmux", "unrelated_first", "writer_not_ready"))
+                self.assertEqual(rc == 0, case in ("ok", "tmux", "unrelated_first", "writer_not_ready", "prior_launch"))
                 self.assertEqual(result["status"] == "OBSERVED", rc == 0)
                 if rc == 0:
                     self.assertEqual(result["response_ids"], [response])
                     self.assertEqual(result["admission"]["turn_id"], f"discord:{parent}:{message}")
-                if case in ("ok", "writer_not_ready"):
+                if case in ("ok", "writer_not_ready", "prior_launch"):
                     self.assertIn("herdr launch evidence", result["herdr_launch_log"])
                     self.assertNotIn("private-path", result["herdr_launch_log"])
                     self.assertNotIn("private-pane-title", result["herdr_launch_log"])
-                elif case in ("no_launch", "claude_launch"):
+                elif case in ("no_launch", "claude_launch") or prior:
                     self.assertEqual(result["status"], "UNEVALUABLE(herdr_launch)")
+                    self.assertEqual(result["reason"], "missing_herdr_launch")
                 elif case == "no_response":
                     self.assertEqual(result["status"], "UNEVALUABLE(response)")
                     self.assertNotIn("response_ids", result)

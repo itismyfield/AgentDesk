@@ -11,35 +11,14 @@ pub(super) async fn run_bot_framework_setup(
     token_owned: String,
     reconcile: Arc<ReconcileBarrier>,
 ) -> Result<Data, Error> {
-    // Register in each guild for instant slash command propagation
-    // (register_globally can take up to 1 hour)
-    let commands = &framework.options().commands;
-    // Populate known slash command names for router fallback logic
-    let cmd_names: std::collections::HashSet<String> =
-        commands.iter().map(|c| c.name.to_string()).collect();
-    let _ = shared_for_migrate
-        .known_slash_commands
-        .set(cmd_names.clone());
-    for guild in &ready.guilds {
-        if let Err(e) = poise::builtins::register_in_guild(ctx, commands, guild.id).await {
-            tracing::warn!(
-                "  ⚠ Failed to register commands in guild {}: {}",
-                guild.id,
-                e
-            );
-        }
-    }
-    audit_or_prune_global_slash_commands(ctx, cmd_names.clone()).await;
-    tracing::info!(
-        "  ✓ Bot connected — Registered commands in {} guild(s)",
-        ready.guilds.len()
-    );
-    shared_for_migrate
-        .bot_connected
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = shared_for_migrate.http.cached_serenity_ctx.set(ctx.clone());
     let health_registry_for_setup = &reconcile.health_registry;
-    super::super::chat_cards::recover(&shared_for_migrate, health_registry_for_setup);
+    drop(publish_ready_and_spawn_slash_registration(
+        ctx,
+        &shared_for_migrate,
+        health_registry_for_setup,
+        &framework.options().commands,
+        ready.guilds.iter().map(|guild| guild.id).collect(),
+    ));
     super::super::decisions::worker::spawn(&shared_for_migrate, health_registry_for_setup.clone());
     super::super::user_pairing::spawn(&shared_for_migrate);
     super::spawn_turn_completion_idle_queue_listener(
@@ -102,6 +81,65 @@ pub(super) async fn run_bot_framework_setup(
     })
 }
 
+fn publish_ready_and_spawn_slash_registration(
+    ctx: &serenity::Context,
+    shared: &Arc<SharedData>,
+    health_registry: &Arc<health::HealthRegistry>,
+    commands: &[poise::Command<Data, Error>],
+    guilds: Vec<serenity::GuildId>,
+) -> tokio::task::JoinHandle<()> {
+    let cmd_names: std::collections::HashSet<String> =
+        commands.iter().map(|c| c.name.to_string()).collect();
+    let _ = shared.known_slash_commands.set(cmd_names.clone());
+    let _ = shared.http.cached_serenity_ctx.set(ctx.clone());
+    shared
+        .bot_connected
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    super::super::chat_cards::recover(shared, health_registry);
+    tracing::info!("  ✓ Bot connected");
+
+    let http = ctx.http.clone();
+    let commands = poise::builtins::create_application_commands(commands);
+    let gate = shared
+        .pg_pool
+        .as_ref()
+        .map(|_| crate::services::tui_o::ownership::gate(shared.provider.as_str()));
+    let epoch = gate.as_ref().and_then(|gate| gate.current().epoch());
+    let shared = Arc::downgrade(shared);
+    let current = move || {
+        use std::sync::atomic::Ordering::SeqCst;
+        shared.upgrade().is_some_and(|shared| {
+            shared.bot_connected.load(SeqCst)
+                && !shared.restart.shutting_down.load(SeqCst)
+                && gate
+                    .as_ref()
+                    .is_none_or(|gate| epoch.is_some() && gate.current().epoch() == epoch)
+        })
+    };
+    tokio::spawn(async move {
+        for guild in &guilds {
+            if !current() {
+                tracing::warn!("slash command registration stopped: gateway no longer current");
+                return;
+            }
+            if let Err(e) = guild.set_commands(&http, commands.clone()).await {
+                tracing::warn!("  ⚠ Failed to register commands in guild {}: {}", guild, e);
+            }
+        }
+        if current() {
+            audit_or_prune_global_slash_commands(&http, cmd_names, &current).await;
+        }
+        if current() {
+            tracing::info!(
+                "  ✓ Bot connected — Registered commands in {} guild(s)",
+                guilds.len()
+            );
+        } else {
+            tracing::warn!("slash command registration stopped: gateway no longer current");
+        }
+    })
+}
+
 /// Build the full ordered list of poise slash commands registered by the bot.
 /// Order is preserved exactly as it was inline in run_bot.
 pub(in crate::services::discord) fn run_bot_build_slash_commands()
@@ -143,10 +181,14 @@ pub(in crate::services::discord) fn run_bot_build_slash_commands()
 }
 
 async fn audit_or_prune_global_slash_commands(
-    ctx: &serenity::Context,
+    http: &serenity::Http,
     current_guild_command_names: std::collections::HashSet<String>,
+    current: impl Fn() -> bool,
 ) {
-    let globals = match serenity::Command::get_global_commands(ctx).await {
+    if !current() {
+        return;
+    }
+    let globals = match serenity::Command::get_global_commands(http).await {
         Ok(commands) => commands,
         Err(error) => {
             tracing::warn!("failed to list global slash commands for pruning: {error}");
@@ -161,6 +203,9 @@ async fn audit_or_prune_global_slash_commands(
     let prune_enabled = crate::utils::env_flag("AGENTDESK_PRUNE_GLOBAL_SLASH_COMMANDS", false);
 
     for command in globals {
+        if !current() {
+            return;
+        }
         let command_name = command.name.clone();
         if current_guild_command_names.contains(&command_name) {
             tracing::info!(
@@ -178,7 +223,7 @@ async fn audit_or_prune_global_slash_commands(
             );
             continue;
         }
-        if let Err(error) = serenity::Command::delete_global_command(ctx, command.id).await {
+        if let Err(error) = serenity::Command::delete_global_command(http, command.id).await {
             tracing::warn!(
                 command = %command_name,
                 command_id = command.id.get(),
@@ -198,6 +243,86 @@ async fn audit_or_prune_global_slash_commands(
 #[cfg(test)]
 mod slash_command_registration_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delayed_slash_registration_does_not_block_gateway_readiness() {
+        use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+        use axum::http::Method;
+        use std::sync::atomic::Ordering::SeqCst;
+        use tokio::sync::Notify;
+        use tokio::time::{Duration, timeout};
+
+        for disconnect in [false, true] {
+            let started = Arc::new(Notify::new());
+            let release = Arc::new(Notify::new());
+            let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let app = axum::Router::new().fallback({
+                let (started, release, calls) = (started.clone(), release.clone(), calls.clone());
+                move |request: axum::http::Request<axum::body::Body>| {
+                    let (started, release, calls) =
+                        (started.clone(), release.clone(), calls.clone());
+                    async move {
+                        let first = {
+                            let mut calls = calls.lock().unwrap();
+                            calls.push(request.method().clone());
+                            calls.len() == 1
+                        };
+                        if first {
+                            started.notify_one();
+                            release.notified().await;
+                        }
+                        axum::Json(serde_json::json!([]))
+                    }
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let ctx = discord_mock::serenity_context(
+                format!("http://{address}"),
+                "ws://127.0.0.1:1".into(),
+            )
+            .await;
+            ctx.http
+                .set_application_id(serenity::ApplicationId::new(discord_mock::BOT_ID));
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let registry = Arc::new(health::HealthRegistry::new());
+            assert!(!shared.bot_connected.load(SeqCst));
+            assert!(shared.http.cached_serenity_ctx.get().is_none());
+            let registration = publish_ready_and_spawn_slash_registration(
+                &ctx,
+                &shared,
+                &registry,
+                &run_bot_build_slash_commands(),
+                vec![serenity::GuildId::new(42), serenity::GuildId::new(43)],
+            );
+            timeout(Duration::from_secs(5), started.notified())
+                .await
+                .unwrap();
+            assert!(!registration.is_finished());
+            assert!(shared.bot_connected.load(SeqCst));
+            let cached = shared.http.cached_serenity_ctx.get().unwrap();
+            assert!(Arc::ptr_eq(&ctx.http, &cached.http));
+            assert!(shared.known_slash_commands.get().unwrap().contains("node"));
+            assert_eq!(*calls.lock().unwrap(), vec![Method::PUT]);
+            if disconnect {
+                shared.bot_connected.store(false, SeqCst);
+            }
+            release.notify_one();
+            timeout(Duration::from_secs(5), registration)
+                .await
+                .unwrap()
+                .unwrap();
+            let expected = if disconnect {
+                vec![Method::PUT]
+            } else {
+                vec![Method::PUT, Method::PUT, Method::GET]
+            };
+            assert_eq!(*calls.lock().unwrap(), expected);
+            server.abort();
+        }
+    }
 
     #[test]
     fn node_command_is_registered() {

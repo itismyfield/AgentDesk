@@ -14,7 +14,7 @@ import sys
 import time
 import uuid
 
-from . import discord_rest
+from . import discord_rest, host
 from .agy_acp_evidence import delivery_terminal, pending, steering_prefix, turn_state
 from .turn_evidence import admission_witness, transcript_request
 from .driver_admission import IdentityRefused, admit
@@ -394,28 +394,63 @@ def run_home_phase(admitted, deadline, client_factory, summary, phase):
     return observe_agy(manifest, deadline, client, summary, message, marker, after, baseline["conversation"])
 
 
-def herdr_launch_log(root, log, offset, start, provider, channel, session_key):
+def instance_birth(pid):
+    identity = host.process_start(pid)
+    if identity['platform'] == 'darwin':
+        born = datetime.fromtimestamp(identity['seconds'], timezone.utc).replace(microsecond=identity['micros'])
+    elif identity['platform'] == 'linux':
+        uptime = time.clock_gettime(time.CLOCK_BOOTTIME)
+        born = datetime.fromtimestamp(time.time() - uptime + (identity['ticks'] + 1) / os.sysconf('SC_CLK_TCK'), timezone.utc)
+    else:
+        raise InstanceError('instance start identity unavailable')
+    if host.process_start(pid) != identity:
+        raise InstanceError('instance process identity changed')
+    return born
+
+
+def herdr_launch_log(root, log, offset, start, provider, channel, session_key, run):
+    limit = 8*1024*1024
     log.seek(offset)
-    data = log.read(8*1024*1024 + 1)
-    if len(data) > 8*1024*1024:
+    data = log.read(limit + 1)
+    if len(data) > limit:
         raise InstanceError('instance launch log exceeds its bound')
-    text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', data.decode(errors='replace'))
-    pattern = (r'(?m)^(?:[0-9]{4}-[^ \n]+[ \t]+)?[ \t]*INFO[ \t]+(?:\w+\{[^\n{}]*\}:[ \t]*)*'
+    pattern = (r'(?m)^(?:([0-9]{4}-[^ \n]+)[ \t]+)?[ \t]*INFO[ \t]+(?:\w+\{[^\n{}]*\}:[ \t]*)*'
                r'(?:[\w]+::)+herdr::launch_host: (herdr launch evidence pane=[\w.:%-]+ probed=Ok\(ExpectedExecution '
                r'\{ binding_provider: "' + re.escape(provider) + r'", binding_nonce: "([0-9a-f]{32})")')
-    matches = {}
-    for match in re.finditer(pattern, text):
-        nonce = match[2]
-        try:
-            context = read_json(root / 'runtime/binding_contexts' / provider / (nonce + '.json'))
-            created = datetime.fromisoformat(context['created_at'].replace('Z', '+00:00'))
-            if (context.get('schema') == 1 and context.get('host') == root.name and start <= created <= datetime.now(timezone.utc)
-                    and context.get('execution_nonce') == nonce and context.get('provider') == provider
-                    and context.get('owner_runtime_root') == str(root) and context.get('channel_id') == int(channel)
-                    and session_key.rpartition(':')[1:] == (':', context.get('tmux_session'))):
-                matches[nonce] = re.sub(r'pane=[^ ]+', 'pane=<redacted>', match[1]) + ', … })'
-        except (InstanceError, KeyError, TypeError, ValueError, AttributeError):
-            continue
+
+    def evidence(raw, since, until, historical=False):
+        text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', raw.decode(errors='replace'))
+        matches = {}
+        for match in re.finditer(pattern, text):
+            nonce = match[3]
+            try:
+                context = read_json(root / 'runtime/binding_contexts' / provider / (nonce + '.json'))
+                created = datetime.fromisoformat(context['created_at'].replace('Z', '+00:00'))
+                observed = datetime.fromisoformat(match[1].replace('Z', '+00:00')) if historical else until
+                if (context.get('schema') == 1 and context.get('host') == root.name and since <= created <= observed <= until
+                        and context.get('execution_nonce') == nonce and context.get('provider') == provider
+                        and context.get('owner_runtime_root') == str(root) and context.get('channel_id') == int(channel)
+                        and session_key.rpartition(':')[1:] == (':', context.get('tmux_session'))):
+                    matches[nonce] = re.sub(r'pane=[^ ]+', 'pane=<redacted>', match[2]) + ', … })'
+            except (InstanceError, KeyError, TypeError, ValueError, AttributeError):
+                continue
+        return matches
+
+    matches = evidence(data, start, datetime.now(timezone.utc))
+    available = min(offset, limit - len(data))
+    if not matches and available:
+        with suppress(InstanceError, OSError, OverflowError, ValueError, TypeError, KeyError, AttributeError):
+            receipt = root / 'runtime/instance-run.json'
+            if read_json(receipt) != run:
+                return None
+            born = instance_birth(run['pid'])
+            log.seek(offset - available)
+            prior = log.read(available)
+            if len(prior) != available or read_json(receipt) != run:
+                return None
+            if available < offset:
+                prior = prior.partition(b'\n')[2]
+            matches = evidence(prior[:prior.rfind(b'\n') + 1], born, start, historical=True)
     return next(iter(matches.values())) if len(matches) == 1 else None
 
 
@@ -670,7 +705,7 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
                     if direct and turn:
                         summary.update(transcript_persisted=True, admission={'turn_id':turn['turn_id'], 'channel_id':target, 'provider':provider})
                         if log:
-                            summary['herdr_launch_log'] = herdr_launch_log(root, log, offset, start, provider, target, turn['session_key'])
+                            summary['herdr_launch_log'] = herdr_launch_log(root, log, offset, start, provider, target, turn['session_key'], admitted.run)
                         summary['status'] = 'UNEVALUABLE(herdr_launch)' if log and not summary['herdr_launch_log'] else 'UNEVALUABLE(response)'
                 return responses, settled
 

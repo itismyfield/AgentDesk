@@ -7,6 +7,7 @@ holds the cell input lock, and reports zero-input deferrals so the same due is e
 import argparse
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 import sys
 import time
@@ -97,13 +98,36 @@ def run(config_path, head, run_id, cell="agy-acp", *, base=None, idle=None, ensu
                 deadline = wall_end if until is None else min(until, wall_end)
                 return live(config, uuid, head, scenario_run, agy_acp_restart_once=True)
             return live(config, uuid, head, scenario_run)
-        except (InstanceError, OSError, ValueError, KeyError):
+        except instance.DeploymentUnavailable as error:
+            return {"status": "DEFERRED_DEPLOY", "reason": str(error), "transmissions": 0}
+        except (InstanceError, OSError, ValueError, KeyError, subprocess.SubprocessError):
             return {"status": "INSTANCE_UNAVAILABLE", "transmissions": 0}
 
     result = instance.guarded(config, action, idle)
     if result["status"] == "DISABLED":
         return {"schema_version": 2, "status": "UNEVALUABLE", "reason": "CELL_DISABLED", "transmissions": 0}
     return report(result, config, run_id, cell)
+
+
+def deploy_run(config, request):
+    head = request["deploy_sha"]
+    entered = False
+
+    def run_scenario(uuid):
+        nonlocal entered
+        entered = True
+        return scenario.execute(base, uuid, scenario.load_spec(), profiles=PROFILES)
+
+    try:
+        base = safe_absolute(Path.home() / ".adk/dev/instances")
+        instance_id = instance.ensure(config, head)
+        return instance.live_run(config, instance_id, head, run_scenario)
+    except instance.DeploymentUnavailable as error:
+        return {"status": "SKIPPED", "reason": str(error), "transmissions": 0}
+    except (InstanceError, OSError, ValueError, KeyError, subprocess.SubprocessError):
+        if entered:
+            return {"status": "FAIL", "reasons": {"scenario": ["OBSERVATION_INTERRUPTED"]}, "transmissions": None}
+        return {"status": "INSTANCE_UNAVAILABLE", "reasons": {"instance": ["INSTANCE_UNAVAILABLE"]}, "transmissions": 0}
 
 
 def tick(config_path, now=None, run_request=None, clock=None):
@@ -121,17 +145,7 @@ def tick(config_path, now=None, run_request=None, clock=None):
     except (ValueError, OSError, TypeError, channel_lock.LeaseError):
         failure = {"status": "FAIL", "transmissions": 0, "reasons": {"configuration": ["invalid agy cell target"]}}
         return {"status": "REJECTED", "deploy": instance.drain(cell, lambda _: failure, now=now)}
-    base = safe_absolute(Path.home() / ".adk/dev/instances")
-
-    def deploy_run(request):
-        try:
-            instance_id = instance.ensure(cell, request["deploy_sha"])
-        except (InstanceError, OSError, ValueError, KeyError):
-            return {"status": "INSTANCE_UNAVAILABLE", "transmissions": 0}
-        return instance.live_run(cell, instance_id, request["deploy_sha"],
-                                 lambda uuid: scenario.execute(base, uuid, scenario.load_spec(), profiles=PROFILES))
-
-    deploy = instance.drain(cell, run_request or deploy_run, now=now)
+    deploy = instance.drain(cell, run_request or (lambda request: deploy_run(cell, request)), now=now)
     if deploy.get("request_id") and deploy.get("transmissions") != 0 and not deploy["status"].startswith("DEFERRED"):
         # Deploy attempts are tallied beside scheduled ones; only scheduled runs spend the rolling limit.
         state = runner.settings(config)["state_dir"]

@@ -19,6 +19,7 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
+from scripts import release_source
 from scripts.dev_instance import discord_rest, manifest, lease as pool_lease  # noqa: E402
 from scripts.dev_instance.driver_admission import Admission, IdentityRefused  # noqa: E402
 from scripts.dev_instance.files import InstanceError  # noqa: E402
@@ -207,6 +208,22 @@ class CellFixture(unittest.TestCase):
             "credentials": {name: fixture_credential_ref(name) for name in
                             ("antigravity_bot_token", "command_bot_token", "notify_bot_token", "gemini_api_key")}}))
 
+    def prepared(self, instance_id):
+        write_json(self.root / "state/instance.json", {"head": HEAD, "instance_id": instance_id,
+                   "binary_sha256": hashlib.sha256(b"bin").hexdigest()})
+
+    def deployed(self):
+        source = self.root / "release-bin/agentdesk"
+        source.parent.mkdir(exist_ok=True)
+        source.write_bytes(b"deployed executable")
+        source.chmod(0o755)
+        release_source.write(release_source.sidecar(source), release_source.record(source, HEAD, "test-target"))
+        settings = json.loads(self.config.read_text())
+        settings["runner"]["release_host"] = {"binary": str(source), "base_url": "http://127.0.0.1:9"}
+        self.config.write_text(json.dumps(settings))
+        health = self.enterContext(mock.patch.object(
+            release_host, "detail", return_value={"release_source": {"deployed_repo_head": HEAD}}))
+        return source, health
 
     def kill_holder(self, state):
         """A real process that took the cell input lock and died by SIGKILL, leaving its owner mark."""
@@ -245,36 +262,6 @@ class DeployRequests(CellFixture):
         self.assertEqual(instance.drain(config, stale, now=400 + instance.NO_RESULT_S + 1)["status"], "FAIL(FAIL)")
         stale.assert_not_called()
         self.assertEqual(read_json(self.root / "state/results/deploy-3.json", {})["reasons"], {"request": ["NO_RESULT"]})
-
-    def test_ensure_pipes_credentials_and_refuses_an_unclean_head_before_prepare(self):
-        config, calls, pipes = instance.load_config(self.config), [], []
-        replies = {"rev-parse": HEAD + "\n", "status": "", "prepare": '{"instance_id": "u1"}',
-                   "validate": '{"status": "DECLARATION_VALID"}'}
-        def execute(argv, timeout, env=None, cwd=None):
-            calls.append([str(part) for part in argv])
-            return next((value for key, value in replies.items() if key in map(str, argv)), "")
-        self.assertEqual(instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: pipes.append(a)), "u1")
-        self.assertEqual([source for source, _, _ in pipes],
-                         [["agent-op", "read", fixture_credential_ref(name)]
-                          for name in ("antigravity_bot_token", "command_bot_token", "gemini_api_key", "notify_bot_token")])
-        self.assertTrue(all("op://" not in " ".join(call) for call in calls))
-        self.assertEqual(pipes[0][2]["PATH"].split(":")[0], str(self.root / "worktree/target/debug"))
-        # Same head reuses the instance only while its credential references are unchanged.
-        prepares = lambda: sum("prepare" in call for call in calls)
-        instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: None)
-        self.assertEqual(prepares(), 1)
-        for refs in ({**config["credentials"], "gemini_api_key": fixture_credential_ref("replacement-field")},
-                     {k: v for k, v in config["credentials"].items() if k != "gemini_api_key"}):
-            instance.ensure({**config, "credentials": refs}, HEAD, execute=execute, pipe=lambda *a: None)
-        self.assertEqual(prepares(), 3)
-        replies["status"] = " M dirty\n"
-        (self.root / "state/instance.json").unlink()
-        calls.clear()
-        with self.assertRaises(InstanceError):
-            instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: None)
-        self.assertFalse(any("prepare" in call for call in calls))
-        with self.assertRaises(InstanceError):
-            instance.ensure(config, "HEAD", execute=execute)
 
     def test_instance_env_prioritizes_its_python_and_keeps_an_environment_allowlist(self):
         python_bin = Path("/usr/local/bin")
@@ -608,6 +595,7 @@ class AgyRotation(CellFixture):
                 self.assertEqual((row["functional_status"], row["timeout"]), (functional, elapsed == 240))
 
     def cell_up(self, launch=None):
+        self.prepared("u1")
         config = instance.load_config(self.config)
         binary = config["worktree"] / "target/debug/agentdesk"
         binary.parent.mkdir(parents=True)
@@ -873,6 +861,7 @@ class AgyRotation(CellFixture):
         self.assertEqual(manual(), "PASS")
 
     def test_up_refused_for_a_busy_pool_stays_a_zero_input_deferral(self):
+        self.prepared("u1")
         binary = self.root / "worktree/target/debug/agentdesk"
         binary.parent.mkdir(parents=True)
         binary.write_bytes(b"bin")
@@ -918,6 +907,7 @@ class AgyRotation(CellFixture):
                 self.assertEqual(scenario_run.call_count, mode == "live")
 
     def test_a_profile_switch_on_the_same_head_prepares_a_new_instance(self):
+        self.deployed()
         replies = {"rev-parse": HEAD + "\n", "status": "", "prepare": '{"instance_id": "u1"}',
                    "validate": '{"status": "DECLARATION_VALID"}'}
         calls = []

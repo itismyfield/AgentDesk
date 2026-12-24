@@ -13,6 +13,98 @@ from scripts.e2e.continuous.store import read_json
 
 
 class AgySmokeContract(fx.CellFixture):
+    def test_ensure_pipes_credentials_and_refuses_an_unclean_head_before_prepare(self):
+        source, health = self.deployed()
+        config, calls, pipes = instance.load_config(self.config), [], []
+        replies = {"rev-parse": fx.HEAD + "\n", "status": "", "prepare": '{"instance_id": "u1"}',
+                   "validate": '{"status": "DECLARATION_VALID"}'}
+        def execute(argv, timeout, env=None, cwd=None):
+            calls.append([str(part) for part in argv])
+            if "prepare" in argv:
+                self.assertEqual((Path(env["PATH"].split(os.pathsep)[0]) / "agentdesk").read_bytes(), source.read_bytes())
+            return next((value for key, value in replies.items() if key in map(str, argv)), "")
+        self.assertEqual(instance.ensure(config, fx.HEAD, execute=execute, pipe=lambda *a: pipes.append(a)), "u1")
+        self.assertFalse(any("cargo" in call for call in calls))
+        image = self.root / "worktree/target/debug/agentdesk"
+        self.assertEqual(image.read_bytes(), source.read_bytes())
+        self.assertTrue(os.access(image, os.X_OK))
+        self.assertNotEqual(image.stat().st_ino, source.stat().st_ino)
+        health.assert_called()
+        receipt = read_json(config["state_dir"] / "instance.json", {})
+        self.assertEqual(receipt["binary_sha256"], fx.release_source.digest(source))
+        self.assertEqual([source for source, _, _ in pipes],
+                         [["agent-op", "read", fx.fixture_credential_ref(name)]
+                          for name in ("antigravity_bot_token", "command_bot_token", "gemini_api_key", "notify_bot_token")])
+        self.assertTrue(all("op://" not in " ".join(call) for call in calls))
+        self.assertEqual(pipes[0][2]["PATH"].split(":")[0], str(self.root / "worktree/target/debug"))
+
+        prepares = lambda: sum("prepare" in call for call in calls)
+        instance.ensure(config, fx.HEAD, execute=execute, pipe=lambda *a: None)
+        self.assertEqual(prepares(), 1)
+        for refs in ({**config["credentials"], "gemini_api_key": fx.fixture_credential_ref("replacement-field")},
+                     {k: v for k, v in config["credentials"].items() if k != "gemini_api_key"}):
+            instance.ensure({**config, "credentials": refs}, fx.HEAD, execute=execute, pipe=lambda *a: None)
+        self.assertEqual(prepares(), 3)
+        replies["status"] = " M dirty\n"
+        (self.root / "state/instance.json").unlink()
+        calls.clear()
+        with self.assertRaises(instance.InstanceError):
+            instance.ensure(config, fx.HEAD, execute=execute, pipe=lambda *a: None)
+        self.assertFalse(any("prepare" in call for call in calls))
+        with self.assertRaises(instance.InstanceError):
+            instance.ensure(config, "HEAD", execute=execute)
+
+    def test_missing_or_mismatched_deployment_skips_without_preparing_even_a_cached_head(self):
+        source, health = self.deployed()
+        config = instance.load_config(self.config)
+        replies = {"rev-parse": fx.HEAD, "status": "", "prepare": '{"instance_id": "u1"}',
+                   "validate": '{"status":"DECLARATION_VALID"}'}
+        def execute(argv, *args, **kwargs):
+            return next(replies[key] for key in replies if key in argv)
+        self.assertEqual(instance.ensure(config, fx.HEAD, execute=execute, pipe=lambda *args: None), "u1")
+        for label, reason in (("unknown", "DEPLOYED_BINARY_UNVERIFIED"), ("other", "DEPLOYED_HEAD_MISMATCH"),
+                              ("corrupt", "DEPLOYED_BINARY_UNVERIFIED"), ("unobserved", "DEPLOYED_HEAD_UNAVAILABLE")):
+            with self.subTest(label=label):
+                source.write_bytes(b"deployed executable")
+                metadata = fx.release_source.sidecar(source)
+                if label == "unknown":
+                    metadata.unlink()
+                else:
+                    sha = "b" * 40 if label == "other" else fx.HEAD
+                    fx.release_source.write(metadata, fx.release_source.record(source, sha, "test-target"))
+                if label == "corrupt":
+                    source.write_bytes(b"changed")
+                if label == "unobserved":
+                    health.return_value = {"release_source": {}}
+                request = f"deploy-{label}"
+                self.assertEqual(instance.enqueue(self.config, request, fx.HEAD)["status"], "SUBMITTED")
+                with (
+                    mock.patch.object(instance.subprocess, "run", side_effect=AssertionError("unexpected command")),
+                    mock.patch.object(driver.release_host, "tick", return_value={"status": "IDLE"}),
+                ):
+                    result = driver.tick(self.config)
+                    scheduled = driver.run(self.config, fx.HEAD, "r1", inherited=lambda: None)
+                stored = read_json(config["state_dir"] / f"results/{request}.json", {})
+                self.assertEqual((result["deploy"]["status"], stored["head"], stored["reason"], stored["transmissions"]),
+                                 ("SKIPPED", fx.HEAD, reason, 0))
+                self.assertEqual((scheduled["status"], scheduled["reason"], scheduled["transmissions"]), ("DEFERRED_DEPLOY", reason, 0))
+
+    def test_changed_release_during_staging_preserves_the_last_verified_image(self):
+        source, _ = self.deployed()
+        target = self.root / "worktree/target/debug/agentdesk"
+        image, digest = instance.deployed_image(instance.load_config(self.config), fx.HEAD)
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"previous private image")
+        copy = instance.shutil.copyfile
+        def replace_then_copy(src, dst):
+            source.write_bytes(b"newly deployed image")
+            return copy(src, dst)
+        with mock.patch.object(instance.shutil, "copyfile", side_effect=replace_then_copy):
+            with self.assertRaisesRegex(instance.DeploymentUnavailable, "DEPLOYED_BINARY_CHANGED"):
+                instance.stage_image(image, digest, target)
+        self.assertEqual(target.read_bytes(), b"previous private image")
+        self.assertEqual(list(target.parent.iterdir()), [target])
+
     def test_declared_cell_rejects_missing_or_mismatched_settings_before_enqueue(self):
         for update, change in (
             ({"channels": []}, {}),
@@ -50,6 +142,19 @@ class AgySmokeContract(fx.CellFixture):
         recorded = read_json(self.root / "state/results/deploy-changed.json", {})
         self.assertEqual((recorded["head"], recorded["verdict"], recorded["transmissions"]), (fx.HEAD, "FAIL(FAIL)", 0))
         self.assertIn("configuration", recorded["reasons"])
+
+    def test_unavailable_test_instance_persists_a_request_scoped_failure_without_input(self):
+        request = "deploy-unavailable"
+        self.assertEqual(instance.enqueue(self.config, request, fx.HEAD)["status"], "SUBMITTED")
+        with (mock.patch.object(instance, "ensure", side_effect=fx.InstanceError("test instance refused")),
+              mock.patch.object(instance, "live_run") as live,
+              mock.patch.object(release_host, "tick", return_value={"status": "IDLE"})):
+            result = driver.tick(self.config)
+            self.assertEqual(driver.tick(self.config)["deploy"]["status"], "IDLE")
+        live.assert_not_called()
+        stored = read_json(self.root / f"state/results/{request}.json", {})
+        self.assertEqual((result["deploy"]["request_id"], stored["request_id"], stored["head"]), (request, request, fx.HEAD))
+        self.assertEqual((stored["verdict"], stored["reasons"]["instance"], stored["transmissions"]), ("FAIL(INSTANCE_UNAVAILABLE)", ["INSTANCE_UNAVAILABLE"], 0))
 
     def test_deploy_stage_records_a_missing_declared_cell_without_failing_the_deploy(self):
         (self.root / "logs").mkdir()

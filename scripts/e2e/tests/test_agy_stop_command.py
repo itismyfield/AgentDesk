@@ -312,6 +312,7 @@ class StopServer(AcpServer):
 class StopCommand(CellFixture):
     def setUp(self):
         super().setUp()
+        self.prepared("inst")
         (self.root / "profile").write_text('{"name": "agy-acp", "human_user": "42"}')
         (self.root / "admission").write_text('{"kind": "admission"}')
         binary = self.root / "worktree/target/debug/agentdesk"
