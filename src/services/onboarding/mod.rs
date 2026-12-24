@@ -2,7 +2,10 @@ mod channel;
 pub mod init;
 mod provider;
 
-use init::{load_onboarding_config, onboarding_config_path};
+use init::{
+    OnboardingAgentKind, load_onboarding_config, onboarding_agent, onboarding_agent_index,
+    onboarding_config_path,
+};
 
 pub use channel::{
     ChannelsBody, OnboardingChannelsResponse, OnboardingValidateTokenResponse, ValidateTokenBody,
@@ -75,23 +78,6 @@ struct OnboardingDraftProviderStatus {
     installed: bool,
     logged_in: bool,
     version: Option<String>,
-}
-
-#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OnboardingAgentKind {
-    General,
-    Secretary,
-}
-
-impl OnboardingAgentKind {
-    fn configured(self) -> Option<crate::config::AgentKind> {
-        match self {
-            Self::General => None,
-            Self::Secretary => Some(crate::config::AgentKind::Secretary),
-        }
-    }
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -1555,55 +1541,6 @@ async fn collect_onboarding_conflicts_pg(
     }
 
     Ok(conflicts)
-}
-
-fn onboarding_agent_index(
-    config: &crate::config::Config,
-    id: &str,
-    choice: Option<OnboardingAgentKind>,
-) -> Result<Option<usize>, String> {
-    let mut matches = config
-        .agents
-        .iter()
-        .enumerate()
-        .filter(|(_, agent)| agent.id == id);
-    let first = matches.next().map(|(index, _)| index);
-    if choice.is_some() && matches.next().is_some() {
-        return Err(format!("cannot set kind for ambiguous agent id '{id}'"));
-    }
-    Ok(first)
-}
-
-fn onboarding_agent<'a>(
-    config: &'a mut crate::config::Config,
-    id: &str,
-    provider: &str,
-    choice: Option<OnboardingAgentKind>,
-) -> Result<&'a mut crate::config::AgentDef, String> {
-    let index = onboarding_agent_index(config, id, choice)?.unwrap_or_else(|| {
-        config.agents.push(crate::config::AgentDef {
-            id: id.to_string(),
-            kind: None,
-            name: id.to_string(),
-            name_ko: None,
-            provider: provider.to_string(),
-            channels: crate::config::AgentChannels::default(),
-            peer_keywords: Vec::new(),
-            peer_directory: true,
-            link_previews: false,
-            avatar_emoji: None,
-            preferred_intake_node_labels: None,
-            o_home: None,
-            memory_group: None,
-            claude: Default::default(),
-        });
-        config.agents.len() - 1
-    });
-    let agent = &mut config.agents[index];
-    if let Some(kind) = choice {
-        agent.kind = kind.configured();
-    }
-    Ok(agent)
 }
 
 fn write_agentdesk_config(

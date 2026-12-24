@@ -4,7 +4,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{OnboardingAgentKind, onboarding_agent, onboarding_agent_index};
 use crate::config::{BotConfig, Config, DatabaseConfig};
 use crate::utils::discord::parse_owner_id;
 use crate::utils::secret_file::{
@@ -19,6 +18,23 @@ pub fn database_defaults(root: &Path) -> DatabaseConfig {
     load_onboarding_config(&onboarding_config_path(root))
         .unwrap_or_default()
         .database
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnboardingAgentKind {
+    General,
+    Secretary,
+}
+
+impl OnboardingAgentKind {
+    pub(super) fn configured(self) -> Option<crate::config::AgentKind> {
+        match self {
+            Self::General => None,
+            Self::Secretary => Some(crate::config::AgentKind::Secretary),
+        }
+    }
 }
 
 pub struct InitChannel {
@@ -53,30 +69,6 @@ impl PrimaryBot<'_> {
         reconfigure: bool,
     ) -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {
         parse_owner_id(self.owner_id)?;
-        let config = load_onboarding_config(&onboarding_config_path(root))?;
-        for (role, kind) in role_kinds {
-            onboarding_agent_index(&config, role, *kind)?;
-        }
-        for channel in channels {
-            crate::utils::input_validation::validate_agent_id(&channel.role)?;
-            let id = channel
-                .id
-                .parse::<std::num::NonZeroU64>()
-                .map_err(|_| format!("invalid channel id '{}'", channel.id))?;
-            if let Some((agent, _, _)) =
-                crate::services::channel_roles::config_projection::find_channel_binding(
-                    &config,
-                    poise::serenity_prelude::ChannelId::new(id.get()),
-                    Some(&channel.name),
-                )
-                && agent.id != channel.role
-            {
-                return Err(format!(
-                    "channel {} is already bound to role '{}', not '{}'",
-                    channel.id, agent.id, channel.role
-                ));
-            }
-        }
         fs::create_dir_all(root)
             .map_err(|e| format!("Failed to create directory {}: {e}", root.display()))?;
         crate::runtime_layout::ensure_runtime_layout(root)
@@ -97,19 +89,9 @@ impl PrimaryBot<'_> {
             .map_err(|e| e.to_string())?
         };
         let yaml = merge_org_channels(&existing, channels)?;
+        let config = self.write_config(root, channels, role_kinds, database, reconfigure)?;
         write_with_backup(&org, &yaml, reconfigure)
             .map_err(|e| format!("Failed to write {}: {e}", org.display()))?;
-
-        let config = self.write_config(
-            root,
-            channels
-                .iter()
-                .filter_map(|channel| channel.id.parse::<u64>().ok())
-                .collect(),
-            role_kinds,
-            database,
-            reconfigure,
-        )?;
 
         let compose = if database.enabled {
             let path = root.join("docker-compose.postgres.yml");
@@ -126,13 +108,36 @@ impl PrimaryBot<'_> {
     pub fn write_config(
         &self,
         root: &Path,
-        allowed: Vec<u64>,
+        channels: &[InitChannel],
         role_kinds: &BTreeMap<String, Option<OnboardingAgentKind>>,
         database: &DatabaseConfig,
         reconfigure: bool,
     ) -> Result<PathBuf, String> {
         let path = onboarding_config_path(root);
         let mut config = load_onboarding_config(&path)?;
+        let mut allowed = Vec::with_capacity(channels.len());
+        for channel in channels {
+            crate::utils::input_validation::validate_agent_id(&channel.role)?;
+            let id = channel
+                .id
+                .parse::<std::num::NonZeroU64>()
+                .map_err(|_| format!("invalid channel id '{}'", channel.id))?
+                .get();
+            allowed.push(id);
+            if let Some((agent, _, _)) =
+                crate::services::channel_roles::config_projection::find_channel_binding(
+                    &config,
+                    poise::serenity_prelude::ChannelId::new(id),
+                    Some(&channel.name),
+                )
+                && agent.id != channel.role
+            {
+                return Err(format!(
+                    "channel {} is already bound to role '{}', not '{}'",
+                    channel.id, agent.id, channel.role
+                ));
+            }
+        }
         self.apply(&mut config)?.auth.allowed_channel_ids =
             (!allowed.is_empty()).then_some(allowed);
         config.database = database.clone();
@@ -147,6 +152,55 @@ impl PrimaryBot<'_> {
 
         Ok(path)
     }
+}
+
+pub(super) fn onboarding_agent_index(
+    config: &Config,
+    id: &str,
+    choice: Option<OnboardingAgentKind>,
+) -> Result<Option<usize>, String> {
+    let mut matches = config
+        .agents
+        .iter()
+        .enumerate()
+        .filter(|(_, agent)| agent.id == id);
+    let first = matches.next().map(|(index, _)| index);
+    if choice.is_some() && matches.next().is_some() {
+        return Err(format!("cannot set kind for ambiguous agent id '{id}'"));
+    }
+    Ok(first)
+}
+
+pub(super) fn onboarding_agent<'a>(
+    config: &'a mut Config,
+    id: &str,
+    provider: &str,
+    choice: Option<OnboardingAgentKind>,
+) -> Result<&'a mut crate::config::AgentDef, String> {
+    let index = onboarding_agent_index(config, id, choice)?.unwrap_or_else(|| {
+        config.agents.push(crate::config::AgentDef {
+            id: id.to_string(),
+            kind: None,
+            name: id.to_string(),
+            name_ko: None,
+            provider: provider.to_string(),
+            channels: crate::config::AgentChannels::default(),
+            peer_keywords: Vec::new(),
+            peer_directory: true,
+            link_previews: false,
+            avatar_emoji: None,
+            preferred_intake_node_labels: None,
+            o_home: None,
+            memory_group: None,
+            claude: Default::default(),
+        });
+        config.agents.len() - 1
+    });
+    let agent = &mut config.agents[index];
+    if let Some(kind) = choice {
+        agent.kind = kind.configured();
+    }
+    Ok(agent)
 }
 
 fn merge_org_channels(existing: &str, channels: &[InitChannel]) -> Result<String, String> {

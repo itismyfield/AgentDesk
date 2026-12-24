@@ -1,4 +1,7 @@
-use crate::services::onboarding::{self, OnboardingAgentKind, init};
+use crate::services::onboarding::{
+    self,
+    init::{self, OnboardingAgentKind},
+};
 use crate::services::provider::ProviderRuntimeExt;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
@@ -860,7 +863,7 @@ mod tests {
         }
         .write_config(
             root,
-            Vec::new(),
+            &[],
             &BTreeMap::new(),
             &crate::config::DatabaseConfig::default(),
             reconfigure,
