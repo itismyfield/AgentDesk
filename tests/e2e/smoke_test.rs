@@ -2269,7 +2269,7 @@ mod fake_discord {
         .await
     }
 
-    fn replay_writes(wire: &str, inputs: &[Value]) -> Vec<Value> {
+    fn replay_writes(wire: &str, inputs: &[Value]) -> (Vec<Value>, Vec<Value>) {
         let mut ids: Vec<u64> = inputs
             .iter()
             .map(|input| input["d"]["id"].as_str().unwrap().parse().unwrap())
@@ -2282,7 +2282,8 @@ mod fake_discord {
                 ids.len() - 1
             }
         };
-        let mut writes = Vec::new();
+        let mut messages = Vec::new();
+        let mut reactions = Vec::new();
         for line in wire
             .split_inclusive('\n')
             .filter(|line| line.ends_with('\n'))
@@ -2313,7 +2314,7 @@ mod fake_discord {
                     .pointer("/message_reference/message_id")
                     .and_then(Value::as_str)
                     .map(|s| stable(s.parse().unwrap()));
-                writes.push(json!([op, id, reply, text]));
+                messages.push(json!([op, id, reply, text]));
             } else if let (Some(method @ ("PUT" | "DELETE")), Some((_, tail))) = (
                 event["method"].as_str(),
                 event["uri"]
@@ -2321,11 +2322,12 @@ mod fake_discord {
                     .and_then(|s| s.split_once("/messages/")),
             ) && let Some((message, reaction)) = tail.split_once("/reactions/")
             {
-                writes.push(json!([method, stable(message.parse().unwrap()), reaction]));
+                reactions.push(json!([method, stable(message.parse().unwrap()), reaction]));
             }
         }
-        assert!(writes.iter().any(|w| w[0] == "post") && writes.iter().any(|w| w[0] == "PUT"));
-        writes
+        assert!(messages.iter().any(|w| w[0] == "post"));
+        assert!(reactions.iter().any(|w| w[0] == "PUT"));
+        (messages, reactions)
     }
 
     #[tokio::test]

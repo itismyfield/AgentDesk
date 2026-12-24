@@ -43,7 +43,7 @@ impl TurnViewReconciler {
         {
             return Ok(None);
         }
-        let Some(current) = self.classifier_view(shared, target) else {
+        let Some(current) = self.current_view(shared, target, CLASSIFIER_ABORT_SOURCE) else {
             let path =
                 Self::persisted_target_path(target).ok_or("classifier view path unavailable")?;
             return match std::fs::symlink_metadata(path) {
@@ -128,15 +128,16 @@ impl TurnViewReconciler {
         result
     }
 
-    fn classifier_view(
+    pub(super) fn current_view(
         &self,
         shared: &SharedData,
         target: TurnViewTarget,
+        source: &'static str,
     ) -> Option<AppliedTarget> {
         self.targets
             .get(&target)
             .map(|entry| entry.clone())
-            .or_else(|| self.load_persisted_target(target, shared, CLASSIFIER_ABORT_SOURCE))
+            .or_else(|| self.load_persisted_target(target, shared, source))
     }
 
     pub(super) async fn note_state(
@@ -253,11 +254,7 @@ impl TurnViewReconciler {
             return (TurnViewDelivery::Delivered, None);
         }
 
-        let current = self
-            .targets
-            .get(&target)
-            .map(|entry| entry.clone())
-            .or_else(|| self.load_persisted_target(target, shared, source));
+        let current = self.current_view(shared, target, source);
         // A successful human input has one final view. Completion reports and delayed
         // cleanup can arrive after the original live view was evicted.
         if target.kind == TurnViewTargetKind::IntakeUserMessage {

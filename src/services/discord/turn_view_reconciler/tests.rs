@@ -2444,3 +2444,76 @@ async fn reg_7832_waiting_input_uses_soon_then_turn_start_uses_hourglass() {
 
 #[path = "previous_v3_reader_tests.rs"]
 mod previous_v3_reader;
+
+#[tokio::test]
+async fn recovered_input_starts_while_stale_reaction_delete_is_in_flight() {
+    use axum::http::{Method, StatusCode};
+    use tokio::sync::Notify;
+
+    let _root = scoped_runtime_root();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let router = axum::Router::new().fallback({
+        let (entered, release, writes) = (entered.clone(), release.clone(), writes.clone());
+        move |method: Method| {
+            let (entered, release, writes) = (entered.clone(), release.clone(), writes.clone());
+            async move {
+                if method == Method::DELETE {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                writes.lock().unwrap().push(method);
+                StatusCode::NO_CONTENT
+            }
+        }
+    });
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", socket.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+    let http = Arc::new(
+        serenity::HttpBuilder::new("test-token")
+            .proxy(proxy)
+            .ratelimiter_disabled(true)
+            .build(),
+    );
+    let view = &shared.turn_view_reconciler;
+    view.use_test_reaction_http(http.clone());
+    let target = target_with(100_000_000_010_181, 100_000_000_010_182);
+    let mut msg = serenity::Message::default();
+    msg.channel_id = target.channel_id;
+    msg.id = target.message_id;
+    msg.reactions = serde_json::from_value(serde_json::json!([{
+        "count": 1, "count_details": {"normal": 1, "burst": 0}, "me": true, "me_burst": false,
+        "emoji": {"id": null, "name": "⏳"}, "burst_colors": []
+    }]))
+    .unwrap();
+    let mut cleanup = tokio::spawn(recovered_reaction_cleanup(&shared, &http, &msg).unwrap());
+    tokio::select! {
+        () = entered.notified() => {},
+        result = &mut cleanup => panic!("cleanup ended before DELETE reached the server: {result:?}"),
+    }
+    assert!(view.target_lock(target).try_lock().is_ok());
+    let start = note_intake_turn_started_current_with_attempt(
+        &shared,
+        &http,
+        target.channel_id,
+        target.message_id,
+        "test_recovery_start",
+    )
+    .await;
+    assert!(start.delivered() && start.attempt().is_some());
+    assert_eq!(*writes.lock().unwrap(), [Method::PUT]);
+    assert!(!cleanup.is_finished());
+    release.notify_one();
+    cleanup.await.unwrap();
+    assert_eq!(
+        *writes.lock().unwrap(),
+        [Method::PUT, Method::DELETE, Method::PUT]
+    );
+    recovered_reaction_cleanup(&shared, &http, &msg)
+        .unwrap()
+        .await;
+    assert_eq!(writes.lock().unwrap().len(), 3);
+    server.abort();
+}

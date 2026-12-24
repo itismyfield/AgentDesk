@@ -176,11 +176,7 @@ impl TurnViewReconciler {
         F: Fn() -> Q,
         Q: std::future::Future<Output = Option<TurnViewState>>,
     {
-        let current = self
-            .targets
-            .get(&target)
-            .map(|entry| entry.clone())
-            .or_else(|| self.load_persisted_target(target, shared, source));
+        let current = self.current_view(shared, target, source);
         let Some(view) = current.filter(|view| view.early_accept) else {
             return true;
         };

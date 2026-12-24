@@ -2350,9 +2350,63 @@ async fn no_reply_only_turn_posts_only_its_footer() {
 
     let session = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
     for (body, rendered) in [
+        (
+            "[System Message]: task\n> app@1.0.0 build\n> tsc\n[End System Message]\nCurrent local time: 09:30\nNO_REPLY",
+            None,
+        ),
+        (
+            "[System Message]: task\n```\nlog\n[End System Message]\n[System Message]: next\n[End System Message]\n상태 `정상`",
+            Some("상태 `정상`"),
+        ),
+        (
+            "[System Message]: 경로 `log\n[End System Message]\n상태 `정상`",
+            Some("상태 `정상`"),
+        ),
+        (
+            "[System Message]: a\n[End System Message]\nCurrent local time: 09:30[System Message]: b\nlog\n[End System Message]\nCurrent local time: 09:31NO_REPLY",
+            None,
+        ),
         ("NO_REPLY", None),
         (" no_reply\nNO_REPLY\n", None),
         ("NO_REPLY 이유", Some("NO_REPLY 이유")),
+        (
+            "[System Message]: event [End System Message]\nCurrent local time: 09:30\n\n실제 본문",
+            Some("실제 본문"),
+        ),
+        (
+            "[System Message]:\r\ninternal\r\n[End System Message]\r\nCurrent local time: 09:30\r\nNO_REPLY",
+            None,
+        ),
+        (
+            "[System Message]: event [End System Message]\nCurrent local time: 09:30",
+            None,
+        ),
+        (
+            "[System Message]: 줄은 [End System Message]로 끝납니다.",
+            Some("[System Message]: 줄은 [End System Message]로 끝납니다."),
+        ),
+        (
+            "이전\n[System Message]: a [End System Message]\n[System Message]: b [End System Message]\n다음",
+            Some("이전\n다음"),
+        ),
+        (
+            "[System Message]: a [End System Message]\n\nCurrent local time: 예시",
+            Some("Current local time: 예시"),
+        ),
+        (
+            "[System Message]: 끝 표지 없음\n보존",
+            Some("[System Message]: 끝 표지 없음\n보존"),
+        ),
+        (
+            "예시 [System Message]: a [End System Message]",
+            Some("예시 [System Message]: a [End System Message]"),
+        ),
+        (
+            "~~~text\n[System Message]: a [End System Message]\nCurrent local time: 예시\n~~~",
+            Some(
+                "~~~text\n[System Message]: a [End System Message]\nCurrent local time: 예시\n~~~",
+            ),
+        ),
         (
             "[설계](file:///tmp/design.md), [코드](file:///tmp/a(b).rs#L8) · [범위](file:///tmp/r.rs#L9-L12) · [웹](https://example.org/#L8) · [HTTP](http://example.org) · `[예시](file:///tmp/x)`",
             Some(
@@ -2449,6 +2503,12 @@ async fn no_reply_only_turn_posts_only_its_footer() {
         )
         .await;
         let plan = live.seal(&prompt, None, &[], None).unwrap();
+        let sealed = plan.done_body().unwrap();
+        if let Some(rendered) = rendered {
+            assert_eq!(sealed, rendered);
+        } else {
+            assert!(crate::utils::format::is_no_reply_only(sealed));
+        }
         drop(live);
         let wire = Wire::default();
         assert!(
