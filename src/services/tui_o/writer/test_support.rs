@@ -538,6 +538,22 @@ pub fn ledger_path(harness: &Harness) -> PathBuf {
     dir.join("ledger.jsonl")
 }
 
+pub fn age_ledger_past_resend_wait(harness: &Harness) {
+    let path = ledger_path(harness);
+    let earlier =
+        Utc::now() - chrono::Duration::from_std(super::local_retry::LOCAL_RETRY_DELAY).unwrap();
+    let aged: String = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut line: serde_json::Value = serde_json::from_str(line).unwrap();
+            line["at"] = serde_json::to_value(earlier).unwrap();
+            format!("{line}\n")
+        })
+        .collect();
+    std::fs::write(&path, aged).unwrap();
+}
+
 pub fn row(id: &str, text: &str) -> Vec<u8> {
     let row = serde_json::json!({
         "type": "assistant", "uuid": format!("u-{id}"), "apiBlockIndex": 0,

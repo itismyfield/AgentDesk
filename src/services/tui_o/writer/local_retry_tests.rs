@@ -213,18 +213,7 @@ async fn an_unsent_managed_answer_stays_first_in_the_queue_with_its_reply() {
     }
     drop(writer);
 
-    let path = ledger_path(&harness);
-    let earlier = Utc::now() - chrono::Duration::from_std(local_retry::LOCAL_RETRY_DELAY).unwrap();
-    let aged: String = std::fs::read_to_string(&path)
-        .unwrap()
-        .lines()
-        .map(|line| {
-            let mut line: serde_json::Value = serde_json::from_str(line).unwrap();
-            line["at"] = serde_json::to_value(earlier).unwrap();
-            format!("{line}\n")
-        })
-        .collect();
-    std::fs::write(&path, aged).unwrap();
+    age_ledger_past_resend_wait(&harness);
 
     let mut writer = managed();
     for _ in 0..2 {
@@ -239,5 +228,44 @@ async fn an_unsent_managed_answer_stays_first_in_the_queue_with_its_reply() {
     assert_eq!(
         *harness.port.reply_to.lock().unwrap(),
         [Some(4242), Some(4242)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unsent_local_retry_keeps_the_single_counted_retry_across_restarts() {
+    let _guard = crate::config::TestRuntimeRootGuard::new();
+    let mut posts = Vec::new();
+    for notice in [false, true] {
+        let harness = Harness::new();
+        harness.gate.acquired();
+        harness.port.say(BOT + 1, "readable");
+        (harness.port.replies.lock().unwrap()).extend([
+            Reply::Unsent,
+            Reply::NotSent,
+            Reply::Unsent,
+            Reply::Unsent,
+        ]);
+        let (_binding, item) = if notice {
+            let (binding, input) = super::input_notice_transport::materialized_notice_in(
+                &harness, "input", "input", true,
+            );
+            (Some(binding), Derived::Piece(input))
+        } else {
+            (None, piece("answer", "answer"))
+        };
+        assert_eq!(harness.writer().deliver(&item).await, Step::Done);
+        for _ in 0..4 {
+            let mut writer = harness.writer();
+            let later = Utc::now() + chrono::Duration::days(1);
+            assert_eq!(writer.retry_local_for_test(later).await, Step::Done);
+            assert!(!writer.is_stopped());
+            assert_eq!(writer.store().ledger().violation(), None);
+        }
+        posts.push(harness.port.posts().len());
+    }
+    assert_eq!(
+        posts,
+        [3, 3],
+        "one POST, one that never left and one counted retry, for a body and an input notice"
     );
 }
