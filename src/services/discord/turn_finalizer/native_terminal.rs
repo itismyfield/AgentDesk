@@ -13,7 +13,10 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Take};
 
 /// The opened file's stamp, only while the source path still names that same file.
-pub(super) fn stamp(source: &Source, file: &std::fs::File) -> Result<Fingerprint, String> {
+pub(in crate::services::discord::turn_finalizer) fn stamp(
+    source: &Source,
+    file: &std::fs::File,
+) -> Result<Fingerprint, String> {
     let id = SourceId {
         session_id: source.session_id.clone(),
         path: source.transcript.clone(),

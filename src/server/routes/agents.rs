@@ -625,7 +625,7 @@ pub async fn agent_timeline(
 #[cfg(test)]
 mod live_transcript_tests;
 mod transcripts;
-pub use transcripts::{agent_transcript_detail, agent_transcripts};
+pub use transcripts::{agent_live_transcripts, agent_transcript_detail, agent_transcripts};
 
 #[derive(Debug, Deserialize)]
 pub struct AgentMessageBody {
