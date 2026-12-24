@@ -162,6 +162,69 @@ async fn phase2_passes_an_injected_message_unless_the_queue_also_holds_it() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn phase1_preserves_queued_inputs_when_live_intake_fills_last_slot() {
+    use super::super::{SweepBotIds, SweepContext, recovery, try_channel_scan};
+    let _root = scoped_runtime_root();
+    let shared = discord::make_shared_data_for_tests();
+    authorize(&shared).await;
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(5_845_368);
+    let anchor = message_id_with_age(71, Duration::from_secs(90)).get();
+    let fresh = MessageId::new(anchor + 1);
+    let page = [discord_message(
+        channel,
+        fresh,
+        HUMAN_ID,
+        false,
+        "recover me",
+    )];
+    let api = TestCatchUpApi::new(page.to_vec());
+    let context = SweepContext {
+        deps: CatchUpDeps::new(&api, &shared, &provider),
+        scan_wall_time: chrono::Utc::now(),
+        scan_instant: Instant::now(),
+        max_age: Duration::from_secs(300),
+        current_bot_user_id: Some(CURRENT_BOT_ID),
+        foreign_channels: HashSet::new(),
+    };
+    let bots = SweepBotIds::resolve(&context).await;
+    let entry = |i| queued_intervention(MessageId::new(anchor + 100 + i as u64), i);
+    for i in 0..MAX_INTERVENTIONS_PER_CHANNEL - 1 {
+        let accepted =
+            discord::mailbox_enqueue_intervention(&shared, &provider, channel, entry(i)).await;
+        assert!(accepted.enqueued);
+    }
+    let mut scan = try_channel_scan(&shared, channel, None).unwrap();
+    let mut progress = recovery::Checkpoint {
+        scan_checkpoint: Some(anchor),
+        ..Default::default()
+    };
+    let mut recovery_pass = Box::pin(recovery::recover_messages(
+        &context,
+        channel,
+        &mut scan,
+        &bots,
+        recovery::History {
+            scanned: &page,
+            delivered: HashSet::new(),
+            consumed_retry: None,
+        },
+        page.iter(),
+        recovery::Phase::Checkpoint(&mut progress),
+    ));
+    assert!(futures::poll!(recovery_pass.as_mut()).is_pending());
+    let live = entry(MAX_INTERVENTIONS_PER_CHANNEL - 1);
+    let accepted = discord::mailbox_enqueue_intervention(&shared, &provider, channel, live).await;
+    assert!(accepted.enqueued);
+    let before = queued_sources(&shared, channel).await;
+    assert_eq!(before.len(), MAX_INTERVENTIONS_PER_CHANNEL);
+    recovery_pass.await;
+    assert_eq!(queued_sources(&shared, channel).await, before);
+    assert_eq!(progress.stats.recovered, 0);
+    assert!(shared.catch_up_retry_pending.contains_key(&channel));
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn both_phases_refresh_custody_without_replaying_an_answered_command() {
     use super::super::{
         CatchUpChannelCandidate, SweepBotIds, SweepContext, SweepState, phase1_sweep, phase2_sweep,
