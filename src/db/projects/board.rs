@@ -33,7 +33,7 @@ pub struct Issue {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectOwner"))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectPerson"))]
 pub struct Person {
     id: String,
     name: String,
@@ -99,14 +99,10 @@ pub struct ProjectCard {
     pub id: String,
     workspace_id: String,
     name: String,
-    #[cfg_attr(feature = "dashboard-ts", ts(type = "string"))]
     status: ProjectStatus,
-    #[cfg_attr(feature = "dashboard-ts", ts(type = "string"))]
     control: Control,
-    #[cfg_attr(feature = "dashboard-ts", ts(type = "string | null"))]
     stop_mode: Option<StopMode>,
     control_epoch: i64,
-    #[cfg_attr(feature = "dashboard-ts", ts(type = "Record<string, string>"))]
     stage_owners: BTreeMap<String, Owner>,
     max_active_items: i32,
     decision_agent: Option<String>,
@@ -166,7 +162,6 @@ pub struct ProjectItemCard {
     id: String,
     project_id: String,
     revision: i64,
-    #[cfg_attr(feature = "dashboard-ts", ts(type = "string"))]
     status: ItemStatus,
     title: String,
     issue: Option<Issue>,

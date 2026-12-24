@@ -1,6 +1,5 @@
 use super::MemoryResources;
 
-/// The `host_statistics64` page counts Activity Monitor's "Memory Used" adds up.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct VmPages {
     pub internal: u64,
@@ -9,8 +8,6 @@ pub(super) struct VmPages {
     pub compressed: u64,
 }
 
-/// Used = app (anonymous minus purgeable) + wired + compressed. Cached files
-/// and inactive pages are reclaimable, so they count as available.
 pub(super) fn activity_monitor(
     total_bytes: u64,
     page_bytes: u64,
@@ -29,8 +26,6 @@ pub(super) fn activity_monitor(
     }
 }
 
-/// sysinfo subtracts compressor pages from its macOS "available" figure, which
-/// reaches 0 B under compression, so the page counts are read directly.
 #[cfg(target_os = "macos")]
 pub(super) fn vm_pages(host: libc::mach_port_t) -> Option<VmPages> {
     let mut stat = std::mem::MaybeUninit::<libc::vm_statistics64>::zeroed();
@@ -58,7 +53,7 @@ pub(super) fn vm_pages(host: libc::mach_port_t) -> Option<VmPages> {
 }
 
 #[cfg(target_os = "macos")]
-#[allow(deprecated)] // libc points at the mach2 crate; the call itself is stable.
+#[allow(deprecated)]
 pub(super) fn host_port() -> libc::mach_port_t {
     // SAFETY: mach_host_self has no preconditions.
     unsafe { libc::mach_host_self() }

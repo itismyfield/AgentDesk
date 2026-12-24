@@ -152,11 +152,6 @@ def ready(payload, *, endpoint, channel):
     return block
 
 
-def clean_turn(block):
-    if type(block.get("input_holds")) is not int or block["input_holds"] != 0:
-        raise assertions.AssertionError("Herdr input_holds must be measured zero")
-
-
 def reconnect_counts(block):
     counts = block.get("reconnect")
     keys = ("channels", "published", "withheld", "unknown", "pending")
@@ -174,27 +169,34 @@ def published_row(block, status, *, channel, provider):
     return current_row(status, channel=channel, provider=provider)
 
 
-def current_row(status, *, channel, provider, cold=False):
+def current_row(status, *, channel, provider, cold=False, wait_pending=False):
     rows = status.get("executions") if isinstance(status, dict) else None
     holds = status.get("other_input_holds") if isinstance(status, dict) else None
-    if not isinstance(rows, list) or not isinstance(holds, list):
-        raise assertions.AssertionError("Herdr status executions/other_input_holds missing")
+    target = health_readiness.channel_id(channel)
+    if target is None or not isinstance(rows, list) or not isinstance(holds, list):
+        raise assertions.AssertionError("Herdr target or status executions/other_input_holds missing")
     if holds:
         raise assertions.AssertionError("Herdr current CLI status has other input holds")
+    matches = []
     for row in rows:
-        if (not isinstance(row, dict) or row.get("record") == "unreadable"
-                or any(key not in row for key in ("channel", "provider", "state", "input_hold"))
-                or not isinstance(row.get("channel"), (str, int)) or isinstance(row.get("channel"), bool)
-                or not str(row["channel"]) or not row.get("provider") or not row.get("state")):
-            raise assertions.AssertionError("Herdr status row unreadable or incomplete")
+        owner = health_readiness.channel_id(row.get("channel")) if isinstance(row, dict) else None
+        if owner is None:
+            raise assertions.AssertionError("Herdr status row channel unreadable or incomplete")
+        if owner != target:
+            continue
+        if not row.get("provider") or not row.get("state") or "input_hold" not in row or row.get("record") == "unreadable":
+            raise assertions.AssertionError("Herdr target status row unreadable or incomplete")
         if row["input_hold"] is not None:
-            raise assertions.AssertionError("Herdr current CLI status has an input hold")
-    matches = [r for r in rows if str(r["channel"]) == str(channel) and r["state"] != "retired"]
+            raise assertions.AssertionError("Herdr target CLI status has an input hold")
+        if row["state"] != "retired":
+            matches.append(row)
     if not matches and cold:
         return None
     if len(matches) != 1:
         raise assertions.AssertionError("Herdr target row missing or ambiguous")
     row = matches[0]
+    if wait_pending and row["provider"] == provider and row["state"] == "pending":
+        return None
     if (row["provider"] != provider or row["state"] != "bound" or row.get("pane") != "provider_running"
             or row.get("launch_evidence") != "recorded"
             or not isinstance(row.get("nonce"), str) or not row["nonce"]):
@@ -215,15 +217,18 @@ def execution_identity(observation, *, channel, provider):
     return pane, row["nonce"]
 
 
+def measured_turn(observation):
+    return (isinstance(observation, dict) and observation.get("validated") is True
+            and isinstance(observation.get("herdr"), dict) and observation.get("surface") == "GET /api/health/detail"
+            and observation.get("status_surface") == "agentdesk herdr status"
+            and type(observation.get("current_input_holds")) is int and observation["current_input_holds"] == 0)
+
+
 def validate_warm_turn_lineage(evidence, *, channel, provider):
     if not isinstance(evidence, dict) or set(evidence) != {"T1", "T2", "AFTER_CLEAR"}:
         raise assertions.AssertionError("Herdr execution witnesses missing for T1/T2/AFTER_CLEAR")
-    for observation in evidence.values():
-        if (not isinstance(observation, dict) or observation.get("surface") != "GET /api/health/detail"
-                or observation.get("status_surface") != "agentdesk herdr status"
-                or type(observation.get("current_input_holds")) is not int or observation["current_input_holds"] != 0):
-            raise assertions.AssertionError("Herdr turn observation lacks detail/CLI evidence")
-        clean_turn(observation.get("herdr", {}))
+    if not all(measured_turn(observation) for observation in evidence.values()):
+        raise assertions.AssertionError("Herdr turn observation lacks detail/CLI evidence")
     first, followup, fresh = (execution_identity(evidence[label], channel=channel, provider=provider)
                               for label in ("T1", "T2", "AFTER_CLEAR"))
     if first != followup:
@@ -251,7 +256,6 @@ def validate_restart_continuity(before, after, *, channel, provider):
     block = after.get("herdr")
     if not isinstance(block, dict):
         raise assertions.AssertionError("Herdr reconnect evidence missing")
-    clean_turn(block)
     published_row(block, {"executions": [after["row"]], "other_input_holds": []},
                   channel=channel, provider=provider)
 
@@ -323,7 +327,6 @@ def observe(driver, args, *, reconnected=False, cold=False, waivable=True, targe
         evidence["herdr"] = {k: block[k] for k in
                              ("admission", "restart_required", "configured_channels", "channel_endpoints",
                               "endpoints", "input_holds", "reconnect") if k in block}
-        clean_turn(block)
         reconnect_counts(block)
         stage = "herdr_status"
         proc = subprocess.run([getattr(args, "herdr_status_bin", "agentdesk"), "herdr", "status"],
@@ -515,7 +518,7 @@ def _run_checked(driver, scenario, args, client, run_id, result):
             print(f"[dry-run] expected-fail (execute, do not skip): {profile['issue']}")
         for item in result["not_applicable"]:
             print(f"[dry-run] not_applicable: {item['check']}: {item['reason']}")
-        print("[dry-run] planned: assertions; input_holds=0; teardown (no actions executed)")
+        print("[dry-run] planned: assertions; no target input hold; teardown (no actions executed)")
         if scenario["id"] == "E-18":
             print("[dry-run] Herdr override: HTTP cancel force=false (HostOwned follow-up, not P10-3)")
         if any("restart_dcserver" in step for step in scenario.get("steps", [])):

@@ -201,7 +201,7 @@ impl RoutineStore {
                 updated_at = NOW()
             WHERE id = $1
               AND status <> 'detached'
-              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired')
+              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'screen')
             RETURNING id, agent_id, script_ref, name, status, execution_strategy,
                       schedule, next_due_at, last_run_at, last_result, checkpoint,
                       discord_thread_id, timeout_secs, fallback_agent_id, max_retries,

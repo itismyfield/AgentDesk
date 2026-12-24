@@ -119,7 +119,7 @@ RHInit == r = [phase |-> "restart",
              ELSE IF Scenario = "tool" THEN "tool"
              ELSE IF Scenario = "stop-context" THEN "stop-context" ELSE "reply",
     fence |-> Scenario \in {"pending", "compact", "continuation"},
-    screen |-> ~RHNoHolderBusy /\ Scenario # "pane-unreadable",
+    idle |-> ~RHNoHolderBusy,
     owned |-> TRUE, gate |-> TRUE, proof |-> FALSE, reserved |-> FALSE, permit |-> FALSE,
     keys |-> 0, refusals |-> 0, notices |-> 0, requeues |-> 0, leafRefused |-> FALSE,
     records |-> 0, recordKey |-> 0, pendingAck |-> FALSE, epoch |-> 0,
@@ -130,13 +130,13 @@ Inc5(x) == IF x < 5 THEN x + 1 ELSE 5
 Inc10(x) == IF x < 10 THEN x + 1 ELSE 10
 RHIdentity == r.nonce = 1 /\ r.native = 1 /\ r.inode = 1 /\ r.pinned
 RHContent == r.complete /\ r.turn = "reply" /\ r.afterLaunch /\ ~r.fence
-RHExact == RHIdentity /\ RHContent /\ r.screen
+RHExact == RHIdentity /\ RHContent /\ r.idle
 RHAdmit == /\ (r.nonce = 1 \/ Mutant = "SkipNonce")
            /\ (r.native = 1 \/ Mutant = "SkipNative")
            /\ (r.inode = 1 \/ Mutant = "SkipInode") /\ r.pinned
            /\ r.complete /\ (r.turn = "reply" \/ Mutant = "SkipContinuation")
            /\ (r.afterLaunch \/ Mutant = "SkipLaunch")
-           /\ (~r.fence \/ Mutant = "SkipContinuation") /\ r.screen
+           /\ (~r.fence \/ Mutant = "SkipContinuation") /\ r.idle
 RHOwner == r.owned /\ r.front = 1 /\ r.generation = 1
 \* The identity a deadline callback captured (front 1, generation 1) against the current front.
 RHSameFront == /\ (r.front = 1 \/ Mutant = "IgnoreFront")
@@ -171,14 +171,14 @@ RHIdentityHold == /\ r.phase = "queued" /\ RHNoHolderBusy /\ Mutant # "UnprovenD
                   /\ r' = [r EXCEPT !.phase = "held", !.visible = TRUE, !.age = 1,
                       !.elapsed = 1, !.dueStored = Mutant # "IdentityUntimed",
                       !.armed = Mutant # "IdentityUntimed"]
-\* The screen may turn idle before the due; the held watch's next look wakes the Idle start, which
+\* The turn's absence may be proven before the due; the held watch's next look wakes the Idle start, which
 \* ends the identity hold before its key (intake_turn/owned_busy.rs:136,338). For the restart repro
 \* a terminal-direct turn is observed, its history and binding come back (busy/herdr.rs current_source),
 \* and the same probe proves the idle pane (host_input/busy.rs BusyObservation::probe).
-RHIdleScreen == /\ Scenario \in {"no-holder-busy-idle", "idle-unresolved"}
-                /\ r.phase = "held" /\ ~r.screen
+RHIdleProven == /\ Scenario \in {"no-holder-busy-idle", "idle-unresolved"}
+                /\ r.phase = "held" /\ ~r.idle
                 /\ r.age < 5
-                /\ r' = [r EXCEPT !.screen = TRUE]
+                /\ r' = [r EXCEPT !.idle = TRUE]
 \* The first probe also reads Unknown. The fixture then exposes its existing source evidence.
 \* The wired Busy-held entry records the owner hold (a stored due survives; a hold without one gets
 \* it once here) and arms the drive's deadline timer, which a restart does not keep.
@@ -285,14 +285,14 @@ RHRepeatNotice == /\ Mutant = "RepeatNotice" /\ r.phase = "explained" /\ r.notic
 RHRequeue == /\ Mutant = "RequeueBody" /\ r.phase = "explained" /\ r.requeues = 0
              /\ r' = [r EXCEPT !.requeues = 1]
 RHWait == UNCHANGED vars
-RHNext == RHEnter \/ RHBusyEntry \/ RHRefuseUnheld \/ RHIdentityHold \/ RHIdleScreen \/ RHFirstKeep \/ RHRestoreWake \/ RHKeep \/ RHTick
+RHNext == RHEnter \/ RHBusyEntry \/ RHRefuseUnheld \/ RHIdentityHold \/ RHIdleProven \/ RHFirstKeep \/ RHRestoreWake \/ RHKeep \/ RHTick
           \/ RHIdleReserve \/ RHArm \/ RHRecheckFail \/ RHWrite \/ RHRace
           \/ RHExpire \/ RHLeafExpire \/ RHNoticeEnqueue \/ RHNoticeAck
           \/ RHLifecycle \/ RHSwap \/ RHStaleCallback \/ RHReboot
           \/ RHBusyWrite \/ RHFallback \/ RHRequeue \/ RHRepeatNotice \/ RHWait
 RHSpec == RHInit /\ [][RHNext]_vars
           /\ WF_vars(RHEnter) /\ WF_vars(RHBusyEntry) /\ WF_vars(RHRefuseUnheld)
-          /\ WF_vars(RHIdentityHold) /\ WF_vars(RHIdleScreen)
+          /\ WF_vars(RHIdentityHold) /\ WF_vars(RHIdleProven)
           /\ WF_vars(RHFirstKeep)
           /\ WF_vars(RHRestoreWake) /\ WF_vars(RHKeep) /\ WF_vars(RHIdleReserve)
           /\ WF_vars(RHArm) /\ WF_vars(RHRecheckFail) /\ WF_vars(RHWrite)
@@ -336,7 +336,7 @@ RHIdentityNeverDelivers == RHNoHolderBusy => r.keys = 0
 \* The restart repro: a live idle pane is never refused before a hold was seen and timed.
 RHNoDiscardBeforeLook == RHIdleUnresolved => ~(r.refusals = 1 /\ ~r.visible)
 \* Under the driver premise, a binding back while held before the due ends in one delivery.
-RHResolvedDelivers == [](Scenario = "idle-unresolved" /\ r.phase = "held" /\ r.screen
+RHResolvedDelivers == [](Scenario = "idle-unresolved" /\ r.phase = "held" /\ r.idle
                          => <>(r.phase = "done"))
 \* Without the driver premise a healthy pane delivers or loses only the due race, never evidence.
 RHHealthyOrDeadline == <>(r.phase = "done" \/ (r.phase = "explained" /\ r.reason = "deadline"))

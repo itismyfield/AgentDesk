@@ -1,4 +1,3 @@
-//! Agent defaults select a node only after existing session ownership is resolved.
 use sqlx::PgPool;
 
 pub use crate::domain::cluster_policy::AgentExecutionNode;

@@ -70,7 +70,6 @@ impl BusyReport {
         Self::outcome(BusyOutcome::NotSent {
             refusal: BusyRefusal::Veto(veto),
             wait: match veto {
-                Veto::Modal | Veto::CopyMode => BusyWait::Turn,
                 Veto::InvalidInput => BusyWait::Never,
                 Veto::LockContended
                 | Veto::PaneUnavailable
@@ -122,7 +121,7 @@ impl BusyOperation {
                     observation: None,
                 };
                 (
-                    Box::new(move |request| adapter.submit(request, true)),
+                    Box::new(move |request| adapter.submit(request)),
                     Some("herdr"),
                 )
             }
@@ -271,7 +270,7 @@ impl BusyObservation {
         self
     }
 
-    pub fn prepare_busy(&self, person: bool) -> BusyOperation {
+    pub fn prepare_busy(&self) -> BusyOperation {
         let Some(context) = self.context.as_ref() else {
             return BusyOperation::new(InputTarget::Refused(InputRefusal::Unknown), None);
         };
@@ -281,7 +280,7 @@ impl BusyObservation {
             observation: Some(self.clone()),
         };
         BusyOperation {
-            submit: Box::new(move |request| adapter.submit(request, person)),
+            submit: Box::new(move |request| adapter.submit(request)),
             host_tag: Some("herdr"),
         }
     }

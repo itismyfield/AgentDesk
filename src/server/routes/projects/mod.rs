@@ -26,7 +26,7 @@ use super::etag::revalidated;
 use super::receipt::KeyedLocks;
 use super::request_actor::{DashboardState, OriginRule, RequestActor, resolve, same_origin};
 use super::respond::{
-    Reply, cursor_position, database_unavailable, default_limit, next_cursor, ok, page_limit,
+    Reply, cursor_position, database_unavailable, default_limit, next_cursor, page_limit,
     strict_body, strict_query,
 };
 use crate::app_state::AppState;
@@ -237,7 +237,7 @@ impl Scope {
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-pub struct WorkspaceCard {
+struct ProjectWorkspace {
     id: String,
     name: String,
     order: usize,
@@ -249,8 +249,34 @@ pub struct WorkspaceCard {
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-pub struct WorkspacesResponse {
-    workspaces: Vec<WorkspaceCard>,
+pub struct ProjectWorkspacesResponse {
+    workspaces: Vec<ProjectWorkspace>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectListResponse {
+    projects: Vec<ProjectCard>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectResponse {
+    project: ProjectCard,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectStopResponse {
+    project: ProjectCard,
+    cancel: Vec<uuid::Uuid>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectEventsResponse {
+    events: Vec<events::Event>,
 }
 
 pub async fn workspaces(scope: Scope, headers: HeaderMap) -> AppResult<Response> {
@@ -258,7 +284,7 @@ pub async fn workspaces(scope: Scope, headers: HeaderMap) -> AppResult<Response>
     let mut counts = counts.map_err(database_unavailable)?;
     let mut listed = Vec::new();
     for (id, by) in ordered(&scope.config.workspaces) {
-        listed.push(WorkspaceCard {
+        listed.push(ProjectWorkspace {
             id: id.clone(),
             name: by.name.clone(),
             order: listed.len(),
@@ -269,7 +295,7 @@ pub async fn workspaces(scope: Scope, headers: HeaderMap) -> AppResult<Response>
         });
     }
     for (id, project_count) in counts {
-        listed.push(WorkspaceCard {
+        listed.push(ProjectWorkspace {
             name: id.clone(),
             id,
             order: listed.len(),
@@ -279,7 +305,7 @@ pub async fn workspaces(scope: Scope, headers: HeaderMap) -> AppResult<Response>
             tools: Vec::new(),
         });
     }
-    revalidated(&headers, WorkspacesResponse { workspaces: listed })
+    revalidated(&headers, ProjectWorkspacesResponse { workspaces: listed })
 }
 
 #[derive(Serialize)]
@@ -308,19 +334,6 @@ pub struct Wanted {
     cursor: Option<String>,
 }
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct ProjectPageResponse {
-    projects: Vec<ProjectCard>,
-    next_cursor: Option<String>,
-}
-
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct ProjectResponse {
-    project: ProjectCard,
-}
-
 pub async fn list(scope: Scope, headers: HeaderMap, query: Asked<Wanted>) -> AppResult<Response> {
     let query = strict_query(query)?;
     let limit = page_limit(query.limit)?;
@@ -338,7 +351,7 @@ pub async fn list(scope: Scope, headers: HeaderMap, query: Asked<Wanted>) -> App
     let mut projects = page.map_err(database_unavailable)?;
     let at = |last: &ProjectCard| json!([last.created_at, last.id]);
     let next_cursor = next_cursor(&mut projects, limit, &within, at);
-    let page = ProjectPageResponse {
+    let page = ProjectListResponse {
         projects,
         next_cursor,
     };
@@ -368,7 +381,11 @@ pub struct Create {
     pipeline_from: Option<String>,
 }
 
-pub async fn create(scope: Scope, Author(actor): Author, body: Body<Create>) -> AppResult<Reply> {
+pub async fn create(
+    scope: Scope,
+    Author(actor): Author,
+    body: Body<Create>,
+) -> AppResult<(StatusCode, Json<ProjectResponse>)> {
     let body = strict_body(body)?;
     let definition = match (body.pipeline, body.pipeline_from) {
         (Some(definition), None) => definition,
@@ -391,8 +408,8 @@ pub async fn create(scope: Scope, Author(actor): Author, body: Body<Create>) -> 
     if project.umbrella_issue.is_some() {
         scope.sync(&project);
     }
-    let card = scope.card(&project.id).await?;
-    Ok((StatusCode::CREATED, Json(json!({"project": card}))))
+    let project = scope.card(&project.id).await?;
+    Ok((StatusCode::CREATED, Json(ProjectResponse { project })))
 }
 
 #[derive(Deserialize)]
@@ -407,7 +424,7 @@ pub async fn patch(
     Author(actor): Author,
     Path(id): Path<String>,
     body: Body<Patch>,
-) -> AppResult<Reply> {
+) -> AppResult<Json<ProjectResponse>> {
     let body = strict_body(body)?;
     let moved = ["repo", "umbrella_issue"].map(|field| body.fields.contains_key(field));
     if let Some(agent) = body.fields.get("decision_agent") {
@@ -420,7 +437,8 @@ pub async fn patch(
     if moved.contains(&true) && project.umbrella_issue.is_some() {
         scope.sync(&project);
     }
-    Ok(ok(json!({"project": scope.card(&id).await?})))
+    let project = scope.card(&id).await?;
+    Ok(Json(ProjectResponse { project }))
 }
 
 async fn current(scope: &Scope, id: &str) -> AppResult<pipelines::Revision> {
@@ -509,15 +527,14 @@ pub async fn stop(
     Author(actor): Author,
     Path(id): Path<String>,
     body: Body<Stop>,
-) -> AppResult<Reply> {
+) -> AppResult<Json<ProjectStopResponse>> {
     let body = strict_body(body)?;
     let reason = explained(&body.reason)?;
     let workspaces = &scope.config.workspaces;
     let stopped = control::stop(&scope.pool, workspaces, &id, body.mode, &actor, reason).await;
     let (_, cancel) = stopped.map_err(error)?;
-    Ok(ok(
-        json!({"project": scope.card(&id).await?, "cancel": cancel}),
-    ))
+    let project = scope.card(&id).await?;
+    Ok(Json(ProjectStopResponse { project, cancel }))
 }
 
 #[derive(Deserialize)]
@@ -531,12 +548,13 @@ pub async fn resume(
     Author(actor): Author,
     Path(id): Path<String>,
     body: Body<Reason>,
-) -> AppResult<Reply> {
+) -> AppResult<Json<ProjectResponse>> {
     let body = strict_body(body)?;
     let reason = explained(&body.reason)?;
     let resumed = control::resume(&scope.pool, &id, &actor, reason).await;
     resumed.map_err(error)?;
-    Ok(ok(json!({"project": scope.card(&id).await?})))
+    let project = scope.card(&id).await?;
+    Ok(Json(ProjectResponse { project }))
 }
 
 #[derive(Deserialize)]
@@ -551,7 +569,7 @@ pub async fn own(
     Author(actor): Author,
     Path((id, stage)): Path<(String, String)>,
     body: Body<Own>,
-) -> AppResult<Reply> {
+) -> AppResult<Json<ProjectResponse>> {
     let body = strict_body(body)?;
     let reason = explained(&body.reason)?;
     let to = (&*stage, body.owner);
@@ -562,7 +580,8 @@ pub async fn own(
     let workspaces = &scope.config.workspaces;
     let owned = control::own(&scope.pool, workspaces, &id, to, &actor, reason).await;
     owned.map_err(error)?;
-    Ok(ok(json!({"project": scope.card(&id).await?})))
+    let project = scope.card(&id).await?;
+    Ok(Json(ProjectResponse { project }))
 }
 
 #[derive(Deserialize)]
@@ -575,7 +594,9 @@ pub async fn shadow(
     scope: Scope,
     Path(id): Path<String>,
     Query(query): Query<After>,
-) -> AppResult<Reply> {
+) -> AppResult<Json<ProjectEventsResponse>> {
     let listed = events::list(&scope.pool, &id, Some("would_start"), query.after).await;
-    Ok(ok(json!({"events": listed.map_err(error)?})))
+    Ok(Json(ProjectEventsResponse {
+        events: listed.map_err(error)?,
+    }))
 }

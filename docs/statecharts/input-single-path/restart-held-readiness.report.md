@@ -4,9 +4,11 @@ Base: main `8e80f9b06ad039a8817641773c5fa1ce2e2d4119`. Products unchanged. Desig
 
 The index's existing `ClaudeReadiness` restart modes, `ReadinessRequiet` (#8217 prepare wait), and `HerdrBusyReobserve` (#8114 captured held probe) were inspected. This revision extends **HerdrBusyReobserve.tla** with `RHSpec`; the original `Spec` and its 24 configs stay unchanged. The new refinement models both the readiness evidence boundary and the watcher that the incident reaches before prepare. No new TLA module is introduced.
 
+#8081 (2026-12-24) removed the pane read before an input. The model's field `screen` became `idle` (what the source itself proves), `RHIdleScreen` became `RHIdleProven`, and the `PaneUnreadable` config is gone: 85 configs, all as expected. The tmux sections below are history; their configs left with the tmux host.
+
 ## State and rule mapping
 
-All value domains come from the design's §2 entry table (E01–E22). One original and one immutable source are enough to expose the loop; IDs 1/2 stand for exact/replaced nonce, native ID, inode, front and generation. `age=0..5` projects five 2-second reads of the proposed 10-second deadline. `pinned`, `complete`, `afterLaunch`, `fence`, `screen`, `gate` are the corresponding positive/negative predicates, not new runtime facts. The fixed cfg does not assume another user input, SessionStart, or native turn completion.
+All value domains come from the design's §2 entry table (E01–E22). One original and one immutable source are enough to expose the loop; IDs 1/2 stand for exact/replaced nonce, native ID, inode, front and generation. `age=0..5` projects five 2-second reads of the proposed 10-second deadline. `pinned`, `complete`, `afterLaunch`, `fence`, `idle`, `gate` are the corresponding positive/negative predicates, not new runtime facts. The fixed cfg does not assume another user input, SessionStart, or native turn completion.
 
 `RHEnter` → `RHBusyEntry` → `RHFirstKeep` makes proof loss, Busy Held, probe Unknown and an actual Keep explicit. `RHRestoreWake` restores only current reply evidence and delegates to `RHIdleReserve`/`RHWrite`. `RHRace` replaces the source after wake. `RHKeep`/`RHTick` spend a budget that is never renewed for that original; `RHExpire` is owner pre-key settlement and `RHNotice` the one durable reason notice. Lifecycle settles through its existing owner disposition. `RHReplay` preserves the original deadline and replays no body.
 
@@ -16,7 +18,7 @@ Invariants:
 
 - `RHOneDisposition`: at most one delivery or one refusal, and exactly one reason notice in the explained terminal state.
 - `RHNoRequeue`, `RHNoBusyDirect`, `RHRunningContract`: body requeue 0, restored Busy direct write 0, running fallback creates Idle 0.
-- `RHProofNeedsEvidence`, `RHKeyNeedsRecheck`: source/launch/content/screen guards and actual driver's current evidence.
+- `RHProofNeedsEvidence`, `RHKeyNeedsRecheck`: source/launch/content guards and actual driver's current evidence.
 - `RHBoundedHold`: an unstarted original never outlives the due its first typed hold fixed (`elapsed` is real time, `age` the stored budget).
 - `RHStaleNoop`, `RHOneNoticeRecord`: an old deadline callback never removes a new front or generation; a crash between outbox enqueue and ack leaves one record.
 - Witnesses `RHNo*` (front/leaf due race, deadline win over a permitted writer, key at due, swap after reserve, stale callback, mid-hold reboot, crash replay) are expected to break: each proves its competing state is reached.
@@ -29,7 +31,7 @@ Properties: `RHReachedKeep` prevents a vacuous scenario; `RHNoInfiniteKeep` and 
 |---|---|---|
 | Main incident (1) | Before | RED `RHNoInfiniteKeep`, `RHEndExactlyOnce`; safety GREEN |
 | Recoverable (2) | Valid, LostStart | GREEN, including actual delivery |
-| No restoration (15) | Nonce, Native, Inode, Prompt, Tool, StopContext, Pending, Compact, Continuation, Missing, Legacy, NewIncarnation (old reply), OldReply, Draft, PaneUnreadable | GREEN via final reasoned no-send |
+| No restoration (13) | Nonce, Native, Inode, Prompt, Tool, StopContext, Pending, Compact, Continuation, Missing, Legacy, NewIncarnation (old reply), OldReply | GREEN via final reasoned no-send |
 | Race/replay/lifecycle (6) | Race, Replay, Cancel, Clear, Terminate, Stop | GREEN; Race may deliver before replacement or refuse after failed recheck |
 | Due race (2) | DueRace, ReserveSwap | GREEN except the witnesses: front due race, leaf due race, deadline win over a delayed writer, key at due; swap after reserve with 0 keys |
 | Race mutants (3) | NoFirstKeyGate, AttemptlessLeaf, NoReservedExpire | RED `RHOneDisposition`+`RHEndExactlyOnce` / same / both resolution properties |

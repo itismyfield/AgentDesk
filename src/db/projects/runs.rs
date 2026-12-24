@@ -55,6 +55,8 @@ pub struct Open {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItem"))]
 pub struct ItemView {
     #[serde(flatten)]
     pub item: Item,

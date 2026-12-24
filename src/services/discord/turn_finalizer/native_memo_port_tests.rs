@@ -762,6 +762,7 @@ mod ticketless_run {
             let options = TranscriptListOptions {
                 limit: 2,
                 channel_id: None,
+                q: None,
                 before,
                 events: TranscriptEventsMode::Full,
             };

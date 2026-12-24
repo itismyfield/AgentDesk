@@ -31,6 +31,7 @@ pub type Workspaces = BTreeMap<String, WorkspaceConfig>;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 pub enum ProjectStatus {
     #[default]
     Planned,
@@ -50,6 +51,8 @@ impl ProjectStatus {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectControl"))]
 pub enum Control {
     Running,
     Stopping,
@@ -58,12 +61,15 @@ pub enum Control {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectStopMode"))]
 pub enum StopMode {
     Immediate,
     Finish,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 pub struct Project {
     pub id: String,
     pub workspace_id: String,

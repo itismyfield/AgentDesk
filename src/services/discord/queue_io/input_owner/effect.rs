@@ -243,50 +243,35 @@ pub(super) fn parse<T: serde::de::DeserializeOwned>(value: serde_json::Value) ->
 
 /// A hold waits at the front for the look that clears it; one no look clears is retained with
 /// its resend ask, or refused for good when its readiness windows ended without evidence.
-fn preparation_detail(
-    hold: &crate::services::claude_tui::input::PreparationHold,
-    prefix: &str,
-    herdr: bool,
-) -> NoKey {
-    use crate::services::claude_tui::input::PreparationHold;
-    let cause = if hold.modal {
-        if herdr { Cause::Dialog } else { Cause::Modal }
-    } else if hold.reason == PreparationHold::COLD_PANE_UNOBSERVED {
+fn held(hold: &crate::services::claude_tui::input::PreparationHold) -> Completion {
+    use crate::services::claude_tui::{input::PreparationHold, readiness::Unproven};
+    let cold = hold.reason == PreparationHold::COLD_PANE_UNOBSERVED;
+    let cause = if cold {
         Cause::PaneUnavailable
     } else {
         Cause::ComposerUnread
     };
-    NoKey::new(cause, format!("{prefix}: {hold:?}"))
-}
-
-fn held(hold: &crate::services::claude_tui::input::PreparationHold, herdr: bool) -> Completion {
-    use crate::services::claude_tui::{input::PreparationHold, readiness::Unproven};
-    let evidence = |prefix| preparation_detail(hold, prefix, herdr);
+    let evidence = |prefix| NoKey::new(cause, format!("{prefix}: {hold:?}"));
     match hold.unproven {
         Some(Unproven::Refused) => Completion::Refused(evidence("unproven")),
         Some(Unproven::Retained | Unproven::Lost) => Completion::NotSent(evidence("unproven")),
-        None if hold.reason == PreparationHold::COLD_PANE_UNOBSERVED => {
-            Completion::ReadinessHeld(evidence("held"))
-        }
+        None if cold => Completion::ReadinessHeld(evidence("held")),
         None => Completion::Held(evidence("held")),
     }
 }
 
 /// The first prompt a driver handed over, mapped as the cold submit ends; a Herdr pane's physical
 /// writer is bound before the owner's first ready, so no fallback key is ever pinned.
-pub fn created(person: bool, submit: owner_input::CreatedSubmit, writer: Option<String>) -> Leaf {
+pub fn created(submit: owner_input::CreatedSubmit, writer: Option<String>) -> Leaf {
     use crate::services::claude_tui::guarded_outcome::SubmissionError;
     Box::new(move |frame| {
         if let Some(Err(refused)) = writer.as_deref().map(owner_input::bind_writer) {
             owner_input::vetoed(&refused);
             return Ok(Completion::NotSent(NoKey::new(Cause::Other, refused)));
         }
-        if person {
-            owner_input::admit_person();
-        }
         Ok(match submit(frame) {
             Ok(()) => Completion::Submitted,
-            Err(SubmissionError::Held(hold)) => held(&hold, writer.is_some()),
+            Err(SubmissionError::Held(hold)) => held(&hold),
             Err(error) => Completion::WriteUncertain(format!("{error:?}")),
         })
     })

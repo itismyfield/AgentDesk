@@ -27,6 +27,8 @@ pub struct Move {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItemMove"))]
 pub struct Moved {
     pub project_id: String,
     pub items: Vec<String>,

@@ -3,13 +3,6 @@
 use super::*;
 use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
-
-pub struct ModalWait {
-    pub since: u64,
-    pub branch: &'static str,
-    pub matched_line: &'static str,
-}
 
 /// When each stage falls due after the episode's start.
 pub(crate) const HOLD_NOTICE_MS: [u64; 2] = [30_000, 120_000];
@@ -18,7 +11,6 @@ pub(crate) const HOLD_NOTICE_MS: [u64; 2] = [30_000, 120_000];
 pub(crate) const COLD_GRACE_MS: u64 = 60_000;
 /// A claimed request's first retry: longer than the deduper's wait for a request in flight.
 const CLAIM_RETRY_MS: u64 = 15_000;
-const MODAL_NOTICE_MS: u64 = 60_000;
 const RETRY_STEP_MS: u64 = 5_000;
 const RETRY_CAP_MS: u64 = 60_000;
 const DELIVERED_STAGE: u8 = HOLD_NOTICE_MS.len() as u8 + 1;
@@ -35,7 +27,6 @@ pub struct HoldNoticeRequest {
     /// The Discord message the notice replies to; `None` posts without a reference.
     pub reply_to: Option<u64>,
     pub cause: String,
-    pub modal: Option<(&'static str, &'static str)>,
     pub delivered: bool,
 }
 
@@ -73,28 +64,11 @@ struct Target {
     member: RefusedMember,
     started: u64,
     cause: String,
-    modal: Option<Arc<ModalWait>>,
     grace: u64,
     reply_to: Option<u64>,
 }
 
 impl Owner {
-    pub fn watch_modal(&mut self, front: &Front, wait: &Arc<ModalWait>) {
-        self.modal_notice = Some((refused::refused_member(&front.1), Arc::downgrade(wait)));
-    }
-
-    pub fn end_modal(&mut self, front: &Front) -> Result<(), String> {
-        let member = refused::refused_member(&front.1);
-        if matches!(&self.modal_notice, Some((watched, _)) if *watched == member) {
-            let mut next = self.snapshot.clone();
-            if next.end_notice_episode(&member) {
-                self.commit(next)?;
-            }
-            self.modal_notice = None;
-        }
-        Ok(())
-    }
-
     fn notice_original(&self) -> Option<&PendingQueueItem> {
         match &self.snapshot.head_injection {
             Some(head) => (head.phase == HeadPhase::Reserved).then_some(&head.original),
@@ -132,29 +106,14 @@ impl Owner {
         let hold = snapshot.readiness_hold(original);
         // A regrant that found no stored hold restarts the grant's clock, not the notice's.
         let member = refused::refused_member(original);
-        let modal = self
-            .modal_notice
-            .as_ref()
-            .filter(|(front, _)| *front == member)
-            .and_then(|(_, wait)| wait.upgrade());
-        let active = modal
-            .as_ref()
-            .map(|wait| wait.since)
-            .or_else(|| hold.map(|hold| hold.started_at_ms))
+        let active = hold
+            .map(|hold| hold.started_at_ms)
             .or_else(|| self.granted_start(original))?;
         let started = snapshot
             .hold_notice(&member)
-            .filter(|notice| modal.is_none() || notice.pending.is_some())
             .and_then(|notice| notice.started_at_ms)
             .unwrap_or(active);
-        let (cause, grace) = if modal.is_some() {
-            ("modal", MODAL_NOTICE_MS)
-        } else {
-            (
-                hold.map_or(readiness_hold::FIRST_ATTEMPT, |hold| hold.cause.as_str()),
-                if self.warm { 0 } else { COLD_GRACE_MS },
-            )
-        };
+        let cause = hold.map_or(readiness_hold::FIRST_ATTEMPT, |hold| hold.cause.as_str());
         let discord = person
             .flatten()
             .all(|c| c["origin"] != "imessage" && c["origin"] != "headless");
@@ -162,8 +121,7 @@ impl Owner {
             member,
             started,
             cause: cause.into(),
-            modal,
-            grace,
+            grace: if self.warm { 0 } else { COLD_GRACE_MS },
             reply_to: discord.then_some(original.message_id),
         })
     }
@@ -231,7 +189,6 @@ impl Owner {
             edit: notice.message_id,
             reply_to: notice.reply_to,
             cause: String::new(),
-            modal: None,
             delivered: true,
         };
         self.commit(next)?;
@@ -284,7 +241,6 @@ impl Owner {
             edit: notice.message_id,
             reply_to: target.reply_to,
             cause: target.cause,
-            modal: target.modal.map(|wait| (wait.branch, wait.matched_line)),
             delivered: false,
         };
         match at {
