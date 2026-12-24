@@ -7,7 +7,7 @@ from .assertion_registry import ASSERTION_OPTIONS
 STEP_OPTIONS = {
     "send_prompt": None, "send_discord_prompt": None,
     "wait_for_discord_text": None, "wait_for_raw_discord_text": None, "wait_idle_s": None,
-    "deliver_prompt": {"text", "source"}, "restart_dcserver": {"target", "require_status", "allowed_degraded_reasons", "allowed_target_queue_depth"},
+    "deliver_prompt": {"text", "source"}, "restart_dcserver": {"target", "allowed_target_queue_depth"},
     "kill_tui_process": {"timeout_s"}, "observe_provider_exit": {"timeout_s"},
     "capture_provider_session": {"label"},
     "send_prompts_concurrent": {"prompts"}, "fixture_followup_probe": {"prompt"}, "replay_fixture": {"kind", "provider", "frames"},
@@ -16,7 +16,7 @@ STEP_OPTIONS = {
     "wait_for_provider_hold_state": {"ok_marker", "marker", "late_marker", "timeout_s", "poll_interval_s"},
     "cancel_turn": {"force", "timeout_s"}, "delete_status_panel": {"panel_regex"},
     "inject_discord_failure": {"operation", "count"}, "clear_discord_failure": {"operation"},
-    "assert_health": {"timeout_s", "poll_interval_s", "global_active_max", "global_finalizing_max", "forbid_degraded_reasons", "require_status", "allowed_degraded_reasons"},
+    "assert_health": {"timeout_s", "poll_interval_s"},
     "assert_turn_active": {"prompt_sends", "marker_absent"},
 }
 
@@ -63,6 +63,10 @@ def validate_scenario_schema(scenario):
                 raise ValueError(f"{action} requires text")
             if action in {"no_placeholder_left", "no_duplicate_content", "no_control_chars", "no_resume_prompt_chrome", "no_suppressed_label_chrome", "no_status_chrome"} and value is not True:
                 raise ValueError(f"{action} must be true")
+            if action == "restart_dcserver":
+                depth = value.get("allowed_target_queue_depth", 0)
+                if type(depth) is not int or depth < 0:
+                    raise ValueError("allowed_target_queue_depth must be a nonnegative integer")
             if action == "assert_turn_active":
                 sends, marker = value.get("prompt_sends"), value.get("marker_absent")
                 if (not isinstance(sends, list) or not sends

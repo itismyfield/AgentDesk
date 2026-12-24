@@ -59,13 +59,6 @@ The wrapper rejects live success unless both `E-9` and `E-19` report
 
 ## Live Smoke
 
-Before the first live run with the operator policy, export
-`AGENTDESK_E2E_RELAY_POLICY` from the private deployment configuration.
-Populate `allowed_degraded_reasons` with the 18 entries from the previous E-9
-baseline and compare the exact strings in the private configuration against
-that baseline.
-[Relay policy format](../../tests/e2e/tui_relay/scenarios/README.md#manual-execution)
-
 Run this only against the dedicated Herdr E2E worker channels on an isolated
 Herdr server.
 
