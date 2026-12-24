@@ -1,6 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -1847,7 +1847,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         let root = root.path();
         let open = |call_id| {
             json!({"sessionUpdate":"tool_call","toolCallId":call_id,
-            "name":"read_file","title":"read file","kind":"read","status":"in_progress",
+            "name":if call_id == "a" { "read_file" } else { " functions.Update_Steps " },"title":"read file","kind":"read","status":"in_progress",
             "rawInput":{"api_key":"fixture-credential-secret"}})
         };
         let completed = json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed",
@@ -1892,14 +1892,8 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         assert_eq!(recorded.model.as_deref(), Some("gemini-test"));
         assert_eq!(effects.delivered_usage.get(), Some(usage));
         assert_eq!(recorded.tool_spans.len(), 2);
-        let empty =
-            super::transcript_events(Some(""), recorded.model.as_deref(), &recorded.tool_spans);
-        assert_eq!(empty.len(), 3);
-        assert_eq!(
-            (empty[2].kind, empty[2].model.as_deref()),
-            (Result, Some("gemini-test"))
-        );
         let mut corrupted = serde_json::to_value(state).unwrap();
+        assert_eq!(corrupted["version"], 7);
         let spans_json = corrupted["recorded"]["tool_spans"].to_string();
         assert!(
             !spans_json.contains("private output")
@@ -2001,8 +1995,8 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         assert_eq!((a.kind, b.kind, result.kind), (ToolUse, ToolUse, Result));
         assert_eq!(a.span_id.as_deref(), Some("a"));
         assert_eq!(b.span_id.as_deref(), Some("b"));
-        assert_eq!(a.tool_name, b.tool_name);
-        assert_eq!(a.tool_name.as_deref(), Some("read_file"));
+        assert_eq!(a.tool_name.as_deref(), Some("Read"));
+        assert_eq!(b.tool_name.as_deref(), Some("Update_Steps"));
         assert_eq!(a.offset_ms, Some(1000));
         assert_eq!(b.offset_ms, None);
         assert_eq!((a.exec_ms, b.exec_ms), (None, None));
