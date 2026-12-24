@@ -114,7 +114,6 @@ impl TurnViewReconciler {
             .collect()
     }
 
-    /// Resolves an unfinished reaction under its target lock. Each retry rechecks custody.
     pub(in crate::services::discord) async fn settle_accept_pending<F, Q>(
         &self,
         shared: &SharedData,
