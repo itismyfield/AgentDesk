@@ -7,14 +7,14 @@
 > 이 문서는 설계만 담고 제품 코드는 한 줄도 바꾸지 않는다. 세 provider가 함께 쓰는 공통 부분(①)만 12-24에 먼저 착지했다(PR #10516).
 > 이슈의 12-22 순서 정리에는 #8081(상태 신호)도 앞에 있고, 지금 둘 다 열려 있다. 공식 모드는 #8081의 신호를 쓰지 않으므로 코드로는 #7583만 기다리면 된다. 순서를 실제로 바꾸는 것은 사용자가 정한다.
 
-**기준:** main `9537dfbec5`(2026-12-25), #7583 착지 후보 `d806375f2f`(아직 main에 없음), T3 Code `2a63c3ce70`(2026-12-22).
+**기준:** main `d3f73495c3`(2026-12-25), #7583 착지 후보 `d806375f2f`(아직 main에 없음), T3 Code `2a63c3ce70`(2026-12-22).
 #7583 착지 후보에만 있는 내용은 "후보"라고 적었다. 착지하면 14절의 목록으로 다시 확인한다.
 경로는 `src/` 아래에서 겹치지 않을 만큼만 적었다. 줄 번호는 부록 A에 모았다.
 
 ## 0. 결론
 
 - **기본안을 채택한다.** agy용으로 만든 중계 하나를 Claude와 Codex도 함께 쓴다. 바뀌는 것은 중계가 띄우는 자식뿐이다. Claude는 `@agentclientprotocol/claude-agent-acp`, Codex는 `@agentclientprotocol/codex-acp`를 띄운다.
-- **순증은 약 +3,350줄이다.** 착지한 ①이 실측 1,660줄, 남은 몫이 추정 1,688줄이다. 범위는 2,830~4,000줄이고, 한도 20,000줄의 약 17%다.
+- **순증은 약 +3,350줄이다.** 착지한 ①이 실측 1,660줄, 남은 몫이 추정 1,688줄이다. 범위는 2,830~4,000줄이고, 한도 20,000줄의 약 17%다. ①에서 넣은 저장 코드 162줄은 부르는 곳이 없어 12-25 정리(PR #10873)에서 지워졌다. ②-3에서 되살리므로 합은 그대로다.
 - **대안은 더 크고 목적에 맞지 않는다.** SDK·app-server 직접 연결은 약 +5,600~6,800줄, CLI 직접 구동은 약 +5,800~7,600줄이다. 둘 다 통신 형식이 바뀌면 AgentDesk 코드를 고쳐야 한다.
 - **`/tuimode`는 후보의 `/terminal` 전환 경로를 함께 쓴다.** 전환 장치를 두 벌 만들지 않는다.
 - **세션을 끝내는 함수를 하나로 모은다.** 지금 `/restart`와 `/clear`는 중계보다 호스트 세션을 먼저 닫아서, 자식이 남을 수 있다.
@@ -61,7 +61,7 @@
 | 저널과 게시 | `tui_o/writer/agy_delivery/`, `outbound/o_writer_io/agy.rs` | `antigravity`로 고정된 조회와 비교를 실행 기록의 provider로. Codex 추론 요약 숨기기(8.5) |
 | 자율 턴 | `agy_delivery/autonomous.rs`의 `watch`·`stop`·`flush` | 새 입력 앞에서 `flush`, `/clear` 앞에서 `stop` 부르기 |
 | 재시작 복구 | `agy_delivery/boot_recovery.rs`, `o_writer_io/agy/recovery.rs` | `adopt_restarted_turns`가 agy만 본다 |
-| 채널 모드 저장 | `runtime_store/channel_prefs.rs`의 `Surface`·`measure`·`close_range` | 아직 부르는 제품 코드가 없다 |
+| 채널 모드 저장 | 공통 읽기·쓰기 함수만 있다(`runtime_store/channel_prefs.rs`의 `load`·`change`) | 모드와 구간을 저장하고 재는 코드 162줄(`Surface`·`measure`·`close_range`). ①에 있었지만 부르는 곳이 없어 PR #10873에서 지워졌다. 그대로 되살린다(부록 A.3) |
 | 어댑터 찾기 | `agy_acp/mod.rs`의 `installed` | 설치, 최소 버전 검사, 키 변수 제거, 화면 실행이 주던 환경 값(8.5) |
 | 입력 허용 | `agy_acp/plan.rs`의 `allows_input`. agy만 참이다 | 공식 모드 채널도 참 |
 
@@ -128,7 +128,7 @@ T3 Code의 파일은 기준 커밋에서 직접 읽었다. 줄 번호는 부록 
 
 줄 수는 `scripts/pr_cap_prod.py`의 규칙(시험·주석·빈 줄 제외)으로 셌다.
 
-| 안 | ①에서 그대로 쓰는 몫 | 함께 필요한 남은 몫 | 그 안만의 새 코드 | 합 |
+| 안 | ①에서 쓰는 몫(되살릴 162줄 포함) | 함께 필요한 남은 몫 | 그 안만의 새 코드 | 합 |
 |---|---:|---:|---|---:|
 | 기본안 | 1,660 | 1,172 × 1.44 = 1,688 | 없음 | **3,348** |
 | 대안 A | 1,246 | 1,107 × 1.44 = 1,594 | (Codex 해석 1,050~1,400 + Claude용 Node 프로그램 700~1,100 + 중계 분리 150~250) × 1.44 = 2,736~3,960 | 5,576~6,800 |
@@ -157,12 +157,15 @@ T3 Code의 파일은 기준 커밋에서 직접 읽었다. 줄 번호는 부록 
 
 | 묶음 | 보정 전 | 1.44 적용 |
 |---|---:|---:|
-| ① 공통 부분(착지, 실측) | — | 1,660 |
+| ① 공통 부분(실측 1,660줄 가운데 main에 남은 몫) | — | 1,498 |
+| 되살릴 저장 코드(있던 코드라 보정하지 않음) | 162 | 162 |
 | 가. 채널 모드 판정과 입력 | 573 | 825 |
 | 나. 호스트에 띄우고 끝내기 | 218 | 314 |
 | 다. `/tuimode`와 같은 대화 | 309 | 445 |
 | 라. 어댑터 설치 | 72 | 104 |
-| **합** | **1,172** | **3,348** |
+| **합** | **1,334** | **3,348** |
+
+**되살릴 저장 코드 — 162줄:** `runtime_store/channel_prefs.rs` 한 파일이다. 모드와 구간의 저장(`Surface`), 대화 파일 길이 재기(`measure`), 구간 닫기(`close_range`)와 함께 있던 시험 셋을 되살린다(부록 A.3).
 
 **가. 채널 모드 판정과 입력 — 573줄**
 
@@ -204,7 +207,7 @@ T3 Code의 파일은 기준 커밋에서 직접 읽었다. 줄 번호는 부록 
 
 공식 모드를 위한 새 호스트 종류나 새 메서드는 만들지 않는다. **중계는 `InteractiveSessionHost`의 `create`로 태어나고 `terminate`로 끝나는 보통 세션이다.** 입력과 중지는 호스트를 거치지 않고 중계의 소켓으로 간다. 그래서 hc와 rex가 파이프를 나를 줄 몰라도 된다.
 
-이 결정은 옛 계획의 "구조화 스트림 호스트"와 전용 저장 표를 대체한다(#7583의 남은 노드 `i7583-tuimode-model`). 저장은 이미 착지한 `channel_prefs`를 쓴다.
+이 결정은 옛 계획의 "구조화 스트림 호스트"와 전용 저장 표를 대체한다(#7583의 남은 노드 `i7583-tuimode-model`). 저장은 `channel_prefs`를 쓴다(부록 A.3).
 
 ### 6.1 메서드 표
 
@@ -288,7 +291,7 @@ agy도 같은 순서로 옮긴다. agy가 보내는 메시지는 바꾸지 않�
 
 | 키 | 값 | 쓰는 때 |
 |---|---|---|
-| `channel_pref:tuimode:{채널}` (main에 있음) | `mode`: 직접 정한 모드. `applied`: 지금 대화를 굴리는 모드. `ranges`: 구간 목록 | `mode`·`applied`는 전환 확정 때, 구간은 7.5의 때 |
+| `channel_pref:tuimode:{채널}` (되살림, 부록 A.3) | `mode`: 직접 정한 모드. `applied`: 지금 대화를 굴리는 모드. `ranges`: 구간 목록 | `mode`·`applied`는 전환 확정 때, 구간은 7.5의 때 |
 | `channel_pref:terminal_move:{채널}` (후보) | 진행 중인 전환. 옮길 호스트, 이어 갈 대화에 **옮길 모드 한 칸을 더한다**. `/terminal`은 이 칸을 비워 두고, 비어 있으면 모드는 그대로다 | 옛 실행을 끝내기 전에 쓰고, 확정하거나 포기할 때 지운다 |
 
 확정은 "모드 저장"과 "전환 기록 삭제"를 한 트랜잭션으로 한다. 후보의 `end_terminal_move`가 이미 그 모양이라 모드 저장만 더한다.
@@ -697,7 +700,7 @@ agy도 같은 순서로 옮긴다. agy가 보내는 메시지는 바꾸지 않�
 | 13 | ⑥ | 전환, 답변 중 재시작, 끼어들기, `/stop`, 되돌리기를 잇는다. 게시 영수증이 하나씩이고 남은 ⏳와 중복 안내가 0이다 | 실제 dcserver와 가짜 Discord |
 | 14 | ⑥ | 12.2와 12.3을 켠 상태로 한 번에 통과한다 | 실제 provider, 호스트, Discord |
 
-agy가 그대로인지는 새 시험을 더하지 않고 있는 agy 시험(중계, 저널, E2E의 agy 셀) 전부로 본다.
+저장 코드와 함께 되살리는 시험 셋(범주 ②, 부록 A.3)은 이 표에 넣지 않았다. agy가 그대로인지는 새 시험을 더하지 않고 있는 agy 시험(중계, 저널, E2E의 agy 셀) 전부로 본다.
 
 ### 12.2 provider 검증
 
@@ -728,7 +731,7 @@ agy가 그대로인지는 새 시험을 더하지 않고 있는 agy 시험(중�
 |---|---|---:|---|---|
 | ②-1 | 나. 중계를 hc·rex에 띄우고 끝내기. agy도 함께 옮긴다 | 314 | #7583의 첫 묶음 착지 | agy가 hc와 rex에서 지금과 같게 돌고, 끝낸 뒤 자식이 0이다 |
 | ②-2 | 라. 어댑터 설치 | 104 | 없음. ②-1과 함께 할 수 있다 | 배포한 노드에서 두 어댑터가 `initialize`에 답한다 |
-| ②-3 | 가. 채널 모드와 입력 | 825 | ②-1 | 시험에서 모드를 저장한 채널이 입력, 끼어들기, 중지, 재시작을 통과한다. 명령은 아직 열지 않는다 |
+| ②-3 | 가. 채널 모드와 입력. 저장 코드 되살리기 | 987(825 + 162) | ②-1 | 시험에서 모드를 저장한 채널이 입력, 끼어들기, 중지, 재시작을 통과한다. 명령은 아직 열지 않는다 |
 | ②-4 | 다. 전환과 같은 대화 | 445 | ②-3 | 명령을 열고 양방향 전환이 통과한다 |
 | ③ | 12.3의 실기 | — | ②-2, ②-4 | 완료 기준 14개 |
 
@@ -820,9 +823,8 @@ agy가 그대로인지는 새 시험을 더하지 않고 있는 agy 시험(중�
 | `discord/router/message_handler/provider_dispatch/owner_input.rs` | `start_granted_front` | 880 |
 | `discord/router/message_handler/intake_turn/replay_start.rs` | `hand_back_setup` | 152 |
 | `discord/runtime_bootstrap/owner_execution.rs` | `prepare` | 93 |
-| `discord/runtime_store/channel_prefs.rs` | `Surface` | 68 |
-| `discord/runtime_store/channel_prefs.rs` | `measure` | 151 |
-| `discord/runtime_store/channel_prefs.rs` | `close_range` | 205 |
+| `discord/runtime_store/channel_prefs.rs` | `load` | 3 |
+| `discord/runtime_store/channel_prefs.rs` | `change` | 11 |
 | `discord/commands/control/clear_teardown.rs` | `close_agy_journal` | 194 |
 | `discord/turn_stop/judged_stop.rs` | 재시작 뒤 /stop | 309 |
 | `discord/herdr_terminate.rs` | `end_recorded` | 1084 |
@@ -832,7 +834,7 @@ agy가 그대로인지는 새 시험을 더하지 않고 있는 agy 시험(중�
 | `turn_host.rs` | `recorded_endpoint` | 240 |
 | `tui_o/writer/pieces.rs` | `Derived::Excluded` | 62 |
 | `tui_o/writer/rotation/owe.rs` | `owe_with_binding_log` | 127 |
-| `tui_o/store/rotation.rs` | `Boundary` | 91 |
+| `tui_o/store/rotation.rs` | `Boundary` | 81 |
 | `claude/session_handoff.rs` | `resume_offset` | 39 |
 | `tui_prompt_dedupe/binding_context/herdr_resume.rs` | `capture_proven` | 68 |
 | `tui_o/shadow/identity.rs` | `codex_item`(추론 제외) | 331 |
@@ -887,6 +889,21 @@ main에도 있는 파일은 후보에서의 줄이다.
 | `discord/runtime_store/channel_prefs.rs` | `end_terminal_move` | 161 |
 | `codex/herdr_turn/restart_intent.rs` | `resume_of` | 47 |
 | `codex/herdr_turn/restart_intent.rs` | `moved_conversation` | 176 |
+
+### A.3 되살릴 저장 코드
+
+`discord/runtime_store/channel_prefs.rs`에 있던 코드다. 커밋 `830d299de6`이 넣고 `1d83bf1291`이 지웠다. 줄은 지우기 직전(`9537dfbec5`)의 값이다. 후보에는 아직 남아 있지만 새 main을 합칠 때 지워질 수 있으므로 ②-3을 시작할 때 확인한다.
+
+| 심볼 | 줄 |
+|---|---:|
+| `Mode` | 53 |
+| `Range` | 60 |
+| `Surface` | 68 |
+| `surface` | 120 |
+| `change_surface` | 124 |
+| `Extent` | 141 |
+| `measure` | 151 |
+| `close_range` | 205 |
 
 ## 부록 B. 밖의 근거
 
