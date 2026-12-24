@@ -12,3 +12,15 @@ stateDiagram-v2
     PostFailed --> Resumed: run skipped and request closed; routine back on its schedule
     Resumed --> Resumed: tick interrupted or failed; the same answer is given again
     Resumed --> [*]: a tick that got the answer finishes
+    Running --> ScreenWaiting: screen ref and checkpoint commit with pause
+    ScreenWaiting --> ScreenLinked: current reference bound once
+    ScreenLinked --> ScreenLinked: first viewer claimed or rejected duplicate and stale requests
+    ScreenLinked --> ScreenReady: current authenticated done commits
+    ScreenWaiting --> ScreenExpired: durable screen or routine deadline
+    ScreenLinked --> ScreenExpired: deadline, including after restart
+    ScreenReady --> ScreenExpired: routine deadline only
+    ScreenReady --> ScreenResuming: placed executor claims the same run
+    ScreenResuming --> Running: resume script with saved checkpoint
+    ScreenResuming --> Interrupted: new lease interrupted
+    ScreenReady --> ScreenReady: restart or missing notification, durable ready survives
+    ScreenLinked --> ScreenLinked: restart loses link but not durable wait
