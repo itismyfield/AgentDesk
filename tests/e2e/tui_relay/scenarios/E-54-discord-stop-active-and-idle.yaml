@@ -30,9 +30,7 @@ notes: |
   transcript interrupt counting needs a separate source observer.
   The fixed late sentinel is scoped by the isolated scenario message window;
   marker_absent does not expand run_id in the current driver.
-  Health allows only the exact 2026-10-07 bulk inventory baseline reasons;
-  new degraded reasons and loss of target ownership still fail. HTTP health
-  responses must remain 2xx because assert_health rejects HTTP 503.
+  Health requires HTTP 200 and idle proof for the resolved target mailbox.
 report_marker_counts:
   - "[E2E:S15:{run_id}:HOLD]"
 steps:
@@ -48,12 +46,8 @@ steps:
   - wait_idle_s: 2
   - send_discord_prompt: "!stop [E2E:S15:{run_id}:STOP]"
   - assert_health: &bulk_idle_health
-      require_status: [healthy, degraded]
-      allowed_degraded_reasons: operator_baseline
       timeout_s: 25
       poll_interval_s: 1
-      global_active_max: 0
-      global_finalizing_max: 0
   - wait_idle_s: 95
   - send_discord_prompt: "!stop [E2E:S15:{run_id}:IDLE_STOP]"
   - wait_for_raw_discord_text: "중지할 활성 턴이 없어요."

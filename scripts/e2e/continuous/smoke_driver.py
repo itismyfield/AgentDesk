@@ -27,9 +27,6 @@ TRANSPORT = re.compile(r"^(TimeoutError|socket\.timeout)\b|URL error|\bHTTP 5\d\
 # Every input of these steps is a channel post that passes the turn gate; nothing else is driven here.
 GATED_STEPS = {"send_discord_prompt", "wait_for_discord_text", "wait_for_raw_discord_text", "wait_idle_s",
                "relay_author", "timeout_s"}
-# Only the shared release's two core Herdr cells opt in to proven foreign reasons.
-RELEASE_HERDR_CELLS = {("default", "E-50", "claude-herdr"), ("default", "E-51", "codex-herdr")}
-RELEASE_HERDR_REASONS = ("turn_presence_unknown:*", "tui_o:*", "relay_verdict_*", "o_stall:*", "provider:*")
 
 
 def _smoke():
@@ -129,10 +126,6 @@ def run(args, config, spawn=subprocess.run):
     if endpoint is None:
         return refuse("HERDR_ENDPOINT_AMBIGUOUS")
     host_args = ["--herdr-endpoint", endpoint, "--herdr-status-bin", host["binary"]]
-    if (args.profile, args.scenario, args.cell) in RELEASE_HERDR_CELLS:
-        host_args += ["--herdr-foreign-degraded-only"]
-        for pattern in RELEASE_HERDR_REASONS:
-            host_args += ["--herdr-allowed-degraded-reason", pattern]
     run_id = f"{args.run_id}-{args.scenario}-{harness_cell}"
     markers = smoke.expected_markers(SCENARIOS, args.scenario, run_id, harness_cell)
     remaining, limit = json.loads(args.budget), cell["turn_tokens"]

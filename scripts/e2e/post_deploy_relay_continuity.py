@@ -72,14 +72,15 @@ def _idle_mailbox(channel_id: str = "222", provider: str = "claude") -> dict[str
 
 def _fixture_observation(boot: str) -> dict[str, Any]:
     return {
-        "validated": True,
+        "validated": True, "http_status": 200,
         "row": {"channel": "222", "provider": "claude", "state": "bound",
                 "pane": "provider_running", "pane_id": "pane-1", "nonce": "nonce-1",
                 "launch_evidence": "recorded", "input_hold": None},
         "server_values": {"boot_incarnation": boot},
-        "herdr": {"input_holds": 0, "reconnect": {
-            "channels": 1, "published": 1, "withheld": 0, "unknown": 0, "pending": 0,
-        }},
+        "surface": "GET /api/health/detail", "status_surface": "agentdesk herdr status",
+        "current_input_holds": 0,
+        "herdr": {"admission": "open", "configured_channels": ["222"],
+                  "channel_endpoints": {"222": "local"}, "endpoints": {"local": {"local": True}}},
     }
 
 

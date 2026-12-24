@@ -136,6 +136,18 @@ function identify(sub: unknown, client: unknown, cfg: Config) {
   }
   return sub === cfg.owner ? cfg.service : undefined
 }
+function jwtFields(part: string): { typ?: unknown; iss?: unknown } | undefined {
+  try {
+    return JSON.parse(Buffer.from(part, 'base64url').toString('utf8'))
+  } catch {
+    return
+  }
+}
+function introspectedIssuer(token: string, iss: unknown) {
+  if (iss !== undefined) return iss
+  const [head, body] = token.split('.')
+  return jwtFields(head)?.typ === 'at+jwt' ? jwtFields(body)?.iss : undefined
+}
 async function authorize(req: IncomingMessage, cfg: Config, hooks: Hooks): Promise<Grant | number> {
   const match = /^Bearer ([^\s,]{1,8192})$/i.exec(req.headers.authorization ?? '')
   if (!match) return 401
@@ -149,7 +161,7 @@ async function authorize(req: IncomingMessage, cfg: Config, hooks: Hooks): Promi
   if (
     !t ||
     t.active !== true ||
-    t.iss !== cfg.issuer ||
+    introspectedIssuer(match[1], t.iss) !== cfg.issuer ||
     !(Array.isArray(t.aud) ? t.aud : [t.aud]).includes(cfg.resource) ||
     typeof t.exp !== 'number' ||
     !Number.isFinite(t.exp) ||

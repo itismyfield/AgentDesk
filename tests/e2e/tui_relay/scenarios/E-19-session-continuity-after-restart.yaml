@@ -17,7 +17,7 @@ acceptance_criteria:
   - Capture the Herdr pane ID and execution nonce before restart.
   - Restart dcserver with the existing destructive guard.
   - Assert the Herdr pane and nonce are unchanged and reconnect has published the row.
-  - Verify a post-restart prompt recalls the secret token and health counters drain.
+  - Verify a post-restart prompt recalls the secret token and the resolved cell mailbox is idle.
 notes: |
   Concrete #2942/#2943 coverage for #2800/#2854 class regressions. It fails
   if restart recovery kills and recreates the TUI session instead of rebinding
@@ -31,10 +31,7 @@ steps:
       Reply with exactly one line only: [E2E:E19:PRE]
   - wait_for_discord_text: "[E2E:E19:PRE]"
     timeout_s: 240
-  - restart_dcserver:
-      # Same bulk inventory baseline as E-54; any other degraded reason still fails.
-      require_status: &bulk_status [healthy, degraded]
-      allowed_degraded_reasons: operator_baseline
+  - restart_dcserver: {}
   - send_prompt: |
       Recall the E-19 secret token I asked you to remember before the restart.
       Reply with exactly one line in this format and no explanation:
@@ -44,14 +41,8 @@ steps:
     timeout_s: 240
   - wait_idle_s: 5
   - assert_health:
-      require_status: *bulk_status
-      allowed_degraded_reasons: operator_baseline
       timeout_s: 60
       poll_interval_s: 2
-      forbid_degraded_reasons:
-        - global_active_counter_out_of_bounds
-      global_active_max: 0
-      global_finalizing_max: 0
 assertions:
   - no_duplicate_content: true
   - text_present: "[E2E:E19:PRE]"
