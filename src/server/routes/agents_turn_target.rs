@@ -162,15 +162,24 @@ impl AgentTurnTarget {
         requested: Option<&str>,
     ) -> Option<String> {
         let Some(id) = requested.map(str::trim).filter(|id| !id.is_empty()) else {
-            return registry
-                .active_turn_id_for_requester(self.channel_id, &self.provider, self.thread.as_ref())
-                .await;
+            return match &self.thread {
+                Some(thread) => thread.active_turn_id().await,
+                None => {
+                    registry
+                        .active_turn_id_for_channel(self.channel_id, &self.provider)
+                        .await
+                }
+            };
         };
         let discord = id.starts_with("discord:");
         if discord && discord_parent_channel(id)? != self.channel_id {
             return None;
         }
         recorded_parent(pool, requester, id, Some(self.channel_id), discord).await
+    }
+
+    pub(super) fn private(&self) -> bool {
+        self.thread.as_ref().is_some_and(|thread| thread.private)
     }
 
     pub(super) fn logical_channel(&self) -> u64 {

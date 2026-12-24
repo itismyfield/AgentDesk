@@ -909,10 +909,7 @@ pub async fn agent_handoff(
                     .map_or(delegation.origin.requester_channel, |target| {
                         target.logical_channel()
                     }),
-                private: requester
-                    .as_ref()
-                    .and_then(|target| target.thread.as_ref())
-                    .is_some_and(|thread| thread.private),
+                private: requester.as_ref().is_some_and(|target| target.private()),
                 reused,
             };
             Box::pin(handoff.start(registry, pool, route.take())).await

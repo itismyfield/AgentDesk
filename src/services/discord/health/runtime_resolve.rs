@@ -30,7 +30,7 @@ pub async fn resolve_bot_http(
     .await
 }
 
-async fn live_parent_id(
+pub(super) async fn live_parent_id(
     shared: &SharedData,
     channel: ChannelId,
 ) -> Result<Option<String>, MailboxUnreachable> {
@@ -54,20 +54,15 @@ async fn live_parent_id(
 }
 
 impl HealthRegistry {
-    pub(crate) async fn active_turn_id_for_requester(
+    pub(crate) async fn active_turn_id_for_channel(
         &self,
         id: u64,
         provider: &ProviderKind,
-        thread: Option<&super::ThreadTurnRuntime>,
     ) -> Option<String> {
         let channel = ChannelId::new(id);
-        let shared = match thread {
-            Some(thread) if thread.channel == channel => Arc::clone(&thread.shared),
-            Some(_) => return None,
-            None => resolve_direct_channel_shared(self, channel, provider)
-                .await
-                .ok()?,
-        };
+        let shared = resolve_direct_channel_shared(self, channel, provider)
+            .await
+            .ok()?;
         if shared.provider != *provider {
             return None;
         }
