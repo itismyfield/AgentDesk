@@ -70,7 +70,10 @@ async fn send(app: &Router, method: Method, path: &str, extra: &[(&str, &str)]) 
     for (name, value) in extra {
         request = request.header(*name, *value);
     }
-    let request = request.body(Body::empty()).unwrap();
+    reply(app, request.body(Body::empty()).unwrap()).await
+}
+
+async fn reply(app: &Router, request: Request) -> Reply {
     let (parts, body) = app.clone().oneshot(request).await.unwrap().into_parts();
     let body = to_bytes(body, usize::MAX).await.unwrap();
     Reply {
@@ -111,12 +114,18 @@ async fn hundred_readers_share_one_read_and_a_change_during_it_is_not_hidden() {
     source.open.add_permits(200);
 
     let early = await_within(join_all(early), WAIT_CAP).await;
-    assert!(early.into_iter().all(|body| body.unwrap() == json!(1)));
+    let old = early
+        .into_iter()
+        .filter(|body| *body.as_ref().unwrap() == json!(1));
+    assert_eq!(old.count(), 1, "only the read that was running may see it");
     assert_eq!(await_within(late, WAIT_CAP).await.unwrap(), json!(2));
     assert_eq!(source.reads.load(Ordering::SeqCst), 2);
 
     send(&app, Method::POST, "/value", &[]).await;
     assert_eq!(read(&app, "/value?a=1&b=2").await.body, json!(3));
+    let head = send(&app, Method::HEAD, "/value?a=1&b=2", &[]).await;
+    assert_eq!(head.headers[header::CONTENT_LENGTH], "1");
+    assert_eq!(head.body, Value::Null);
 }
 
 #[tokio::test(start_paused = true)]
@@ -227,6 +236,78 @@ async fn dashboard_reads_share_one_query_and_take_at_most_four_connections_pg() 
     drop(app);
     pool.close().await;
     other_node.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn own_writes_are_read_back_before_any_notice_arrives_pg() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('asker', 'asker', 'codex', '8211300001')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut config = crate::config::Config::default();
+    config.discord.owner_id = Some(42);
+    config.data.dir = root.path().join("data");
+    let host = format!("127.0.0.1:{}", config.server.port);
+    let (bus, kept) = (new_broadcast(), Some(pool.clone()));
+    let app =
+        crate::server::routes::api_router_with_pg(config, bus, Default::default(), None, kept)
+            .layer(Extension(DashboardReads::new(watch::channel(false).1)));
+    let ask = json!({
+        "agent_id": "asker", "target": {"channel_id": "8211300001"}, "ref": "r1", "title": "질문",
+        "options": [
+            {"label": "진행", "detail": "지금", "recommendation_percent": 70},
+            {"label": "축소", "detail": "작게", "recommendation_percent": 30},
+        ],
+    });
+    let note = json!({
+        "period_start": "2026-12-24", "period_end": "2026-12-24", "title": "노트",
+        "messages": [], "data_model": {},
+    });
+    let calendar = "/calendar/entries?from=2026-12-24&to=2026-12-25";
+    let (users, paired) = (("/users", "/users/0/discord_user_id"), json!("42"));
+    let pairings = (Method::POST, "/user-session/pairings", json!({}));
+    let inbox = ("/decision-inbox", "/open_count");
+    let mut stale = vec![];
+    for ((path, field), written, (method, target, body)) in [
+        (users, paired, pairings),
+        (inbox, json!(1), (Method::POST, "/decisions", ask)),
+        (
+            (calendar, "/entries/0/title"),
+            json!("노트"),
+            (Method::PUT, "/release-notes", note),
+        ),
+    ] {
+        let before = read(&app, path).await;
+        assert_eq!(before.status, StatusCode::OK, "{path}: {}", before.body);
+        assert_ne!(before.body.pointer(field), Some(&written));
+        let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 9));
+        let request = Request::builder()
+            .method(method)
+            .uri(target)
+            .header("host", &host)
+            .header("origin", format!("http://{host}"))
+            .header("content-type", "application/json")
+            .header("x-agentdesk-decision-owner", "ab".repeat(32))
+            .extension(axum::extract::ConnectInfo(peer))
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let done = reply(&app, request).await;
+        assert!(done.status.is_success(), "{target}: {}", done.body);
+        let after = read(&app, path).await.body;
+        if after.pointer(field) != Some(&written) {
+            stale.push(format!("{target}: {after}"));
+        }
+    }
+    assert!(stale.is_empty(), "{stale:#?}");
+    drop(app);
+    pool.close().await;
     db.drop().await;
 }
 
