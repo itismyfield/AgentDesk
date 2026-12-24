@@ -228,7 +228,11 @@ impl Owner {
                     .is_some_and(|(key, originals)| {
                         key.matches(&entry.input) && entry.input.same_members(originals)
                     });
-            let kind = if owed { RESTART_KEYED_NOTICE } else { "" };
+            let kind = match entry.notice.kind.as_str() {
+                _ if !owed => "",
+                "" => "unconfirmed",
+                issued => issued,
+            };
             if kind != entry.notice.kind {
                 next.get_or_insert_with(|| self.snapshot.clone())
                     .retained_inputs[index]
@@ -244,22 +248,16 @@ impl Owner {
 
     pub fn owes_restart_notice(&self) -> bool {
         self.snapshot.retained_inputs.iter().any(|entry| {
-            entry.native_held()
-                && !entry.notice.enqueued
-                && entry.notice.kind == RESTART_KEYED_NOTICE
+            entry.native_held() && !entry.notice.enqueued && !entry.notice.kind.is_empty()
         })
     }
 
-    pub fn restart_notice_enqueued(&mut self, key: &AttemptRef) -> Result<(), String> {
-        if self.snapshot.retained_inputs.iter().any(|entry| {
-            key.matches(&entry.input)
-                && entry.native_held()
-                && entry.notice.kind == RESTART_KEYED_NOTICE
-        }) {
-            self.notice_enqueued(key)
-        } else {
-            Ok(())
-        }
+    pub fn told_native_messages(&self) -> Vec<u64> {
+        (self.snapshot.retained_inputs.iter())
+            .filter(|entry| entry.native_held() && entry.notice.enqueued)
+            .flat_map(|entry| entry.input.members())
+            .map(|item| item.message_id)
+            .collect()
     }
 
     pub fn settle_native(
@@ -730,14 +728,13 @@ impl Owner {
             return told;
         }
         let mut next = self.snapshot.clone();
-        let entry = next
+        let Some(entry) = next
             .retained_inputs
             .iter_mut()
-            .find(|entry| key.matches(&entry.input))
-            .ok_or("stale notice attempt")?;
-        if entry.notice.enqueued {
+            .find(|entry| key.matches(&entry.input) && !entry.notice.enqueued)
+        else {
             return Ok(());
-        }
+        };
         entry.notice.enqueued = true;
         // A told retryable proven-unsent input is never resubmitted; a permanent one owed at retain.
         let known = matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent));

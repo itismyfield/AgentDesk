@@ -63,6 +63,7 @@ pub async fn after_handoff<E>(
         Box::pin(shared.turn_view_reconciler.settle_accept_pending(
             shared,
             target,
+            false,
             || async {
                 match mailbox.v2_input_location(message).await {
                     Ok(InputLocation::Queued) => Some(TurnViewState::Queued),
@@ -83,11 +84,22 @@ pub(crate) async fn clear_left(
     ids: impl IntoIterator<Item = MessageId>,
     source: &'static str,
 ) {
+    settle_left(shared, channel, ids, false, source).await;
+}
+
+async fn settle_left(
+    shared: &SharedData,
+    channel: ChannelId,
+    ids: impl IntoIterator<Item = MessageId>,
+    started: bool,
+    source: &'static str,
+) {
     for message in ids {
         let target = TurnViewTarget::intake_user_message(channel, message);
         Box::pin(shared.turn_view_reconciler.settle_accept_pending(
             shared,
             target,
+            started,
             || async {
                 let left = match shared.mailbox_peek(channel) {
                     Some(mailbox) => {
@@ -113,6 +125,16 @@ pub async fn sweep_boot(shared: &SharedData, channel: ChannelId) {
         .into_iter()
         .map(|target| target.message_id);
     clear_left(shared, channel, ids, "boot_accept_pending_sweep").await;
+    let told = shared
+        .mailbox(channel)
+        .v2_request(|slot| {
+            Ok(slot
+                .as_ref()
+                .map_or_else(Vec::new, |owner| owner.told_native_messages()))
+        })
+        .await;
+    let told = told.into_iter().flatten().map(MessageId::new);
+    settle_left(shared, channel, told, true, "retained_notice_told").await;
 }
 
 /// A committed queue exit can leave only the persisted early reaction to recover.
