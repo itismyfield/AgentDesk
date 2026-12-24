@@ -6,7 +6,7 @@ use axum::routing::{MethodRouter, post};
 use serde_json::{Value, json};
 
 use super::super::recovery::close_for_clear;
-use super::super::translate::{Translations, tests::serve};
+use super::super::translate::Translations;
 use super::*;
 use crate::services::agy_acp::relay::launch::{RecordedObserver, recover_prompt};
 use crate::services::agy_acp::relay::output::{
@@ -18,6 +18,7 @@ use crate::services::tui_o::shadow::THINKING_LABEL;
 use crate::services::tui_o::store::agy_delivery::survey;
 use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
 use crate::services::tui_o::writer::confirm::READ_TIMEOUT;
+use crate::services::tui_o::writer::translate::tests::serve;
 use crate::test_support::wait::poll_within;
 
 impl super::super::live::LatePort for Wire {
