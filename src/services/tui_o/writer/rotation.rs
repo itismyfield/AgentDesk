@@ -65,7 +65,6 @@ mod owe;
 mod source_refresh;
 use current::Current;
 use idle_reader::RetiredWatch;
-pub(crate) mod provenance;
 #[path = "rotation/reader_count.rs"]
 pub(super) mod reader_count;
 #[path = "rotation/readers.rs"]
@@ -526,9 +525,6 @@ impl<B: BindingEvents> Sources<B> {
         for source in old.into_iter().chain(parent_hint).chain([new]) {
             self.guard_selected_reference(writer.store(), source)?;
         }
-        let verified = crate::services::tui_prompt_dedupe::codex_verified::historical_source_proven(
-            event, new,
-        );
         // A source an earlier event of this batch attached is the stored name of its file now.
         let old = old
             .map(|source| self.bind_old(writer.store(), source))
@@ -560,12 +556,7 @@ impl<B: BindingEvents> Sources<B> {
             let log = self.bindings.binding_events_since(self.channel, 0);
             let attached = |source: &SourceId| store.cursor(source).is_some();
             let unread = past_bind::unread_before(log.as_deref().ok(), event.seq, &new, attached);
-            // A verified source an adoption left unread holds old records; it is not owed from 0.
-            let boundary = if verified && !unread {
-                Boundary::Owed { from: 0 }
-            } else {
-                past_bind::first_boundary(cause, parent.is_some(), unread)
-            };
+            let boundary = past_bind::first_boundary(cause, parent.is_some(), unread);
             // An Unknown bind of its execution's first fresh Codex source is owed as a Startup is.
             #[cfg(unix)]
             let boundary = if cause == BindingCause::Unknown

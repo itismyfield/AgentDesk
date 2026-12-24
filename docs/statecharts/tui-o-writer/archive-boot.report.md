@@ -39,7 +39,7 @@ through one host path. File paths under `writer/` are relative to
 | `pending`, `detail.real`, `detail.phantom` | `writer/rotation.rs:81`, `writer/pieces.rs:201`, `writer/pieces.rs:266` | Capture/drain debt and the channel-wide replayed registry are available before retirement is chosen. |
 | `detail.original`, `race`, `changed`, `proof` | `writer/rotation/readers.rs:504`, `shadow/capture.rs:280` | FD, archive and preexisting manual retirement are distinct; original return and archive replacement are checked during verification. |
 | `newBound`, `retried`, `parked`, `attached` | `writer/host/missing.rs:81`, `writer/rotation/readers.rs:450` | A supplied valid new binding may be retried once; historical parking is not EOF retirement and cannot hide a reappeared original. |
-| `oldPosts`, `newPosts`, `replayed` | `writer/replay.rs:15`, `writer/owed.rs:273` | Previously posted output stays single across spool replay and restart; the new binding's first reply is emitted at most once. |
+| `oldPosts`, `newPosts`, `replayed` | `writer/replay.rs:15`, [removed owed L273](https://github.com/itismyfield/AgentDesk/blob/3ff3cd9e3c346ed1bbde46b285a226433c966f71/src/services/tui_o/writer/owed.rs#L273) | Previously posted output stays single across spool replay and restart; the new binding's first reply is emitted at most once. |
 
 The normalized cursor is byte 1. Length cases are short (0), exact (1), and
 extra or partial tail (2). Hash mismatch and decoder failure are independent

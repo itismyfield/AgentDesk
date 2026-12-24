@@ -57,9 +57,6 @@ impl BindingContext {
     }
 
     pub(crate) fn retains_delivery_context(&self) -> bool {
-        if self.provider == "codex" {
-            return self.source_policy.as_deref() == Some("verified");
-        }
         let (Some(channel), Some(parent)) = (self.channel_id, self.claude_thread_writer_parent())
         else {
             return false;
