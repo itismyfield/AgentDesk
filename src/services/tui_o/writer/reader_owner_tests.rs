@@ -198,6 +198,78 @@ async fn claude_replaced_aged_sources_retire_without_retention_alarm() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn herdr_superseded_codex_sources_retire_after_one_hour_and_clear_degraded() {
+    use crate::services::tui_o::writer::rotation::RETIRE_QUIET;
+    use std::time::{Duration, SystemTime};
+
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _hosts = crate::config::session_hosts::force_for_test(Some("node"), &[(CHANNEL, "node")]);
+    let (harness, ids, bindings) = fixture(MAX_READERS + 2);
+    for (seq, pair) in (2..).zip(ids.windows(2)) {
+        bindings.commit(hop(seq, &pair[0], &pair[1]));
+    }
+    for event in bindings.events.lock().unwrap().iter_mut() {
+        event.provider = ShadowProvider::Codex;
+        event.execution_nonce = format!("execution-{}", event.seq);
+    }
+    let mut lengths = Vec::new();
+    for source in &ids {
+        let record = body(&source.session_id, "captured");
+        append(&source.path, &record);
+        lengths.push(record.len() as u64);
+    }
+    {
+        let (mut sources, mut writer, mut deriver, mut owed) =
+            resume_codex(&harness, bindings.clone());
+        for _ in &ids {
+            sources
+                .capture(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
+        }
+        for (source, len) in ids.iter().zip(lengths) {
+            assert_eq!(writer.store().cursor(source).unwrap().captured_through, len);
+        }
+    }
+    let written = SystemTime::now();
+    for source in &ids {
+        std::fs::File::options()
+            .write(true)
+            .open(&source.path)
+            .unwrap()
+            .set_modified(written)
+            .unwrap();
+    }
+    let written = std::fs::metadata(&ids[0].path).unwrap().modified().unwrap();
+    let (mut sources, (mut writer, health, counts), _) =
+        restarted_as(&harness, bindings, ShadowProvider::Codex);
+    let reason = format!("tui_o:reader_retention_stalled:{CHANNEL}");
+    tokio::time::advance(RETIRE_QUIET).await;
+    sources
+        .tend_at(&mut writer, written + Duration::from_secs(3_599))
+        .unwrap();
+    assert!(active(&health).contains(&reason));
+    assert!(
+        ids.iter()
+            .all(|source| !writer.store().cursor(source).unwrap().retired)
+    );
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    sources
+        .tend_at(&mut writer, written + Duration::from_secs(3_600))
+        .unwrap();
+    let (current, superseded) = ids.split_last().unwrap();
+    assert!(
+        superseded
+            .iter()
+            .all(|source| writer.store().cursor(source).unwrap().retired)
+    );
+    assert!(!writer.store().cursor(current).unwrap().retired);
+    assert_eq!(counts.lock().unwrap().last(), Some(&1));
+    let remaining = active(&health);
+    assert!(remaining.is_empty(), "{remaining:?}");
+}
+
 #[test]
 fn replacement_health_reuses_the_committed_checkpoint_without_history_reads() {
     struct CurrentOnly(Arc<FakeBindings>);
