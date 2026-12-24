@@ -833,66 +833,12 @@ fn classify_io_error(prefix: &str, error: std::io::Error) -> String {
     }
 }
 
-fn discord_inflight_atomic_replace_channel_id(path: &Path) -> u64 {
-    path.file_stem()
-        .and_then(|stem| stem.to_str())
-        .and_then(|stem| stem.parse::<u64>().ok())
-        .unwrap_or(0)
-}
-
-fn discord_inflight_atomic_replace_user_msg_id(path: &Path) -> u64 {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
-        .and_then(|value| value.get("user_msg_id").and_then(serde_json::Value::as_u64))
-        .unwrap_or(0)
-}
-
-fn log_discord_inflight_atomic_replace(path: &Path) {
-    if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-        return;
-    }
-    let Some(provider_dir) = path.parent() else {
-        return;
-    };
-    if provider_dir
-        .parent()
-        .and_then(|root| root.file_name())
-        .and_then(|name| name.to_str())
-        != Some("discord_inflight")
-    {
-        return;
-    }
-    if !path.exists() {
-        return;
-    }
-    let provider = provider_dir
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("unknown");
-    // NOT a removal: `atomic_write` only ever replaces the row's CONTENT (it
-    // takes a serialized body and renames a temp file over the path). Logging
-    // this under `agentdesk::inflight_remove` / "row removal" made routine
-    // per-tick saves read as row deletions and sent operators down a false
-    // trail, so the target and the message name the real operation.
-    tracing::info!(
-        target: "agentdesk::inflight_write",
-        provider = %provider,
-        channel_id = discord_inflight_atomic_replace_channel_id(path),
-        user_msg_id = discord_inflight_atomic_replace_user_msg_id(path),
-        reason = "runtime_store_atomic_write_replace",
-        path = %path.display(),
-        "discord inflight state row content replaced in place (not removed)"
-    );
-}
-
 pub fn atomic_write(path: &Path, data: &str) -> Result<(), String> {
     use crate::domain::atomic_write::{Published, prepare};
     let failed = |failure: crate::domain::atomic_write::NotPublished| {
         classify_io_error(failure.stage.prefix(), failure.error)
     };
     let prepared = prepare(path, data).map_err(failed)?;
-    log_discord_inflight_atomic_replace(path);
     prepared.publish().map(|Published| ()).map_err(failed)
 }
 

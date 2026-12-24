@@ -1055,8 +1055,7 @@ mod tests {
                     key,
                     revision: NonZeroU64::MIN,
                 },
-                execution,
-                transcript,
+                (execution, &[], transcript),
             );
         };
         reserve(turn, execution, source.as_ref());
@@ -2241,7 +2240,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn restored_input_cleared_without_an_answer_is_reported_and_frees_the_channel() {
         use crate::services::tui_o::writer::agy_delivery::{
-            LiveReplay, close_for_clear, record_custody_scan,
+            LiveReplay, close_for_clear, record_custody_scan, running_input,
         };
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let mut shared = crate::services::discord::make_shared_data_for_tests();
@@ -2258,10 +2257,15 @@ mod tests {
             },
             revision: NonZeroU64::MIN,
         };
-        LiveReplay::reserve_for_test(root.path(), &gate, epoch, lease, execution, None);
+        let origins = ["G-cleared".to_string()];
+        let recorded = (execution, origins.as_slice(), None);
+        LiveReplay::reserve_for_test(root.path(), &gate, epoch, lease, recorded);
+        let running = || running_input(root.path(), channel.get(), "G-cleared").unwrap();
+        assert_eq!(running(), Some(message.into()));
         close_for_clear(root.path(), &gate, epoch, channel.get(), execution)
             .await
             .unwrap();
+        assert_eq!(running(), None);
         record_custody_scan(root.path(), [channel.get()]);
         let (outcome, notices) = reenter(
             &shared,
@@ -2387,7 +2391,7 @@ mod tests {
             let mut interrupted = lease;
             interrupted.key.nonce = uuid::Uuid::new_v4();
             let execution = uuid::Uuid::new_v4();
-            LiveReplay::reserve_for_test(root, &gate, epoch, interrupted, execution, None);
+            LiveReplay::reserve_for_test(root, &gate, epoch, interrupted, (execution, &[], None));
         }
         let placed = match stage {
             FailedStage::PlacementRefused => channel.get() + 100,

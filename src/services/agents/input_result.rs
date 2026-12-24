@@ -1,6 +1,3 @@
-//! Which execution consumed an accepted input and how it ended, read only from owner records: its
-//! queue file, its inflight row, then its `turns` receipt. A delivery response is never evidence.
-
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -73,7 +70,6 @@ fn place_start_origin(
     Ok(Some(metadata))
 }
 
-/// One channel of the agent and the provider whose inflight row would run there.
 pub struct OriginChannel {
     pub provider: String,
     pub channel_id: u64,
@@ -119,7 +115,6 @@ pub fn origin_channels(
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum InputResult {
-    /// An inflight row names the origin; no terminal is committed yet.
     Running {
         channel_id: u64,
         execution_id: String,
@@ -141,48 +136,35 @@ impl From<OriginReceipt> for InputResult {
     }
 }
 
-/// Reads queue files, inflight rows, then receipts, each writer committing the next before removing
-/// the last; any terminal outranks a running row, which outranks a waiting one.
 pub async fn lookup(
     pool: &PgPool,
     agent_id: &str,
     origin_id: &str,
     channels: &[OriginChannel],
 ) -> Result<Option<InputResult>, String> {
-    let waiting = queued(origin_id, channels);
-    let mut running = None;
-    for channel in channels {
-        if running.is_none() {
-            running = running_execution(channel, origin_id)?;
-        }
-    }
+    let held = held(origin_id, channels);
     let channel_ids: Vec<String> = channels
         .iter()
         .map(|channel| channel.channel_id.to_string())
         .collect();
-    let marked = matches!(running, Some(InputResult::Terminal(_)));
     let owed = matches!(
-        waiting,
+        held,
         Ok(Some(InputResult::Terminal(_) | InputResult::Retained(_)))
     );
     match find_agent_input_receipt(pool, origin_id, agent_id, &channel_ids).await {
         Ok(Some(receipt)) => Ok(Some(receipt.into())),
-        // A terminal not yet in the database: a marked row's, then a removal still owed.
-        _ if marked => Ok(running),
-        _ if owed => waiting,
-        Ok(None) if running.is_some() => Ok(running),
-        Ok(None) => waiting,
-        Err(error) => Err(error.to_string()),
+        Err(error) if !owed => Err(error.to_string()),
+        _ => held,
     }
 }
 
-/// An origin still in an owner queue file reads accepted; one removed unrun reads its owed receipt.
-fn queued(origin_id: &str, channels: &[OriginChannel]) -> Result<Option<InputResult>, String> {
+fn held(origin_id: &str, channels: &[OriginChannel]) -> Result<Option<InputResult>, String> {
     use crate::services::turn_orchestrator::{Waiting, waiting_origin};
     for channel in channels {
         let id = channel.channel_id;
         match waiting_origin(&channel.provider, id, origin_id)? {
             Some(Waiting::Accepted) => return Ok(Some(InputResult::Accepted { channel_id: id })),
+            Some(Waiting::Running { message_id }) => return Ok(Some(running(id, message_id))),
             Some(Waiting::Owed(owed)) => {
                 let at = chrono::DateTime::from_timestamp_millis(owed.at_ms as i64)
                     .ok_or("owed receipt instant out of range")?;
@@ -198,55 +180,33 @@ fn queued(origin_id: &str, channels: &[OriginChannel]) -> Result<Option<InputRes
             }
             None => {}
         }
+        #[cfg(unix)]
+        if let Some(message) = recorded_input(channel, origin_id)? {
+            return Ok(Some(running(id, message.get())));
+        }
     }
     Ok(None)
 }
 
-fn running_execution(
+fn running(channel_id: u64, message: u64) -> InputResult {
+    InputResult::Running {
+        channel_id,
+        execution_id: format!("discord:{channel_id}:{message}"),
+    }
+}
+
+#[cfg(unix)]
+fn recorded_input(
     channel: &OriginChannel,
     origin_id: &str,
-) -> Result<Option<InputResult>, String> {
-    let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
-    let path = root
-        .join("runtime")
-        .join("discord_inflight")
-        .join(&channel.provider)
-        .join(format!("{}.json", channel.channel_id));
-    let data = match std::fs::read_to_string(&path) {
-        Ok(data) => data,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("inflight row unreadable: {error}")),
-    };
-    let row: Value =
-        serde_json::from_str(&data).map_err(|error| format!("inflight row unparsable: {error}"))?;
-    let names_origin = row
-        .get("input_origin_ids")
-        .and_then(Value::as_array)
-        .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(origin_id)));
-    let message = row.get("user_msg_id").and_then(Value::as_u64).unwrap_or(0);
-    if !names_origin || message == 0 {
+) -> Result<Option<std::num::NonZeroU64>, String> {
+    use crate::services::tui_o::writer::agy_delivery::running_input;
+    if channel.provider != ProviderKind::Antigravity.as_str() {
         return Ok(None);
     }
-    let execution_id = format!("discord:{}:{message}", channel.channel_id);
-    let marked = row.get("terminal_receipt").and_then(|mark| {
-        let outcome = mark.get("outcome")?.as_str()?;
-        let confirmed_at = mark.get("confirmed_at")?.as_str()?;
-        Some((outcome.to_string(), confirmed_at.parse().ok()?))
-    });
-    Ok(Some(match marked {
-        Some((terminal_outcome, terminal_confirmed_at)) => InputResult::Terminal(OriginReceipt {
-            provider: Some(channel.provider.clone()),
-            turn_id: execution_id,
-            channel_id: channel.channel_id.to_string(),
-            terminal_outcome,
-            terminal_confirmed_at,
-            retained_reason: None,
-        }),
-        None => InputResult::Running {
-            channel_id: channel.channel_id,
-            execution_id,
-        },
-    }))
+    let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
+    running_input(&root, channel.channel_id, origin_id)
+        .map_err(|error| format!("agy delivery journal unreadable: {error:?}"))
 }
 
 #[derive(Debug, PartialEq, Eq)]

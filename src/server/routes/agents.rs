@@ -18,10 +18,7 @@ use crate::services::agents::query::{
 use crate::services::agents::serialization::{
     AgentDispatchedSessionsResponse, AgentSkillsResponse, AgentTimelineResponse,
 };
-use crate::services::agents::turn::{
-    AgentTurnStatus, collect_turn_tool_events, inflight_recent_output, load_agent_turn_status_pg,
-    load_inflight_snapshot, loop_suspicion, parse_local_timestamp_to_unix,
-};
+use crate::services::agents::turn::{AgentTurnStatus, load_agent_turn_status_pg};
 use crate::services::discord::agent_handoff::{AgentCommandRequest, send_agent_handoff};
 use crate::services::discord::command_audit::CommandActor;
 use crate::services::discord::health::turn_busy;
@@ -155,14 +152,6 @@ pub async fn agent_diag(
         .last_tool_at
         .map(|last| now.signed_duration_since(last).num_seconds().max(0));
 
-    let inflight = load_inflight_snapshot(
-        session.provider.as_deref(),
-        session.thread_channel_id.as_deref(),
-        &session.session_key,
-    );
-    let recent_output = inflight.as_ref().and_then(inflight_recent_output);
-    let events = collect_turn_tool_events(recent_output.as_deref(), inflight.as_ref());
-    let last_tool = events.iter().rev().find(|event| event.kind == "tool");
     let child_inventory = load_child_inventory_by_parent_key_pg(pool, &session.session_key)
         .await
         .unwrap_or_default();
@@ -180,12 +169,6 @@ pub async fn agent_diag(
         .min()
         .map(|value| value.to_rfc3339());
 
-    // #1671: surface `relay_stall_state`, `pending_queue_depth`,
-    // `inflight_age_secs`, and `task_notification_kind` directly on the diag
-    // payload. Operators previously had to call
-    // `/api/channels/{id}/watcher-state` to see these signals; folding them
-    // into `agentdesk diag` shortens the same-class incident playbook.
-    //
     // codex P2 — scope the watcher-state snapshot to *this* session's
     // provider. The unscoped helper returns the FIRST registered provider
     // that knows the channel, so when multiple providers share a Discord
@@ -222,15 +205,6 @@ pub async fn agent_diag(
         .and_then(|value| value.get("relay_health"))
         .and_then(|value| value.get("queue_depth"))
         .and_then(serde_json::Value::as_u64);
-    let inflight_age_secs = inflight
-        .as_ref()
-        .and_then(|state| state.updated_at.as_deref())
-        .and_then(parse_local_timestamp_to_unix)
-        .map(|unix| Utc::now().timestamp().saturating_sub(unix).max(0));
-    let task_notification_kind = inflight
-        .as_ref()
-        .and_then(|state| state.task_notification_kind.clone());
-
     Ok((
         StatusCode::OK,
         Json(json!({
@@ -262,19 +236,10 @@ pub async fn agent_diag(
                 session.provider.as_deref(),
                 session.provider_session_id.as_deref(),
             ),
-            "last_tool": last_tool.map(|event| json!({
-                "tool_name": event.tool_name,
-                "summary": event.summary,
-                "status": event.status,
-                "line": event.line,
-            })),
-            "recent_loop_suspicion": loop_suspicion(&events),
             // #1671 — observability fields lifted from the watcher-state
             // endpoint. `null` when the registry/channel is unavailable.
             "relay_stall_state": relay_stall_state,
-            "inflight_age_secs": inflight_age_secs,
             "pending_queue_depth": pending_queue_depth,
-            "task_notification_kind": task_notification_kind,
         })),
     ))
 }

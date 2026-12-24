@@ -1,8 +1,10 @@
 //! The origins of inputs the owner removes unrun, and the terminal receipts it owes for them until
 //! the database holds them; a reader outside the actor finds an origin still in a queue file.
 use super::super::compat::{SnapshotRead, inspect};
-use super::super::v2_types::{AdmissionBind, BindAt, InputAttempt, OwedDrop, SnapshotV2};
-use super::Owner;
+use super::super::v2_types::{
+    AdmissionBind, AttemptIdentity, BindAt, InputAttempt, OwedDrop, SnapshotV2,
+};
+use super::{HeadPhase, Owner};
 use crate::db::turns::TerminalOutcome;
 #[cfg(unix)]
 use crate::domain::agent_handoff::InterruptPolicy;
@@ -98,6 +100,14 @@ impl SnapshotV2 {
             retained_reason: retained_reason.map(str::to_owned),
         });
     }
+
+    fn sent_message(&self, attempt: &AttemptIdentity) -> Option<u64> {
+        let head = (self.head_injection.iter()).filter(|head| head.phase != HeadPhase::Reserved);
+        let held = (self.retained_inputs.iter()).filter(|entry| entry.native_held());
+        head.chain(held.map(|entry| &entry.input))
+            .find(|input| input.attempt.as_ref() == Some(attempt))
+            .map(|input| input.original.message_id)
+    }
 }
 
 impl Owner {
@@ -149,6 +159,7 @@ impl Owner {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Waiting {
     Accepted,
+    Running { message_id: u64 },
     Owed(OwedDrop),
 }
 
@@ -200,6 +211,15 @@ pub fn waiting_origin(
         let mut owed = snapshot.owed_drop_receipts.iter();
         if let Some(owed) = owed.find(|owed| names(&owed.origins)) {
             return Ok(Some(Waiting::Owed(owed.clone())));
+        }
+        let sent = snapshot.binds().find_map(|bind| match &bind.at {
+            BindAt::Attempt { attempt, .. } if origins_of(bind).any(|id| id == origin) => {
+                snapshot.sent_message(attempt)
+            }
+            _ => None,
+        });
+        if let Some(message_id) = sent {
+            return Ok(Some(Waiting::Running { message_id }));
         }
         let waits = snapshot.binds().any(|b| {
             let live = match b.at {

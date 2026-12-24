@@ -172,7 +172,6 @@ fn write_and_rename(
         .map_err(failed(PrePublishStage::Write, "write_all"))?;
     file_step(path, &tmp, Step::FileSync, || file.sync_all())
         .map_err(failed(PrePublishStage::FileSync, "sync_all"))?;
-    super::log_discord_inflight_atomic_replace(path);
     #[cfg(any(test, feature = "test-support"))]
     super::rename_fault::before(path, &tmp);
     let renamed = replace(&tmp, path);
