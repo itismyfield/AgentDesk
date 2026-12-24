@@ -84,7 +84,7 @@ fn a_deferred_adoption_survives_legacy_bodies_and_placements_until_its_host_rele
     assert!(candidate.defer(41));
     assert!(candidate.defer(41), "a deferred adoption stays deferred");
     assert_eq!(
-        cutover::o_owns_tui_output_for_channel(41, Some(ClaudeTui)),
+        cutover::peek_o_owns_tui_output_for_channel(41, Some(ClaudeTui)),
         Ok(false),
         "Legacy sends its body"
     );
@@ -165,11 +165,6 @@ fn boot_config(selected: &[u64], registered: &[u64], cluster: serde_json::Value)
         "tui_o": {"writer": {"channels": selected, "all_tui": false}},
     }))
     .unwrap()
-}
-
-fn o_owns(channel: u64) -> bool {
-    let owns = super::super::cutover::o_owns_tui_output_for_channel;
-    owns(channel, Some(RuntimeHandoffKind::ClaudeTui)).unwrap()
 }
 
 #[test]
