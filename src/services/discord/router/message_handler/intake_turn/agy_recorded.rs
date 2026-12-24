@@ -1108,7 +1108,7 @@ mod tests {
         ).unwrap();
         let mut steered_bot = None;
         let mut replacement = None;
-        await_within(async {
+        await_within(Box::pin(async {
         let child = payload_tests::acp_child(execution, said);
         let running = tokio::spawn(relay.run(child));
         let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
@@ -1197,7 +1197,7 @@ mod tests {
                 assert_eq!(members, [id, person_message].map(|message| crate::db::turns::discord_turn_id(channel.get(), message)));
             }
         }
-    }, WAIT_CAP).await;
+    }), WAIT_CAP).await;
 
         if restart && replacement.is_none() {
             replacement = Some(boot(true));
