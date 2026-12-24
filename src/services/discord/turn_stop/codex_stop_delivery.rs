@@ -12,6 +12,7 @@ use super::claude_stop_delivery::{
 use super::claude_stop_foreground::{ForegroundEvidence, send_escape};
 use super::codex_stop_verdict::CodexStopTurnIdentity;
 pub use super::codex_stop_verdict::HerdrNotSent;
+use super::judged_stop::CommandStop;
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::services::agents::turn::AgentHerdrStop;
@@ -418,7 +419,7 @@ pub async fn herdr_command_stop(
     channel: poise::serenity_prelude::ChannelId,
     token: &Arc<CancelToken>,
     reason: &str,
-) -> HerdrStop {
+) -> CommandStop {
     herdr_command_stop_on_row(shared, provider, channel, token, reason, None).await
 }
 
@@ -429,7 +430,7 @@ pub(super) async fn herdr_command_stop_on_row(
     token: &Arc<CancelToken>,
     reason: &str,
     expected: Option<&AgentHerdrStop>,
-) -> HerdrStop {
+) -> CommandStop {
     let eligible =
         herdr_command_eligible(token, provider, channel.get(), &shared.token_hash, reason);
     if let Err(refusal) = eligible {
@@ -447,7 +448,7 @@ pub(super) async fn herdr_command_stop_on_row(
             surface = reason,
             "herdr user stop refused"
         );
-        return HerdrStop::Refused(refusal);
+        return CommandStop::Herdr(HerdrStop::Refused(refusal));
     }
     use crate::services::discord::native_owners::control::{self, Authority};
     use crate::services::turn_orchestrator::native_settlement::{
@@ -463,11 +464,16 @@ pub(super) async fn herdr_command_stop_on_row(
     .await
     {
         Ok(Authority::Ordinary) => None,
-        Ok(Authority::AlreadyRequested) => return HerdrStop::AlreadyRequested,
+        Ok(Authority::Settled) if !token.cancelled.load(Ordering::Acquire) => {
+            return CommandStop::NoActiveTurn;
+        }
+        Ok(Authority::AlreadyRequested | Authority::Settled) => {
+            return CommandStop::Herdr(HerdrStop::AlreadyRequested);
+        }
         Ok(Authority::Claimed(claim)) => Some(claim),
         Err(detail) => {
             tracing::debug!(channel_id = channel.get(), %detail, "native stop authority held");
-            return HerdrStop::Refused(HerdrNotSent::NotAdmitted);
+            return CommandStop::Herdr(HerdrStop::Refused(HerdrNotSent::NotAdmitted));
         }
     };
     let mailbox = shared.mailbox(channel);
@@ -531,7 +537,7 @@ pub(super) async fn herdr_command_stop_on_row(
         surface = reason,
         "herdr user stop"
     );
-    stop
+    CommandStop::Herdr(stop)
 }
 
 async fn late_stop(
