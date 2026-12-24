@@ -1,5 +1,3 @@
-//! Child ownership that keeps natural exit cleanup alive after an early return.
-
 use std::io::{self, Read};
 use std::ops::{Deref, DerefMut};
 use std::process::{Child, Command, ExitStatus, Output};
@@ -155,7 +153,6 @@ fn pending() -> io::Result<Pending> {
     Ok(pending)
 }
 
-/// Dropping this owner closes its pipes and schedules a wait, without killing the child.
 pub struct ReapingChild {
     child: Option<Child>,
     pending: Pending,
@@ -168,7 +165,6 @@ pub trait CommandReapExt {
 
 impl CommandReapExt for Command {
     fn spawn_reaping(&mut self) -> io::Result<ReapingChild> {
-        // Establish the reaper before creating a child, so thread exhaustion cannot orphan it.
         let pending = pending()?;
         Ok(ReapingChild {
             child: Some(self.spawn()?),

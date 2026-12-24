@@ -355,8 +355,9 @@ echo \"\$port\"")"'')"; then
         echo "✗ [peer:$peer] could not resolve remote AGENTDESK_ROOT_DIR and server port"
         return 1
     fi
-    peer_adk_rel="$(printf '%s' "$peer_info" | head -1 | tr -d '\r')"
-    peer_health_port="$(printf '%s' "$peer_info" | tail -1 | tr -d '\r')"
+    peer_info="${peer_info//$'\r'/}"
+    peer_adk_rel="${peer_info%%$'\n'*}"
+    peer_health_port="${peer_info##*$'\n'}"
     if [ -z "$peer_adk_rel" ]; then
         echo "✗ [peer:$peer] remote AGENTDESK_ROOT_DIR resolved empty"
         return 1
