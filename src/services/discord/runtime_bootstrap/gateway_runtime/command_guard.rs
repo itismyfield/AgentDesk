@@ -171,10 +171,11 @@ async fn channel_info(
     if let Some(channel) = cached.filter(ChannelInfo::complete) {
         return Ok(channel);
     }
-    let info = match id
-        .to_channel(&ctx.serenity_context().http)
-        .await
-        .map_err(|_| ())?
+    let info = match adk_runtime::services::discord_http::admitted(
+        id.to_channel(&ctx.serenity_context().http),
+    )
+    .await
+    .map_err(|_| ())?
     {
         serenity::Channel::Guild(channel) => ChannelInfo {
             name: Some(channel.name),

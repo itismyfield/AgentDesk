@@ -32,7 +32,8 @@ async fn close_model_picker_interaction(
     component
         .create_response(ctx, build_model_picker_close_response())
         .await?;
-    let _ = component.message.delete(&ctx.http).await;
+    let _ =
+        adk_runtime::services::discord_http::admitted(component.message.delete(&ctx.http)).await;
 
     Ok(())
 }

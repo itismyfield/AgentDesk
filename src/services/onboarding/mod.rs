@@ -22,6 +22,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use adk_runtime::services::discord_http::admitted;
 use axum::{Json, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -1014,11 +1015,10 @@ pub async fn discord_get(
     token: &str,
     path: &str,
 ) -> reqwest::Result<reqwest::Response> {
-    client
+    let request = client
         .get(format!("{DISCORD_API_BASE}{path}"))
-        .header("Authorization", format!("Bot {token}"))
-        .send()
-        .await
+        .header("Authorization", format!("Bot {token}"));
+    admitted(request.send()).await
 }
 
 async fn discord_guild_channels_request<T: serde::de::DeserializeOwned>(
@@ -1039,9 +1039,8 @@ async fn discord_guild_channels_request<T: serde::de::DeserializeOwned>(
         None => client.get(&url),
     };
     let (send_op, status_op, parse_op) = op_labels;
-    let resp = request
-        .header("Authorization", format!("Bot {}", token))
-        .send()
+    let request = request.header("Authorization", format!("Bot {}", token));
+    let resp = admitted(request.send())
         .await
         .map_err(|e| format!("failed to {send_op}: {e}"))?;
 

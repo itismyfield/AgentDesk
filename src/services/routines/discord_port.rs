@@ -25,14 +25,11 @@ impl RoutineInputTarget {
             ChannelType::PublicThread
         };
         let parent = ChannelId::new(parent);
-        let thread = parent
-            .create_thread(
-                &*self.owner_http,
-                CreateThread::new(name.chars().take(100).collect::<String>())
-                    .kind(kind)
-                    .auto_archive_duration(AutoArchiveDuration::OneDay),
-            )
-            .await?;
+        let new = CreateThread::new(name.chars().take(100).collect::<String>())
+            .kind(kind)
+            .auto_archive_duration(AutoArchiveDuration::OneDay);
+        let created = parent.create_thread(&*self.owner_http, new);
+        let thread = adk_runtime::services::discord_http::admitted(created).await?;
         if thread.parent_id != Some(parent) || thread.kind != kind || thread.id == parent {
             bail!("input thread does not match its parent and requested type");
         }

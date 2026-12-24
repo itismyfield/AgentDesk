@@ -1,6 +1,7 @@
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use adk_runtime::services::channel_roles::config_projection::channel_link_previews_enabled;
 pub use adk_runtime::services::discord_http::NO_LINK_PREVIEWS;
+use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 use serenity::{
     ChannelId, CreateActionRow, CreateMessage, EditMessage, Message, MessageFlags, MessageId,
@@ -131,16 +132,11 @@ pub async fn send_channel_message_reply(
     original: &Message,
     content: impl Into<String>,
 ) -> serenity::Result<Message> {
-    original
-        .channel_id
-        .send_message(
-            http,
-            text_message(None)
-                .content(content)
-                .reference_message(original)
-                .allowed_mentions(relay_allowed_mentions().replied_user(false)),
-        )
-        .await
+    let reply = text_message(None)
+        .content(content)
+        .reference_message(original)
+        .allowed_mentions(relay_allowed_mentions().replied_user(false));
+    admitted(original.channel_id.send_message(http, reply)).await
 }
 
 pub async fn send_channel_message_pinging_only(
@@ -154,7 +150,7 @@ pub async fn send_channel_message_pinging_only(
     let message = channel_message_builder(Some(channel_id), content, reference, None)
         .map_err(serenity::Error::Other)?
         .allowed_mentions(serenity::CreateAllowedMentions::new().users(pinged));
-    channel_id.send_message(http, message).await
+    admitted(channel_id.send_message(http, message)).await
 }
 
 pub async fn dispatch_channel_message(
@@ -190,7 +186,7 @@ pub async fn dispatch_channel_message_with_policy(
         Some(flags) => message.flags(flags),
         None => message,
     };
-    channel_id.send_message(http, message).await
+    admitted(channel_id.send_message(http, message)).await
 }
 
 pub(in crate::services::discord) async fn send_notice_with_reference(
@@ -202,7 +198,7 @@ pub(in crate::services::discord) async fn send_notice_with_reference(
 ) -> serenity::Result<Message> {
     let notice = channel_message_builder(None, content, Some((reference_channel, message)), None)
         .map_err(serenity::Error::Other)?;
-    channel.send_message(http, notice).await
+    admitted(channel.send_message(http, notice)).await
 }
 
 /// Send control components through the ordinary channel request boundary.
@@ -275,7 +271,7 @@ pub async fn channel_message_value(
         channel_id,
         message_id,
     };
-    http.fire(Request::new(route, LightMethod::Get)).await
+    admitted(http.fire(Request::new(route, LightMethod::Get))).await
 }
 
 pub async fn dispatch_channel_card(
@@ -284,7 +280,7 @@ pub async fn dispatch_channel_card(
     card: &impl serde::Serialize,
 ) -> serenity::Result<Message> {
     let payload = without_link_previews(card)?;
-    http.send_message(channel_id, Vec::new(), &payload).await
+    admitted(http.send_message(channel_id, Vec::new(), &payload)).await
 }
 
 fn text_flags(
@@ -323,8 +319,7 @@ pub async fn dispatch_channel_edit(
             );
         }
     }
-    http.edit_message(channel_id, message_id, &payload, Vec::new())
-        .await
+    admitted(http.edit_message(channel_id, message_id, &payload, Vec::new())).await
 }
 
 /// Delete a single channel message by id. Errors are propagated; callers
@@ -335,7 +330,7 @@ pub async fn delete_channel_message(
     channel_id: ChannelId,
     message_id: MessageId,
 ) -> serenity::Result<()> {
-    channel_id.delete_message(http, message_id).await
+    admitted(channel_id.delete_message(http, message_id)).await
 }
 
 #[cfg(test)]
