@@ -20,14 +20,10 @@ pub fn validate_target(target: &str) -> io::Result<()> {
 }
 
 pub(super) fn validate_command(command: &Command) -> io::Result<()> {
-    validate_args(command.get_args())
-}
-
-fn validate_args<'a>(args: impl Iterator<Item = &'a OsStr>) -> io::Result<()> {
     let Some(instance) = test_instance::current().map_err(io::Error::other)? else {
         return Ok(());
     };
-    let mut args = args;
+    let mut args = command.get_args();
     let mut command_seen = false;
     while let Some(argument) = args.next() {
         if !command_seen {
