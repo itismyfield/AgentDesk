@@ -653,11 +653,14 @@ mod retired_native {
         fn save_ticketless(
             &self,
             origin: &NoticeOrigin,
-            runs: Vec<(u64, u64)>,
+            runs: Vec<crate::domain::human_input::native_source::TranscriptRange>,
             _: &Arc<tokio::sync::Mutex<u64>>,
         ) -> bool {
             if origin.record.source.session_id == "s1" {
-                self.offered.lock().unwrap().extend(runs);
+                self.offered
+                    .lock()
+                    .unwrap()
+                    .extend(runs.into_iter().map(|run| (run.start, run.end)));
             }
             self.saved.load(std::sync::atomic::Ordering::SeqCst)
         }

@@ -1,5 +1,3 @@
-//! Input-time routing primitives; runtime routing remains disconnected.
-
 pub(crate) mod notice;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

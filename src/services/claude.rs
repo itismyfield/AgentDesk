@@ -463,7 +463,7 @@ pub fn execute_command_streaming(
 
     let mut last_session_id: Option<String> = None;
     let mut final_result: Option<String> = None;
-    let mut stdout_error: Option<(String, String)> = None; // (message, raw_line)
+    let mut stdout_error = None;
     let mut line_count = 0;
     let mut stream_state = StreamLineState::new();
     // Raw facts of a protected attempt, recorded before any parsing decision.
@@ -502,7 +502,7 @@ pub fn execute_command_streaming(
                 let send_ok = sender
                     .send(StreamMessage::Error {
                         message: format!("Failed to read output: {}", e),
-                        stdout: String::new(),
+                        recorded_limit: None,
                         stderr: String::new(),
                         exit_code: None,
                     })
@@ -652,9 +652,13 @@ pub fn execute_command_streaming(
                             &mut last_session_id,
                         );
                     }
-                    StreamMessage::Error { message, .. } => {
+                    StreamMessage::Error {
+                        message,
+                        recorded_limit,
+                        ..
+                    } => {
                         debug_log(&format!("  >>> Error: {}", message));
-                        stdout_error = Some((message.clone(), line.clone()));
+                        stdout_error = Some((message.clone(), *recorded_limit));
                         continue; // don't send yet; will combine with stderr after process exits
                     }
                     StreamMessage::TaskNotification {
@@ -805,14 +809,12 @@ pub fn execute_command_streaming(
     if stdout_error.is_some() || !status.success() {
         let (stderr_msg, drained) = tap.read_stderr(child.stderr.take());
 
-        let (message, stdout_raw) = if let Some((msg, raw)) = stdout_error {
-            (msg, raw)
-        } else {
+        let (message, recorded_limit) = stdout_error.unwrap_or_else(|| {
             (
                 format!("Process exited with code {:?}", status.code()),
-                String::new(),
+                None,
             )
-        };
+        });
         debug_log(&format!(
             "Sending error: message={}, exit_code={:?}",
             message,
@@ -830,7 +832,7 @@ pub fn execute_command_streaming(
         let send_ok = sender
             .send(StreamMessage::Error {
                 message: message.clone(),
-                stdout: stdout_raw,
+                recorded_limit,
                 stderr: stderr_msg.clone(),
                 exit_code,
             })

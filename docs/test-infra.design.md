@@ -653,10 +653,10 @@ Herdr 사용자 기본 엔드포인트의 동의 시험은 실제 서버의 설�
 | 12-05 #8688 모델 저장 뒤 매 턴 적용 거절 | `fake_discord_herdr_model_save_does_not_refuse_three_followups_pg`: /model → 선택 → 저장 뒤 세 후속 답과 거절 안내 0회 | 단위 RED `5799e0e8b2` → `131f273f6d`. 새 시험은 명령·컴포넌트·프로바이더 입력까지 연결한다. E2E RED는 별도 검증 대상이다. |
 | 12-05 #8691 백그라운드 Task 부모 뒤 다음 입력 보류 | `fake_discord_background_parent_accepts_next_input_without_backstop_pg`: Task·비동기 결과·부모 종료, Stop 훅 없이 2초 안에 B 입력 | 옛 단위 RED `abf8625381`은 이번 E2E RED가 아니다. 아래 비교 절차의 E2E RED는 미확인이다. |
 | 12-08 #8800 새 기록 없으면 도구 카드가 늦음 | `replayed_three_minute_tool_posts_by_three_seconds_without_another_record` | 재생 RED `8ce49589bf` → GREEN `12ebbccc3b`. 판정점은 두 번째 이벤트가 아니라 첫 도구 행부터 3초다. |
-| 12-10 #8905 Herdr의 오래된 턴이 입력을 붙잡음 | `fake_discord_herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs_pg`와 stale-turn 판정 단위 시험 | `7a2ba7a881` → `885867f9f0`. E2E가 재시작 후 입력 복구를 다루지만 stale 영수증 경계 변이에 대한 E2E RED와 같지는 않다. |
+| 12-10 #8905 Herdr의 오래된 턴이 입력을 붙잡음 | `fake_discord_herdr_restart_mid_turn_joins_each_input_once_pg`와 stale-turn 판정 단위 시험 | `7a2ba7a881` → `885867f9f0`. E2E가 재시작 후 입력 복구를 다루지만 stale 영수증 경계 변이에 대한 E2E RED와 같지는 않다. |
 | 12-14 #9284 새 세션 뒤 유휴 입력까지 대기 | `fake_discord_idle_thread_after_new_session_claude_pg` | HTTP new_session 직후 유휴 입력 실패 대본 `f0796b5874`. 다른 공급자·모든 대기 원인이 재현된다는 뜻은 아니다. |
 | 12-16 #9432 턴 종료 뒤에도 처리 중 표시 잔류 | `captured_episode_retires_its_native_placeholder_after_a_progress_save`가 이미 게시된 처리 중 표시의 제거를 검사한다. | 단위 RED `357438cfb3` → `fb0517e0a5`. 재시작 직후 입력 E2E에서는 이 표시가 게시되지 않아 근거에서 제외했다. |
-| 12-20 #9884 공급자가 연 턴에 합류할 수 없음 | `fake_discord_background_9884_three_inputs_pg`, `fake_discord_background_9884_idle_after_modal_wake_pg` | 재현 대본 `8096d8b1b3`. 백그라운드 **완료 알림 턴 도중**의 입력이다. #8691 부모 종료 직후 입력과 합치지 않는다. |
+| 12-20 #9884 공급자가 연 턴에 합류할 수 없음 | `fake_discord_background_9884_three_inputs_pg` | 재현 대본 `8096d8b1b3`. 백그라운드 **완료 알림 턴 도중**의 입력이다. #8691 부모 종료 직후 입력과 합치지 않는다. |
 | 12-20 #9054·#9969 Pending → Bound 뒤 native 영수증 불일치 | `fake_discord_replay_incident_20261220_native_receipt_settles_pg` | 풀 `i9969-fx-red3`: `4aaa33f621`에서 첫 ✅·뒤 입력 미도달 → `5282d2531c` 수리. PR #10080. |
 | 12-21 #9985 직접 TUI 턴에 합류한 원문이 ➕에 머묾 | `fake_discord_ownerless_tui_turn_completes_the_joined_message_pg`: 직접 입력, Discord 합류 영수증, ➕ → ✅만 남음 | 단위 RED `dfd347f39e` → 수리 `31909ecc84`. 알림으로 열린 #9884의 턴이 아닌 평문 TUI 경로는 별도 E2E다. |
 

@@ -1,4 +1,3 @@
-//! Initial adoption retains the original local binding; it never stamps old artifacts.
 use super::OwnerIdentity;
 use crate::db::channel_custody_lock;
 use crate::db::dispatched_sessions::hosted_execution::external;

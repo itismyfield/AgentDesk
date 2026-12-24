@@ -1,8 +1,9 @@
 //! Resolves an earlier input's hold under the composer lock, right before the next first key.
 //! Only an exact transcript record after the stored offset proves delivery.
 use super::hold_record::{self, Held, HoldRecord, SendOutcome};
-use crate::services::claude_tui::busy_inject::Screen;
-use crate::services::claude_tui::readiness::{self, Reservation};
+use crate::services::agent_protocol::claude_record::ClaudeRecord;
+use crate::services::claude_tui::busy_inject::{Screen, question_answer};
+use crate::services::claude_tui::readiness::Reservation;
 use crate::services::claude_tui::source_verify::renumbered_file;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_identity};
 use std::collections::{HashMap, HashSet};
@@ -13,12 +14,8 @@ pub(crate) const RECEIPT: Duration = Duration::from_secs(15);
 const SELF_RETRY: Duration = Duration::from_secs(30);
 const IN_FLIGHT_WARN_AFTER: Duration = Duration::from_secs(60);
 
-/// What a resolver pass may touch: execution identity, the gated pane and this hold's notice row.
 pub(crate) trait Ports {
     fn confirmed(&self) -> bool;
-    fn capture(&self) -> Option<String>;
-    /// Gated backspaces, or a single line kill for a complete header longer than the batch.
-    fn clear(&self, count: usize) -> Keys;
     fn notice(&self, hold_id: &str) -> Result<i64, String>;
 }
 
@@ -32,33 +29,9 @@ impl Ports for LivePorts<'_> {
     fn confirmed(&self) -> bool {
         self.target.execution_confirmed()
     }
-    fn capture(&self) -> Option<String> {
-        self.target.capture_ansi(-80)
-    }
-    fn clear(&self, count: usize) -> Keys {
-        use crate::services::claude_tui::input::TuiInputAction;
-        let plan = [if count > CLEAR_BATCH {
-            TuiInputAction::CtrlU
-        } else {
-            TuiInputAction::Backspace(count)
-        }];
-        match crate::services::claude_tui::host_input::run_herdr(self.target, &plan, None) {
-            super::InputRun::Applied => Keys::Applied,
-            run if run.unsent() => Keys::Refused,
-            _ => Keys::Unknown,
-        }
-    }
     fn notice(&self, hold: &str) -> Result<i64, String> {
         self.notice.ok_or("herdr turn: no hold notice outbox")?(hold)
     }
-}
-
-/// How a key batch ended: every key applied, none sent, or sent with no answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Keys {
-    Applied,
-    Refused,
-    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,18 +143,6 @@ pub(crate) fn judge_with(
     if !receipt_elapsed(&record) || !secure_notice(&mut record, ports)? {
         return Ok(Verdict::Kept);
     }
-    // Clearing is best effort: a frame still shown never keeps the hold. Its evidence outlives
-    // the hold so the next input or its watch clears it.
-    if !own_frame_gone(&mut record, ports, hold_record::write)? {
-        tracing::warn!(
-            logical,
-            nonce,
-            "herdr turn: held frame left on screen at release"
-        );
-        if let Err(error) = hold_record::write_leftover(&record) {
-            tracing::warn!(logical, nonce, %error, "herdr turn: leftover frame not recorded");
-        }
-    }
     release(record, Disposition::Undelivered)
 }
 
@@ -226,110 +187,6 @@ fn warn_scanned(scanned: &HoldRecord) {
             warn_in_flight(&current);
         }
     });
-}
-
-/// Backspaces per key batch; each batch is one pane write.
-const CLEAR_BATCH: usize = 32;
-
-/// Only a prefix with a complete user header can survive as ownership evidence.
-fn framed_header_len(text: &str) -> Option<usize> {
-    text.lines()
-        .next()
-        .and_then(|row| row.strip_prefix("[User: "))
-        .and_then(|header| header.split_once(']'))
-        .filter(|(name, _)| !name.trim().is_empty())
-        .map(|(name, _)| "[User: ]".chars().count() + name.chars().count())
-}
-
-/// Clears what a released hold left of its own frame; gone, foreign or unread ends the record.
-pub(crate) fn clear_leftover(nonce: &str, ports: &dyn Ports) -> Result<(), String> {
-    let Some(mut record) = hold_record::read_leftover(nonce)? else {
-        return Ok(());
-    };
-    if ports.confirmed() && own_frame_gone(&mut record, ports, hold_record::write_leftover)? {
-        hold_record::remove_leftover(nonce)?;
-    }
-    Ok(())
-}
-
-/// Clears an expired frame in batches, checking the exact body before each write.
-fn own_frame_gone(
-    record: &mut HoldRecord,
-    ports: &dyn Ports,
-    save: fn(&HoldRecord) -> Result<std::path::PathBuf, String>,
-) -> Result<bool, String> {
-    use crate::services::claude_tui::busy_inject::typed_body;
-    if !record.screen_exact {
-        return Ok(true);
-    }
-    // The screen drops trailing blanks, so a prefix is compared and recorded without them.
-    let digest = |text: &str| hold_record::sha256_hex(text.trim_end().as_bytes());
-    let ours = |seen: &str, record: &HoldRecord| {
-        let hash = digest(seen);
-        (hash == record.frame_sha256).then_some(None).or_else(|| {
-            if framed_header_len(seen).is_none() {
-                return None;
-            }
-            record
-                .residue
-                .iter()
-                .find(|(left, _)| *left == hash)
-                .map(|(_, chars)| Some(*chars))
-        })
-    };
-    let read = || {
-        let capture = ports.capture()?;
-        if !readiness::can_clear_held_input(record.transcript.as_ref(), &capture) {
-            return None;
-        }
-        typed_body(&capture)
-    };
-    let Some(seen) = read() else {
-        return Ok(true);
-    };
-    let Some(left) = ours(&seen, record) else {
-        return Ok(true);
-    };
-    // Blanks the screen cannot show stand in for what applied keys left past the visible text.
-    let shown = seen.chars().count();
-    let mut text = seen + &" ".repeat(left.unwrap_or(shown).saturating_sub(shown));
-    loop {
-        let count = text.chars().count();
-        let batch = match framed_header_len(&text) {
-            Some(header) if count > CLEAR_BATCH && count > header => {
-                CLEAR_BATCH.min(count - header)
-            }
-            Some(header) if count == header => count,
-            _ => count.min(CLEAR_BATCH),
-        };
-        let next: String = text.chars().take(count - batch).collect();
-        // A crash at the write can recover a framed prefix; a short fragment stays local.
-        let part = (digest(&next), count - batch);
-        let added = framed_header_len(&next).is_some() && !record.residue.contains(&part);
-        if added {
-            record.residue.push(part.clone());
-            save(record)?;
-        }
-        let keys = ports.clear(batch);
-        if keys == Keys::Refused {
-            if added {
-                record.residue.retain(|kept| *kept != part);
-                save(record)?;
-            }
-            return Ok(false);
-        }
-        text = next;
-        if keys == Keys::Unknown {
-            return Ok(false);
-        }
-        match read() {
-            Some(seen) if !text.trim_end().is_empty() && seen.trim_end() == text.trim_end() => {}
-            seen => {
-                let shown = seen.is_some_and(|seen| ours(&seen, record).is_some());
-                return Ok(!shown);
-            }
-        }
-    }
 }
 
 /// Intent, enqueue under the hold's key, then the durable row record.
@@ -381,12 +238,11 @@ fn unlink(nonce: &str, disposition: Disposition) -> Result<Verdict, String> {
     }
 }
 
-/// A user record after the hold's offset in the same file whose body is the frame.
 fn delivered(record: &HoldRecord) -> bool {
     transcript_matches(record, |line| {
-        super::is_turn_prompt(line)
-            && prompt_bodies(line)
-                .any(|body| hold_record::sha256_hex(body.as_bytes()) == record.frame_sha256)
+        let json: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+        input_bodies(&json)
+            .any(|body| hold_record::sha256_hex(body.as_bytes()) == record.frame_sha256)
     })
 }
 
@@ -423,17 +279,17 @@ pub(crate) fn transcript_matches(record: &HoldRecord, matches: impl Fn(&str) -> 
         .any(|line| matches(&line))
 }
 
-fn prompt_bodies(line: &str) -> impl Iterator<Item = String> {
-    let json: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
-    let bodies = match json.pointer("/message/content") {
-        Some(serde_json::Value::String(text)) => vec![text.clone()],
-        Some(serde_json::Value::Array(blocks)) => blocks
-            .iter()
-            .filter_map(|block| block.get("text")?.as_str().map(str::to_owned))
-            .collect(),
-        _ => Vec::new(),
-    };
-    bodies.into_iter()
+fn input_bodies(json: &serde_json::Value) -> impl Iterator<Item = &str> {
+    let row = ClaudeRecord::new(json);
+    let answer = question_answer(json).filter(|_| !row.sidechain);
+    let prompt = answer.is_none() && row.human_prompt();
+    let content = prompt.then_some(row.content);
+    let blocks = content.and_then(serde_json::Value::as_array);
+    let texts = blocks.into_iter().flatten();
+    answer
+        .into_iter()
+        .chain(content.and_then(serde_json::Value::as_str))
+        .chain(texts.filter_map(|block| block.get("text")?.as_str()))
 }
 
 /// Evidence that can change the next resolver pass.

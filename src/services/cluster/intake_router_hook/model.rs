@@ -1,9 +1,7 @@
-//! Placement inputs and outcomes; transport and ownership remain in the routing hook.
 use crate::db::intake_outbox::InsertPendingPayload;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use crate::services::cluster::intake_routing_config::IntakeRoutingMode;
 
-/// Evidence used to choose the execution node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IntakeRoutingBasis {
     LiveForeignOwner,
@@ -21,32 +19,20 @@ pub enum ResolvedSessionOwner {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IntakeRouterDecision {
-    /// No forwarding happened (Disabled mode, a confirmed ownerless channel
-    /// with no usable preference, or an availability fallback after that
-    /// ownerless state was proven). The caller MUST run the turn locally.
-    RanLocal { reason: RanLocalReason },
-    /// Observe mode evaluated the same owner-aware placement path as Enforce,
-    /// but did not mutate the outbox. The caller MUST still run locally.
-    Observed { outcome: ObservedIntakeOutcome },
-    /// The hook inserted a row for the worker. The caller MUST NOT
-    /// run the turn locally — that would double-emit the Discord turn.
-    /// `outbox_id` is the row's PK for log correlation.
+    RanLocal {
+        reason: RanLocalReason,
+    },
+    Observed {
+        outcome: ObservedIntakeOutcome,
+    },
     Forwarded {
         target_instance_id: String,
         outbox_id: i64,
         basis: IntakeRoutingBasis,
     },
-    /// A redelivery hit the attempt-1 unique constraint for this message.
-    /// Caller MUST NOT run locally: an earlier path owns the execution.
-    /// Unlike a DB-error fallback, this outcome skips the turn.
     SkippedDuplicate {
         resolved_owner: ResolvedSessionOwner,
     },
-    /// A different message already owns the channel's single open outbox
-    /// route. The producer must preserve/retry queued work and MUST NOT run it
-    /// locally while the predecessor is open. `open_route_status` is carried to
-    /// the admission boundary because only a still-pending local route can use
-    /// the narrowly scoped stale-route recovery exception.
     DeferredOpenRoute {
         target_instance_id: String,
         open_route_status: Option<IntakeOutboxStatus>,
@@ -54,9 +40,9 @@ pub enum IntakeRouterDecision {
         open_route_age_secs: Option<u64>,
         resolved_owner: ResolvedSessionOwner,
     },
-    /// Ownership or placement could not be proven safe. Caller MUST NOT run
-    /// the local execution body.
-    Blocked { reason: IntakeBlockedReason },
+    Blocked {
+        reason: IntakeBlockedReason,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,46 +95,25 @@ pub enum TransientIntake {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RanLocalReason {
-    /// Mode is `Disabled` (Phase 1-4 default).
     HookDisabled,
-    /// Agent opted out (`preferred_intake_node_labels` empty).
     AgentHasNoPreference,
-    /// Agent opted in but no worker matches (offline, missing labels).
     NoEligibleWorker,
-    /// Agent opted in and a worker matched, but the only eligible
-    /// candidate IS the leader.
     LeaderIsOnlyEligible,
-    /// The ready leader is the agent's preferred execution device.
     AgentDefaultIsLeader,
-    /// Some DB or schema error during the routing decision. Reported
-    /// so operators see WHY a forward turned into a local fallback.
     DbErrorFellBackToLocal { detail: String },
-    /// Disabled-mode observation: a configured preference is not enforced.
     DisabledButPreferenceSet,
-    /// Agent for this channel could not be looked up (channel not
-    /// mapped to an agent). Treated as no-preference.
     NoAgentForChannel,
-    /// Channel has an explicit `/node` override to this leader, so the
-    /// leader should keep the turn local.
     NodeOverrideIsLeader,
-    /// Channel has an explicit `/node` override, but the intake worker is only
-    /// spawned in `Enforce` mode. Running locally avoids pending-row loss.
     NodeOverrideRoutingDisabled,
-    /// This instance is the durable live owner for the session.
     LiveSessionOwnerIsLocal,
 }
 
-/// Per-channel input and execution policy passed by the intake gate.
 #[derive(Clone, Debug)]
 pub struct IntakeRouterContext<'a> {
     pub mode: IntakeRoutingMode,
     pub leader_instance_id: &'a str,
-    /// Worker claims use the forwarding bot's provider, never `agents.provider`,
-    /// which is shared between an agent's cc and cdx channels.
     pub provider: &'a str,
     pub channel_id: &'a str,
-    /// Direct agent binding, otherwise the verified Discord thread parent.
-    /// Ownership and delivery always continue to use `channel_id`.
     pub policy_channel_id: &'a str,
     pub user_msg_id: &'a str,
     pub replay_source_message_ids: Option<&'a [String]>,
@@ -216,8 +181,6 @@ pub(super) fn build_payload_for_insert(
         reply_context: ctx.reply_context.map(str::to_string),
         has_reply_boundary: ctx.has_reply_boundary,
         dm_hint: ctx.dm_hint,
-        // Emit "foreground"; the worker also accepts legacy "standard"
-        // so already queued rows remain executable.
         turn_kind: ctx.turn_kind.to_string(),
         merge_consecutive: ctx.merge_consecutive,
         reply_to_user_message: ctx.reply_to_user_message,

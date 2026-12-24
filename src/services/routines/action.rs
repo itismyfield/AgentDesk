@@ -36,6 +36,7 @@ pub enum RoutineAction {
         checkpoint: Option<Value>,
         last_result: Option<String>,
         decision: Option<DecisionAsk>,
+        screen: bool,
     },
     Agent {
         prompt: String,
@@ -91,8 +92,19 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
             })
         }
         "pause" => {
-            reject_unknown_keys(obj, &["reason", "result", "decision"])?;
+            reject_unknown_keys(obj, &["reason", "result", "decision", "human_gate"])?;
+            let screen = match obj.get("human_gate") {
+                None => false,
+                Some(gate)
+                    if !obj.contains_key("decision")
+                        && gate == &serde_json::json!({"type": "screen"}) =>
+                {
+                    true
+                }
+                Some(_) => bail!("pause.human_gate must be a screen gate without a decision"),
+            };
             Ok(RoutineAction::Pause {
+                screen,
                 reason: optional_string(obj, "reason")?,
                 result_json: optional_value(obj, "result"),
                 checkpoint: optional_value(obj, "checkpoint").map(without_engine_state),

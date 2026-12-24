@@ -60,6 +60,9 @@ pub(super) async fn routine_upkeep_loop(
         let routines_config = crate::config_live_reload::current()
             .map(|cfg| cfg.routines.clone())
             .unwrap_or_else(|| routines_config.clone());
+        if let Err(error) = store.expire_screen_waits(None).await {
+            tracing::warn!(target: TRACING_TARGET, %error, "routine screen waits not settled");
+        }
         if let Err(error) = store.settle_decision_waits().await {
             tracing::warn!(target: TRACING_TARGET, %error, "routine decision waits not settled");
         }
@@ -332,12 +335,16 @@ pub(super) async fn execution_deadline(
     pool: &PgPool,
 ) -> Result<(DateTime<Utc>, Option<DateTime<Utc>>), sqlx::Error> {
     sqlx::query_as(
-        "SELECT NOW(), (SELECT next_due_at FROM routines
+        "SELECT NOW(), LEAST(
+                (SELECT rr.updated_at FROM routine_runs rr JOIN routines r ON r.in_flight_run_id=rr.id AND r.id=rr.routine_id
+                 WHERE rr.screen_state='ready' AND r.status='paused' AND r.pause_reason='screen'
+                   AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp()) ORDER BY rr.updated_at LIMIT 1),
+                (SELECT next_due_at FROM routines
                  WHERE status = 'enabled' AND next_due_at IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM routine_runs rr
                                    WHERE rr.routine_id = routines.id AND rr.status = 'running')
                    AND (expires_at IS NULL OR expires_at > clock_timestamp())
-                 ORDER BY next_due_at LIMIT 1)",
+                 ORDER BY next_due_at LIMIT 1))",
     )
     .fetch_one(pool)
     .await
@@ -381,19 +388,20 @@ async fn scheduler_deadlines(
     Ok(sqlx::query_as(
         r#"
             SELECT NOW() AS observed_at,
+                LEAST((SELECT MIN(screen_expires_at) FROM routine_runs WHERE screen_state IN ('waiting','linked')),
                 (SELECT MIN(expires_at) FROM routines
                  WHERE NOT EXISTS (SELECT 1 FROM routine_runs rr
                                    WHERE rr.routine_id = routines.id AND rr.status = 'running')
-                 AND status IN ('enabled','paused') AND COALESCE(pause_reason,'') NOT IN ('expired','completed')) AS expiry,
+                 AND status IN ('enabled','paused') AND COALESCE(pause_reason,'') NOT IN ('expired','completed'))) AS expiry,
                 (SELECT lease_expires_at FROM routine_runs
                  WHERE status = 'running' AND lease_expires_at IS NOT NULL
                  ORDER BY lease_expires_at LIMIT 1) AS lease,
                 (SELECT MIN(updated_at) + ($1::bigint * INTERVAL '1 second')
                  FROM routines WHERE $1 IS NOT NULL AND status = 'paused'
-                   AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'decision')
+                   AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'decision', 'screen')
                    AND updated_at >= NOW() - ($1::bigint * INTERVAL '1 second')) AS stale_alert,
                 EXISTS (SELECT 1 FROM routines WHERE $1 IS NOT NULL AND status = 'paused'
-                        AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'decision')
+                        AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'decision', 'screen')
                         AND updated_at < NOW() - ($1::bigint * INTERVAL '1 second')) AS stale_paused,
                 (SELECT MIN(updated_at) + ($2::bigint * INTERVAL '1 second')
                  FROM routines WHERE $2 IS NOT NULL AND status = 'paused' AND pause_reason = 'failure'

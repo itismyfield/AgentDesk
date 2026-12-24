@@ -34,13 +34,8 @@ pub(super) fn typed_key_name(key: super::HostKey) -> &'static str {
     match key {
         HostKey::Enter => "enter",
         HostKey::Escape => "esc",
+        HostKey::CtrlS => "ctrl+s",
         HostKey::CtrlU => "ctrl+u",
-        HostKey::CtrlE => "ctrl+e",
-        HostKey::Left => "left",
-        HostKey::Right => "right",
-        HostKey::Up => "up",
-        HostKey::Down => "down",
-        HostKey::Backspace => "backspace",
     }
 }
 
