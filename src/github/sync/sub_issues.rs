@@ -270,22 +270,34 @@ async fn read(
     }
 }
 
-pub(super) async fn sync_sub_issues(
+pub(super) struct Seen(Value, Vec<Child>, Value);
+
+pub(super) async fn read_project(
     pool: &PgPool,
     adapter: &dyn GitHubAdapter,
-    workspaces: &Workspaces,
     project: &Project,
-    read_at: DateTime<Utc>,
-) -> Result<()> {
+    muted: &[String],
+) -> Result<Seen> {
     let (umbrella, children) = match (&project.repo, project.umbrella_issue) {
         (Some(repo), Some(number)) => read(adapter, repo, number).await?,
         _ => (Value::Null, Vec::new()),
     };
-    let pulls = super::pull_requests::read(pool, adapter, &project.id).await?;
+    let pulls = super::pull_requests::read(pool, adapter, &project.id, muted).await?;
+    Ok(Seen(umbrella, children, pulls))
+}
+
+pub(super) async fn save_project(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    project: &Project,
+    read_at: DateTime<Utc>,
+    Seen(umbrella, children, pulls): Seen,
+) -> Result<()> {
     let mut tx = pool.begin().await?;
     let current: Option<Json<Project>> = sqlx::query_scalar(
         "SELECT to_jsonb(p) FROM projects p WHERE id = $1 AND COALESCE(github_synced_at < $2, true)
-         AND (repo, umbrella_issue) IS NOT DISTINCT FROM ($3, $4) AND status <> 'archived' FOR UPDATE",
+         AND (repo, umbrella_issue) IS NOT DISTINCT FROM ($3, $4)
+         AND status <> 'archived' AND control <> 'stopping' FOR UPDATE",
     )
     .bind(&project.id)
     .bind(read_at)
@@ -296,7 +308,6 @@ pub(super) async fn sync_sub_issues(
     let Some(Json(project)) = current else {
         return Ok(());
     };
-    project.editable()?;
     let mut refused = None;
     for child in &children {
         if !follow(&mut tx, workspaces, &project, child).await? {
@@ -510,13 +521,16 @@ pub(super) async fn move_parents(
     pool: &PgPool,
     adapter: &dyn GitHubAdapter,
     project: &str,
+    muted: &[String],
 ) -> Result<()> {
     let moved: Vec<(Uuid, String, Value, Option<String>, Option<i64>)> = sqlx::query_as(
         "SELECT i.uid, i.repo, i.pending_parent, p.repo, p.umbrella_issue
          FROM project_items i JOIN projects p ON p.id = i.project_id
-         WHERE i.pending_parent IS NOT NULL AND i.repo IS NOT NULL AND p.id = $1",
+         WHERE i.pending_parent IS NOT NULL AND i.repo IS NOT NULL AND i.repo <> ALL($2)
+           AND p.id = $1",
     )
     .bind(project)
+    .bind(muted)
     .fetch_all(pool)
     .await?;
     for (uid, repo, pending, home, umbrella) in moved {

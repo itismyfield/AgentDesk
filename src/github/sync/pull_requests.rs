@@ -12,16 +12,19 @@ pub(super) async fn read(
     pool: &PgPool,
     adapter: &dyn GitHubAdapter,
     project: &str,
+    muted: &[String],
 ) -> Result<Value> {
     let mut states = json!({});
     let asked: Vec<(String, String)> = sqlx::query_as(
         "SELECT DISTINCT pr_url, repo FROM project_items
          WHERE project_id = $1 AND eval IS NULL AND pr_url IS NOT NULL AND repo IS NOT NULL
+           AND repo <> ALL($2)
            AND (pr_from_stage OR NOT sub_issue) AND pr_state IS DISTINCT FROM 'merged'
            AND NOT (board_stage = '$done' AND pr_state IS NOT DISTINCT FROM 'closed')
          ORDER BY pr_url",
     )
     .bind(project)
+    .bind(muted)
     .fetch_all(pool)
     .await?;
     for batch in asked.chunks(BATCH) {

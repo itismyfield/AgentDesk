@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::db::campaigns::stale::OPEN_ISSUES_REFRESHED_AT_KEY;
-use crate::db::projects::{self, Project, ProjectStatus, Workspaces};
+use crate::db::projects::{self, Control, Project, ProjectStatus, Workspaces};
 
 mod campaign_nodes;
 mod pull_requests;
@@ -223,6 +223,7 @@ where
 }
 
 const UNREACHABLE: &str = "github_unreachable";
+const UNSAVED: &str = "github_sync_failed";
 
 pub async fn sync_projects(pool: &PgPool, repo: Option<&str>) {
     if let Some(config) = crate::config::snapshot() {
@@ -236,16 +237,21 @@ pub async fn sync_projects_with_adapter(
     repo: Option<&str>,
     adapter: &dyn super::GitHubAdapter,
 ) {
-    let listed = sqlx::query_scalar::<_, sqlx::types::Json<Project>>(
-        "SELECT to_jsonb(p) FROM projects p WHERE CASE WHEN $1::TEXT IS NULL
-         THEN EXISTS (SELECT FROM github_repos r WHERE lower(r.id) = p.repo AND r.sync_enabled IS NOT FALSE)
-         ELSE p.repo = lower($1) END ORDER BY p.id",
+    let listed = sqlx::query_as::<_, (sqlx::types::Json<Project>, Vec<String>)>(
+        "SELECT to_jsonb(p), ARRAY(SELECT lower(id) FROM github_repos
+                WHERE sync_enabled = false AND lower(id) IS DISTINCT FROM lower($1))
+         FROM projects p
+         WHERE (p.umbrella_issue IS NULL OR p.repo = lower($1) OR EXISTS (
+                SELECT FROM github_repos r WHERE lower(r.id) = p.repo AND r.sync_enabled IS NOT FALSE))
+           AND ($1::TEXT IS NULL OR p.repo = lower($1) OR EXISTS (
+                SELECT FROM project_items i WHERE i.project_id = p.id AND i.repo = lower($1)))
+         ORDER BY p.id",
     ).bind(repo).fetch_all(pool).await.unwrap_or_else(|error| {
         tracing::warn!(%error, "projects not listed for sync");
         Vec::new()
     });
-    for project in &listed {
-        if let Err(error) = follow_project(pool, workspaces, project, adapter).await {
+    for (project, muted) in &listed {
+        if let Err(error) = follow_project(pool, workspaces, project, adapter, muted).await {
             tracing::warn!(project = %project.id, %error, "project not synced");
         }
     }
@@ -257,7 +263,7 @@ pub async fn sync_project(
     id: &str,
 ) -> Result<(), anyhow::Error> {
     let project = projects::find(&mut *pool.acquire().await?, id).await?;
-    follow_project(pool, workspaces, &project, super::adapter()).await
+    follow_project(pool, workspaces, &project, super::adapter(), &[]).await
 }
 
 async fn follow_project(
@@ -265,12 +271,18 @@ async fn follow_project(
     workspaces: &Workspaces,
     project: &Project,
     adapter: &dyn super::GitHubAdapter,
+    muted: &[String],
 ) -> Result<(), anyhow::Error> {
-    if project.status != ProjectStatus::Archived {
+    if project.status != ProjectStatus::Archived && project.control != Control::Stopping {
         let read_at = Utc::now();
-        if let Err(error) =
-            sub_issues::sync_sub_issues(pool, adapter, workspaces, project, read_at).await
-        {
+        let (reason, synced) = match sub_issues::read_project(pool, adapter, project, muted).await {
+            Ok(seen) => {
+                let saved = sub_issues::save_project(pool, workspaces, project, read_at, seen);
+                (UNSAVED, saved.await)
+            }
+            Err(error) => (UNREACHABLE, Err(error)),
+        };
+        if let Err(error) = synced {
             sqlx::query(
                 "UPDATE projects SET github_error = $2
                  WHERE id = $1 AND COALESCE(github_synced_at < $3, true)
@@ -278,7 +290,7 @@ async fn follow_project(
                    AND github_error IS DISTINCT FROM $2",
             )
             .bind(&project.id)
-            .bind(UNREACHABLE)
+            .bind(reason)
             .bind(read_at)
             .bind(&project.repo)
             .bind(project.umbrella_issue)
@@ -287,7 +299,7 @@ async fn follow_project(
             return Err(error);
         }
     }
-    sub_issues::move_parents(pool, adapter, &project.id).await
+    sub_issues::move_parents(pool, adapter, &project.id, muted).await
 }
 
 fn issue_completion_event(
