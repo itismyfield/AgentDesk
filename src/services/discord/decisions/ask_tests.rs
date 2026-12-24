@@ -224,6 +224,10 @@ mod forum {
 
     #[derive(Default)]
     struct Forum {
+        channel_read: Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
         name: Option<&'static str>,
         thread: Option<u64>,
         archived: bool,
@@ -389,6 +393,11 @@ mod forum {
     }
 
     async fn read_channel(State(mock): State<Mock>, Path(id): Path<u64>) -> Json<Value> {
+        let pause = mock.lock().unwrap().channel_read.take();
+        if let Some((ready, resume)) = pause {
+            ready.send(()).unwrap();
+            resume.await.unwrap();
+        }
         Json(channel_json(id, &mock.lock().unwrap()))
     }
 
@@ -1286,6 +1295,103 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert!(notice.starts_with("의견 전달됨"), "{notice}");
         assert_eq!(rig.read(id).await.lifecycle, Lifecycle::Open);
         rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unanswered_approval_repost_once_pg() {
+        for case in [
+            "silent",
+            "fresh",
+            "answered",
+            "closed",
+            "answered_late",
+            "closed_during_read",
+        ] {
+            let rig = Rig::new().await;
+            let id = rig.ask().await;
+            rig.sweep().await;
+            if case != "fresh" {
+                sqlx::query(
+                    "UPDATE decision_publications SET started_at = NOW() - INTERVAL '2 hours'",
+                )
+                .execute(&rig.pool)
+                .await
+                .unwrap();
+            }
+            match case {
+                "answered" => {
+                    rig.says(OWNER, "조금 더 생각해 볼게요");
+                }
+                "closed" => {
+                    let owner = (id, CAPABILITY);
+                    assert!(followup::close(&rig.pool, owner, "끝냄").await.unwrap());
+                }
+                _ => {}
+            }
+            rig.sweep().await;
+            rig.sweep().await;
+            let staged: (i64, i64) = sqlx::query_as(
+                "SELECT COUNT(*), COUNT(o.id) FROM decision_followups f
+                 LEFT JOIN message_outbox o ON o.id = f.outbox_id
+                 WHERE f.request_id = $1 AND f.idempotency_key = 'unanswered-1'",
+            )
+            .bind(id)
+            .fetch_one(&rig.pool)
+            .await
+            .unwrap();
+            let expected = i64::from(matches!(
+                case,
+                "silent" | "answered_late" | "closed_during_read"
+            ));
+            assert_eq!(staged, (expected, expected), "{case}");
+            if case == "answered_late" {
+                rig.says(OWNER, "진행");
+                rig.sweep().await;
+            }
+            if expected == 1 {
+                let inputs = store::pending(&rig.pool, id).await.unwrap().len();
+                assert_eq!(inputs, usize::from(case == "answered_late"), "{case}");
+                let before = rig.mock.lock().unwrap().messages.len();
+                let sent = if case == "closed_during_read" {
+                    let (ready, reading) = tokio::sync::oneshot::channel();
+                    let (resume, paused) = tokio::sync::oneshot::channel();
+                    rig.mock.lock().unwrap().channel_read = Some((ready, paused));
+                    let close = async {
+                        reading.await.unwrap();
+                        assert!(
+                            followup::close(&rig.pool, (id, CAPABILITY), "끝냄")
+                                .await
+                                .unwrap()
+                        );
+                        resume.send(()).unwrap();
+                    };
+                    tokio::join!(rig.drain(), close).0
+                } else {
+                    rig.drain().await
+                };
+                let posted = rig.mock.lock().unwrap().messages.len() - before;
+                let answer = match case {
+                    "silent" => ("200 OK", 1),
+                    _ => ("422 Unprocessable Entity", 0),
+                };
+                assert_eq!((sent[0].0.as_str(), posted), answer, "{case}: {sent:?}");
+            }
+            if case == "silent" {
+                let refused = sqlx::query(
+                    "INSERT INTO decision_followups (followup_id, request_id, kind,
+                         idempotency_key, body_sha256, outbox_id)
+                     VALUES ($1, $2, 'repost', 'unanswered-1', '', 0)",
+                )
+                .bind(Uuid::new_v4())
+                .bind(id)
+                .execute(&rig.pool)
+                .await
+                .unwrap_err();
+                let code = refused.as_database_error().and_then(|error| error.code());
+                assert_eq!(code.as_deref(), Some("23514"));
+            }
+            rig.close().await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -248,7 +248,10 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
     let noticed = classification::noticed_messages(history.scanned, current_bot);
     let owned = adk_runtime::services::remote_agent_mailbox::historical_messages(
         shared.pg_pool.as_ref(),
-        messages.clone().map(|m| m.id.get()).collect(),
+        messages
+            .clone()
+            .filter_map(adk_runtime::services::remote_agent_mailbox::candidate_message_id)
+            .collect(),
     )
     .await;
     let reference =

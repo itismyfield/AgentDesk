@@ -1,4 +1,3 @@
-//! Descriptor-relative secret storage. Directory traversal and files use O_NOFOLLOW/openat.
 #![cfg(unix)]
 use std::ffi::CString;
 use std::fs::File;
@@ -205,7 +204,6 @@ mod tests {
     fn directory() -> (tempfile::TempDir, PrivateDirectory) {
         let temp = tempfile::tempdir().unwrap();
         std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        // Resolve the OS temporary-directory root, not the symlinks exercised below.
         let dir = PrivateDirectory::open(&temp.path().canonicalize().unwrap()).unwrap();
         (temp, dir)
     }

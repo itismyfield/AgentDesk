@@ -10,15 +10,15 @@ async fn utility_bot_user_id_cache_rejects_stale_http_after_reload() {
         registry.utility_bot_user_id_resolution(role).await,
         UtilityBotUserIdResolution::Unconfigured
     );
-    runtime
-        .install(Arc::new(serenity::Http::new("Bot old-token")))
+    registry
+        .set_utility_bot_http_for_tests(role, Arc::new(serenity::Http::new("Bot old-token")))
         .await;
-    let old = runtime.client.lock().await.clone();
-    runtime
-        .install(Arc::new(serenity::Http::new("Bot new-token")))
+    let old = runtime.client().clone();
+    registry
+        .set_utility_bot_http_for_tests(role, Arc::new(serenity::Http::new("Bot new-token")))
         .await;
     old.user_id.set(11).unwrap();
-    assert!(runtime.client.lock().await.user_id.get().is_none());
+    assert!(runtime.client().user_id.get().is_none());
     registry.set_utility_bot_user_id_for_tests(role, 22).await;
     assert_eq!(registry.utility_bot_user_id(role).await, Some(22));
 }

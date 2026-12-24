@@ -21,6 +21,26 @@ const PROJECT_ENGINE: &str = "adk_project_engine";
 
 static HUBS: Mutex<Vec<Weak<Hub>>> = Mutex::new(Vec::new());
 
+#[cfg(any(test, feature = "test-support"))]
+type FixtureListener = (Weak<PgConnectOptions>, tokio::task::JoinHandle<()>);
+
+#[cfg(any(test, feature = "test-support"))]
+static FIXTURE_LISTENERS: Mutex<Vec<FixtureListener>> = Mutex::new(Vec::new());
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn close_fixture_pool(pool: &PgPool) {
+    pool.close().await;
+    let key = Arc::downgrade(&pool.connect_options());
+    let tasks: Vec<_> = FIXTURE_LISTENERS
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .extract_if(.., |(parent, _)| parent.ptr_eq(&key))
+        .collect();
+    for (_, task) in tasks {
+        task.await.expect("fixture PG wakeup listener stopped");
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Topic {
     Outbox,
@@ -248,7 +268,16 @@ fn hub(pool: &PgPool) -> Arc<Hub> {
     let dropped = Arc::clone(&hub.dropped);
     let weak = Arc::downgrade(&hub);
     hubs.push(weak.clone());
-    tokio::spawn(async move {
+    let spawn_listener = tokio::spawn;
+    #[cfg(any(test, feature = "test-support"))]
+    let spawn_listener = |future| {
+        let mut tasks = FIXTURE_LISTENERS
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        tasks.retain(|(_, task)| !task.is_finished());
+        tasks.push((Arc::downgrade(&hub.options), spawn_listener(future)));
+    };
+    spawn_listener(async move {
         tokio::select! {
             _ = close => {},
             _ = dropped.notified() => {},

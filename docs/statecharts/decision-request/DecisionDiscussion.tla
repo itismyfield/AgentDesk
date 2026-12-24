@@ -10,9 +10,10 @@ Original(m) == IF m = 1 THEN "  raw opinion\n " ELSE "second raw opinion"
 \* The older contrasts and the Mixed scenario keep their own state space: only these modes return writes and split the notice.
 Wired == Mode \in {"Fixed","BadNotSentOwner","BadNotSentNonOwnerStart","BadNotSentNonOwnerQueued","NoticeDoublePost","RestartClickReach"} /\ Scenario # "Mixed"
 Terminal(s) == s \in {"delivered","failed","unknown_closed","ignored"}
-VARIABLES gate, choice, first, ledger, kind, stage, raw, forwarded, claims, writes, pending, applied, cursor, scanned, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, afterCloseAccepted, failureNotes, returns, noticePosts, lateClick
-aux == <<returns, noticePosts, lateClick>>
-vars == <<gate, choice, first, ledger, kind, stage, raw, forwarded, claims, writes, pending, applied, cursor, scanned, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, afterCloseAccepted, failureNotes, returns, noticePosts, lateClick>>
+VARIABLES gate, choice, first, ledger, kind, stage, raw, forwarded, claims, writes, pending, applied, cursor, scanned, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, afterCloseAccepted, failureNotes, returns, noticePosts, lateClick, reminder, reminderPosts, lateReminder
+remind == <<reminder, reminderPosts, lateReminder>>
+aux == <<returns, noticePosts, lateClick, remind>>
+vars == <<gate, choice, first, ledger, kind, stage, raw, forwarded, claims, writes, pending, applied, cursor, scanned, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, afterCloseAccepted, failureNotes, returns, noticePosts, lateClick, reminder, reminderPosts, lateReminder>>
 Init == gate = "open"
     /\ choice = 0
     /\ first = 0
@@ -46,6 +47,9 @@ Init == gate = "open"
     /\ returns = 0
     /\ noticePosts = [m \in Items |-> 0]
     /\ lateClick = FALSE
+    /\ reminder = "none"
+    /\ reminderPosts = 0
+    /\ lateReminder = FALSE
 Accept(m) == IsOwner(m) /\ (gate = "open" \/ Mode = "BadClosedGate")
 Candidate(m) == IF Mode = "BadClassify" /\ m = 1 THEN "choice" ELSE BaseKind(m)
 CanObserve(m) == m \notin ledger \/ (Mode = "NoDedup" /\ Terminal(stage[m]) /\ writes[m] < 2 /\ gate = "open")
@@ -60,7 +64,7 @@ ObserveMessage(m, via) == /\ alive /\ CanObserve(m) /\ (m \in Messages \/ via = 
     /\ cursor' = (IF Mode = "BadCursor" /\ via = "gateway" THEN m ELSE cursor)
     /\ afterCloseAccepted' = (afterCloseAccepted \/ (Accept(m) /\ gate = "closed"))
     /\ lateClick' = (lateClick \/ (Mode = "RestartClickReach" /\ crashes = 0 /\ m \in ButtonItems /\ choice = 0 /\ choice' = m))
-    /\ UNCHANGED <<forwarded, claims, writes, pending, applied, scanned, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, failureNotes, returns, noticePosts>>
+    /\ UNCHANGED <<forwarded, claims, writes, pending, applied, scanned, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, failureNotes, returns, noticePosts, remind>>
 ScanSeen(m) == /\ alive /\ m \in Messages /\ m \in ledger /\ m \notin scanned
     /\ scanned' = (scanned \cup {m})
     /\ UNCHANGED <<gate, choice, first, ledger, kind, stage, raw, forwarded, claims, writes, pending, applied, cursor, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, afterCloseAccepted, failureNotes, aux>>
@@ -96,7 +100,7 @@ NotSentReturn(m, path) == /\ Wired /\ alive /\ returns = 0 /\ stage[m] = "writin
     /\ LET ends == gate = "closed" /\ ~SkipsGate(path) IN
         /\ stage' = ([stage EXCEPT ![m] = IF ends THEN "failed" ELSE "busy"])
         /\ raw' = ([raw EXCEPT ![m] = IF ends THEN "" ELSE @])
-    /\ UNCHANGED <<gate, choice, first, ledger, kind, forwarded, claims, applied, cursor, scanned, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, afterCloseAccepted, failureNotes, noticePosts, lateClick>>
+    /\ UNCHANGED <<gate, choice, first, ledger, kind, forwarded, claims, applied, cursor, scanned, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, afterCloseAccepted, failureNotes, noticePosts, lateClick, remind>>
 Confirm(m) == /\ alive /\ stage[m] \in {"writing","unknown_closed"} /\ applied[m] > 0
     /\ stage' = ([stage EXCEPT ![m] = "delivered"])
     /\ failureNotes' = (failureNotes \ {m})
@@ -110,7 +114,19 @@ NormalizeFailureDiscard(m) == /\ alive /\ stage[m] = "busy"
 NoticePost(m) == /\ Wired /\ alive /\ kind[m] = "opinion" /\ m \notin notes /\ (stage[m] = "delivered" \/ Mode = "EarlyNotice")
     /\ (noticePosts[m] = 0 \/ (Mode = "NoticeDoublePost" /\ noticePosts[m] = 1 /\ crashes = 0))
     /\ noticePosts' = ([noticePosts EXCEPT ![m] = @ + 1])
-    /\ UNCHANGED <<gate, choice, first, ledger, kind, stage, raw, forwarded, claims, writes, pending, applied, cursor, scanned, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, afterCloseAccepted, failureNotes, returns, lateClick>>
+    /\ UNCHANGED <<gate, choice, first, ledger, kind, stage, raw, forwarded, claims, writes, pending, applied, cursor, scanned, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, afterCloseAccepted, failureNotes, returns, lateClick, remind>>
+Reminding == Mode \in {"Remind","RemindTwice","RemindAnswered"}
+Unanswered == gate = "open" /\ \A m \in Items: kind[m] \in {"none","ignore"}
+RemindQueue == /\ Reminding /\ alive /\ Unanswered
+    /\ (reminder = "none" \/ (Mode = "RemindTwice" /\ reminder = "posted" /\ reminderPosts < 2))
+    /\ reminder' = "queued"
+    /\ UNCHANGED <<gate, choice, first, ledger, kind, stage, raw, forwarded, claims, writes, pending, applied, cursor, scanned, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, afterCloseAccepted, failureNotes, returns, noticePosts, lateClick, reminderPosts, lateReminder>>
+RemindSend == /\ alive /\ reminder = "queued"
+    /\ LET posts == Unanswered \/ Mode = "RemindAnswered" IN
+        /\ reminder' = (IF posts THEN "posted" ELSE "dropped")
+        /\ reminderPosts' = (IF posts THEN reminderPosts + 1 ELSE reminderPosts)
+        /\ lateReminder' = (lateReminder \/ (posts /\ ~Unanswered))
+    /\ UNCHANGED <<gate, choice, first, ledger, kind, stage, raw, forwarded, claims, writes, pending, applied, cursor, scanned, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, afterCloseAccepted, failureNotes, returns, noticePosts, lateClick>>
 OpinionNotice(m) == /\ alive /\ kind[m] = "opinion" /\ m \notin notes
     /\ (IF Wired THEN noticePosts[m] > 0 ELSE stage[m] = "delivered" \/ Mode = "EarlyNotice")
     /\ notes' = (notes \cup {m})
@@ -175,7 +191,7 @@ Next == (\E m \in Messages, v \in {"gateway","scan"}: ObserveMessage(m,v))
     \/ (\E m \in Messages: ScanSeen(m) \/ AdvanceCursor(m)) \/ Progress \/ Repair \/ TurnBoundary
     \/ (\E actor \in {"requester","other_agent"}: AgentReply(actor) \/ AgentClose(actor))
     \/ (\E m \in Items, path \in NotSentPaths: NotSentReturn(m, path))
-    \/ OpinionCloses \/ Crash \/ Boot
+    \/ OpinionCloses \/ Crash \/ Boot \/ RemindQueue \/ RemindSend
 Spec == Init /\ [][Next]_vars /\ WF_vars(Boot) /\ WF_vars(TurnBoundary) /\ WF_vars(Progress) /\ WF_vars(Repair)
 NoDuplicateOpinion == \A m \in Items: BaseKind(m) = "opinion" => applied[m] <= 1
 OperatorOnly == \A m \in Items: ~IsOwner(m) => claims[m] = 0 /\ writes[m] = 0 /\ choice # m
@@ -196,6 +212,9 @@ ChoiceAppliedAtMostOnce == choice # 0 => applied[choice] <= 1
 ChoiceSingleClaim == \A m \in Items: kind[m] = "choice" => claims[m] <= 1
 OpinionWriteAtMostOnce == \A m \in Items: kind[m] = "opinion" => writes[m] <= 1
 OpinionNoticeAtMostOnce == \A m \in Items: noticePosts[m] <= 1
+ReminderAtMostOnce == reminderPosts <= 1
+NoReminderAfterAnswer == ~lateReminder
+ReminderIsNoInput == reminder # "none" /\ Unanswered => \A m \in Items: writes[m] = 0
 NoRunnableAfterClose == gate = "closed" => \A m \in Items: stage[m] \notin {"not_started","busy"}
 ClosedNotSentDiscardsRaw == gate = "closed" => \A m \in Items: stage[m] \notin {"writing","delivered"} => raw[m] = ""
 \* Holds only where no click after a restart is delivered: DiscussionRestartClickReach breaks it.

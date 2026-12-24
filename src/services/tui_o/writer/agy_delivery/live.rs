@@ -640,8 +640,7 @@ impl<'a> LiveReplay<'a> {
                 with_notice(footer, done)
             },
             steered,
-            prompt.output.token_usage(),
-            prompt.output.model.as_ref().map(|model| model.id.clone()),
+            Some(&prompt.output),
         )
     }
 
@@ -664,14 +663,7 @@ impl<'a> LiveReplay<'a> {
         if self.slots() != 0 {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
-        self.save_seal(
-            0,
-            Terminal::Failed,
-            FAILED_FOOTER.into(),
-            Vec::new(),
-            None,
-            None,
-        )
+        self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into(), Vec::new(), None)
     }
 
     fn save_seal(
@@ -680,8 +672,7 @@ impl<'a> LiveReplay<'a> {
         terminal: Terminal,
         footer: String,
         steered: Vec<u64>,
-        usage: Option<crate::db::turns::TurnTokenUsage>,
-        model: Option<String>,
+        output: Option<&TurnOutput>,
     ) -> Result<Plan, Error> {
         let plan = Plan::record(
             Seal {
@@ -692,10 +683,31 @@ impl<'a> LiveReplay<'a> {
             },
             self.origin,
             Some(footer),
-            usage,
+            output.and_then(TurnOutput::token_usage),
         )
-        .map_err(damage)?
-        .with_model(model);
+        .and_then(|plan| {
+            let spans = self
+                .journal
+                .state()
+                .live
+                .as_ref()
+                .and_then(|live| live.transcript.as_ref())
+                .zip(output)
+                .filter(|_| plan.outcome() == crate::db::turns::TerminalOutcome::Completed)
+                .map(|(source, out)| {
+                    out.recorded_tool_spans(
+                        super::transcript_start(source).map(|start| start.timestamp_millis()),
+                    )
+                })
+                .unwrap_or_default();
+            plan.with_metadata(
+                output
+                    .and_then(|o| o.model.as_ref())
+                    .map(|model| model.id.clone()),
+                spans,
+            )
+        })
+        .map_err(damage)?;
         self.gate
             .admit(|now| (now == self.epoch).then(|| self.journal.seal(plan.stamp())))
             .flatten()
