@@ -1,31 +1,8 @@
-//! A restarted owner settles a head whose window passed, requeues proven-unsent retained inputs,
-//! projects its history, then posts the notices it owes. A projection failure is only logged.
-use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
-
-/// Adopts the channel's queue file unless its owner already holds it, then settles, projects and
-/// notifies.
-pub async fn recover(
-    handle: &ChannelMailboxHandle,
-    (path, namespace): (std::path::PathBuf, String),
-    history: Registry,
-    pool: Option<&sqlx::PgPool>,
-    (provider, channel, now): (&str, u64, u64),
-) -> Result<usize, String> {
-    recover_owner(
-        handle,
-        (path, namespace),
-        Some(history),
-        pool.map(|pool| (pool, None)),
-        (provider, channel, now),
-    )
-    .await
-}
 
 pub async fn recover_owner(
     handle: &ChannelMailboxHandle,
     (path, namespace): (std::path::PathBuf, String),
-    history: Option<Registry>,
     notices: Option<(&sqlx::PgPool, Option<super::notice::HttpSource<'_>>)>,
     (provider, channel, now): (&str, u64, u64),
 ) -> Result<usize, String> {
@@ -45,18 +22,6 @@ pub async fn recover_owner(
             owner.recover_retained_inputs(pre_key_hold).map(drop)
         })
         .await?;
-    if let Some(history) = history {
-        let synced = handle
-            .v2_request(move |slot| {
-                slot.as_ref()
-                    .ok_or("no input owner")?
-                    .sync_history(&history)
-            })
-            .await;
-        if let Err(error) = synced {
-            tracing::warn!(%error, channel, "input owner history projection failed after restart");
-        }
-    }
     // The drain also settles the receipts a removal committed before the restart still owes.
     match notices {
         Some((pool, http)) => super::notice::drain(pool, handle, provider, channel, http).await,

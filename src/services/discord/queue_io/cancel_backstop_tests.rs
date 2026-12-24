@@ -338,7 +338,7 @@ async fn matching_residue_keeps_release_priority_over_the_cancel_backstop() {
     shared
         .turn_finalizer
         .submit_terminal(
-            TurnKey::new(ChannelId::new(channel.get() + 1), 0, 0),
+            TurnKey::new(channel, channel.get() + 3, 0),
             ProviderKind::Claude,
             TerminalEvent::Complete,
             FinalizeContext::watcher(),
