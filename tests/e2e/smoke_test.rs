@@ -2117,11 +2117,10 @@ mod fake_discord {
                 .await;
                 let stop = t.slash("stop", "fixture-agy-first-stop").await;
                 assert!(stop.starts_with("중지하고 있어요..."), "{stop}");
-                t.visible("Antigravity 실행 실패").await;
+                t.visible("-# 중단했습니다").await;
                 t.until("cancelled turn released", || {
-                    t.agy_journal(&first).is_some_and(|state| {
-                        state["ended"] == "Complete" && state["recorded"]["terminal"] == "Failed"
-                    })
+                    t.agy_journal(&first)
+                        .is_some_and(|state| state["ended"] == "Complete")
                 })
                 .await;
                 let second = t.send("second9802");

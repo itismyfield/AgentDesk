@@ -75,7 +75,7 @@ without recovery publication. All test and recovery-runtime call sites are retai
 | `src/services/org_catalog.rs:17` | `pub(crate) fn read_auth_catalog_at(` |
 | `src/services/org_catalog.rs:20` | `document::read_document_at(path).map(/document/ document.map(AuthCatalogSnapshot::from))` |
 | `src/services/org_catalog.rs:23` | `pub(crate) fn load_runtime_auth_catalog() -> Option<AuthCatalogSnapshot> {` |
-| `src/services/org_catalog.rs:26` | `document::load_runtime_document_at(path.as_deref()).map(AuthCatalogSnapshot::from)` |
+| `src/services/org_catalog.rs:24` | `document::load_runtime_document_at(path.as_deref()).map(AuthCatalogSnapshot::from)` |
 | `src/services/org_catalog/document.rs:77` | `pub(crate) fn parse_org_schema(content: &str) -> Result<OrgSchema, String> {` |
 | `src/services/org_catalog/document.rs:125` | `pub(in crate::services) fn read_document_at(path: &Path) -> Result<Option<OrgSchema>, String> {` |
 | `src/services/org_catalog/document.rs:127` | `Ok(content) => parse_org_schema(&content)` |

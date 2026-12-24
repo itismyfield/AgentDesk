@@ -81,7 +81,8 @@ fn child(number: i64) -> Value {
         "labels": {"nodes": [{"name": "priority:P1"}, {"name": "agent:lab-agent"}]},
         "assignees": {"nodes": [{"login": "someone"}]},
         "closedByPullRequestsReferences": {"nodes": []}, "mentions": {"nodes": []},
-        "comments": {"nodes": []}, "timelineItems": {"nodes": []}})
+        "comments": {"nodes": [], "pageInfo": {"hasPreviousPage": false, "startCursor": null}},
+        "timelineItems": {"nodes": []}})
 }
 
 fn page(children: &[Value], after: &str) -> Value {

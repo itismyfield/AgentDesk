@@ -340,6 +340,7 @@ export function useOnboardingWizardActions({
           role_id: assignment.agentId,
           description: agents.find((agent) => agent.id === assignment.agentId)?.description || null,
           system_prompt: agents.find((agent) => agent.id === assignment.agentId)?.prompt || null,
+          kind: agents.find((agent) => agent.id === assignment.agentId)?.kind,
         })),
       }));
       if (data.ok) {
