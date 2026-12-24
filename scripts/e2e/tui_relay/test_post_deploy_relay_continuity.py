@@ -141,15 +141,35 @@ class FixtureValidation(unittest.TestCase):
                 evidence["herdr_restart_continuity"]["after"]["row"][field] = value
                 self.assertTrue(smoke.validate_fixture_evidence(evidence))
 
-    def test_restart_evidence_refuses_unpublished_or_unchanged_boot(self):
-        for field, value in (("published", 0), ("pending", 1), ("unknown", 1), ("withheld", 1)):
+    def test_restart_evidence_ignores_node_aggregate_and_refuses_unpublished_target_or_unchanged_boot(self):
+        evidence = smoke._load_fixture("pass")
+        evidence["herdr_restart_continuity"]["after"]["herdr"]["reconnect"] = {
+            "channels": 9, "published": 1, "pending": 3, "unknown": 2, "withheld": 3,
+        }
+        self.assertEqual(smoke.validate_fixture_evidence(evidence), [])
+        for field, value in (("state", "pending"), ("input_hold", {"recorded_at": "now"}),
+                             ("pane", "unknown"), ("channel", "999"), ("provider", "codex")):
             with self.subTest(field=field):
                 evidence = smoke._load_fixture("pass")
-                evidence["herdr_restart_continuity"]["after"]["herdr"]["reconnect"][field] = value
+                evidence["herdr_restart_continuity"]["after"]["row"][field] = value
                 self.assertTrue(smoke.validate_fixture_evidence(evidence))
         evidence = smoke._load_fixture("pass")
         evidence["herdr_restart_continuity"]["after"]["server_values"]["boot_incarnation"] = "boot-1"
         self.assertIn("dcserver boot incarnation unchanged", smoke.validate_fixture_evidence(evidence))
+
+    def test_restart_evidence_refuses_bad_http_or_missing_foreign_or_changed_endpoint(self):
+        for location in ("before", "after"):
+            for field, value in (("http_status", 503), ("http_status", None),
+                                 ("herdr", {}), ("herdr", {"admission": "open", "configured_channels": ["222"],
+                                     "channel_endpoints": {"222": "foreign"},
+                                     "endpoints": {"foreign": {"local": False}}}),
+                                 ("herdr", {"admission": "open", "configured_channels": ["222"],
+                                     "channel_endpoints": {"222": "different"},
+                                     "endpoints": {"different": {"local": True}}})):
+                with self.subTest(location=location, field=field, value=value):
+                    evidence = smoke._load_fixture("pass")
+                    evidence["herdr_restart_continuity"][location][field] = value
+                    self.assertTrue(smoke.validate_fixture_evidence(evidence))
 
     def test_relay_missing_fixture_distinguishes_local_output_from_discord_gap(self):
         evidence = smoke._load_fixture("relay-missing")  # noqa: SLF001
