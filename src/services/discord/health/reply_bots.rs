@@ -7,45 +7,50 @@ use std::{
 };
 
 impl HealthRegistry {
-    pub(super) fn init_reply_bots(
-        &self,
-        config: &Config,
-        by_token: &mut HashMap<String, Arc<UtilityBotClient>>,
-    ) {
-        let gateways = crate::services::discord::agentdesk_config::agent_bot_names(config);
-        let clients: BTreeMap<_, _> = config
-            .discord
-            .bots
-            .iter()
-            .filter(|(name, slot)| {
-                !slot.runs_provider()
-                    && !gateways.contains(*name)
-                    && crate::credential::is_valid_bot_name(name)
-            })
-            .filter_map(|(name, _)| {
-                let token = crate::credential::read_bot_token(name)?;
-                Some((name.clone(), UtilityBotClient::for_token(by_token, token)))
-            })
-            .collect();
-        for binding in &config.remote_agents.bindings {
-            let name = binding.reply_bot.as_deref().unwrap_or_default();
-            let reason = match config.discord.bots.get(name) {
-                _ if name.trim().is_empty() => "empty reply_bot",
-                None => "reply_bot not defined in discord.bots",
-                Some(slot) if slot.runs_provider() => "reply_bot must be a token-only slot",
-                Some(_) if gateways.contains(name) => {
-                    "reply_bot already assigned to an agent gateway"
+    pub(super) fn init_reply_bots(&self, config: &Config) {
+        self.reply_bots.get_or_init(|| {
+            let mut by_token = HashMap::new();
+            for runtime in &self.utility_bots {
+                let client = runtime.client();
+                if let Some(http) = &client.http {
+                    by_token.insert(http.token().to_owned(), client.clone());
                 }
-                Some(_) if !clients.contains_key(name) => "reply_bot credential file unavailable",
-                Some(_) => continue,
-            };
-            tracing::warn!(
-                channel = binding.channel_id,
-                reason,
-                "remote_agents binding disabled"
-            );
-        }
-        let _ = self.reply_bots.set(clients);
+            }
+            let gateways = crate::services::discord::agentdesk_config::agent_bot_names(config);
+            let clients: BTreeMap<_, _> = config
+                .discord
+                .bots
+                .iter()
+                .filter(|(name, slot)| {
+                    !slot.runs_provider()
+                        && !gateways.contains(*name)
+                        && crate::credential::is_valid_bot_name(name)
+                })
+                .filter_map(|(name, _)| {
+                    let token = crate::credential::read_bot_token(name)?;
+                    let client = UtilityBotClient::for_token(&mut by_token, token);
+                    Some((name.clone(), client))
+                })
+                .collect();
+            for binding in &config.remote_agents.bindings {
+                let name = binding.reply_bot.as_deref().unwrap_or_default();
+                let reason = match config.discord.bots.get(name) {
+                    _ if name.trim().is_empty() => "empty reply_bot",
+                    None => "reply_bot not defined in discord.bots",
+                    Some(slot) if slot.runs_provider() => "reply_bot must be a token-only slot",
+                    Some(_) if gateways.contains(name) => {
+                        "reply_bot already assigned to an agent gateway"
+                    }
+                    Some(_) if !clients.contains_key(name) => {
+                        "reply_bot credential file unavailable"
+                    }
+                    Some(_) => continue,
+                };
+                let channel_id = binding.channel_id;
+                tracing::warn!(channel_id, reason, "remote_agents binding disabled");
+            }
+            clients
+        });
     }
 
     pub(in crate::services::discord) async fn reply_bot_identity(

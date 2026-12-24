@@ -747,6 +747,7 @@ pub fn handle_dcserver(
 
         // Health registry (shared across all providers, passed to axum server)
         let health_registry = std::sync::Arc::new(services::discord::health::HealthRegistry::new());
+        health_registry.init_bot_tokens().await;
         let launch_configs = services::discord::load_discord_bot_launch_configs();
         let onboarding_mode =
             should_run_http_only_onboarding(token.as_deref(), launch_configs.len());
@@ -840,7 +841,6 @@ pub fn handle_dcserver(
         };
         let _config_hot_reload_guard =
             crate::bootstrap::prepare_dcserver_boot(&ad_config, &discord_pg_pool).await;
-        health_registry.init_bot_tokens(&ad_config).await;
         crate::services::termination_audit::init_audit_db(Some(discord_pg_pool.clone()));
 
         let http_port = ad_config.server.port;
