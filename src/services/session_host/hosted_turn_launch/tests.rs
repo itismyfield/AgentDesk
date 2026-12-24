@@ -22,6 +22,7 @@ use crate::db::session_transcripts::{
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::host_observation::EffortResume;
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
+use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude::herdr_turn::{AttachRequest, ChildExecution, Confirmed, child};
 use crate::services::claude_tui::hook_server::{
     self, HookEndpointGuard, HookEvent, HookEventKind, observation_ingress,
@@ -35,7 +36,9 @@ use crate::services::discord::session_transition::{
     SessionTransitionHost, SessionTransitionLocks, UnplacedLease,
 };
 use crate::services::herdr_admission::{Admission, ForcedAdmission, force_for_test};
-use crate::services::herdr_launch::{HerdrLaunchHost, OwnerPort};
+use crate::services::herdr_launch::{
+    HerdrLaunchHost, OwnerPort, force_writer_accepts, o_store_for_test, o_writer_ready,
+};
 use crate::services::session_host::registry::session_core_rig_tests::{
     CoreSession, FakeCore, World, boot_config,
 };
@@ -44,6 +47,7 @@ use crate::services::session_host::surface_policy::{
 };
 use crate::services::session_host::thread_host::{begin_switch, note_live};
 use crate::services::session_host::{session_temp_path, with_tmux_source_authority};
+use crate::services::tui_o::cutover::test_override::force_channels;
 use crate::services::tui_o::shadow::capture::file_identity;
 use crate::services::tui_o::store::spool::{Cursor, source_key};
 use crate::services::tui_prompt_dedupe::binding_context::{
@@ -188,6 +192,17 @@ impl Rig {
 
     pub fn core(&self, kind: HostKind) -> &FakeCore {
         &self.cores[usize::from(kind == HostKind::Rex)]
+    }
+
+    fn ready_writer(&self) -> impl Sized + use<> {
+        let (store, era) = o_store_for_test(self.root.path(), &[self.channel]);
+        let mut own = store.open_channel(&era, self.channel).unwrap().unwrap();
+        own.set_binding_checkpoint(1).unwrap();
+        let kind = RuntimeHandoffKind::ClaudeTui;
+        let channels = force_channels(&[(self.channel, kind)]);
+        let accepts = force_writer_accepts(Some(true));
+        assert!(o_writer_ready(self.channel, kind));
+        (channels, accepts)
     }
 
     pub fn answers(&self) {
@@ -962,6 +977,7 @@ async fn a_claude_model_changed_on_a_resting_session_applies_to_the_next_turn_of
     for ((kind, channel), parent) in under(None, 7_583_241).chain(threads) {
         let case = format!("{kind:?} under {parent:?}");
         let mut rig = Rig::open(kind, ProviderKind::Claude, channel, parent).await;
+        let _writer = rig.ready_writer();
         rig.answers();
         assert_eq!(rig.turn(), Ok(()), "{case}");
         let conversation = rig.conversation();
