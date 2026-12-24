@@ -16,13 +16,14 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
-use super::journal::{check_socket, create_directory, create_private, invalid, open_private};
+use super::journal::{check_socket, create_directory, invalid, open_private};
 use super::{Controller, Header, Relay};
 use crate::services::agy_acp::Launch;
 use crate::services::agy_acp::plan::RecordedStdio;
 #[cfg(unix)]
 use crate::services::herdr_launch::unset_herdr_env;
 use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint};
+use crate::services::platform::private_file::create_private;
 #[cfg(unix)]
 use crate::services::process::reaping::CommandReapExt;
 use crate::services::session_host::ServerWitness;
@@ -196,13 +197,7 @@ impl RelayLaunch {
         fs::create_dir_all(root)?;
         #[cfg(unix)]
         let publication = fs::File::open(root.join(".."))?;
-        #[cfg(windows)]
-        let publication = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(root.join("..").join("agy-publication.lock"))?;
+        #[cfg(unix)]
         publication.lock_shared()?;
         let base = root.join(nonce);
         create_directory(&base)?;
@@ -224,6 +219,7 @@ impl RelayLaunch {
         let mut file = create_private(&spec_path, false)?;
         file.write_all(&serde_json::to_vec(&spec)?)?;
         file.sync_all()?;
+        #[cfg(unix)]
         drop(publication);
         let command = relay_command(&context, &spec_path, relay_entry)?;
         Ok(Self {
@@ -469,7 +465,12 @@ pub async fn serve(spec_path: &Path) -> io::Result<()> {
     );
     #[cfg(windows)]
     {
-        command.env_remove(RELAY_ENV).env_remove(DETACH_ENV);
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        command
+            .creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+            .env_remove(RELAY_ENV)
+            .env_remove(DETACH_ENV);
     }
     if let Err(error) =
         crate::config::test_instance::environment::configure_child_command(&mut command)
