@@ -9,7 +9,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub fn synthetic_channel_id() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1 << 40);
+    static NEXT: AtomicU64 = AtomicU64::new(941_000_000_000_000);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
