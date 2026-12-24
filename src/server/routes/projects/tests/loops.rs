@@ -4,7 +4,10 @@ use std::sync::atomic::Ordering;
 use chrono::Utc;
 use tokio::sync::watch;
 
-use super::world::{PASSED, SOON, World, headless, pending, reasons, thread};
+use super::world::{
+    PASSED, SOON, World, actual_lane_finished, actual_lane_kill, actual_lane_maker, headless,
+    pending, reasons, registered_lanes, thread,
+};
 use super::*;
 use crate::config_live_reload::install;
 use crate::services::discord::pg_wakeup::FALLBACK;
@@ -563,59 +566,9 @@ async fn a_lane_session_is_followed_until_it_reports_pg() {
     world.close(server).await;
 }
 
-async fn actual_lane_finished(world: &World, run: &Value, holds: impl Fn(&Value) -> bool) -> Value {
-    let path = format!("/project-runs/{}", run["id"].as_str().unwrap());
-    let id = run["id"].as_str().unwrap().parse::<uuid::Uuid>().unwrap();
-    poll_within(async || {
-        let run = world.site.get(&path).await["run"].clone();
-        if holds(&run) {
-            return Ok(run);
-        }
-        sqlx::query("UPDATE stage_runs SET check_after = NOW() WHERE id = $1 AND check_after > NOW()")
-            .bind(id).execute(&world.site.pool).await.unwrap();
-        Err(run.to_string())
-    }, WAIT_CAP, &path).await.unwrap()
-}
-
-async fn actual_lane_maker(world: &World, project: &str, item: &str, index: usize) -> Value {
-    let path = format!("/projects/{project}/items/{item}");
-    let item = world.site.get(&path).await["item"].clone();
-    let made = |runs: &Value| {
-        let runs = runs.as_array().unwrap().iter().rev();
-        runs.filter(|run| run["item_uid"] == item["uid"] && run["stage_id"] == "make")
-            .nth(index).cloned()
-    };
-    let runs = world.until("/project-runs", "runs", |runs| made(runs).is_some()).await;
-    made(&runs).unwrap()
-}
-
-fn actual_lane_kill(call: &Value, field: &str) {
-    let status = std::process::Command::new("kill")
-        .args(["-KILL", &call[field].as_u64().unwrap().to_string()])
-        .status().unwrap();
-    assert!(status.success(), "{call}");
-}
-
 #[tokio::test]
 async fn an_actual_registered_lane_survives_replays_and_preserves_ownership_pg() {
-    let world = World::with(|source| {
-        let root = std::path::PathBuf::from(source["workspaces"]["lab"]["tools_dir"].as_str().unwrap());
-        use std::os::unix::fs::PermissionsExt;
-        for (name, contents) in [
-            ("lane_run.sh", include_str!("../../../../../scripts/lane_run.sh")),
-            ("lane_session.py", include_str!("../../../../../scripts/lane_session.py")),
-            ("lane_accounts.py", include_str!("../../../../../scripts/lane_accounts.py")),
-        ] {
-            let path = root.join(name);
-            std::fs::write(&path, contents).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let argv = json!(["lane_run.sh", "mac", root.join("worker.py"), root.join("lane-state")]);
-        source["workspaces"]["lab"]["tools"]["lane"]["argv"] = argv;
-        let mut wsl = source["workspaces"]["lab"]["tools"]["lane"].clone();
-        wsl["argv"][1] = json!("wsl");
-        source["workspaces"]["lab"]["tools"]["lane-wsl"] = wsl;
-    }).await;
+    let world = registered_lanes().await;
     world.project("code", headless()).await;
     let mut server = world.serve(SOON);
     let plan = |value: Value| world.file("host-plan", &value.to_string());
@@ -628,12 +581,21 @@ async fn an_actual_registered_lane_survives_replays_and_preserves_ownership_pg()
     actual_lane_finished(&world, &no_accounts, |run| run["outcome"] == "not_started").await;
     assert!(world.calls("lane-host").is_empty());
     let cancel = json!({"action": "cancel", "reason": "시험 종료"});
-    world.site.done("POST", "/projects/code/items/no-accounts/actions", cancel.clone()).await;
+    world
+        .site
+        .done(
+            "POST",
+            "/projects/code/items/no-accounts/actions",
+            cancel.clone(),
+        )
+        .await;
     world.lift("host-no-accounts");
 
     world.flag("host-hold");
     world.flag("check-rework.hold");
-    plan(json!({"quota": "first", "report": {"status": "ok", "outputs": {"doc": {"text": "빈 글"}}}}));
+    plan(
+        json!({"quota": "first", "report": {"status": "ok", "outputs": {"doc": {"text": "빈 글"}}}}),
+    );
     world.add("code", "rework", "초안").await;
     let initial = actual_lane_maker(&world, "code", "rework", 0).await;
     let called = world.called("lane-host", 1).await;
@@ -643,14 +605,23 @@ async fn an_actual_registered_lane_survives_replays_and_preserves_ownership_pg()
     assert_eq!(first["--model"], "claude-opus-5-6");
     assert_eq!(first["--effort"], "max");
     assert_eq!(first["--provider"], "claude");
-    let started = actual_lane_finished(&world, &initial, |run| run["state"] == "started" && !run["check_after"].is_null()).await;
+    let started = actual_lane_finished(&world, &initial, |run| {
+        run["state"] == "started" && !run["check_after"].is_null()
+    })
+    .await;
     let old = started["check_after"].as_str().unwrap();
-    let polled = actual_lane_finished(&world, &initial, |run| run["check_after"].as_str().is_some_and(|next| next > old)).await;
+    let polled = actual_lane_finished(&world, &initial, |run| {
+        run["check_after"].as_str().is_some_and(|next| next > old)
+    })
+    .await;
     world.called("lane-host", 1).await;
     drop(server);
     server = world.serve(SOON);
     let old = polled["check_after"].as_str().unwrap();
-    actual_lane_finished(&world, &initial, |run| run["check_after"].as_str().is_some_and(|next| next > old)).await;
+    actual_lane_finished(&world, &initial, |run| {
+        run["check_after"].as_str().is_some_and(|next| next > old)
+    })
+    .await;
     world.called("lane-host", 1).await;
     world.lift("host-hold");
     actual_lane_finished(&world, &initial, |run| run["outcome"].is_string()).await;
@@ -666,13 +637,20 @@ async fn an_actual_registered_lane_survives_replays_and_preserves_ownership_pg()
     world.lift("check-rework.hold");
     let rework = actual_lane_maker(&world, "code", "rework", 1).await;
     actual_lane_finished(&world, &rework, |run| run["outcome"].is_string()).await;
-    assert_eq!(world.steps("code", "rework").await, [&["make rejected", "check failed"][..], &PASSED].concat());
+    assert_eq!(
+        world.steps("code", "rework").await,
+        [&["make rejected", "check failed"][..], &PASSED].concat()
+    );
     let calls = world.called("lane-host", 3).await;
     assert_eq!(calls[2]["action"], "resume");
     assert_eq!(args(&calls[2]), second);
 
     let mut count = 3;
-    for (item, failure) in [("missing", "omit"), ("invalid", "invalid"), ("nonfinite", "nonfinite")] {
+    for (item, failure) in [
+        ("missing", "omit"),
+        ("invalid", "invalid"),
+        ("nonfinite", "nonfinite"),
+    ] {
         let mut control = json!({});
         control[failure] = json!(true);
         plan(control);
@@ -694,11 +672,20 @@ async fn an_actual_registered_lane_survives_replays_and_preserves_ownership_pg()
         replay["ask_id"] = settled["evidence"]["ask_id"].clone();
         replay["accounts"] = json!({"running": null, "blocked": null});
         let mut child = std::process::Command::new(world.tools.path().join("lane_run.sh"))
-            .args(["mac", world.tools.path().join("worker.py").to_str().unwrap(),
-                world.tools.path().join("lane-state").to_str().unwrap()])
-            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())
-            .spawn().unwrap();
-        std::io::Write::write_all(&mut child.stdin.take().unwrap(), replay.to_string().as_bytes()).unwrap();
+            .args([
+                "mac",
+                world.tools.path().join("worker.py").to_str().unwrap(),
+                world.tools.path().join("lane-state").to_str().unwrap(),
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(
+            &mut child.stdin.take().unwrap(),
+            replay.to_string().as_bytes(),
+        )
+        .unwrap();
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success(), "{output:?}");
         let result: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -712,19 +699,32 @@ async fn an_actual_registered_lane_survives_replays_and_preserves_ownership_pg()
     world.flag("host-hold");
     world.add("code", "orphan", "초안").await;
     let orphan = actual_lane_maker(&world, "code", "orphan", 0).await;
-    let held = actual_lane_finished(&world, &orphan, |run| run["state"] == "started" && !run["check_after"].is_null()).await;
+    let held = actual_lane_finished(&world, &orphan, |run| {
+        run["state"] == "started" && !run["check_after"].is_null()
+    })
+    .await;
     count += 1;
     let calls = world.called("lane-host", count).await;
     let child = &calls[count - 1];
     actual_lane_kill(child, "parent");
     let old = held["check_after"].as_str().unwrap();
-    actual_lane_finished(&world, &orphan, |run| run["state"] == "started" && run["check_after"].as_str().is_some_and(|next| next > old)).await;
+    actual_lane_finished(&world, &orphan, |run| {
+        run["state"] == "started" && run["check_after"].as_str().is_some_and(|next| next > old)
+    })
+    .await;
     world.called("lane-host", count).await;
     actual_lane_kill(child, "pid");
     let errored = actual_lane_finished(&world, &orphan, |run| run["outcome"].is_string()).await;
     assert_eq!(errored["outcome"], "errored");
     world.called("lane-host", count).await;
-    world.site.done("POST", "/projects/code/items/orphan/actions", cancel.clone()).await;
+    world
+        .site
+        .done(
+            "POST",
+            "/projects/code/items/orphan/actions",
+            cancel.clone(),
+        )
+        .await;
     world.lift("host-hold");
 
     world.flag("host-hold");
@@ -733,7 +733,14 @@ async fn an_actual_registered_lane_survives_replays_and_preserves_ownership_pg()
     actual_lane_finished(&world, &stopped, |run| run["state"] == "started").await;
     count += 1;
     world.called("lane-host", count).await;
-    world.site.done("POST", "/projects/code/items/cancel-live/actions", cancel.clone()).await;
+    world
+        .site
+        .done(
+            "POST",
+            "/projects/code/items/cancel-live/actions",
+            cancel.clone(),
+        )
+        .await;
     let ended = actual_lane_finished(&world, &stopped, |run| run["outcome"].is_string()).await;
     assert_eq!(ended["outcome"], "cancelled");
     world.called("lane-host", count).await;

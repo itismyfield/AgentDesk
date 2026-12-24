@@ -510,7 +510,7 @@ def run(args):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--machine", choices=("mac", "wsl"), required=True)
-    for key in ("engine", "wsl-claude", "codex-bin", "host-helper", "snapshot-file", "clone-root", "workspace-root", "artifact-cli"):
+    for key in ("engine", "codex-bin", "host-helper", "snapshot-file", "clone-root", "workspace-root", "artifact-cli"):
         p.add_argument("--" + key, type=absolute)
     p.add_argument("--artifact-agent")
     p.add_argument("--repo-host", default="github.com")

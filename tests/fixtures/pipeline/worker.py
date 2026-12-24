@@ -85,7 +85,78 @@ def host() -> None:
     pathlib.Path("result.json").write_text(json.dumps(result), encoding="utf-8")
 
 
+def account_contract() -> None:
+    from lane_accounts import pick
+
+    weekday = "2026-12-24T10:00:00+09:00"
+    next_week = "2026-12-31T10:00:00+09:00"
+    base = dict(kind="subscription", enabled=True, relogin=False, work=False, weekly_pct=5,
+                session_pct=3, weekly_reset_at=next_week, session_reset_at=next_week)
+    first, second = dict(base, id="first"), dict(base, id="second")
+    work = dict(base, id="work", work=True, work_weekly_cap=80, work_session_cap=65)
+    busy = {"first": 3}
+    cases = [
+        ([first, second], weekday, {}, "first"),
+        ([dict(first, weekly_pct=98), second], weekday, {}, "second"),
+        ([dict(first, session_pct=90), second], weekday, {}, "second"),
+        ([dict(first, weekly_pct=97.9, session_pct=89.9)], weekday, {}, "first"),
+        ([work, first], "2026-12-25T17:59:59+09:00", {}, "first"),
+        ([first, work], "2026-12-25T18:00:00+09:00", {}, "work"),
+        ([first, work], "2026-12-28T07:00:00+09:00", {}, "first"),
+        ([dict(work, session_pct=65)], "2026-12-27T12:00:00+09:00", {}, None),
+        ([first, dict(second, kind="api_key")], weekday, {}, "second"),
+        ([first, second], weekday, busy, "second"),
+        ([first], weekday, busy, "first"),
+        ([dict(first, relogin=True), dict(second, enabled=False)], weekday, {}, None),
+    ]
+    for rows, now, counts, expected in cases:
+        result = [pick("claude", {"accounts": rows}, {"running": counts, "blocked": {}}, [], now)
+                  for _ in range(2)]
+        if result != [expected, expected]:
+            raise AssertionError((expected, result))
+    print(len(cases))
+
+
+def quota_contract() -> None:
+    import tempfile
+    import uuid
+    from lane_quota import before, exhausted
+
+    session, user, reply = [str(uuid.uuid4()) for _ in range(3)]
+    start, at = "2026-12-24T00:00:00Z", "2026-12-24T00:00:10Z"
+    row = dict(id="first", kind="subscription", work=False, enabled=True, relogin=False,
+               weekly_pct=100, weekly_reset_at="2026-12-31T00:00:00Z")
+    common = dict(sessionId=session, isSidechain=False, timestamp=at)
+    asked = dict(common, type="user", uuid=user, message={"role": "user", "content": "one task"})
+    message = {"role": "assistant", "model": "<synthetic>",
+               "content": [{"type": "text", "text": "You've hit your weekly limit"}]}
+    answer = dict(common, type="assistant", uuid=reply, parentUuid=user, message=message,
+                  isApiErrorMessage=True, error="rate_limit", apiErrorStatus=429)
+    cases = [
+        (answer, row, True), (dict(answer, isSidechain=True), row, False),
+        (dict(answer, parentUuid=None), row, False), (dict(answer, error="authentication_error"), row, False),
+        (dict(answer, isApiErrorMessage=False), row, False),
+        (dict(answer, message={**message, "content": [{"type": "text", "text": "Too many requests"}]}), row, False),
+        (answer, dict(row, weekly_pct=97), False),
+    ]
+    with tempfile.TemporaryDirectory() as directory:
+        path = pathlib.Path(directory).resolve() / (session + ".jsonl")
+        for emitted, profile, expected in cases:
+            path.write_text("\n".join(map(json.dumps, (asked, emitted))) + "\n", encoding="utf-8")
+            if exhausted([path], {}, session, start, profile, at, now=at) != expected:
+                raise AssertionError("incorrect native quota classification")
+        if exhausted([path], before([path]), session, start, row, at, now=at):
+            raise AssertionError("an old native record was reused")
+    print(len(cases) + 1)
+
+
 def main() -> None:
+    if sys.argv[1:] == ["quota-contract"]:
+        quota_contract()
+        return
+    if sys.argv[1:] == ["account-contract"]:
+        account_contract()
+        return
     if len(sys.argv) > 1:
         host()
         return

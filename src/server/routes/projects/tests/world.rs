@@ -246,6 +246,112 @@ pub(super) fn thread() -> Value {
     json!({"agent": "lab-agent", "provider": "claude"})
 }
 
+pub(super) async fn actual_lane_finished(
+    world: &World,
+    run: &Value,
+    holds: impl Fn(&Value) -> bool,
+) -> Value {
+    let path = format!("/project-runs/{}", run["id"].as_str().unwrap());
+    let id = run["id"].as_str().unwrap().parse::<uuid::Uuid>().unwrap();
+    poll_within(
+        async || {
+            let run = world.site.get(&path).await["run"].clone();
+            if holds(&run) {
+                return Ok(run);
+            }
+            sqlx::query(
+                "UPDATE stage_runs SET check_after = NOW() WHERE id = $1 AND check_after > NOW()",
+            )
+            .bind(id)
+            .execute(&world.site.pool)
+            .await
+            .unwrap();
+            Err(run.to_string())
+        },
+        WAIT_CAP,
+        &path,
+    )
+    .await
+    .unwrap()
+}
+
+pub(super) async fn actual_lane_maker(
+    world: &World,
+    project: &str,
+    item: &str,
+    index: usize,
+) -> Value {
+    let path = format!("/projects/{project}/items/{item}");
+    let item = world.site.get(&path).await["item"].clone();
+    let made = |runs: &Value| {
+        let runs = runs.as_array().unwrap().iter().rev();
+        runs.filter(|run| run["item_uid"] == item["uid"] && run["stage_id"] == "make")
+            .nth(index)
+            .cloned()
+    };
+    let runs = world
+        .until("/project-runs", "runs", |runs| made(runs).is_some())
+        .await;
+    made(&runs).unwrap()
+}
+
+pub(super) fn actual_lane_kill(call: &Value, field: &str) {
+    let status = std::process::Command::new("kill")
+        .args(["-KILL", &call[field].as_u64().unwrap().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success(), "{call}");
+}
+
+pub(super) async fn registered_lanes() -> World {
+    let world = World::with(|source| {
+        let root =
+            std::path::PathBuf::from(source["workspaces"]["lab"]["tools_dir"].as_str().unwrap());
+        for (name, contents) in [
+            (
+                "lane_run.sh",
+                include_str!("../../../../../scripts/lane_run.sh"),
+            ),
+            (
+                "lane_session.py",
+                include_str!("../../../../../scripts/lane_session.py"),
+            ),
+            (
+                "lane_accounts.py",
+                include_str!("../../../../../scripts/lane_accounts.py"),
+            ),
+            (
+                "lane_quota.py",
+                include_str!("../../../../../scripts/lane_quota.py"),
+            ),
+        ] {
+            let path = root.join(name);
+            std::fs::write(&path, contents).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let argv = json!([
+            "lane_run.sh",
+            "mac",
+            root.join("worker.py"),
+            root.join("lane-state")
+        ]);
+        source["workspaces"]["lab"]["tools"]["lane"]["argv"] = argv;
+        let mut wsl = source["workspaces"]["lab"]["tools"]["lane"].clone();
+        wsl["argv"][1] = json!("wsl");
+        source["workspaces"]["lab"]["tools"]["lane-wsl"] = wsl;
+    })
+    .await;
+    for (mode, expected) in [("account-contract", "12\n"), ("quota-contract", "8\n")] {
+        let contract = std::process::Command::new(world.tools.path().join("worker.py"))
+            .arg(mode)
+            .output()
+            .unwrap();
+        assert!(contract.status.success(), "{contract:?}");
+        assert_eq!(contract.stdout, expected.as_bytes());
+    }
+    world
+}
+
 pub(super) fn headless() -> Value {
     json!({"lane": "lane", "provider": "claude", "model": "claude-opus-5-6", "effort": "max"})
 }
