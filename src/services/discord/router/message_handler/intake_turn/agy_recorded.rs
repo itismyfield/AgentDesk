@@ -1378,17 +1378,27 @@ mod tests {
                 assert_eq!(receipt.channel_id, source.logical_channel.to_string());
                 let details = terminal_details(&pool, &receipt, "fixture").await.unwrap();
                 let parts = details.answer.map(|a| (a.text, a.source, a.boundary));
-                let boundary = json!({"turn_id": turn_id,"result_event_index": 0});
+                let result_index = usize::from(said.len() > 1);
+                let boundary = json!({"turn_id": turn_id,"result_event_index": result_index});
                 let expected = ("recovered answer".into(), "agy_terminal_result", boundary);
                 assert_eq!(parts, Some(expected));
-                let model: Option<String> = sqlx::query_scalar(
-                    "SELECT events_json->0->>'model' FROM session_transcripts WHERE turn_id=$1",
+                let events: serde_json::Value = sqlx::query_scalar(
+                    "SELECT events_json FROM session_transcripts WHERE turn_id=$1",
                 )
                 .bind(&turn_id)
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-                assert_eq!(model.as_deref(), Some("agy-fixture"));
+                assert_eq!(events[result_index]["kind"], "result");
+                assert_eq!(events[result_index]["model"], "agy-fixture");
+                let tools: Vec<_> = events
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|event| event["kind"] == "tool_use")
+                    .map(|event| event["span_id"].as_str())
+                    .collect();
+                assert_eq!(tools, vec![Some("one"); result_index]);
             }
         };
         if completion_key.is_some() {

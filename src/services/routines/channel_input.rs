@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use poise::serenity_prelude::{AutoArchiveDuration, ChannelId, ChannelType, CreateThread};
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
 
@@ -58,26 +57,9 @@ pub(super) async fn deliver(
         claimed_input = true;
         result = json!({"agent_id":agent_id, "provider":provider, "delivery":"turn_start"});
         let channel = if thread {
-            let parent_id = ChannelId::new(parent);
-            let thread = parent_id
-                .create_thread(
-                    &*target.owner_http,
-                    CreateThread::new(claimed.name.chars().take(100).collect::<String>())
-                        .kind(ChannelType::PublicThread)
-                        .auto_archive_duration(AutoArchiveDuration::OneDay),
-                )
-                .await?;
-            if thread.parent_id != Some(parent_id)
-                || thread.kind != ChannelType::PublicThread
-                || thread.id == parent_id
-            {
-                bail!("routine thread does not match its parent and public type");
-            }
-            crate::services::channel_roles::config_projection::remember_thread_parent(
-                thread.id, parent_id,
-            );
-            result["input_thread_id"] = json!(thread.id.get().to_string());
-            thread.id.get()
+            let thread = target.open_thread(parent, &claimed.name).await?;
+            result["input_thread_id"] = json!(thread.to_string());
+            thread
         } else {
             parent
         };

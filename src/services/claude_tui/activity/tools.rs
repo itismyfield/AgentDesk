@@ -206,6 +206,7 @@ mod tests {
             continued: 0,
             progress: None,
             through: 200,
+            guard: Vec::new(),
             partial: Vec::new(),
             children: Default::default(),
         }

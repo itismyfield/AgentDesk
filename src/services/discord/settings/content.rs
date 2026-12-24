@@ -455,6 +455,7 @@ pub(in crate::services::discord) fn render_secretary_delegation(
     peers.retain(|agent| Some(agent.role_id.as_str()) != current_role_id);
     let values = Bindings::default()
         .value("agent.id", current_role_id.map(str::to_owned))
+        .value("channel.id", Some(channel_id.get().to_string()))
         .flag("has_peers", !peers.is_empty())
         .rows(
             "peers",
