@@ -1,0 +1,2 @@
+key: 8081-input-single-path-claude-input-signal
+| `input-single-path` Claude 입력 신호 (#8081) | `f14b651e98` → `3e6b0626f0` | 이전: 권한 창이나 질문 창이 떠 있으면 화면을 읽고 글을 막아, 아무도 답하지 않으면 `EveryInputEnds`와 `ComposerGetsInput` 위반 | `SessionStart` 훅과 대화 기록만으로 판정. 16개 설정 모두 기대와 같음. 지운 `HerdrInputHold`의 규칙 중 화면과 상관없는 것도 이어받음. [결과와 진입점 전수표](input-single-path/claude-input-signal.report.md), [그림](input-single-path/claude-input-signal.chart.mmd) |

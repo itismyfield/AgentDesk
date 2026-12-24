@@ -91,23 +91,11 @@ impl ClearRig {
         );
     }
     fn run(&self, native: &str, sent: &Cell<usize>) -> InputRun {
-        composer::when_idle(
-            true,
-            &self.rig.session,
-            &self.path(native),
-            || {
-                Some(
-                    include_str!("../../../../tests/fixtures/tui_input/claude-2.1.293-idle.txt")
-                        .into(),
-                )
-            },
-            None,
-            || {
-                assert!(!self.path(native).exists());
-                sent.set(sent.get() + 1);
-                InputRun::Applied
-            },
-        )
+        composer::when_idle(&self.rig.session, &self.path(native), None, || {
+            assert!(!self.path(native).exists());
+            sent.set(sent.get() + 1);
+            InputRun::Applied
+        })
     }
 }
 impl Drop for ClearRig {

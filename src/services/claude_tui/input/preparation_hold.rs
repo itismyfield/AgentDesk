@@ -12,8 +12,6 @@ pub struct PreparationHold {
     pub reason: &'static str,
     pub phase: EffectPhase,
     pub(crate) detail: String,
-    /// A modal refused the pane at the capture before any key; legacy callers read the reason.
-    pub modal: bool,
     /// The readiness wait ended idle with nothing in flight: no look clears it, and its kind says
     /// whether the input is retained or refused for good.
     pub unproven: Option<crate::services::claude_tui::readiness::Unproven>,
@@ -29,7 +27,6 @@ impl PreparationHold {
             reason,
             phase: EffectPhase::BeforePayload,
             detail,
-            modal: false,
             unproven: None,
         }
     }

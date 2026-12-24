@@ -313,7 +313,6 @@ DIALOG = ("Approval required\r\n› 1. Yes\r\n  2. No\r\n\r\n  gpt-5.5 · Fast o
           if PROVIDER == "codex" else "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel")
 
 ASKS = "[ ! ] Action Required | "
-EFFORT = "  Effort   low ─ medium ─ [high] ─ xhigh ─ max\r\n\r\n  ←/→ to adjust · Enter to confirm · Esc to cancel"
 
 def read_frame(raw):
     bracket = False
@@ -321,6 +320,9 @@ def read_frame(raw):
         chunk = os.read(0, 1)
         if not chunk:
             raise RuntimeError("T14 stdin ended before its three real inputs")
+        if chunk == b"\x15" and not bracket:
+            raw.clear()
+            continue
         raw.extend(chunk)
         if raw.endswith(b"\x1b[200~"):
             bracket = True
@@ -366,11 +368,6 @@ def background_turn(options):
     message("assistant", "working9884")
     ready("✻ Working… (esc to interrupt)")
     atomic(CASE / "streaming.json", {"turn": turn})
-    if options.get("modal"):
-        os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
-        atomic(CASE / "blocked.json", {"turn": turn})
-        wait_dialog_release(CASE / "release")
-        ready("✻ Working… (esc to interrupt)")
     frame = bytearray()
     while not (CASE / "finish-background").exists():
         if not select.select([0], [], [], 0.025)[0]:
@@ -504,9 +501,8 @@ def run(events):
         elif kind == "stream":
             append(source, stamped(stream_row(event["stream"])))
             modal = event.get("modal")
-            screen = EFFORT if modal == "effort" else DIALOG
-            title(ASKS if modal and screen is DIALOG else "")
-            os.write(1, ("\x1b[2J\x1b[H" + event["stream"] + ("\r\n" + screen if modal else "")).encode())
+            title(ASKS if modal else "")
+            os.write(1, ("\x1b[2J\x1b[H" + event["stream"] + ("\r\n" + DIALOG if modal else "")).encode())
             if modal:
                 atomic(CASE / "blocked.json", {"turn": turn})
             atomic(CASE / "streaming.json", {"turn": turn})

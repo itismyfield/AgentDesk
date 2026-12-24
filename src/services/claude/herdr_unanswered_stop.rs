@@ -119,12 +119,6 @@ pub fn settles(state: &HerdrInterruptState, transcript: &str, start: u64, read_t
         && read(&mut file, submitted_at, read_to).is_some_and(|turn| turn.start == start)
 }
 
-/// Text as the composer shows it back: line endings and trailing blanks never decide a match.
-pub fn normalized(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
-    lines.join("\n").trim_matches('\n').to_owned()
-}
-
 /// A stop admission settled: the transcript file's (dev, ino), the settled range's end and the
 /// stopped turn's own prompt, the input Claude puts back in the composer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -416,15 +410,6 @@ mod tests {
         );
         let wait = &crate::services::claude::herdr_turn::composer::READY_WAIT_FOR_TESTS;
         wait.with(|budget| budget.set(Some(Duration::from_millis(500))));
-        let border = "─".repeat(52);
-        let empty = format!(
-            "\n\n{border}\n❯ \n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
-        );
-        rig.answer(
-            "pane.read",
-            json!({"type":"pane_read", "read":{"pane_id":PANE, "source":"recent_unwrapped",
-                "text":empty, "revision":1, "truncated":false}}),
-        );
         let plan = [
             TuiInputAction::PasteBuffer("input".into()),
             TuiInputAction::Enter,
@@ -436,7 +421,7 @@ mod tests {
         append(&path, &[reply.clone(), end.clone()]);
         // The stopped turn's own input took the composer and left only its prompt behind.
         assert_eq!(
-            run_ready(true, logical, &path, &target, &plan, None),
+            run_ready(logical, &path, &target, &plan, None),
             InputRun::Applied
         );
         let prompt = json!({"type":"user","message":{"role":"user","content":"[User: a] 멈춰"}});
@@ -465,7 +450,7 @@ mod tests {
         assert!(crate::services::claude_tui::readiness::observe(logical, Some(&path)).is_some());
         let sends = rig.sends().len();
         assert_eq!(
-            run_ready(true, logical, &path, &target, &plan, None),
+            run_ready(logical, &path, &target, &plan, None),
             InputRun::Applied
         );
         assert_eq!(rig.sends().len(), sends + 2, "the first input goes in");
@@ -479,7 +464,7 @@ mod tests {
         );
         append(&path, &[reply, end]);
         assert_eq!(
-            run_ready(true, logical, &path, &target, &plan, None),
+            run_ready(logical, &path, &target, &plan, None),
             InputRun::Applied
         );
         assert_eq!(rig.sends().len(), sends + 4, "the second input goes in");
@@ -552,117 +537,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unread_pane_after_a_settled_stop_never_holds_the_next_input() {
-        use crate::services::claude_tui::busy_inject::Screen;
-        let read = |text: &str| {
-            serde_json::json!({"type":"pane_read", "read":{"pane_id":PANE,
-                "source":"recent_unwrapped", "text":text, "revision":1, "truncated":false}})
-        };
-        let border = "─".repeat(52);
-        let stashed = format!(
-            "\n\n{border}\n❯ 사람 초안 B\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  › stashed (ctrl+s to restore)"
-        );
-        let cases = [
-            ("none", serde_json::json!({"type":"ok"})),
-            ("garbled", read("unparseable pane without prompt or border")),
-            ("confirm", read("earlier output\n  Press Enter to confirm")),
-            ("stashed", read(&stashed)),
-        ];
-        for (case, pane) in cases {
-            let (screen, run, keys) = after_settled_stop(case, pane);
-            assert_eq!(
-                (screen, run, keys),
-                (Screen::Ready, InputRun::Applied, 2),
-                "{case}"
-            );
-        }
-    }
-
-    /// Once a stop settled and the pane answers `pane`: a held input's recheck, then the next
-    /// input's run, and the keys both sent.
-    fn after_settled_stop(
-        case: &str,
-        pane: serde_json::Value,
-    ) -> (
-        crate::services::claude_tui::busy_inject::Screen,
-        InputRun,
-        usize,
-    ) {
-        use serde_json::json;
-        use std::os::unix::fs::MetadataExt;
-        let root = tempfile::tempdir().unwrap();
-        let _root = crate::config::set_agentdesk_root_for_test(root.path());
-        let rig = HerdrRig::start();
-        let _registry = rig.registry_on_this_thread();
-        let context = rig.context(NONCE);
-        rig.run_provider(&context, false);
-        let logical = &format!("unanswered-stop-unread-{case}");
-        std::fs::write(session_temp_path(logical, "host_kind"), "herdr").unwrap();
-        let target = bound_target(&rig, logical);
-        let _admission = crate::services::herdr_admission::force_for_test(
-            crate::services::herdr_admission::Admission::new(
-                true,
-                Some(root.path().join("no-stop")),
-            ),
-        );
-        let wait = &crate::services::claude::herdr_turn::composer::READY_WAIT_FOR_TESTS;
-        wait.with(|budget| budget.set(Some(Duration::from_millis(500))));
-        let border = "─".repeat(52);
-        let screen = |input: &str| {
-            let text = format!(
-                "\n\n{border}\n❯ {input}\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
-            );
-            json!({"type":"pane_read", "read":{"pane_id":PANE, "source":"recent_unwrapped",
-                "text":text, "revision":1, "truncated":false}})
-        };
-        rig.answer("pane.read", screen(""));
-        let plan = [
-            TuiInputAction::PasteBuffer("input".into()),
-            TuiInputAction::Enter,
-        ];
-        let path = root.path().join(format!("unread-{case}.jsonl"));
-        crate::services::claude_tui::readiness::test_support::pre_source(logical, &path);
-        append(
-            &path,
-            &[
-                json!({"type":"assistant","message":{"content":"done"}}),
-                json!({"type":"system","subtype":"turn_duration"}),
-            ],
-        );
-        assert_eq!(
-            run_ready(true, logical, &path, &target, &plan, None),
-            InputRun::Applied
-        );
-        let sent = "[User: a] 멈춰";
-        append(
-            &path,
-            &[
-                json!({"type":"user","message":{"role":"user","content":sent}}),
-                json!({"type":"system","subtype":"api_request"}),
-            ],
-        );
-        let meta = std::fs::metadata(&path).unwrap();
-        record_settled(
-            &path,
-            (meta.dev(), meta.ino()),
-            meta.len(),
-            Some(sent.into()),
-        );
-        settled_map().clear();
-
-        let sends = rig.sends().len();
-        rig.answer("pane.read", pane);
-        let recheck = crate::services::claude::herdr_turn::first_input::held_input_screen(
-            true, logical, &target, false, false, NONCE, &path,
-        );
-        let run = run_ready(true, logical, &path, &target, &plan, None);
-        wait.with(|budget| budget.set(None));
-        (recheck, run, rig.sends().len() - sends)
-    }
-
-    /// A settled stop whose own prompt is still in the composer, as when the cleanup could not read
-    /// the pane, does not hold the next input: that exact text is cleared and the input goes in.
-    #[test]
     fn the_next_input_clears_a_settled_stops_own_prompt_left_in_the_composer() {
         use serde_json::json;
         use std::os::unix::fs::MetadataExt;
@@ -683,15 +557,6 @@ mod tests {
         );
         let wait = &crate::services::claude::herdr_turn::composer::READY_WAIT_FOR_TESTS;
         wait.with(|budget| budget.set(Some(Duration::from_millis(500))));
-        let border = "─".repeat(52);
-        let screen = |input: &str| {
-            let text = format!(
-                "\n\n{border}\n❯ {input}\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
-            );
-            json!({"type":"pane_read", "read":{"pane_id":PANE, "source":"recent_unwrapped",
-                "text":text, "revision":1, "truncated":false}})
-        };
-        rig.answer("pane.read", screen(""));
         let plan = [
             TuiInputAction::PasteBuffer("input".into()),
             TuiInputAction::Enter,
@@ -706,7 +571,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            run_ready(true, logical, &path, &target, &plan, None),
+            run_ready(logical, &path, &target, &plan, None),
             InputRun::Applied
         );
         let sent = "[User: a] 멈춰";
@@ -726,44 +591,28 @@ mod tests {
         );
         settled_map().clear();
 
-        // An unreadable pane gets no Backspace.
         let sends = rig.sends().len();
-        rig.answer("pane.read", json!({"type":"ok"}));
-        use crate::services::claude::herdr_stop_restored::{self as restored, Restored};
-        assert_eq!(
-            restored::clear_settled(&path, &restored::pane(&target)),
-            Some(Restored::Unread)
-        );
-        assert_eq!(rig.sends().len(), sends, "no Backspace on an unread pane");
-        // A cancelled input neither reads the pane nor clears it.
-        rig.answer("pane.read", screen(sent));
         let cancel = crate::services::provider::CancelToken::new();
         cancel
             .cancelled
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        let reads = |rig: &HerdrRig| {
-            let requests = rig.requests();
-            requests
-                .iter()
-                .filter(|request| request["method"] == "pane.read")
-                .count()
-        };
-        let before = reads(&rig);
         assert!(matches!(
-            run_ready(true, logical, &path, &target, &plan, Some(&cancel)),
+            run_ready(logical, &path, &target, &plan, Some(&cancel)),
             InputRun::Cancelled { .. }
         ));
-        assert_eq!((reads(&rig), rig.sends().len()), (before, sends));
+        assert_eq!(rig.sends().len(), sends);
 
-        rig.answer_after_send("pane.read", screen(""));
         assert_eq!(
-            run_ready(true, logical, &path, &target, &plan, None),
+            run_ready(logical, &path, &target, &plan, None),
             InputRun::Applied
         );
-        assert_eq!(
-            rig.sends().len(),
-            sends + 3,
-            "the left prompt is cleared, then the input goes in"
+        let written = rig.sends().split_off(sends);
+        assert_eq!(written.len(), 3, "{written:?}");
+        assert_eq!(written[0]["keys"], json!(vec!["ctrl+u"; 64]));
+        assert!(
+            rig.requests()
+                .iter()
+                .all(|request| request["method"] != "pane.read")
         );
         wait.with(|budget| budget.set(None));
     }
@@ -841,21 +690,12 @@ mod tests {
         );
         let wait = &crate::services::claude::herdr_turn::composer::READY_WAIT_FOR_TESTS;
         wait.with(|budget| budget.set(Some(Duration::from_millis(500))));
-        let border = "─".repeat(52);
-        let empty = format!(
-            "\n\n{border}\n❯ \n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
-        );
-        rig.answer(
-            "pane.read",
-            json!({"type":"pane_read", "read":{"pane_id":PANE, "source":"recent_unwrapped",
-                "text":empty, "revision":1, "truncated":false}}),
-        );
         let plan = [
             TuiInputAction::PasteBuffer("input".into()),
             TuiInputAction::Enter,
         ];
         assert_eq!(
-            run_ready(true, &logical, &path, &target, &plan, None),
+            run_ready(&logical, &path, &target, &plan, None),
             InputRun::Applied
         );
         let prompt = json!({"type":"user","message":{"role":"user","content":"[User: a] 멈춰"}});
@@ -875,11 +715,11 @@ mod tests {
 
         let sends = rig.sends().len();
         assert_eq!(
-            run_ready(true, &logical, &path, &target, &plan, None),
+            run_ready(&logical, &path, &target, &plan, None),
             InputRun::Applied,
             "the first input after the stop"
         );
-        assert_eq!(rig.sends().len(), sends + 2);
+        assert_eq!(rig.sends().len(), sends + 3);
         rows(&[prompt]);
         hook(
             HookEventKind::UserPromptSubmit,
@@ -887,11 +727,11 @@ mod tests {
         );
         rows(&[reply, end]);
         assert_eq!(
-            run_ready(true, &logical, &path, &target, &plan, None),
+            run_ready(&logical, &path, &target, &plan, None),
             InputRun::Applied,
             "the second input after the stop"
         );
-        assert_eq!(rig.sends().len(), sends + 4);
+        assert_eq!(rig.sends().len(), sends + 5);
         wait.with(|budget| budget.set(None));
         tui_prompt_dedupe::clear_tmux_runtime_binding(&logical);
     }

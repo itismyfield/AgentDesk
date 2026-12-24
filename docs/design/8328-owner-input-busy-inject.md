@@ -19,6 +19,10 @@ flowchart LR
     IdleGate -->|아니요| Close["입력창 확인 없이 워크스페이스 종료"]
 ```
 
+## #8081 적용 기준 (2026-12-24)
+
+Claude와 Codex 입력은 화면을 읽지 않는다. Claude는 권한 창이나 질문 창이 떠 있어도 바로 넣고, 들어갔는지는 transcript로만 확인한다. Claude의 `/compact`·`/effort`·`/fast`는 입력창을 먼저 비운다. Codex는 승인 창일 때만 보류하며, 훅과 창 제목으로 안다. 위 그림의 모달 확인과 아래 본문에서 화면을 읽어 보류하는 부분(H2, 모달 보류의 probe)은 이력이다. 지금 규칙은 [Claude 입력 신호](../statecharts/input-single-path/claude-input-signal.report.md)와 [Codex 입력 신호](../statecharts/input-single-path/codex-input-signal.report.md)에 있다.
+
 - 기준 코드: `origin/main` = `82702fe252`. 브랜치는 `wt/i8328-design`이다(w1 `cafed27b40`, w2 `1113953fa4`, w3 `9b934cfcb8`, w4 `c603bfb08c` 위에 이어서).
 - 결정 출처:
   - 사용자 결정 busy-inject-step0-1126 a (13:01)

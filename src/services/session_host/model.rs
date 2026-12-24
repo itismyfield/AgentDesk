@@ -50,12 +50,6 @@ pub enum HostKey {
     Enter,
     Escape,
     CtrlU,
-    CtrlE,
-    Left,
-    Right,
-    Up,
-    Down,
-    Backspace,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

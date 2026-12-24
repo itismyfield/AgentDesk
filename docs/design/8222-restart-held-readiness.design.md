@@ -2,6 +2,10 @@
 
 설계 레그만의 제안이다. 제품 코드·운영 상태는 변경하지 않았다. 정본은 [#8222 본문](https://github.com/itismyfield/AgentDesk/issues/8222)이며, 아래 모든 제품 좌표는 조사 기준 main `8e80f9b06ad039a8817641773c5fa1ce2e2d4119`다. #8214와 #8217(1118a)이 모두 포함된다. 구현은 독립 pro 설계 리뷰 뒤 시작한다.
 
+## #8081 적용 기준 (2026-12-24)
+
+입력 전 화면 판독이 없어졌다. E17의 화면 조건, E22의 `draft`·`pane-unreadable` 거절 사유, §7의 화면 busy guard와 LateBlind 경계는 이력이다. 복원은 transcript의 끝(E15)과 source·예약 검사로만 정하고, 사람이 입력창에 쓰던 글은 막는 조건이 아니다. 모델 `HerdrBusyReobserve`에서도 `screen`을 `idle`로 바꾸고 `pane-unreadable` 설정을 뺐다.
+
 ## 1. 원인과 이미 충족된 계약
 
 `Context::read` → `idle_ready`의 일반 `readiness::observe`가 None → running observer Unknown → Held → `owned_busy::early`의 defer → 같은 probe Unknown → `held_watch` Keep 순환이다. prepare도 `composer::when_idle`도 시작하지 않으므로 #8217의 유한 창은 작동하지 않는다. 증거 없는 상태에서 원본이 대기열 앞에 있다는 사실만으로는 전달도 정산도 일어나지 않는다.
@@ -32,9 +36,9 @@
 | E07 managed running 재진입 | 같은 파일 `:9`–`:49`, `:304`–`:323` | Busy는 종전 경로. Held는 같은 typed 정책. 다른 row/attempt를 정산할 권한 없음 |
 | E08 probe와 watcher | `host_input/busy.rs:192`–`:199`; `src/services/discord/queue_io/input_owner/held_watch.rs:15`, `:62`–`:66`, `:95`–`:147` | Unknown/Blocked는 read-only Keep; 정확한 front의 deadline에는 owner 정산 요청. `age=0..5`, `phase=waking`; generic arm은 유지 |
 | E09 front·watch 세대와 소유권 | `owned_busy.rs:350`–`:380`; `held_watch.rs:124`–`:140`; `src/services/turn_orchestrator/queued_head/v2.rs:445`, `:510` | probe 전후 및 actor commit에서 QueueIdentity/세대 일치. `front/generation=1..2`, `owned/gate` boolean |
-| E10 Idle drive와 composer | `input_owner/drive.rs:97`–`:115`, `:174`; `src/services/claude/herdr_turn/composer.rs:137`–`:205` | wake는 전송권 아님. driver가 재관측·예약·current·first-key gate. `phase=reserved,sent,done`; `keys=0..1` |
+| E10 Idle drive와 composer | `input_owner/drive.rs:97`–`:115`, `:174`; [당시 composer L137–L205](https://github.com/itismyfield/AgentDesk/blob/8e80f9b06ad039a8817641773c5fa1ce2e2d4119/src/services/claude/herdr_turn/composer.rs#L137-L205) | wake는 전송권 아님. driver가 재관측·예약·current·first-key gate. `phase=reserved,sent,done`; `keys=0..1` |
 | E11 prepare 안의 대기와 거절 | `readiness/watched.rs:54`–`:127`; `input_owner/effect.rs:109`–`:135` | #8217 재평가를 보존. typed 원본 deadline이 있으면 재대기로 연장하지 않음. `refusals=0..1`, `reason`은 아래 거절 사유 |
-| E12 Cancel·clear·큐 삭제 | `v2/clear.rs:230`–`:234`; `owned_busy.rs:350`; `composer.rs:204` | 같은 actor gate에서 취소/기존 정산이 이기면 늦은 probe/deadline은 no-op. `gate=false`, `owned=false` |
+| E12 Cancel·clear·큐 삭제 | `v2/clear.rs:230`–`:234`; `owned_busy.rs:350`; [당시 composer L204](https://github.com/itismyfield/AgentDesk/blob/8e80f9b06ad039a8817641773c5fa1ce2e2d4119/src/services/claude/herdr_turn/composer.rs#L204) | 같은 actor gate에서 취소/기존 정산이 이기면 늦은 probe/deadline은 no-op. `gate=false`, `owned=false` |
 | E13 Terminate·pane 소멸 | `src/services/discord/herdr_terminate.rs:534`, `:603`, `:664`; `busy/herdr.rs:234` | 기존 termination fence와 종료 권한만 사용. 새 close/kill 없음. 미시작 front가 남으면 사유 정산; 이전 실행 증거로 새 pane 전달 금지 |
 | E14 `/stop`·first-key 경쟁 | `src/services/turn_orchestrator/herdr_user_stop.rs:55`; `src/services/provider/herdr_before_start.rs:115`; `src/services/claude_tui/owner_input.rs:114`, `:121` | stop 의도와 cancel은 다름. 기존 gate 소유자가 정산. keyed/possibly-sent이면 새 최종 미전송 대상 제외 |
 | E15 prompt·tool·Stop continuation | `src/services/tui_turn_state/claude_meta.rs:50`, `:76`; `readiness/evidence.rs:136`, `:184`; `readiness/mod.rs:185`, `:611`–`:636` | 복원 불가. `turn=prompt,tool,stop-context`, `fence=true` |
@@ -43,7 +47,7 @@
 | E18 복구 대기열 재생 | `src/services/discord/runtime_bootstrap/queued_recovery.rs:48`–`:52`; `input_owner/recovery.rs:15`–`:38` | 원본 deadline·refusal 복원 후 drive. body 재큐 0. `replayed` boolean |
 | E19 안내·영수증·중복 억제 | `v2/refused.rs:21`, `:44`; `input_owner/notice.rs:35`–`:99`; `src/services/discord/queue_io/retained_notice.rs:18`–`:57` | 사유·fingerprint·안내만 남기고 origin 실패 정산. `phase=refused,explained`, `notices/requeues/busyKeys=0..1` |
 | E20 probe의 읽기 가용성·교체 관측 | E02/E03/E08의 `busy/herdr.rs:233`, `:324`; `held_watch.rs:118`–`:127` | `visible/changed` boolean은 첫 Unknown 뒤 증거 가용/한 번 source 교체의 모델 projection. 새로운 운영 플래그 아님 |
-| E21 driver의 증명 소비 시점 | E10의 `readiness/mod.rs:355`, `:412`; `composer.rs:173`–`:193`; 1116h `claude_meta.rs:110` | `reserved/keyValid/fallbackIdle` boolean은 예약 여부/키 시점 유효성/running fallback의 Idle 생성 여부. `proof`도 boolean(E01) |
+| E21 driver의 증명 소비 시점 | E10의 `readiness/mod.rs:355`, `:412`; [당시 composer L173–L193](https://github.com/itismyfield/AgentDesk/blob/8e80f9b06ad039a8817641773c5fa1ce2e2d4119/src/services/claude/herdr_turn/composer.rs#L173-L193); 1116h `claude_meta.rs:110` | `reserved/keyValid/fallbackIdle` boolean은 예약 여부/키 시점 유효성/running fallback의 Idle 생성 여부. `proof`도 boolean(E01) |
 | E22 거절 사유의 모델 범위 | E03/E12–E19의 실패 분류와 `v2/refused.rs:17`, `:47` | `reason`은 `none` 또는 fixture 조건명: `reply,lost-start,nonce,native,inode,prompt,tool,stop-context,pending,compact,continuation,missing,legacy,new-incarnation,old-reply,draft,pane-unreadable,race,replay,cancel,clear,terminate,stop`. 실제 제품 문자열은 §5.3으로 매핑하며 모델은 비어 있지 않은 사유와 안내 1개를 검사 |
 
 `readiness/…` 단축 경로는 `src/services/claude_tui/readiness/…`, `host_input/…`는 `src/services/claude_tui/host_input/…`, `input_owner/…`는 `src/services/discord/queue_io/input_owner/…`, `v2/…`는 `src/services/turn_orchestrator/queued_head/v2/…`, `owned_busy.rs`는 E05의 경로다. 모델에서 `done`은 전달 1회, `explained`는 미전송 정산+사유 안내 1회다. 중간 `sent`/실제 provider receipt 지연은 기존 모델이 맡고 새 refinement는 전달 완료를 `done` 한 단계로 접는다.
@@ -170,7 +174,7 @@ owner가 (namespace, QueueIdentity, original members, queued_generation)에 붙�
 | 옛 형식 복원 | pin/native/timestamp 없는 기록으로 readiness 추측하지 않음. old snapshot field 누락은 first hold 한 번만 부여하고 after-refusal replay는 안내만. 기존 body 있는 retained 경로와 새 body-free 거절을 구분 |
 | 문서로만 선언한 가드 | nonce/native/inode·Stop suffix·pre-key owner gate의 실제 production caller와 부정 PG 시험을 S1–S3 수용 조건에 각각 연결. 가짜 NotSentProof 생성 금지 |
 | 잘못된 0/PASS | TLC 비어 있는 선택·syntax error·timeout은 실패. expected.tsv checker로 safety와 각 liveness를 따로 검사. PG는 실제 실행 수·outbox record 수·payload 키 수를 확인하고 skip을 PASS로 세지 않음 |
-| 기존 미보고 키 창 | transcript와 화면이 모두 아직 새 Enter/continuation을 숨기는 순간은 main도 식별하지 못함. `restart-idle-readiness.design.md` §9 및 `composer.rs:170`–`:193`의 기존 check-to-key 창. 새 authority/kill/cleanup으로 덮지 않으며 새 복원의 screen/Stop guard를 반드시 유지 |
+| 기존 미보고 키 창 | transcript와 화면이 모두 아직 새 Enter/continuation을 숨기는 순간은 main도 식별하지 못함. `restart-idle-readiness.design.md` §9 및 [당시 composer L170–L193](https://github.com/itismyfield/AgentDesk/blob/8e80f9b06ad039a8817641773c5fa1ce2e2d4119/src/services/claude/herdr_turn/composer.rs#L170-L193)의 기존 check-to-key 창. 새 authority/kill/cleanup으로 덮지 않으며 새 복원의 screen/Stop guard를 반드시 유지 |
 | Stop persistence 누락 | ledger latch가 재시작으로 사라지고 추가 context도 transcript에 아직 없으면 파일만으로 그 부재를 증명할 수 없음. 화면 busy guard가 기존 방어다. fixture의 화면까지 거짓 idle인 경우는 기존 LateBlind 위험이며 이 설계의 안전성 가정 밖. 독립 pro는 이 제한을 명시적으로 평가 |
 
 ## 8. 구현 뒤 운영 수용 (이번 레그 미실행)
