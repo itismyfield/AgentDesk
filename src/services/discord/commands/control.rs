@@ -25,11 +25,6 @@ pub(in crate::services::discord) use clear_report::ClearReport;
 mod managed_reset;
 #[cfg(all(test, unix))]
 mod model_catalog_observation_tests;
-#[cfg(all(test, unix))]
-use managed_reset::VERIFIED_CODEX_RESET_REFUSAL;
-pub(in crate::services::discord) use managed_reset::verified_codex_reset_refusal;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use managed_reset::verified_codex_reset_refusal_for_target;
 pub(crate) mod native;
 use super::config::{
     clear_fast_mode_reset_pending_for_provider, fast_mode_reset_entry_matches_provider,
@@ -81,9 +76,6 @@ fn build_fallback_session_key_for_clear(
 mod clear_wait_tests;
 #[cfg(test)]
 pub(in crate::services::discord) mod codex_clear_relaunch_tests;
-#[cfg(test)]
-#[cfg(unix)]
-mod codex_verified_clear_tests;
 
 #[allow(clippy::too_many_arguments)]
 mod provider_reset;

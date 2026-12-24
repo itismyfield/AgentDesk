@@ -106,10 +106,6 @@
    {"file": "src/services/tui_o/cutover/intake_route/input.rs", "item": "static PROBE", "cfg": "test"},
    {"file": "src/services/tui_o/cutover/intake_route/input.rs", "item": "struct ProbeGuard", "cfg": "test"}
   ]},
-  {"name": "CodexProvenance", "class": "A", "why": "step-e errors: src/services/tui_o/store/codex_provenance/mutation.rs:309 E0422; src/services/tui_o/store/codex_provenance/mutation.rs:310 E0425", "items": [
-   {"file": "src/services/tui_o/store/codex_provenance/mutation.rs", "item": "impl ChannelStore > fn init_codex_provenance", "cfg": "test"},
-   {"file": "src/services/tui_o/store/codex_provenance/mutation.rs", "item": "use super::{CodexProvenance, SCHEMA}", "cfg": "test"}
-  ]},
   {"name": "EVENTS", "class": "A", "why": "step-e errors: src/services/tui_o/writer/boot.rs:242 E0425; src/services/tui_o/writer/boot.rs:246 E0425; src/services/tui_o/writer/boot.rs:247 E0425", "items": [
    {"file": "src/services/tui_o/writer/boot.rs", "item": "fn capture", "cfg": "test"},
    {"file": "src/services/tui_o/writer/boot.rs", "item": "fn events", "cfg": "test"},
@@ -201,10 +197,6 @@
    {"file": "src/services/tui_o/repost/provenance.rs", "item": "struct ProvenanceLog > field fail_after", "cfg": "test"},
    {"file": "src/services/tui_o/repost/runner.rs", "item": "impl ChannelTurn", "cfg": "test"}
   ]},
-  {"name": "change_codex_provenance", "class": "A", "why": "step-e errors: src/services/tui_o/store/codex_provenance/mutation.rs:328 E0599", "items": [
-   {"file": "src/services/tui_o/store/codex_provenance/mutation.rs", "item": "impl ChannelStore > fn change_codex_provenance", "cfg": "test"},
-   {"file": "src/services/tui_o/store/codex_provenance/mutation.rs", "item": "impl ChannelStore > fn persist_codex_span", "cfg": "test"}
-  ]},
   {"name": "keep", "class": "A", "why": "step-e errors: src/services/tui_o/writer/host.rs:501 E0609", "items": [
    {"file": "src/services/tui_o/writer/host.rs", "item": "impl ManagedWriterHandle > fn keep_reservation", "cfg": "test"},
    {"file": "src/services/tui_o/writer/host.rs", "item": "struct ManagedWriterHandle > field keep", "cfg": "test"}
@@ -231,10 +223,6 @@
   {"name": "login_test_support", "class": "A", "why": "step-e errors: src/config/test_instance/environment.rs:920 E0433", "items": [
    {"file": "src/config/test_instance.rs", "item": "mod login_test_support", "cfg": "all(test, unix)"},
    {"file": "src/config/test_instance/environment.rs", "item": "fn login_fixture_for_tests", "cfg": "all(test, unix)"}
-  ]},
-  {"name": "valid", "class": "A", "why": "step-e errors: src/services/tui_o/store/codex_provenance/mutation.rs:363 E0425", "items": [
-   {"file": "src/services/tui_o/store/codex_provenance/mutation.rs", "item": "impl ChannelStore > fn change_codex_provenance", "cfg": "test"},
-   {"file": "src/services/tui_o/store/codex_provenance/mutation.rs", "item": "use super::valid", "cfg": "test"}
   ]},
   {"name": "stream_queue:test_delay instrumentation", "class": "A", "why": "step-e it2: test_delay.rs:56-109 E0609 Gate.changed, State.published/received; producers counted by channel/clone/send/Drop", "items": [
    {"file": "src/services/process/stream_child/stream_queue.rs", "item": "struct State > field published", "cfg": "all(test, unix)"},
