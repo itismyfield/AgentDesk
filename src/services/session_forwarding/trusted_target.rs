@@ -70,6 +70,7 @@ impl TrustedTargetError {
 pub struct TrustedForwardTarget {
     owner_instance_id: String,
     origin: Url,
+    pinned: Vec<SocketAddr>,
     client: reqwest::Client,
 }
 
@@ -95,6 +96,12 @@ impl Eq for TrustedForwardTarget {}
 impl TrustedForwardTarget {
     pub(crate) fn owner_instance_id(&self) -> &str {
         &self.owner_instance_id
+    }
+
+    pub(super) fn is_pinned_to(&self, peer: IpAddr) -> bool {
+        self.pinned
+            .iter()
+            .any(|address| address.ip().to_canonical() == peer.to_canonical())
     }
 
     pub(crate) fn request(
@@ -140,6 +147,7 @@ impl TrustedForwardTarget {
         Ok(Self {
             owner_instance_id: owner_instance_id.to_string(),
             origin,
+            pinned: Vec::new(),
             client,
         })
     }
@@ -235,6 +243,7 @@ async fn build_trusted_target_with_resolver(
     Ok(TrustedForwardTarget {
         owner_instance_id: owner_instance_id.to_string(),
         origin: configured,
+        pinned,
         client,
     })
 }

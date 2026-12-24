@@ -4,6 +4,7 @@ use uuid::Uuid;
 use super::{ACTOR, Engine, Question, agent, end, work};
 use crate::config::Config;
 use crate::db::decisions::discussion::{Ending, end_if_decided};
+use crate::db::projects::Project;
 use crate::db::projects::runs::{self, Open};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::decision_options;
@@ -17,9 +18,9 @@ const IMAGES: usize = 4;
 const IMAGE_BYTES: usize = 2 << 20;
 const ALERT_EVERY_S: i64 = 24 * 60 * 60;
 
-fn asker<'a>(config: &'a Config, open: &'a Open) -> &'a str {
-    let workspace = config.workspaces.get(&open.project.workspace_id);
-    let own = open.project.decision_agent.as_deref();
+pub(super) fn asker<'a>(config: &'a Config, project: &'a Project) -> &'a str {
+    let workspace = config.workspaces.get(&project.workspace_id);
+    let own = project.decision_agent.as_deref();
     own.or(workspace.map(|by| &*by.decision_agent))
         .unwrap_or_default()
 }
@@ -84,7 +85,7 @@ impl Engine {
 
     async fn ask(&self, config: &Config, open: &Open, run: &Run) -> Result<()> {
         let ask = run.input.ask.clone().unwrap_or_default();
-        let agent_id = asker(config, open).to_owned();
+        let agent_id = asker(config, &open.project).to_owned();
         let (_, channel_id) = agent::parent_of(&self.pool, &agent_id, None).await?;
         let title = work::title(open, run);
         let mut reasons = work::reasons(&open.case, run);
@@ -130,7 +131,7 @@ impl Engine {
     pub(super) async fn alert(&self, config: &Config, open: &Open, about: &str, text: &str) {
         let item = &open.item;
         tracing::error!(project = %item.project_id, item = %item.id, about, "{text}");
-        let target = agent::parent_of(&self.pool, asker(config, open), None).await;
+        let target = agent::parent_of(&self.pool, asker(config, &open.project), None).await;
         let Ok((_, channel)) = target else {
             return;
         };
