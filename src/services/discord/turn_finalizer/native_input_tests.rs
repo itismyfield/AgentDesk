@@ -1982,7 +1982,7 @@ mod native_redesign_red {
         let old = r3_channel(&shared, b).await;
         old.lock()
             .await
-            .confirm_no_first_key(&not_sent, &proof)
+            .confirm_no_first_key(&not_sent, &proof, false)
             .await
             .unwrap();
         shared

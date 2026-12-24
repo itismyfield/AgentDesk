@@ -139,7 +139,10 @@ fn handoff_through(
                         intent,
                         clock,
                         leaf,
-                        owner,
+                        (
+                            owner,
+                            GrantFence::new(Default::default(), Default::default()),
+                        ),
                     )
                     .await?
                 }
