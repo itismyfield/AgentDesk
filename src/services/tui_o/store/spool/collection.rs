@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::store::ledger::settlement::ReplayScope;
 use std::time::{Duration, SystemTime};
 
@@ -26,6 +27,7 @@ impl super::super::OStore {
     pub(in crate::services::tui_o) fn foreign_output_settled(
         root: &Path,
         channel: u64,
+        provider: Option<ShadowProvider>,
     ) -> Option<bool> {
         use super::super::{LEDGER_FILE, agy_delivery, ledger, source_refresh};
         use crate::services::tui_o::shadow::capture::Fingerprint;

@@ -9,6 +9,7 @@ use super::{Adoption, BootChannels, Candidate, Site};
 use crate::db::dispatched_sessions::hosted_execution::record::HostedExecution;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::surface_policy::{Relation, VerifiedSurface};
+use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::store::{Initialized, OStore};
 
@@ -386,7 +387,12 @@ pub(super) fn seeded_from_store(
 
 impl BootChannels {
     pub(super) fn foreign_output_settled(&self, channel: u64) -> Option<bool> {
-        OStore::foreign_output_settled(self.store_root.as_deref()?, channel)
+        let provider = self.kind(channel).and_then(|kind| match kind {
+            RuntimeHandoffKind::ClaudeTui => Some(ShadowProvider::Claude),
+            RuntimeHandoffKind::CodexTui => Some(ShadowProvider::Codex),
+            _ => None,
+        });
+        OStore::foreign_output_settled(self.store_root.as_deref()?, channel, provider)
     }
 
     pub(in crate::services::tui_o) fn with_child_alarm<R>(

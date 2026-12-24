@@ -1303,7 +1303,10 @@ mod tests {
         let fixture = Fixture::new(b"L1\n", None);
         let mut channel = fixture.open().unwrap();
         two_batches(&fixture, &mut channel);
-        let settled = || OStore::foreign_output_settled(fixture.runtime.path(), 7);
+        let settled = || {
+            let provider = Some(crate::services::tui_o::shadow::ShadowProvider::Claude);
+            OStore::foreign_output_settled(fixture.runtime.path(), 7, provider)
+        };
         let source = &fixture.source;
         assert_ne!(settled(), Some(true));
         channel.backfill_replay(source, (0, 0, 0), &[0..3]).unwrap();
@@ -1316,6 +1319,46 @@ mod tests {
         assert_eq!(settled(), Some(true));
         fixture.grow(b"uncaptured\n");
         assert_ne!(settled(), Some(true));
+    }
+
+    #[test]
+    fn foreign_store_settles_a_captured_tail_only_without_undelivered_output() {
+        use crate::services::tui_o::shadow::ShadowProvider::{Claude, Codex};
+
+        let snapshot = r#"{"type":"file-history-snapshot","messageId":"m","snapshot":{}}"#;
+        let tokens = r#"{"type":"event_msg","payload":{"type":"token_count","info":null}}"#;
+        let ended = r#"{"type":"system","subtype":"turn_duration","uuid":"e"}"#;
+        let body = r#"{"type":"assistant","uuid":"a","message":{"id":"msg","role":"assistant","content":[{"type":"text","text":"answer"}]},"apiBlockIndex":0}"#;
+        let refusal = r#"{"type":"assistant","uuid":"r","isApiErrorMessage":true,"message":{"stop_reason":"refusal","content":[]}}"#;
+        let typed = r#"{"type":"user","uuid":"u","promptId":"p","promptSource":"typed","message":{"role":"user","content":"typed in the terminal"}}"#;
+        for (proven, provider, row, expected) in [
+            (true, Claude, snapshot, true),
+            (true, Codex, tokens, true),
+            (true, Claude, ended, true),
+            (false, Claude, snapshot, true),
+            (true, Claude, body, false),
+            (false, Claude, body, false),
+            (true, Claude, refusal, false),
+            (true, Claude, typed, false),
+            (true, Claude, "torn", false),
+        ] {
+            let fixture = Fixture::new(b"{}\n", None);
+            let mut channel = fixture.open().unwrap();
+            channel.attach_source(&fixture.source).unwrap();
+            let mut capture = SourceCapture::open(fixture.source.clone(), 0).unwrap();
+            let (batch, hash) = poll(&mut capture);
+            channel.append_spool(&batch, &hash).unwrap();
+            if proven {
+                channel
+                    .backfill_replay(&fixture.source, (0, 0, 0), &[])
+                    .unwrap();
+            }
+            fixture.grow(format!("{row}\n").as_bytes());
+            let (batch, hash) = poll(&mut capture);
+            channel.append_spool(&batch, &hash).unwrap();
+            let settled = OStore::foreign_output_settled(fixture.runtime.path(), 7, Some(provider));
+            assert_eq!(settled == Some(true), expected, "proven={proven} {row}");
+        }
     }
 
     #[test]
