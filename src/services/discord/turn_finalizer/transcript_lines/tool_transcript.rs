@@ -479,6 +479,21 @@ impl WatcherToolState {
         tools
     }
 
+    pub(in crate::services::discord) fn observe_native_codex_head(
+        &mut self,
+        head: impl BufRead,
+    ) -> Result<(), String> {
+        for line in head.split(b'\n') {
+            let line = line.map_err(|error| error.to_string())?;
+            if let Ok(record) = serde_json::from_slice::<Value>(&line)
+                && record["type"] == "turn_context"
+            {
+                self.codex_rollout.decode(&record);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn observe_native_claude_record(&mut self, record: &Value) -> bool {
         self.native_run
             .as_mut()

@@ -50,14 +50,13 @@ pub(super) async fn input(pool: &PgPool, open: &Open, run: &Run) -> Result<Value
         Work::Agent { brief, .. } => Some(brief),
         _ => None,
     });
-    let tail = &item.uid.simple().to_string()[..8];
     Ok(json!({
         "tool": by.map(|by| &by.lane), "with": {}, "mode": mode, "say": run.evidence["say"],
         "accounts": accounts,
         "assignment": {
             "provider": by.map(|by| &by.provider), "model": by.map(|by| &by.model),
             "effort": by.map(|by| &by.effort), "brief": brief, "repo": item.repo,
-            "base": base(case, run), "branch": format!("project/{}-{tail}", item.id),
+            "base": base(case, run), "branch": work::item_branch(item),
         },
     }))
 }
