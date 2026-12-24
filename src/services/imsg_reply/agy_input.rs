@@ -1,5 +1,3 @@
-//! The server's custody of an authenticated Antigravity iMessage original.
-
 use std::{future::Future, num::NonZeroU64, path::PathBuf};
 
 use sqlx::PgPool;
@@ -169,8 +167,6 @@ pub async fn with_claim<T>(input: Option<ClaimedInput>, future: impl Future<Outp
     CLAIMED_INPUT.scope(input, future).await
 }
 
-/// A worker payload may omit the provenance. The exact queue binding still
-/// identifies it, so it cannot enter the Discord worker as a legacy input.
 pub async fn bound_row(
     pool: Option<&PgPool>,
     provider: &ProviderKind,
