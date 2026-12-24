@@ -337,6 +337,7 @@ fn image_row(id: &str, images: &[(&str, &str)]) -> CapturedRecord {
 
 const PNG: (&str, &str) = ("image/png", "iVBORw0KGgo=");
 const JPEG: (&str, &str) = ("image/jpeg", "/9j/");
+const RESIZED: (&str, &str) = ("image/png", "iVBORw0KGgpyZXNpemVk");
 
 fn image_work(writer: &mut Writer, row: &CapturedRecord) -> Vec<Derived> {
     super::super::actor::fresh_resume::configured_deriver(
@@ -445,7 +446,7 @@ async fn tool_image_post_same_hash_is_sent_once_across_calls_and_restart() {
 }
 
 #[tokio::test]
-async fn tool_image_post_skips_current_user_upload_and_settles_results() {
+async fn codex_view_image_of_a_resized_upload_is_not_reposted() {
     use serde_json::json;
 
     let harness = Harness::new();
@@ -487,29 +488,38 @@ async fn tool_image_post_skips_current_user_upload_and_settles_results() {
     let materialized = materialize::prepare(&[Upload::Staged(reference)], None)
         .await
         .unwrap();
-    let input = format!(
-        "{}\n\nRead the copy and the new image.",
-        materialized.records[0]
-    );
+    let input = &materialized.records[0];
+    let uploaded = input.split_once(" → ").unwrap().1;
+    let uploaded = uploaded.rsplit_once(" (").unwrap().0;
     let turn = |kind, id| json!({"type":"event_msg","payload":{"type":kind,"turn_id":id}});
     let call = |id: &str, path: &str| {
         json!({"type":"response_item","payload":{
         "type":"function_call","id":format!("item-{id}"),"call_id":id,
         "name":"view_image","arguments":json!({"path":path}).to_string()}})
     };
-    let result = |id, (mime, base64)| {
-        json!({"type":"response_item","payload":{
-        "type":"function_call_output","call_id":id,
-        "output":[{"type":"input_image","image_url":format!("data:{mime};base64,{base64}")}]}})
+    let output = |kind: &str, id: &str, images: &[(&str, &str)]| {
+        let images: Vec<_> = images
+            .iter()
+            .map(|(mime, base64)| {
+                json!({"type":"input_image","image_url":format!("data:{mime};base64,{base64}")})
+            })
+            .collect();
+        json!({"type":"response_item","payload":{"type":kind,"call_id":id,"output":images}})
     };
+    let script = format!(
+        "image(await tools.view_image({{path:{uploaded:?}}}));\nimage(await tools.view_image({{path:'/tmp/plot.png'}}));"
+    );
     let rows = [
         turn("task_started", "upload-turn"),
         json!({"type":"response_item","payload":{"type":"message","role":"user",
             "content":[{"type":"input_text","text":input}]}}),
-        call("copy", "/tmp/renamed.png"),
-        result("copy", PNG),
+        call("upload", uploaded),
+        output("function_call_output", "upload", &[RESIZED]),
         call("new", "/tmp/generated.jpeg"),
-        result("new", JPEG),
+        output("function_call_output", "new", &[JPEG]),
+        json!({"type":"response_item","payload":{"type":"custom_tool_call",
+            "id":"item-script","call_id":"script","name":"exec","input":script}}),
+        output("custom_tool_call_output", "script", &[RESIZED, PNG]),
         turn("task_complete", "upload-turn"),
     ]
     .map(record);
@@ -534,7 +544,7 @@ async fn tool_image_post_skips_current_user_upload_and_settles_results() {
                 assert_eq!(writer.deliver(&item).await, Step::Done);
             }
         }
-        for id in ["copy", "new"] {
+        for id in ["upload", "new", "script"] {
             assert_eq!(
                 writer.store().ledger().excluded(&UnitKey {
                     provider,
@@ -544,9 +554,74 @@ async fn tool_image_post_skips_current_user_upload_and_settles_results() {
             );
         }
         let attachments = harness.port.attachments.lock().unwrap();
+        assert_eq!(attachments.len(), 2);
+        assert_eq!(attachments[0].1.as_slice(), b"\xff\xd8\xff");
+        assert_eq!(attachments[1].1.as_slice(), upload);
+    }
+}
+
+#[tokio::test]
+async fn claude_read_of_a_resized_mid_turn_upload_is_not_reposted() {
+    use serde_json::json;
+
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let source = SourceId {
+        session_id: "session".into(),
+        path: "session.jsonl".into(),
+        dev: 1,
+        ino: 1,
+    };
+    let uploads = crate::services::discord::runtime_store::discord_uploads_root().unwrap();
+    let uploaded = uploads.join(CHANNEL.to_string()).join("1_photo.png");
+    let elsewhere = uploads.join("1").join("1_photo.jpeg");
+    let read = |id: &str, path: &std::path::Path| {
+        record(
+            json!({"type":"assistant","uuid":format!("row-{id}"),"apiBlockIndex":0,
+            "message":{"id":format!("msg-{id}"),"content":[{"type":"tool_use","id":id,
+            "name":"Read","input":{"file_path":path}}]}}),
+        )
+    };
+    let prompt = format!(
+        "[File uploaded] \"photo.png\" → {} (9 bytes)",
+        uploaded.display()
+    );
+    let mut offset = 0;
+    let rows = [
+        record(
+            json!({"type":"attachment","uuid":"queued","attachment":{"type":"queued_command",
+            "prompt":prompt,"commandMode":"prompt","origin":{"kind":"human"}}}),
+        ),
+        read("upload", &uploaded),
+        read("elsewhere", &elsewhere),
+        image_row("upload", &[RESIZED]),
+        image_row("elsewhere", &[JPEG]),
+    ]
+    .map(|mut row| {
+        row.start += offset;
+        row.end += offset;
+        offset = row.end;
+        row
+    });
+    for _ in 0..2 {
+        let mut writer = harness.writer();
+        let mut deriver = super::super::actor::fresh_resume::configured_deriver(
+            CHANNEL,
+            ShadowProvider::Claude,
+            writer.store().ledger(),
+        );
+        deriver.enter_source(&source);
+        for row in &rows {
+            for item in derive_scoped_output(&mut deriver, &source, row) {
+                assert_eq!(writer.deliver(&item).await, Step::Done);
+            }
+        }
+        for id in ["upload", "elsewhere"] {
+            assert!(writer.store().ledger().excluded(&key(id)).is_some());
+        }
+        let attachments = harness.port.attachments.lock().unwrap();
         assert_eq!(attachments.len(), 1);
         assert_eq!(attachments[0].1.as_slice(), b"\xff\xd8\xff");
-        assert!(!writer.store().ledger().image_attempted(&sha256));
     }
 }
 

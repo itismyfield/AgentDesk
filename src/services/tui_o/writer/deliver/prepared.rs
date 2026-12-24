@@ -44,7 +44,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         settled_coord: Option<SettledCoord>,
     ) -> Step {
         let ledger = self.store.ledger();
-        if attachment.already_uploaded || ledger.excluded(&piece.unit_key).is_some() {
+        if ledger.excluded(&piece.unit_key).is_some() {
             return Step::Done;
         }
         if ledger.image_attempted(&attachment.sha256) {

@@ -11,30 +11,12 @@ enum Token {
 
 pub(super) fn summary(source: &str, cwd: Option<&str>) -> Option<String> {
     let tokens = tokens(source);
-    let mut calls = Vec::new();
-    for at in 0..tokens.len().saturating_sub(4) {
-        let [
-            Token::Word(receiver),
-            Token::Mark('.'),
-            Token::Word(name),
-            Token::Mark('('),
-        ] = &tokens[at..at + 4]
-        else {
-            continue;
-        };
-        if receiver != "tools" || at > 0 && tokens[at - 1] == Token::Mark('.') {
-            continue;
-        }
-        let Some((input, end)) = object(&tokens, at + 4) else {
-            continue;
-        };
-        if tokens.get(end) != Some(&Token::Mark(')')) || tool_key(name) == "exec" {
-            continue;
-        }
-        let label = class(name).replace('_', "\\_");
-        let detail = safe_tool_summary(name, &input.to_string(), cwd);
-        calls.push((label, detail));
-    }
+    let calls: Vec<_> = calls(&tokens)
+        .map(|(name, input)| {
+            let label = class(name).replace('_', "\\_");
+            (label, safe_tool_summary(name, &input.to_string(), cwd))
+        })
+        .collect();
     let preferred = leading_description(source);
     let Some((label, detail)) = calls.first() else {
         return preferred
@@ -52,6 +34,33 @@ pub(super) fn summary(source: &str, cwd: Option<&str>) -> Option<String> {
         out.push_str(&format!(" · +{}", calls.len() - 3));
     }
     Some(out)
+}
+
+fn calls(tokens: &[Token]) -> impl Iterator<Item = (&str, Value)> {
+    (0..tokens.len().saturating_sub(4)).filter_map(move |at| {
+        let [
+            Token::Word(receiver),
+            Token::Mark('.'),
+            Token::Word(name),
+            Token::Mark('('),
+        ] = &tokens[at..at + 4]
+        else {
+            return None;
+        };
+        if receiver != "tools" || at > 0 && tokens[at - 1] == Token::Mark('.') {
+            return None;
+        }
+        let (input, end) = object(tokens, at + 4)?;
+        (tokens.get(end) == Some(&Token::Mark(')')) && tool_key(name) != "exec")
+            .then_some((name.as_str(), input))
+    })
+}
+
+pub(crate) fn viewed_images(source: &str) -> Vec<String> {
+    calls(&tokens(source))
+        .filter(|(name, _)| *name == "view_image")
+        .filter_map(|(_, input)| input["path"].as_str().map(str::to_owned))
+        .collect()
 }
 
 fn literal_executable(tokens: &[Token]) -> Option<String> {
