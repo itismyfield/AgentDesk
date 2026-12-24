@@ -206,6 +206,23 @@ fn launched_before_run(nonce: &str) -> bool {
     crate::services::tui_prompt_dedupe::binding_context::execution_context("claude", nonce)
         .is_ok_and(|ctx| ctx.created_at < *STARTED)
 }
+pub type FailedOpener = fn(&BindingContext, &str, &Path, (u64, u64)) -> Option<u64>;
+static FAILED_OPENER: std::sync::OnceLock<FailedOpener> = std::sync::OnceLock::new();
+pub fn install_failed_opener(read: FailedOpener) {
+    let _ = FAILED_OPENER.set(read);
+}
+fn recorded_failure(source: &Source, tail: &evidence::Tail) -> Option<()> {
+    let nonce = (source.nonce.as_deref()).filter(|_| tail.end == End::Failed)?;
+    let context =
+        crate::services::tui_prompt_dedupe::binding_context::execution_context("claude", nonce);
+    let opener = FAILED_OPENER.get()?(
+        &context.ok()?,
+        &source.native,
+        &source.path,
+        tail.stamp.file,
+    )?;
+    evidence::turn_failed(&source.path, opener, tail.terminal, &source.native)?.then_some(())
+}
 fn evidence(
     session: &str,
     path: Option<&Path>,
@@ -223,9 +240,11 @@ fn evidence(
     }) {
         return None;
     }
-    let native_idle = tail
-        .as_ref()
-        .is_none_or(|tail| idle_reading(&source.path, tail));
+    let failed = (tail.as_ref()).is_some_and(|tail| recorded_failure(&source, tail).is_some());
+    let native_idle = failed
+        || tail
+            .as_ref()
+            .is_none_or(|tail| idle_reading(&source.path, tail));
     let launched_before = restart_ok && launched_before_start(&source);
     let restorable = || {
         ledger()
@@ -315,7 +334,8 @@ fn evidence(
         && let (Some(tail), Some(nonce)) = (&tail, source.nonce.as_deref())
         && let Ok(ctx) =
             crate::services::tui_prompt_dedupe::binding_context::execution_context("claude", nonce)
-        && closed_turn::closed_since(&source.path, &tail.stamp, &source.native, ctx.created_at)
+        && (failed
+            || closed_turn::closed_since(&source.path, &tail.stamp, &source.native, ctx.created_at))
     {
         entry.recovery = None;
     }
@@ -386,7 +406,8 @@ fn evidence(
                     let after_continuation = blocked.is_none_or(|(floor, at)| {
                         ends_after(floor) && tail.activity_at.is_some_and(|seen| seen > at)
                     });
-                    let terminal = matches!(tail.end, End::Hard | End::Reply)
+                    let terminal = failed
+                        || matches!(tail.end, End::Hard | End::Reply)
                         || (tail.end == End::Summary
                             && final_stop.is_some_and(|floor| tail.activity <= floor));
                     (terminal && after_clear && recovered && after_pending && after_continuation)

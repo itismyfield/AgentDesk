@@ -341,7 +341,7 @@ impl UnitDeriver {
         let mut parsed = self.classify_record(record, IDENTITY_VERSION);
         self.restart.observe(
             (self.channel, self.provider),
-            key,
+            (source, key),
             record,
             parsed.as_ref().ok(),
         );
@@ -411,6 +411,7 @@ impl UnitDeriver {
         if self.source.as_ref() == Some(&ended.source) {
             self.user_uploads = UserUploads::default();
         }
+        let summary = self.failure_summary(ended);
         self.close_turn(&ended.source);
         let bodies = self.seals.end_announced(&ended.source, &ended.release);
         let mut out = self
@@ -418,6 +419,7 @@ impl UnitDeriver {
             .as_mut()
             .map(|cards| cards.end_keys(&ended.release))
             .unwrap_or_default();
+        out.extend(summary);
         for (key, body) in bodies {
             let bound = ReplyRef::At(Coord {
                 source: ended.source.clone(),
@@ -446,6 +448,29 @@ impl UnitDeriver {
             }
         }
         out
+    }
+
+    fn failure_summary(&mut self, ended: &super::restart_end::Ended) -> Vec<Derived> {
+        let Some(((closer, row), summary)) = ended.failure.as_ref().zip(self.summary.as_mut())
+        else {
+            return Vec::new();
+        };
+        summary.enter(&ended.source.path);
+        let mut derived = summary.close(
+            closer,
+            None,
+            (Some(&ended.source), IDENTITY_VERSION),
+            (|| None, || None),
+        );
+        for item in &mut derived {
+            if let Derived::Piece(piece) = item {
+                piece.reply = Some(ReplyRef::At(Coord {
+                    source: ended.source.clone(),
+                    range: row.clone(),
+                }));
+            }
+        }
+        derived
     }
 
     /// Units in record order; a repeated key with the same plan (a fork copy) yields nothing.

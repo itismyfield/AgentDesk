@@ -117,6 +117,16 @@ def account_contract() -> None:
     print(len(cases))
 
 
+def linked_projects(root: pathlib.Path) -> list[pathlib.Path]:
+    shared = root / "projects"
+    (shared / "work").mkdir(parents=True)
+    links = [root / "sessions" / f"{number}-lab" / "projects" for number in range(1, 4)]
+    for link in links:
+        link.parent.mkdir(parents=True)
+        link.symlink_to(shared)
+    return [shared, *links]
+
+
 def quota_contract() -> None:
     import tempfile
     import uuid
@@ -134,8 +144,12 @@ def quota_contract() -> None:
         (answer, True), (dict(answer, isSidechain=True), False),
         (dict(answer, parentUuid=None), False), (dict(answer, error="authentication_error"), False),
         (dict(answer, isApiErrorMessage=False), False),
-        (dict(answer, message={**message, "content": [{"type": "text", "text": "Too many requests"}]}), False),
     ]
+    cases += [(dict(answer, message={**message, "content": [{"type": "text", "text": text}]}), expected)
+              for text, expected in (
+                  ("Too many requests", False), ("You've hit your session limit", True),
+                  ("You've hit your limit · resets 3pm", True),
+                  ("You've hit your limit (not your usage limit)", False))]
     with tempfile.TemporaryDirectory() as directory:
         path = pathlib.Path(directory).resolve() / (session + ".jsonl")
         for emitted, expected in cases:
@@ -144,15 +158,35 @@ def quota_contract() -> None:
                 raise AssertionError("incorrect native quota classification")
         if exhausted([path], before([path]), session, start, now=at):
             raise AssertionError("an old native record was reused")
-    print(len(cases) + 1)
+        root = path.parent
+        name = pathlib.Path("work", path.name)
+        aliases = [projects / name for projects in linked_projects(root)]
+        aliases[0].write_text("", encoding="utf-8")
+        cursor = before(aliases)
+        aliases[0].write_text("\n".join(map(json.dumps, (asked, answer))) + "\n", encoding="utf-8")
+        if not exhausted(aliases, cursor, session, start, now=at):
+            raise AssertionError("one transcript behind linked project directories was not recognized")
+        if exhausted(aliases, before(aliases), session, start, now=at):
+            raise AssertionError("an old record was reused through a linked project directory")
+        leaf = root / "leaf" / path.name
+        leaf.parent.mkdir()
+        leaf.symlink_to(aliases[0])
+        relative, missing = root / "relative", root / "missing"
+        relative.symlink_to("projects")
+        missing.symlink_to(root / "absent")
+        for refused in (leaf, relative / name, missing / name):
+            if before([refused]) is not None or exhausted([refused], {}, session, start, now=at):
+                raise AssertionError(f"untrusted transcript path was accepted: {refused}")
+    print(len(cases) + 6)
 
 
 LANE_HELPER = """import subprocess
 from pathlib import Path
 HOME = Path(__file__).parent
-RECORDS = {"claude": ["{}.jsonl"]}
+RECORDS = {"claude": ["projects/*/{}.jsonl", "sessions/*/projects/*/{}.jsonl"]}
 def records(native, provider):
-    return [path for path in [HOME / f"{native}.jsonl"] if path.exists()]
+    projects = [HOME / "projects", *(HOME / "sessions").glob("*/projects")]
+    return [path for each in projects for path in each.glob(f"*/{native}.jsonl")]
 def checkout(clone, tree, branch, base):
     subprocess.run(["git", "-C", clone, "worktree", "add", "--detach", tree, base], check=True)
 """
@@ -177,7 +211,7 @@ def engine() -> None:
     rows = [dict(row, type="user", uuid=asked, message={"role": "user", "content": "one task"}),
             dict(row, type="assistant", uuid=answered, parentUuid=asked, isApiErrorMessage=True, error="rate_limit",
                  message={"role": "assistant", "model": "<synthetic>", "content": limit})]
-    with (root / f"{native}.jsonl").open("a", encoding="utf-8") as transcript:
+    with (root / "projects" / "work" / f"{native}.jsonl").open("a", encoding="utf-8") as transcript:
         transcript.writelines(json.dumps(each) + "\n" for each in rows)
     if plan == "unproven":
         sys.exit(255)
@@ -193,6 +227,7 @@ def adapter_contract() -> None:
 
     with tempfile.TemporaryDirectory(dir=HERE) as directory:
         root = pathlib.Path(directory)
+        linked_projects(root)
         clone = root / "clones" / "repo"
         for command in (["init", "-q", clone], ["-C", clone, "remote", "add", "origin", "https://github.com/lab/repo"],
                         ["-C", clone, "-c", "user.name=lab", "-c", "user.email=lab@example.invalid",

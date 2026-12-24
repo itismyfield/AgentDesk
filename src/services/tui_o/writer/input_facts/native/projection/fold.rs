@@ -208,7 +208,7 @@ pub(super) fn reduce(
                 }
                 Edge::Closed {
                     range,
-                    aborted,
+                    disposition,
                     partial_refusal,
                 } => {
                     if let Some(closing) = &run {
@@ -222,15 +222,8 @@ pub(super) fn reduce(
                                 && !ambiguous[i]
                                 && barriers[i].is_none()
                             {
-                                results[i] = Some(owned.close(
-                                    registered[i],
-                                    *range,
-                                    if *aborted {
-                                        Disposition::Cancelled
-                                    } else {
-                                        Disposition::Executed
-                                    },
-                                ));
+                                results[i] =
+                                    Some(owned.close(registered[i], *range, disposition.clone()));
                             }
                         }
                     }

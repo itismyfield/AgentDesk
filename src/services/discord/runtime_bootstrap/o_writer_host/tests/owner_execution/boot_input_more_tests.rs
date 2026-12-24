@@ -47,6 +47,7 @@ impl Fixture {
             has_reply_boundary: false,
             dm_hint: Some(false),
             turn_kind: TurnKind::Foreground,
+            prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
             preserve_on_cancel: true,
         }
     }

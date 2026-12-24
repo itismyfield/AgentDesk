@@ -323,6 +323,7 @@ mod db_agent_drift_tests {
     fn yaml_agent_with_provider_channel(provider: &str, provider_channel: &str) -> AgentDef {
         AgentDef {
             id: provider.to_string(),
+            kind: None,
             name: provider.to_string(),
             name_ko: None,
             provider: provider.to_string(),

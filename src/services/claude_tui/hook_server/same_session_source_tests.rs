@@ -9,7 +9,11 @@ use crate::services::tui_prompt_dedupe::{
 };
 
 #[cfg(test)]
-fn execution(ingress: &Ingress, channel: u64, session: &str) -> (String, HookBindingEnvelope) {
+pub(super) fn execution(
+    ingress: &Ingress,
+    channel: u64,
+    session: &str,
+) -> (String, HookBindingEnvelope) {
     let tmux = format!("source-{}", uuid());
     let prepared = PreparedIncarnation::prepare_at(
         "claude",
@@ -37,7 +41,12 @@ fn execution(ingress: &Ingress, channel: u64, session: &str) -> (String, HookBin
 }
 
 #[cfg(test)]
-fn launch(ingress: &Ingress, tmux: &str, channel: u64, session: &str) -> TuiRuntimeBinding {
+pub(super) fn launch(
+    ingress: &Ingress,
+    tmux: &str,
+    channel: u64,
+    session: &str,
+) -> TuiRuntimeBinding {
     let path = ingress.transcript(session);
     let mut binding = claude(&path, session);
     binding.last_offset = 17;
@@ -49,7 +58,7 @@ fn launch(ingress: &Ingress, tmux: &str, channel: u64, session: &str) -> TuiRunt
 }
 
 #[cfg(test)]
-fn observe(session: &str, event: &str, payload: &Value, envelope: &HookBindingEnvelope) {
+pub(super) fn observe(session: &str, event: &str, payload: &Value, envelope: &HookBindingEnvelope) {
     let mut headers = HeaderMap::new();
     headers.insert(BINDING_HEADER, envelope.encode().unwrap().parse().unwrap());
     assert_eq!(
