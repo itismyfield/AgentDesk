@@ -77,10 +77,17 @@ fn discovered_agy_skill_remains_an_ordinary_slash_input() {
 
 #[tokio::test]
 async fn unlisted_skill_reaches_claude_and_codex_as_the_provider_skill_prompt() {
+    use crate::services::cluster::intake_turn::IntakeExecution;
     use crate::services::discord::commands::slash_skill_for_test;
-    use crate::services::discord::herdr_terminate::test_turn;
+    use crate::services::discord::router::boot_probe::override_boot_effect_for_tests;
+    use std::sync::{Arc, Mutex};
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let mut queued = Vec::new();
+    let submitted = Arc::new(Mutex::new(Vec::new()));
+    let seen = submitted.clone();
+    let _effect = override_boot_effect_for_tests(move |request| {
+        seen.lock().unwrap().push(request.user_text.clone());
+        Ok(IntakeExecution::Executed)
+    });
     let mut expected = Vec::new();
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
         let shared = crate::services::discord::make_shared_data_for_tests();
@@ -105,9 +112,8 @@ async fn unlisted_skill_reaches_claude_and_codex_as_the_provider_skill_prompt() 
                 born_generation: 0,
             },
         );
-        test_turn::start(&shared, channel, 51, "unlisted-skill").await;
         let data = Data {
-            shared: shared.clone(),
+            shared,
             token: "unlisted-skill-test".into(),
             provider: provider.clone(),
         };
@@ -119,17 +125,7 @@ async fn unlisted_skill_reaches_claude_and_codex_as_the_provider_skill_prompt() 
             false,
         )
         .await;
-        let mailbox = crate::services::discord::mailbox_snapshot(&shared, channel).await;
-        queued.push(
-            mailbox
-                .intervention_queue
-                .iter()
-                .map(|item| item.text.clone())
-                .collect::<Vec<_>>(),
-        );
-        expected.push(vec![
-            build_provider_skill_prompt(&provider, "custody-check", "").unwrap(),
-        ]);
+        expected.push(build_provider_skill_prompt(&provider, "custody-check", "").unwrap());
     }
-    assert_eq!(queued, expected);
+    assert_eq!(*submitted.lock().unwrap(), expected);
 }
