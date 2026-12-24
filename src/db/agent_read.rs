@@ -38,9 +38,9 @@ macro_rules! agent_rows_query {
 
 pub async fn list_agent_rows(pool: &sqlx::PgPool) -> Result<Vec<sqlx::postgres::PgRow>, String> {
     sqlx::query(agent_rows_query!("ORDER BY a.id"))
-    .fetch_all(pool)
-    .await
-    .map_err(|error| format!("query agents: {error}"))
+        .fetch_all(pool)
+        .await
+        .map_err(|error| format!("query agents: {error}"))
 }
 
 pub async fn load_agent_row(
