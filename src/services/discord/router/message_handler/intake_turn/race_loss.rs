@@ -126,9 +126,6 @@ async fn enqueue_race_loss_requeued_intervention(
     }
     outcome
 }
-/// Runs the start-turn race-loss enqueue path (#3837): mailbox enqueue,
-/// and queue-pending reaction lifecycle for a message that lost the mailbox
-/// start-turn claim.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_race_loss_enqueue(
     http: &Arc<serenity::http::Http>,
@@ -153,11 +150,6 @@ pub(super) async fn handle_race_loss_enqueue(
 ) -> Result<(), Error> {
     let bot_owner_provider = crate::services::discord::resolve_discord_bot_provider(token);
 
-    // Enqueue the intervention BEFORE any Discord HTTP await (#1332): once
-    // the mailbox reports no pending entry for this channel, turn_bridge
-    // clears the dispatch-role override, so a late enqueue would run the
-    // queued turn under the default provider/role instead of the routing
-    // the request expects.
     let enqueue_outcome = enqueue_race_loss_requeued_intervention(
         shared,
         &bot_owner_provider,

@@ -90,8 +90,6 @@ use adk_discord::services::discord::session_status_hook;
 pub(crate) use adk_discord::services::discord::settings;
 pub(super) use adk_runtime::services::discord::session_transition;
 pub(crate) mod shared_memory;
-// #3038 S1/S2: extracted SharedData field clusters (named sub-structs + their
-// dedicated inherent impls). See `shared_state::SessionOverrideState`.
 use adk_discord::services::discord::shared_state;
 #[cfg(test)]
 mod stall_recovery {

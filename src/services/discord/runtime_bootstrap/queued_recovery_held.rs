@@ -1,5 +1,3 @@
-//! Boot restores whose queue or marker merge failed, retried until they settle.
-
 use super::*;
 
 #[cfg(test)]
@@ -24,7 +22,6 @@ impl HoldReason {
     }
 }
 
-/// A channel whose boot merge failed: the candidates still to merge.
 pub(super) struct HeldRestore {
     pub(super) channel: ChannelId,
     pub(super) reason: HoldReason,
@@ -173,7 +170,6 @@ pub(super) struct SettleReport {
     pub(super) backstop: bool,
 }
 
-/// Retries the failed merges and the actor's own upkeep, then re-watches and kicks the queue.
 pub(super) async fn settle_once(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

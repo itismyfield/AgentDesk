@@ -1,5 +1,3 @@
-//! Queue-exit feedback: reactions and internal follow-ups.
-
 use super::{
     ChannelId, QueueExitEvent, QueueExitKind, SharedData, queue_marker, queue_overflow_dlq,
 };

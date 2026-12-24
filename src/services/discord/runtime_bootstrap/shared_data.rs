@@ -83,15 +83,6 @@ pub(super) fn run_bot_build_shared_data(
         settings,
         api_timestamps,
         tmux_relay_coords,
-        // #3038 S3: wrapped at the first-member position with member
-        // expressions byte-identical. The three trailing members
-        // (`global_finalizing` / `shutdown_remaining` / `shutdown_counted`)
-        // move textually above the TurnFinalizer spawn
-        // calls, but all three are side-effect-free initializers (parameter
-        // move, `Arc::clone`, const constructor), so the relative order of
-        // every side-effecting initializer
-        // (`process_generation` ↔ `Instant::now` ↔ `TurnFinalizer::spawn` ↔ `broadcast::channel`) is
-        // preserved.
         restart: RestartLifecycle {
             timer_woken: Default::default(),
             channel_recovery: Default::default(),

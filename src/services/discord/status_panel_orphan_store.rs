@@ -4,8 +4,6 @@
 //! inflight lifecycle, so [`drain`] can retry the delete across sweeps and
 //! restarts until it commits or the message is permanently gone (404/403/410).
 //!
-//! Layout (atomic temp+rename writes):
-//!
 //! ```text
 //! runtime/discord_status_panel_orphans/<provider>/<token_hash>/<channel_id>.json
 //! ```

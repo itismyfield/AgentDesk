@@ -711,13 +711,6 @@ mod bootstrap_tests {
 
 #[cfg(test)]
 mod restart_lifecycle_characterization_tests {
-    //! #3038 S3-0 — characterization tests for the restart-lifecycle cluster
-    //! (cluster E) BEFORE the thirteen fields are lifted into
-    //! `shared_state::RestartLifecycle`. The same tests passing unchanged
-    //! after the move is the behaviour-equivalence proof (the S2
-    //! `SessionOverrideState` characterization
-    //! standard, #3294/#3295 lineage).
-    //!
     //! The tests never read `SharedData` fields. State is observed through
     //! the test's own `Arc` handle on the injected process-global
     //! `shutdown_remaining` counter (the `run_bot_build_shared_data`

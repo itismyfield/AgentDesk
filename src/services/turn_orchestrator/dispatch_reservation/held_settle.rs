@@ -1,6 +1,3 @@
-//! The actor's half of settling a boot restore whose merge failed: it runs its own reservation and
-//! marker upkeep, then reports whether the queue and a trusted marker could be read.
-
 use poise::serenity_prelude::ChannelId;
 use tokio::sync::oneshot;
 
@@ -54,7 +51,6 @@ fn probe(
 }
 
 impl ChannelMailboxHandle {
-    /// The actor's reservation and marker upkeep, and whether a held boot restore may settle.
     pub async fn held_settle_probe(
         &self,
         persistence: QueuePersistenceContext,

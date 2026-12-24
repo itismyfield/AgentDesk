@@ -245,7 +245,6 @@ pub(super) async fn restore_queued_work(
     }
 }
 
-/// The boot restore: the channels whose merge failed.
 async fn restore_and_hold(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,

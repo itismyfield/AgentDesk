@@ -1,5 +1,3 @@
-//! Held boot restores: the hold reason, the candidates kept for a retry, and each settle verdict.
-
 use super::*;
 use crate::services::discord::make_shared_data_for_tests;
 use crate::services::discord::runtime_bootstrap::test_fixture::queued_intervention as item;
@@ -125,7 +123,6 @@ async fn queued(shared: &SharedData, channel: ChannelId) -> Vec<MessageId> {
     .collect()
 }
 
-/// A channel held with its queue file holding `queue`.
 fn held(channel: ChannelId, q: MessageId) -> HeldRestore {
     HeldRestore {
         channel,
