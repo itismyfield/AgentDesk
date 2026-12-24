@@ -93,7 +93,7 @@ pub(crate) fn opened_paths(provider: ShadowProvider, record: &Value) -> Vec<(&st
             let call = record.get("payload").unwrap_or(&Value::Null);
             let paths = match (str_at(call, "type"), str_at(call, "name")) {
                 (Some("function_call"), Some("view_image")) => str_at(call, "arguments")
-                    .and_then(|input| path(&serde_json::from_str(input).ok()?, "path"))
+                    .and_then(|input| path(&serde_json::from_str::<Value>(input).ok()?, "path"))
                     .into_iter()
                     .collect(),
                 (Some("custom_tool_call"), Some("exec")) => {
