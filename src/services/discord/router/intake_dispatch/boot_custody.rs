@@ -1,4 +1,5 @@
 //! Only the existing O Hold branch retains input here; ordinary local execution is unchanged.
+use super::notice::BlockedInput;
 use super::{
     IntakeBlockedReason, IntakeDeps, IntakeRoute, IntakeSubmission, SourceDisposition,
     TransientIntake, intake_route,
@@ -873,7 +874,6 @@ pub(super) async fn retain_transient(
     Ok(result)
 }
 
-/// Preserve the checkpoint on any failed commit. Only definitive loss warrants a refusal.
 async fn commit_writer_custody(
     deps: &IntakeDeps<'_>,
     mut submission: IntakeSubmission,
@@ -890,7 +890,9 @@ async fn commit_writer_custody(
         Ok(Custody::Ordinary) => None,
         Ok(Custody::Local(tx)) => Some(tx),
         Ok(Custody::Foreign | Custody::Unconfirmed) => return Ok(LeaveUnread),
-        Ok(Custody::Refused(detail)) => return refuse(deps, &submission, detail).await,
+        Ok(Custody::Refused(detail)) => {
+            return refuse(deps, &(&submission).into(), detail, None).await;
+        }
         Err(error) => {
             tracing::warn!(channel, %error, "writer custody unconfirmed; leaving input unread");
             return Ok(LeaveUnread);
@@ -901,7 +903,7 @@ async fn commit_writer_custody(
         Err(detail) => {
             if let Some(tx) = custody {
                 tx.transaction.rollback().await?;
-                return refuse(deps, &submission, detail).await;
+                return refuse(deps, &(&submission).into(), detail, None).await;
             }
             return Err(detail.into());
         }
@@ -940,33 +942,15 @@ async fn commit_writer_custody(
             Err(format!("{why}; channel {channel} awaits custody confirmation").into())
         };
     }
-    if outcome.refusal_reason == Some(EnqueueRefusalReason::SupersededByClear) {
-        let ids = (request.channel_id, request.user_msg_id);
-        super::super::enqueue_loss::notify_if_lost(
-            deps.http,
-            deps.shared,
-            ids,
-            &outcome,
-            "writer_custody",
-        )
-        .await;
-        return Err(format!("{why}; channel {channel} input was cleared").into());
-    }
-    let notice = IntakeSubmission {
+    let input = BlockedInput {
         provider,
-        request,
-        origin: super::IntakeOrigin::LiveMessage,
-        has_nonportable_uploads: false,
-        attachments: Vec::new(),
-        preloaded_uploads: Vec::new(),
-        owner: None,
+        channel: request.channel_id,
+        message: request.user_msg_id,
+        sources: Vec::new(),
     };
-    refuse(
-        deps,
-        &notice,
-        format!("{why}; channel {channel} refused custody"),
-    )
-    .await
+    let cleared = outcome.refusal_reason == Some(EnqueueRefusalReason::SupersededByClear);
+    let detail = format!("{why}; channel {channel} refused custody");
+    refuse(deps, &input, detail, cleared.then_some("cleared")).await
 }
 
 async fn durable_original(
@@ -997,13 +981,14 @@ async fn durable_original(
 
 async fn refuse(
     deps: &IntakeDeps<'_>,
-    submission: &IntakeSubmission,
+    input: &BlockedInput,
     detail: String,
+    cause: Option<&'static str>,
 ) -> Result<SourceDisposition, crate::services::discord::Error> {
     let reason = IntakeBlockedReason::RoutingDependencyFailed {
         detail: detail.clone(),
     };
-    super::notify_blocked_intake(deps, submission, &reason, None).await;
+    super::notice::notify_waiting_input(deps.http, input, &reason, cause).await;
     Err(detail.into())
 }
 

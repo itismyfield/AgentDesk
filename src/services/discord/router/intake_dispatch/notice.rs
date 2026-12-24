@@ -135,6 +135,9 @@ fn waiting_guidance(reason: &IntakeBlockedReason, cause: Option<&str>) -> String
             "이 노드는 이 입력을 실행하지 않습니다. 연결된 원격 에이전트의 처리 여부를 확인해 주세요."
                 .to_owned()
         }
+        (_, Some("cleared")) => {
+            "clear로 지운 입력이라 실행하지 않습니다. 필요하면 다시 보내 주세요.".to_owned()
+        }
         (_, Some(_)) => format!("{RUNS_LATER} 실행하지 못하면 따로 알려 드립니다."),
         (IntakeBlockedReason::RoutingDependencyFailed { .. }, None) => {
             format!("{RUNS_LATER} 대상 노드의 준비 상태와 설정을 확인해 주세요.")

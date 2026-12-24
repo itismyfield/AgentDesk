@@ -33,7 +33,6 @@ pub(in crate::services::discord) async fn prepare_catch_up_uploads(
 ) -> Result<Option<crate::services::cluster::attachment_transfer::uploads::PendingUploads>, String>
 {
     use super::message_handler::{describe_attachments, prepare_portable_attachments};
-    use super::notice::{BlockedInput, refuse_input};
     use crate::services::cluster::attachment_transfer::{
         AttachmentMessageIdentity, store::ReadError,
     };
@@ -56,14 +55,7 @@ pub(in crate::services::discord) async fn prepare_catch_up_uploads(
             Err(error) => return Err(error.to_string()),
         };
     let http = http.ok_or("no Discord client to refuse the recovered attachments")?;
-    let input = BlockedInput {
-        provider: provider.clone(),
-        channel: message.channel_id,
-        message: message.id,
-        sources: Vec::new(),
-    };
-    let reason = super::IntakeBlockedReason::AttachmentUnavailable { detail };
-    match refuse_input(http, &input, &reason).await {
+    match super::refuse_recovered_attachments(http, provider, message, detail).await {
         true => Ok(None),
         false => Err("recovered attachment refusal was not delivered".into()),
     }

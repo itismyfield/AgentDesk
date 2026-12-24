@@ -351,6 +351,22 @@ async fn finish_admission(
     Ok(SourceDisposition::Checkpoint)
 }
 
+async fn refuse_recovered_attachments(
+    http: &serenity::Http,
+    provider: &ProviderKind,
+    message: &serenity::Message,
+    detail: String,
+) -> bool {
+    let input = notice::BlockedInput {
+        provider: provider.clone(),
+        channel: message.channel_id,
+        message: message.id,
+        sources: Vec::new(),
+    };
+    let reason = IntakeBlockedReason::AttachmentUnavailable { detail };
+    notice::refuse_input(http, &input, &reason).await
+}
+
 async fn hold_in_queue(
     deps: &IntakeDeps<'_>,
     submission: IntakeSubmission,
