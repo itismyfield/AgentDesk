@@ -213,6 +213,61 @@ class CellHelpers(unittest.TestCase):
                     self.assertEqual(steps["force-kill"]["cli"][0]["exit_code"], 1)
                     self.assertGreater(len(steps["long-send"]["observed"]["message_ids"]), 1)
 
+    def test_refused_kill_outlasts_a_running_turn_within_the_discord_read_limit(self):
+        import re
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        sys.path.insert(0, str(ROOT))
+        from scripts.dev_instance.discord_rest import RateLimited
+        from tui_relay import cli_cell_session as sessions
+
+        parent, thread, original, notify, provider = "13000", "14000", "14001", "15001", "15002"
+        key, clock, reads, sent = f"claude/testing/cell-t{thread}", [0.0], [], []
+        row = dict(id="42", session_key=key, thread_channel_id=thread, status="turn_active")
+        first = dict(thread_id=thread, session_key=key, row_id="42", input_message_id=original, hold=dict(provider_hold_observed=True))
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        def since_input():
+            return clock[0] - sent[0][0] if sent else -1
+
+        def messages(target, after):
+            self.assertEqual(target, thread)
+            reads[:] = [at for at in reads if clock[0] - at < 5]
+            if len(reads) == 5:
+                raise RateLimited("Discord REST request refused")
+            reads.append(clock[0])
+            rows = [(original, notify, sent[0][1])] if sent else []
+            if since_input() >= 23:
+                rows.append(("14002", provider, re.search(r"[\w-]+_KILL_LATE", sent[0][1]).group()))
+            return [dict(id=mid, content=text, author=dict(id=author, bot=True)) for mid, author, text in rows]
+
+        def get(path):
+            if path != "/api/health/detail":
+                return dict(sessions=[row] if sent else [])
+            running = dict(channel_id=int(thread), provider="claude", active_user_message_id=int(original), has_cancel_token=True)
+            return dict(mailboxes=[running] if 0 <= since_input() < 20 else [])
+
+        def send_prompt(target, text):
+            sent.append((clock[0], text))
+            return original
+
+        ctx = SimpleNamespace(
+            instance_id="fixture", root=ROOT, cell="claude-herdr", channel_id=parent, to_agent="claude",
+            notify_bot_id=notify, provider_bot_id=provider, get=get, verify=Mock(),
+            owned_threads=SimpleNamespace(messages=messages, create_thread=lambda _: thread, send_prompt=send_prompt),
+        )
+        cli = Mock(side_effect=lambda argv, guard, refusal: guard())
+        with (
+            patch.multiple(sessions, sleep=advance, monotonic=lambda: clock[0], _thread_runtime=Mock(return_value=first)),
+            patch.object(driver, "wait_for_provider_hold_state", return_value=first["hold"]),
+        ):
+            observed = sessions.refused_kill(driver, ctx, "ADK-CLI-limit", cli, 90)
+        cli.assert_called_once()
+        self.assertEqual((observed["response_ids"], observed["settled"]), (["14002"], True))
+
     def test_supported_cells_cover_provider_runtime_matrix(self):
         self.assertEqual(
             set(driver.SUPPORTED_CELLS),
