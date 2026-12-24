@@ -1,7 +1,6 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use serde_json::json;
-/// One key at a time, as each report loader read it.
 async fn kv_oracle(pool: &sqlx::PgPool, key: &str) -> Option<serde_json::Value> {
     let raw = sqlx::query_scalar::<_, String>("SELECT value FROM kv_meta WHERE key = $1 LIMIT 1")
         .bind(key)
@@ -56,7 +55,6 @@ async fn health_batch_queries_preserve_main_semantics() {
     assert_same(&pool, "runtime config").await;
     assert_eq!(batched(&pool).await.dispatch_gate_overrides().1, Some(77));
 
-    // Latest heartbeat wins, a NULL heartbeat sorts last, and a heartbeat tie goes to the higher id.
     exec(&pool, "INSERT INTO sessions (session_key, provider, status, active_dispatch_id, thread_channel_id, last_heartbeat) VALUES
         ('a-old', 'claude', 'idle', NULL, '101', NOW() - INTERVAL '1 hour'),
         ('a-new', 'claude', 'turn_active', 'd-1', '101', NOW()),
