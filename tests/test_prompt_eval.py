@@ -272,6 +272,23 @@ class PromptEvalTests(unittest.TestCase):
             os.environ.pop("ADK_PROMPT_EVAL_SKILLS", None)
             self.assertIn("ADK_PROMPT_EVAL_SKILLS", run()[2])
 
+    def test_watch_attaches_the_installed_skill_unless_the_pr_changes_it(self):
+        write_cases(self.dataset, [dict(EXAMPLES[1], skill="example")])
+        cases = load_dataset(self.dataset, self.repo)
+        (self.root / "skills/example").mkdir(parents=True)
+        (self.root / "skills/example/SKILL.md").write_text("INSTALLED")
+        api = Mock()
+        api.get.return_value = dict(agent_id="a", origin="current_session", sections=[dict(name="base", text="BASE")])
+        api.post.return_value = dict(answer=True, confidence=.9)
+        path = "skills/example/SKILL.md"
+        for before, after, expected in (({}, {}, ["INSTALLED"] * 2), ({path: "OLD"}, {path: "NEW"}, ["OLD", "NEW"])):
+            with patch.dict(os.environ, {"ADK_PROMPT_EVAL_SKILLS": str(self.root / "skills")}), \
+                    patch.object(adapters.LoopbackApi, "from_env", return_value=api), \
+                    patch.object(adapters.ClaudeCliGenerator, "__call__", return_value="green") as run:
+                pr_watch.evaluate(cases, before, after, None, "a", 0)
+            self.assertEqual([call.kwargs["prompt"] for call in run.call_args_list],
+                             [f"BASE\n\n[Skill: {path}]\n{body}" for body in expected])
+
     def test_judge_asks_the_case_question_and_redacts_private_terms(self):
         terms = self.root / "terms"
         terms.write_text("Fixture Name\n")
