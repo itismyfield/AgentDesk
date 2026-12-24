@@ -45,15 +45,12 @@ const TIME_SPLIT_SQL: &str = concat!(
            AND (t.agent_id = $1 OR (t.agent_id IS NULL
                 AND (t.channel_id = ANY($4) OR t.thread_id = ANY($4))))
      ), tool AS (
-         SELECT turn.lo + span.offset_ms * INTERVAL '1 millisecond' AS lo,
-                LEAST(turn.hi, turn.lo
-                      + (span.offset_ms + span.exec_ms) * INTERVAL '1 millisecond') AS hi,
-                COALESCE(span.exec_ms > 0 AND span.offset_ms >= 0, FALSE) AS timed
+         SELECT COUNT(*) AS calls,
+                COUNT(*) FILTER (WHERE (event->>'exec_ms')::bigint > 0
+                                   AND (event->>'offset_ms')::bigint >= 0) AS timed
          FROM turn JOIN session_transcripts st USING (turn_id)
          CROSS JOIN LATERAL
              jsonb_path_query(st.events_json, '$[*] ? (@.kind == \"tool_use\")') AS event
-         CROSS JOIN LATERAL (SELECT (event->>'offset_ms')::bigint AS offset_ms,
-                                    (event->>'exec_ms')::bigint AS exec_ms) span
      ), decision AS (
          SELECT r.created_at AS lo,
                 COALESCE(LEAST(r.closed_at, MIN(s.created_at)), $3) AS hi
@@ -66,7 +63,6 @@ const TIME_SPLIT_SQL: &str = concat!(
          HAVING COALESCE(LEAST(r.closed_at, MIN(s.created_at)), $3) > $2
      ), span AS (
          SELECT 'turns' AS state, lo, hi FROM turn
-         UNION ALL SELECT 'tools', lo, hi FROM tool WHERE timed
          UNION ALL SELECT 'decisions', lo, hi FROM decision
          UNION ALL SELECT 'sessions', created_at, last_heartbeat FROM sessions
          WHERE agent_id = $1 AND created_at < $3 AND last_heartbeat > $2
@@ -74,27 +70,23 @@ const TIME_SPLIT_SQL: &str = concat!(
          SELECT ",
     covered_sql!("turns"),
     ", ",
-    covered_sql!("tools"),
-    ", ",
     covered_sql!("decisions"),
     ", ",
     covered_sql!("sessions"),
     " FROM span WHERE lo < hi
      )
      SELECT ",
-    total_ms_sql!("turns - tools"),
+    total_ms_sql!("turns"),
     " AS working_ms, ",
-    total_ms_sql!("tools"),
-    " AS tool_calls_ms, ",
     total_ms_sql!("decisions - turns"),
     " AS waiting_human_ms, ",
     total_ms_sql!("sessions - turns - decisions"),
     " AS idle_ms,
             (SELECT COUNT(*) FROM turn) AS turns_count,
-            (SELECT COUNT(*) FROM tool WHERE timed) AS tool_timed_count,
-            (SELECT COUNT(*) FROM tool WHERE NOT timed) AS tool_untimed_count,
+            tool.calls AS tool_calls_count, tool.timed AS tool_timed_count,
+            tool.calls - tool.timed AS tool_untimed_count,
             (SELECT COUNT(*) FROM decision) AS decisions_count
-     FROM covered"
+     FROM covered CROSS JOIN tool"
 );
 
 macro_rules! daily_matrix_sql {
@@ -137,11 +129,11 @@ const SKILL_ACTIVITY_SQL: &str = daily_matrix_sql!(
 );
 
 #[derive(Serialize, sqlx::FromRow)]
-struct StateTotals {
+struct TimeSplitTotals {
     working_ms: i64,
-    tool_calls_ms: i64,
     waiting_human_ms: i64,
     idle_ms: i64,
+    tool_calls_count: i64,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -155,7 +147,7 @@ struct TimeSplitCoverage {
 #[derive(sqlx::FromRow)]
 struct TimeSplitRow {
     #[sqlx(flatten)]
-    totals: StateTotals,
+    totals: TimeSplitTotals,
     #[sqlx(flatten)]
     coverage: TimeSplitCoverage,
 }
@@ -171,7 +163,7 @@ pub(super) struct AgentTimeSplitResponse {
     timezone: &'static str,
     window_ms: i64,
     #[serde(flatten)]
-    totals: StateTotals,
+    totals: TimeSplitTotals,
     unknown_ms: i64,
     coverage: TimeSplitCoverage,
 }
@@ -229,11 +221,7 @@ pub(super) async fn load_time_split(
         .map_err(query_error)?;
     tx.commit().await.map_err(query_error)?;
     let window_ms = span.num_milliseconds();
-    let unknown_ms = window_ms
-        - totals.working_ms
-        - totals.tool_calls_ms
-        - totals.waiting_human_ms
-        - totals.idle_ms;
+    let unknown_ms = window_ms - totals.working_ms - totals.waiting_human_ms - totals.idle_ms;
     Ok(AgentTimeSplitResponse {
         agent_id,
         window,

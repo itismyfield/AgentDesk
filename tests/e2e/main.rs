@@ -892,6 +892,111 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.assert_inputs(&["thread9379"]);
         }
 
+        pub(crate) async fn agy_clear_held_journal(restart: bool) {
+            use crate::discord_mock::NoteAnswer;
+            use adk_runtime::services::tui_o::writer::agy_delivery::unfinished_all;
+
+            const CARD: &str = "undelivered-card9802";
+            let mut t = Self::start_for(
+                "antigravity",
+                "agy-clear",
+                json!({
+                    "held9802":{"events":[{"thought":CARD},{"hold_tool":"parked9802"}]},
+                    "fresh9802":{"answer":"accepted-fresh9802"}
+                }),
+            )
+            .await;
+            *t.mock.note_answer.lock().unwrap() = NoteAnswer::Refuse;
+            let old = t.send("held9802");
+            let posts = t.mock.channel_posts.clone();
+            let card_post_attempts = || {
+                posts
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(channel, text)| *channel == CHANNEL_ID && text.contains(CARD))
+                    .count()
+            };
+            t.until(
+                "403 left an unposted activity in the running turn's journal",
+                || {
+                    t.evidence.join("parked9802").is_file()
+                        && card_post_attempts() > 0
+                        && t.agy_journal(&old).is_some_and(|j| {
+                            j["ended"].is_null()
+                                && j["recorded"].is_null()
+                                && j["live"]["cards"].as_array().is_some_and(|cards| {
+                                    cards.iter().any(|card| {
+                                        card["receipt"].is_null()
+                                            && card["pending"]["attempt"] == "Prepared"
+                                            && card["pending"]["payload"]
+                                                .as_str()
+                                                .is_some_and(|s| s.contains(CARD))
+                                    })
+                                })
+                        })
+                },
+            )
+            .await;
+            let journal = t.agy_journal_path(&old);
+            let pre_clear = restart.then(|| fs::read(&journal).unwrap());
+            let clear = t.slash("clear", "fixture-agy-held-clear").await;
+            assert!(clear.starts_with("세션을 초기화했어요."), "{clear}");
+            assert_eq!(t.agy_journal(&old).unwrap()["ended"], "Cleared");
+            let root = t.root.path().to_owned();
+            let unfinished = || unfinished_all(&root, CHANNEL_ID).unwrap();
+            assert!(unfinished().is_empty());
+            let attempts_at_clear = card_post_attempts();
+            *t.mock.note_answer.lock().unwrap() = NoteAnswer::Create;
+
+            if let Some(open_journal) = pre_clear {
+                drop(t.server.take());
+                let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
+                let still_bound = sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM sessions WHERE channel_id=$1
+                     AND provider='antigravity' AND identity_kind='discord_channel'
+                     AND (raw_provider_session_id IS NOT NULL OR claude_session_id IS NOT NULL
+                          OR active_turn_nonce IS NOT NULL OR active_dispatch_id IS NOT NULL
+                          OR hosted_execution->>'state' IN ('pending','bound')))",
+                )
+                .bind(CHANNEL_ID.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                pool.close().await;
+                assert!(
+                    !still_bound,
+                    "the cleared channel must have no live session"
+                );
+                fs::write(journal, open_journal).unwrap();
+                assert!(matches!(unfinished().as_slice(), [turn] if !turn.sealed
+                    && turn.lease.key.id.to_string() == old["d"]["id"].as_str().unwrap()));
+                t.restart().await;
+                t.until(
+                    "boot discards the cleared channel's journal without new input",
+                    || {
+                        t.agy_journal(&old).is_some_and(|j| {
+                            j["ended"] == "Cleared" && j["live"]["cards"] == json!([])
+                        })
+                    },
+                )
+                .await;
+                assert!(unfinished().is_empty());
+            }
+
+            let next = t.send("fresh9802");
+            t.visible("accepted-fresh9802").await;
+            t.until("successor delivery complete", || {
+                t.agy_journal(&next)
+                    .is_some_and(|j| j["ended"] == "Complete")
+            })
+            .await;
+            t.assert_inputs(&["held9802", "fresh9802"]);
+            assert_eq!((t.count(CARD), t.count("accepted-fresh9802")), (0, 1));
+            assert_eq!(card_post_attempts(), attempts_at_clear);
+            assert!(unfinished().is_empty());
+        }
+
         pub(crate) async fn agy_owner_restart() {
             use crate::mock_support::{BOT_ID, discord_user_json};
             use adk_engine::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
@@ -1478,9 +1583,13 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .join("agy-delivery")
         }
 
-        pub(crate) fn agy_journal(&self, event: &Value) -> Option<Value> {
+        fn agy_journal_path(&self, event: &Value) -> PathBuf {
             let name = format!("{}.json", event["d"]["id"].as_str().unwrap());
-            serde_json::from_slice(&fs::read(self.agy_delivery_dir().join(name)).ok()?).ok()
+            self.agy_delivery_dir().join(name)
+        }
+
+        pub(crate) fn agy_journal(&self, event: &Value) -> Option<Value> {
+            serde_json::from_slice(&fs::read(self.agy_journal_path(event)).ok()?).ok()
         }
 
         fn interaction(&self, token: &'static str, original: Option<Value>) -> (u64, u64) {

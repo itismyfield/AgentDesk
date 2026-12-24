@@ -1909,6 +1909,16 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_held_clear_accepts_next_input_once_pg() {
+        await_within(Scenario::agy_clear_held_journal(false), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_boot_closes_held_journal_of_cleared_session_pg() {
+        await_within(Scenario::agy_clear_held_journal(true), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_agy_active_clear_accepts_next_input_and_reports_idle_stop_pg() {
         await_within(
             async {
