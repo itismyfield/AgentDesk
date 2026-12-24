@@ -335,7 +335,7 @@ impl TurnViewReconciler {
                     .and_then(|host| host.parse::<std::net::SocketAddr>().ok())
                     .is_some_and(|address| address.ip().is_loopback())
         );
-        let result = if source == CONSUMED {
+        let result = if matches!(source, CONSUMED | recovered::SOURCE) {
             reaction_lifecycle::try_reaction_raw_once_on_channel_detailed(
                 http,
                 (target.channel_id, target.channel_id, target.message_id),

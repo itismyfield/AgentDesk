@@ -1021,17 +1021,14 @@ mod catch_up_recovery_tests {
             })
         }
 
-        fn cleanup_recovered_catch_up_hourglass<'a>(
-            &'a self,
-            shared: &'a Arc<super::super::SharedData>,
-            channel_id: ChannelId,
-            message_id: MessageId,
-        ) -> BoxFuture<'a, ()> {
-            Box::pin(async move {
-                if let Some(hook) = &self.cleanup_hook {
-                    hook(shared, channel_id, message_id);
-                }
-            })
+        fn cleanup_recovered_catch_up_hourglass(
+            &self,
+            shared: &Arc<super::super::SharedData>,
+            msg: &serenity::Message,
+        ) {
+            if let Some(hook) = &self.cleanup_hook {
+                hook(shared, msg.channel_id, msg.id);
+            }
         }
     }
 
