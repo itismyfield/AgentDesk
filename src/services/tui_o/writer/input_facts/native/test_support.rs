@@ -28,7 +28,6 @@ impl Evidence {
             membership_row: Some(membership_row),
             closer_range: Some((closer_start, end)),
             disposition,
-            transcript_end: None,
             supersedes: None,
             raw: None,
         }

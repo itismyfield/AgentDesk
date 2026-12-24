@@ -588,10 +588,18 @@ fn codex_consumption_needs_the_matching_named_close_after_restart() {
     assert_eq!(result.len(), 2);
     assert_eq!(result[0].ticket, a);
     assert_eq!(result[0].disposition, Disposition::Executed);
-    assert_eq!(result[0].transcript_end, Some(result[0].range.1));
+
     assert_eq!(result[1].ticket, b);
     assert_eq!(result[1].disposition, Disposition::Cancelled);
-    assert_eq!(result[1].transcript_end, None);
+    let answers: Vec<_> = f
+        .reopen()
+        .memberships(&registrations())
+        .unwrap()
+        .iter()
+        .flat_map(|run| run.answers())
+        .map(|s| (s.discord.unwrap().0, s.end))
+        .collect();
+    assert_eq!(answers, [(a.key.primary().unwrap(), result[0].range.1)]);
 }
 
 fn keyed_refusal(prompt: &str) -> Value {

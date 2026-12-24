@@ -105,12 +105,21 @@ pub(super) fn exact_body(value: &Value) -> Option<String> {
 }
 
 #[cfg(unix)]
-pub fn receipt_input(value: &Value) -> Option<String> {
-    if value["type"] == "response_item" && value["payload"]["role"] == "user" {
+pub fn receipt_input(value: &Value, nonce: &str) -> Option<String> {
+    let frame = if value["type"] == "response_item" && value["payload"]["role"] == "user" {
         codex::message_text(&value["payload"]["content"])
     } else {
         receipt_body(value).map(|(_, _, text)| dequeue_key(&text).to_owned())
+    }?;
+    if let Some((header, tail)) = frame
+        .strip_prefix("[User: ")
+        .and_then(|s| s.split_once(']'))
+        && !nonce.is_empty()
+        && crate::services::tui_input::human_frame::untagged(header).1 == nonce
+    {
+        return Some(tail.strip_prefix([' ', '\n']).unwrap_or(tail).to_owned());
     }
+    Some(frame)
 }
 
 pub(super) fn receipt_body(value: &Value) -> Option<(&'static str, &str, String)> {
@@ -312,7 +321,6 @@ impl Member {
             membership_row: self.row.clone(),
             closer_range: Some(range),
             disposition,
-            transcript_end: None,
             supersedes: None,
             raw: None,
         }
@@ -467,7 +475,6 @@ mod projection {
                 Some(row) => confirmed(&e.namespace, &e.ticket, row),
                 None => e.disposition != Disposition::Executed,
             });
-            self.assign_transcript_ranges(registrations, raw, &mut analysis.evidence)?;
             analysis
                 .barriers
                 .retain(|b| confirmed(&b.namespace, &b.ticket, &b.membership_row));
@@ -631,7 +638,7 @@ mod projection {
             self.read(&record.line)
         }
         pub(crate) fn closed_through(&self) -> u64 {
-            self.closed_through
+            self.closed_through.max(self.rollout.closed_through)
         }
         pub(crate) fn provider(&self) -> ShadowProvider {
             self.binding.provider

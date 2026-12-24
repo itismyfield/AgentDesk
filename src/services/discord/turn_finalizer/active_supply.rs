@@ -581,12 +581,11 @@ impl Port {
                     {
                         return Err("native run membership not committed".into());
                     }
-                } else if other.transcript_end.is_none()
-                    && proof
-                        .ticket
-                        .owning_episode
-                        .as_ref()
-                        .is_some_and(|episode| episode.extra.contains_key("execution"))
+                } else if proof
+                    .ticket
+                    .owning_episode
+                    .as_ref()
+                    .is_some_and(|episode| episode.extra.contains_key("execution"))
                 {
                     let verified = source_evidence(&observed, &current, position, &source.target)?;
                     joined.push((peer, verified));
@@ -594,19 +593,13 @@ impl Port {
             }
         }
         let row = capture_row(&self.shared.provider, self.channel, &proof.ticket)?;
-        let transcript_message = proof
-            .ticket
-            .owning_episode
-            .as_ref()
-            .map(|e| e.user_message_id)
-            .or_else(|| proof.transcript_end.and(proof.ticket.key.primary()));
-        let transcript_version = if let Some(message) = transcript_message {
+        let transcript_version = if let Some(episode) = proof.ticket.owning_episode.as_ref() {
             let pool = self
                 .shared
                 .pg_pool
                 .as_ref()
                 .ok_or("native completion storage unavailable")?;
-            let id = crate::db::turns::discord_turn_id(self.channel, message);
+            let id = crate::db::turns::discord_turn_id(self.channel, episode.user_message_id);
             let revision = crate::db::session_transcripts::capture_native_transcript_revision(
                 pool,
                 &id,
@@ -1082,7 +1075,7 @@ impl EvidencePort for Port {
     fn save_ticketless(
         &self,
         origin: &NoticeOrigin,
-        mut runs: Vec<(u64, u64)>,
+        mut runs: Vec<crate::services::tui_o::writer::reply_anchor::TranscriptRange>,
         saved: &Arc<tokio::sync::Mutex<u64>>,
     ) -> bool {
         let Some(pool) = self.shared.pg_pool.clone() else {
@@ -1091,20 +1084,21 @@ impl EvidencePort for Port {
         let Ok(mut through) = saved.clone().try_lock_owned() else {
             return false;
         };
-        runs.retain(|run| run.1 > *through);
+        runs.retain(|run| run.end > *through);
         if runs.is_empty() {
             return true;
         }
         let (shared, channel, origin) = (self.shared.clone(), self.channel, origin.clone());
         tokio::spawn(async move {
             for run in runs {
+                let end = run.end;
                 let saved = persist_ticketless(&shared, &pool, channel, &origin, run).await;
                 if let Err(error) = saved {
                     tracing::warn!(channel_id = channel, %error, "ticketless run transcript pending");
                     tokio::time::sleep(TICKETLESS_RETRY).await;
                     return;
                 }
-                *through = run.1;
+                *through = end;
             }
         });
         false

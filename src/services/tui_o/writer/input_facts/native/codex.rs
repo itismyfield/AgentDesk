@@ -6,6 +6,7 @@ type Range = (u64, u64);
 
 #[derive(Default)]
 pub(super) struct Rollout {
+    pub(super) closed_through: u64,
     parent: bool,
     open: Option<String>,
     runs: BTreeMap<String, RunRecords>,
@@ -127,6 +128,7 @@ impl Rollout {
                         p["status"].as_str(),
                         Some("failed" | "cancelled" | "aborted")
                     );
+                self.closed_through = range.1;
                 run.end = Some((
                     range,
                     if success {
@@ -242,7 +244,6 @@ impl Rollout {
                 membership_row: Some(fact.row.clone()),
                 closer_range: Some(*end),
                 disposition: disposition.clone(),
-                transcript_end: None,
                 supersedes: None,
                 raw: None,
             });

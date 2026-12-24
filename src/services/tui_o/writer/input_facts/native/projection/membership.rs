@@ -2,70 +2,9 @@
 //! ticket-to-run membership so reply anchors bind exactly where receipts and evidence do.
 
 use super::*;
-use crate::services::tui_o::writer::reply_anchor::{RunAnchor, anchor_of};
+use crate::services::tui_o::writer::reply_anchor::{PieceOwner, RunAnchor, anchor_of};
 
 impl Projection {
-    pub(super) fn assign_transcript_ranges(
-        &self,
-        registrations: &[Registration],
-        raw: Option<&terminal::RawWitness>,
-        evidence: &mut [Evidence],
-    ) -> Result<(), String> {
-        let eligible = |e: &Evidence| {
-            e.disposition == Disposition::Executed
-                && e.run.is_some()
-                && e.ticket.owning_episode.is_none()
-                && e.ticket.key.primary().is_some_and(
-                    crate::services::tui_input::input_key::is_real_discord_message_id_value,
-                )
-        };
-        if !evidence.iter().any(eligible) {
-            return Ok(());
-        }
-        let mut all = registrations.to_vec();
-        for reg in &mut all {
-            if !reg.candidate && !reg.not_sent && !reg.receipts.is_empty() {
-                std::sync::Arc::make_mut(reg).candidate = true;
-            }
-        }
-        let mut closed = self.analyze_closed(&all, raw)?;
-        closed.evidence.retain(|p| {
-            p.membership_row.as_ref().is_some_and(|row| {
-                all.iter().any(|r| {
-                    r.namespace == p.namespace && r.ticket == p.ticket && r.receipts.contains(row)
-                })
-            })
-        });
-        for e in evidence.iter_mut().filter(|e| eligible(e)) {
-            let peers = closed.evidence.iter().filter(|p| {
-                p.namespace == e.namespace
-                    && p.run == e.run
-                    && p.closer_range == e.closer_range
-                    && p.disposition == Disposition::Executed
-                    && p.ticket.source.as_ref().map(|s| &s.target)
-                        == e.ticket.source.as_ref().map(|s| &s.target)
-            });
-            if !peers
-                .clone()
-                .any(|p| p.ticket == e.ticket && p.membership_row == e.membership_row)
-                || peers
-                    .clone()
-                    .any(|p| p.ticket.owning_episode.is_some() && p.range.0 <= e.range.0)
-            {
-                continue;
-            }
-            e.transcript_end = Some(
-                peers
-                    .filter_map(|p| p.membership_range)
-                    .map(|r| r.0)
-                    .filter(|start| *start >= e.range.0)
-                    .min()
-                    .unwrap_or(e.range.1),
-            );
-        }
-        Ok(())
-    }
-
     /// Every run so far with its opener and joined anchors, as the reduction's uniqueness rules
     /// place them; a member needs exact evidence, and a repeated body binds nothing.
     pub(crate) fn memberships(
@@ -95,7 +34,7 @@ impl Projection {
             .map(|f| f.range)
             .collect();
         let absorbed = |range: (u64, u64)| absorptions.contains(&range);
-        reduce(
+        let mut analysis = reduce(
             &self.binding,
             (&self.facts, None),
             &scoped,
@@ -145,9 +84,78 @@ impl Projection {
                 continue;
             };
             let covered = matches!(fact.event, Some(Event::Human(_)))
-                && run.pieces.last().is_some_and(|piece| piece.1);
+                && matches!(run.pieces.last(), Some((_, PieceOwner::Registered)));
             if ours || (fact.typed && inside && run.start < at && !covered) {
-                run.pieces.push((at.max(run.start), ours));
+                run.pieces.push((
+                    at.max(run.start),
+                    if ours {
+                        PieceOwner::Registered
+                    } else {
+                        PieceOwner::Direct
+                    },
+                ));
+            }
+        }
+        if self.binding.provider == ShadowProvider::Codex {
+            analysis = self.rollout.analyze(&self.binding, &scoped);
+        }
+        let mut executed = analysis.evidence;
+        executed.retain(|e| {
+            e.disposition == Disposition::Executed
+                && e.membership_row.as_ref().is_some_and(|row| {
+                    scoped.iter().any(|r| {
+                        r.namespace == e.namespace
+                            && r.ticket == e.ticket
+                            && r.receipts.contains(row)
+                    })
+                })
+        });
+        for e in &executed {
+            let (Some(run), Some((start, _)), Some(row)) =
+                (&e.run, e.membership_range, &e.membership_row)
+            else {
+                continue;
+            };
+            if self.binding.provider == ShadowProvider::Codex {
+                if runs.last().is_none_or(|r| r.start != run.start) {
+                    runs.push(RunAnchor {
+                        start: run.start,
+                        end: Some(e.range.1),
+                        ..Default::default()
+                    });
+                }
+                if let Some(anchor) = runs.last_mut() {
+                    anchor.pieces.push((start, PieceOwner::Registered));
+                }
+            }
+            let Some(message) = e.ticket.key.primary().filter(|id| {
+                crate::services::tui_input::input_key::is_real_discord_message_id_value(*id)
+            }) else {
+                continue;
+            };
+            if executed.iter().any(|p| {
+                p.run == e.run
+                    && p.closer_range == e.closer_range
+                    && p.namespace == e.namespace
+                    && p.ticket.key.same_target(&e.ticket.key)
+                    && p.ticket.owning_episode.is_some()
+                    && p.range.0 <= e.range.0
+            }) {
+                continue;
+            }
+            if let Some(anchor) = runs.iter_mut().find(|r| r.start == run.start)
+                && let Some(piece) = anchor
+                    .pieces
+                    .iter_mut()
+                    .rev()
+                    .find(|p| p.0 == start.max(run.start))
+            {
+                piece.1 = PieceOwner::Discord(
+                    message,
+                    row.clone(),
+                    e.ticket.key.nonce().unwrap_or_default().to_owned(),
+                    start,
+                );
             }
         }
         let mut placed: Vec<(usize, bool, u64, u64)> = Vec::new();

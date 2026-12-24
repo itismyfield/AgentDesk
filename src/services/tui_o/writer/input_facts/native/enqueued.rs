@@ -115,7 +115,6 @@ pub(super) fn settle_removed<B>(
             membership_row: None,
             closer_range: None,
             disposition,
-            transcript_end: None,
             supersedes: None,
             raw: None,
         });

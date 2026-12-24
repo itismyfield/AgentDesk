@@ -32,6 +32,14 @@ pub enum ReplyRef {
     Fixed(u64),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscriptRange {
+    pub start: u64,
+    pub end: u64,
+    pub run: u64,
+    pub discord: Option<(u64, String, String)>,
+}
+
 /// One native run and the anchors its membership names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RunAnchor {
@@ -42,14 +50,53 @@ pub(crate) struct RunAnchor {
     /// Each joined anchor with the start of the record that placed it, in record order.
     pub(crate) joined: Vec<(u64, u64)>,
     pub(crate) contested: bool,
-    pub(crate) pieces: Vec<(u64, bool)>,
+    pub(crate) pieces: Vec<(u64, PieceOwner)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PieceOwner {
+    Direct,
+    Registered,
+    Discord(u64, String, String, u64),
 }
 
 impl RunAnchor {
+    pub(crate) fn answers(&self) -> impl Iterator<Item = TranscriptRange> + '_ {
+        let ends = self
+            .pieces
+            .iter()
+            .skip(1)
+            .map(|next| next.0)
+            .chain(self.end);
+        self.pieces
+            .iter()
+            .zip(ends)
+            .filter_map(move |((at, owner), end)| {
+                if *at >= end || self.end.is_none() {
+                    return None;
+                }
+                let (start, run, discord) = match owner {
+                    PieceOwner::Registered => return None,
+                    PieceOwner::Direct => (*at, *at, None),
+                    PieceOwner::Discord(message, row, nonce, input) => (
+                        *input,
+                        self.start,
+                        Some((*message, row.clone(), nonce.clone())),
+                    ),
+                };
+                Some(TranscriptRange {
+                    start,
+                    end,
+                    run,
+                    discord,
+                })
+            })
+    }
+
     pub(crate) fn opened(start: u64) -> Self {
         Self {
             start,
-            pieces: vec![(start, false)],
+            pieces: vec![(start, PieceOwner::Direct)],
             ..Self::default()
         }
     }
@@ -149,17 +196,12 @@ impl Anchors {
         true
     }
 
-    pub(crate) fn ticketless(&self, source: &SourceId) -> Vec<(u64, u64)> {
+    pub(crate) fn ticketless(&self, source: &SourceId) -> Vec<TranscriptRange> {
         let state = self.state();
         let runs = state.views.get(source).into_iter().flat_map(|v| &v.runs);
-        runs.filter_map(|run| Some((&run.pieces, run.end?)))
-            .flat_map(|(pieces, end)| {
-                let ends = pieces.iter().skip(1).map(|next| next.0).chain([end]);
-                pieces.iter().zip(ends)
-            })
-            .filter(|((at, ticketed), end)| !ticketed && at < end)
-            .map(|((at, _), end)| (*at, end))
-            .collect()
+        let mut saves: Vec<_> = runs.flat_map(RunAnchor::answers).collect();
+        saves.sort_by_key(|s| s.end);
+        saves
     }
 
     /// Durable bindings, read back at start; a later line for the same run wins.

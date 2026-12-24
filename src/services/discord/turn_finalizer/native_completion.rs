@@ -1,6 +1,5 @@
 use crate::db::session_transcripts::{
-    NativeTranscriptRevision, NativeTranscriptWrite, PersistSessionTranscript,
-    SessionTranscriptEvent, persist_native_completion_cas_db, persist_ticketless_run_pg,
+    PersistSessionTranscript, SessionTranscriptEvent, persist_ticketless_run_pg,
 };
 use crate::db::turns::TurnTokenUsage;
 use crate::domain::provider::ProviderKind;
@@ -19,9 +18,9 @@ use crate::services::discord::turn_finalizer::transcript_lines::{
 use crate::services::discord::turn_finalizer::{TurnKey, terminal_handler::native_row_matches};
 use crate::services::discord::{ChannelId, SharedData};
 use crate::services::tui_input::human_frame::history::v2::Source;
+use crate::services::tui_input::human_frame::history::v2::native::Disposition;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::tui_input::human_frame::history::v2::native::Settlement;
-use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Ticket};
 use crate::services::tui_o::writer::input_facts::native::{Evidence, classify, typed};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use crate::services::tui_o::{
@@ -118,11 +117,7 @@ pub async fn record(
         return;
     };
     let _ = payload
-        .persist_exact(
-            shared,
-            TranscriptSubject::Episode(&row, None, &source.session_id),
-            Some(&revision),
-        )
+        .persist_exact(shared, &row, None, Some(&revision), &source.session_id)
         .await;
 }
 
@@ -259,6 +254,7 @@ fn read_run(
     let mut body = String::new();
     let mut line = String::new();
     let mut kept = 0;
+    let mut codex_time = None;
     while input.limit() > 0 {
         line.clear();
         let mut row = input.by_ref().take(MAX_CAPTURED_ROW_BYTES as u64);
@@ -267,6 +263,12 @@ fn read_run(
         }
         if !line.ends_with('\n') {
             line.push('\n');
+        }
+        if source.provider == "codex" && input.limit() == 0 {
+            codex_time = serde_json::from_str(&line)
+                .ok()
+                .as_ref()
+                .and_then(claude_transcript_line_timestamp);
         }
         record_ids.extend(typed_record_id(&line));
         let seen = tools.transcript_events.len();
@@ -278,11 +280,10 @@ fn read_run(
             kept += event.content.len();
         }
     }
-    let closed_at = tools.native_claude_through();
+    let closed_at = tools.native_claude_through().or(codex_time);
     tools.attach_native_claude_tools(&source.transcript);
     Ok(CompletionPayload {
         body,
-        input: None,
         closed_at,
         record_ids,
         events: tools.transcript_events,
@@ -312,7 +313,9 @@ fn read_opener(
 ) -> Option<serde_json::Value> {
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut line = Vec::new();
-    file.take(end - start).read_until(b'\n', &mut line).ok()?;
+    file.take((end - start).min(MAX_CAPTURED_ROW_BYTES as u64))
+        .read_until(b'\n', &mut line)
+        .ok()?;
     serde_json::from_slice(&line).ok()
 }
 
@@ -321,12 +324,13 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
     pool: &sqlx::PgPool,
     channel: u64,
     origin: &NoticeOrigin,
-    range: (u64, u64),
+    save: crate::services::tui_o::writer::reply_anchor::TranscriptRange,
 ) -> Result<(), String> {
+    let range = (save.start, save.end);
     let id = &origin.record.source;
     let source = Source {
         target: serde_json::Value::Null,
-        provider: ProviderKind::Claude.as_str().into(),
+        provider: shared.provider.as_str().into(),
         session_id: id.session_id.clone(),
         transcript: id.path.clone(),
         file: [id.dev, id.ino],
@@ -337,16 +341,35 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
         let file = File::open(&source.transcript).map_err(|error| error.to_string())?;
         let opener = read_opener(&mut BufReader::new(&file), range.0, range.1)
             .ok_or("ticketless run opener unavailable")?;
-        let payload = CompletionPayload::capture_range(&source, Some(range.0), range, None)?;
+        let payload = CompletionPayload::capture_range(&source, Some(save.run), range)?;
         Ok::<_, String>((opener, payload))
     });
     let (opener, payload) = read.await.map_err(|e| e.to_string())??;
-    let (Some(uuid), Some(closed_at)) = (opener["uuid"].as_str(), payload.closed_at) else {
+    let Some(closed_at) = payload.closed_at else {
         return Ok(());
     };
     let body = extract_api_friction_reports(&payload.body).cleaned_response;
-    let input = classify(&opener).filter(|_| !payload.events.is_empty());
-    let input = input.as_ref().and_then(|input| typed(input, &opener));
+    let (turn_id, uuid, input) = if let Some((message, row, nonce)) = save.discord {
+        let input =
+            crate::services::tui_o::writer::input_facts::native::receipt_input(&opener, &nonce)
+                .ok_or("native transcript input unavailable")?;
+        (
+            crate::db::turns::discord_turn_id(channel, message),
+            row,
+            input,
+        )
+    } else {
+        let Some(uuid) = opener["uuid"].as_str() else {
+            return Ok(());
+        };
+        let input = classify(&opener).filter(|_| !payload.events.is_empty());
+        let input = input.as_ref().and_then(|input| typed(input, &opener));
+        (
+            format!("claude-run:{channel}:{uuid}"),
+            uuid.to_owned(),
+            input.unwrap_or_default().to_owned(),
+        )
+    };
     let (provider, hash) = (&shared.provider, &shared.token_hash);
     let preferred = build_namespaced_session_key(hash, provider, &origin.logical_session);
     let session_key = channel_key(shared, provider, channel, preferred)
@@ -354,20 +377,20 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
         .ok_or("ticketless run session unavailable")?;
     let binding = resolve_role_binding(ChannelId::new(channel), None);
     let entry = PersistSessionTranscript {
-        turn_id: &format!("claude-run:{channel}:{uuid}"),
+        turn_id: &turn_id,
         session_key: Some(&session_key),
         channel_id: Some(&channel.to_string()),
         agent_id: binding.as_ref().map(|b| b.role_id.as_str()),
         provider: Some(provider.as_str()),
         dispatch_id: None,
-        user_message: input.unwrap_or_default(),
+        user_message: &input,
         assistant_message: &body,
         events: &payload.events,
         duration_ms: claude_transcript_line_timestamp(&opener)
             .map(|opened| (closed_at - opened).num_milliseconds()),
         turn_started_at_millis: None,
     };
-    persist_ticketless_run_pg(pool, entry, uuid, closed_at)
+    persist_ticketless_run_pg(pool, entry, &uuid, closed_at)
         .await
         .map_err(|error| error.to_string())
 }
@@ -426,21 +449,36 @@ async fn record_selector(
     true
 }
 
-#[derive(Clone, Copy)]
-pub(in crate::services::discord::turn_finalizer) enum TranscriptSubject<'a> {
-    Episode(
-        &'a InflightTurnState,
-        Option<(&'a ChannelOwner, &'a AttemptId)>,
-        &'a str,
-    ),
-    Input(&'a Ticket),
+fn transcript_entry<'a>(
+    row: &'a InflightTurnState,
+    body: &'a str,
+    events: &'a [SessionTranscriptEvent],
+    turn_id: &'a str,
+    channel_text: &'a str,
+    agent_id: Option<&'a str>,
+) -> PersistSessionTranscript<'a> {
+    PersistSessionTranscript {
+        turn_id,
+        session_key: row.session_key.as_deref(),
+        channel_id: Some(channel_text),
+        agent_id,
+        provider: Some(&row.provider),
+        dispatch_id: row.dispatch_id.as_deref(),
+        user_message: &row.user_text,
+        assistant_message: body,
+        events,
+        duration_ms: crate::services::discord::metrics::recovered_turn_duration_ms(Some(
+            row.started_at.as_str(),
+        )),
+        turn_started_at_millis: crate::db::session_transcripts::discord_message_started_at_millis(
+            Some(MessageId::new(row.user_msg_id)),
+        ),
+    }
 }
 
 #[derive(Default, serde::Serialize)]
 pub(in crate::services::discord::turn_finalizer) struct CompletionPayload {
     body: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    input: Option<String>,
     events: Vec<SessionTranscriptEvent>,
     #[serde(skip)]
     closed_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -462,20 +500,7 @@ impl CompletionPayload {
             .as_ref()
             .ok_or("missing native completion source")?;
         let run = evidence.run.as_ref().map(|run| run.start);
-        let (start, closer) = evidence.range;
-        let end = evidence.transcript_end.unwrap_or(closer);
-        let input = evidence.transcript_end.and(evidence.membership_range);
-        let earliest = run
-            .into_iter()
-            .chain(input.map(|range| range.0))
-            .fold(start, u64::min);
-        if end > closer || end < start {
-            return Err("native transcript segment exceeds its evidence".into());
-        }
-        if end.saturating_sub(earliest) > MAX_PARTIAL_BYTES as u64 {
-            return Err("native completion exceeds capture budget".into());
-        }
-        let mut payload = Self::capture_range(source, run, (start, end), input)?;
+        let mut payload = Self::capture_range(source, run, evidence.range)?;
         payload.record_ids.extend(evidence.membership_row.clone());
         Ok(payload)
     }
@@ -484,19 +509,13 @@ impl CompletionPayload {
         source: &Source,
         run: Option<u64>,
         (start, end): (u64, u64),
-        member: Option<(u64, u64)>,
     ) -> Result<Self, String> {
         let file = std::fs::File::open(&source.transcript).map_err(|error| error.to_string())?;
         let stamp = capture_stamp(source, &file)?;
         if stamp.len < end {
             return Err("native completion range is not in the source".into());
         }
-        let mut payload = read_run(source, run, (start, end), &file)?;
-        if let Some((from, to)) = member {
-            payload.input = read_opener(&mut BufReader::new(&file), from, to)
-                .as_ref()
-                .and_then(crate::services::tui_o::writer::input_facts::native::receipt_input);
-        }
+        let payload = read_run(source, run, (start, end), &file)?;
         if !still_holds(source, &file, &stamp)? {
             return Err("native completion source changed during capture".into());
         }
@@ -547,92 +566,45 @@ impl CompletionPayload {
     pub(in crate::services::discord::turn_finalizer) async fn persist_exact(
         &self,
         shared: &Arc<SharedData>,
-        subject: TranscriptSubject<'_>,
-        expected: Option<&NativeTranscriptRevision>,
+        row: &InflightTurnState,
+        owner: Option<(&ChannelOwner, &AttemptId)>,
+        expected: Option<&crate::db::session_transcripts::NativeTranscriptRevision>,
+        session_id: &str,
     ) -> Result<(), String> {
-        let (channel_id, message, row) = match subject {
-            TranscriptSubject::Episode(row, _, _) => (row.channel_id, row.user_msg_id, Some(row)),
-            TranscriptSubject::Input(ticket) => (
-                ticket.channel_id,
-                ticket.key.primary().ok_or("native input message missing")?,
-                None,
-            ),
+        use crate::db::session_transcripts::{
+            NativeTranscriptWrite, persist_native_completion_cas_db,
         };
-        let channel = ChannelId::new(channel_id);
-        let channel_text = channel_id.to_string();
-        let turn_id = crate::db::turns::discord_turn_id(channel_id, message);
+        let channel = ChannelId::new(row.channel_id);
+        let turn_id = crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id);
+        let (isolated, routine) = crate::services::discord::turn_bridge::native_completion_scope(
+            shared, channel, &turn_id, row,
+        )
+        .instrument(crate::logging::pg_census::path("native_completion.scope"))
+        .await;
+        let channel_text = row.channel_id.to_string();
+        let binding = resolve_role_binding(channel, row.channel_name.as_deref());
         let friction = extract_api_friction_reports(&self.body);
         let body = if friction.reports.is_empty() {
             &self.body
         } else {
             &friction.cleaned_response
         };
-        let key;
-        let (session_key, keep, channel_context, isolated) = match subject {
-            TranscriptSubject::Episode(row, _, _) => {
-                let (isolated, routine) =
-                    crate::services::discord::turn_bridge::native_completion_scope(
-                        shared, channel, &turn_id, row,
-                    )
-                    .instrument(crate::logging::pg_census::path("native_completion.scope"))
-                    .await;
-                (
-                    row.session_key.as_deref(),
-                    routine || !isolated,
-                    !row.routine_presentation.isolated_run(),
-                    isolated,
-                )
-            }
-            TranscriptSubject::Input(ticket) => {
-                if !self.verified || body.trim().is_empty() {
-                    return Ok(());
-                }
-                let provider = &shared.provider;
-                let logical = ticket.key.owner().ok_or("native input session missing")?;
-                key = channel_key(
-                    shared,
-                    provider,
-                    channel_id,
-                    build_namespaced_session_key(&shared.token_hash, provider, logical),
-                )
-                .await
-                .ok_or("native input session unavailable")?;
-                (Some(key.as_str()), true, false, true)
-            }
-        };
-        if keep && !body.trim().is_empty() {
-            let binding =
-                resolve_role_binding(channel, row.and_then(|r| r.channel_name.as_deref()));
-            let entry = PersistSessionTranscript {
-                turn_id: &turn_id,
-                session_key,
-                channel_id: Some(&channel_text),
-                agent_id: binding.as_ref().map(|b| b.role_id.as_str()),
-                provider: Some(
-                    row.map_or_else(|| shared.provider.as_str(), |r| r.provider.as_str()),
-                ),
-                dispatch_id: row.and_then(|r| r.dispatch_id.as_deref()),
-                user_message: row.map_or(self.input.as_deref().unwrap_or_default(), |r| {
-                    r.user_text.as_str()
-                }),
-                assistant_message: body,
-                events: &self.events,
-                duration_ms: row.and_then(|r| {
-                    crate::services::discord::metrics::recovered_turn_duration_ms(Some(
-                        &r.started_at,
-                    ))
-                }),
-                turn_started_at_millis:
-                    crate::db::session_transcripts::discord_message_started_at_millis(Some(
-                        MessageId::new(message),
-                    )),
-            };
+        if !body.trim().is_empty() && (routine || !isolated) {
+            let expected = expected.ok_or("native transcript revision not captured")?;
+            let entry = transcript_entry(
+                row,
+                body,
+                &self.events,
+                &turn_id,
+                &channel_text,
+                binding.as_ref().map(|b| b.role_id.as_str()),
+            );
             if persist_native_completion_cas_db(
                 shared.pg_pool.as_ref(),
                 entry,
                 &self.record_ids,
-                channel_context,
-                expected.ok_or("native transcript revision not captured")?,
+                !row.routine_presentation.isolated_run(),
+                expected,
             )
             .instrument(crate::logging::pg_census::path(
                 "native_completion.transcript",
@@ -644,9 +616,6 @@ impl CompletionPayload {
                 return Err("native completion transcript revision changed".into());
             }
         }
-        let TranscriptSubject::Episode(row, owner, session_id) = subject else {
-            return Ok(());
-        };
         if owner.is_none() {
             let projection =
                 crate::services::discord::inflight::load_inflight_state_read_only_result(
