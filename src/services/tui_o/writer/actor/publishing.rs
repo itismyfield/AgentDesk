@@ -76,7 +76,6 @@ where
     let mut hold = Some("boot");
     let mut unsettled_cache = UnsettledCache::default();
     let mut tick = idle::Tick::new(&actor);
-    let mut restart_notices = writer::restart_notice::Delivery::default();
     let mut next: Option<Duration> = None;
     while !actor.writer.is_stopped() && !*stop.borrow() {
         actor.writer.retry_cycle = None;
@@ -118,8 +117,6 @@ where
             Some("card_deadline")
         } else if !actor.debt_waits() {
             Some("debt")
-        } else if restart_notices.pending() {
-            Some("restart_notices")
         } else if owing.demand.wanted() {
             Some("owing")
         } else if actor.sources.take_spool_retention_due(retention_now) {
@@ -247,14 +244,9 @@ where
                 writer::diagnostics::drain_piece(piece, "local_retry", None);
             }
         }
-        // A restart-cut episode's one notice goes after this poll's owed pieces.
-        let notice_ready =
-            sources_resumed && actor.delivery_allowed() && !actor.writer.has_local_retry();
-        actor
-            .writer
-            .deliver_restart_notices(&mut restart_notices, notice_ready)
-            .await;
-        let notice_pending = notice_ready
+        let notice_pending = sources_resumed
+            && actor.delivery_allowed()
+            && !actor.writer.has_local_retry()
             && actor.writer.boot_capture_ready()
             && !actor.owes_boot_progress()
             && actor
