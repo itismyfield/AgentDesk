@@ -55,10 +55,7 @@ fn checked(mut inputs: Inputs) -> Result<Snapshot, String> {
         return Err("current context identity mismatch".into());
     }
     let policy = match &target.host_path {
-        HostPath::Legacy => matches!(
-            context.source_policy.as_deref(),
-            Some("shadow" | "verified")
-        ),
+        HostPath::Legacy => matches!(context.source_policy.as_deref(), Some("shadow")),
         HostPath::Herdr { identity } => !identity.trim().is_empty() && context.codex_herdr_source(),
     };
     let current = &inputs.current;

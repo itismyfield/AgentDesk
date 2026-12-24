@@ -72,7 +72,7 @@ impl Evidence {
             .filter(|_| owner.provider == "claude")
             .and_then(|context| context.channel_id)
             .and_then(|channel| {
-                binding_context::current_transcript_pin("claude", session, channel, nonce, |_| None)
+                binding_context::current_transcript_pin("claude", session, channel, nonce)
             })
             .map(|(_, pin)| pin);
         let pinned = pin.iter().map(|pin| pin.path.as_path());
@@ -268,7 +268,7 @@ impl HerdrTarget {
             let channel = context
                 .channel_id
                 .filter(|_| provider == ProviderKind::Claude)?;
-            binding_context::current_transcript_pin("claude", session, channel, nonce, |_| None)
+            binding_context::current_transcript_pin("claude", session, channel, nonce)
                 .map(|(_, pin)| pin)
         };
         let pin = read_pin();
@@ -582,11 +582,6 @@ mod tests {
                     session,
                     channel,
                     nonce,
-                    |context| {
-                        let fold = binding_events::codex::read_ownership(context).ok()?;
-                        (!fold.conflicted && fold.pending.is_empty())
-                            .then_some(fold.verified?.source)
-                    },
                 )
                 .map(|(_, pin)| pin);
                 if let Some(pin) = &pin {

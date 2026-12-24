@@ -46,12 +46,12 @@ services::discord::router::message_handler::intake_turn::race_loss::
 services::discord::queue_io::
 
 [High-risk recovery: Codex resume ownership regressions]
-services::discord::dl_misc_test_host::codex_verified_tests::executed_resume::
-services::tui_o::writer::adoption::terminal_tests::
-services::discord::dl_misc_test_host::tui_o_executed_resume_tests::resume_companion_live_era_advances_past_exact_terminals_and_restarts_without_repost
+services::tui_prompt_dedupe::runtime_binding::codex_hook::herdr_resume_tests::
+services::codex::tui_session_launch::launch_policy::resume_tests::
+services::discord::runtime_bootstrap::o_writer_host::fence_tests::b1b_fresh_launch_tests::ordinary_restart_tests::
 services::discord::krx_tui_o_test_host::host_start::first_init::
-services::discord::dl_turn_presence_unix_test_host::activity_tests::codex_historical_terminals_remain_closed_in_next_incarnation
-services::discord::dl_turn_presence_unix_test_host::activity_tests::codex_unterminated_historical_pending_keeps_next_incarnation_queue_held
+services::discord::krx_claude_tests::codex_herdr_turn_restart_resume::
+services::tui_o::writer::actor::codex_history::tests::
 services::tui_o::writer::tests::actor::rotation::retire_tests::codex_end_proof_tests::
 services::tui_o::store::codex_end::tests::
 

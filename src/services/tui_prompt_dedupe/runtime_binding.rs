@@ -7,40 +7,22 @@ pub use claude_source::exports::*;
 mod binding_access;
 mod codex_cursor;
 pub use codex_cursor::exports::*;
-mod codex_policy;
-pub(crate) use codex_policy::herdr_bootstrap_pin;
-pub use codex_policy::{
-    codex_verified_channel_delivery_allowed, codex_verified_channel_requires_proof,
-    codex_verified_events_allowed, codex_verified_input_blocked, codex_verified_o_source_allowed,
-    codex_verified_requires_proof, codex_verified_requires_proof_under_source_authority,
-};
 mod codex_hook;
 #[cfg(unix)]
 pub use binding_access::evict_tmux_mirror_if_current_under_source_authority;
 pub use binding_access::register_provider_session;
 use binding_access::same_runtime_source;
 pub use binding_access::{
-    RuntimeObservation, codex_verified_marker_metadata, runtime_binding_for_tmux_session,
+    RuntimeObservation, runtime_binding_for_tmux_session,
     runtime_binding_for_tmux_session_under_source_authority, runtime_bindings_for_kind,
     runtime_observation_under_source_authority,
 };
-pub mod codex_verified;
 #[cfg(test)]
 pub(crate) use codex_hook::SHADOW_IO_CALLS;
 pub use codex_hook::{
     codex_tui_binding_is_subagent, observe_codex_herdr_hook, observe_codex_hook,
     observe_codex_shadow, register_codex_herdr_placeholder, register_launched_tmux_runtime_binding,
     register_launched_tmux_runtime_binding_under_source_authority,
-};
-#[cfg(any(test, feature = "test-support"))]
-pub use codex_verified::{
-    DeliveryPermission as CodexDeliveryPermissionForTests,
-    set_permission_for_tests as set_codex_delivery_permission_for_tests,
-};
-pub use codex_verified::{
-    observe_verified_codex_hook, recover_discovered_codex_binding,
-    recover_discovered_codex_binding_under_source_authority,
-    resolve_registered_claims as resolve_codex_claims,
 };
 pub mod pane_registration;
 pub use adopt_skip::*;
@@ -172,6 +154,30 @@ pub(crate) fn provider_session_is_registered(provider: &str, provider_session_id
     resolve_tmux_session_name(provider, provider_session_id).is_some()
 }
 
+pub(crate) fn herdr_bootstrap_vacant(channel: u64) -> Result<(), &'static str> {
+    use crate::services::codex_tui::canary::CANARY_TMUX;
+    if !crate::services::herdr_launch::herdr_canary(channel) {
+        return Err("not_herdr_canary");
+    }
+    if STATE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .channel_by_tmux
+        .iter()
+        .any(|(pane, entry)| entry.value == channel && pane != CANARY_TMUX)
+    {
+        return Err("pane_registered");
+    }
+    with_tmux_source_authority(CANARY_TMUX, |_| {
+        if binding_context::observe_spawn_nonce_marker(CANARY_TMUX)
+            != binding_context::SpawnNonceMarker::Absent
+        {
+            return Err("spawn_nonce_present");
+        }
+        Ok(())
+    })
+}
+
 pub fn register_tmux_channel(tmux_session_name: &str, channel_id: u64) {
     let tmux_session_name = tmux_session_name.trim();
     if tmux_session_name.is_empty() || channel_id == 0 {
@@ -256,32 +262,6 @@ fn publish_runtime_binding(
     }
     if codex_tui_binding_is_subagent(tmux_session_name, &binding) {
         return None;
-    }
-    if binding.runtime_kind == RuntimeHandoffKind::CodexTui {
-        if !codex_verified::publication_allowed(authority, &binding) {
-            return None;
-        }
-        match codex_verified::current_context(authority) {
-            Ok(Some(_)) => {
-                if !codex_verified::consumer_allowed(authority, &binding) {
-                    return None;
-                }
-                let binding = codex_cursor::restore(authority, binding).ok()?;
-                codex_cursor::persist_after_restore(authority, &binding).ok()?;
-                with_runtime_binding_state_under_source_authority(authority, |state| {
-                    state.runtime_by_tmux.insert(
-                        tmux_session_name.to_owned(),
-                        TimedValue {
-                            value: binding,
-                            recorded_at: Instant::now(),
-                        },
-                    );
-                });
-                return Some(Persisted::Logged);
-            }
-            Err(_) => return None,
-            Ok(None) => {}
-        }
     }
     let registered_channel = channel_id;
     with_runtime_binding_state_under_source_authority(authority, |state| {
@@ -370,9 +350,6 @@ fn register_rehydrated_under_source_authority(
         || binding.output_path.trim().is_empty()
         || binding.relay_output_path().trim().is_empty()
     {
-        return None;
-    }
-    if !codex_verified::publication_allowed(authority, &binding) {
         return None;
     }
     let binding = match &record {

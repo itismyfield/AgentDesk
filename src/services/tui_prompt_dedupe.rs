@@ -157,11 +157,6 @@ impl TuiRuntimeBinding {
         )
     }
 
-    fn codex_claim(path: impl AsRef<Path>, session_id: Option<&str>) -> Self {
-        let id = session_id.map(str::to_owned);
-        Self::codex(path, id, 0, (None, Some(0)))
-    }
-
     fn new(
         runtime_kind: RuntimeHandoffKind,
         output_path: String,
@@ -323,7 +318,6 @@ pub use runtime_binding::codex_restore_settled_for_tests;
 pub use runtime_binding::*;
 #[cfg(test)]
 pub(crate) use state::assert_marker_publication_unlocked_for_tests;
-// Only the unix-gated codex_verified tests in the discord layer call these.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use state::{expired_session_mapping_stamp_for_tests, with_tmux_entries_for_tests};
 

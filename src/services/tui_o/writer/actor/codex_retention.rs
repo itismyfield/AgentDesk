@@ -241,7 +241,7 @@ pub(crate) fn historical(
         || old.channel_id != Some(observed.target.channel)
         || old.host.as_deref() != Some(observed.target.host.as_str())
         || old.owner_runtime_root != observed.target.owner_runtime_root
-        || !matches!(old.source_policy.as_deref(), Some("shadow" | "verified"));
+        || !matches!(old.source_policy.as_deref(), Some("shadow"));
     if mismatch {
         return Err("codex_retention_old_context_not_local");
     }

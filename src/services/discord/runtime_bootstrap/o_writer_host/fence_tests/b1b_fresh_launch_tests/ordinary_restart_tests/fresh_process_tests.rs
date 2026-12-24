@@ -1,5 +1,3 @@
-//! A managed writer waits for the binding that an independent relay restores after boot.
-
 use super::*;
 use crate::services::tui_o::{store::OEra, writer::local_retry};
 
@@ -8,7 +6,6 @@ pub(super) enum BindingBoot {
     Existing,
     Rehydrate,
     RehydrateAfter(Duration),
-    Missing,
 }
 
 pub(super) fn remove_binding(mode: BindingBoot) -> Option<dedupe::TuiRuntimeBinding> {
@@ -19,9 +16,6 @@ pub(super) fn remove_binding(mode: BindingBoot) -> Option<dedupe::TuiRuntimeBind
         .expect("capture the actual current incarnation before removing its memory binding");
     assert!(dedupe::clear_tmux_runtime_binding(CANARY_TMUX));
     assert!(dedupe::runtime_binding_for_tmux_session(CANARY_TMUX).is_none());
-    assert!(!dedupe::codex_verified_channel_delivery_allowed(
-        CANARY_CHANNEL
-    ));
     Some(binding)
 }
 
@@ -49,9 +43,6 @@ pub(super) fn rehydrate(
             ),
             "real rehydration publication must succeed"
         );
-        assert!(dedupe::codex_verified_channel_delivery_allowed(
-            CANARY_CHANNEL
-        ));
         eprintln!(
             "B1B_FRESH_PROCESS binding_rehydrated=1 delay_ms={}",
             delay.as_millis()
@@ -145,15 +136,5 @@ async fn ordinary_fresh_process_idle_history_rehydrates_without_durable_work_pg(
         "::ordinary_fresh_process_idle_history_rehydrates_without_durable_work_pg"
     )) {
         restart_with_binding(Pending::Idle, BindingBoot::Rehydrate).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn ordinary_fresh_process_missing_binding_stays_unpublished_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ordinary_fresh_process_missing_binding_stays_unpublished_pg"
-    )) {
-        restart_with_binding(Pending::Approval, BindingBoot::Missing).await;
     }
 }

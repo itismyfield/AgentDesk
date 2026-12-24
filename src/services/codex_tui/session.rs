@@ -194,32 +194,13 @@ pub fn write_codex_tui_rollout_marker_under_source_authority(
             "refusing Codex TUI marker for a subagent rollout");
         return Err("cannot persist a Codex TUI marker for a subagent rollout".to_string());
     }
-    let ownership = crate::services::tui_prompt_dedupe::codex_verified_marker_metadata(
-        authority,
-        rollout_path,
-        session_id,
-    )?;
     let path = session_temp_path(tmux_session_name, CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
-    let owned_marker = if ownership.is_some() {
-        crate::services::tui_prompt_dedupe::codex_verified_preservable_marker(
-            authority,
-            rollout_path,
-            session_id,
-        )
-        .map_err(|error| error.to_string())?
-    } else {
-        None
-    };
-    let rollout_start_offset = if ownership.is_some() && owned_marker.is_none() {
-        Some(0)
-    } else {
-        preserved_rollout_start_offset_for_marker(
-            tmux_session_name,
-            rollout_path,
-            rollout_start_offset,
-        )
-    };
-    let mut value = serde_json::json!({
+    let rollout_start_offset = preserved_rollout_start_offset_for_marker(
+        tmux_session_name,
+        rollout_path,
+        rollout_start_offset,
+    );
+    let value = serde_json::json!({
         "rollout_path": rollout_path.display().to_string(),
         "session_id": session_id
             .map(str::trim)
@@ -230,30 +211,6 @@ pub fn write_codex_tui_rollout_marker_under_source_authority(
     let changed = read_codex_tui_rollout_marker(tmux_session_name).is_none_or(|marker| {
         marker.rollout_path != rollout_path || marker.session_id.as_deref() != normalized_id
     });
-    if let Some(ownership) = ownership {
-        value["codex_ownership"] = ownership;
-        if let Some(relay) = owned_marker.and_then(|marker| marker.get("codex_relay").cloned()) {
-            value["codex_relay"] = relay;
-        }
-        use std::io::Write;
-        let parent = Path::new(&path)
-            .parent()
-            .ok_or("Codex marker has no parent")?;
-        let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-        temp.write_all(format!("{value}\n").as_bytes())
-            .map_err(|e| e.to_string())?;
-        #[cfg(test)]
-        crate::services::tui_prompt_dedupe::assert_marker_publication_unlocked_for_tests();
-        temp.as_file().sync_all().map_err(|e| e.to_string())?;
-        if changed {
-            authority.invalidate();
-        }
-        temp.persist(&path).map_err(|e| e.to_string())?;
-        #[cfg(test)]
-        crate::services::tui_prompt_dedupe::assert_marker_publication_unlocked_for_tests();
-        return crate::domain::file_sync::fsync_parent_dir(Path::new(&path))
-            .map_err(|e| e.to_string());
-    }
     if changed {
         authority.invalidate();
     }
