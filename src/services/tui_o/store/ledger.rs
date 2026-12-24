@@ -445,14 +445,15 @@ impl LedgerState {
         }
     }
 
+    pub(super) fn delivered(&self, key: &UnitKey, index: u32) -> bool {
+        (self.excluded(key).is_some() && !self.tool_cards.awaits_card(key))
+            || self
+                .latest_piece(key, index)
+                .is_some_and(|(_, p)| matches!(p.outcome, Some(PieceOutcome::Posted(_))))
+    }
+
     pub(super) fn foreign_posts_settled(&self, channel: u64) -> bool {
-        let posted = |key: &UnitKey, index| {
-            key.channel_id == channel
-                && (self.excluded(key).is_some()
-                    || self
-                        .latest_piece(key, index)
-                        .is_some_and(|(_, p)| matches!(p.outcome, Some(PieceOutcome::Posted(_)))))
-        };
+        let posted = |key: &UnitKey, index| key.channel_id == channel && self.delivered(key, index);
         self.violation().is_none()
             && self.unresolved().is_none()
             && self.latest.keys().all(|(key, index)| posted(key, *index))

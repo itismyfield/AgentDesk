@@ -96,6 +96,10 @@ impl SpoolFrame {
         }
     }
 
+    fn misplaced_skip(&self, origin: u64) -> bool {
+        matches!(self, Self::Skipped { start, .. } if *start != origin || origin == 0)
+    }
+
     /// One line: `r <start> <end> <raw>` or `s <start> <end>`; raw lines never hold a newline.
     fn encode(&self, out: &mut Vec<u8>) {
         match self {
@@ -133,6 +137,15 @@ struct SegmentHeader {
     identity_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body_copy: Option<BodyCopy>,
+}
+
+impl SegmentHeader {
+    fn continues(&self, source: &SourceId, start: u64, newest_version: u32) -> bool {
+        self.start_offset == start
+            && self.source_id == *source
+            && READABLE_IDENTITY_VERSIONS.contains(&self.identity_version)
+            && self.identity_version >= newest_version
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -497,19 +510,14 @@ fn recover_source(
             None => scan_segment(&path, |frame| {
                 *read_records += u64::from(matches!(frame, SpoolFrame::Record(_)));
                 at_boundary |= frame.end() == through;
-                bad_skip |= matches!(frame, SpoolFrame::Skipped { start, .. } if start != origin || origin == 0);
+                bad_skip |= frame.misplaced_skip(origin);
                 if frame.start() >= through {
                     tail.push(frame);
                 }
             })?,
         };
         let header = &scan.header;
-        if header.start_offset != start
-            || header.source_id != cursor.source
-            || !READABLE_IDENTITY_VERSIONS.contains(&header.identity_version)
-            || header.identity_version < newest_version
-            || bad_skip
-        {
+        if !header.continues(&cursor.source, start, newest_version) || bad_skip {
             return Err(damage(format!(
                 "{}: header or frames disagree",
                 path.display()

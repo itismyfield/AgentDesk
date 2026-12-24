@@ -1,9 +1,10 @@
 use super::*;
 use crate::services::agent_protocol::claude_record::ClaudeRecord;
-use crate::services::tui_o::shadow::identity::{RecordFact, classify_with_version};
+use crate::services::tui_o::shadow::identity::{
+    RecordFact, classify_with_version, codex_async_question,
+};
 use crate::services::tui_o::shadow::unit_plan::split_payload;
 use crate::services::tui_o::shadow::{ShadowProvider, TURN_SUMMARY_SUFFIX, UnitKey, UnitKind};
-use crate::services::tui_o::store::ledger::PieceOutcome;
 use crate::services::tui_o::store::ledger::settlement::ReplayScope;
 use crate::services::tui_prompt_dedupe::{
     extract_claude_writer_input_with_entry_id, is_discord_relayed_user_prompt,
@@ -47,13 +48,7 @@ fn tail_settled(
             native_key,
             kind,
         };
-        ledger.excluded(&key).is_some()
-            || (pieces > 0
-                && (0..pieces as u32).all(|index| {
-                    ledger
-                        .latest_piece(&key, index)
-                        .is_some_and(|(_, p)| matches!(p.outcome, Some(PieceOutcome::Posted(_))))
-                }))
+        (0..pieces.max(1) as u32).all(|index| ledger.delivered(&key, index))
     };
     let notices = ledger.input_notices();
     let id = (source.clone(), record.start, record.end);
@@ -71,7 +66,9 @@ fn tail_settled(
             RecordFact::Unit(key, kind, content) => {
                 delivered(key, kind, split_payload(&content, version).0.len())
             }
-            RecordFact::Announced(key, kind) => delivered(key, kind, 1),
+            RecordFact::Announced(key, kind) => {
+                codex_async_question(&value) || delivered(key, kind, 1)
+            }
             RecordFact::Blocked(_) => false,
             RecordFact::Idle(_) => {
                 value
@@ -142,7 +139,8 @@ impl super::super::OStore {
                     return Ok(false);
                 }
             }
-            let scope = rotation.links.get(key).map_or(Some((0, 0)), |link| {
+            let link = rotation.links.get(key);
+            let scope = link.map_or(Some((0, 0)), |link| {
                 (&link.source == source)
                     .then(|| link.spool_gc_start())
                     .flatten()
@@ -168,6 +166,7 @@ impl super::super::OStore {
                     return Ok(false);
                 }
                 paths.sort_unstable_by_key(|(start, _)| *start);
+                let mut newest_version = 0;
                 for (start, path) in paths {
                     if start != end {
                         return Ok(false);
@@ -176,48 +175,51 @@ impl super::super::OStore {
                         Some(proof) => proof.probe_segment(source, start, &path)?,
                         None => None,
                     };
-                    if let Some(scan) = certified {
-                        end = scan.end;
-                        continue;
-                    }
-                    let proven = match proof.and_then(|proof| proof.manifest(start)) {
-                        None => start,
-                        Some(old) => match &stored.spool_tip {
-                            Some(tip)
-                                if tip.proves_extension(old)
-                                    && tip.manifest.probe_segment(source, &path)?.is_some() =>
-                            {
-                                old.end
-                            }
-                            _ => return Ok(false),
-                        },
-                    };
                     let mut settled = true;
-                    let (header, _) = read_header(&path, &mut BufReader::new(File::open(&path)?))?;
-                    let version = header.identity_version;
-                    let scan = scan_segment(&path, |frame| {
-                        settled &= frame.start() < proven
-                            || match &frame {
-                                SpoolFrame::Record(record) => provider.is_some_and(|provider| {
-                                    tail_settled(
-                                        &ledger,
-                                        (channel, provider),
-                                        source,
-                                        record,
-                                        version,
-                                    )
-                                }),
-                                SpoolFrame::Skipped { start, .. } => *start == origin && origin > 0,
-                            };
-                    })?;
+                    let scan = if let Some(scan) = certified {
+                        scan
+                    } else {
+                        let proven = match proof.and_then(|proof| proof.manifest(start)) {
+                            None => start,
+                            Some(old) => match &stored.spool_tip {
+                                Some(tip)
+                                    if tip.proves_extension(old)
+                                        && tip.manifest.probe_segment(source, &path)?.is_some() =>
+                                {
+                                    old.end
+                                }
+                                _ => return Ok(false),
+                            },
+                        };
+                        let (header, _) =
+                            read_header(&path, &mut BufReader::new(File::open(&path)?))?;
+                        scan_segment(&path, |frame| {
+                            let owed = frame.start() >= proven
+                                && link.is_none_or(|link| link.boundary.owes(frame.start()));
+                            settled &= !frame.misplaced_skip(origin)
+                                && match &frame {
+                                    SpoolFrame::Record(record) if owed => {
+                                        provider.is_some_and(|provider| {
+                                            tail_settled(
+                                                &ledger,
+                                                (channel, provider),
+                                                source,
+                                                record,
+                                                header.identity_version,
+                                            )
+                                        })
+                                    }
+                                    _ => true,
+                                };
+                        })?
+                    };
                     if !settled
                         || scan.torn
-                        || scan.header.start_offset != start
-                        || scan.header.source_id != *source
-                        || !READABLE_IDENTITY_VERSIONS.contains(&version)
+                        || !scan.header.continues(source, start, newest_version)
                     {
                         return Ok(false);
                     }
+                    newest_version = scan.header.identity_version;
                     end = scan.end;
                 }
             }

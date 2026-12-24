@@ -97,6 +97,12 @@ pub enum Boundary {
     Pending { candidates: Vec<u64> },
 }
 
+impl Boundary {
+    pub(in crate::services::tui_o) fn owes(&self, start: u64) -> bool {
+        matches!(self, Self::Owed { from } if start >= *from)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceLink {
     pub source: SourceId,
