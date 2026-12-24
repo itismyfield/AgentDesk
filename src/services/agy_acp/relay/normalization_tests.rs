@@ -434,7 +434,43 @@ fn text_segments_split_on_message_id_and_agy_is_unchanged() {
     let mut log = Recording::new();
     let turn = log.append(&frames);
     assert_eq!(turn.body, "one moretwo three");
-    assert_eq!(payloads(turn), ["one moretwo ", "-# ▸ Bash  ls  ✓"]);
+    assert_eq!(payloads(turn), ["one more\ntwo ", "-# ▸ Bash  ls  ✓"]);
+    assert_eq!(turn.activity[0].0, "one moretwo ".len());
+}
+
+#[test]
+fn agy_distinct_answer_ids_keep_one_boundary_across_chunks_and_replay() {
+    let mut log = Recording::new();
+    let turn = log.append(&[
+        prompt(1),
+        said("step-10", "QUEUE_10196_"),
+        said("step-10", "A_OK"),
+        said("empty", ""),
+        said("step-12", "QUEUE_10196_B"),
+        chunk("agent_message_chunk", "_"),
+        said("", "OK"),
+        said("step-12", "\n"),
+        said("step-14", "셋"),
+        said("step-16", "\r\n넷"),
+        chunk("agent_thought_chunk", "끝"),
+        done(1),
+    ]);
+    let expected = "QUEUE_10196_A_OK\nQUEUE_10196_B_OK\n셋\r\n넷";
+    assert_eq!(payloads(turn)[0], expected);
+    let mut replay = SessionOutput::new("s");
+    let end = log.prefix.durable_end().unwrap();
+    let mut prefix = Prefix::open(&log.relay.dir, &log.relay.header).unwrap();
+    while let Some(entry) = prefix.next_until(end).unwrap() {
+        replay.observe(&entry);
+    }
+    assert_eq!(payloads(&replay.turn)[0], expected);
+    let next = log.append(&[
+        prompt(2),
+        said("next", "첫 답"),
+        chunk("agent_thought_chunk", "끝"),
+        done(2),
+    ]);
+    assert_eq!(payloads(next)[0], "첫 답");
 }
 
 #[test]
