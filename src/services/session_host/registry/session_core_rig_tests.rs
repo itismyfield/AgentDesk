@@ -26,6 +26,7 @@ use crate::config::session_hosts::{
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedLocation};
 use crate::domain::provider::naming::build_hosted_session_name;
 use crate::services::provider::ProviderKind;
+use crate::test_support::wait::{WAIT_CAP, join_within};
 
 const TICK: Duration = Duration::from_millis(5);
 const REX: &str = r#"#!/bin/sh
@@ -603,7 +604,7 @@ impl Drop for FakeCore {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(server) = self.server.take() {
-            let _ = server.join();
+            join_within(server, WAIT_CAP);
         }
     }
 }

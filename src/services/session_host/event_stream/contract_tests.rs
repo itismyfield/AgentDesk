@@ -14,6 +14,7 @@ use super::{
     OscRawConnector, ReconnectingOscStream,
 };
 use crate::domain::provider::naming::build_hosted_session_name;
+use crate::test_support::wait::{WAIT_CAP, join_within};
 
 const CHANNEL: u64 = 1_479_000_000_000_059_200;
 const KOREAN: &str = "개발-방";
@@ -167,7 +168,7 @@ fn contract_event_stream_initial_snapshot_and_reconnect() {
             world.down = false;
         });
         assert_eq!(state(next(&mut stream)), Osc7501State::Blocked);
-        restarted.join().unwrap();
+        join_within(restarted, WAIT_CAP);
 
         core.world().sessions[0].end(Some(7));
         let ended = next(&mut stream);
@@ -254,7 +255,7 @@ fn contract_first_input_wait_and_blocked_inject() {
             begun.elapsed() < Duration::from_secs(8),
             "waited past the first status"
         );
-        ready.join().unwrap();
+        join_within(ready, WAIT_CAP);
 
         core.world().sessions[0].report("blocked");
         for text in &INPUTS[1..] {
@@ -307,7 +308,7 @@ fn a_first_turn_that_ended_while_events_were_lost_counts_by_its_number() {
     });
     let outcome = first_input(&*host, &created, "짧은 질문", waits(200, 5_000));
     assert_eq!(outcome, FirstSubmitOutcome::Started);
-    lost.join().unwrap();
+    join_within(lost, WAIT_CAP);
 }
 
 #[test]
