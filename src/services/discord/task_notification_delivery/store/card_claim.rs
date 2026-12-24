@@ -1,6 +1,8 @@
 //! Semantic task-card claim and terminal replay lookup authority.
 
 use super::*;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::{LazyLock, Mutex};
 
 #[cfg(any(test, feature = "test-support"))]
 type TerminalClaimRaceHook = Option<(String, std::sync::Arc<tokio::sync::Barrier>)>;

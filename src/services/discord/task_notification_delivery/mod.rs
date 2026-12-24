@@ -252,7 +252,7 @@ pub use gateway::{
     CardBot, CardDeliveryClients, CardPostReconcile, DiscordTaskCardTransport, TaskCardTransport,
     TaskCardTransportError,
 };
-use retired_metadata::ensure_card_with_metadata;
+use retired_metadata::clean_known_card;
 
 use self::store::{CardClaim, ClaimedCard};
 
@@ -263,26 +263,6 @@ pub(super) struct TaskCardScope {
     session_key: String,
     event_key: String,
     terminal_delivery_fingerprint: Option<String>,
-}
-
-impl PartialEq for TaskCardScope {
-    fn eq(&self, other: &Self) -> bool {
-        self.channel_id == other.channel_id
-            && self.provider == other.provider
-            && self.session_key == other.session_key
-            && self.event_key == other.event_key
-    }
-}
-
-impl Eq for TaskCardScope {}
-
-impl std::hash::Hash for TaskCardScope {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.channel_id.hash(state);
-        self.provider.hash(state);
-        self.session_key.hash(state);
-        self.event_key.hash(state);
-    }
 }
 
 impl TaskCardScope {
@@ -375,70 +355,63 @@ pub async fn record_footer_only(
         .map_err(CardEnsureError::Store)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub async fn ensure_card<T: TaskCardTransport>(
-    pool: Option<&PgPool>,
-    clients: &CardDeliveryClients,
-    transport: &T,
-    event: &TaskCardEvent,
-) -> Result<CardEnsureOutcome, CardEnsureError> {
-    ensure_card_with_metadata(pool, clients, transport, event, None).await
-}
-
 pub async fn ensure_card_with_shared(
     shared: &super::SharedData,
     clients: &CardDeliveryClients,
     transport: &impl TaskCardTransport,
     event: &TaskCardEvent,
 ) -> Result<CardEnsureOutcome, CardEnsureError> {
-    ensure_card_with_metadata(shared.pg_pool.as_ref(), clients, transport, event, None).await
+    ensure_card(shared.pg_pool.as_ref(), clients, transport, event).await
 }
 
-async fn ensure_card_with_metadata_inner<T: TaskCardTransport>(
+async fn ensure_card<T: TaskCardTransport>(
     pool: Option<&PgPool>,
     clients: &CardDeliveryClients,
     transport: &T,
     event: &TaskCardEvent,
-    metadata: Option<&super::completion_footer_metadata::CompletionFooterMetadata>,
 ) -> Result<CardEnsureOutcome, CardEnsureError> {
     let preferred = clients.for_event(event).ok_or_else(|| {
         CardEnsureError::Transient("required task surface bot is unavailable".to_string())
     })?;
-    for attempt in 0..20 {
-        let claim = store::claim_event(pool, event, &preferred.key, metadata)
-            .await
-            .map_err(CardEnsureError::Store)?;
-        match claim {
-            CardClaim::Existing {
-                message_id,
-                bot_key,
-            } => {
-                return Ok(CardEnsureOutcome {
+    let outcome = 'delivered: {
+        for attempt in 0..20 {
+            let claim = store::claim_event(pool, event, &preferred.key)
+                .await
+                .map_err(CardEnsureError::Store)?;
+            match claim {
+                CardClaim::Existing {
                     message_id,
                     bot_key,
-                    disposition: CardDisposition::Existing,
-                });
-            }
-            CardClaim::Owned(claimed) => {
-                let pending_other_monitor = event.payload.is_monitor() && claimed.monitor.is_none();
-                let outcome =
-                    deliver_claim(pool, clients, transport, event, *claimed, metadata).await?;
-                if pending_other_monitor {
-                    continue;
+                } => {
+                    break 'delivered CardEnsureOutcome {
+                        message_id,
+                        bot_key,
+                        disposition: CardDisposition::Existing,
+                    };
                 }
-                return Ok(outcome);
-            }
-            CardClaim::Busy { .. } if attempt < 19 => {
-                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-            }
-            CardClaim::Busy { bot_key } => {
-                return Err(CardEnsureError::Busy(format!(
-                    "another worker owns the card lease (bot={bot_key})"
-                )));
+                CardClaim::Owned(claimed) => {
+                    let pending_other_monitor =
+                        event.payload.is_monitor() && claimed.monitor.is_none();
+                    let outcome = deliver_claim(pool, clients, transport, event, *claimed).await?;
+                    if pending_other_monitor {
+                        continue;
+                    }
+                    break 'delivered outcome;
+                }
+                CardClaim::Busy { .. } if attempt < 19 => {
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                CardClaim::Busy { bot_key } => {
+                    return Err(CardEnsureError::Busy(format!(
+                        "another worker owns the card lease (bot={bot_key})"
+                    )));
+                }
             }
         }
-    }
-    unreachable!("bounded card lease loop returns on its last attempt")
+        unreachable!("bounded card lease loop returns on its last attempt")
+    };
+    clean_known_card(pool, clients, transport, event, &outcome).await;
+    Ok(outcome)
 }
 
 fn map_transport_error(error: TaskCardTransportError) -> CardEnsureError {
