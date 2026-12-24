@@ -9,6 +9,7 @@ use crate::config::test_env_lock::acquire_shared_test_env_lock;
 use crate::db::pg_wire_proxy::PgWireProxy;
 use crate::github::GitHubAdapter;
 use crate::github::sync::sync_projects_with_adapter;
+use crate::test_support::wait::{WAIT_CAP, await_within};
 use crate::test_support::wait::{WAIT_CAP, poll_within};
 
 const CARD: [&str; 14] = [
@@ -164,7 +165,7 @@ impl Site {
             .await;
         let mut heard = Vec::new();
         loop {
-            let next = listener.recv().await.unwrap();
+            let next = await_within(listener.recv(), WAIT_CAP).await.unwrap();
             match serde_json::from_str(next.payload()).unwrap() {
                 Value::String(_) => return heard,
                 event => heard.push(event),
