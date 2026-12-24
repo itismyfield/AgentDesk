@@ -432,7 +432,10 @@ pub async fn installed(watch: &Mutex<Watch>) {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn exercise_tail_switch_entry_order(expected: bool, supervisor_first: bool) {
+pub fn exercise_tail_switch_entry_order(
+    expected: bool,
+    supervisor_first: bool,
+) -> ([bool; 2], i64) {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -475,17 +478,18 @@ pub fn exercise_tail_switch_entry_order(expected: bool, supervisor_first: bool) 
                     "transcript_too_large"
                 }
             );
+            let cold_pool = rig.pool().clone();
             drop(turn);
             drop(limits);
-            drop(rig);
+            rig.close().await;
             let channel = 69_183_702;
             let rig =
                 super::unbound::live::fixture_tests::Rig::hosted_for(channel, &provider).await;
             let path = rig.root.path().join("full.jsonl");
             write(&path, &[prompt("B"), end()]);
             let size = std::fs::metadata(&path).unwrap().len();
-            let _limits = tail::overrides::Guard::new(channel, size, 4096, 4096, 59);
-            let _turn = rig.bind_transcript(&provider, &path).await;
+            let limits = tail::overrides::Guard::new(channel, size, 4096, 4096, 59);
+            let turn = rig.bind_transcript(&provider, &path).await;
             assert_eq!(
                 settled_reason(&rig.shared, &provider, channel).await,
                 "closed"
@@ -497,7 +501,33 @@ pub fn exercise_tail_switch_entry_order(expected: bool, supervisor_first: bool) 
                 "closed",
                 "Tail off stopped installed Full growth"
             );
-        });
+            let full_pool = rig.pool().clone();
+            drop(turn);
+            drop(limits);
+            rig.close().await;
+            let pools = [cold_pool, full_pool];
+            let names = pools
+                .each_ref()
+                .map(|pool| pool.connect_options().get_database().unwrap().to_owned());
+            let admin = crate::db::postgres::connect_test_pool(
+                &crate::db::dispatch_test_db::postgres_admin_database_url(),
+                "tail switch fixture cleanup",
+            )
+            .await
+            .unwrap();
+            let remaining = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_database WHERE datname::text = ANY($1::text[])",
+            )
+            .bind(names.as_slice())
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+            admin.close().await;
+            (
+                pools.map(|pool| pool.is_closed() && pool.size() == 0),
+                remaining,
+            )
+        })
 }
 
 pub struct HandoffMutation(tail::handoff::HandoffHook);

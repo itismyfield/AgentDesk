@@ -7,9 +7,18 @@ fn s1_tail_setting_is_exact_and_frozen_on_first_read() {
     const NAME: &str = "services::discord::turn_presence::activity::tail::switch_tests::s1_tail_setting_is_exact_and_frozen_on_first_read";
     if let Some(expected) = std::env::var_os("ADK_S1_SWITCH_CHILD") {
         let expected = expected == "1";
-        super::super::tests::exercise_tail_switch_entry_order(
+        let (drained, remaining) = super::super::tests::exercise_tail_switch_entry_order(
             expected,
             std::env::var_os("ADK_S1_SUPERVISOR_FIRST").is_some(),
+        );
+        assert_eq!(
+            drained,
+            [true, true],
+            "cold/full fixture pools were not drained"
+        );
+        assert_eq!(
+            remaining, 0,
+            "tail switch fixture databases survived cleanup"
         );
         assert_eq!(enabled(), expected);
         // SAFETY: this exact test runs alone in an isolated child process.
