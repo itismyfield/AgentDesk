@@ -117,7 +117,7 @@ pub(super) fn may_prepare(
         (_, None) => true,
     };
     if notice_selection::is_notice(piece) {
-        return check(notice_selection::for_notice(store.ledger(), piece, mark).as_ref());
+        return check(notice_selection::for_notice(store.ledger(), piece).as_ref());
     }
     with_selection(store, cycle, |selection, ledger| {
         check(selection.body(ledger))

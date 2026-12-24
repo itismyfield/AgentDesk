@@ -35,10 +35,10 @@ Claude와 Codex 모두 첫 호출이 2초 마감을 시작한다. 여덟 번째 
 
 | 전이 | 코드 |
 | --- | --- |
-| `ThrottlePrepared` | [o_writer_io.rs:315](../../../src/services/discord/outbound/o_writer_io.rs#L315)과 [o_writer_io.rs:184](../../../src/services/discord/outbound/o_writer_io.rs#L184)가 보내지 못한 게시를 가르고, [prepared.rs:132](../../../src/services/tui_o/writer/deliver/prepared.rs#L132)가 `NotSent`를 기록한다. |
+| `ThrottlePrepared` | [o_writer_io.rs:309](../../../src/services/discord/outbound/o_writer_io.rs#L309)과 [o_writer_repost_io.rs:355](../../../src/services/discord/outbound/o_writer_repost_io.rs#L355)가 보내지 못한 게시를 가르고, [prepared.rs:124](../../../src/services/tui_o/writer/deliver/prepared.rs#L124)가 `NotSent`를 기록한다. |
 | `ResendUnsent` | [piece.rs:36](../../../src/services/tui_o/store/ledger/piece.rs#L36)가 다시 보낼 게시를 정하고, [local_retry.rs:153](../../../src/services/tui_o/writer/local_retry.rs#L153)가 저장 바이트로 보낸다. |
-| `ExcludeStaleUnsent` | [deliver.rs:368](../../../src/services/tui_o/writer/deliver.rs#L368)가 재시작 뒤 오래된 진행 카드를 제외한다. |
-| `LosePrepared`, `HistoryUnproved` | [deliver.rs:802](../../../src/services/tui_o/writer/deliver.rs#L802)가 이력을 읽고 확정하지 못한 게시를 `Unresolved`·`Ambiguous`로 끝낸다. |
+| `ExcludeStaleUnsent` | [deliver.rs:339](../../../src/services/tui_o/writer/deliver.rs#L339)가 재시작 뒤 오래된 진행 카드를 제외한다. |
+| `LosePrepared`, `HistoryUnproved` | [deliver.rs:755](../../../src/services/tui_o/writer/deliver.rs#L755)가 이력을 읽고 확정하지 못한 게시를 `Unresolved`·`Ambiguous`로 끝낸다. |
 | `ObserveEdit`, `EndEdit` | [card_edits.rs:10](../../../src/services/tui_o/writer/deliver/card_edits.rs#L10)가 끝난 게시의 편집을 끝낸다. [card_edits.rs:115](../../../src/services/tui_o/writer/deliver/card_edits.rs#L115)는 거절된 PATCH를 끝낸다. 모델은 PATCH 응답을 따로 두지 않는다. |
 
 [수정 전 구성](WriterToolCardUnsentBefore.cfg)은 두 규칙을 어긴다(TLC `-continue` 보고 횟수: `UnsentStaysOwed` 165번, `EditDebtEnds` 81번). [수정 후 구성](WriterToolCardProjection.cfg)에서는 두 규칙과 기존 네 규칙이 모두 성립한다.

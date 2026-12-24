@@ -66,7 +66,8 @@ Counterexamples checked against the w2 code:
 ## #7651 PostgreSQL outage and revoked authority
 
 `Post` keeps two outcomes apart. PostgreSQL unavailable before the request records `NotSent`:
-the attempt does not count and the image is sent again after 30 seconds. A revoked output
+the attempt does not count and the image is sent again after 30 seconds, also after a restart.
+An exclusion such as `output_expired` recorded while it waits ends it. A revoked output
 owner (`Withheld`) records `Unresolved` and the image is not sent again. Before #7651 the code
 reported both as `Withheld` (`o_writer_io.rs`, `deliver/prepared.rs`). An upload answered with
 429 still ends as `Unresolved`. All 20 configs pass with the added `Withheld` branch.

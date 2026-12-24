@@ -5,6 +5,7 @@ use super::*;
 pub(super) use crate::services::cluster::intake_router_hook::owner_record::output::Artifact;
 use crate::services::tui_o::shadow::UnitKind;
 use crate::services::tui_o::store::ledger::PostConfirmation;
+use crate::services::tui_o::store::ledger::exclusion_reason::IMAGE_ATTEMPTED;
 use crate::services::tui_o::writer::reply_anchor::{Anchors, Reply, ReplyRef};
 
 /// Returning an error comes before the POST, so the serial's POST was never created.
@@ -31,7 +32,7 @@ pub(super) fn append_origins(
 pub(super) fn image_attempt(piece: &PieceWork) -> LedgerEntry {
     LedgerEntry::Excluded {
         unit_key: piece.unit_key.clone(),
-        reason: "image_attempted".into(),
+        reason: IMAGE_ATTEMPTED.into(),
         settled_coord: None,
     }
 }
@@ -45,9 +46,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     ) -> Step {
         let ledger = self.store.ledger();
         let unsent = ledger.unsent_original(&piece.unit_key, piece.index);
-        if attachment.already_uploaded
-            || (unsent.is_none() && ledger.excluded(&piece.unit_key).is_some())
-        {
+        if attachment.already_uploaded || ledger.settled_exclusion(&piece.unit_key, piece.index) {
             return Step::Done;
         }
         if unsent.is_some_and(resend_waits) {

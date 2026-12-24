@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::exclusion_reason::{ExclusionReason, STALE_BACKLOG, TOOL_CALL_CARD};
+use super::exclusion_reason::{ExclusionReason, IMAGE_ATTEMPTED, STALE_BACKLOG, TOOL_CALL_CARD};
 use super::{LedgerState, PieceOutcome, latest_fingerprint};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKind};
 use crate::services::tui_o::size_estimate::map_bytes;
@@ -176,12 +176,20 @@ impl LedgerState {
     }
 
     pub(super) fn record_exclusion(&mut self, key: UnitKey, reason: ExclusionReason) {
-        self.budget_roots.retain(|serial| {
+        let other_unit = |serial: &u64| {
             self.pieces
                 .get(serial)
                 .is_some_and(|piece| piece.unit_key != key)
-        });
+        };
+        self.budget_roots.retain(other_unit);
+        if reason.as_str() != IMAGE_ATTEMPTED {
+            self.unsent_originals.retain(other_unit);
+        }
         self.excluded.record(key, reason);
+    }
+
+    pub(in crate::services::tui_o) fn settled_exclusion(&self, key: &UnitKey, index: u32) -> bool {
+        self.excluded(key).is_some() && self.unsent_original(key, index).is_none()
     }
 
     /// Native tools whose recorded disposition must survive a runtime switch change.

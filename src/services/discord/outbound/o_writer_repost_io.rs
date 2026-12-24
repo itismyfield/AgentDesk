@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
+use crate::services::cluster::intake_router_hook::owner_record::output;
 use crate::services::tui_o::repost::send::{
     AttemptGuard, BoundedTransport, CreatedMessage, RepostEnvelope, WireOutcome,
 };
@@ -23,6 +24,8 @@ use probe::matcher::ObservedMessage;
 // The read-only reader, declared beside its reads so it stays dormant with them.
 #[path = "../../tui_o/repost/probe.rs"]
 pub mod probe;
+
+pub const UNSENT_LIMIT: Duration = Duration::from_secs(55);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unsupported {
@@ -38,7 +41,7 @@ pub struct RepostHttp {
     client: reqwest::Client,
     base: Option<String>,
     link_preview_flags: fn(Option<ChannelId>) -> serenity::MessageFlags,
-    owner: Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
+    owner: Option<output::Scope>,
 }
 
 impl RepostHttp {
@@ -336,6 +339,26 @@ pub async fn create_message(
     }
 }
 
+pub async fn acquire_output(
+    scope: Option<&output::Scope>,
+    channel: u64,
+    payload: &str,
+    origin: Option<&output::Artifact>,
+) -> Result<output::EffectGuard, WireOutcome> {
+    let channel = channel.to_string();
+    let acquired = output::acquire(scope, &channel, payload, origin);
+    match tokio::time::timeout(UNSENT_LIMIT, acquired).await {
+        Ok(Ok(guard)) => Ok(guard),
+        Ok(Err(output::AcquireError::Withheld(reason))) => {
+            Err(WireOutcome::Withheld(reason.into()))
+        }
+        Ok(Err(output::AcquireError::Database(error))) => {
+            Err(WireOutcome::Unsent(error.to_string()))
+        }
+        Err(_) => Err(WireOutcome::Unsent("output owner check timed out".into())),
+    }
+}
+
 impl BoundedTransport for RepostHttp {
     fn create(
         &self,
@@ -357,23 +380,13 @@ impl BoundedTransport for RepostHttp {
         let message = envelope.message(flags);
         let body = serde_json::to_vec(&message);
         async move {
-            use crate::services::cluster::intake_router_hook::owner_record::output;
-            let hold = match output::acquire(
-                scope.as_ref(),
-                &channel_id.get().to_string(),
-                &payload,
-                origin.as_ref(),
-            )
-            .await
-            {
-                Ok(hold) => hold,
-                Err(output::AcquireError::Withheld(reason)) => {
-                    return WireOutcome::Withheld(reason.into());
-                }
-                Err(output::AcquireError::Database(error)) => {
-                    return WireOutcome::Unsent(error.to_string());
-                }
-            };
+            let hold =
+                match acquire_output(scope.as_ref(), channel_id.get(), &payload, origin.as_ref())
+                    .await
+                {
+                    Ok(hold) => hold,
+                    Err(outcome) => return outcome,
+                };
             hold.run(async move {
                 let body = match body {
                     Ok(body) => body,

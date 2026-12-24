@@ -40,7 +40,7 @@ impl PieceRecord {
                     root_serial: serial,
                 })
             }
-            (Some(_), Some(PieceOutcome::NotSent)) => Some(LocalRetryMark::Budget),
+            (mark, Some(PieceOutcome::NotSent)) => mark.clone(),
             _ => None,
         }
     }

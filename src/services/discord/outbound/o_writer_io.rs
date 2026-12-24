@@ -15,7 +15,9 @@ use tokio::time::Instant;
 
 use super::super::SharedData;
 use super::super::health::relay_state::lease::{DeliveryLeaseCell, LeaseToken};
-use crate::services::tui_o::repost::io::{RepostHttp, Unsupported, create_message, wire_client};
+use crate::services::tui_o::repost::io::{
+    RepostHttp, UNSENT_LIMIT, Unsupported, acquire_output, create_message, wire_client,
+};
 use crate::services::tui_o::repost::send::{AttemptGuard, WireOutcome};
 use crate::services::tui_o::writer::deliver::POST_TIMEOUT;
 use crate::services::tui_o::writer::{
@@ -24,7 +26,6 @@ use crate::services::tui_o::writer::{
 
 /// Covers a POST and its settlement, each under its own timeout.
 const O_LEASE_TTL: Duration = Duration::from_secs(180);
-const UNSENT_LIMIT: Duration = Duration::from_secs(55);
 const _: () = assert!(UNSENT_LIMIT.as_millis() < POST_TIMEOUT.as_millis());
 const _: () = assert!(
     POST_TIMEOUT.as_millis() + confirm::SETTLE_DEADLINE.as_millis() < O_LEASE_TTL.as_millis()
@@ -173,18 +174,11 @@ async fn owner_guarded(
     origin: Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     request: impl Future<Output = PostOutcome> + Send + 'static,
 ) -> PostOutcome {
-    use crate::services::cluster::intake_router_hook::owner_record::output;
-    let channel = channel.to_string();
-    let acquired = output::acquire(scope.as_ref(), &channel, &content, origin.as_ref());
-    let guard = match tokio::time::timeout(UNSENT_LIMIT, acquired).await {
-        Ok(Ok(guard)) => guard,
-        Ok(Err(output::AcquireError::Withheld(reason))) => {
-            return PostOutcome::Withheld(reason.into());
-        }
-        Ok(Err(output::AcquireError::Database(error))) => {
-            return PostOutcome::NotSent(error.to_string());
-        }
-        Err(_) => return PostOutcome::NotSent("output owner check timed out".into()),
+    let guard = match acquire_output(scope.as_ref(), channel, &content, origin.as_ref()).await {
+        Ok(guard) => guard,
+        Err(WireOutcome::Withheld(reason)) => return PostOutcome::Withheld(reason),
+        Err(WireOutcome::Unsent(reason)) => return PostOutcome::NotSent(reason),
+        Err(outcome) => return PostOutcome::Uncertain(format!("{outcome:?}")),
     };
     guard
         .run(request)
