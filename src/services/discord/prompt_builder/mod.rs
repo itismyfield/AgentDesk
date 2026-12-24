@@ -3,6 +3,7 @@ use super::settings::{
     load_shared_prompt_with_bindings, render_secretary_delegation,
 };
 use super::*;
+use crate::config::SecretaryScope;
 use crate::db::prompt_manifests::{PromptContentVisibility, PromptManifest};
 use crate::domain::memory::ResolvedMemorySettings;
 use response_sanitizer::PromptSection;
@@ -107,7 +108,9 @@ pub struct PromptProfiles {
     dispatch: DispatchProfile,
     shared: SharedPromptProfile,
     inspection: bool,
-    delegation_worker: bool,
+    delegation_worker: Option<bool>,
+    human_origin: bool,
+    suppress_delegation: bool,
 }
 
 impl PromptProfiles {
@@ -116,24 +119,62 @@ impl PromptProfiles {
             dispatch,
             shared,
             inspection: false,
-            delegation_worker: false,
+            delegation_worker: Some(false),
+            human_origin: false,
+            suppress_delegation: false,
         }
     }
 
     pub async fn in_thread(self, pool: Option<&sqlx::PgPool>, thread: Option<ChannelId>) -> Self {
         use crate::services::agents::delegation::thread_worker::is_thread_worker;
-        let (Some(pool), Some(thread)) = (pool, thread) else {
+        let Some(thread) = thread else {
             return self;
         };
-        let delegation_worker =
-            is_thread_worker(pool, thread.get())
+        let delegation_worker = match pool {
+            Some(pool) => is_thread_worker(pool, thread.get())
                 .await
-                .unwrap_or_else(|error| {
-                    tracing::warn!(%thread, %error, "delegation worker could not be checked");
-                    false
-                });
+                .inspect_err(|error| tracing::warn!(%thread, %error, "delegation worker could not be checked"))
+                .ok(),
+            None => None,
+        };
         Self {
             delegation_worker,
+            ..self
+        }
+    }
+
+    pub(in crate::services::discord) const fn with_human_origin(self, human_origin: bool) -> Self {
+        Self {
+            human_origin,
+            ..self
+        }
+    }
+
+    pub fn for_intake(
+        dispatch: DispatchProfile,
+        message: poise::serenity_prelude::MessageId,
+        human: bool,
+    ) -> Self {
+        Self {
+            suppress_delegation:
+                crate::services::tui_input::input_key::is_synthetic_headless_message_id_raw(
+                    message.get(),
+                ),
+            ..Self::foreground(dispatch).with_human_origin(human)
+        }
+    }
+
+    pub fn with_delegation_origin(self, metadata: Option<&serde_json::Value>) -> Self {
+        use crate::services::agents::delegation::DelegationOrigin;
+        use crate::services::agents::origin_metadata::{
+            is_receipt_reference, metadata_receipt_origins,
+        };
+        let suppress_delegation = self.suppress_delegation
+            || metadata_receipt_origins(metadata).any(|origin| {
+                DelegationOrigin::parse(&origin).is_some() || is_receipt_reference(&origin)
+            });
+        Self {
+            suppress_delegation,
             ..self
         }
     }
@@ -215,12 +256,16 @@ pub fn build_system_prompt_with_manifest(
         shared: shared_prompt_profile,
         inspection,
         delegation_worker,
+        human_origin,
+        suppress_delegation,
     } = profiles;
-    let view_model = runtime_guide::PromptViewModel::new(
-        channel_id,
-        role_binding.map(|binding| binding.role_id.as_str()),
-        token,
-    );
+    let role_id = role_binding.map(|binding| binding.role_id.as_str());
+    let config = crate::config::snapshot();
+    let secretary = config
+        .as_ref()
+        .and_then(|config| config.secretary_scope(channel_id.get(), role_id));
+    let agent_secretary = secretary == Some(SecretaryScope::Agent);
+    let view_model = runtime_guide::PromptViewModel::new(channel_id, role_id, token);
     let mut prompt_manifest_layers = Vec::new();
     // Issue #2659: track per-build appendages so identical large content
     // (SAK / longterm_catalog / future skill listings) is never pushed
@@ -361,7 +406,7 @@ pub fn build_system_prompt_with_manifest(
             }
         }
 
-        if profile != DispatchProfile::Lite {
+        if profile != DispatchProfile::Lite || agent_secretary {
             match if inspection {
                 binding.inspection_prompt()
             } else {
@@ -475,11 +520,27 @@ pub fn build_system_prompt_with_manifest(
         }
     }
 
-    if profile == DispatchProfile::Full && !delegation_worker {
-        let role_id = role_binding.map(|binding| binding.role_id.as_str());
+    let may_delegate = if agent_secretary {
+        delegation_worker == Some(false) && !suppress_delegation
+    } else {
+        delegation_worker != Some(true)
+    };
+    let acknowledge = human_origin
+        && !inspection
+        && shared_prompt_profile != SharedPromptProfile::Headless
+        && may_delegate;
+    if agent_secretary {
+        runtime_guide::render_secretary_policy(acknowledge).append_to(
+            &mut system_prompt_owned,
+            &mut prompt_manifest_layers,
+            "secretary_policy",
+            Some(format!("human_ack={acknowledge}")),
+        );
+    }
+    if profile == DispatchProfile::Full && may_delegate {
         let reason = role_id.map(|id| format!("agent_id={id}"));
-        if let Some(secretary) = render_secretary_delegation(channel_id, role_id) {
-            if let Some(section) = secretary {
+        if let Some((scope, config)) = secretary.zip(config.as_deref()) {
+            if let Some(section) = render_secretary_delegation(config, scope, channel_id, role_id) {
                 section.append_to(
                     &mut system_prompt_owned,
                     &mut prompt_manifest_layers,

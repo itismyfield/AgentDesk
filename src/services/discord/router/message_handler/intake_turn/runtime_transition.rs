@@ -12,13 +12,14 @@ pub(super) async fn acquire_after_redirect_or_requeue(
     request: (TurnKind, UserId, MessageId, &str),
     reply: (&Option<String>, bool, bool),
     pending_uploads: &mut crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-    requeue: (bool, bool, (bool, super::adk_thread::Route)),
+    requeue: (bool, bool, bool, (bool, super::adk_thread::Route)),
     fallback_state: (Option<String>, bool, String),
 ) -> Result<Option<IntakeRuntimeTransition>, Error> {
     let (http, shared, token, provider) = runtime;
     let (turn_kind, request_owner, user_msg_id, user_text) = request;
     let (reply_context, has_reply_boundary, merge_consecutive) = reply;
-    let (reply_to_user_message, preserve_on_cancel, (queued_drain, route)) = requeue;
+    let (reply_to_user_message, preserve_on_cancel, verified_human_origin, (queued_drain, route)) =
+        requeue;
     let admitted = try_intake_runtime_transition_after_redirect(shared, channel_id, fallback_state)
         .await
         .ok();
@@ -74,6 +75,7 @@ pub(super) async fn acquire_after_redirect_or_requeue(
                 pending_uploads,
                 reply_to_user_message,
                 preserve_on_cancel,
+                verified_human_origin,
                 race_loss::QueuedIntakeCause::SessionTransitionBusy,
                 route,
             ))

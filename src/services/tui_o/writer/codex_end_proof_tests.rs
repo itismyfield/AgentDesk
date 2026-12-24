@@ -193,6 +193,7 @@ impl Fixture {
             prefix_hash: hex::encode(Sha256::digest(&bytes)),
             open_after,
             native_turn_id: Some("t".into()),
+            failure: None,
         };
         assert_eq!(
             store_end::append(self.harness._runtime.path(), &end),
@@ -894,6 +895,7 @@ async fn retired_restart_end_replays_across_a_positive_delivery_start() {
         prefix_hash: hex::encode(Sha256::digest(&through)),
         open_after: open_after as u64,
         native_turn_id: Some("t".into()),
+        failure: None,
     };
     assert_eq!(
         store_end::append(fixture.harness._runtime.path(), &end),

@@ -249,12 +249,16 @@ export interface BreakdownItem {
   tokens: number;
   /** Percent of the category total, 0–100. */
   share: number;
-  cost: number;
+  cost: number | null;
   costWithoutCache: number | null;
   savedCost: number | null;
   composition: TokenComposition | null;
   promptTokens: number | null;
   cacheHitRate: number | null;
+}
+
+function savedCost(cost: number | null, withoutCache: number | null): number | null {
+  return cost != null && withoutCache != null ? Math.max(0, withoutCache - cost) : null;
 }
 
 function withShares(items: Omit<BreakdownItem, "share">[]): BreakdownItem[] {
@@ -283,7 +287,7 @@ export function buildModelItems(
         tokens: model.total_tokens,
         cost: model.cost,
         costWithoutCache: model.cost_without_cache,
-        savedCost: Math.max(0, model.cost_without_cache - model.cost),
+        savedCost: savedCost(model.cost, model.cost_without_cache),
         composition: {
           input: model.input_tokens,
           output: model.output_tokens,
@@ -326,10 +330,7 @@ export function buildAgentItems(
         tokens: agent.tokens,
         cost: agent.cost,
         costWithoutCache: agent.cost_without_cache ?? null,
-        savedCost:
-          agent.cost_without_cache != null
-            ? Math.max(0, agent.cost_without_cache - agent.cost)
-            : null,
+        savedCost: savedCost(agent.cost, agent.cost_without_cache),
         composition: hasPromptDetail
           ? {
               input,

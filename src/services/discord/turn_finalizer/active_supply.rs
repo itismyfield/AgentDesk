@@ -572,9 +572,8 @@ impl Port {
             .ok_or("native result source missing")?;
         check_target(&source.target, &origin)?;
         let proof = source_evidence(&observed, &current, index, &source.target)?;
-        use crate::services::tui_input::human_frame::history::v2::native::Disposition;
         let mut joined = Vec::new();
-        if proof.run.is_some() && proof.disposition == Disposition::Executed {
+        if proof.run.is_some() && proof.disposition.ran() {
             for (position, other) in observed.evidence.iter().enumerate() {
                 if position == index
                     || other.namespace != proof.namespace

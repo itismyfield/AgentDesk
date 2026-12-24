@@ -29,6 +29,10 @@ const COMPOSITION_KEYS: Array<{ key: keyof TokenComposition; series: DailySeries
   { key: "output", series: "output_tokens" },
 ];
 
+function costText(t: TFunction, cost: number | null): string {
+  return cost === null ? t(msg("단가 없음", "No listed price")) : formatCurrency(cost);
+}
+
 function CompositionBlock({ t, composition, series }: { t: TFunction; composition: TokenComposition; series: DailySeriesDescriptor[] }) {
   const total = COMPOSITION_KEYS.reduce((sum, part) => sum + Math.max(0, composition[part.key]), 0);
   const parts = COMPOSITION_KEYS.map((part) => {
@@ -81,7 +85,7 @@ function BreakdownDetail({
   }
 
   const kind = item.category === "models" ? t(msg("모델", "Model")) : t(msg("에이전트", "Agent"));
-  const facts: Array<{ label: string; value: string }> = [{ label: t(msg("비용", "Cost")), value: formatCurrency(item.cost) }];
+  const facts: Array<{ label: string; value: string }> = [{ label: t(msg("비용", "Cost")), value: costText(t, item.cost) }];
   if (item.costWithoutCache !== null) facts.push({ label: t(msg("캐시 없이", "Without cache")), value: formatCurrency(item.costWithoutCache) });
   if (item.savedCost !== null) facts.push({ label: t(msg("캐시 절감", "Cache savings")), value: formatCurrency(item.savedCost) });
   if (item.cacheHitRate !== null) facts.push({ label: t(msg("캐시 적중률", "Cache hit rate")), value: formatPercent(item.cacheHitRate) });
@@ -206,7 +210,7 @@ export function StatsBreakdown({
           <>
             <ShareRows
               key={category}
-              items={list.map((item) => ({ id: item.id, label: item.label, value: item.tokens, extra: formatCurrency(item.cost) }))}
+              items={list.map((item) => ({ id: item.id, label: item.label, value: item.tokens, extra: costText(t, item.cost) }))}
               ariaLabel={listLabel}
               format={formatTokens}
               rowLabel={(label, value, share) => t(msg(`${label}, ${value}, 전체의 ${share}`, `${label}, ${value}, ${share} of the total`))}

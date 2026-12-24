@@ -12,7 +12,7 @@ from lane_accounts import _instant
 LIMIT = 4 * 1024 * 1024
 MAX_PATHS = 16
 EXPLICIT = re.compile(
-    r"^(?:you've hit your (?:5 hour(?: usage)?|7 day(?: usage)?|weekly|usage|account) limit"
+    r"^(?:you've hit your (?:(?:5 hour(?: usage)?|7 day(?: usage)?|weekly|session|usage|account) )?limit"
     r"|(?:api error: )?(?:weekly|session|account(?: token)?) limit (?:has been )?(?:reached|exhausted|exceeded)"
     r"|api error: quota exceeded: account token limit reached)"
     r"(?:$|[ .·:]|…)"
@@ -35,8 +35,25 @@ def _open(path):
     return source, info
 
 
+def _require_owned_links(path):
+    for part in (path, *path.parents):
+        if part.is_symlink():
+            target = Path(os.readlink(part))
+            if part.lstat().st_uid != os.getuid() or not target.is_absolute():
+                raise ValueError("untrusted transcript directory link")
+            _require_owned_links(target)
+
+
+def _physical(path):
+    if not path.is_absolute() or path.is_symlink():
+        raise ValueError("untrusted transcript path")
+    path.stat()
+    _require_owned_links(path)
+    return path.resolve()
+
+
 def _paths(paths):
-    entries = sorted(set(Path(p) for p in paths))
+    entries = sorted(set(_physical(Path(p)) for p in paths))
     if len(entries) > MAX_PATHS:
         raise ValueError("ambiguous transcript locations")
     return entries
