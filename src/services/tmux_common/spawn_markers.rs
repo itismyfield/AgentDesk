@@ -195,27 +195,6 @@ fn bump_generation_mtime_past_previous(
     current_ns
 }
 
-/// Stamp the `.generation` marker for one successful provider spawn.
-///
-/// A successful call creates a new sibling inode with `create_new` and atomically
-/// renames that inode over the marker path. Adoption can therefore keep writing
-/// an fd for the prior inode without changing the marker visible at this path.
-/// Failures leave the destination untouched, emit one warning, and do not fail
-/// the provider spawn. The write is not fsynced.
-///
-/// Before the rename publishes the new inode, its mtime is bumped past the
-/// mtime the PREVIOUS incarnation published under this session name whenever the
-/// fresh inode did not already land after it (#5437) — so the published marker
-/// never carries a colliding generation key even transiently. That bump is
-/// best-effort: see `bump_generation_mtime_past_previous` for what it does and
-/// does not guarantee.
-#[cfg(any(test, feature = "test-support"))]
-pub fn stamp_session_generation_marker(tmux_session_name: &str) -> Option<i64> {
-    with_tmux_source_authority(tmux_session_name, |authority| {
-        stamp_session_generation_marker_under_source_authority(authority, tmux_session_name)
-    })
-}
-
 fn stamp_session_generation_marker_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     tmux_session_name: &str,

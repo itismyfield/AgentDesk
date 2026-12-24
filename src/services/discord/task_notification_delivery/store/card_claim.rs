@@ -49,7 +49,6 @@ pub(super) async fn claim_card_pg(
     preferred_bot_key: &str,
     seed_content: &str,
     seed_hash: &str,
-    intent: StoreIntent,
 ) -> Result<CardClaim, String> {
     let channel_id = db_id(scope.channel_id, "channel_id")?;
     if let Some((message_id, bot_key)) = find_terminal_delivery_pg(pool, scope, seed_hash).await? {
@@ -121,7 +120,7 @@ pub(super) async fn claim_card_pg(
     let current_fingerprint: Option<String> = current.get("terminal_delivery_fingerprint");
     let exact_terminal_replay = scope.terminal_delivery_fingerprint.is_some()
         && current_fingerprint == scope.terminal_delivery_fingerprint;
-    if state == "card_posted" && (intent == StoreIntent::Promotion || exact_terminal_replay) {
+    if state == "card_posted" && exact_terminal_replay {
         if lease_active {
             return Ok(CardClaim::Busy {
                 bot_key: current_bot,
@@ -134,7 +133,6 @@ pub(super) async fn claim_card_pg(
     }
 
     let new_terminal_completion = state == "card_posted"
-        && intent == StoreIntent::Observation
         && scope.terminal_delivery_fingerprint.is_some()
         && !exact_terminal_replay;
     let prior_terminal_fingerprint = current_fingerprint.clone();
@@ -243,7 +241,6 @@ pub(super) async fn claim_card_pg(
         .await
         .map_err(|error| format!("claim task card edit lease: {error}"))?
     } else {
-        let preserve_footer_content = intent == StoreIntent::Promotion;
         sqlx::query(
             "UPDATE task_notification_card_state
              SET surface_owner = 'card',
@@ -253,21 +250,21 @@ pub(super) async fn claim_card_pg(
                  rendered_content = CASE
                      WHEN delivery_state = 'posting' AND post_started_at IS NOT NULL
                          THEN rendered_content
-                     WHEN $9 THEN rendered_content ELSE $7
+                     ELSE $7
                  END,
                  content_hash = CASE
                      WHEN delivery_state = 'posting' AND post_started_at IS NOT NULL
                          THEN content_hash
-                     WHEN $9 THEN content_hash ELSE $8
+                     ELSE $8
                  END,
                  post_started_at = CASE
                      WHEN delivery_state = 'footer_only' THEN NULL
                      ELSE post_started_at
                  END,
-                 lease_owner = $10,
-                 lease_expires_at = NOW() + make_interval(secs => $11),
+                 lease_owner = $9,
+                 lease_expires_at = NOW() + make_interval(secs => $10),
                  terminal_delivery_fingerprint = COALESCE(
-                     terminal_delivery_fingerprint, $12
+                     terminal_delivery_fingerprint, $11
                  ),
                  last_error = NULL,
                  updated_at = NOW()
@@ -285,7 +282,6 @@ pub(super) async fn claim_card_pg(
         .bind(&nonce)
         .bind(seed_content)
         .bind(seed_hash)
-        .bind(preserve_footer_content)
         .bind(&lease_owner)
         .bind(LEASE_SECONDS)
         .bind(&current_scope.terminal_delivery_fingerprint)

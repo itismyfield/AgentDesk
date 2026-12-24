@@ -133,7 +133,6 @@ fn differing_section(expected: &Config, actual: &Config) -> &'static str {
         database,
         cluster,
         kanban,
-        placeholder,
         runtime,
         routines,
         onboarding,

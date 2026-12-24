@@ -1,7 +1,6 @@
 use crate::services::observability::emit_fixtures::{
-    ROOT_CAUSE_ACTIONS, every_emit_surface_records_one_recent_event_scenario as surfaces,
+    every_emit_surface_records_one_recent_event_scenario as surfaces,
     invariant_severity_routes_to_exact_log_level_and_suffix_4422 as foreign_invariants,
-    relay_root_cause_metric_wrappers_record_persistent_events_scenario as root_metrics,
 };
 use crate::services::observability::events::{
     EventLog, MAX_EVENTS, StructuredEvent, global, install_global_for_test, record, record_simple,
@@ -148,9 +147,28 @@ fn interference(case: &str) {
     }
 }
 
+const OWN_ACTIONS: [fn(); 3] = [
+    || record_simple("own first", Some(77), Some("Codex"), json!({"id": 1})),
+    || record_simple("own second", Some(77), Some("Codex"), json!({"id": 2})),
+    || record_simple("own third", Some(77), Some("Codex"), json!({"id": 3})),
+];
+
+fn own_actions_record_once_in_order(actions: &[fn()], before_observe: impl FnOnce()) {
+    for action in actions {
+        action();
+    }
+    before_observe();
+    let events = snapshot();
+    let names: Vec<_> = events
+        .iter()
+        .map(|event| event.event_type.as_str())
+        .collect();
+    assert_eq!(names, ["own first", "own second", "own third"]);
+}
+
 fn negative_controls() {
-    let (_, baseline) = capture_sync(|| root_metrics(&ROOT_CAUSE_ACTIONS, || {}));
-    let a = ROOT_CAUSE_ACTIONS;
+    let (_, baseline) = capture_sync(|| own_actions_record_once_in_order(&OWN_ACTIONS, || {}));
+    let a = OWN_ACTIONS;
     for actions in [
         vec![a[0], a[1]],
         vec![a[0], a[0], a[1], a[2]],
@@ -160,7 +178,7 @@ fn negative_controls() {
         let mut published = false;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             capture_sync(|| {
-                root_metrics(&actions, || {
+                own_actions_record_once_in_order(&actions, || {
                     published = publish_substitute(substitute);
                 })
             })
@@ -171,7 +189,7 @@ fn negative_controls() {
         );
         assert!(
             result.is_err(),
-            "omission, duplicate or reversed own metric actions must fail"
+            "omission, duplicate or reversed own actions must fail"
         );
     }
     let runtime = tokio::runtime::Builder::new_current_thread()

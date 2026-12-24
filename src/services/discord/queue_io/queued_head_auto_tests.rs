@@ -85,9 +85,8 @@ impl Fixture {
         self.probe.rows()
     }
 
-    /// The foreground turn still holds the channel and no queued turn was started in its place.
     async fn assert_still_busy(&self) {
-        self.assert_holder_kept().await;
+        self.assert_unclaimed().await;
         let snapshot = self.shared.mailbox(self.channel).snapshot().await;
         assert!(snapshot.pending_user_dispatch.is_none());
         let transcript = self.pane.path(InjectPane::TRANSCRIPT);
@@ -350,12 +349,18 @@ async fn s3_an_attempt_row_never_reports_a_delivery_the_actor_did_not_commit_pg(
         blocked
     };
 
-    let idle = Fixture::new(6_813_532, "all").await;
+    let mut idle = Fixture::new(6_813_532, "all").await;
     let _idle_gate = router::busy_inject_support::open_gate(idle.channel.get());
     let transcript = std::fs::read_to_string(idle.pane.path(InjectPane::TRANSCRIPT)).unwrap();
     let ended = format!("{transcript}{{\"type\":\"result\"}}\n");
     idle.pane.set(InjectPane::TRANSCRIPT, &ended);
-    queue_io::schedule_post_enqueue_idle_queue_kick(idle.shared.clone(), CLAUDE, idle.channel);
+    queue_io::kick_queued_only_channel_if_context_available(
+        &idle.shared,
+        &CLAUDE,
+        idle.channel,
+        "post_enqueue_queued_head",
+    )
+    .await;
     until("the idle attempt was reported", || !idle.rows().is_empty()).await;
     let row = &idle.rows()[0];
     assert_eq!(
@@ -365,7 +370,7 @@ async fn s3_an_attempt_row_never_reports_a_delivery_the_actor_did_not_commit_pg(
     );
     // The queued-only lane ends at the paste even where an idle start would now be allowed: it
     // never reaches the dequeue an idle kickoff would take next.
-    crate::services::discord::health::end_turn(&idle.shared, idle.channel.get()).await;
+    drop(idle.turns.take());
     let _ready = router::set_hosted_tui_promote_busy_for_tests(false);
     let dequeue =
         queue_dispatch::kickoff::cancel_backstop_test_support::DequeueRace::install(idle.channel);

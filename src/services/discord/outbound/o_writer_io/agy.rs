@@ -755,7 +755,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn agy_delivery_projects_one_release_and_preserves_the_next_episode() {
-        use crate::services::discord::turn_finalizer::tests::with_isolated_runtime_root;
+        use crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root;
         use crate::services::tui_o::writer::agy_delivery::Effect;
         use std::sync::atomic::Ordering;
 

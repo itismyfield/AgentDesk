@@ -60,11 +60,6 @@ pub(crate) enum NoteAnswer {
     Stall,
 }
 
-/// Counters and gates over the mock endpoint. An intake placeholder body is the
-/// relay's placeholder post, which the harness uses as its dispatch witness;
-/// the first one parks until released (unless `park_first_placeholder` is off)
-/// so a second turn can queue behind an occupied mailbox.
-///
 /// `unhandled` records every request that reached the 404 fallback, so a
 /// production call the mock cannot answer fails an assertion instead of
 /// silently degrading a scenario into a weaker one.
@@ -73,9 +68,6 @@ pub(crate) struct DiscordMockState {
     nonces: Arc<Mutex<NonceMessages>>,
     pub(super) placeholder_posts: Arc<AtomicUsize>,
     pub(crate) local_note_posts: Arc<AtomicUsize>,
-    pub(super) first_placeholder_arrived: Arc<Notify>,
-    pub(super) release_first_placeholder: Arc<Notify>,
-    pub(crate) park_first_placeholder: Arc<AtomicBool>,
     pub(super) note_answer: Arc<Mutex<NoteAnswer>>,
     /// When set, the next non-placeholder POST waits for `release_held_note`
     /// after signalling `note_held`, then answers with `note_answer`.
@@ -140,9 +132,6 @@ impl DiscordMockState {
             nonces: Arc::default(),
             placeholder_posts: Arc::new(AtomicUsize::new(0)),
             local_note_posts: Arc::new(AtomicUsize::new(0)),
-            first_placeholder_arrived: Arc::new(Notify::new()),
-            release_first_placeholder: Arc::new(Notify::new()),
-            park_first_placeholder: Arc::new(AtomicBool::new(true)),
             note_answer: Arc::new(Mutex::new(NoteAnswer::Create)),
             hold_next_note: Arc::new(AtomicBool::new(false)),
             note_held: Arc::new(Notify::new()),
@@ -751,18 +740,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
                 .into_response();
         }
         if matches!(content.as_str(), "..." | "⠋ 계속 처리 중") {
-            let index = state.placeholder_posts.fetch_add(1, Ordering::SeqCst);
-            if index == 0 && state.park_first_placeholder.load(Ordering::SeqCst) {
-                // Subscribe before announcing arrival so an immediate release is retained.
-                let released = state.release_first_placeholder.notified();
-                state.first_placeholder_arrived.notify_waiters();
-                released.await;
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"message": "release A", "code": 0})),
-                )
-                    .into_response();
-            }
+            state.placeholder_posts.fetch_add(1, Ordering::SeqCst);
         } else {
             state.local_note_posts.fetch_add(1, Ordering::SeqCst);
             if state.hold_next_note.swap(false, Ordering::SeqCst) {

@@ -52,7 +52,6 @@ class QualityWiringTest(unittest.TestCase):
         for command in (
             "check_await_holding_lock_ratchet.py",
             "check_dead_code_allow_ratchet.py",
-            "check_inflight_blind_save_ratchet.py",
         ):
             self.assertEqual(registered.count(f'"$PYTHON" scripts/{command}'), 1)
 

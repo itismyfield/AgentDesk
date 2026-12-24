@@ -100,13 +100,6 @@ fn fingerprint(parts: &[&str]) -> String {
         .collect()
 }
 
-pub(in crate::services::discord) fn is_start_anchored_subagent_notification(prompt: &str) -> bool {
-    is_subagent_notification_with(
-        prompt,
-        crate::services::tui_input::human_frame::opens_inject,
-    )
-}
-
 pub(in crate::services::discord) fn is_subagent_notification_with(
     prompt: &str,
     opens_inject: impl FnMut(&str) -> bool,
@@ -130,34 +123,6 @@ pub fn format_subagent_notification_card(tmux_session_name: Option<&str>, prompt
             tmux_suffix(tmux_session_name),
         ),
     }
-}
-
-pub(in crate::services::discord) fn sanitize_start_anchored_subagent_notification(
-    input: &str,
-) -> Option<String> {
-    is_start_anchored_subagent_notification(input)
-        .then(|| format_subagent_notification_card(None, input))
-}
-
-pub(in crate::services::discord) fn status_summary(input: &str) -> Option<String> {
-    sanitize_start_anchored_subagent_notification(input).map(|card| {
-        card.lines()
-            .next()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .unwrap_or("Subagent notification")
-            .to_string()
-    })
-}
-
-pub fn status_summary_from(current_tool_line: Option<&str>, full_response: &str) -> Option<String> {
-    current_tool_line
-        .and_then(status_summary)
-        .or_else(|| status_summary(full_response))
-}
-
-pub fn streaming_rollover_should_skip(input: &str) -> bool {
-    status_summary(input).is_some()
 }
 
 fn parse(prompt: &str) -> Result<Render, ()> {
@@ -327,105 +292,6 @@ fn sanitize_inline_code(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const RESUMED_PREFIX: &str = "[Provider Session Reuse]\nThe prior authoritative Discord, role, and tool instructions already present in this Codex thread still apply. Treat only this turn's user request, reply context, uploaded files, and memory recall below as new actionable input.\n\n";
-
-    #[test]
-    fn detects_bare_wrapped_and_provider_reuse_subagent_notifications() {
-        let bare =
-            r#"<subagent_notification>{"status":{"completed":"done"}}</subagent_notification>"#;
-        assert!(is_start_anchored_subagent_notification(bare));
-
-        let wrapped = format!("터미널에 직접 주입된 입력 (tmux : `s`):\n```text\n{bare}\n```");
-        assert!(is_start_anchored_subagent_notification(&wrapped));
-
-        let resumed = format!("{RESUMED_PREFIX}{bare}");
-        assert!(is_start_anchored_subagent_notification(&resumed));
-    }
-
-    #[test]
-    fn detects_provider_reuse_user_prefixed_subagent_notifications_3777() {
-        let raw =
-            r#"<subagent_notification>{"status":{"completed":"done"}}</subagent_notification>"#;
-        let prefixed = format!("{RESUMED_PREFIX}[User: 0hbujang (ID: 100000000000000072)] {raw}");
-        assert!(is_start_anchored_subagent_notification(&prefixed));
-        assert!(
-            sanitize_start_anchored_subagent_notification(&prefixed)
-                .expect("card")
-                .contains("Subagent completed")
-        );
-
-        let wrapped = format!("터미널에 직접 주입된 입력 (tmux : `s`):\n```text\n{prefixed}\n```");
-        assert!(is_start_anchored_subagent_notification(&wrapped));
-    }
-
-    #[test]
-    fn detects_provider_reuse_tui_chrome_subagent_notifications_3818() {
-        let raw =
-            r#"<subagent_notification>{"status":{"completed":"done"}}</subagent_notification>"#;
-        let prefixed = format!("{RESUMED_PREFIX}No response requested.\n{raw}");
-        assert!(is_start_anchored_subagent_notification(&prefixed));
-        assert!(streaming_rollover_should_skip(&prefixed));
-        assert_eq!(
-            status_summary(&prefixed).as_deref(),
-            Some("✅ Subagent completed")
-        );
-        assert!(
-            sanitize_start_anchored_subagent_notification(&prefixed)
-                .expect("card")
-                .contains("Subagent completed")
-        );
-
-        let user_prefixed = format!(
-            "{RESUMED_PREFIX}[User: 0hbujang (ID: 100000000000000072)] No response requested.\n{raw}"
-        );
-        assert!(is_start_anchored_subagent_notification(&user_prefixed));
-
-        let chrome_before_user = format!(
-            "{RESUMED_PREFIX}No response requested.\n[User: 0hbujang (ID: 100000000000000072)] {raw}"
-        );
-        assert!(is_start_anchored_subagent_notification(&chrome_before_user));
-        assert!(streaming_rollover_should_skip(&chrome_before_user));
-        let card = sanitize_start_anchored_subagent_notification(&chrome_before_user)
-            .expect("chrome-before-user subagent card");
-        assert!(card.contains("Subagent completed"));
-        assert!(!card.contains("No response requested."));
-        assert!(!card.contains("[User:"));
-        assert!(!card.contains("<subagent_notification>"));
-    }
-
-    #[test]
-    fn human_mid_body_quote_is_not_sanitized() {
-        let quoted = "please inspect this log line:\n<subagent_notification>{\"status\":{\"completed\":\"x\"}}</subagent_notification>";
-        assert!(!is_start_anchored_subagent_notification(quoted));
-        assert!(sanitize_start_anchored_subagent_notification(quoted).is_none());
-
-        let prefixed_human = "[User: 0hbujang] please inspect this log line:\n<subagent_notification>{\"status\":{\"completed\":\"x\"}}</subagent_notification>";
-        assert!(!is_start_anchored_subagent_notification(prefixed_human));
-        assert!(sanitize_start_anchored_subagent_notification(prefixed_human).is_none());
-    }
-
-    /// A running turn's input keeps its header, so XML a person sent mid-turn is never a card.
-    #[test]
-    fn an_inject_frame_body_is_never_a_card() {
-        let xml =
-            "<subagent_notification>{\"status\":{\"completed\":\"x\"}}</subagent_notification>";
-        use crate::services::tui_input::human_frame::{self, history, plain_inject};
-        let author = "100000000000000072";
-        let _runtime = crate::config::TestRuntimeRootGuard::new();
-        let frame = plain_inject("", author, "0hbujang", "abcdef12", xml);
-        let transcript = tempfile::NamedTempFile::new().unwrap();
-        let who = ("claude", "card-pane", "abcdef12", author);
-        history::register(who, transcript.path(), 0, &frame).unwrap();
-        let (header, _) = human_frame::parse(&frame).expect("registered injection should parse");
-        assert!(
-            header.author == author,
-            "registered injection should have the synthetic author"
-        );
-        assert_eq!(header.nonce, "abcdef12");
-        assert!(!is_start_anchored_subagent_notification(&frame));
-        assert!(sanitize_start_anchored_subagent_notification(&frame).is_none());
-    }
 
     #[test]
     fn preview_uses_shared_line_sanitizer() {

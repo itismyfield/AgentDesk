@@ -65,7 +65,7 @@ fn capture_logs<T>(run: impl FnOnce() -> T) -> (T, String) {
 fn atomic_write_stage_failures_preserve_bytes_and_observations() {
     use crate::domain::atomic_write::{Stage, tests::FaultGuard};
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("discord_inflight/codex/42.json");
+    let path = dir.path().join("discord_last_message/codex/42.json");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let old = r#"{"user_msg_id":7}"#;
     fs::write(&path, old).unwrap();
@@ -85,19 +85,6 @@ fn atomic_write_stage_failures_preserve_bytes_and_observations() {
             assert_eq!(error, format!("{prefix}{syscall}: {raw}"));
             assert_eq!(fs::read_to_string(&path).unwrap(), old);
             assert_eq!(
-                logs.contains("agentdesk::inflight_write"),
-                stage == Stage::Rename,
-                "{stage:?}: {logs}"
-            );
-            if stage == Stage::Rename {
-                assert!(logs.contains("user_msg_id=7"), "{logs}");
-                assert!(logs.contains("channel_id=42"), "{logs}");
-                assert!(
-                    logs.contains("runtime_store_atomic_write_replace"),
-                    "{logs}"
-                );
-            }
-            assert_eq!(
                 logs.contains("ENOSPC at runtime_store::atomic_write"),
                 errno == 28,
                 "{logs}"
@@ -107,13 +94,6 @@ fn atomic_write_stage_failures_preserve_bytes_and_observations() {
                     crate::services::disk_monitor::enospc_recent(),
                     "ENOSPC must reach the disk monitor"
                 );
-                if stage == Stage::Rename {
-                    assert!(
-                        logs.find("agentdesk::inflight_write").unwrap()
-                            < logs.find("ENOSPC at runtime_store").unwrap(),
-                        "{logs}"
-                    );
-                }
             }
             drop(fault);
         }
@@ -121,26 +101,22 @@ fn atomic_write_stage_failures_preserve_bytes_and_observations() {
     let (result, logs) = capture_logs(|| atomic_write(&path, r#"{"user_msg_id":8}"#));
     result.unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"user_msg_id":8}"#);
-    assert!(logs.contains("agentdesk::inflight_write"), "{logs}");
-    assert!(
-        logs.contains("user_msg_id=7"),
-        "diagnostic must read the old file: {logs}"
-    );
     assert!(!logs.contains("ENOSPC"), "{logs}");
 }
 
 #[test]
-fn atomic_write_real_rename_failure_preserves_diagnostic_and_old_file() {
+fn atomic_write_real_rename_failure_preserves_old_file() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("discord_inflight/codex/42.json");
+    let path = dir.path().join("discord_last_message/codex/42.json");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, r#"{"user_msg_id":7}"#).unwrap();
     let fault = rename_fault::Armed::new(&path);
-    let (result, logs) = capture_logs(|| atomic_write(&path, "new"));
-    assert!(result.unwrap_err().starts_with("rename: "));
+    assert!(
+        atomic_write(&path, "new")
+            .unwrap_err()
+            .starts_with("rename: ")
+    );
     assert_eq!(fault.evidence().0, 1);
     assert_eq!(fault.evidence().1.len(), 1);
     assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"user_msg_id":7}"#);
-    assert!(logs.contains("agentdesk::inflight_write"), "{logs}");
-    assert!(logs.contains("user_msg_id=7"), "{logs}");
 }

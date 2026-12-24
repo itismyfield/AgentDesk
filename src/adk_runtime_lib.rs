@@ -99,7 +99,6 @@ pub mod services {
     pub mod claude;
     pub mod claude_command;
     pub mod claude_compact_context;
-    pub mod claude_compact_trigger;
     pub mod claude_tui;
     pub mod cluster;
     pub mod codex;
@@ -175,7 +174,6 @@ pub mod services {
 
     pub mod discord {
         pub mod org_schema;
-        pub mod replay_policy;
         pub mod response_sanitizer;
         pub mod runtime_store;
         pub mod session_notice;
@@ -185,10 +183,6 @@ pub mod services {
         pub mod outbound {
             pub mod image_format;
             pub mod notification_policy;
-        }
-
-        pub mod turn_bridge {
-            pub mod stale_resume;
         }
     }
 }

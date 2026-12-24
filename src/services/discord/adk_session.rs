@@ -5,7 +5,7 @@ use poise::serenity_prelude as serenity;
 
 use super::SharedData;
 use crate::services::observability::turn_lifecycle::provider_session_fingerprint;
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{ProviderKind, ProviderRuntimeExt};
 
 const SESSION_INFO_MAX_CHARS: usize = 60;
 
@@ -172,7 +172,6 @@ pub async fn record_turn_start_origin(
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
     turn_nonce: Option<&str>,
-    dispatched_origin: bool,
 ) {
     let (Some(session_key), Some(turn_nonce)) =
         (session_key, turn_nonce.filter(|value| !value.is_empty()))
@@ -205,21 +204,19 @@ pub async fn record_turn_start_origin(
             .map(|id| id.to_string()),
         discord_token_hash: None,
         turn_start_nonce: Some(turn_nonce.to_string()),
-        dispatched_origin: Some(dispatched_origin),
+        dispatched_origin: Some(false),
     };
     if let Err(err) = super::internal_api::hook_session(body).await {
         tracing::warn!(channel_id = channel_id.get(), error = %err, "failed to persist turn-start origin marker");
     }
 }
 
-pub use super::session_status_hook::post_legacy as post_adk_session_status;
 pub use super::session_status_hook::{
     TurnTerminalStatus, post_turn_terminal as post_adk_turn_terminal_status,
 };
 
 #[path = "adk_session_selector.rs"]
 mod selector;
-pub(super) use selector::save_headless_selector;
 pub use selector::{clear_provider_session_id, finish_provider_reset, save_provider_session_id};
 
 pub fn context_usage_percent(tokens: u64, context_window: u64) -> u64 {
@@ -623,34 +620,10 @@ mod context_usage_tests {
 
 #[cfg(test)]
 mod compact_threshold_tests {
-    use super::ContextThresholds;
-    use crate::services::provider::ProviderKind;
-
-    /// A configured `context_compact_percent_claude` value must remain distinct
-    /// from the generic and Codex percentages.
-    #[test]
-    fn compact_pct_for_claude_uses_claude_specific_override() {
-        let thresholds = ContextThresholds {
-            compact_pct: 80,
-            compact_pct_codex: 100,
-            compact_pct_claude: 60,
-            compact_lower_bound_tokens: 300_000,
-            context_window: 1_000_000,
-        };
-        // Claude takes its own override, distinct from the generic value.
-        assert_eq!(thresholds.compact_pct_for(&ProviderKind::Claude), 60);
-        // Codex still uses its own override.
-        assert_eq!(thresholds.compact_pct_for(&ProviderKind::Codex), 100);
-        // Other providers fall back to the generic value.
-        assert_eq!(thresholds.compact_pct_for(&ProviderKind::Antigravity), 80);
-        // The launch path turns this percentage into an absolute safe window.
-        assert!(thresholds.compact_pct_for(&ProviderKind::Claude) > 0);
-    }
-
     /// Rows come straight from `kv_meta`; an unreadable kv layer still resolves from YAML
     /// and the defaults, and each outage is reported once rather than on every turn.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn context_thresholds_read_kv_rows_and_report_each_outage_once() {
+    async fn codex_compact_percent_reads_kv_rows_and_reports_each_outage_once() {
         use std::sync::atomic::AtomicBool;
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_context_thresholds",
@@ -658,100 +631,37 @@ mod compact_threshold_tests {
         )
         .await;
         let pool = db.connect_and_migrate().await;
-        for (key, value) in [
-            ("context_compact_percent", "70"),
-            ("context_compact_percent_claude", "bad"),
-            ("context_compact_lower_bound_tokens", "200000"),
-        ] {
-            sqlx::query("INSERT INTO kv_meta (key, value) VALUES ($1, $2)")
-                .bind(key)
-                .bind(value)
-                .execute(&pool)
-                .await
-                .expect("seed context threshold rows");
-        }
-        let values = |t: &ContextThresholds| {
-            let lower = t.compact_lower_bound_tokens;
-            (
-                t.compact_pct,
-                t.compact_pct_codex,
-                t.compact_pct_claude,
-                lower,
-            )
+        let failing = AtomicBool::new(false);
+        let resolve = |read: &_, yaml: Option<&crate::config::Config>| {
+            super::resolve_codex_compact_percent(read, yaml, &failing)
         };
-        let read = super::fetch_context_thresholds(Some(&pool)).await;
-        assert_eq!(values(&read), (70, 100, 70, 200_000));
-
-        pool.close().await;
-        let closed = super::load_context_threshold_rows(Some(&pool)).await;
-        assert!(closed.is_err());
+        let unset = super::load_codex_compact_rows(Some(&pool)).await;
+        assert_eq!(resolve(&unset, None), (100, None));
+        sqlx::query("INSERT INTO kv_meta (key, value) VALUES ($1, $2)")
+            .bind("context_compact_percent_codex")
+            .bind("70")
+            .execute(&pool)
+            .await
+            .expect("seed context threshold rows");
         let mut yaml = crate::config::Config::default();
         yaml.runtime.context_compact_percent_codex = Some(90);
-        let failing = AtomicBool::new(false);
-        let turns: Vec<_> = (0..3)
-            .map(|_| super::resolve_context_thresholds(&closed, Some(&yaml), &failing))
-            .collect();
-        assert_eq!(values(&turns[2].0), (60, 90, 60, 300_000));
-        let (failed, message) = turns[0]
-            .1
-            .clone()
-            .expect("the first failed read is reported");
+        let stored = super::load_codex_compact_rows(Some(&pool)).await;
+        assert_eq!(resolve(&stored, Some(&yaml)), (70, None));
+
+        pool.close().await;
+        let closed = super::load_codex_compact_rows(Some(&pool)).await;
+        assert!(closed.is_err());
+        let (percent, notice) = resolve(&closed, Some(&yaml));
+        assert_eq!(percent, 90);
+        let (failed, message) = notice.expect("the first failed read is reported");
         assert!(failed && message.contains("context_compact_percent_codex=90 (Yaml)"));
-        assert!(
-            message.contains("context_compact_percent=60 (Default)"),
-            "{message}"
-        );
-        assert!(turns[1].1.is_none() && turns[2].1.is_none());
-        let recovered = super::resolve_context_thresholds(&Ok(Default::default()), None, &failing);
-        assert_eq!(recovered.1.map(|(failed, _)| failed), Some(false));
-        assert!(super::load_context_threshold_rows(None).await.is_err());
+        assert_eq!(resolve(&closed, None), (100, None));
+        let (_, recovered) = resolve(&Ok(Default::default()), None);
+        assert_eq!(recovered.map(|(failed, _)| failed), Some(false));
+        assert!(super::load_codex_compact_rows(None).await.is_err());
         db.drop().await;
     }
-
-    /// When only the generic threshold is configured, Claude inherits it.
-    #[test]
-    fn compact_pct_for_claude_falls_back_to_generic() {
-        let thresholds = ContextThresholds {
-            compact_pct: 55,
-            compact_pct_codex: 100,
-            compact_pct_claude: 55,
-            compact_lower_bound_tokens: 300_000,
-            context_window: 1_000_000,
-        };
-        assert_eq!(thresholds.compact_pct_for(&ProviderKind::Claude), 55);
-    }
 }
-
-/// Context window management thresholds, resolved through the settings key table.
-/// Provider-specific overrides: `context_compact_percent_codex`, `context_compact_percent_claude`.
-pub struct ContextThresholds {
-    pub compact_pct: u64,
-    pub compact_pct_codex: u64,
-    /// Falls back to `compact_pct` when no Claude-specific value is set.
-    pub compact_pct_claude: u64,
-    /// Provider-neutral minimum occupancy before compacting. Claude applies it
-    /// to its model-aware context window.
-    pub compact_lower_bound_tokens: u64,
-    pub context_window: u64,
-}
-
-impl ContextThresholds {
-    /// Get compact percent for a specific provider.
-    pub fn compact_pct_for(&self, provider: &crate::services::provider::ProviderKind) -> u64 {
-        match provider {
-            crate::services::provider::ProviderKind::Codex => self.compact_pct_codex,
-            crate::services::provider::ProviderKind::Claude => self.compact_pct_claude,
-            _ => self.compact_pct,
-        }
-    }
-}
-
-const CONTEXT_THRESHOLD_KEYS: [&crate::services::settings::RowSetting; 4] = [
-    &crate::services::settings::CONTEXT_COMPACT_PERCENT,
-    &crate::services::settings::CONTEXT_COMPACT_PERCENT_CODEX,
-    &crate::services::settings::CONTEXT_COMPACT_PERCENT_CLAUDE,
-    &crate::services::settings::CONTEXT_COMPACT_LOWER_BOUND_TOKENS,
-];
 
 const CONTEXT_KV_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -759,81 +669,63 @@ const CONTEXT_KV_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 static CONTEXT_KV_READ_FAILING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Context thresholds from the `kv_meta` rows, else the live YAML snapshot, else the defaults.
-/// An unreadable kv layer never blocks the turn; it is logged with the fallback sources.
-pub async fn fetch_context_thresholds(pg_pool: Option<&sqlx::PgPool>) -> ContextThresholds {
-    let read = load_context_threshold_rows(pg_pool).await;
+type ContextRows = std::collections::HashMap<String, String>;
+
+pub async fn codex_compact_token_limit(
+    pg_pool: Option<&sqlx::PgPool>,
+    provider: &ProviderKind,
+    model: Option<&str>,
+) -> Option<u64> {
+    if *provider != ProviderKind::Codex {
+        return None;
+    }
+    let read = load_codex_compact_rows(pg_pool).await;
     let live = crate::config_live_reload::current();
-    let (thresholds, notice) =
-        resolve_context_thresholds(&read, live.as_deref(), &CONTEXT_KV_READ_FAILING);
+    let (percent, notice) =
+        resolve_codex_compact_percent(&read, live.as_deref(), &CONTEXT_KV_READ_FAILING);
     match notice {
         Some((true, message)) => tracing::warn!("{message}"),
         Some((false, message)) => tracing::info!("{message}"),
         None => {}
     }
-    thresholds
+    provider
+        .compact_cli_config(percent, provider.resolve_context_window(model))
+        .first()
+        .map(|(_, value)| value.parse::<u64>().unwrap_or(0))
 }
 
-type ContextRows = std::collections::HashMap<String, String>;
-
-/// The thresholds plus a `(failing, message)` notice when the kv read state just changed.
-fn resolve_context_thresholds(
+fn resolve_codex_compact_percent(
     read: &Result<ContextRows, String>,
     yaml: Option<&crate::config::Config>,
     failing: &std::sync::atomic::AtomicBool,
-) -> (ContextThresholds, Option<(bool, String)>) {
+) -> (u64, Option<(bool, String)>) {
+    let key = &crate::services::settings::CONTEXT_COMPACT_PERCENT_CODEX;
     let empty = ContextRows::new();
-    let rows = read.as_ref().unwrap_or(&empty);
-    let resolved =
-        CONTEXT_THRESHOLD_KEYS.map(|key| crate::services::settings::resolve_row(key, rows, yaml));
+    let setting =
+        crate::services::settings::resolve_row(key, read.as_ref().unwrap_or(&empty), yaml);
     let changed =
         failing.swap(read.is_err(), std::sync::atomic::Ordering::Relaxed) != read.is_err();
     let notice = changed.then(|| {
-        let sources = CONTEXT_THRESHOLD_KEYS
-            .iter()
-            .zip(&resolved)
-            .map(|(key, setting)| {
-                format!("{}={} ({:?})", key.kv_key(), setting.value, setting.source)
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
+        let source = format!("{}={} ({:?})", key.kv_key(), setting.value, setting.source);
         match read {
             Err(error) => (
                 true,
                 format!(
-                    "context thresholds: kv_meta unreadable ({error}); falling back to {sources}"
+                    "context thresholds: kv_meta unreadable ({error}); falling back to {source}"
                 ),
             ),
             Ok(_) => (
                 false,
-                format!("context thresholds: kv_meta readable again: {sources}"),
+                format!("context thresholds: kv_meta readable again: {source}"),
             ),
         }
     });
-    let [
-        compact_pct,
-        compact_pct_codex,
-        compact_pct_claude,
-        compact_lower_bound_tokens,
-    ] = resolved.map(|setting| setting.value);
-    let thresholds = ContextThresholds {
-        compact_pct,
-        compact_pct_codex,
-        compact_pct_claude,
-        compact_lower_bound_tokens,
-        context_window: 1_000_000,
-    };
-    (thresholds, notice)
+    (setting.value, notice)
 }
 
-async fn load_context_threshold_rows(
-    pg_pool: Option<&sqlx::PgPool>,
-) -> Result<ContextRows, String> {
+async fn load_codex_compact_rows(pg_pool: Option<&sqlx::PgPool>) -> Result<ContextRows, String> {
     let pool = pg_pool.ok_or_else(|| "no postgres pool".to_string())?;
-    let keys: Vec<&str> = CONTEXT_THRESHOLD_KEYS
-        .iter()
-        .flat_map(|key| key.row_keys())
-        .collect();
+    let keys = vec![crate::services::settings::CONTEXT_COMPACT_PERCENT_CODEX.kv_key()];
     let query = sqlx::query_as::<_, (String, Option<String>)>(
         "SELECT key, value FROM kv_meta WHERE key = ANY($1)",
     )

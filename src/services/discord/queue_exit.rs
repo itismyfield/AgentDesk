@@ -1,10 +1,9 @@
 //! Queue-exit feedback: reactions, queued placeholder cards and internal follow-ups.
 
 use super::{
-    Arc, ChannelId, HashMap, Instant, Intervention, InterventionMode, MessageId, ProviderKind,
-    QueueExitEvent, QueueExitKind, QueuedCardDisposition, QueuedCardTeardown, SharedData, UserId,
-    mailbox_enqueue_intervention, queue_marker, queue_overflow_dlq, queued_card_gate,
-    queued_placeholders_store, schedule_deferred_idle_queue_kickoff, serenity,
+    Arc, ChannelId, HashMap, MessageId, QueueExitEvent, QueueExitKind, QueuedCardDisposition,
+    QueuedCardTeardown, SharedData, queue_marker, queue_overflow_dlq, queued_card_gate,
+    queued_placeholders_store, serenity,
 };
 
 pub fn queue_exit_feedback_emoji(kind: QueueExitKind) -> char {
@@ -314,53 +313,4 @@ pub async fn drain_pending_queue_exit_placeholder_clears_with(
         "  [{ts}] 🧹 QUEUE-EXIT: deleted {deleted} pending queued placeholder card(s) after ctx ready (failed {failed}, preserved {preserved})",
     );
     (deleted, failed)
-}
-
-pub async fn enqueue_internal_followup(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    reply_message_id: MessageId,
-    text: impl Into<String>,
-    reason: &'static str,
-) -> super::queue_dispatch::MailboxEnqueueOutcome {
-    let outcome = mailbox_enqueue_intervention(
-        shared,
-        provider,
-        channel_id,
-        Intervention {
-            author_id: UserId::new(1),
-            author_is_bot: false,
-            message_id: reply_message_id,
-            queued_generation: shared.restart.current_generation,
-            source_message_ids: vec![reply_message_id],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: text.into(),
-            mode: InterventionMode::Soft,
-            created_at: Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        },
-    )
-    .await;
-
-    if let Some(error) = outcome.persistence_error.as_ref() {
-        tracing::error!(target: "agentdesk::services::discord",
-            provider = provider.as_str(),
-            channel_id = channel_id.get(),
-            reason,
-            error = %error,
-            "internal followup enqueue failed durable pending-queue persistence"
-        );
-        return outcome;
-    }
-
-    if outcome.enqueued {
-        schedule_deferred_idle_queue_kickoff(shared.clone(), provider.clone(), channel_id, reason);
-    }
-
-    outcome
 }

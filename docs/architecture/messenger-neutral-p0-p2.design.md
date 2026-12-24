@@ -1,5 +1,45 @@
 <!-- doc-path-refs: removed src/server/routes/escalation.rs src/services/dispatches/discord_delivery/transport.rs src/services/discord/outbound/decision.rs -->
 <!-- doc-path-refs: removed src/services/discord/tmux_placeholder_suppression/unicode_units_tests.rs src/services/discord/tmux_watcher/completion_gate_tests.rs src/services/discord/tmux_watcher/session_bound_ack_tests.rs src/services/discord/tmux_watcher/tests.rs src/services/discord/tmux_watcher/turn_identity_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/delivery_lease_key.rs src/services/discord/formatting/footer_retirement_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/formatting/replace_long_message.rs src/services/discord/gateway/headless.rs src/services/discord/gateway/headless_exact.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/inflight/model.rs src/services/discord/live_bridge/guard_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/outbound/result.rs src/services/discord/outbound/turn_output_controller.rs -->
+<!-- doc-path-refs: removed src/services/discord/outbound/turn_output_controller/raw_request_tests.rs src/services/discord/outbound/turn_output_controller/transport.rs -->
+<!-- doc-path-refs: removed src/services/discord/placeholder_live_events/common.rs src/services/discord/placeholder_live_events/status_panel.rs -->
+<!-- doc-path-refs: removed src/services/discord/placeholder_live_events/tests.rs src/services/discord/placeholder_live_events/tool_activity.rs -->
+<!-- doc-path-refs: removed src/services/discord/relay_coord.rs src/services/discord/relay_health/frontier.rs src/services/discord/replay_policy.rs -->
+<!-- doc-path-refs: removed src/services/discord/session_relay_sink.rs src/services/discord/session_relay_sink/delivery_orchestration_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/session_relay_sink/journal.rs src/services/discord/session_relay_sink/short_controller.rs -->
+<!-- doc-path-refs: removed src/services/discord/session_relay_sink/task_notification_context.rs src/services/discord/session_relay_sink/tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/single_message_panel.rs src/services/discord/single_message_panel_tests.rs src/services/discord/turn_bridge/before_start_stop.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/bridge_entry_persist.rs src/services/discord/turn_bridge/completion_postlude/contracts.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/completion_postlude/legacy_summary.rs src/services/discord/turn_bridge/completion_postlude/legacy_summary_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/current_message_anchor.rs src/services/discord/turn_bridge/entry_abort_mailbox_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/finalize_epilogue.rs src/services/discord/turn_bridge/mod.rs src/services/discord/turn_bridge/panel_lifecycle.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/post_loop_finalize.rs src/services/discord/turn_bridge/recovery_text.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/response_delivery.rs src/services/discord/turn_bridge/retry_state.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/single_message_footer.rs src/services/discord/turn_bridge/status_panel.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/status_panel/provider_failure.rs src/services/discord/turn_bridge/status_panel_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_loop/content_arms/types.rs src/services/discord/turn_bridge/stream_loop/exit_reconcile.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_loop/rewind_owner_tests.rs src/services/discord/turn_bridge/stream_loop/tool_arms/authority.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_loop/tool_arms/authority_tests.rs src/services/discord/turn_bridge/stream_loop/tool_arms/types.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_loop/types.rs src/services/discord/turn_bridge/stream_tick.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_tick/footer_retirement_raw_history_tests.rs src/services/discord/turn_bridge/stream_tick/guarded_persist.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_tick/guarded_persist_tests.rs src/services/discord/turn_bridge/stream_tick/o_adoption_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_tick/o_panel.rs src/services/discord/turn_bridge/stream_tick/output.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_tick/rollover_guard.rs src/services/discord/turn_bridge/stream_tick/runtime.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_controller_cutover.rs src/services/discord/turn_bridge/terminal_delivery.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery.rs src/services/discord/turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/contracts.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/recovery_retry_guard_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/turn_mode_anchor_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/empty_response_recovery/handler.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/prompt_too_long_guidance.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/recovery_retry.rs src/services/discord/turn_bridge/terminal_receipt_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/two_message_panel.rs src/services/discord/turn_bridge/watcher_orphan_cleanup.rs src/services/discord/turn_context.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_end_summary.rs src/services/discord/turn_end_summary_tests.rs -->
 # 메신저 중립 선행 P0~P2 설계 (#8192)
 <!-- doc-path-refs: removed src/services/discord/abandon_request_store.rs src/services/discord/health/recovery/leak_recovery_ledger.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight/save_store/identity_gate/runtime_stamp/claude_terminal_tests/o_stream_regression_tests.rs -->
@@ -35,12 +75,12 @@
 | 봇별 상태 생성 | `src/services/discord/runtime_bootstrap/shared_data.rs:88`, 시험 생성 `src/services/discord/shared_data.rs:340` | 생성 횟수·provider/token namespace·주입 Arc의 동일성 유지 |
 | 원자 세션 상태 | `src/services/discord/runtime_bootstrap/shared_data.rs:95-97` | sessions를 한 Mutex로 잠그는 단위 유지 |
 | transition lease | `src/services/discord/session_transition.rs:136`, `src/services/discord/session_transition.rs:157` | Drop 뒤 기존 owner wake를 동일 시점에 실행; map 이전과 wake 구현 이전을 구별 |
-| finalizer | `src/services/discord/turn_finalizer.rs:350`, `src/services/discord/turn_finalizer.rs:618` | 한 actor·기존 Weak 순환 방지·토큰 해제 뒤 완료 발행을 보존 |
+| finalizer | `src/services/discord/turn_finalizer.rs:350`, `src/services/discord/turn_finalizer.rs` | 한 actor·기존 Weak 순환 방지·토큰 해제 뒤 완료 발행을 보존 |
 | 완료 버스 | `src/services/discord/turn_completion_events.rs:13`, `src/services/discord/turn_completion_events.rs:82` | capacity 64·phase·lag 후 reconcile 동작 유지 |
 | HTTP fallback | `src/services/discord/shared_state.rs:67` | ready ctx 우선, token REST fallback, 둘 다 없으면 hard failure 유지 |
 | answer flush | `src/services/discord/shared_data.rs:56`, `src/services/discord/gateway/outbound_messages.rs` | RAII 해제와 queued notice bounded wait의 위치 유지 |
 | 실제 nonce | `src/services/discord/outbound/transport.rs:22` | nonce 문자열·enforce_nonce 플래그를 요청까지 보존 |
-| 관측 scope | `src/services/discord/outbound/raw_output.rs:26`, `src/services/discord/outbound/transport.rs:292` | task-local census를 현재 future·tx/savepoint에서 실행; spawn/선관측 금지 |
+| 관측 scope | `src/services/discord/outbound/raw_output.rs`, `src/services/discord/outbound/transport.rs:292` | task-local census를 현재 future·tx/savepoint에서 실행; spawn/선관측 금지 |
 | replay 재시도 권한 | `src/services/discord/replay_policy.rs:138` | sealed permit을 DTO 생성자로 대체하지 않으며 exact retry의 Refused/Started 유지 |
 | review cap | `scripts/pr_cap_prod.py:14` | FILES=30, NET=1500; +1200 예상 초과 시 사전 재분할; no-renames 계수 |
 
@@ -110,7 +150,7 @@
 
 | prod 구현 5개 | impl 좌표 | override | 기본값을 통해 남는 의미 |
 |---|---|---|---|
-| SerenityTurnOutboundClient | `src/services/discord/gateway.rs:324` | post, reference, nonce, reference+nonce, edit | DM Err |
+| SerenityTurnOutboundClient | `src/services/discord/gateway.rs` | post, reference, nonce, reference+nonce, edit | DM Err |
 | HttpOutboundClient | `src/services/discord/outbound/transport.rs:286` | post, edit, DM | reference/nonce 무시하는 기존 fallback |
 | SerenityManualOutboundClient | `src/services/discord/outbound/manual_delivery.rs:185` | post, nonce, DM | edit Err; reference default는 post/nonce 보존 조합에 주의 |
 | SerenityReferenceOutboundClient | `src/services/discord/outbound/serenity_reference.rs:92` | post, reference, reference+nonce | nonce 단독은 default plain post; edit/DM Err |

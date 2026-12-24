@@ -16,7 +16,6 @@ pub(crate) trait PolicyMaintenanceIo: Send {
     async fn working(&mut self, minutes: i32) -> Result<Vec<Value>, String>;
     async fn deadlocks(&mut self, minutes: i32, limit: i32) -> Result<Vec<Value>, String>;
     async fn observe(&mut self, key: &str) -> Result<Value, String>;
-    fn inflights(&mut self) -> Result<Vec<Value>, String>;
     async fn repair(&mut self, key: &str, request: Value) -> Result<Value, String>;
     async fn delete_counter(&mut self, key: &str) -> Result<(), String>;
     async fn cleanup_inactive(&mut self) -> Result<(), String>;
@@ -55,28 +54,6 @@ async fn host(
     }
     hosts.insert(cache_key, host.clone());
     Ok(host)
-}
-
-fn zero(value: &Value) -> bool {
-    value == &json!(0) || value == &json!("0")
-}
-
-// The policy only consumed existence, never the newest matching row's timestamp.
-// Keep the old full-key OR tmux matching and synthetic reattach exclusion.
-fn has_inflight(rows: &[Value], key: &str, tmux: Option<&str>) -> bool {
-    rows.iter().any(|row| {
-        let placeholder = row["rebind_origin"] == true
-            && row["session_id"].is_null()
-            && zero(&row["request_owner_user_id"])
-            && zero(&row["user_msg_id"])
-            && row["any_tool_used"] == false
-            && row["has_post_tool_text"] == false;
-        !placeholder
-            && ((!key.is_empty() && row["session_key"].as_str() == Some(key))
-                || tmux
-                    .filter(|name| !name.is_empty())
-                    .is_some_and(|name| row["tmux_session_name"].as_str() == Some(name)))
-    })
 }
 
 async fn repair(
@@ -121,23 +98,10 @@ pub(crate) async fn maintain_policy_sessions(
     for row in io.working(WORKING_GRACE_MINUTES).await? {
         let key = row["session_key"].as_str();
         let observed = host(io, &mut hosts, key).await?;
-        if observed["state"] == "unknown" {
+        if observed["state"] != "dead" {
             continue;
         }
         let key = key.unwrap_or_default();
-        let inflight = match io.inflights() {
-            Ok(rows) => has_inflight(&rows, key, observed["tmux_name"].as_str()),
-            Err(error) => {
-                io.log(
-                    "warn",
-                    format!("[deadlock] Transient error looking up inflight for {key}: {error}"),
-                )?;
-                continue;
-            }
-        };
-        if observed["state"] == "live" && inflight {
-            continue;
-        }
         let result = repair(io, key, &observed, &row, true).await?;
         if result["repaired"] != true {
             continue;
@@ -157,12 +121,8 @@ pub(crate) async fn maintain_policy_sessions(
             continue;
         }
         let key = key.unwrap_or_default();
-        let inflight = match io.inflights() {
-            Ok(rows) => has_inflight(&rows, key, observed["tmux_name"].as_str()),
-            Err(_) => continue,
-        };
         io.delete_counter(&format!("deadlock_check:{key}")).await?;
-        if observed["state"] == "live" && inflight {
+        if observed["state"] == "live" {
             continue;
         }
         if repair(io, key, &observed, &row, false).await?["repaired"] == true {

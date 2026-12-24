@@ -1,35 +1,10 @@
 //! #5188: the Claude SESSION-ROTATION ledger.
-//!
-//! `/clear` (and any other continuation cutover) makes Claude Code open a brand
-//! new transcript JSONL. `adopt_claude_continuation_session` rebinds the
-//! in-memory [`super::TuiRuntimeBinding`] on the hook payload, but this ledger
-//! is also needed to carry the event to two consumers on OPPOSITE schedules
-//! that cannot share one record:
-//!
-//! * **R2 (settle)**, `discord::claude_session_rotation`, is *pending work*:
-//!   the inflight pinned to the frozen transcript must be settled at the
-//!   rotation boundary. Runs on the ~500ms idle tick, retires once settled.
-//! * **R1 (rehydration)**, `tui_prompt_relay::rehydration`, is a *standing
-//!   authority*: without it, the 5s rehydrate tick would revert the freshly
-//!   adopted binding to the launch script's stale UUID. Lives in its own
-//!   pane-lifetime store ([`ADOPTED_SESSIONS`]) that settle never touches.
-//!
-//! The record keeps the FIRST observed `old_output_path` — the delivery-
-//! critical fact is which transcript may still hold undelivered bytes.
-//! In-memory only: `persist_claude_continuation_session` rewrites the on-disk
-//! launch script at adoption time, so a lost record cannot strand delivery.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 /// Records in BOTH stores are pruned after this long.
-///
-/// For [`ROTATIONS`] the bound is nearly always moot — the settle pass retires a
-/// record within a poll or two — and exists only so a pane whose owner channel
-/// never resolves cannot leak an entry for the life of the process. For
-/// [`ADOPTED_SESSIONS`] it is a backstop behind the real retirement paths (a
-/// newer adoption overwrites the entry; confirmed pane death forgets it).
 ///
 /// Reaching this bound is harmless — but NOT because "the ordinary launch-script
 /// comparison takes over". That comparison reverting the binding to the FROZEN
@@ -49,21 +24,8 @@ pub struct ClaudeSessionRotation {
     pub tmux_session_name: String,
     /// Session id the pane was bound to before the FIRST unsettled rotation.
     pub old_session_id: Option<String>,
-    /// Transcript that stopped growing. May still hold undelivered bytes.
-    pub old_output_path: String,
-    /// Delivery cursor into `old_output_path` at the instant of rotation.
-    pub old_last_offset: u64,
     /// Session id reported by the live hook payload (the newest hop).
     pub new_session_id: String,
-    /// Transcript Claude is writing to now.
-    pub new_output_path: String,
-    /// Highest delivered frontier observed into `old_output_path` while waiting
-    /// for the pre-rotation tail to drain.
-    pub observed_drain_frontier: u64,
-    /// Consecutive drain observations in which `observed_drain_frontier` did not
-    /// advance. Bounds the "deliver the old transcript first" wait so a tail that
-    /// is genuinely dead cannot hold the channel forever.
-    pub polls_without_drain_progress: u32,
     /// The channel's stored selector already moved to `new_session_id` while the record stays.
     pub selector_followed: bool,
     /// Every session this pane left while the record stays, oldest first; a channel selector
@@ -91,10 +53,6 @@ struct TimedAdoption {
 }
 
 /// Session ids adopted from live hook payloads, keyed by tmux session name.
-///
-/// Deliberately NOT part of [`ROTATIONS`]: see the module doc. This store is
-/// pane-scoped and is never emptied by the settle pass, so its contents do not
-/// depend on poll ordering.
 static ADOPTED_SESSIONS: LazyLock<Mutex<HashMap<String, TimedAdoption>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -107,17 +65,7 @@ fn lock_adopted_sessions() -> std::sync::MutexGuard<'static, HashMap<String, Tim
 }
 
 /// Record a rotation observed at binding-adoption time.
-///
-/// Idempotent per pane in the delivery-critical direction: a second hop updates
-/// the NEW side (`new_session_id` / `new_output_path`) but preserves the ORIGINAL
-/// `old_output_path`, `old_last_offset` and drain bookkeeping, because that is
-/// the transcript whose undelivered tail must still be drained. A hook that
-/// merely re-reports the rotation already recorded is a no-op.
 pub fn record_claude_session_rotation(rotation: ClaudeSessionRotation) {
-    // The adopted-session authority is recorded from here too so the rotation
-    // path cannot forget it, but it is stored SEPARATELY and outlives this
-    // record — `clear_claude_session_rotation` must not take it down with the
-    // pending-work marker (see the module doc).
     record_hook_adopted_claude_session_id(&rotation.tmux_session_name, &rotation.new_session_id);
     let mut rotations = lock_rotations();
     match rotations.get_mut(&rotation.tmux_session_name) {
@@ -131,7 +79,6 @@ pub fn record_claude_session_rotation(rotation: ClaudeSessionRotation) {
                 existing.rotation.selector_followed = false;
             }
             existing.rotation.new_session_id = rotation.new_session_id;
-            existing.rotation.new_output_path = rotation.new_output_path;
             existing.recorded_at = Instant::now();
         }
         None => {
@@ -232,34 +179,7 @@ pub fn forget_hook_adopted_claude_session_id(tmux_session_name: &str) -> bool {
         .is_some()
 }
 
-/// Fold a fresh drain observation into the record and return the resulting
-/// `polls_without_drain_progress`. A frontier that advanced resets the counter to
-/// zero; a frontier that stood still increments it.
-pub fn record_rotation_drain_progress(tmux_session_name: &str, frontier: u64) -> u32 {
-    let mut rotations = lock_rotations();
-    let Some(entry) = rotations.get_mut(tmux_session_name.trim()) else {
-        return 0;
-    };
-    if frontier > entry.rotation.observed_drain_frontier {
-        entry.rotation.observed_drain_frontier = frontier;
-        entry.rotation.polls_without_drain_progress = 0;
-    } else {
-        entry.rotation.polls_without_drain_progress = entry
-            .rotation
-            .polls_without_drain_progress
-            .saturating_add(1);
-    }
-    entry.rotation.polls_without_drain_progress
-}
-
-/// Drop the record once the rotation has been fully propagated (stale inflight
-/// settled, delivery rebound). The pane keeps its adopted binding; only the
-/// pending-work marker goes away.
-///
-/// Touches [`ROTATIONS`] ONLY. The adopted-session authority in
-/// [`ADOPTED_SESSIONS`] deliberately survives: this function runs on the ~500ms
-/// settle tick, and taking the authority down with it is what previously left
-/// the 5s rehydration pass with nothing to out-rank the launch script.
+#[cfg(any(test, feature = "test-support"))]
 pub fn clear_claude_session_rotation(tmux_session_name: &str) -> bool {
     lock_rotations().remove(tmux_session_name.trim()).is_some()
 }
@@ -307,37 +227,38 @@ mod tests {
         lock_claude_session_rotations_for_tests()
     }
 
-    fn rotation(tmux: &str, old_path: &str, new_path: &str) -> ClaudeSessionRotation {
+    fn rotation(tmux: &str) -> ClaudeSessionRotation {
         ClaudeSessionRotation {
             tmux_session_name: tmux.to_string(),
             old_session_id: Some("old-uuid".to_string()),
-            old_output_path: old_path.to_string(),
-            old_last_offset: 10,
             new_session_id: "new-uuid".to_string(),
-            new_output_path: new_path.to_string(),
-            observed_drain_frontier: 0,
-            polls_without_drain_progress: 0,
             selector_followed: false,
             left_session_ids: Vec::new(),
         }
     }
 
     #[test]
-    fn second_hop_preserves_the_original_frozen_transcript() {
+    fn second_hop_keeps_the_first_session_and_every_session_left() {
         let _serial = serial();
-        for (pane, two_hops, expected_path, expected_id) in [
-            ("pane", false, "/tmp/b.jsonl", "new-uuid"),
-            ("pane-two-hops", true, "/tmp/c.jsonl", "third-uuid"),
+        for (pane, two_hops, left, expected_id) in [
+            ("pane", false, vec!["old-uuid"], "new-uuid"),
+            (
+                "pane-two-hops",
+                true,
+                vec!["old-uuid", "new-uuid"],
+                "third-uuid",
+            ),
         ] {
-            record_claude_session_rotation(rotation(pane, "/tmp/a.jsonl", "/tmp/b.jsonl"));
+            record_claude_session_rotation(rotation(pane));
             if two_hops {
-                let mut second = rotation(pane, "/tmp/b.jsonl", "/tmp/c.jsonl");
+                let mut second = rotation(pane);
                 second.new_session_id = expected_id.to_string();
                 record_claude_session_rotation(second);
             }
             let stored = claude_session_rotation_for_tmux(pane).expect("record retained");
-            assert_eq!(stored.old_output_path, "/tmp/a.jsonl");
-            assert_eq!(stored.new_output_path, expected_path);
+            assert_eq!(stored.old_session_id.as_deref(), Some("old-uuid"));
+            assert_eq!(stored.new_session_id, expected_id);
+            assert_eq!(stored.left_session_ids, left);
             assert_eq!(
                 hook_adopted_claude_session_id(pane).as_deref(),
                 Some(expected_id)

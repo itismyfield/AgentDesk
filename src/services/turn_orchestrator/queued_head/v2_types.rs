@@ -34,7 +34,6 @@ pub mod rotation;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriveBlock {
     HeadInjection,
-    StartClosing,
     EffortRestart,
     #[cfg(unix)]
     OutstandingClaim,

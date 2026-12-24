@@ -212,13 +212,9 @@ pub(in crate::services::discord) async fn after_native_publish(
         shared, provider, channel, "/stop",
     )
     .await;
-    if matches!(
-        release.verdict,
-        Some(
-            super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldLiveBridge
-                | super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldTuiNotIdle
-        )
-    ) {
+    if release.verdict
+        == Some(super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldTuiNotIdle)
+    {
         super::super::queue_io::arm_slow_idle_queue_backstop_if_queue_nonempty(
             shared,
             provider,
@@ -255,60 +251,4 @@ pub(super) fn complete_text_stop(
         ),
     );
     super::text_commands::schedule_text_stop_pending_queue_drain(shared, provider, channel, source);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use poise::serenity_prelude::{MessageId, UserId};
-    use std::sync::atomic::Ordering;
-
-    #[tokio::test]
-    async fn a2b_committed_terminal_protects_only_its_exact_episode() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        for (same, live) in [(true, true), (true, false), (false, true)] {
-            let shared = crate::services::discord::make_shared_data_for_tests();
-            let channel = ChannelId::new(7_212_330 + u64::from(same) + 2 * u64::from(live));
-            let committed = Arc::new(CancelToken::new());
-            let _bridge = live.then(|| committed.native_stop.register_bridge());
-            committed.native_stop.completed();
-            let active = if same {
-                committed.clone()
-            } else {
-                Arc::new(CancelToken::new())
-            };
-            assert!(
-                shared
-                    .mailbox(channel)
-                    .try_start_turn(
-                        active.clone(),
-                        UserId::new(42),
-                        MessageId::new(channel.get() + 1),
-                    )
-                    .await
-            );
-
-            let stop =
-                turn_stop::begin_user_stop(&shared, &ProviderKind::Claude, channel, false, "!stop")
-                    .await;
-            if same && live {
-                assert!(matches!(stop, CommandStop::NoActiveTurn));
-                assert!(!active.cancelled.load(Ordering::Acquire));
-                let owner = shared
-                    .mailbox_peek(channel)
-                    .unwrap()
-                    .cancel_token()
-                    .await
-                    .unwrap();
-                assert!(
-                    owner
-                        .as_ref()
-                        .is_some_and(|owner| Arc::ptr_eq(owner, &active))
-                );
-            } else {
-                assert!(matches!(stop, CommandStop::Stop(_)));
-                assert!(active.cancelled.load(Ordering::Acquire));
-            }
-        }
-    }
 }

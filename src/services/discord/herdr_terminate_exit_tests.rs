@@ -87,13 +87,6 @@ fn act_terminate_process_exit_after_close_recovers_pg() {
             let retired = (herdr::HostedState::Retired, herdr::EXECUTION.to_string());
             assert_eq!(herdr::row(&pool, &key).await, Some(retired));
             assert!(!herdr::held());
-            eprintln!(
-                "R11_OBSERVED {}",
-                stdout
-                    .lines()
-                    .find_map(|line| line.split_once("R11_OBSERVED ").map(|(_, seen)| seen))
-                    .unwrap_or("none")
-            );
             pool.close().await;
             db.drop().await;
         });
@@ -154,7 +147,6 @@ fn child(phase: &str) {
         let result = terminate_registered_herdr(registry.as_ref(), pool.clone(), request(), "rerun".into());
         assert_eq!(result.await, TerminationResult::Retired);
         assert_eq!(rig.writes(), Vec::new(), "an ended pane is never closed again");
-        println!("R11_OBSERVED inflight={:?}", test_turn::inflight(channel));
         pool.close().await;
     });
 }

@@ -16,7 +16,6 @@ mod resolve;
 mod runtime_config_put;
 pub mod startup;
 pub use resolve::{
-    CONTEXT_COMPACT_LOWER_BOUND_TOKENS, CONTEXT_COMPACT_PERCENT, CONTEXT_COMPACT_PERCENT_CLAUDE,
     CONTEXT_COMPACT_PERCENT_CODEX, DISPATCH_GATE_DANGER_PCT, DISPATCH_GATE_ENABLED,
     RATE_LIMIT_STALE_SEC, Resolved, RowSetting, RuntimeSetting, SettingSource, resolve_row,
     resolve_with_kv,
@@ -619,6 +618,9 @@ pub mod tests {
             "health_port",
             "test_tier_write",
             "kanban_manager_channel_id",
+            "context_compact_percent",
+            "context_compact_percent_claude",
+            "context_compact_lower_bound_tokens",
         ];
         for key in retired {
             upsert_test_kv(&pool, key, "legacy").await;
@@ -644,12 +646,12 @@ pub mod tests {
     fn settings_response_dtos_serialize_existing_contract_fields() {
         let response = SettingsConfigEntriesResponse {
             entries: vec![SettingsConfigEntry {
-                key: "context_compact_percent".to_string(),
+                key: "context_compact_percent_codex".to_string(),
                 value: Some("70".to_string()),
                 category: "context".to_string(),
-                label_ko: "컨텍스트 compact 임계값 (%)".to_string(),
-                label_en: "Context Compact Threshold (%)".to_string(),
-                description_ko: "컨텍스트 압축을 시작하는 사용률입니다. 제공자별 값이 있으면 그 값이 우선합니다.",
+                label_ko: "Codex 컨텍스트 compact 임계값 (%)".to_string(),
+                label_en: "Codex Context Compact Threshold (%)".to_string(),
+                description_ko: "Codex 컨텍스트 압축을 시작하는 사용률입니다.",
                 default_value: Some("60".to_string()),
                 baseline: Some("60".to_string()),
                 baseline_source: Some("hardcoded".to_string()),
@@ -660,7 +662,10 @@ pub mod tests {
         };
 
         let value = serde_json::to_value(response).expect("serialize settings config response");
-        assert_eq!(value["entries"][0]["key"], json!("context_compact_percent"));
+        assert_eq!(
+            value["entries"][0]["key"],
+            json!("context_compact_percent_codex")
+        );
         assert_eq!(value["entries"][0]["default"], json!("60"));
         assert_eq!(
             value["entries"][0]["restart_behavior"],

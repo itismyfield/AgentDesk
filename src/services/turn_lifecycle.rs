@@ -29,11 +29,6 @@ pub struct TurnLifecycleStopResult {
     pub queue_preserved: Option<bool>,
     pub termination_recorded: bool,
     /// #1672: best-effort tmux session name resolved at cancel time.
-    /// Populated even when the caller passed an empty `tmux_name`, by
-    /// looking up the watcher binding / inflight state / channel session
-    /// before the cancel runs. Used by the cancel API response so
-    /// operators can no longer see `tmux_session: ""` while the runtime
-    /// knows perfectly well which session is being stopped.
     pub tmux_session_observed: Option<String>,
     /// #1672: in-memory mailbox queue depth captured *before* the cancel
     /// ran (`None` when the registry had no shared runtime for this
@@ -90,9 +85,7 @@ async fn stop_turn_preserving_queue_with_cancel_event<R: TurnStopPort>(
         target,
         None,
         reason,
-        TmuxCleanupPolicy::PreserveSessionAndInflight {
-            restart_mode: crate::domain::lifecycle::InflightRestartMode::HotSwapHandoff,
-        },
+        TmuxCleanupPolicy::PreserveSessionForQueue,
         emit_cancel_observability,
     )
     .await
@@ -357,10 +350,10 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
             let Some(runtime) = verdict.runtime else {
                 return kept_by_host_guard(None);
             };
-            let (Some(provider), Some(channel)) = (keys.1, keys.2) else {
+            let (Some(_), Some(channel)) = (keys.1, keys.2) else {
                 return kept_by_host_guard(None);
             };
-            if !R::runtime_target_holds(&runtime, provider, channel, None).await {
+            if !R::runtime_target_holds(&runtime, channel, None).await {
                 return kept_by_host_guard(None);
             }
             (Some(runtime), verdict.execution)
@@ -373,7 +366,6 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
     let mut lifecycle_path = DIRECT_FALLBACK_PATH;
     let mut queue_depth = None;
     let mut termination_recorded = false;
-    let mut runtime_persistent_inflight_cleared = false;
     let mut mailbox_foreground_free = None;
     let cleanup_tmux = cleanup_policy.should_cleanup_tmux();
 
@@ -385,8 +377,9 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
                 TmuxCleanupPolicy::CleanupSession {
                     termination_reason_code,
                 } => termination_reason_code.unwrap_or("force_kill"),
-                TmuxCleanupPolicy::PreserveSession
-                | TmuxCleanupPolicy::PreserveSessionAndInflight { .. } => "force_kill",
+                TmuxCleanupPolicy::PreserveSession | TmuxCleanupPolicy::PreserveSessionForQueue => {
+                    "force_kill"
+                }
             };
             let policy = TmuxCleanupPolicy::CleanupSession {
                 termination_reason_code: Some(termination_reason_code),
@@ -414,14 +407,12 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
                 let observed = tmux_session_observed;
                 return stop_result::native_preserved(path, runtime.queue_depth, free, observed);
             }
-            // A stop that was not a legacy one leaves the turn's row and session to its owner.
             if runtime.inflight == InflightDisposition::PreservedByHostGuard {
                 return kept_by_host_guard(tmux_session_observed);
             }
             lifecycle_path = runtime.lifecycle_path;
             queue_depth = Some(runtime.queue_depth);
             termination_recorded = runtime.termination_recorded;
-            runtime_persistent_inflight_cleared = runtime.inflight == InflightDisposition::Cleared;
             mailbox_foreground_free = Some(runtime.mailbox_foreground_free);
         }
     }
@@ -439,7 +430,6 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
     }
 
     let tmux_killed = false;
-    let inflight_cleared = runtime_persistent_inflight_cleared;
 
     // #1672: assert the queue-preservation invariant by observation, not
     // by hardcoded contract. A canonical/runtime cancel that quietly
@@ -461,7 +451,7 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
     let result = TurnLifecycleStopResult {
         lifecycle_path,
         tmux_killed,
-        inflight_cleared,
+        inflight_cleared: false,
         queue_depth,
         queue_preserved,
         termination_recorded,
@@ -535,14 +525,13 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
 pub fn cleanup_policy_observability_surface(cleanup_policy: TmuxCleanupPolicy) -> &'static str {
     match cleanup_policy {
         TmuxCleanupPolicy::PreserveSession => "preserve_session_cancel",
-        TmuxCleanupPolicy::PreserveSessionAndInflight { .. } => "queue_cancel_preserve",
+        TmuxCleanupPolicy::PreserveSessionForQueue => "queue_cancel_preserve",
         TmuxCleanupPolicy::CleanupSession { .. } => "force_kill_cancel",
     }
 }
 
 #[cfg(test)]
 mod policy_observability_tests {
-    use crate::domain::lifecycle::InflightRestartMode;
     use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 
     #[test]
@@ -552,11 +541,7 @@ mod policy_observability_tests {
             "preserve_session_cancel"
         );
         assert_eq!(
-            super::cleanup_policy_observability_surface(
-                TmuxCleanupPolicy::PreserveSessionAndInflight {
-                    restart_mode: InflightRestartMode::HotSwapHandoff,
-                },
-            ),
+            super::cleanup_policy_observability_surface(TmuxCleanupPolicy::PreserveSessionForQueue,),
             "queue_cancel_preserve"
         );
         assert_eq!(

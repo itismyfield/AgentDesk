@@ -453,7 +453,7 @@ mod duplicate_repair_interleaving_tests {
             })
         );
 
-        crate::services::discord::queue_marker::drain_dispatched_queue_markers(
+        crate::services::discord::queue_marker::start_and_drain_kickoff_markers(
             &shared,
             &http,
             channel_id,

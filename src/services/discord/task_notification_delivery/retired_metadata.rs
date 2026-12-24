@@ -90,38 +90,13 @@ pub(super) async fn ensure_card_with_metadata<T: TaskCardTransport>(
     clients: &CardDeliveryClients,
     transport: &T,
     event: &TaskCardEvent,
-    intent: EnsureIntent,
     metadata: Option<&super::super::completion_footer_metadata::CompletionFooterMetadata>,
 ) -> Result<CardEnsureOutcome, CardEnsureError> {
     let outcome =
-        super::ensure_card_with_metadata_inner(pool, clients, transport, event, intent, metadata)
-            .await?;
+        super::ensure_card_with_metadata_inner(pool, clients, transport, event, metadata).await?;
     if metadata.is_none() {
         clean_known_card(pool, clients, transport, event, &outcome).await;
     }
-    Ok(outcome)
-}
-
-pub(in crate::services::discord) async fn replace_confirmed_missing_card<T: TaskCardTransport>(
-    pool: Option<&PgPool>,
-    clients: &CardDeliveryClients,
-    transport: &T,
-    event: &TaskCardEvent,
-    missing_message_id: u64,
-) -> Result<CardEnsureOutcome, CardEnsureError> {
-    let restored = store::restore_completion_event(pool, event)
-        .await
-        .map_err(CardEnsureError::Store)?;
-    let event = &restored;
-    let outcome = super::replace_confirmed_missing_card_inner(
-        pool,
-        clients,
-        transport,
-        event,
-        missing_message_id,
-    )
-    .await?;
-    clean_known_card(pool, clients, transport, event, &outcome).await;
     Ok(outcome)
 }
 

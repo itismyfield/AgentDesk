@@ -6,10 +6,9 @@ parent then keeps almost all of its raw line count as stranded test code —
 opening it still costs the same tokens even though little production logic
 remains, so the AI-readability win of the decomposition evaporates.
 
-The canonical offender is ``src/services/discord/inflight.rs``: after its
-production logic was carved into the ``inflight/`` children it carries only
-590 production LoC but still holds 5451 lines of inline tests (ratio ~9.2x)
-that never migrated with the code.
+The first offender was a relay state module: after its production logic was
+carved into children it carried only 590 production LoC but still held 5451
+lines of inline tests (ratio ~9.2x) that never migrated with the code.
 
 This check flags production files whose **test-to-prod line ratio exceeds
 ``RATIO_THRESHOLD`` (3x)**. It reuses the *exact* production/test line

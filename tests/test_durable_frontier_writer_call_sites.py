@@ -1,4 +1,4 @@
-"""Contract + discrimination tests for the durable frontier writer allowlist (#5071 T1 S7').
+"""Contract + discrimination tests for the completed-turn ledger writer allowlist (#5071 T1 S7').
 
 The tests below are split into two groups on purpose.
 
@@ -8,7 +8,7 @@ runs the gate.
 
 DISCRIMINATION (against synthetic fixtures) answers the only question that makes
 a green gate worth anything: WHAT BREAKS IT. Every mutation below is applied and
-asserted on. The S8-1b bare-reference and `use .. as` gates close the old
+asserted on. The bare-reference and `use .. as` scans close the
 alias/function-value holes; name-constructing macros remain a measured lexical
 blind spot and are declared in the script's docstring and runtime output. A gate
 that hides its holes is worse than no gate.
@@ -39,14 +39,7 @@ INTAKE_SPEC = importlib.util.spec_from_file_location(
 intake_guard = importlib.util.module_from_spec(INTAKE_SPEC)
 INTAKE_SPEC.loader.exec_module(intake_guard)
 
-ZERO_PINNED = {
-    "write_confirmed_delivery",
-    "write_proven_gone_equal_range_frontier",
-    "upsert_lease",
-    "clear_lease",
-    "delete_record",
-    "shadow_mirror_same_channel_frontier_with_body",
-}
+ZERO_PINNED = {"append_completed_turn", "append_completed_episode"}
 
 
 # CLASSIFIER PROBES: `(file, symbol, production_count, count_ignoring_cfg_test)`,
@@ -59,23 +52,16 @@ ZERO_PINNED = {
 # both sides -- the first number moves if the classifier starts hiding
 # production code, the second if the stripper or the call regex changes at all.
 #
+LEDGER = "src/services/discord/outbound/completed_turn_ledger.rs"
 MANUAL_CLASSIFICATION = [
-    ("src/services/discord/session_relay_sink.rs", "commit_ordered_jsonl_range", 1, 1),
-    ("src/services/discord/session_relay_sink.rs", "record_delivered_content_fingerprint", 1, 1),
-    ("src/services/discord/session_relay_sink.rs", "advance_watcher_confirmed_end", 1, 1),
-    ("src/services/discord/session_relay_sink.rs", "finish_sink_delivery", 3, 3),
-    ("src/services/discord/outbound/delivery_record.rs", "write_confirmed_delivery", 0, 11),
-    ("src/services/discord/session_relay_sink/delivery_commit.rs", "advance_watcher_confirmed_end", 2, 2),
-    # T6 unrecorded dead-code sweep slice 1: 3 -> 2 production / 12 -> 11 blind.
-    # The unwired `shadow_mirror_same_channel_frontier_with_body` entry point
-    # (zero production and zero test callers) was deleted with its funnel call.
-    # The nonce-provenance helper added one test call before keep-outbound removed two.
-    ("src/services/discord/outbound/delivery_record.rs", "shadow_mirror_delivered_frontier", 2, 10),
-    ("src/services/discord/outbound/delivery_record.rs", "append_completed_turn", 1, 1),
-    ("src/services/discord/outbound/delivery_record.rs", "append_completed_episode", 2, 2),
-    ("src/services/discord/outbound/delivery_record.rs", "shadow_mirror_delivered_frontier_inner", 2, 2),
-    ("src/services/discord/outbound/delivery_record/terminal_long_chunks.rs", "record_watcher_terminal_delivery", 1, 1),
-    ("src/services/discord/turn_bridge/terminal_controller_cutover.rs", "record_long_chunk_terminal_delivery", 2, 2),
+    ("src/services/discord/queue_io/turn_admission.rs", "record_merged_alias", 1, 1),
+    ("src/services/discord/queue_io.rs", "settle_agy_cancellations", 1, 1),
+    (LEDGER, "append_completed_episode", 0, 1),
+    (LEDGER, "append_at", 0, 5),
+    (LEDGER, "record_alias_at", 1, 4),
+    (LEDGER, "mutate_at", 2, 3),
+    (LEDGER, "mutate_at_with_sync", 1, 3),
+    (LEDGER, "prune_ledger", 1, 3),
 ]
 
 
@@ -396,137 +382,48 @@ class DiscriminationTests(unittest.TestCase):
         root = Path(temp.name)
         write(
             root,
-            "src/services/discord/outbound/delivery_record.rs",
-            "pub fn write_delivered_frontier() {}\n"
-            "pub fn upsert_lease() {}\n"
-            "fn funnel() { shadow_mirror_delivered_frontier_inner(); }\n",
+            LEDGER,
+            "pub fn record_merged_alias() {}\n"
+            "pub fn append_completed_episode() {}\n",
         )
         write(
             root,
-            "src/services/discord/recovery_engine/terminal_text_idempotency.rs",
+            "src/services/discord/queue_io/turn_admission.rs",
             "fn record() {\n"
-            "    delivery_record::write_delivered_frontier();\n"
+            "    completed_turn_ledger::record_merged_alias();\n"
             "    completed_turn_ledger::append_completed_turn();\n"
             "}\n",
         )
         write(
             root,
-            "src/services/discord/session_relay_sink/delivery_commit.rs",
-            "fn a() { advance_watcher_confirmed_end(); }\n"
-            "fn b() { advance_watcher_confirmed_end(); }\n",
+            "src/services/discord/queue_io.rs",
+            "fn a() { settle_agy_cancellations(); }\n"
+            "fn b() { settle_agy_cancellations(); }\n",
         )
         return root
 
     def expected(self, **overrides: dict[str, int]) -> dict[str, dict[str, int]]:
         base = {symbol: {} for symbol in guard.EXPECTED_CALL_SITES}
-        base["write_delivered_frontier"] = {
-            "src/services/discord/recovery_engine/terminal_text_idempotency.rs": 1
-        }
-        base["append_completed_turn"] = {
-            "src/services/discord/recovery_engine/terminal_text_idempotency.rs": 1
-        }
-        base["shadow_mirror_delivered_frontier_inner"] = {
-            "src/services/discord/outbound/delivery_record.rs": 1
-        }
-        base["advance_watcher_confirmed_end"] = {
-            "src/services/discord/session_relay_sink/delivery_commit.rs": 2
-        }
+        for symbol in ("record_merged_alias", "append_completed_turn"):
+            base[symbol] = {"src/services/discord/queue_io/turn_admission.rs": 1}
+        base["settle_agy_cancellations"] = {"src/services/discord/queue_io.rs": 2}
         base.update(overrides)
         return base
 
     def run_guard(self, root: Path, expected=None) -> tuple[bool, str]:
-        originals = (
-            guard.EXPECTED_CALL_SITES,
-            guard.EXPECTED_RAW_ATOMIC_MUTATIONS,
-            guard.EXPECTED_BARE_REFERENCES,
-            guard.EXPECTED_PINNED_USE_ALIASES,
-            guard.EXPECTED_DEFINITION_FILE_COUNTS,
-        )
-        guard.EXPECTED_CALL_SITES = expected if expected is not None else self.expected()
-        # The fixture is intentionally tiny and pins only the call-site
-        # mutations under test; each S8 gate gets its own dedicated fixtures
-        # below. Keep unrelated real-tree pins out of this older helper.
-        guard.EXPECTED_RAW_ATOMIC_MUTATIONS = {}
-        guard.EXPECTED_BARE_REFERENCES = {}
-        guard.EXPECTED_PINNED_USE_ALIASES = {}
-        guard.EXPECTED_DEFINITION_FILE_COUNTS = {}
-        try:
+        expected = self.expected() if expected is None else expected
+        with patch.object(guard, "EXPECTED_CALL_SITES", expected):
             return guard.check(root, pinned_test_only_files=frozenset())
-        finally:
-            (
-                guard.EXPECTED_CALL_SITES,
-                guard.EXPECTED_RAW_ATOMIC_MUTATIONS,
-                guard.EXPECTED_BARE_REFERENCES,
-                guard.EXPECTED_PINNED_USE_ALIASES,
-                guard.EXPECTED_DEFINITION_FILE_COUNTS,
-            ) = originals
 
     def run_both_skip_gates(
         self, root: Path, pinned: frozenset[str] | set[str]
     ) -> tuple[tuple[bool, str], tuple[bool, str]]:
-        originals = (
-            guard.EXPECTED_CALL_SITES,
-            guard.EXPECTED_RAW_ATOMIC_MUTATIONS,
-            guard.EXPECTED_BARE_REFERENCES,
-            guard.EXPECTED_PINNED_USE_ALIASES,
-            guard.EXPECTED_DEFINITION_FILE_COUNTS,
-        )
-        guard.EXPECTED_CALL_SITES = {
-            symbol: {} for symbol in guard.EXPECTED_CALL_SITES
-        }
-        guard.EXPECTED_RAW_ATOMIC_MUTATIONS = {}
-        guard.EXPECTED_BARE_REFERENCES = {}
-        guard.EXPECTED_PINNED_USE_ALIASES = {}
-        guard.EXPECTED_DEFINITION_FILE_COUNTS = {}
-        try:
-            durable = guard.check(root, pinned_test_only_files=pinned)
-            intake = intake_guard.check(
-                root, {}, pinned_test_only_files=pinned
+        zero = {symbol: {} for symbol in guard.EXPECTED_CALL_SITES}
+        with patch.object(guard, "EXPECTED_CALL_SITES", zero):
+            return (
+                guard.check(root, pinned_test_only_files=pinned),
+                intake_guard.check(root, {}, pinned_test_only_files=pinned),
             )
-        finally:
-            (
-                guard.EXPECTED_CALL_SITES,
-                guard.EXPECTED_RAW_ATOMIC_MUTATIONS,
-                guard.EXPECTED_BARE_REFERENCES,
-                guard.EXPECTED_PINNED_USE_ALIASES,
-                guard.EXPECTED_DEFINITION_FILE_COUNTS,
-            ) = originals
-        return durable, intake
-
-    def run_extended_gate(
-        self,
-        root: Path,
-        *,
-        raw: dict[str, int] | None = None,
-        bare: dict[str, dict[str, int]] | None = None,
-        aliases: dict[str, dict[str, int]] | None = None,
-        definitions: dict[str, dict[str, int]] | None = None,
-        calls: dict[str, dict[str, int]] | None = None,
-    ) -> tuple[bool, str]:
-        """Run only the S8 pins against a small lexical fixture."""
-
-        originals = (
-            guard.EXPECTED_CALL_SITES,
-            guard.EXPECTED_RAW_ATOMIC_MUTATIONS,
-            guard.EXPECTED_BARE_REFERENCES,
-            guard.EXPECTED_PINNED_USE_ALIASES,
-            guard.EXPECTED_DEFINITION_FILE_COUNTS,
-        )
-        guard.EXPECTED_CALL_SITES = self.expected() if calls is None else calls
-        guard.EXPECTED_RAW_ATOMIC_MUTATIONS = raw or {}
-        guard.EXPECTED_BARE_REFERENCES = bare or {}
-        guard.EXPECTED_PINNED_USE_ALIASES = aliases or {}
-        guard.EXPECTED_DEFINITION_FILE_COUNTS = definitions or {}
-        try:
-            return guard.check(root, pinned_test_only_files=frozenset())
-        finally:
-            (
-                guard.EXPECTED_CALL_SITES,
-                guard.EXPECTED_RAW_ATOMIC_MUTATIONS,
-                guard.EXPECTED_BARE_REFERENCES,
-                guard.EXPECTED_PINNED_USE_ALIASES,
-                guard.EXPECTED_DEFINITION_FILE_COUNTS,
-            ) = originals
 
     def rustc(self, root: Path, main: Path, *cfg: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -627,11 +524,11 @@ class DiscriminationTests(unittest.TestCase):
 
     def test_four_resolver_holes_and_basename_bypass_fail_both_gates(self):
         prelude = (
-            "pub fn write_delivered_frontier() {}\n"
+            "pub fn record_merged_alias() {}\n"
             "pub mod db { pub mod intake_outbox { pub fn mark_done() {} } }\n"
         )
         shared = (
-            "pub fn run() { crate::write_delivered_frontier(); "
+            "pub fn run() { crate::record_merged_alias(); "
             "crate::db::intake_outbox::mark_done(); }\n"
         )
         scenarios = {
@@ -695,11 +592,11 @@ class DiscriminationTests(unittest.TestCase):
 
     def test_non_rs_path_variants_are_enumerated_and_rejected_by_both_gates(self):
         prelude = (
-            "pub fn write_delivered_frontier() {}\n"
+            "pub fn record_merged_alias() {}\n"
             "pub mod db { pub mod intake_outbox { pub fn mark_done() {} } }\n"
         )
         shared = (
-            "pub fn run() { crate::write_delivered_frontier(); "
+            "pub fn run() { crate::record_merged_alias(); "
             "crate::db::intake_outbox::mark_done(); }\n"
         )
         temp = tempfile.TemporaryDirectory()
@@ -732,11 +629,11 @@ class DiscriminationTests(unittest.TestCase):
 
     def test_file_and_directory_symlinks_are_rejected_by_both_gates(self):
         prelude = (
-            "pub fn write_delivered_frontier() {}\n"
+            "pub fn record_merged_alias() {}\n"
             "pub mod db { pub mod intake_outbox { pub fn mark_done() {} } }\n"
         )
         shared = (
-            "pub fn run() { crate::write_delivered_frontier(); "
+            "pub fn run() { crate::record_merged_alias(); "
             "crate::db::intake_outbox::mark_done(); }\n"
         )
         for kind in ("file", "directory"):
@@ -781,7 +678,7 @@ class DiscriminationTests(unittest.TestCase):
         write(
             root,
             "src/helper.rs",
-            "fn probe() { crate::write_delivered_frontier(); "
+            "fn probe() { crate::record_merged_alias(); "
             "crate::db::intake_outbox::mark_done(); }\n",
         )
         rel = "src/helper.rs"
@@ -815,7 +712,7 @@ class DiscriminationTests(unittest.TestCase):
         root = Path(temp.name)
         write(root, "src/main.rs", "fn main() {}\n")
         body = (
-            "fn probe() { crate::write_delivered_frontier(); "
+            "fn probe() { crate::record_merged_alias(); "
             "crate::db::intake_outbox::mark_done(); }\n"
         )
         write(root, "src/hidden_tests.rs", body)
@@ -836,23 +733,23 @@ class DiscriminationTests(unittest.TestCase):
 
     def test_m1_one_extra_call_in_a_listed_file_is_caught(self):
         root = self.fixture()
-        rel = "src/services/discord/session_relay_sink/delivery_commit.rs"
+        rel = "src/services/discord/queue_io.rs"
         (root / rel).write_text(
             (root / rel).read_text(encoding="utf-8")
-            + "fn c() { advance_watcher_confirmed_end(); }\n",
+            + "fn c() { settle_agy_cancellations(); }\n",
             encoding="utf-8",
         )
         ok, message = self.run_guard(root)
         self.assertFalse(ok)
-        self.assertIn("advance_watcher_confirmed_end: " + rel + " has 3x, expected 2x", message)
+        self.assertIn("settle_agy_cancellations: " + rel + " has 3x, expected 2x", message)
 
     # --- M2: one call DELETED ------------------------------------------------
 
     def test_m2_one_deleted_call_is_caught(self):
         root = self.fixture()
-        rel = "src/services/discord/session_relay_sink/delivery_commit.rs"
+        rel = "src/services/discord/queue_io.rs"
         (root / rel).write_text(
-            "fn a() { advance_watcher_confirmed_end(); }\nfn b() {}\n", encoding="utf-8"
+            "fn a() { settle_agy_cancellations(); }\nfn b() {}\n", encoding="utf-8"
         )
         ok, message = self.run_guard(root)
         self.assertFalse(ok)
@@ -861,11 +758,11 @@ class DiscriminationTests(unittest.TestCase):
     def test_m2b_the_last_call_in_a_file_disappearing_is_caught(self):
         """The 'call site GONE' arm: file drops to zero rather than to a lower count."""
         root = self.fixture()
-        rel = "src/services/discord/recovery_engine/terminal_text_idempotency.rs"
+        rel = "src/services/discord/queue_io/turn_admission.rs"
         (root / rel).write_text("fn record() {}\n", encoding="utf-8")
         ok, message = self.run_guard(root)
         self.assertFalse(ok)
-        self.assertIn(f"write_delivered_frontier: call site GONE from {rel}", message)
+        self.assertIn(f"record_merged_alias: call site GONE from {rel}", message)
         self.assertIn(f"append_completed_turn: call site GONE from {rel}", message)
 
     # --- M3: a call added in a file the map does NOT list --------------------
@@ -875,14 +772,14 @@ class DiscriminationTests(unittest.TestCase):
         root = self.fixture()
         write(
             root,
-            "src/services/discord/recovery_paths/controller_cutover.rs",
-            "fn sneaky() { dr::write_delivered_frontier(); }\n",
+            "src/services/discord/catch_up/new_writer.rs",
+            "fn sneaky() { ledger::record_merged_alias(); }\n",
         )
         ok, message = self.run_guard(root)
         self.assertFalse(ok)
         self.assertIn(
-            "write_delivered_frontier: UNLISTED call site in "
-            "src/services/discord/recovery_paths/controller_cutover.rs (1x)",
+            "record_merged_alias: UNLISTED call site in "
+            "src/services/discord/catch_up/new_writer.rs (1x)",
             message,
         )
 
@@ -899,18 +796,18 @@ class DiscriminationTests(unittest.TestCase):
         root = self.fixture()
         write(
             root,
-            "src/services/discord/outbound/lease_user.rs",
-            "fn take() { delivery_record::upsert_lease(); }\n",
+            "src/services/discord/outbound/ledger_user.rs",
+            "fn take() { completed_turn_ledger::append_completed_episode(); }\n",
         )
         ok, message = self.run_guard(root)
         self.assertFalse(ok)
         self.assertIn(
-            "upsert_lease: UNLISTED call site in src/services/discord/outbound/lease_user.rs (1x)",
+            "append_completed_episode: UNLISTED call site in src/services/discord/outbound/ledger_user.rs (1x)",
             message,
         )
 
     def test_m4b_each_zero_pinned_api_is_individually_discriminating(self):
-        """One assertion per zero-pinned symbol: none of the five is decorative."""
+        """One assertion per zero-pinned symbol: none is decorative."""
         for symbol in sorted(ZERO_PINNED):
             with self.subTest(symbol=symbol):
                 root = self.fixture()
@@ -919,61 +816,19 @@ class DiscriminationTests(unittest.TestCase):
                 self.assertFalse(ok, symbol)
                 self.assertIn(f"{symbol}: UNLISTED call site in src/probe.rs (1x)", message)
 
-    def test_s8_new_unpinned_spellings_red_then_pin_green(self):
-        """All five 1b spellings fail before their per-file pins are updated."""
-
-        root = self.fixture()
-        rel = "src/services/discord/turn_bridge/new_pinned_edges.rs"
-        write(
-            root,
-            rel,
-            "fn edges(coord: RelayCoord) {\n"
-            "    dr::record_current_pinned_delivery();\n"
-            "    dr::record_pinned_delivery_metadata();\n"
-            "    dr::record_historical_pinned_delivery();\n"
-            "    advance_tmux_relay_confirmed_end();\n"
-            "    coord.reset_confirmed_frontier();\n"
-            "}\n",
-        )
-        ok, message = self.run_guard(root)
-        self.assertFalse(ok, message)
-        for symbol in (
-            "record_current_pinned_delivery",
-            "record_pinned_delivery_metadata",
-            "record_historical_pinned_delivery",
-            "advance_tmux_relay_confirmed_end",
-            "TmuxRelayCoord::reset_confirmed_frontier",
-        ):
-            self.assertIn(symbol, message)
-
-        expected = self.expected()
-        expected.update(
-            {
-                "record_current_pinned_delivery": {rel: 1},
-                "record_pinned_delivery_metadata": {rel: 1},
-                "record_historical_pinned_delivery": {rel: 1},
-                "advance_tmux_relay_confirmed_end": {rel: 1},
-                "TmuxRelayCoord::reset_confirmed_frontier": {rel: 1},
-            }
-        )
-        ok, message = self.run_guard(root, expected)
-        self.assertTrue(ok, message)
-
     def test_unrelated_file_skips_symbol_regex_searches(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         unrelated = "fn unrelated() {}"
         write(root, "src/unrelated.rs", unrelated + "\n")
-        rel = "src/frontier.rs"
-        symbol = "TmuxRelayCoord::reset_confirmed_frontier"
+        rel = "src/ledger.rs"
+        symbol = "record_merged_alias"
         write(
             root,
             rel,
-            "impl TmuxRelayCoord {\n"
-            "    fn reset_confirmed_frontier(&self, expected: u64, new: u64) {}\n"
-            "    fn reset(&self) { self.reset_confirmed_frontier(10, 0); }\n"
-            "}\n",
+            "fn record_merged_alias(primary: u64) {}\n"
+            "fn claim() { record_merged_alias(10); }\n",
         )
         call_patterns = {
             name: Mock(wraps=pattern) for name, pattern in guard.CALL_RES.items()
@@ -986,14 +841,10 @@ class DiscriminationTests(unittest.TestCase):
             patch.dict(guard.DEFN_RES, defn_patterns),
         ):
             calls = guard.production_call_sites(root, pinned_test_only_files=())
-            definitions = guard.production_definition_file_counts(
-                root, pinned_test_only_files=()
-            )
 
         expected = {name: {} for name in guard.EXPECTED_CALL_SITES}
         expected[symbol] = {rel: 1}
         self.assertEqual(calls, (expected, 2, 0))
-        self.assertEqual(definitions, expected)
         searches_on_unrelated = sum(
             unrelated in search.args[0]
             for regex in (*call_patterns.values(), *defn_patterns.values())
@@ -1005,159 +856,21 @@ class DiscriminationTests(unittest.TestCase):
         root = self.fixture()
         unrelated = "src/unrelated.rs"
         write(root, unrelated, "fn unrelated() {}\n")
-        write(
-            root,
-            "src/reset.rs",
-            "fn reset() {\n"
-            "    coord\n        .reset_confirmed_frontier_with_generation\n"
-            "        (0, 1, None);\n}\n",
-        )
-        write(root, "src/alias.rs", "use ledger::upsert_lease\n as lease;\n")
-        write(root, "src/capture.rs", "fn capture() { let writer = ledger::clear_lease; }\n")
-        write(
-            root,
-            "src/atomic.rs",
-            "fn raw() {\n    coord\n        .confirmed_end_offset\n        .store(3, order);\n}\n",
-        )
+        write(root, "src/call.rs", "fn go() {\n    ledger::append_completed_episode\n        (0);\n}\n")
+        write(root, "src/alias.rs", "use ledger::append_completed_episode\n as append;\n")
+        write(root, "src/capture.rs", "fn capture() { let writer = ledger::record_merged_alias; }\n")
 
         with patch.object(guard, "_production_text", wraps=guard._production_text) as lex:
             ok, message = self.run_guard(root)
 
         self.assertFalse(ok, message)
-        self.assertIn(
-            "reset_confirmed_frontier_with_generation: UNLISTED call site in src/reset.rs (1x)",
-            message,
-        )
-        self.assertIn("src/reset.rs: reset requires the captured generation argument", message)
-        self.assertIn("upsert_lease: PROHIBITED use alias in src/alias.rs (1x)", message)
-        self.assertIn("clear_lease: UNLISTED bare reference in src/capture.rs (1x)", message)
-        self.assertIn(
-            "raw confirmed_end_offset atomic mutations: UNLISTED mutation in src/atomic.rs (1x)",
-            message,
-        )
-        self.assertNotIn(root / unrelated, [call.args[0] for call in lex.call_args_list])
-
-    def test_s8_ufcs_method_writer_is_red_then_pin_green(self):
-        """UFCS is a method call, not a bare function-value reference."""
-
-        root = self.fixture()
-        rel = "src/services/discord/ufcs_writer.rs"
-        write(
-            root,
-            rel,
-            "fn edges(coord: TmuxRelayCoord) {\n"
-            "    TmuxRelayCoord::reset_confirmed_frontier(coord, 10, 0);\n"
-            "}\n",
-        )
-        ok, message = self.run_guard(root)
-        self.assertFalse(ok, message)
-        self.assertIn(
-            "TmuxRelayCoord::reset_confirmed_frontier: UNLISTED call site in "
-            f"{rel} (1x)",
-            message,
-        )
-
-        expected = self.expected()
-        expected["TmuxRelayCoord::reset_confirmed_frontier"] = {rel: 1}
-        ok, message = self.run_guard(root, expected)
-        self.assertTrue(ok, message)
-
-    def test_s8_self_ufcs_method_writer_inside_impl_is_red_then_pin_green(self):
-        """Natural impl-local UFCS forms resolve to the pinned receiver type."""
-
-        rel = "src/services/discord/impl_ufcs_writer.rs"
-        for receiver_type in (
-            "Self",
-            "<Self>",
-            "<crate::services::discord::TmuxRelayCoord>",
+        for problem in (
+            "append_completed_episode: UNLISTED call site in src/call.rs (1x)",
+            "append_completed_episode: PROHIBITED use alias in src/alias.rs (1x)",
+            "record_merged_alias: PROHIBITED bare reference in src/capture.rs (1x)",
         ):
-            with self.subTest(receiver_type=receiver_type):
-                root = self.fixture()
-                write(
-                    root,
-                    rel,
-                    "struct TmuxRelayCoord;\n"
-                    "impl TmuxRelayCoord {\n"
-                    "    fn reset_confirmed_frontier(&self, _end: u64, _generation: u64) {}\n"
-                    "    fn extra_writer(&self) {\n"
-                    f"        {receiver_type}::reset_confirmed_frontier(self, 10, 0);\n"
-                    "    }\n"
-                    "}\n",
-                )
-                ok, message = self.run_guard(root)
-                self.assertFalse(ok, message)
-                self.assertIn(
-                    "TmuxRelayCoord::reset_confirmed_frontier: UNLISTED call site in "
-                    f"{rel} (1x)",
-                    message,
-                )
-
-                expected = self.expected()
-                expected["TmuxRelayCoord::reset_confirmed_frontier"] = {rel: 1}
-                ok, message = self.run_guard(root, expected)
-                self.assertTrue(ok, message)
-
-    def test_s8_raw_atomic_gate_is_cross_line_and_mutation_proof(self):
-        root = self.fixture()
-        rel = "src/raw_atomic.rs"
-        body = (
-            "fn advance(coord: RelayCoord) {\n"
-            "    coord\n"
-            "        .confirmed_end_offset\n"
-            "        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire);\n"
-            "}\n"
-            "#[cfg(test)]\n"
-            "fn test_only(coord: RelayCoord) {\n"
-            "    coord\n"
-            "        .confirmed_end_offset\n"
-            "        .store(2, Ordering::Release);\n"
-            "}\n"
-        )
-        write(root, rel, body)
-        expected = {rel: 1}
-        ok, message = self.run_extended_gate(root, raw=expected)
-        self.assertTrue(ok, message)
-
-        write(
-            root,
-            rel,
-            body.replace(
-                "}\n#[cfg(test)]",
-                "    coord.confirmed_end_offset.store(3, Ordering::Release);\n}\n#[cfg(test)]",
-                1,
-            ),
-        )
-        ok, message = self.run_extended_gate(root, raw=expected)
-        self.assertFalse(ok, message)
-        self.assertIn("raw confirmed_end_offset atomic mutations", message)
-
-        ok, message = self.run_extended_gate(root, raw={rel: 2})
-        self.assertTrue(ok, message)
-        actual = guard.production_raw_atomic_mutations(
-            root, pinned_test_only_files=frozenset()
-        )
-        self.assertEqual(actual, {rel: 2})
-
-    def test_s8_compare_exchange_weak_raw_writer_is_red_then_pin_green(self):
-        """The weak CAS spelling is part of the complete atomic mutator class."""
-
-        root = self.fixture()
-        rel = "src/raw_atomic_weak.rs"
-        write(
-            root,
-            rel,
-            "fn advance(coord: RelayCoord) {\n"
-            "    coord.confirmed_end_offset.compare_exchange_weak(\n"
-            "        0, 1, Ordering::AcqRel, Ordering::Acquire\n"
-            "    );\n"
-            "}\n",
-        )
-        ok, message = self.run_extended_gate(root)
-        self.assertFalse(ok, message)
-        self.assertIn("raw confirmed_end_offset atomic mutations", message)
-
-        ok, message = self.run_extended_gate(root, raw={rel: 1})
-        self.assertTrue(ok, message)
+            self.assertIn(problem, message)
+        self.assertNotIn(root / unrelated, [call.args[0] for call in lex.call_args_list])
 
     def test_s8_cfg_any_test_or_target_writer_is_red_then_pin_green(self):
         """`any(test, unix)` has a Unix production configuration and is scanned."""
@@ -1168,18 +881,18 @@ class DiscriminationTests(unittest.TestCase):
             root,
             rel,
             "#[cfg(any(test, unix))]\n"
-            "fn sneaky() { write_delivered_frontier(); }\n",
+            "fn sneaky() { record_merged_alias(); }\n",
         )
         ok, message = self.run_guard(root)
         self.assertFalse(ok, message)
         self.assertIn(
-            "write_delivered_frontier: UNLISTED call site in "
+            "record_merged_alias: UNLISTED call site in "
             f"{rel} (1x)",
             message,
         )
 
         expected = self.expected()
-        expected["write_delivered_frontier"][rel] = 1
+        expected["record_merged_alias"][rel] = 1
         ok, message = self.run_guard(root, expected)
         self.assertTrue(ok, message)
 
@@ -1188,60 +901,32 @@ class DiscriminationTests(unittest.TestCase):
         rel = "src/services/discord/cfg_support_writer.rs"
         gate = 'any(test, feature = "test-support")'
         for cfg in (gate, f"all({gate}, unix)"):
-            write(root, rel, f"#[cfg({cfg})]\nfn only_tests() {{ write_delivered_frontier(); }}\n")
+            write(root, rel, f"#[cfg({cfg})]\nfn only_tests() {{ record_merged_alias(); }}\n")
             ok, message = self.run_guard(root)
             self.assertTrue(ok, f"{cfg}: {message}")
         for cfg in (f"not({gate})", 'any(test, feature = /* feature = "test-support" */ "live")'):
-            write(root, rel, f"#[cfg({cfg})]\nfn sneaky() {{ write_delivered_frontier(); }}\n")
+            write(root, rel, f"#[cfg({cfg})]\nfn sneaky() {{ record_merged_alias(); }}\n")
             ok, message = self.run_guard(root)
             self.assertFalse(ok, f"{cfg}: {message}")
-            self.assertIn(f"write_delivered_frontier: UNLISTED call site in {rel} (1x)", message)
+            self.assertIn(f"record_merged_alias: UNLISTED call site in {rel} (1x)", message)
         # The gate covers its own statement only; a call after it on the same line is production.
-        write(root, rel, f"fn mixed() {{\n    #[cfg({gate})] let _p = write_delivered_frontier(); write_delivered_frontier();\n}}\n")
-        self.assertIn(f"write_delivered_frontier: UNLISTED call site in {rel} (1x)", self.run_guard(root)[1])
+        write(root, rel, f"fn mixed() {{\n    #[cfg({gate})] let _p = record_merged_alias(); record_merged_alias();\n}}\n")
+        self.assertIn(f"record_merged_alias: UNLISTED call site in {rel} (1x)", self.run_guard(root)[1])
 
     def test_s8_bare_reference_gate_is_mutation_proof_and_excludes_calls_defs_use(self):
         root = self.fixture()
         rel = "src/bare_reference.rs"
-        write(
-            root,
-            rel,
-            "fn record_historical_pinned_delivery() {}\n"
-            "fn capture() { let f = record_historical_pinned_delivery; }\n"
-            "use crate::record_historical_pinned_delivery;\n",
-        )
-        expected = {"record_historical_pinned_delivery": {rel: 1}}
-        ok, message = self.run_extended_gate(root, bare=expected)
+        body = "fn record_merged_alias() {}\nuse crate::record_merged_alias;\n"
+        write(root, rel, body)
+        ok, message = self.run_guard(root)
         self.assertTrue(ok, message)
 
-        write(
-            root,
-            rel,
-            (root / rel).read_text(encoding="utf-8")
-            + "fn capture_again() { let g = record_historical_pinned_delivery; }\n",
-        )
-        ok, message = self.run_extended_gate(root, bare=expected)
-        self.assertFalse(ok, message)
-        self.assertIn("bare reference", message)
-        ok, message = self.run_extended_gate(
-            root,
-            bare={"record_historical_pinned_delivery": {rel: 2}},
-        )
-        self.assertTrue(ok, message)
-
-    def test_s8_definition_collision_requires_machine_map_then_pin_green(self):
-        root = self.fixture()
-        left = "src/leaf.rs"
-        right = "src/wrapper.rs"
-        write(root, left, "fn record_watcher_terminal_delivery() {}\n")
-        write(root, right, "fn record_watcher_terminal_delivery() {}\n")
-        ok, message = self.run_extended_gate(root)
-        self.assertFalse(ok, message)
-        self.assertIn("EXPECTED_DEFINITION_FILE_COUNTS", message)
-
-        expected = {"record_watcher_terminal_delivery": {left: 1, right: 1}}
-        ok, message = self.run_extended_gate(root, definitions=expected)
-        self.assertTrue(ok, message)
+        capture = "fn capture() { let f = record_merged_alias; }\n"
+        for count in (1, 2):
+            write(root, rel, body + capture * count)
+            ok, message = self.run_guard(root)
+            self.assertFalse(ok, message)
+            self.assertIn(f"PROHIBITED bare reference in {rel} ({count}x)", message)
 
     # --- M5: alias / re-export -- the S8-1b gate closes the spelling hole ----
 
@@ -1251,14 +936,13 @@ class DiscriminationTests(unittest.TestCase):
         write(
             root,
             "src/services/discord/outbound/aliased_writer.rs",
-            "use crate::services::discord::outbound::delivery_record::"
-            "write_delivered_frontier as w;\n"
+            "use crate::services::discord::outbound::completed_turn_ledger::"
+            "record_merged_alias as w;\n"
             "fn sneaky() { w(); }\n",
         )
         ok, message = self.run_guard(root)
         self.assertFalse(ok, message)
         self.assertIn("PROHIBITED use alias", message)
-        self.assertIn("EXPECTED_PINNED_USE_ALIASES", SCRIPT.read_text(encoding="utf-8"))
 
     def test_m5b_pub_use_reexport_rename_is_caught(self):
         """A renamed re-export is still a prohibited pinned-symbol alias."""
@@ -1266,12 +950,12 @@ class DiscriminationTests(unittest.TestCase):
         write(
             root,
             "src/services/discord/outbound/reexport.rs",
-            "pub use super::delivery_record::upsert_lease as take_lease;\n",
+            "pub use super::completed_turn_ledger::append_completed_episode as append;\n",
         )
         write(
             root,
             "src/services/discord/outbound/reexport_user.rs",
-            "fn go() { super::reexport::take_lease(); }\n",
+            "fn go() { super::reexport::append(); }\n",
         )
         ok, message = self.run_guard(root)
         self.assertFalse(ok, message)
@@ -1283,8 +967,8 @@ class DiscriminationTests(unittest.TestCase):
         write(
             root,
             "src/services/discord/outbound/mod_alias.rs",
-            "use crate::services::discord::outbound::delivery_record as dr;\n"
-            "fn go() { dr::write_delivered_frontier(); }\n",
+            "use crate::services::discord::outbound::completed_turn_ledger as ledger;\n"
+            "fn go() { ledger::record_merged_alias(); }\n",
         )
         ok, message = self.run_guard(root)
         self.assertFalse(ok)
@@ -1304,7 +988,7 @@ class DiscriminationTests(unittest.TestCase):
             root,
             "src/services/discord/outbound/macro_writer.rs",
             "macro_rules! commit {\n"
-            "    () => { delivery_record::write_delivered_frontier() };\n"
+            "    () => { completed_turn_ledger::record_merged_alias() };\n"
             "}\n"
             "fn one() { commit!(); }\n"
             "fn two() { commit!(); }\n",
@@ -1312,7 +996,7 @@ class DiscriminationTests(unittest.TestCase):
         ok, message = self.run_guard(root)
         self.assertFalse(ok)
         self.assertIn(
-            "write_delivered_frontier: UNLISTED call site in "
+            "record_merged_alias: UNLISTED call site in "
             "src/services/discord/outbound/macro_writer.rs (1x)",
             message,
         )
@@ -1324,7 +1008,7 @@ class DiscriminationTests(unittest.TestCase):
             root,
             "src/services/discord/outbound/paste_writer.rs",
             "paste::paste! {\n"
-            "    fn go() { [<write_delivered>]_[<frontier>](); }\n"
+            "    fn go() { [<record_merged>]_[<alias>](); }\n"
             "}\n",
         )
         ok, message = self.run_guard(root)
@@ -1338,7 +1022,7 @@ class DiscriminationTests(unittest.TestCase):
             root,
             "src/services/discord/outbound/fn_ptr.rs",
             "fn go() {\n"
-            "    let f = delivery_record::write_delivered_frontier;\n"
+            "    let f = completed_turn_ledger::record_merged_alias;\n"
             "    f();\n"
             "}\n",
         )
@@ -1369,10 +1053,10 @@ class DiscriminationTests(unittest.TestCase):
             root,
             "src/services/discord/outbound/private_helpers.rs",
             "fn go() {\n"
-            "    write_delivered_frontier_at();\n"
-            "    write_delivered_frontier_guarded_at_with_before_lock();\n"
-            "    shadow_mirror_delivered_frontier_inner_probe();\n"
-            "    record_delivered_content_fingerprint_for_generation();\n"
+            "    record_merged_alias_at();\n"
+            "    record_merged_alias_guarded_at_with_before_lock();\n"
+            "    append_completed_episode_inner_probe();\n"
+            "    settle_agy_cancellations_for_generation();\n"
             "}\n",
         )
         ok, message = self.run_guard(root)
@@ -1382,44 +1066,20 @@ class DiscriminationTests(unittest.TestCase):
         root = self.fixture()
         write(
             root,
-            "src/services/discord/outbound/delivery_record_tests.rs",
-            "fn t() { upsert_lease(); }\n",
+            "src/services/discord/outbound/ledger_tests.rs",
+            "fn t() { append_completed_episode(); }\n",
         )
         write(
             root,
             "src/services/discord/outbound/inline_tested.rs",
-            "#[cfg(test)]\nmod tests {\n    fn t() { upsert_lease(); }\n}\n",
+            "#[cfg(test)]\nmod tests {\n    fn t() { append_completed_episode(); }\n}\n",
         )
         write(
             root,
             "src/services/discord/outbound/inline_tested_fn.rs",
-            "#[cfg(all(test, unix))]\nfn probe() { clear_lease(); }\n",
+            "#[cfg(all(test, unix))]\nfn probe() { append_completed_episode(); }\n",
         )
-        originals = (
-            guard.EXPECTED_CALL_SITES,
-            guard.EXPECTED_RAW_ATOMIC_MUTATIONS,
-            guard.EXPECTED_BARE_REFERENCES,
-            guard.EXPECTED_PINNED_USE_ALIASES,
-            guard.EXPECTED_DEFINITION_FILE_COUNTS,
-        )
-        guard.EXPECTED_CALL_SITES = self.expected()
-        guard.EXPECTED_RAW_ATOMIC_MUTATIONS = {}
-        guard.EXPECTED_BARE_REFERENCES = {}
-        guard.EXPECTED_PINNED_USE_ALIASES = {}
-        guard.EXPECTED_DEFINITION_FILE_COUNTS = {}
-        try:
-            ok, message = guard.check(
-                root,
-                pinned_test_only_files=frozenset(),
-            )
-        finally:
-            (
-                guard.EXPECTED_CALL_SITES,
-                guard.EXPECTED_RAW_ATOMIC_MUTATIONS,
-                guard.EXPECTED_BARE_REFERENCES,
-                guard.EXPECTED_PINNED_USE_ALIASES,
-                guard.EXPECTED_DEFINITION_FILE_COUNTS,
-            ) = originals
+        ok, message = self.run_guard(root)
         self.assertTrue(ok, message)
 
     def test_cfg_test_struct_field_does_not_swallow_the_next_impl_block(self):
@@ -1427,8 +1087,7 @@ class DiscriminationTests(unittest.TestCase):
 
         `#[cfg(test)] field: T,` ends in a comma. A resolver that only disarms on
         `{` or `;` stays armed through the struct and latches onto the following
-        `impl ... {`, hiding every production call inside it. Measured on this
-        tree, that misclassifies three real call sites in session_relay_sink.rs.
+        `impl ... {`, hiding every production call inside it.
         """
         root = self.fixture()
         write(
@@ -1443,12 +1102,12 @@ class DiscriminationTests(unittest.TestCase):
             "}\n"
             "\n"
             "impl Sink {\n"
-            "    fn commit(&self) { dr::upsert_lease(); }\n"
+            "    fn commit(&self) { ledger::append_completed_episode(); }\n"
             "}\n",
         )
         ok, message = self.run_guard(root)
         self.assertFalse(ok, "the production impl block must stay visible")
-        self.assertIn("upsert_lease: UNLISTED call site in "
+        self.assertIn("append_completed_episode: UNLISTED call site in "
                       "src/services/discord/outbound/field_gated.rs (1x)", message)
 
     def test_generic_comma_in_a_cfg_test_fn_signature_does_not_disarm_early(self):
@@ -1459,7 +1118,7 @@ class DiscriminationTests(unittest.TestCase):
             "src/services/discord/outbound/generic_test_fn.rs",
             "#[cfg(test)]\n"
             "fn probe(a: u8, b: u8) -> HashMap<String, u64> {\n"
-            "    upsert_lease();\n"
+            "    append_completed_episode();\n"
             "    HashMap::new()\n"
             "}\n",
         )
@@ -1471,10 +1130,10 @@ class DiscriminationTests(unittest.TestCase):
         write(
             root,
             "src/services/discord/outbound/prose.rs",
-            "// upsert_lease();\n"
-            "/* upsert_lease(); */\n"
-            'const DOC: &str = "upsert_lease();";\n'
-            'const RAW: &str = r#"upsert_lease();"#;\n',
+            "// append_completed_episode();\n"
+            "/* append_completed_episode(); */\n"
+            'const DOC: &str = "append_completed_episode();";\n'
+            'const RAW: &str = r#"append_completed_episode();"#;\n',
         )
         ok, message = self.run_guard(root)
         self.assertTrue(ok, message)
@@ -1489,11 +1148,11 @@ class DiscriminationTests(unittest.TestCase):
             '    const SQL: &str = r#"SELECT {\n'
             '        unbalanced"#;\n'
             "}\n"
-            "fn production() { delete_record(); }\n",
+            "fn production() { append_completed_episode(); }\n",
         )
         ok, message = self.run_guard(root)
         self.assertFalse(ok)
-        self.assertIn("delete_record: UNLISTED call site in "
+        self.assertIn("append_completed_episode: UNLISTED call site in "
                       "src/services/discord/outbound/raw_string_brace.rs (1x)", message)
 
     def test_fn_definition_line_is_not_a_call_site(self):
@@ -1501,165 +1160,12 @@ class DiscriminationTests(unittest.TestCase):
         write(
             root,
             "src/services/discord/outbound/defs.rs",
-            "pub(in crate::services::discord) fn clear_lease(a: u8) {}\n"
-            "pub async fn delete_record(b: u8) {}\n",
+            "pub(in crate::services::discord) fn append_completed_turn(a: u8) {}\n"
+            "pub async fn append_completed_episode(b: u8) {}\n",
         )
         ok, message = self.run_guard(root)
         self.assertTrue(ok, message)
 
-
-    def frontier_fixture(self):
-        root = self.fixture()
-        upper = "src/services/discord/relay_health/frontier.rs"
-        lower = "src/services/discord/health/relay_state.rs"
-        write(root, upper, """
-impl TmuxRelayCoord {
-    fn advance_untyped_frontier(&self, end: u64, generation: Option<i64>) {
-        state.advance_untyped_frontier(end, generation,
-            &self.confirmed_end_offset, &self.confirmed_end_generation_mtime_ns,
-            before_generation);
-    }
-    fn reset_confirmed_frontier_with_generation(&self, expected: u64,
-        new: u64, generation: Option<i64>) {
-        state.reset_confirmed_frontier_with_generation(expected, new, generation,
-            &self.confirmed_end_offset, &self.confirmed_end_generation_mtime_ns,
-            before_generation);
-    }
-}
-""")
-        write(root, lower, """
-impl FrontierResetState {
-    fn advance_untyped_frontier(&mut self) {
-        confirmed_end_offset.compare_exchange(old, end, success, failure);
-    }
-    fn reset_confirmed_frontier_with_generation(&mut self) {
-        confirmed_end_offset.store(new, ordering);
-    }
-}
-""")
-        calls = self.expected()
-        definitions = {}
-        for method in ("advance_untyped_frontier", "reset_confirmed_frontier_with_generation"):
-            symbol = "TmuxRelayCoord::" + method
-            calls[symbol] = {upper: 1}
-            definitions[symbol] = {upper: 1, lower: 1}
-        return root, upper, lower, dict(calls=calls, definitions=definitions, raw={lower: 2})
-
-    def test_frontier_delegate_receiver_and_canonical_ufcs_green(self):
-        for receiver in ("state.", "FrontierResetState::", "<crate::runtime::FrontierResetState>::"):
-            with self.subTest(receiver=receiver):
-                root, upper, lower, pins = self.frontier_fixture()
-                path = root / upper
-                if receiver != "state.":
-                    path.write_text(path.read_text().replace("state.", receiver).replace(
-                        "frontier(end,", "frontier(&mut state, end,"
-                    ).replace("generation(expected,", "generation(&mut state, expected,"))
-                ok, message = self.run_extended_gate(root, **pins)
-                self.assertTrue(ok, message)
-
-    def test_frontier_delegate_generation_and_atomic_positions_are_red(self):
-        changes = (
-            ("end, generation,", "end, None,"),
-            ("new, generation,", "new, None,"),
-            ("new, generation,", "new,"),
-            ("end, generation,", "end, Some(7),"),
-            ("new, generation,", "new, before_generation,"),
-            ("&self.confirmed_end_offset", "&other.confirmed_end_offset"),
-            ("&self.confirmed_end_generation_mtime_ns", "&self.other_generation"),
-            ("&self.confirmed_end_offset, &self.confirmed_end_generation_mtime_ns",
-             "&self.confirmed_end_generation_mtime_ns, &self.confirmed_end_offset"),
-            ("before_generation);", "generation);"),
-            ("state.", "other_state."),
-        )
-        for receiver in ("state.", "FrontierResetState::"):
-            for old, new in changes:
-                with self.subTest(receiver=receiver, old=old, new=new):
-                    root, upper, lower, pins = self.frontier_fixture()
-                    path = root / upper
-                    source = path.read_text()
-                    self.assertIn(old, source)
-                    if receiver != "state.":
-                        source = source.replace("state.", receiver).replace(
-                            "frontier(end,", "frontier(&mut state, end,"
-                        ).replace("generation(expected,", "generation(&mut state, expected,")
-                        if old == "state.":
-                            old, new = "&mut state", "&mut other_state"
-                    source = source.replace(old, new)
-                    path.write_text(source)
-                    ok, message = self.run_extended_gate(root, **pins)
-                    self.assertFalse(ok, message)
-                    self.assertIn("delegate must forward", message)
-
-    def test_frontier_extra_definition_raw_mutation_and_call_are_red(self):
-        additions = (
-            ("lower", "fn advance_untyped_frontier() {}", "definition"),
-            ("other", "fn advance_untyped_frontier() {}", "definition"),
-            ("lower", "fn extra() { confirmed_end_offset.store(0, ordering); }", "atomic"),
-            ("other", "fn extra() { state.advance_untyped_frontier(0, None); }", "UNLISTED"),
-        )
-        for target, addition, diagnostic in additions:
-            with self.subTest(target=target, addition=addition):
-                root, upper, lower, pins = self.frontier_fixture()
-                path = root / (lower if target == "lower" else "src/extra.rs")
-                write(root, str(path.relative_to(root)), (path.read_text() if path.exists() else "") + addition)
-                ok, message = self.run_extended_gate(root, **pins)
-                self.assertFalse(ok, message)
-                self.assertIn(diagnostic, message)
-        root, upper, lower, pins = self.frontier_fixture()
-        path = root / lower
-        path.write_text(path.read_text().replace("confirmed_end_offset.store(new, ordering);", ""))
-        ok, message = self.run_extended_gate(root, **pins)
-        self.assertFalse(ok, message)
-        self.assertIn("atomic", message)
-
-    def test_frontier_canonical_bare_references_and_aliases_are_red(self):
-        for statement in (
-            "let writer = FrontierResetState::reset_confirmed_frontier_with_generation;",
-            "use crate::FrontierResetState::advance_untyped_frontier as writer;",
-        ):
-            with self.subTest(statement=statement):
-                root, upper, lower, pins = self.frontier_fixture()
-                write(root, "src/extra.rs", "fn extra() { " + statement + " }")
-                ok, message = self.run_extended_gate(root, **pins)
-                self.assertFalse(ok, message)
-
-    def test_frontier_external_advance_arity_remains_exact(self):
-        for call, valid in (
-            ("coord.advance_untyped_frontier(end, generation)", True),
-            ("coord.advance_untyped_frontier(end, None)", True),
-            ("TmuxRelayCoord::advance_untyped_frontier(coord, end, generation)", True),
-            ("Self::advance_untyped_frontier(coord, end, None)", True),
-            ("coord.advance_untyped_frontier(end)", False),
-            ("coord.advance_untyped_frontier(end, generation, offset, atomic, before_generation)", False),
-            ("FrontierResetState::advance_untyped_frontier(&mut state, end, generation, offset, atomic, before_generation)", False),
-        ):
-            with self.subTest(call=call):
-                root = self.fixture()
-                path = "src/external.rs"
-                write(root, path, "fn external() { " + call + "; }")
-                calls = self.expected()
-                calls["TmuxRelayCoord::advance_untyped_frontier"] = {path: 1}
-                ok, message = self.run_guard(root, calls)
-                self.assertEqual(ok, valid, message)
-
-    def test_frontier_external_generation_arity_remains_exact(self):
-        for call, valid in (
-            ("coord.reset_confirmed_frontier_with_generation(old, new, generation)", True),
-            ("TmuxRelayCoord::reset_confirmed_frontier_with_generation(coord, old, new, generation)", True),
-            ("Self::reset_confirmed_frontier_with_generation(coord, old, new, generation)", True),
-            ("coord.reset_confirmed_frontier_with_generation(old, new, None)", False),
-            ("coord.reset_confirmed_frontier_with_generation(old, new)", False),
-            ("TmuxRelayCoord::reset_confirmed_frontier_with_generation(coord, old, new, None)", False),
-            ("FrontierResetState::reset_confirmed_frontier_with_generation(&mut state, old, new, generation, offset, atomic, before_generation)", False),
-        ):
-            with self.subTest(call=call):
-                root = self.fixture()
-                path = "src/external.rs"
-                write(root, path, "fn external() { " + call + "; }")
-                calls = self.expected()
-                calls["TmuxRelayCoord::reset_confirmed_frontier_with_generation"] = {path: 1}
-                ok, message = self.run_guard(root, calls)
-                self.assertEqual(ok, valid, message)
 
 if __name__ == "__main__":
     unittest.main()

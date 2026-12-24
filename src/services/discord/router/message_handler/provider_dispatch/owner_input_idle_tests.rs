@@ -286,7 +286,6 @@ pub(crate) fn claimed_root_recovery_launch(
         name: "recovery fixture".into(),
         clock: Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),
         until_done: None,
-        native_pin_submitted: None,
         observation: None,
         recovery: Default::default(),
     };

@@ -1,5 +1,4 @@
 //! Pre-payload fence for managed Claude prompts on the provider execution thread.
-//! The owner of the inflight row installs it; input only asks it before the first payload.
 
 use std::cell::RefCell;
 use std::sync::Arc;

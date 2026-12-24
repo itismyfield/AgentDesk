@@ -20,15 +20,8 @@ mod claude_herdr_first_input_hold;
 mod claude_herdr_first_input_unproven;
 
 #[cfg(unix)]
-#[path = "krx_claude_tests/claude_readiness_tests.rs"]
-mod claude_readiness_tests;
-
-#[cfg(unix)]
 #[path = "krx_claude_tests/herdr_first_input_tests.rs"]
 mod herdr_first_input_tests;
-
-#[path = "tui_direct_abort_marker/retirement_census_tests.rs"]
-mod abort_marker_retirement_census_tests;
 
 #[cfg(unix)]
 #[path = "../tui_o/writer/executed_resume_tests.rs"]

@@ -284,9 +284,9 @@ running on *some* host; cross-reference `client_addr` to find which.
   - Network-drop recovery time under realistic Postgres TCP keepalive
     settings on the production DB.
   - Outbox dual-drain throughput and audit (no double-send under load).
-- **Active-host loss may lose in-flight relay work.** Relay inflight files,
-  pending queues, delivery frontiers, mailbox handles, parser buffers, and tmux
-  sessions are host-local; the standby does not adopt them. This is an accepted
+- **Active-host loss may lose in-flight relay work.** The writer's O store,
+  pending queues, mailbox handles, parser buffers, and terminal sessions are
+  host-local; the standby does not adopt them. This is an accepted
   limitation until #4414 decides the residual authoritative state and the
   multinode track (#876–#884) approves a cross-node ownership contract. See
   [`relay-live-state-taxonomy.md`](relay-live-state-taxonomy.md).

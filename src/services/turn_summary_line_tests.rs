@@ -244,44 +244,36 @@ fn footer_omits_unknown_or_unsafe_model_fields_and_keeps_independent_metadata() 
 }
 
 #[test]
-fn claude_record_rate_limit_precedence_matches_notice_and_footer() {
+fn claude_record_rate_limit_precedence_decides_the_footer() {
     use crate::domain::provider_error::{FailureEvidence, claude_failure};
-    use crate::services::agent_protocol::StreamMessage;
-    use crate::services::session_backend::{
-        StreamLineState, observe_stream_context, parse_stream_message_with_state,
-    };
     use serde_json::json;
 
     let provider_limit = "The provider rate limit was reached";
     let five_hour = "You've hit your 5-hour limit";
-    let now = "2026-12-24T00:00:00Z".parse().unwrap();
-    for (text, code, limited, kst) in [
-        (provider_limit, None, true, false),
+    for (text, code, limited) in [
+        (provider_limit, None, true),
         (
             "API Error: Server is temporarily limiting requests (not your usage limit) · The provider rate limit was reached",
             None,
             true,
-            false,
         ),
-        (five_hour, None, true, false),
+        (five_hour, None, true),
         (
             "You've hit your 5-hour limit · resets 7pm (Asia/Seoul)",
             None,
             true,
-            true,
         ),
-        ("HTTP 429", Some("rate_limit"), true, false),
-        ("New diagnostic", Some("rate_limit"), true, false),
-        ("context window", Some("rate_limit"), true, false),
-        (five_hour, Some("authentication_failed"), false, false),
-        ("HTTP 429", None, false, false),
+        ("HTTP 429", Some("rate_limit"), true),
+        ("New diagnostic", Some("rate_limit"), true),
+        ("context window", Some("rate_limit"), true),
+        (five_hour, Some("authentication_failed"), false),
+        ("HTTP 429", None, false),
         (
             "HTTP 429: Server is temporarily limiting requests (not your usage limit)",
             None,
             false,
-            false,
         ),
-        ("API connection timed out", None, false, false),
+        ("API connection timed out", None, false),
     ] {
         let mut assistant = json!({"type":"assistant", "isApiErrorMessage":true,
             "message":{"content":[{"type":"text","text":text}]}});
@@ -298,40 +290,17 @@ fn claude_record_rate_limit_precedence_matches_notice_and_footer() {
                 "{row}"
             );
         }
-        let mut state = StreamLineState::new();
-        observe_stream_context(&assistant, &mut state);
-        let Some(StreamMessage::Error {
-            recorded_limit: recorded,
-            message,
-            ..
-        }) = parse_stream_message_with_state(&result, &state)
-        else {
-            panic!("missing failure: {result}")
-        };
-        assert_eq!(text, message);
         assert_eq!(
-            recorded,
+            FailureEvidence::terminal(claude_failure(&assistant), claude_failure(&result))
+                .and_then(FailureEvidence::limit),
             code.map(|value| value == "rate_limit")
-                .or(limited.then_some(true))
+                .or(limited.then_some(true)),
+            "{result}"
         );
-        let notice = provider_failure_summary("Claude", text, "", recorded, now, || {
-            panic!("no inferred Claude reset")
-        })
-        .expect("not a prompt-length failure");
-        assert_eq!(notice.contains("계정 사용량 한도"), limited, "{result}");
-        assert_eq!(notice.contains("!clear"), !limited, "{result}");
-        assert_eq!(notice.contains("재설정 시각"), kst);
-        if kst {
-            assert!(notice.contains("2026-12-24 19:00:00 KST"));
-        }
 
         assistant["isApiErrorMessage"] = json!(false);
         result["is_error"] = json!(false);
         assert!(claude_failure(&assistant).is_none() && claude_failure(&result).is_none());
-        assert!(matches!(
-            parse_stream_message_with_state(&result, &state),
-            Some(StreamMessage::Done { .. })
-        ));
     }
 
     let error = json!({"type":"assistant", "isApiErrorMessage":true, "error":"rate_limit",
@@ -383,18 +352,10 @@ fn claude_record_rate_limit_precedence_matches_notice_and_footer() {
             "message":{"content":[{"type":"text","text":assistant_text}]}});
         let result =
             json!({"type":"result","is_error":true,"result":result_text,"error":result_code});
-        let mut state = StreamLineState::new();
-        observe_stream_context(&assistant, &mut state);
-        let Some(StreamMessage::Error { recorded_limit, .. }) =
-            parse_stream_message_with_state(&result, &state)
-        else {
-            panic!("missing failure")
-        };
-        assert_eq!(recorded_limit, Some(limited));
         assert_eq!(
             FailureEvidence::terminal(claude_failure(&assistant), claude_failure(&result))
                 .and_then(FailureEvidence::limit),
-            recorded_limit
+            Some(limited)
         );
     }
 }

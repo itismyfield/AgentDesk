@@ -40,7 +40,6 @@ impl TaskCardEvent {
         let note = super::super::tui_task_card::parse_task_notification(raw_prompt);
         let task_id = note.task_id.clone().and_then(clean_owned);
         let tool_use_id = note.tool_use_id.clone().and_then(clean_owned);
-        let kind = note.kind().to_string();
         let normalized_payload = normalized_task_payload_fingerprint(
             task_id.as_deref(),
             tool_use_id.as_deref(),
@@ -69,7 +68,6 @@ impl TaskCardEvent {
             ),
             task_id,
             tool_use_id,
-            kind,
             payload: TaskCardPayload::Task(note),
         }
     }
@@ -129,7 +127,6 @@ impl TaskCardEvent {
             ),
             task_id: semantic.task_id,
             tool_use_id: semantic.tool_use_id,
-            kind: "subagent".to_string(),
             payload: TaskCardPayload::Subagent(
                 super::super::response_sanitizer::subagent_notification_card::format_subagent_notification_card(
                     Some(session_key),

@@ -1019,7 +1019,6 @@ mod fake_discord {
                 .await;
                 let first = t.send("first8705");
                 t.visible("working8705").await;
-                assert!(!t.inflight_path().try_exists().unwrap());
                 let pid = t.receipts("inputs")[0]["pid"].clone();
                 t.drain().await;
                 t.restart().await;
@@ -1038,7 +1037,6 @@ mod fake_discord {
                 })
                 .await;
                 t.assert_injection_delay(&user, "user8705");
-                assert!(!t.inflight_path().try_exists().unwrap());
                 t.release();
                 t.visible("finished8705").await;
                 t.upgrade_completed(&first).await;
@@ -2095,12 +2093,12 @@ mod fake_discord {
                 t.release();
                 t.visible("first-ok9379").await;
                 t.completed(&first).await;
-                t.until("timed-out turn settled", || t.summaries() == 1 && !t.inflight_path().exists()).await;
+                t.until("timed-out turn settled", || t.summaries() == 1).await;
                 assert_eq!(t.receipts("starts").len(), 1);
                 let next = t.send("next9379");
                 t.visible("next-ok9379").await;
                 t.completed(&next).await;
-                t.until("follow-up settled", || t.summaries() == 2 && !t.inflight_path().exists()).await;
+                t.until("follow-up settled", || t.summaries() == 2).await;
                 t.assert_inputs_due(&["first9379", "next9379"], Some(released));
                 assert_eq!((t.count("first-ok9379"), t.count("next-ok9379")), (1, 1));
             },
@@ -2323,10 +2321,6 @@ mod fake_discord {
                 t.visible("out2-9969").await;
                 t.completed(&inputs[1]).await;
                 t.assert_injection_delay(&inputs[1], "in2-9969");
-                t.until("settled without inflight", || {
-                    !t.inflight_path().try_exists().unwrap()
-                })
-                .await;
                 t.assert_inputs(&["in1-9969", "in2-9969"]);
                 let receipts = t.receipts("inputs");
                 for key in ["session_id", "source"] {

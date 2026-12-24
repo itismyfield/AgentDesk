@@ -930,21 +930,6 @@ impl HerdrTurnLines {
     }
 }
 
-/// The typed frame the Herdr reader would send for `transcript` read from `start`, for admission tests.
-#[cfg(any(test, feature = "test-support"))]
-pub fn herdr_terminal_frame(
-    transcript: &str,
-    start: u64,
-    logical: &str,
-    token: &Arc<CancelToken>,
-) -> Option<StreamMessage> {
-    let (tx, _rx) = std::sync::mpsc::channel();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    let alive = move |_| (std::time::Instant::now() >= deadline).then(String::new);
-    let read = read_to_provider_terminal(transcript, start, &tx, token, alive).ok()??;
-    Some(read.frame(transcript, logical, token))
-}
-
 /// The row turns Bound once the pane's latest logged source is this execution's, `true` when this
 /// call bound it; until then it stays Pending and the next turn attaches it again.
 async fn bind_once_logged(

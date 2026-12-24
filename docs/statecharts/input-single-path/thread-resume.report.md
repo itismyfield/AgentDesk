@@ -1,4 +1,6 @@
 # 검증 바인딩 없는 Claude 스레드 cold resume 상태 차트 — #8372
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/completion_postlude.rs src/services/discord/turn_bridge/completion_postlude/channel_writeback.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/retry_state/replay.rs src/services/discord/turn_bridge/terminal_outcome_delivery/recovery_retry.rs -->
 
 코드 기준: **main `4c3ff0b0b7` + 구현 커밋 `44be986d8e`·`c36873023a`·`42f266b870`·`e0b07d09a1`·`90e11f9713`**(`wt/i8372`). `ThreadIngress.tla`에 `ResumeSpec` 하위 명세를 붙였다. 기존 `Spec`·`HerdrSpec`에는 `UNCHANGED rvars`만 더했고 새 CONSTANT는 없다. 모델 GREEN은 구현·운영 수용 완료가 아니다.
 

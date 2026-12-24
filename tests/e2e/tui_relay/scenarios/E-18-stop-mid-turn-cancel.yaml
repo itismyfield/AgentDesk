@@ -24,7 +24,7 @@ notes: |
   pipe/TUI turn lifecycle. The send_provider_hold_prompt fixture asks the
   provider to emit the early marker, block in a shell sleep, and emit the late
   marker only if cancellation fails to stop the turn. The driver waits on the
-  durable inflight row, not the Discord relay surface, because TUI relays can
+  provider's own transcript, not the Discord relay surface, because TUI relays can
   batch pre-tool and post-tool assistant text into one terminal replacement.
   Since cancel happens as soon as the durable hold witness appears, relay
   surface delivery of the OK marker is intentionally not required.

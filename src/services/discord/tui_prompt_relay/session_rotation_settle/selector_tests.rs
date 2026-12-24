@@ -1,4 +1,8 @@
 use super::*;
+use crate::db::dispatched_sessions::hosted_execution::HostedState;
+use crate::db::dispatched_sessions::hosted_execution::test_support::{
+    owner, record, seed_session_row_hashed, wire,
+};
 use crate::services::discord::admin_host_guard::tests::api_child;
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
 use crate::services::discord::host_teardown_fixture_test_host::shared_on;
@@ -7,10 +11,9 @@ use crate::test_support::wait::{WAIT_CAP, await_within};
 
 const OLD: &str = "af3ece1a-0000-4000-8000-000000008261";
 const NEW: &str = "fd530b40-0000-4000-8000-000000008261";
+const NONCE: &str = "nonce-8261";
 const TEST: &str = "services::discord::tui_prompt_relay::session_rotation_settle::selector_tests::";
 
-// A channel whose cache still names the session an in-pane /clear left resumes the rotated one on
-// its next turn, through both the cache and the stored selector; a cleared channel stays cleared.
 #[tokio::test]
 async fn retired_rotation_moves_the_channel_selector_to_the_rotated_session_pg() {
     if !api_child(&format!(
@@ -23,7 +26,7 @@ async fn retired_rotation_moves_the_channel_selector_to_the_rotated_session_pg()
     f.set(None, true, None).await;
     f.rotate();
     f.settle().await;
-    assert!(dedupe::claude_session_rotation_for_tmux(&f.tmux).is_none());
+    assert!(f.followed());
     assert_eq!(f.turn_start_session().await, Some(None));
     assert_eq!(f.stored().await, (None, None));
 
@@ -53,13 +56,13 @@ async fn retired_rotation_moves_the_channel_selector_to_the_rotated_session_pg()
         .lock_owned()
         .await;
     f.settle().await;
-    assert!(dedupe::claude_session_rotation_for_tmux(&f.tmux).is_some());
+    assert!(!f.followed());
     assert_eq!(f.stored().await.0.as_deref(), Some(OLD));
     let followed = (new.clone(), "claude_session_rotation_followed");
     assert_eq!(f.restore().await, followed);
     drop(transition);
     f.settle().await;
-    assert!(dedupe::claude_session_rotation_for_tmux(&f.tmux).is_none());
+    assert!(f.followed());
     assert_eq!(f.stored().await, (new.clone(), new.clone()));
 
     // With no row for the channel the rotation stays until a row takes the selector.
@@ -67,17 +70,15 @@ async fn retired_rotation_moves_the_channel_selector_to_the_rotated_session_pg()
     f.move_row("0").await;
     f.rotate();
     f.settle().await;
-    assert!(dedupe::claude_session_rotation_for_tmux(&f.tmux).is_some());
+    assert!(!f.followed());
     f.move_row(&f.channel.get().to_string()).await;
     f.settle().await;
-    assert!(dedupe::claude_session_rotation_for_tmux(&f.tmux).is_none());
+    assert!(f.followed());
     assert_eq!(f.turn_start_session().await, Some(Some(NEW.to_string())));
     assert_eq!(f.stored().await, (new.clone(), new));
     f.close().await;
 }
 
-// The turn pinned to the frozen transcript is settled with the cache already moved, and a stored
-// selector that failed to move is written on a later pass, so a restart resumes the new session.
 #[tokio::test]
 async fn a_failed_selector_store_keeps_the_rotation_until_it_lands_pg() {
     if !api_child(&format!(
@@ -87,25 +88,6 @@ async fn a_failed_selector_store_keeps_the_rotation_until_it_lands_pg() {
     }
     let f = Fixture::new().await;
     f.set(Some(OLD), false, Some(OLD)).await;
-    let (provider, path) = (ProviderKind::Claude, f.frozen.display().to_string());
-    let len = std::fs::metadata(&f.frozen).unwrap().len();
-    let (channel, tmux) = (f.channel.get(), Some(f.tmux.clone()));
-    let (text, old) = ("before /clear".to_string(), Some(OLD.to_string()));
-    let row = crate::services::discord::inflight::InflightTurnState::new(
-        provider,
-        channel,
-        None,
-        1,
-        8261,
-        8261,
-        text,
-        old,
-        tmux,
-        Some(path),
-        None,
-        len,
-    );
-    crate::services::discord::inflight::save_inflight_state(&row).unwrap();
     for statement in [
         "CREATE FUNCTION refuse_selector() RETURNS trigger LANGUAGE plpgsql AS
          $$ BEGIN RAISE EXCEPTION 'selector store unavailable'; END $$",
@@ -116,10 +98,8 @@ async fn a_failed_selector_store_keeps_the_rotation_until_it_lands_pg() {
     }
     f.rotate();
     f.settle().await;
-    let load = crate::services::discord::inflight::load_inflight_state;
-    assert!(load(&ProviderKind::Claude, channel).is_none());
     assert_eq!(f.turn_start_session().await, Some(Some(NEW.to_string())));
-    assert!(dedupe::claude_session_rotation_for_tmux(&f.tmux).is_some());
+    assert!(!f.followed());
     assert_eq!(f.stored().await.0.as_deref(), Some(OLD));
 
     sqlx::query("DROP TRIGGER refuse_selector ON sessions")
@@ -127,7 +107,7 @@ async fn a_failed_selector_store_keeps_the_rotation_until_it_lands_pg() {
         .await
         .unwrap();
     f.settle().await;
-    assert!(dedupe::claude_session_rotation_for_tmux(&f.tmux).is_none());
+    assert!(f.followed());
     let new = Some(NEW.to_string());
     assert_eq!(f.stored().await, (new.clone(), new.clone()));
     // A restart rebuilds the cache from the stored selector at the next turn start.
@@ -146,8 +126,6 @@ struct Fixture {
     channel: ChannelId,
     tmux: String,
     key: String,
-    frozen: std::path::PathBuf,
-    rotated: std::path::PathBuf,
 }
 
 impl Fixture {
@@ -163,9 +141,6 @@ impl Fixture {
         // The canonical row's own key, not the one the pane name would compose.
         let key = format!("claude/{}/lane-node:{}", shared.token_hash, tmux);
         let dir = tempfile::tempdir().unwrap();
-        let (frozen, rotated) = (dir.path().join("old.jsonl"), dir.path().join("new.jsonl"));
-        std::fs::write(&frozen, b"{}\n").unwrap();
-        std::fs::write(&rotated, b"{}\n").unwrap();
         map_channel(&shared, channel, "rotation-selector").await;
         shared
             .core
@@ -175,17 +150,14 @@ impl Fixture {
             .get_mut(&channel)
             .unwrap()
             .current_path = Some(dir.path().display().to_string());
-        sqlx::query(
-            "INSERT INTO sessions (session_key, provider, status, identity_kind,
-                                   discord_token_hash, channel_id, claude_session_id)
-             VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, NULL)",
-        )
-        .bind(&key)
-        .bind(&shared.token_hash)
-        .bind(channel.get().to_string())
-        .execute(&pool)
-        .await
-        .unwrap();
+        let mut hosted_owner = owner(&channel.get().to_string());
+        hosted_owner.discord_token_hash = shared.token_hash.clone();
+        hosted_owner.logical_key = tmux.clone();
+        let hosted = wire(&record(&hosted_owner, NONCE, HostedState::Bound));
+        seed_session_row_hashed(&pool, &key, channel.get(), &shared.token_hash, Some(hosted)).await;
+        dedupe::register_tmux_channel(&tmux, channel.get());
+        dedupe::install_herdr_execution(&tmux, NONCE);
+        dedupe::admit_herdr_execution(&tmux, NONCE);
         Self {
             _root: root,
             db,
@@ -196,14 +168,18 @@ impl Fixture {
             channel,
             tmux,
             key,
-            frozen,
-            rotated,
         }
     }
 
     async fn settle(&self) {
         let rotation = dedupe::claude_session_rotation_for_tmux(&self.tmux).unwrap();
-        settle_owned_claude_session_rotation(&self.shared, self.channel, &rotation).await;
+        follow_herdr_rotation_selector(&self.shared, &rotation).await;
+    }
+
+    fn followed(&self) -> bool {
+        dedupe::claude_session_rotation_for_tmux(&self.tmux)
+            .unwrap()
+            .selector_followed
     }
 
     async fn close(self) {
@@ -269,6 +245,7 @@ impl Fixture {
     }
 
     fn rotate(&self) {
+        dedupe::clear_claude_session_rotation(&self.tmux);
         dedupe::record_claude_session_rotation(self.rotation());
     }
 
@@ -276,12 +253,7 @@ impl Fixture {
         ClaudeSessionRotation {
             tmux_session_name: self.tmux.clone(),
             old_session_id: Some(OLD.to_string()),
-            old_output_path: self.frozen.display().to_string(),
-            old_last_offset: 0,
             new_session_id: NEW.to_string(),
-            new_output_path: self.rotated.display().to_string(),
-            observed_drain_frontier: 0,
-            polls_without_drain_progress: 0,
             selector_followed: false,
             left_session_ids: Vec::new(),
         }

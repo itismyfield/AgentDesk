@@ -119,8 +119,7 @@ PUBLISHED_TYPE_ALIAS_RE = re.compile(
     r"\bpub\b\s*(?:\([^)]*\)\s*)?\btype\b\s+(\w+)\b[^=;]*=\s*([^;]*);", re.DOTALL
 )
 IDENTIFIER_RE = re.compile(r"\b\w+\b")
-# `check_reachability_row_independence.py` splits `use` items exactly this way,
-# and for the same reason: the launderings a lexical scan CAN see are a bare
+# The launderings a lexical scan CAN see are a bare
 # trailing segment and an `as` rename, and both live inside a `use` item.
 USE_ITEM_RE = re.compile(r"\buse\b[^;]*;", re.DOTALL)
 

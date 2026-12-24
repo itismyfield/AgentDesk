@@ -107,7 +107,6 @@ mod tests {
         // #4316 (b): memento configured but degraded → File. Guidance must flag
         // FALLBACK mode and instruct holding permanent/authoritative writes
         // rather than committing them to the degraded store.
-        use crate::services::discord::response_sanitizer::sanitize_hidden_context;
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         install_prompt_templates(root.path());
         let render = |settings: &ResolvedMemorySettings| {
@@ -147,14 +146,8 @@ mod tests {
         };
         let check = |text: &str| {
             assert!(input(text).is_none());
-            let answer = "- 실제 답변\n\n[ordinary] is a user sentence";
-            assert_eq!(
-                sanitize_hidden_context(&format!("{text}\n\n{answer}")),
-                answer
-            );
             for fence in ["```", "~~~"] {
                 let quoted = format!("{fence}text\n{text}\n{fence}");
-                assert_eq!(sanitize_hidden_context(&quoted), quoted);
                 assert_eq!(input(&quoted).as_deref(), Some(quoted.as_str()));
             }
         };
@@ -171,7 +164,6 @@ mod tests {
         check("[Proactive Memory Guidance — Fallback Mode]\nlegacy fallback");
         check("[Proactive Memory Guidance]\nlegacy");
         let ordinary = "[Proactive Memory Guidance] is a heading.";
-        assert_eq!(sanitize_hidden_context(ordinary), ordinary);
         assert_eq!(input(ordinary).as_deref(), Some(ordinary));
         let config = crate::runtime_layout::config_dir(root.path());
         std::fs::create_dir_all(&config).unwrap();

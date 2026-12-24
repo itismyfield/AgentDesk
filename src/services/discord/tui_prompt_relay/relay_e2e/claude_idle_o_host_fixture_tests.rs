@@ -1,7 +1,6 @@
 //! Isolated idle discovery, production HTTP transport and durable writer fixture.
 use crate::services::discord::outbound::o_writer_io::GatewayPort;
 use crate::services::discord::tui_prompt_relay::relay_e2e::{AbortOnDrop, discord_mock};
-use crate::services::provider::ProviderKind;
 use crate::services::session_host;
 use crate::services::tmux_common as tc;
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -145,22 +144,6 @@ impl Pane {
     pub(crate) fn b_path(&self) -> PathBuf {
         self.path.with_file_name(format!("{}.jsonl", self.b))
     }
-    pub(crate) fn row(&self) -> crate::services::discord::inflight::InflightTurnState {
-        crate::services::discord::inflight::InflightTurnState::new(
-            ProviderKind::Claude,
-            self.channel.get(),
-            None,
-            1,
-            991,
-            992,
-            "running A".into(),
-            None,
-            Some(self.tmux.clone()),
-            Some(self.path.display().to_string()),
-            None,
-            17,
-        )
-    }
 }
 
 pub(crate) struct Fixture {
@@ -207,9 +190,6 @@ impl HostIo for HttpIo {
     async fn intake_busy(&self, c: u64) -> bool {
         self.base.intake_busy(c).await
     }
-    fn relaying(&self, c: u64) -> bool {
-        self.base.relaying(c)
-    }
 }
 impl Fixture {
     pub async fn new(root: &Path) -> Self {
@@ -224,8 +204,6 @@ impl Fixture {
             pending,
         );
         let mock = discord_mock::DiscordMockState::new();
-        mock.park_first_placeholder
-            .store(false, std::sync::atomic::Ordering::SeqCst);
         let (proxy, _, server) = discord_mock::start(mock.clone()).await;
         let http = Arc::new(
             serenity::HttpBuilder::new("test-token")
@@ -319,7 +297,6 @@ impl Fixture {
         engine
     }
     pub fn publish_provisional(&self, bytes: &str) {
-        crate::services::discord::inflight::save_inflight_state(&self.pane.row()).unwrap();
         let path = self.pane.b_path();
         std::fs::write(&path, bytes).unwrap();
         let mut binding =

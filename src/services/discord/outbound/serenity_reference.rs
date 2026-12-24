@@ -22,7 +22,7 @@ pub async fn send_referenced_lifecycle_notice(
     correlation_id: String,
     semantic_event_id: String,
 ) -> Result<Option<MessageId>, String> {
-    let client = SerenityOutboundClient::new(http, shared, false);
+    let client = SerenityOutboundClient::new(http, shared);
     let nonce = referenced_lifecycle_notice_nonce(
         channel_id,
         reference_message_id,
@@ -54,7 +54,7 @@ pub(in crate::services::discord) async fn send_unreferenced_lifecycle_notice(
     correlation_id: String,
     semantic_event_id: String,
 ) -> Result<Option<MessageId>, String> {
-    let client = SerenityOutboundClient::new(http, shared, false);
+    let client = SerenityOutboundClient::new(http, shared);
     let nonce = outbound_fingerprint(&[
         "unreferenced-lifecycle-notice",
         &channel_id.get().to_string(),
@@ -125,7 +125,6 @@ mod tests {
         let client = SerenityOutboundClient::new(
             Arc::new(fixture::client(&mock)),
             crate::services::discord::make_shared_data_for_tests_with_storage(None),
-            true,
         );
         assert!(client.post_message("0", "body").await.is_err());
         assert!(client.edit_message("7", "0", "body").await.is_err());
@@ -182,7 +181,6 @@ mod tests {
         let client = SerenityOutboundClient::new(
             Arc::new(fixture::client(&mock)),
             crate::services::discord::make_shared_data_for_tests_with_storage(None),
-            true,
         );
         async {
             client

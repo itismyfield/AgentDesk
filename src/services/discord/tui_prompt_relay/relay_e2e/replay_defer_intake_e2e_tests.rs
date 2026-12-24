@@ -3,6 +3,7 @@
 
 use super::{CHANNEL_ID, RelayE2eHarness};
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::discord::router::replay_admission;
 use crate::services::discord::runtime_store;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
@@ -87,7 +88,6 @@ async fn lookup_failure_keeps_custody_until_recovery() {
     let (harness, database, lookup_definition) = harness_with_replay_lookup_down().await;
     harness.register_channel_in_role_map();
     harness.cache_relay_transport();
-    harness.answer_placeholders_immediately();
 
     harness
         .deliver_user_message(MESSAGE_ID, INPUT)
@@ -108,10 +108,8 @@ async fn lookup_failure_keeps_custody_until_recovery() {
     );
     assert_eq!(durable[0].text, INPUT);
     assert_eq!(checkpoints(&harness), (Some(MESSAGE_ID), Some(MESSAGE_ID)));
-    assert!(harness.provider_inputs().is_empty());
     assert_eq!(harness.local_note_posts(), 1, "one visible deferral notice");
 
-    let mut completed = harness.subscribe_completions();
     let pool = harness.shared.pg_pool.as_ref().unwrap();
     sqlx::raw_sql(
         "ALTER TABLE intake_outbox RENAME COLUMN replay_preserved_unavailable TO replay_preserved",
@@ -124,52 +122,12 @@ async fn lookup_failure_keeps_custody_until_recovery() {
         .execute(pool)
         .await
         .unwrap();
-    Box::pin(super::registered_bootstrap_e2e::kick_off(&harness)).await;
-    tokio::time::timeout(std::time::Duration::from_secs(15), completed.recv())
-        .await
-        .expect("the preserved input dispatches when the actual lookup returns")
-        .expect("completion bus remains open");
-    let answered = super::wait_until(std::time::Duration::from_secs(15), {
-        let messages = harness.mock.messages.clone();
-        move || {
-            let messages = messages.clone();
-            Box::pin(async move {
-                messages
-                    .lock()
-                    .expect("mock messages")
-                    .values()
-                    .any(|message| {
-                        crate::services::discord::session_banner::relays_body(
-                            &message.content,
-                            "ok",
-                        )
-                    })
-            })
-        }
-    })
-    .await;
-    assert!(
-        answered,
-        "the provider result must be delivered: {:?}",
-        harness.messages()
-    );
-    assert!(queued_ids(&harness).await.is_empty());
-    assert!(harness.durable_queue().is_empty());
-    let inputs = harness.provider_inputs();
-    assert_eq!(inputs.len(), 1, "exactly one native input after recovery");
-    assert!(inputs[0].contains(INPUT));
-    assert_eq!(harness.provider_starts(), 1);
-    assert_eq!(
-        harness
-            .messages()
-            .iter()
-            .filter(|(_, body)| crate::services::discord::session_banner::relays_body(body, "ok"))
-            .count(),
-        1,
-        "one successful response after recovery"
-    );
-    assert!(!Box::pin(super::registered_bootstrap_e2e::kick_off(&harness)).await);
-    assert_eq!(harness.provider_starts(), 1);
+    let input =
+        replay_admission::discord_input("claude", CHANNEL_ID, MESSAGE_ID, [MESSAGE_ID], INPUT);
+    assert!(matches!(
+        replay_admission::preflight_source(pool, &input).await,
+        replay_admission::ReplayPreflight::LegacyUnprotected
+    ));
     drop(harness);
     database.drop().await;
 }

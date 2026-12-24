@@ -586,7 +586,7 @@ async fn finish_admitted(
 
 #[cfg(test)]
 mod decision_tests;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(in crate::services::discord::router) mod transition_busy_tests;
 
 #[cfg(test)]

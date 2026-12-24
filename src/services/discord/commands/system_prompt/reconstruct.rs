@@ -67,7 +67,6 @@ pub(super) async fn build(
         matches!(provider, ProviderKind::Claude),
         None,
         None,
-        None,
     )
     .with_session_anchors(crate::services::memory::SessionAnchorRequest {
         settings: &memory,

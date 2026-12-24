@@ -3,7 +3,6 @@ use super::*;
 
 fn with_launch(check: impl FnOnce(&mut ClaudeTuiLaunchConfig)) {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let _context = crate::services::claude_compact_context::state_test_guard();
     let root = tempfile::tempdir().unwrap();
     let provider = root.path().join("launch-fixture.yaml");
     fs::write(

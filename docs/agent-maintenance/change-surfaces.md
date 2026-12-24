@@ -1,5 +1,5 @@
 # Change Surfaces
-<!-- doc-path-refs: removed src/services/discord/health/relay_auto_heal.rs src/services/discord/health/stall_liveness.rs src/services/discord/inflight/clear_store/abandon.rs -->
+<!-- doc-path-refs: removed src/services/discord/health/relay_auto_heal.rs src/services/discord/health/stall_liveness.rs src/services/discord/inflight/clear_store/abandon.rs src/services/discord/placeholder_live_events/completion_footer.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/completion_delivery.rs src/services/discord/recovery_engine/manual_rebind/adoption.rs src/services/discord/recovery_engine/manual_rebind/codex_tui_replay.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/episode_handoff.rs src/services/discord/recovery_engine/manual_rebind/mod.rs src/services/discord/recovery_engine/manual_rebind/test_barriers.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/watcher_claim.rs src/services/discord/recovery_engine/rebind_runtime.rs src/services/discord/recovery_engine/rebind_runtime/codex_relay_generation.rs -->
@@ -15,7 +15,10 @@ Session watchers retain turn ownership, host reconciliation and mailbox wakeups.
 > [`docs/generated/README.md`](../generated/README.md)). The rows below project
 > the operational meaning of each entry.
 >
-> Last refreshed: 2026-12-22 (against #8705 T3 managed session host retirement).
+> Last refreshed: 2026-12-24 (against #7651 old relay removal).
+>
+> The older notes below describe the tmux watcher, the relay frontier and the inflight row.
+> T3 and #7651 removed all three; the notes are history.
 >
 > 2026-09-02 (#5679 transport extraction and ghost freeze removal)
 >
@@ -257,30 +260,26 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     Markdown-aware whole-response classifier (`Clean` / `Hold` / `Blocked`).
   - `src/services/claude_tui/hook_output_guard.rs` — bounded Claude
     Stop/SubagentStop transcript-tail reader with canonical-path containment.
-  - `src/services/discord/response_sanitizer.rs::sanitize_provider_response` —
-    terminal Discord fail-closed boundary.
-  - `src/services/discord/turn_bridge/stream_tick.rs::guarded_bridge_rollover_edit`
-    — raw streaming-rollover boundaries.
 - legacy_modules: none. Do not add substring replacement or partial redaction
   for provider harness control data; classify and hold/block the whole response.
+- scope: the guard judges Claude's Stop and SubagentStop hooks only. The old
+  relay also asked it before each Discord post; that caller was removed with the
+  relay (#7651), and the answer writer does not call it.
 - invariants: inspect prose outside fenced and inline Markdown code; scope
   Claude fingerprints to Claude; require compound high-confidence markers for
-  terminal blocking; hold partial/standalone control markers while streaming;
-  never advance a rollover offset after a held or blocked frame; never log or
+  terminal blocking; hold partial/standalone control markers; never log or
   echo matched raw text, transcript paths, or provider-supplied block reasons.
 - hook_boundary: transcript path/read/parse failures fail open so the provider
   is not trapped in a Stop-hook retry loop; a classified Claude completion
   returns only the static block decision/reason and enters neither prompt-ready,
   broadcast, nor hook-registry delivery. `stop_hook_active=true` bypasses the
   second inspection to bound the retry.
-- tests: `cargo test invariant_4371 --lib`; raw JSONL fixture coverage crosses
-  the real watcher parser and Discord formatter, while gateway seams pin both
-  streaming rollover paths to safe bodies/no offset progression.
+- tests: `cargo test -p adk-runtime --lib invariant_4371`.
 - related_issues: #4371.
 
 ### `discord_outbound`
 
-- canonical_modules: `src/services/discord/outbound/{message,policy,result,delivery,transport,send_to_agent,send_target,send_gate,send_api,manual_delivery}.rs`; `src/services/message_outbox/source_registry.rs`; `src/services/discord/outbound/turn_output_controller/transport.rs`
+- canonical_modules: `src/services/discord/outbound/{message,policy,result,delivery,transport,send_to_agent,send_target,send_gate,send_api,manual_delivery}.rs`; `src/services/message_outbox/source_registry.rs`
   (#1006 v3 domain types, single-message delivery implementation, shared
   transport/dedup primitives, and the #3038 send-to-agent/manual outbound
   dispatch surface).
@@ -318,11 +317,10 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     owns semantic identity, PG lease/CAS state, stable Discord nonce, bot
     pinning, and classified create/edit/replacement delivery.
   - `src/services/discord/tui_prompt_relay/task_notification_prompt.rs` owns
-    prompt observation/footer deferral; `session_relay_sink/task_notification_context.rs`
-    owns card-before-answer promotion and exact reference selection.
+    prompt observation.
   - `src/services/discord/gateway/outbound_messages.rs` adapts task-card
     create/edit operations to outbound v3. `src/services/discord/gateway.rs`
-    (giant review surface) is the TurnGateway orchestration seam, while
+    is the TurnGateway seam, while
     `outbound/transport.rs` maps structured Discord errors, owns the nonce-aware
     Serenity create boundary, and enforces the create nonce.
 - durable_state: PostgreSQL `task_notification_card_state` is cluster-shared
@@ -330,15 +328,10 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
 - invariants: one logical event row and stable nonce; ambiguous creates retry
   that nonce within Discord's bounded replay window (the PG row/message id is
   the durable authority, not an indefinite Discord nonce guarantee); transient
-  edits never repost; replacement requires structured Discord `404/10008`; a
-  non-empty task response is sent only after card confirmation and references
-  that card; watcher direct fallback consults the exact PG event/turn fence and
-  stays blocked until the referenced response is confirmed and its commit-fence
-  decision has run; footer eviction requires the exact terminal `tool_use_id`.
-- tests: `task_notification_delivery/tests.rs`,
-  `session_relay_sink/task_notification_context.rs`, and
-  `placeholder_live_events/tests.rs`, plus
-  [pre-T3 terminal direct fallback](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/terminal_direct_fallback.rs) for the fail-closed retry gate.
+  edits never repost; replacement requires structured Discord `404/10008`.
+  The answer that follows a card is posted by the answer writer. The separate task
+  response with its commit fence was removed with the old relay (#7651).
+- tests: `task_notification_delivery/tests.rs`.
   `just test-non-pg` runs the non-PG task/card cases; `just test-postgres` runs every
   lib test, the unique-winner and crash-window replay cases included.
 - related_issues: #4055, #3654, #4097.
@@ -361,8 +354,8 @@ or a replacement's stale nonce cannot acknowledge another execution's output.
 
 - Session restart and reattachment: src/services/discord/recovery_engine/herdr_reader.rs.
 - Exact stop and retirement: src/services/discord/herdr_terminate.rs.
-- Output and turn completion: src/services/discord/turn_bridge/mod.rs.
-- In-process replacement custody: src/services/discord/relay_coord.rs.
+- Output: src/services/tui_o/writer/.
+- Turn completion: src/services/discord/turn_finalizer/.
 - Compare [historical watcher review surface](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/docs/agent-maintenance/change-surfaces.md#tmux_watcher) for pre-T3 audits only.
 
 ### `relay_reachability`
@@ -377,45 +370,18 @@ or a replacement's stale nonce cannot acknowledge another execution's output.
   equivalent.
 - status: active in-band observation and health composition. The external
   input is retired; composition retains the absent-input `Unknown` behavior.
-- invariants: obligation production is independent of the inflight row
-  (4987 §-1.5 I14), and no verdict authorizes a destructive action or a
+- invariants: no verdict authorizes a destructive action or a
   redelivery (4987 §7.1 I15, S7 stays NO-GO). `TransportUnknown` is neither
   health nor a redelivery warrant: it contributes to degraded and its alarm text
   must carry the explicit "do not redeliver by hand" notice, because the
   success→commit crash window looks like a loss and is not one (4987 §-1.3b).
   `ReachabilityVerdict != Reachable` denies GREEN whatever the structural
   signals say (4987 §4.1); the converse does not hold.
-- non_guarantees: `scripts/check_reachability_row_independence.py` (run by
-  `scripts/ci-script-checks.sh`) enforces I14 as a source **lint, not a type
-  proof** — `InflightTurnState` is `pub(in crate::services::discord)`, so the
-  compiler accepts an import this gate rejects. The scan is lexical over
-  neutralized Rust, and it closes two routes around that text: it follows
-  `include!("...")` into the included file, transitively, and refuses an
-  argument it cannot resolve to a file on disk; and it forbids every name a
-  `pub use` anywhere under `src/**` launders out of the inflight module —
-  expanded leaf by leaf, closed transitively across further `pub use` hops,
-  with a `*` re-export forbidding the laundering module's own name because its
-  exports cannot be enumerated, and with a `self::<name>` head first rewritten
-  through that same file's own `use` bindings (`use path as alias;` and the
-  bare `use path::Name;` alike, chained), so a re-export laid over a private
-  file-local alias is not a way out. That rewrite is file-local and stops
-  there — the gate is a bounded lexical closure, not a resolver. What it still
-  does not see: `#[path = "..."]` module
-  redirections (resolving one depends on inline-module nesting, and this tree's
-  own uses point inside its own directory, which the file scan already owns),
-  glob imports (`use x::*;` binds a set this scan cannot enumerate, so a name
-  arriving through one is not resolved), any other macro, a launderer outside
-  `src/**`, and an inflight path a macro
-  assembles from string fragments. The name closure is by spelling, so a tree
-  item that merely shares a laundered name is a false positive it accepts
-  rather than a hole it leaves.
-  Its ghost-path check is lexical too: `not yet on disk` exempts only the
-  concrete source path immediately before the marker in the same bullet,
-  before another concrete path appears.
-  Real enforcement needs a crate boundary and is out of this series' scope.
-  I15 is likewise a convention plus a lint: 4987 §-1.5 records the decision not
-  to move the destructive `RelayRecoveryActionKind` variants behind a private
-  constructor.
+- non_guarantees: I15 is a convention, not a sealed capability. The ghost-path
+  check of `scripts/check_reachability_change_surface.py` (run by
+  `scripts/ci-script-checks.sh`) is lexical: `not yet on disk` exempts only the
+  concrete source path immediately before the marker in the same bullet, before
+  another concrete path appears.
 - do_not_edit_without_migration_plan: n/a (no giant file). The transcript
   observation task that wrote the ledger went away with the tmux host (#7651 T3);
   composition reads whatever ledger file is already there.
@@ -435,7 +401,7 @@ or a replacement's stale nonce cannot acknowledge another execution's output.
   `scripts/check_destructive_call_site_ratchet.py`, whose four categories are
   exactly 4987's destructive surfaces.
 - tests: `services::discord::health::reachability::composite::tests` in the
-  nextest lib run; `tests/test_reachability_row_independence.py` and
+  nextest lib run; `tests/test_reachability_change_surface.py` and
   `tests/test_reachability_canonical_equivalence.py` for the gates themselves.
 - related_issues: #5071, #4987, #4986, #4974.
 
@@ -604,16 +570,6 @@ need not match ordinary LoC churn.
   `claude_command.rs` can build, so `ClaudeBinary::resolve` is its only caller.
 - `src/services/discord_config_audit.rs` (below the giant threshold after its
   responsibility-based decomposition; config-audit agent sync retains leader ownership).
-- `src/services/discord/inflight/save_store.rs` (below the giant threshold; crossed the 1000
-  threshold in #4185 — added the restart-only locked `full_response` patch
-  helper `patch_restart_full_response_if_identity_unchanged` (identity +
-  restart_mode/generation equality + rebind/output_path invariance + id-0
-  offsetless refusal + response_sent_offset boundary check; +14 from the r2
-  already-relayed raw/cleaned prefix-equality guard before replacing durable
-  text) plus its regression tests, so the API_FRICTION-cleaned response reaches
-  restart-preserved rows that the broad guarded save intentionally refuses) —
-  guarded inflight save/patch authority. Preserve identity guards when
-  extending its existing responsibility; size alone does not require decomposition.
 - `src/services/turn_orchestrator.rs` (giant review surface; +3 from #3293 declaring the
   `registry_purge` child module — the non-creating `peek` lookup and the
   operator-gated `remove_idle_entry` purge live in
@@ -661,48 +617,28 @@ reintroducing bespoke clamp expressions.
   enforces the raw line caps in `scripts/giant_file_registry.toml`. A script
   at 1,000 lines or more needs a cap, and growth past that cap fails CI.
 
-
-
-## #5071 cancellation custody
-
-Relay coordination retains process-local source/parser/render custody during
-cooperative replacement. It is not a journal, receipt writer, or detached drain.
-The shared custody boundary is src/services/discord/relay_coord.rs; the durable
-identity and delivery acknowledgement remain separate.
-
 <!-- BEGIN GENERATED: GIANT PATHS -->
 Measured giant paths (planning metadata remains manual):
 
-- `src/cli/dcserver.rs`
-- `src/cli/init.rs`
 - `src/config/test_instance/environment.rs`
-- `src/db/campaigns.rs`
 - `src/db/postgres.rs`
 - `src/domain/tool_summary.rs`
 - `src/receipt.rs`
 - `src/services/agents/delegation.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
+- `src/services/agy_acp/relay/tests/streams.rs`
 - `src/services/claude/herdr_turn.rs`
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`
-- `src/services/codex/herdr_turn.rs`
 - `src/services/discord/commands/restart/herdr.rs`
 - `src/services/discord/herdr_terminate.rs`
 - `src/services/discord/previous_provider_session.rs`
-- `src/services/discord/router/message_handler/headless_turn.rs`
-- `src/services/discord/router/message_handler/headless_turn/replay_start.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`
 - `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`
 - `src/services/discord/runtime_bootstrap/gateway_lease.rs`
-- `src/services/discord/task_notification_delivery/store/response_fence.rs`
-- `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
 - `src/services/discord/turn_finalizer/active_supply.rs`
-- `src/services/discord/turn_finalizer/native_effects.rs`
 - `src/services/discord/turn_presence/activity.rs`
-- `src/services/discord/turn_stop/codex_stop_delivery.rs`
 - `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
-- `src/services/platform/binary_resolver.rs`
-- `src/services/session_host/herdr/launch_host.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tui_o/store/spool.rs`
 - `src/services/tui_o/writer/agy_delivery/live.rs`
@@ -711,11 +647,9 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/tui_o/writer/pieces.rs`
 - `src/services/tui_o/writer/rotation/owe.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`
-- `src/services/turn_host.rs`
 - `src/services/turn_orchestrator.rs`
 - `src/services/turn_orchestrator/native_settlement.rs`
 - `src/services/turn_orchestrator/native_settlement/state.rs`
-- `src/services/turn_orchestrator/native_settlement/store.rs`
 - `src/services/turn_orchestrator/queued_head.rs`
 - `src/services/turn_orchestrator/queued_head/v2/source_admission.rs`
 <!-- END GENERATED: GIANT PATHS -->

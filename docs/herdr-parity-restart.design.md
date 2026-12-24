@@ -1,6 +1,8 @@
 <!-- doc-path-refs: removed src/services/provider_cli/session_guard.rs -->
 <!-- doc-path-refs: removed src/services/auto_queue/runtime.rs src/services/dispatched_sessions/termination/task_effects.rs src/services/dispatches/thread_reuse.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/host_recovery_guard.rs src/services/discord/tui_prompt_relay/synthetic_start.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/post_loop_finalize.rs src/services/discord/turn_finalizer/finalize_context.rs -->
 # Herdr `/restart` 사용자 동작 일치 설계
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/router/intake_gate/stale_turn.rs -->
 

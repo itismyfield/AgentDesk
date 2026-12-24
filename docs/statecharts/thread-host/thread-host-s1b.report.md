@@ -1,4 +1,5 @@
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/host_recovery_guard.rs -->
 
 Historical S1/S2 review evidence. The active model and T3 results are in [the T3 report](thread-host-t3.report.md).
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs -->

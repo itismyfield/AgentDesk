@@ -6,15 +6,13 @@ mod attachment;
 
 use std::future::Future;
 use std::sync::Arc;
-#[cfg(any(test, feature = "test-support"))]
 use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, GetMessages, MessageId};
 
-use super::super::{
-    DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder, LeaseToken, SharedData, lease_now_ms,
-};
+use super::super::SharedData;
+use super::super::health::relay_state::lease::{DeliveryLeaseCell, LeaseToken};
 use crate::services::tui_o::repost::io::{RepostHttp, Unsupported};
 use crate::services::tui_o::writer::deliver::POST_TIMEOUT;
 use crate::services::tui_o::writer::{
@@ -22,9 +20,9 @@ use crate::services::tui_o::writer::{
 };
 
 /// Covers a POST and its settlement, each under its own timeout.
-const O_LEASE_DEADLINE_MS: u64 = 180_000;
+const O_LEASE_TTL: Duration = Duration::from_secs(180);
 const _: () = assert!(
-    POST_TIMEOUT.as_millis() + confirm::SETTLE_DEADLINE.as_millis() < O_LEASE_DEADLINE_MS as u128
+    POST_TIMEOUT.as_millis() + confirm::SETTLE_DEADLINE.as_millis() < O_LEASE_TTL.as_millis()
 );
 
 /// Uses the gateway's cached client, so O shares Legacy's rate limiter and route buckets.
@@ -384,7 +382,6 @@ impl DiscordPort for GatewayPort {
     }
 }
 
-/// The per-channel delivery lease cells Legacy's watcher and sink contend on.
 pub struct ChannelLeases {
     cell_for: Box<dyn Fn(ChannelId) -> Arc<DeliveryLeaseCell> + Send + Sync>,
 }
@@ -400,26 +397,22 @@ impl ChannelLeases {
 /// Releases the lease when the piece's result is recorded or the writer gives up on it.
 pub struct OLeaseHold {
     cell: Arc<DeliveryLeaseCell>,
-    epoch: LeaseToken,
+    token: LeaseToken,
 }
 
 impl Drop for OLeaseHold {
     fn drop(&mut self) {
-        self.cell.release(self.epoch);
+        self.cell.release(self.token);
     }
 }
 
 impl DeliveryLease for ChannelLeases {
     type Held = OLeaseHold;
 
-    fn try_acquire(&self, channel: u64, serial: u64) -> Option<OLeaseHold> {
-        let channel_id = ChannelId::new(channel);
-        let cell = (self.cell_for)(channel_id);
-        let key = DeliveryLeaseKey::new(channel_id, 0, 0, Some("o_writer"), Some(serial));
-        let deadline = lease_now_ms().saturating_add(O_LEASE_DEADLINE_MS);
-        let holder = LeaseHolder::OWriter { serial };
-        let epoch = cell.acquire(key, holder, serial, serial + 1, deadline)?;
-        Some(OLeaseHold { cell, epoch })
+    fn try_acquire(&self, channel: u64, _serial: u64) -> Option<OLeaseHold> {
+        let cell = (self.cell_for)(ChannelId::new(channel));
+        let token = cell.acquire(O_LEASE_TTL)?;
+        Some(OLeaseHold { cell, token })
     }
 
     fn writer_unavailable(&self, channel: u64) {
@@ -565,30 +558,16 @@ mod tests {
     }
 
     #[test]
-    fn o_holds_the_same_cell_legacy_contends_on_and_releases_it_after_each_piece() {
-        let channel = ChannelId::new(7);
-        let cell = Arc::new(DeliveryLeaseCell::new(channel));
+    fn one_piece_holds_the_channel_lease_until_its_hold_drops() {
+        let cell = Arc::new(DeliveryLeaseCell::default());
         let shared_cell = Arc::clone(&cell);
         let leases = ChannelLeases {
             cell_for: Box::new(move |_| Arc::clone(&shared_cell)),
         };
-        let watcher = LeaseHolder::Watcher { instance_id: 1 };
-        let legacy_key = DeliveryLeaseKey::new(channel, 1, 99, None, None);
         let held = leases.try_acquire(7, 3).expect("the cell starts unleased");
-        assert!(
-            leases.try_acquire(7, 4).is_none(),
-            "a second O piece shares the one lease"
-        );
-        assert!(
-            !cell.try_acquire(legacy_key.clone(), watcher, 0, 10, u64::MAX),
-            "Legacy got in while O held it"
-        );
+        assert!(cell.is_held() && leases.try_acquire(7, 4).is_none());
         drop(held);
-        assert!(cell.try_acquire(legacy_key, watcher, 0, 10, u64::MAX));
-        assert!(
-            leases.try_acquire(7, 5).is_none(),
-            "O got in while Legacy held it"
-        );
+        assert!(!cell.is_held() && leases.try_acquire(7, 5).is_some());
     }
 
     /// A writer stopped for good leaves the channel's issued episode records refusing admission.
@@ -639,11 +618,25 @@ mod tests {
         admission::set_ready_for_tests(channel, true);
         assert_eq!(record.admit_for_test(&origin, || ()), Ok(()));
         let leases = ChannelLeases {
-            cell_for: Box::new(move |_| Arc::new(DeliveryLeaseCell::new(ChannelId::new(channel)))),
+            cell_for: Box::new(|_| Arc::default()),
         };
         leases.writer_unavailable(channel);
         assert_eq!(record.admit_for_test(&origin, || ()), Err("o_unavailable"));
         admission::set_ready_for_tests(channel, false);
         admission::forget_channel_for_tests(channel);
+    }
+}
+
+#[cfg(test)]
+mod relay_state_contract_refs {
+    #[test]
+    fn contract_symbols_exist() {
+        let _ = super::ChannelLeases::from_shared;
+        let _ = crate::services::tui_o::cutover::owns_output;
+        let _ = crate::services::tui_o::cutover::cleanup_reach;
+        let _ = crate::services::tui_o::writer::PostOutcome::Created;
+        let _ = crate::services::tui_o::writer::PostOutcome::Refused;
+        let _ = crate::services::tui_o::writer::PostOutcome::Withheld;
+        let _ = crate::services::tui_o::writer::PostOutcome::Uncertain;
     }
 }

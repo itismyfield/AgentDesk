@@ -24,8 +24,6 @@ fn fresh_id() -> u64 {
         | NEXT.fetch_add(1, Ordering::SeqCst)
 }
 
-/// A runtime on PostgreSQL with its channel bound, startup recovery done, and placeholders
-/// answered at once; the pane and the gate are each scenario's own.
 struct Runtime {
     h: RelayE2eHarness,
     _db: TestPostgresDb,
@@ -44,7 +42,6 @@ async fn runtime() -> Runtime {
         .restart
         .reconcile_done
         .store(true, Ordering::SeqCst);
-    h.answer_placeholders_immediately();
     // Notices resolve their HTTP client from the runtime's cached context, as in production.
     h.cache_relay_transport();
     Runtime {
@@ -87,8 +84,8 @@ impl Runtime {
             .collect()
     }
 
-    fn starts(&self) -> usize {
-        self.h.placeholder_posts() + self.h.provider_starts()
+    fn posts(&self) -> usize {
+        self.h.messages().len()
     }
 }
 
@@ -116,7 +113,7 @@ async fn a_redelivered_injected_message_ends_at_the_lookup_pg() {
     rt.h.deliver_user_message(restarted.get(), "status?")
         .await
         .unwrap();
-    observed.push(("restarted", rt.starts()));
+    observed.push(("restarted", rt.posts()));
     let now = std::time::Instant::now();
     for case in ["idle", "held"] {
         if case == "held" {
@@ -128,7 +125,7 @@ async fn a_redelivered_injected_message_ends_at_the_lookup_pg() {
         rt.h.deliver_user_message(message.get(), "status?")
             .await
             .unwrap();
-        observed.push((case, rt.starts()));
+        observed.push((case, rt.posts()));
     }
     let left = (rt.queue().await, rt.h.checkpoint());
     let none = [("restarted", 0), ("idle", 0), ("held", 0)];
