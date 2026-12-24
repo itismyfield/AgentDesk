@@ -15,20 +15,26 @@ pub struct RoutineInputTarget {
 
 impl RoutineInputTarget {
     pub async fn open_thread(&self, parent: u64, name: &str) -> Result<u64> {
+        self.open_scoped_thread(parent, name, false).await
+    }
+
+    pub async fn open_scoped_thread(&self, parent: u64, name: &str, private: bool) -> Result<u64> {
+        let kind = if private {
+            ChannelType::PrivateThread
+        } else {
+            ChannelType::PublicThread
+        };
         let parent = ChannelId::new(parent);
         let thread = parent
             .create_thread(
                 &*self.owner_http,
                 CreateThread::new(name.chars().take(100).collect::<String>())
-                    .kind(ChannelType::PublicThread)
+                    .kind(kind)
                     .auto_archive_duration(AutoArchiveDuration::OneDay),
             )
             .await?;
-        if thread.parent_id != Some(parent)
-            || thread.kind != ChannelType::PublicThread
-            || thread.id == parent
-        {
-            bail!("input thread does not match its parent and public type");
+        if thread.parent_id != Some(parent) || thread.kind != kind || thread.id == parent {
+            bail!("input thread does not match its parent and requested type");
         }
         crate::services::channel_roles::config_projection::remember_thread_parent(
             thread.id, parent,

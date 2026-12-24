@@ -605,7 +605,7 @@ pub async fn keep_accept_card(
     };
     sqlx::query(
         "UPDATE kv_meta SET value = (value::JSONB || jsonb_build_object(
-                'accept_card_message_id', $2::TEXT))::TEXT WHERE key = $1",
+                'accept_card_message_id', $2::TEXT))::TEXT WHERE key = $1 AND NOT (value::JSONB ? 'accept_card_message_id')",
     )
     .bind(receipt_reference(caller_id))
     .bind(message_id)

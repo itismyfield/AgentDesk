@@ -89,17 +89,22 @@ pub fn origin_channels(
     bindings: &AgentChannelBindings,
     delegated: Option<u64>,
 ) -> Vec<OriginChannel> {
-    let mut ids: Vec<u64> = Vec::new();
-    let bound = bindings.all_channels();
-    for id in bound
-        .iter()
-        .filter_map(|c| resolve_channel(c))
-        .chain(delegated)
-    {
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
+    let ids = delegated.map_or_else(
+        || {
+            let mut ids = Vec::new();
+            for id in bindings
+                .all_channels()
+                .iter()
+                .filter_map(|c| resolve_channel(c))
+            {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            ids
+        },
+        |id| vec![id],
+    );
     let unnamed = [
         ProviderKind::Claude,
         ProviderKind::Codex,

@@ -20,7 +20,7 @@ pub(super) struct AgentTurnTarget {
     pub(super) thread: Option<ThreadTurnRuntime>,
 }
 
-type DelegationRequester = (u64, (u64, ProviderKind));
+type DelegationRequester = ((u64, bool), (u64, ProviderKind));
 
 pub(super) async fn delegation_requester(
     pool: &sqlx::PgPool,
@@ -39,22 +39,12 @@ pub(super) async fn delegation_requester(
     let agent = requester.trim();
     let target = resolve_agent_turn_target(pool, Some(registry), agent, None, Some(raw)).await?;
     Ok(Some((
-        target.logical_channel(),
+        (
+            target.logical_channel(),
+            target.thread.as_ref().is_some_and(|thread| thread.private),
+        ),
         (target.channel_id, target.provider),
     )))
-}
-
-pub(super) async fn worker_start_guard(
-    own_thread: bool,
-    origin: Option<&str>,
-) -> Option<tokio::sync::OwnedMutexGuard<()>> {
-    use super::receipt::KeyedLocks;
-    static STARTS: std::sync::LazyLock<KeyedLocks> = std::sync::LazyLock::new(KeyedLocks::default);
-    let origin = origin.map(str::trim).filter(|origin| !origin.is_empty())?;
-    match own_thread {
-        true => Some(STARTS.lock_for(origin).lock_owned().await),
-        false => None,
-    }
 }
 
 pub(super) async fn handoff_parent_turn_id(

@@ -732,7 +732,7 @@ async fn a_thread_worker_is_reused_and_cannot_delegate_pg() {
     };
     let first = ask().await;
     let mut route = first.route.unwrap();
-    let placed = reuse_thread_worker(&mut route, first.metadata.as_ref(), &terms).await;
+    let placed = reuse_thread_worker(&mut route, first.metadata.as_ref()).await;
     assert_eq!(placed, Ok(None));
     let metadata = first.metadata.as_ref();
     record_target(&pool, metadata, thread, &terms, Some(&mut route))
@@ -742,8 +742,15 @@ async fn a_thread_worker_is_reused_and_cannot_delegate_pg() {
 
     let retry = ask().await;
     let mut route = retry.route.unwrap();
-    let placed = reuse_thread_worker(&mut route, retry.metadata.as_ref(), &defaults).await;
-    assert_eq!(placed, Ok(Some(ThreadWorker { thread, parent })));
+    let placed = reuse_thread_worker(&mut route, retry.metadata.as_ref()).await;
+    assert_eq!(
+        placed,
+        Ok(Some(ThreadWorker {
+            thread,
+            parent,
+            terms: terms.clone()
+        }))
+    );
     route.commit().await.unwrap();
 
     let saved: sqlx::types::Json<DelegationTerms> =
@@ -752,6 +759,31 @@ async fn a_thread_worker_is_reused_and_cannot_delegate_pg() {
             .await
             .unwrap();
     assert_eq!(saved.0, terms);
+    let incompatible = async || {
+        handoff_origin(&pool, "sec", "sec", true, Some("G-2"), None, None)
+            .await
+            .unwrap()
+    };
+    let original = incompatible().await;
+    let mut tx = original.route.unwrap();
+    record_target(
+        &pool,
+        original.metadata.as_ref(),
+        parent,
+        &defaults,
+        Some(&mut tx),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let retry = incompatible().await;
+    let mut tx = retry.route.unwrap();
+    assert_eq!(
+        reuse_thread_worker(&mut tx, retry.metadata.as_ref()).await,
+        Err((409, "delegation_target_conflict"))
+    );
+    tx.rollback().await.unwrap();
+
     let origins: Vec<String> = metadata_receipt_origins(metadata).collect();
     let ended = TurnReceipt {
         turn_id: &format!("discord:{thread}:10"),

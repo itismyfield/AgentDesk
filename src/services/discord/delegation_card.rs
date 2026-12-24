@@ -35,11 +35,14 @@ pub(crate) async fn post_accept_card(
             .label("중단")
             .style(serenity::ButtonStyle::Danger),
     ];
-    super::http::send_channel_message_with_components(
+    use sha2::{Digest, Sha256};
+    let nonce = hex::encode(Sha256::digest(format!("delegation-accept:{}", origin.id())));
+    super::http::send_components_with_nonce(
         &http,
         channel,
         &content,
         vec![serenity::CreateActionRow::Buttons(buttons)],
+        Some(&nonce[..24]),
     )
     .await
     .map(|message| message.id.get())

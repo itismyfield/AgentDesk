@@ -786,7 +786,7 @@ pub async fn agent_handoff(
     use crate::services::agents::delegation::{
         DelegationTerms, HandoffOrigin, forget_next_check, handoff_origin, keep_accept_card,
         require_superseded_stopped,
-        thread_worker::{refuse_worker_delegation, runs_in_own_thread},
+        thread_worker::{reuse_thread_worker, runs_in_own_thread, worker_channels},
     };
     use crate::services::discord::agent_handoff::{ThreadWorkerHandoff, start_agent_handoff_turn};
     let delegates = body.delegation == Some(true);
@@ -817,7 +817,7 @@ pub async fn agent_handoff(
         Ok(terms) => terms,
         Err(refusal) => return refuse(refusal),
     };
-    use super::agents_turn_target::{delegation_requester, worker_start_guard};
+    use super::agents_turn_target::delegation_requester;
     let requested = body.requester_channel_id.as_deref();
     let (requester_parent, reply_to) =
         match delegation_requester(pool, registry, &body.from_agent_id, delegates, requested).await
@@ -825,18 +825,6 @@ pub async fn agent_handoff(
             Ok(requester) => requester.unzip(),
             Err(refused) => return refused,
         };
-    if delegates
-        && let Err(refusal) = refuse_worker_delegation(
-            pool,
-            &body.from_agent_id,
-            reply_to.as_ref().map(|(channel, _)| *channel),
-            body.parent_turn_id.as_deref(),
-        )
-        .await
-    {
-        return refuse(refusal);
-    }
-    let _worker_guard = worker_start_guard(own_thread, body.origin_id.as_deref()).await;
     let metadata = match body.interrupt_policy {
         Some(policy) => match policy.place(body.metadata) {
             Ok(metadata) => Some(metadata),
@@ -848,6 +836,20 @@ pub async fn agent_handoff(
         Some(kind) => kind.quoted(body.prompt),
         None => body.prompt,
     };
+    let mut admission = None;
+    if delegates
+        && let Some(id) = body
+            .origin_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && !id.contains('\0'))
+    {
+        use crate::db::postgres::PooledAdvisoryLock;
+        admission = match PooledAdvisoryLock::acquire(pool, "delegation_accept", id).await {
+            Ok(lock) => Some(lock),
+            Err(_) => return refuse((503, "delegation_state_unavailable")),
+        };
+    }
     let HandoffOrigin {
         requester_bindings,
         metadata,
@@ -869,6 +871,40 @@ pub async fn agent_handoff(
         Err(refusal) => return refuse(refusal),
     };
 
+    let reused = match route.as_mut() {
+        Some(tx) if own_thread => match reuse_thread_worker(tx, metadata.as_ref()).await {
+            Ok(worker) => worker,
+            Err(reason) => return refuse(reason),
+        },
+        _ => None,
+    };
+    if let Some(request) = &delegation
+        && reused.is_none()
+    {
+        use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+        use poise::serenity_prelude::ChannelId;
+        let workers = match worker_channels(pool, &body.from_agent_id).await {
+            Ok(channels) => channels,
+            Err(reason) => return refuse(reason),
+        };
+        for channel in workers {
+            let denied = (403, "delegation_worker_cannot_delegate");
+            if channel == request.origin.requester_channel {
+                return refuse(denied);
+            }
+            if let Some(handle) = ChannelMailboxRegistry::global_handle(ChannelId::new(channel)) {
+                let Ok(state) = handle.try_snapshot().await else {
+                    return refuse((503, "delegation_state_unavailable"));
+                };
+                if state.active_user_message_id.is_some()
+                    || state.cancel_token.is_some()
+                    || state.pending_user_dispatch.is_some()
+                {
+                    return refuse(denied);
+                }
+            }
+        }
+    }
     let parent_turn_id = super::agents_turn_target::handoff_parent_turn_id(
         pool,
         registry,
@@ -890,7 +926,9 @@ pub async fn agent_handoff(
                 metadata,
                 terms,
                 delegation,
-                parent: requester_parent.unwrap_or(delegation.origin.requester_channel),
+                parent: requester_parent.map_or(delegation.origin.requester_channel, |(id, _)| id),
+                private: requester_parent.is_some_and(|(_, private)| private),
+                reused,
             };
             Box::pin(handoff.start(registry, pool, route.take())).await
         }
@@ -914,7 +952,7 @@ pub async fn agent_handoff(
     };
     let never_started = (started.as_ref().err())
         .is_some_and(|error| error.status() != StatusCode::SERVICE_UNAVAILABLE);
-    if let (true, None, Some(delegation)) = (never_started, &route, &delegation)
+    if let (true, None, Some(delegation)) = (never_started && !own_thread, &route, &delegation)
         && let Err(error) = forget_next_check(pool, &delegation.origin).await
     {
         tracing::warn!(%error, "refused delegation keeps its next check");
@@ -931,7 +969,7 @@ pub async fn agent_handoff(
             );
         }
     }
-    match started {
+    let reply = match started {
         Ok(response) => {
             super::imessage_input_notice::echo(
                 pool,
@@ -945,15 +983,18 @@ pub async fn agent_handoff(
                 use crate::services::discord::delegation_card::post_accept_card;
                 let card = match accept_card_message_id {
                     Some(message_id) => Ok(message_id),
-                    None => post_accept_card(registry, &delegation, response.channel_id_num)
+                    None => match post_accept_card(registry, &delegation, response.channel_id_num)
                         .await
-                        .map(|message_id| message_id.to_string()),
+                    {
+                        Ok(id) => {
+                            let id = id.to_string();
+                            keep_accept_card(pool, &delegation.origin, &id)
+                                .await
+                                .map(|()| id)
+                        }
+                        Err(error) => Err(error),
+                    },
                 };
-                if let Ok(message_id) = &card
-                    && let Err(error) = keep_accept_card(pool, &delegation.origin, message_id).await
-                {
-                    tracing::warn!(%error, "a retried handoff may repeat its accept card");
-                }
                 value["origin_id"] = json!(delegation.origin.id());
                 value["accept_card"] = match card {
                     Ok(message_id) => json!({"message_id": message_id}),
@@ -971,7 +1012,13 @@ pub async fn agent_handoff(
             );
             (error.status(), Json(error.body()))
         }
+    };
+    if let Some(lock) = admission
+        && let Err(error) = lock.unlock().await
+    {
+        tracing::warn!(%error, "delegation admission unlock failed");
     }
+    reply
 }
 
 #[tracing::instrument(skip_all, level = "debug", err(Debug))]

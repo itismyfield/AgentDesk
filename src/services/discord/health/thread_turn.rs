@@ -21,6 +21,7 @@ pub(super) enum ThreadHost {
 pub(crate) struct ThreadTurnRuntime {
     pub(super) shared: Arc<SharedData>,
     parent: ChannelId,
+    pub(crate) private: bool,
     pub(crate) archived_or_locked: bool,
     pub(super) start_name: Option<String>,
     pub(super) channel: ChannelId,
@@ -70,6 +71,7 @@ impl ThreadTurnRuntime {
             Self {
                 shared,
                 parent,
+                private: matches!(&read, Channel::Guild(guild) if guild.kind == poise::serenity_prelude::ChannelType::PrivateThread),
                 archived_or_locked,
                 start_name: None,
                 channel,

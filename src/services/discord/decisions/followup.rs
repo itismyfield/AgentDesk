@@ -330,14 +330,14 @@ pub(crate) async fn send(
         Ok(lock) => lock,
         Err(error) => return deferred(error.to_string()),
     };
-    let sent = match still_wanted(pool, request, reminds).await {
-        Ok(true) => {
-            let shape = (reference, pings);
-            post(registry, pool, (request, followup), shape, body).await
-        }
-        Ok(false) => Err(Post::Answered),
-        Err(error) => Err(error.into()),
-    };
+    let sent = post(
+        registry,
+        pool,
+        (request, followup),
+        (reference, pings, reminds),
+        body,
+    )
+    .await;
     if let Err(error) = lock.unlock().await {
         tracing::warn!(%error, "decision lock release failed; the session end frees it");
     }
@@ -367,16 +367,6 @@ enum Post {
     Replied(discord::Error),
 }
 
-async fn still_wanted(pool: &PgPool, request: Uuid, reminds: bool) -> Result<bool, sqlx::Error> {
-    if !reminds {
-        return Ok(true);
-    }
-    let mut tx = pool.begin().await?;
-    let unanswered = lock_unanswered(&mut tx, request).await?;
-    tx.rollback().await?;
-    Ok(unanswered)
-}
-
 impl<E: Into<Error>> From<E> for Post {
     fn from(error: E) -> Self {
         Self::NotSent(error.into())
@@ -387,7 +377,7 @@ async fn post(
     registry: &dyn DecisionRuntime,
     pool: &PgPool,
     (request, followup): (Uuid, Uuid),
-    (reference, pings): (Option<String>, bool),
+    (reference, pings, reminds): (Option<String>, bool, bool),
     body: &str,
 ) -> Result<discord::Message, Post> {
     let request = requests::load(pool, request)
@@ -406,10 +396,17 @@ async fn post(
     let recipient = (publication::Audience::of(&shared, &request).await)
         .ok_or("decision owner unavailable")?
         .recipient;
-    if request.lifecycle == requests::Lifecycle::Closed {
+    let current = publication::read_thread(&ctx.http, &request).await?;
+    let mut reservation;
+    if reminds {
+        reservation = pool.begin().await?;
+        if !lock_unanswered(&mut reservation, request.request_id).await? {
+            return Err(Post::Answered);
+        }
+    } else if request.lifecycle == requests::Lifecycle::Closed {
         discussion::reopen_moderation(pool, request.request_id).await?;
     }
-    let thread = publication::open_thread(registry, &ctx.http, &request).await?;
+    let thread = publication::open_thread(registry, current).await?;
     let footer = footer(followup);
     let reply_to = match reference {
         Some(_) => Some(publication::parsed(&reference)?),
