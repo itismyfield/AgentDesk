@@ -1,31 +1,3 @@
-//! Watcher first-relay latency metrics (#1134).
-//!
-//! Tracks the elapsed wall-clock time between the moment a tmux output watcher
-//! is attached for a channel and the moment that watcher relays its first
-//! payload to Discord. Captures three observables:
-//!
-//! - `watcher_first_relay_attach_total` (counter): number of attach events
-//!   recorded.
-//! - `watcher_first_relay_latency_seconds` (histogram): distribution of
-//!   `attach -> first relay` durations in seconds.
-//! - `watcher_first_relay_timeout_total` (counter): attach events for which no
-//!   relay was observed within `ATTACH_TIMEOUT` (60 s).
-//!
-//! Implementation notes
-//! --------------------
-//! - Hot-path writes are lock-free where possible. Per-channel attach
-//!   timestamps are stored in a `DashMap<u64, Instant>`; counter/histogram
-//!   state lives behind a single `Mutex<HistogramState>` that is only touched
-//!   on attach / first-relay / sweep boundaries (well below 1 op/s per
-//!   channel under realistic traffic), so contention is negligible.
-//! - The 60 s timeout sweep is lazy: it runs at most once per
-//!   `SWEEP_MIN_INTERVAL` whenever `record_attach` or `snapshot` is invoked.
-//!   No background task is spawned — keeps shutdown simple and avoids a
-//!   long-lived runtime dependency.
-//! - The histogram uses fixed-width buckets in seconds: 0.5, 1, 2, 5, 10,
-//!   20, 30, 45, 60. Anything beyond 60 s is logically a timeout and is
-//!   counted via the timeout counter rather than the histogram.
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -33,32 +5,19 @@ use std::time::{Duration, Instant};
 use dashmap::DashMap;
 use serde::Serialize;
 
-/// Upper bound (inclusive) for which an unmatched attach is treated as a
-/// timeout. Keep in sync with the metric name suffix in the doc comment.
 pub const ATTACH_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Minimum wall-clock between two opportunistic timeout sweeps. Lazy sweeps
-/// happen on `record_attach` and `snapshot`; this throttle prevents pathological
-/// hot loops from sweeping on every call.
 const SWEEP_MIN_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Histogram bucket upper bounds in seconds. The final implicit bucket
-/// (`+Inf`) is folded into the timeout counter rather than the histogram to
-/// keep bucket semantics meaningful.
 const BUCKET_UPPER_BOUNDS_SEC: [f64; 9] = [0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0];
 
-/// Per-channel attach record. Stored in the DashMap keyed by `channel_id`.
 #[derive(Debug, Clone, Copy)]
 struct AttachRecord {
     attached_at: Instant,
 }
 
-/// Aggregated histogram + counter state. Cheap to lock — only touched on
-/// attach / first-relay / sweep boundaries.
 #[derive(Debug, Default)]
 struct HistogramState {
-    /// Cumulative bucket counts (NOT cumulative-from-zero like Prometheus
-    /// expects on the wire; the public snapshot converts to cumulative form).
     bucket_counts: [u64; BUCKET_UPPER_BOUNDS_SEC.len()],
     sum_seconds: f64,
     count: u64,
@@ -79,16 +38,10 @@ impl HistogramState {
     }
 }
 
-/// Public registry. One instance per process (see `global()`).
 #[derive(Debug)]
 pub struct WatcherLatencyMetrics {
-    /// channel_id -> attach timestamp. Replaced (not stacked) on
-    /// `record_attach` so a watcher that re-attaches after eviction starts a
-    /// fresh latency measurement.
     pending: DashMap<u64, AttachRecord>,
-    /// `watcher_first_relay_attach_total`.
     attach_total: AtomicU64,
-    /// `watcher_first_relay_timeout_total`.
     timeout_total: AtomicU64,
     histogram: Mutex<HistogramState>,
 }
@@ -109,11 +62,6 @@ impl WatcherLatencyMetrics {
         }
     }
 
-    /// Record that a watcher has attached for `channel_id`. Replaces any
-    /// pre-existing pending attach for the same channel (the previous one is
-    /// counted as a timeout if it was already over the deadline; otherwise it
-    /// is silently superseded — the issue is concerned with attach→relay
-    /// latency, not duplicate-attach forensics).
     pub fn record_attach(&self, channel_id: u64) {
         self.record_attach_at(channel_id, Instant::now());
     }
@@ -125,9 +73,6 @@ impl WatcherLatencyMetrics {
         self.maybe_sweep(now);
     }
 
-    /// Record that a watcher relayed its first payload for `channel_id`.
-    /// Idempotent: subsequent calls for the same channel after the pending
-    /// entry has been consumed are silent no-ops.
     pub fn record_first_relay(&self, channel_id: u64) {
         self.record_first_relay_at(channel_id, Instant::now());
     }
@@ -138,8 +83,6 @@ impl WatcherLatencyMetrics {
         };
         let elapsed = now.saturating_duration_since(rec.attached_at);
         if elapsed > ATTACH_TIMEOUT {
-            // Late relay: still drain the pending entry but count it against
-            // the timeout total so the histogram stays bounded.
             self.timeout_total.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -148,15 +91,6 @@ impl WatcherLatencyMetrics {
         }
     }
 
-    /// Sweep pending attach records older than `ATTACH_TIMEOUT`. Called
-    /// opportunistically on `record_attach` / `snapshot`. Throttled to at most
-    /// one full scan per `SWEEP_MIN_INTERVAL`.
-    ///
-    /// #2049 Finding 18: hold the histogram lock for the entire throttle
-    /// check + sweep + last_sweep_at update so two concurrent callers can no
-    /// longer both pass the throttle gate and double-count eviction stats.
-    /// The pending map iteration is cheap (≈ active channels) so the
-    /// critical section stays bounded.
     fn maybe_sweep(&self, now: Instant) {
         let Ok(mut h) = self.histogram.lock() else {
             return;
@@ -166,8 +100,6 @@ impl WatcherLatencyMetrics {
                 return;
             }
         }
-        // Collect-then-remove to avoid holding DashMap shard locks while we
-        // mutate. The pending map is expected to be small (≈ active channels).
         let stale: Vec<u64> = self
             .pending
             .iter()
@@ -193,15 +125,12 @@ impl WatcherLatencyMetrics {
         h.last_sweep_at = Some(now);
     }
 
-    /// Serializable point-in-time view of the latency counters.
     pub fn snapshot(&self) -> WatcherLatencySnapshot {
         let now = Instant::now();
         self.maybe_sweep(now);
         let attach_total = self.attach_total.load(Ordering::Relaxed);
         let timeout_total = self.timeout_total.load(Ordering::Relaxed);
         let (buckets, sum_seconds, count) = if let Ok(h) = self.histogram.lock() {
-            // Convert per-bucket counts to cumulative form for downstream
-            // Prometheus-style consumers.
             let mut cumulative = [0_u64; BUCKET_UPPER_BOUNDS_SEC.len()];
             let mut acc: u64 = 0;
             for (idx, c) in h.bucket_counts.iter().enumerate() {
@@ -234,10 +163,7 @@ impl WatcherLatencyMetrics {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WatcherLatencyBucket {
-    /// Inclusive upper bound of the bucket in seconds (`le` in Prometheus
-    /// parlance).
     pub le_seconds: f64,
-    /// Cumulative count of observations whose latency was `<= le_seconds`.
     pub cumulative_count: u64,
 }
 
@@ -250,13 +176,9 @@ pub struct WatcherLatencyHistogram {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WatcherLatencySnapshot {
-    /// `watcher_first_relay_attach_total`.
     pub attach_total: u64,
-    /// `watcher_first_relay_timeout_total`.
     pub timeout_total: u64,
-    /// Currently outstanding attach records (attach observed, no relay yet).
     pub pending_attaches: u64,
-    /// `watcher_first_relay_latency_seconds`.
     pub histogram: WatcherLatencyHistogram,
 }
 
@@ -268,12 +190,10 @@ pub fn global() -> Arc<WatcherLatencyMetrics> {
         .clone()
 }
 
-/// Convenience: record an attach in the process-wide registry.
 pub fn record_attach(channel_id: u64) {
     global().record_attach(channel_id);
 }
 
-/// Convenience: record a first-relay event in the process-wide registry.
 pub fn record_first_relay(channel_id: u64) {
     global().record_first_relay(channel_id);
 }

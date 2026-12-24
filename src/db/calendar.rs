@@ -126,7 +126,7 @@ pub async fn entries(
          SELECT * FROM dated WHERE sort_at < (",
         )
         .push_bind(range.to)
-        .push("::DATE::TIMESTAMP AT TIME ZONE 'Asia/Seoul') AND sort_end > (")
+        .push("::DATE::TIMESTAMP AT TIME ZONE 'Asia/Seoul') AND GREATEST(sort_end, sort_at + INTERVAL '1 microsecond') > (")
         .push_bind(range.from)
         .push("::DATE::TIMESTAMP AT TIME ZONE 'Asia/Seoul')");
     if let Some(after) = range.after {

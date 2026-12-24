@@ -321,6 +321,98 @@ fn video_redoes_only_the_failed_scene() {
 }
 
 #[test]
+fn video_review_compares_the_reference_and_redraws_only_the_off_model_scene() {
+    for detecting_judge in ["frame_review", "clip_review", "edit_review"] {
+        let mut flow = Flow::new("youtube_video", 0);
+        type Cast = BTreeMap<String, &'static str>;
+        let mut files = BTreeMap::<String, Cast>::new();
+        let mut rejected = Vec::new();
+        let status = flow.drive(|flow, id| {
+            let run = flow.run(id);
+            if run.kind != Kind::Work {
+                return None;
+            }
+            let stage = run.stage_id.as_str();
+            let read = |source: &str| -> Cast {
+                run.input.refs.iter()
+                    .filter(|r| r.stage == source)
+                    .flat_map(|r| files[&r.hash].clone())
+                    .collect()
+            };
+            let made = match stage {
+                "look_sheet" | "frame" => {
+                    assert!(matches!(&run.executor, Executor::Tool(call) if call.tool == "image_generate"));
+                    let who = if nth(flow, id, "frame[s02]", 1) { "수채화 여우" } else { "수채화 수달" };
+                    Some((stage, Cast::from([(run.instance_key.clone(), who)])))
+                }
+                "clip" => Some(("clip", read("frame"))),
+                "compose" => Some(("rough", read("clip"))),
+                "edit" => Some(("final", read("compose"))),
+                _ => None,
+            };
+            if let Some((output, cast)) = made {
+                assert!(!cast.is_empty(), "{stage} needs a visual input");
+                let hash = format!("sha256:{}", digest(&(stage, &cast)));
+                files.insert(hash.clone(), cast);
+                return Some(json!({"status": "ok", "outputs": {(output): hash}}));
+            }
+            if !matches!(
+                stage,
+                "look_sheet_review" | "frame_review" | "clip_review" | "edit_review"
+            ) {
+                return None;
+            }
+            let sheet = read("look_sheet");
+            assert_eq!(sheet.get(""), Some(&"수채화 수달"), "{stage} needs the reference file");
+            if stage != detecting_judge {
+                return None;
+            }
+            let rendered = read(flow.stage(stage)["judges"].as_str().unwrap());
+            assert!(!rendered.is_empty(), "{stage} needs the rendered file");
+            let off_model: Vec<_> = rendered.into_iter()
+                .filter_map(|(key, who)| (who != sheet[""]).then_some(key))
+                .collect();
+            if off_model.is_empty() {
+                return None;
+            }
+            rejected.extend(off_model.iter().cloned());
+            let class = if stage == "frame_review" { "default" } else { "frame" };
+            let keys = if stage == "edit_review" { off_model } else { Vec::new() };
+            let mut report = flow.good(id);
+            let marks = report["criteria"].as_array_mut().unwrap();
+            let style = marks.iter_mut().find(|mark| mark["id"] == "style").unwrap();
+            *style = json!({"id": "style", "pass": false, "reason": "기준 그림의 수달 대신 여우가 보인다"});
+            report["failures"] = json!([{"class": class, "keys": keys}]);
+            Some(report)
+        });
+        assert_eq!(status, ItemStatus::Done);
+        assert_eq!(rejected, ["s02"]);
+        let reviews = flow.at("look_sheet_review", "");
+        assert_eq!(reviews.len(), 1);
+        assert!(reviews[0].ended(Outcome::Passed));
+        let reviewed = reviews[0].settled_at.unwrap();
+        assert!(
+            flow.case
+                .runs
+                .iter()
+                .filter(|run| run.stage_id == "frame" && run.worked())
+                .all(|run| run.reserved_at >= reviewed)
+        );
+        let works =
+            |stage: &str| ["s01", "s02", "s03"].map(|key| flow.works(&format!("{stage}[{key}]")));
+        assert_eq!(works("frame"), [1, 2, 1]);
+        assert_eq!(works("voice"), [1, 1, 1]);
+        let clips = if detecting_judge == "frame_review" {
+            1
+        } else {
+            2
+        };
+        assert_eq!(works("clip"), [1, clips, 1]);
+        finished(&flow);
+    }
+}
+
+#[test]
 fn video_judges_after_the_merge_can_blame_one_scene() {
     every_order(
         "youtube_video",
