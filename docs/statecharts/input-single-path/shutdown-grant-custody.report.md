@@ -64,7 +64,7 @@ receipt, completion, or evidence of no-first-key. The model abstracts the debt-o
 | `ShutdownGrantCustodyFixed.cfg` | All ten invariants and six temporal properties pass, including the durable explanation debt and delivery conditional on transport availability. |
 
 TLC 1.7.4 with the existing scoped checker, only these six configs and the
-registered expected rows: 6/6 matched, 0 incomplete, 16.3 s, final `STEP_RC=0`.
+registered expected rows: 6/6 matched, 0 incomplete, 35.7 s, final `STEP_RC=0`.
 This is the abstract before/fixed check, not execution of Rust, a live backend,
 a fake Discord server, or the provider's CLI. It does not validate notice
 publication under permanent DB/transport failure or prove delivery of an
