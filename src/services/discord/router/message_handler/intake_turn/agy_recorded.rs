@@ -652,7 +652,7 @@ mod tests {
             serde_json::json!({"prompt":prompt,"origin_id":"acp-http-steer"})
         }.to_string();
         let send = |body: &str| {
-            app.clone().oneshot(
+            let request = app.clone().oneshot(
                 Request::builder()
                     .method("POST")
                     .uri("/agents/acp-http/turn/start")
@@ -660,7 +660,8 @@ mod tests {
                     .extension(crate::server::routes::auth::loopback_peer())
                     .body(Body::from(body.to_owned()))
                     .unwrap(),
-            )
+            );
+            tokio::spawn(async move { request.await.unwrap() })
         };
         sqlx::query("ALTER TABLE agy_acp_steering ADD CONSTRAINT reject_unverified CHECK (original <> 'unverified')")
             .execute(&pool).await.unwrap();
