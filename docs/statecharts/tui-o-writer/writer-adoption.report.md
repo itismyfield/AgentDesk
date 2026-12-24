@@ -276,3 +276,5 @@ stateDiagram-v2
 L1①c 확인: TLC 1.7.4의 WriterAdoption, WriterThreadChildHeld, WriterThreadActive
 관련 설정 61개에서 기대 일치 61개, 실행 오류 0개였다. 기준 코드의 대표 Before
 설정 7개도 기대 위반과 일치했다. Rust 빌드·시험과 운영 실행 결과는 아니다.
+
+<!-- doc-path-refs: removed src/services/tui_o/store/restart_notice.rs -->

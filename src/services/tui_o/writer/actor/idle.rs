@@ -14,7 +14,6 @@ use crate::services::tui_o::{
 struct Stamp {
     transcripts: u64,
     spool: u64,
-    restart_notices: Option<Fingerprint>,
     codex_ends: Option<Fingerprint>,
 }
 
@@ -79,7 +78,6 @@ impl Stamp {
         Some(Self {
             transcripts,
             spool: store.spool_generation(),
-            restart_notices: store.restart_notice_stamp().ok()?,
             codex_ends,
         })
     }
