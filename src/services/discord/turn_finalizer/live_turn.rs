@@ -398,11 +398,11 @@ async fn announce(shared: &Arc<SharedData>, channel: u64) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::terminal_handler::native_supply::native_terminal::read_probe;
     use super::*;
-use crate::domain::provider::ProviderKind;
-use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_terminal::read_probe::after_next_read;
-use serde_json::json;
-use std::io::Write;
+    use crate::domain::provider::ProviderKind;
+    use serde_json::json;
+    use std::io::Write;
 
     const ROWS_WRITTEN_AT_FIRST: usize = 2;
 
@@ -601,7 +601,7 @@ use std::io::Write;
         let mut transcript = transcript("claude");
         transcript.append(b"{");
         let first = transcript.read(None);
-        let _again = after_next_read(|_| Err(std::io::Error::other("read again")));
+        let _again = read_probe::after_next_read(|_| Err(std::io::Error::other("read again")));
         for _ in 1..100 {
             assert_eq!(transcript.read(None).revision, first.revision);
         }

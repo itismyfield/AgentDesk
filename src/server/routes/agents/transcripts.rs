@@ -1,7 +1,8 @@
 use adk_discord::services::discord::session_runtime::known_thread_parent;
 use adk_runtime::services::transcript_view::{
-    TranscriptChannelSummary, TranscriptCursor, TranscriptEventsMode, TranscriptListOptions,
-    get_transcript_pg, list_transcript_channels_pg, list_transcripts_page_pg,
+    LiveTranscriptView, TranscriptChannelSummary, TranscriptCursor, TranscriptEventsMode,
+    TranscriptListOptions, get_transcript_pg, list_transcript_channels_pg,
+    list_transcripts_page_pg,
 };
 use axum::{
     Json,
@@ -18,7 +19,6 @@ use super::super::{etag, respond::require_db_pool};
 use crate::app_state::AppState;
 use crate::error::{AppError, AppResult};
 use crate::services::agents::{query::agent_exists_pg, serialization::AgentTranscriptsResponse};
-use crate::services::discord::health::HealthRegistry;
 use crate::services::provider::ProviderKind;
 use crate::services::session_forwarding::{
     self, ForwardCallerContext, ForwardResolution, encode_path_segment, forward_json_response,
@@ -178,6 +178,15 @@ pub struct LiveTranscriptQuery {
     after: Option<u64>,
 }
 
+pub trait LiveTurns: Send + Sync + 'static {
+    fn live_turns(
+        &self,
+        provider: &ProviderKind,
+        channel: u64,
+        after: Option<u64>,
+    ) -> impl Future<Output = (Vec<LiveTranscriptView>, Option<String>)> + Send;
+}
+
 fn forward_error((_, Json(body)): (StatusCode, Json<Value>)) -> String {
     (body["code"].as_str().unwrap_or("session_forward_failed")).to_owned()
 }
@@ -219,7 +228,7 @@ async fn session_node_turns(
 }
 
 pub async fn agent_live_transcripts(
-    State(state): State<AppState<HealthRegistry>>,
+    State(state): State<AppState<impl LiveTurns>>,
     Path(id): Path<String>,
     Query(params): Query<LiveTranscriptQuery>,
     headers: HeaderMap,
