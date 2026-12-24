@@ -871,10 +871,10 @@ host_parity:
   - feature_id: routines
     scope: 루틴이 만든 스레드의 유휴 세션 정리
     tmux: 일반 스레드의 호스트 동작을 따른다.
-    herdr: 루틴 입력을 적재한 실행과 정확한 hosted 세션 소유권을 확인한 경우만 유휴 정리 후보로 삼는다.
+    herdr: 정확한 hosted 세션 소유권을 확인하고, 1시간 유휴로 정리한다. 일반 스레드는 채널과 같은 유휴 한도로 정리하고 대화를 이어받는다.
     verdict: 다름
-    owner: '#8595 #8372: 정리 뒤 정상 입력으로 cold resume 및 맥락 유지를 실기 확인한다.'
-    evidence: '`src/db/dispatched_sessions/hosted_execution.rs` (ROUTINE_THREAD_PROVENANCE), `src/server/routes/dispatched_sessions_tests.rs` (Herdr 유휴 정리)'
+    owner: '#8595 #8372 #9469: 정리 뒤 정상 입력으로 cold resume 및 맥락 유지를 실기 확인한다.'
+    evidence: '`src/db/dispatched_sessions/hosted_execution.rs` (idle_cleanup_minutes_sql), `src/server/routes/dispatched_sessions_tests.rs` (Herdr 유휴 정리)'
   - feature_id: herdr-handoff
     scope: tmux→Herdr 넘김
     tmux: 기존 승인·resume 근거에 따라 목적 Herdr로 넘김

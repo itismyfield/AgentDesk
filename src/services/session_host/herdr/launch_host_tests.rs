@@ -43,6 +43,7 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
         ("current-token", 361, 361, "idle", false),
         ("agent-status", 361, 361, "working", false),
         ("agent-process", 361, 361, "idle", true),
+        ("process-unread", 361, 361, "idle", false),
         ("foreign", 361, 361, "idle", false),
         ("child-only", 361, 361, "idle", false),
         ("shared", 361, 361, "idle", false),
@@ -102,7 +103,9 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
             id
         };
         panes.push(json!({"pane_id": id, "workspace_id": workspace, "tab_id": id, "revision": 1, "agent_status": status}));
-        let foreground = if foreground {
+        let foreground = if id == "process-unread" {
+            Value::Null
+        } else if foreground {
             json!([{"pid": 11, "name": "codex"}])
         } else {
             json!([{"pid": 10}])
@@ -177,7 +180,7 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
     host.sweep_idle_workspaces(&sweep);
     assert_eq!(
         workspaces.lock().unwrap().len(),
-        12,
+        13,
         "dispatch protects the channel"
     );
 
@@ -200,14 +203,14 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
             "current-pane",
             "current-marker",
             "current-token",
-            "agent-status",
             "agent-process",
+            "process-unread",
             "foreign",
             "child-only",
             "shared"
         ]
     );
-    assert_eq!(incomplete, 12, "missing tabs must prevent closure");
+    assert_eq!(incomplete, 13, "missing tabs must prevent closure");
 }
 
 /// Each serving pid has its own start, so a replaced server never reads as the old one.

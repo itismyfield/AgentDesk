@@ -505,13 +505,35 @@ async fn one_hour_idle_candidates_select_only_bound_routine_threads_pg() {
 }
 
 #[test]
-fn herdr_idle_scan_retires_only_routine_created_threads_pg() {
+fn herdr_idle_scan_retires_routine_threads_after_one_hour_pg() {
     check_herdr_idle_scan(
         concat!(
             module_path!(),
-            "::herdr_idle_scan_retires_only_routine_created_threads_pg"
+            "::herdr_idle_scan_retires_routine_threads_after_one_hour_pg"
         ),
         IdleScanCase::RoutineThread,
+    );
+}
+
+#[test]
+fn herdr_idle_scan_retires_an_ordinary_thread_and_keeps_its_conversation_pg() {
+    check_herdr_idle_scan(
+        concat!(
+            module_path!(),
+            "::herdr_idle_scan_retires_an_ordinary_thread_and_keeps_its_conversation_pg"
+        ),
+        IdleScanCase::OrdinaryThread,
+    );
+}
+
+#[test]
+fn herdr_idle_scan_retires_a_session_with_background_rows_left_open_pg() {
+    check_herdr_idle_scan(
+        concat!(
+            module_path!(),
+            "::herdr_idle_scan_retires_a_session_with_background_rows_left_open_pg"
+        ),
+        IdleScanCase::LeftOpenBackgroundRow,
     );
 }
 
@@ -532,7 +554,14 @@ enum IdleScanCase {
     Unowned,
     Ended,
     RoutineThread,
+    OrdinaryThread,
+    LeftOpenBackgroundRow,
     Budget,
+    RepeatedRefusal,
+}
+
+pub(crate) fn scan_repeated_idle_refusal(name: &str) {
+    check_herdr_idle_scan(name, IdleScanCase::RepeatedRefusal);
 }
 
 fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
@@ -552,7 +581,11 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
-    let (channel_id, logical) = if case == IdleScanCase::RoutineThread {
+    let thread = matches!(
+        case,
+        IdleScanCase::RoutineThread | IdleScanCase::OrdinaryThread
+    );
+    let (channel_id, logical) = if thread {
         (
             1_234_567_891_234_567,
             "AgentDesk-claude-idle8128-t1234567891234567",
@@ -669,10 +702,20 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                 assert!(!supported().await);
             }
             std::fs::write(&marker, "herdr").unwrap();
-            if case == IdleScanCase::RoutineThread {
+            if thread {
                 sqlx::query("INSERT INTO agents (id, name) VALUES ('routine-owner', 'routine-owner')")
                     .execute(&pool).await.unwrap();
                 sqlx::query("UPDATE sessions SET agent_id = 'routine-owner', thread_channel_id = channel_id WHERE id = $1")
+                    .bind(id).execute(&pool).await.unwrap();
+            }
+            if case == IdleScanCase::LeftOpenBackgroundRow {
+                sqlx::query("UPDATE sessions SET active_children = 1 WHERE id = $1")
+                    .bind(id).execute(&pool).await.unwrap();
+                sqlx::query("INSERT INTO sessions (session_key, provider, status, parent_session_id, spawned_at) VALUES ($1, 'claude', 'turn_active', $2, NOW() - INTERVAL '20 days')")
+                    .bind(format!("{key}:child:lost")).bind(id).execute(&pool).await.unwrap();
+            }
+            if case == IdleScanCase::RoutineThread {
+                sqlx::query("UPDATE sessions SET last_heartbeat = NOW() - INTERVAL '2 hours' WHERE id = $1")
                     .bind(id).execute(&pool).await.unwrap();
                 assert!(!supported().await);
                 sqlx::query("INSERT INTO routines (id, agent_id, script_ref, name) VALUES ('fixture', 'routine-owner', 'script', 'test')")
@@ -700,10 +743,10 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
             }
             assert!(supported().await);
             let idle_minutes = if case == IdleScanCase::RoutineThread { 60 } else { 360 };
-            for (status, children, minutes) in [("turn_active", 0, 420), ("idle", 1, 420), ("idle", 0, idle_minutes - 1), ("idle", 0, idle_minutes)] {
-                sqlx::query("UPDATE sessions SET status = $2, active_children = $3, last_heartbeat = NOW() - $4 * INTERVAL '1 minute' WHERE id = $1")
-                    .bind(id).bind(status).bind(children).bind(f64::from(minutes)).execute(&pool).await.unwrap();
-                assert_eq!(supported().await, status == "idle" && children == 0 && minutes >= idle_minutes);
+            for (status, minutes) in [("turn_active", 420), ("idle", idle_minutes - 1), ("idle", idle_minutes)] {
+                sqlx::query("UPDATE sessions SET status = $2, last_heartbeat = NOW() - $3 * INTERVAL '1 minute' WHERE id = $1")
+                    .bind(id).bind(status).bind(f64::from(minutes)).execute(&pool).await.unwrap();
+                assert_eq!(supported().await, status == "idle" && minutes >= idle_minutes);
             }
             sqlx::query("UPDATE sessions SET status = 'turn_active' WHERE id = $1")
                 .bind(id).execute(&pool).await.unwrap();
@@ -764,7 +807,35 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
             };
             let preserved = || ("idle".to_owned(), "bound".to_owned(), SID.to_owned());
             match case {
-                IdleScanCase::RoutineThread | IdleScanCase::Budget => scan.set_hosted_port(Some(registry)),
+                IdleScanCase::RoutineThread | IdleScanCase::OrdinaryThread | IdleScanCase::LeftOpenBackgroundRow | IdleScanCase::Budget => scan.set_hosted_port(Some(registry)),
+                IdleScanCase::RepeatedRefusal => {
+                    scan.set_hosted_port(Some(registry));
+                    let mut recent = user.clone();
+                    recent["timestamp"] = json!(chrono::Utc::now());
+                    recent["uuid"] = json!("recent-input");
+                    std::fs::write(&path, format!("{user}\n{end}\n{recent}\n")).unwrap();
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    let next = "81280600000000000000000000000002";
+                    let mut launch = binding_context::execution_context("claude", NONCE).unwrap();
+                    launch.execution_nonce = next.into();
+                    let replacement = binding_context::PreparedIncarnation::create(launch).unwrap();
+                    rig.provider_seen_without_children(&replacement.path);
+                    std::fs::write(session_host::session_temp_path(logical, "spawn_nonce"), next).unwrap();
+                    crate::services::claude::herdr_turn::hold(next).unwrap();
+                    let rebound = idle_bound_execution(&rig, &owner, next);
+                    sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE id = $1")
+                        .bind(id).bind(wire(&rebound)).execute(&pool).await.unwrap();
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert!(tui_prompt_dedupe::clear_tmux_runtime_binding(logical));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    assert_eq!(closes(), 0);
+                    pool.close().await;
+                    db.drop().await;
+                    return;
+                }
                 IdleScanCase::Occupied => {
                     let (active, busy) = host_runtime::runtime(&pool).await;
                     host::allow_channels(&active, &[channel_id]).await;
@@ -885,7 +956,7 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
             crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
             assert_eq!(closes(), expected_closes);
             assert!(!supported().await);
-            if case == IdleScanCase::RoutineThread {
+            if thread {
                 use crate::db::dispatched_sessions::{
                     delete_stale_thread_cleanup_row_pg, hosted_execution::load_cleanup_row_pg,
                     load_stale_thread_cleanup_rows_pg,
@@ -899,7 +970,10 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                     .iter().any(|(candidate, retained)| candidate.id == id && *retained));
                 sqlx::query("UPDATE sessions SET last_heartbeat=NOW()-INTERVAL '7 days 1 second' WHERE id=$1")
                     .bind(id).execute(&pool).await.unwrap();
-                assert!(delete_stale_thread_cleanup_row_pg(&pool, &row).await.unwrap());
+                assert_eq!(
+                    delete_stale_thread_cleanup_row_pg(&pool, &row).await.unwrap(),
+                    case == IdleScanCase::RoutineThread
+                );
             }
             pool.close().await;
             db.drop().await;

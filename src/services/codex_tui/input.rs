@@ -8,12 +8,10 @@ pub use crate::services::tui_input::prompt_plan::{
 pub mod compact;
 mod composer_lock;
 pub mod submission;
-pub use submission::owned_prompt_plan;
-mod herdr_cancel;
 #[allow(unused_imports)]
 pub use composer_lock::try_with_composer_mutation_lock;
 pub(crate) use composer_lock::with_composer_mutation_lock;
-pub use herdr_cancel::herdr_stop_modal;
+pub use submission::owned_prompt_plan;
 
 pub const PROMPT_READY_CANCELLED_ERROR: &str = host_input::LEGACY_INPUT.cancelled();
 

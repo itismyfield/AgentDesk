@@ -189,12 +189,6 @@ pub(super) async fn stop_restarted(
             {
                 return Err(RestartedStop::Refused);
             }
-            if target
-                .capture_ansi(-160)
-                .is_some_and(|screen| crate::services::codex_tui::input::herdr_stop_modal(&screen))
-            {
-                return Err(RestartedStop::Refused);
-            }
             if matches!(target.provider_absent(), Ok(true)) {
                 return Err(RestartedStop::Idle);
             }
@@ -205,7 +199,7 @@ pub(super) async fn stop_restarted(
             if now.stopped(&nonce) {
                 return Err(RestartedStop::Idle);
             }
-            Ok(())
+            turn.unasked(&target).map_err(|_| RestartedStop::Refused)
         };
         let foreground = (provider == ProviderKind::Claude)
             .then(|| ForegroundEvidence::observe(&logical, path, Some(&nonce), Some(&binding)));
@@ -887,12 +881,7 @@ fn deliver(
                     if matches!(target.provider_absent(), Ok(true)) {
                         return Err(Idle);
                     }
-                    turn.recheck(nonce)?;
-                    if target.capture_ansi(-160).is_some_and(|screen| {
-                        crate::services::codex_tui::input::herdr_stop_modal(&screen)
-                    }) {
-                        return Err(Unobserved);
-                    }
+                    turn.recheck(target)?;
                 }
                 _ => return Err(NotAdmitted),
             }
@@ -911,13 +900,7 @@ fn deliver(
                 if let Some(action) = test_hooks::AFTER_CODEX_PIN.lock().unwrap().take() {
                     action();
                 }
-                if target.capture_ansi(-160).is_some_and(|screen| {
-                    crate::services::codex_tui::input::herdr_stop_modal(&screen)
-                }) {
-                    target.discard_pin();
-                    return Err(Unobserved);
-                }
-                if let Err(reason) = turn.recheck(nonce) {
+                if let Err(reason) = turn.recheck(target) {
                     target.discard_pin();
                     return Err(reason);
                 }

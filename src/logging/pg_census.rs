@@ -1,5 +1,3 @@
-//! Cumulative SQLx event counts across all pools. A simple-query batch is one event.
-
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
@@ -26,7 +24,6 @@ const QUERY_TARGET: &str = "sqlx::query";
 const ACQUIRE_TARGET: &str = "sqlx::pool::acquire";
 const MAX_FINGERPRINTS: usize = 4_096;
 const MAX_SUMMARY_BYTES: usize = 128;
-// Four minutes of history at the one-second sampling period.
 const MAX_SAMPLES: usize = 240;
 const SAMPLE_PERIOD: Duration = Duration::from_secs(1);
 
@@ -69,8 +66,6 @@ pub fn record_owner_refresh(
     }
 }
 
-/// Runs `work` while sampling the runtime pool on its own timer. Sampling never borrows a
-/// connection, so samples keep landing while `work` waits in acquire. SQLx 0.9 exposes no waiter count.
 pub async fn sampling_pool_while<T>(pool: &PgPool, work: impl Future<Output = T>) -> T {
     production().sample_while(pool, SAMPLE_PERIOD, work).await
 }
@@ -83,7 +78,6 @@ pub fn record_yield(pool: &PgPool, snapshot: PressureSnapshot) {
     production().record_yield(pool_key(pool), snapshot);
 }
 
-// Clones of one pool share its connect options; a separately opened pool does not.
 fn pool_key(pool: &PgPool) -> usize {
     Arc::as_ptr(&pool.connect_options()) as usize
 }
@@ -161,9 +155,7 @@ struct Counts {
     paths: HashMap<Arc<str>, PathCounts>,
     overflow_events: u64,
     owner_refresh: OwnerRefreshCounts,
-    // Live pg_path spans per path: callers that are waiting for or using a connection.
     open: HashMap<Arc<str>, u64>,
-    // Samples and the yield stack belong to this pool; health drops them for any other pool.
     sampled_pool: usize,
     samples: VecDeque<Value>,
     yielding: bool,
@@ -203,7 +195,6 @@ struct OwnerRefreshCounts {
 struct SqlCounts {
     summary: String,
     calls: u64,
-    // SQLx also reports no rows when a statement errors or is cancelled before its first row.
     zero_rows: u64,
     elapsed_us: u64,
 }
@@ -212,7 +203,6 @@ struct SqlCounts {
 struct PathCounts {
     statements: u64,
     acquires: u64,
-    // SQLx measures the complete successful acquire, including a ping or a new connection.
     acquire_wait_us: u64,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     outcomes: BTreeMap<&'static str, u64>,
@@ -239,7 +229,6 @@ impl Census {
                 meta.target() == path_context::PATH_TARGET && meta.name() == "pg_path"
                     || intake_timing::is_trace_span(meta)
             } else {
-                // SQLx probes its query target with enabled! before emitting the event.
                 matches!(meta.target(), QUERY_TARGET | ACQUIRE_TARGET)
             }
         }))
@@ -284,8 +273,6 @@ impl Census {
         let open = counts.open.iter().filter(|(_, open)| **open > 0);
         let mut open_paths: Vec<_> = open.map(|(path, &n)| (path.clone(), n)).collect();
         open_paths.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        // Caller attribution approximates from open pg_path spans, not from acquire state.
-        // Process-wide live caller paths, most open first.
         counts.last_yield = Some(json!({
             "sampled_at": Utc::now(),
             "size": snapshot.pool_size,
@@ -383,7 +370,6 @@ impl Visit for SqlxEventFields {
 }
 
 fn fingerprint(value: &str) -> u64 {
-    // Keep the same key across processes so window deltas can be combined across nodes.
     let hash = blake3::hash(value.as_bytes());
     let mut first = [0; 8];
     first.copy_from_slice(&hash.as_bytes()[..8]);
@@ -484,13 +470,11 @@ where
     }
 }
 
-/// Census reads for tests in crates that reach this module through `test-support`.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_access {
     use super::Census;
     use tracing_subscriber::layer::SubscriberExt as _;
 
-    /// Pool acquires by census path, for futures run under the returned dispatch.
     pub fn acquire_census() -> (tracing::Dispatch, impl Fn(&str) -> u64) {
         path_census(|row| row.acquires)
     }
@@ -509,7 +493,6 @@ pub mod test_access {
         (dispatch, counts)
     }
 
-    /// A pool whose acquires reach the census, as the service pool's do.
     pub async fn census_pool(url: &str, max_connections: u32) -> sqlx::PgPool {
         sqlx::postgres::PgPoolOptions::new()
             .max_connections(max_connections)
@@ -653,7 +636,6 @@ pub(crate) mod tests {
         assert!(!output.contains("sqlx::pool::acquire"), "{output}");
     }
 
-    // Health output contract: pool samples and the yield stack cover only the pool health reads.
     #[tokio::test(flavor = "current_thread")]
     async fn census_health_reports_runtime_pool_samples_and_yield_stack() {
         let census = Census::new(16);
@@ -704,7 +686,6 @@ pub(crate) mod tests {
         );
     }
 
-    // Pool sampling continues while the drain waits for a connection.
     #[tokio::test(flavor = "current_thread")]
     async fn census_samples_pool_while_drain_waits_for_a_connection() {
         let db = TestPostgresDb::create().await;
@@ -721,7 +702,6 @@ pub(crate) mod tests {
             samples.iter().filter(busy).count()
         };
         let held = pool.acquire().await.unwrap();
-        // Release only once the waiting drain has been sampled, not after a fixed delay.
         let release = async {
             while exhausted(&census) < 5 {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -738,7 +718,6 @@ pub(crate) mod tests {
         assert!(exhausted(&census) >= 5);
     }
 
-    // A gate yield whose burst clears before the next timer sample keeps last_yield.
     #[tokio::test(flavor = "current_thread")]
     async fn census_keeps_gate_yield_when_pool_frees_before_next_sample() {
         let db = TestPostgresDb::create().await;
@@ -758,7 +737,6 @@ pub(crate) mod tests {
         let burst = snap(&pool);
         assert!(burst.should_yield());
         census.record_yield(key, burst);
-        // Closing returns both slots synchronously; a plain drop returns them on a spawned task.
         for conn in held {
             conn.close().await.unwrap();
         }

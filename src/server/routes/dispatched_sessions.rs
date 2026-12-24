@@ -239,3 +239,6 @@ pub async fn resume_previous_session(
 #[cfg(all(test, unix))]
 #[path = "dispatched_sessions_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+pub(crate) use tests::scan_repeated_idle_refusal;

@@ -7,7 +7,7 @@
 
 
 기준 코드: `082c77aa4e06b81c76b614f55b8fed73ce01923f` (#8081 B1 리뷰 CLEAN head, main 미착지).
-이 문서의 호출자 표와 이관 계획은 d3 당시 기준이다. #9791에서 사람 초안 판정과 보류를 제거했다. #8081 조각 1 이후 Herdr의 `/stop`은 현재 소유 실행의 열린 rollout과 같은 턴의 Stop 훅·후속 활동 증거로 판정한다. `codex_tui/input/herdr_cancel.rs`의 `herdr_stop_modal`은 관측된 모달만 보호한다. 활성 화면 표시나 화면 판독 성공은 필요하지 않다. 최신 코드 대응과 모델 결과는 [Codex stop 보고서](statecharts/input-single-path/codex-readiness.report.md#8081-piece-1-owned-codex-stop-not-screen-activity)를 따른다.
+이 문서의 호출자 표와 이관 계획은 d3 당시 기준이다. #9791에서 사람 초안 판정과 보류를 제거했다. #8081 조각 1 이후 Herdr의 `/stop`은 현재 소유 실행의 열린 rollout과 같은 턴의 Stop 훅·후속 활동 증거로 판정한다. 승인 대기는 `codex_tui/signal.rs`의 `awaits_answer`가 창 제목과 `PermissionRequest` 훅으로 판정한다. 화면은 읽지 않는다. 최신 코드 대응과 모델 결과는 [Codex stop 보고서](statecharts/input-single-path/codex-readiness.report.md#8081-piece-1-owned-codex-stop-not-screen-activity)를 따른다.
 #8081 입력 조각 이후 Codex 입력은 화면을 읽지 않는다. 새 세션의 첫 글은 창 제목이 나올 때까지 기다리고, 떠 있는 세션에는 바로 넣으며, 승인 창 동안만 창 제목과 `PermissionRequest` 훅으로 보류한다(`src/services/codex_tui/signal.rs`). 아래 표에서 화면을 판독하던 함수는 모두 삭제됐다. 현재 규칙과 모델은 [Codex 입력 신호 보고서](statecharts/input-single-path/codex-input-signal.report.md)를 따른다.
 
 d3까지는 설계·모델만 다뤘다. 구현은 5절의 조각 순서로 들어가고, 조각 A가 확인한 사실은 **A1** 표시로 적었다.
@@ -270,7 +270,7 @@ d2는 2번으로만 풀었다. 그러면 사람 턴이 이름 없는 종료로 �
 ### /stop (herdr)
 
 - #8081 조각 1의 현재 진행 중 조건: 현재 소유 실행의 source, 살아 있는 provider와 Cancel pin, `CodexStopTurnIdentity`가 읽는 이름 있는 자기 턴 Open. `readiness::stop_hook_matches`가 같은 턴의 Stop 훅 뒤 후속 활동이 없는 경우 키를 막는다. 다른 턴의 훅은 막지 않는다. 재시작 뒤에도 같은 규칙을 쓰되 턴 시작 시각이 현재 실행의 `created_at`보다 이르거나 없으면 거절한다.
-- d3에서는 [모달·사람 초안 veto](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input/herdr_cancel.rs#L15-L17)를 남기기로 했다. #9791에서 사람 초안 veto를 제거했고, #8081 조각 1에서 활성 표시 요구도 삭제했다. 현재 `herdr_stop_modal`은 실제로 판독된 모달만 거절 근거로 쓰고 화면 판독 실패나 좁은 화면을 거절 근거로 쓰지 않는다.
+- d3에서는 [모달·사람 초안 veto](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input/herdr_cancel.rs#L15-L17)를 남기기로 했다. #9791에서 사람 초안 veto를 제거했고, #8081 조각 1에서 활성 표시 요구도 삭제했다. 그 뒤 #8081에서 `herdr_stop_modal`도 지웠고, 승인 대기는 `signal::awaits_answer`로 판정한다.
 - 일반 stop에서 rollout을 읽지 못하거나 Stop 훅/모달 때문에 중단할 수 없으면 `Unobserved`로 답하고 `late_stop`을 예약해 같은 토큰의 후속 기록에서 재판정한다. 완료가 증명되면 키 없이 `Idle`이다. 재시작 복구의 Stop 훅 판정은 키 없이 `Idle`로 끝내며 이 live 재시도 경로와 구별한다.
 - 잔여: 종료 기록이 아직 안 쓰였고 Stop 훅도 없는 창에서는 유휴 composer에 Esc 한 번이 갈 수 있다(`CodexStopAfterLateNoHook`). 일반 `deliver`와 `stop_restarted`의 pin 뒤 source·열린 자기 턴·Stop 훅·모달 재확인이 이 창을 줄이지만 없애지 못한다. 화면 판독도 스피너가 사라지기 전 같은 창을 가진다.
 
@@ -511,3 +511,5 @@ marker 정의를 바꿀 때 영향을 받는 소비자(1.6의 전수에서 "판�
 - 단계 4는 600초를 기다린다. 그동안 입력은 사유가 붙은 보류로 남는다.
 - dcserver 재시작은 메모리의 Stop·UserPromptSubmit 훅 증거를 지운다. 그 뒤에는 단계 3·4에 기댄다(`CodexReadyAfterRestart`는 busy 경로가 있어 GREEN이고, 없으면 R1이다).
 - 부팅 직후에는 묶인 source가 없어 첫 입력(herdr)에 축소된 화면 확인이 남는다. Codex가 부팅 시점 훅을 내는 버전이 확인되면 그 훅으로 바꾼다.
+
+<!-- doc-path-refs: removed herdr_cancel.rs input/herdr_cancel.rs -->

@@ -3,6 +3,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
+use crate::services::session_host::HerdrTarget;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HerdrNotSent {
@@ -145,11 +146,17 @@ impl CodexStopTurnIdentity {
         )
     }
 
-    pub(super) fn recheck(&self, nonce: &str) -> Result<(), HerdrNotSent> {
-        if self.current()?.stopped(nonce) {
-            Err(HerdrNotSent::Unobserved)
-        } else {
-            Ok(())
+    pub(super) fn recheck(&self, target: &HerdrTarget) -> Result<(), HerdrNotSent> {
+        if self.current()?.stopped(target.execution_nonce()) {
+            return Err(HerdrNotSent::Unobserved);
+        }
+        self.unasked(target)
+    }
+
+    pub(super) fn unasked(&self, target: &HerdrTarget) -> Result<(), HerdrNotSent> {
+        match crate::services::codex_tui::signal::awaits_answer(target, &self.path) {
+            Ok(false) => Ok(()),
+            Ok(true) | Err(_) => Err(HerdrNotSent::Unobserved),
         }
     }
 
