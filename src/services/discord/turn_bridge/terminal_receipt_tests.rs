@@ -191,7 +191,7 @@ async fn run_with(
         }],
         Ending::ProviderError => vec![StreamMessage::Error {
             message: "provider exited".into(),
-            stdout: String::new(),
+            recorded_limit: None,
             stderr: String::new(),
             exit_code: Some(1),
         }],

@@ -5,40 +5,37 @@ use super::provider_error_presentation::{ProviderErrorPresentation, provider_err
 use crate::services::provider::ProviderKind;
 use chrono::{DateTime, Utc};
 
-pub(super) struct ProviderErrorArmResolution {
-    pub(super) presentation: ProviderErrorPresentation,
-    pub(super) tui_error_classification: TuiErrorClassification,
-}
-
 pub(super) fn resolve_tui_error(
     provider: &ProviderKind,
     message: &str,
+    recorded_limit: Option<bool>,
     stderr: &str,
     fallback: impl FnOnce() -> Option<DateTime<Utc>>,
-) -> ProviderErrorArmResolution {
-    ProviderErrorArmResolution {
-        presentation: provider_error_presentation(
+) -> (ProviderErrorPresentation, TuiErrorClassification) {
+    (
+        provider_error_presentation(
             provider.display_name(),
             message,
             stderr,
+            recorded_limit,
             Utc::now(),
             fallback,
         ),
         // Classify the raw message before presentation folds `Error:` into a
         // spoiler. Finalization must not infer lifecycle behavior from UI text.
-        tui_error_classification: classify_raw_tui_error(provider, message),
-    }
+        classify_raw_tui_error(provider, message),
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ProviderErrorArmResolution, ProviderErrorPresentation, ProviderKind};
+    use super::{ProviderErrorPresentation, ProviderKind, TuiErrorClassification};
     fn resolve_tui_error(
         provider: &ProviderKind,
         message: &str,
         stderr: &str,
-    ) -> ProviderErrorArmResolution {
-        super::resolve_tui_error(provider, message, stderr, || None)
+    ) -> (ProviderErrorPresentation, TuiErrorClassification) {
+        super::resolve_tui_error(provider, message, None, stderr, || None)
     }
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::discord::turn_bridge::streaming_edit_text::{
@@ -50,7 +47,7 @@ mod tests {
     #[test]
     fn folded_readiness_timeout_from_error_arm_is_requeued_and_skips_quiescence() {
         let provider = ProviderKind::Claude;
-        let resolution = resolve_tui_error(
+        let (presentation, classification) = resolve_tui_error(
             &provider,
             concat!(
                 "timeout waiting for claude tui follow-up prompt input readiness after 45s; ",
@@ -60,7 +57,7 @@ mod tests {
             ),
             "",
         );
-        let ProviderErrorPresentation::Failure(full_response) = resolution.presentation else {
+        let ProviderErrorPresentation::Failure(full_response) = presentation else {
             panic!("readiness timeout must remain an ordinary provider failure");
         };
 
@@ -74,7 +71,7 @@ mod tests {
             &provider,
             Some(RuntimeHandoffKind::ClaudeTui),
             &full_response,
-            resolution.tui_error_classification,
+            classification,
         );
         assert!(claude_tui_followup_requeue_streaming_aware(
             requeue_candidate,
@@ -83,13 +80,13 @@ mod tests {
         assert!(bridge_claude_tui_followup_busy_readiness_timeout(
             &provider,
             Some(RuntimeHandoffKind::ClaudeTui),
-            resolution.tui_error_classification,
+            classification,
         ));
         assert!(
             !bridge_claude_tui_followup_busy_readiness_timeout(
                 &provider,
                 Some(RuntimeHandoffKind::CodexTui),
-                resolution.tui_error_classification,
+                classification,
             ),
             "only a hosted Claude TUI follow-up may bypass the resume heuristic"
         );
@@ -102,7 +99,7 @@ mod tests {
                     "timeout waiting for claude tui follow-up prompt input readiness after 45s; reason=prompt_marker_not_detected; previous_tui_turn_still_running=false",
                     "",
                 )
-                .tui_error_classification,
+                .1,
             ),
             "a timeout without an active previous turn must not suppress native resume recovery"
         );
@@ -120,7 +117,7 @@ mod tests {
     #[test]
     fn readiness_timeout_idle_at_prompt_marker_preserves_live_session() {
         let provider = ProviderKind::Claude;
-        let resolution = resolve_tui_error(
+        let (presentation, classification) = resolve_tui_error(
             &provider,
             concat!(
                 "timeout waiting for claude tui follow-up prompt input readiness after 45s; ",
@@ -134,7 +131,7 @@ mod tests {
             bridge_claude_tui_followup_busy_readiness_timeout(
                 &provider,
                 Some(RuntimeHandoffKind::ClaudeTui),
-                resolution.tui_error_classification,
+                classification,
             ),
             "an idle-at-prompt readiness timeout (marker detected) proves the resumed \
              session is alive and must be preserved from the fresh-session fallback"
@@ -142,14 +139,14 @@ mod tests {
         // The follow-up input never confirmed, so it is still requeued like any
         // other readiness timeout — preservation only blocks the destructive
         // fresh-session retry, it does not swallow the pending follow-up.
-        let ProviderErrorPresentation::Failure(full_response) = resolution.presentation else {
+        let ProviderErrorPresentation::Failure(full_response) = presentation else {
             panic!("readiness timeout must remain an ordinary provider failure");
         };
         assert!(bridge_claude_tui_followup_requeue_prompt_error(
             &provider,
             Some(RuntimeHandoffKind::ClaudeTui),
             &full_response,
-            resolution.tui_error_classification,
+            classification,
         ));
     }
 }

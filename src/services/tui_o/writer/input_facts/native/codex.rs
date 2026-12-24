@@ -6,6 +6,7 @@ type Range = (u64, u64);
 
 #[derive(Default)]
 pub(super) struct Rollout {
+    pub(super) closed_through: u64,
     parent: bool,
     open: Option<String>,
     runs: BTreeMap<String, RunRecords>,
@@ -25,13 +26,17 @@ struct RunRecords {
     failed: bool,
 }
 
-fn digest(parts: &Value) -> Option<String> {
+pub(super) fn message_text(parts: &Value) -> Option<String> {
     let texts = parts
         .as_array()?
         .iter()
         .filter_map(|p| p["text"].as_str())
         .collect::<Vec<_>>();
-    (!texts.is_empty()).then(|| format!("{:x}", Sha256::digest(texts.join("\n"))))
+    (!texts.is_empty()).then(|| texts.join("\n"))
+}
+
+fn digest(parts: &Value) -> Option<String> {
+    message_text(parts).map(|text| format!("{:x}", Sha256::digest(text)))
 }
 
 impl Rollout {
@@ -123,6 +128,7 @@ impl Rollout {
                         p["status"].as_str(),
                         Some("failed" | "cancelled" | "aborted")
                     );
+                self.closed_through = range.1;
                 run.end = Some((
                     range,
                     if success {

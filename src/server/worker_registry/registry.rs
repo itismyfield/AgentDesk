@@ -105,6 +105,14 @@ impl SupervisedWorkerRegistry {
         Ok(batch_buffer)
     }
 
+    fn require_pg_pool(&self, spec: WorkerSpec, reason: &str) -> Option<Arc<PgPool>> {
+        let pool = self.pg_pool.clone();
+        if pool.is_none() {
+            self.log_skip(spec, reason);
+        }
+        pool
+    }
+
     pub(super) fn start_worker(
         &mut self,
         spec: WorkerSpec,
@@ -121,24 +129,15 @@ impl SupervisedWorkerRegistry {
                 let sync_interval = self.config.github.sync_interval_minutes;
                 if sync_interval == 0 {
                     self.log_skip(spec, "github.sync_interval_minutes <= 0");
-                    return Ok(None);
+                } else if let Some(pool) = self.require_pg_pool(spec, "postgres pool unavailable") {
+                    self.register_tokio(spec, move || {
+                        super::super::github_sync::github_sync_loop(pool.clone(), sync_interval)
+                    });
                 }
-                let Some(sync_pg_pool) = self.pg_pool.clone() else {
-                    self.log_skip(spec, "postgres pool unavailable");
-                    return Ok(None);
-                };
-                self.register_leader_tokio(spec, move || {
-                    let sync_pg_pool = sync_pg_pool.clone();
-                    async move {
-                        super::super::github_sync::github_sync_loop(sync_pg_pool, sync_interval)
-                            .await;
-                    }
-                });
-                Ok(None)
             }
             ServerWorkerId::PolicyTick => {
-                let Some(tick_pg_pool) = self.pg_pool.clone() else {
-                    self.log_skip(spec, "postgres pool unavailable");
+                let Some(tick_pg_pool) = self.require_pg_pool(spec, "postgres pool unavailable")
+                else {
                     return Ok(None);
                 };
                 let tick_config = Arc::new(self.config.clone());
@@ -195,107 +194,82 @@ impl SupervisedWorkerRegistry {
                         });
                     }
                 })?;
-                Ok(None)
             }
             ServerWorkerId::RateLimitSync => {
-                let Some(rate_limit_pg_pool) = self.pg_pool.clone() else {
-                    self.log_skip(spec, "postgres pool unavailable");
-                    return Ok(None);
-                };
-                self.register_leader_tokio(spec, move || {
-                    let rate_limit_pg_pool = rate_limit_pg_pool.clone();
-                    async move {
-                        super::super::rate_limit_sync::rate_limit_sync_loop(rate_limit_pg_pool)
-                            .await;
-                    }
-                });
-                Ok(None)
+                if let Some(pool) = self.require_pg_pool(spec, "postgres pool unavailable") {
+                    self.register_tokio(spec, move || {
+                        super::super::rate_limit_sync::rate_limit_sync_loop(pool.clone())
+                    });
+                }
             }
             ServerWorkerId::MaintenanceScheduler | ServerWorkerId::LocalMaintenance => {
-                let Some(maintenance_pg_pool) = self.pg_pool.clone() else {
-                    self.log_skip(spec, "postgres pool unavailable");
-                    return Ok(None);
-                };
-                let prompt_manifest_retention = self.config.prompt_manifest_retention.clone();
-                #[cfg(unix)]
-                let (shutdown, transcript_context) =
-                    (self.shutdown.clone(), self.transcript_context);
-                let run = move || {
-                    let maintenance_pool = maintenance_pg_pool.clone();
-                    let scheduler = super::super::maintenance::scheduler_loop(
-                        maintenance_pool.clone(),
-                        prompt_manifest_retention.clone(),
-                        spec.execution_scope,
-                    );
+                if let Some(maintenance_pg_pool) =
+                    self.require_pg_pool(spec, "postgres pool unavailable")
+                {
+                    let prompt_manifest_retention = self.config.prompt_manifest_retention.clone();
                     #[cfg(unix)]
-                    let shutdown = shutdown.clone();
-                    async move {
+                    let (shutdown, transcript_context) =
+                        (self.shutdown.clone(), self.transcript_context);
+                    self.register_tokio(spec, move || {
+                        let maintenance_pool = maintenance_pg_pool.clone();
+                        let scheduler = super::super::maintenance::scheduler_loop(
+                            maintenance_pool.clone(),
+                            prompt_manifest_retention.clone(),
+                            spec.execution_scope,
+                        );
                         #[cfg(unix)]
-                        if spec.execution_scope == WorkerExecutionScope::WorkerLocal {
-                            tokio::select! {
-                                () = scheduler => {},
-                                () = transcript_cleanup::run(maintenance_pool, shutdown, transcript_context, protected_transcript_ids, crate::services::process::recorded_group_gone) => {},
+                        let shutdown = shutdown.clone();
+                        async move {
+                            #[cfg(unix)]
+                            if spec.execution_scope == WorkerExecutionScope::WorkerLocal {
+                                tokio::select! {
+                                    () = scheduler => {},
+                                    () = transcript_cleanup::run(maintenance_pool, shutdown, transcript_context, protected_transcript_ids, crate::services::process::recorded_group_gone) => {},
+                                }
+                                return;
                             }
-                            return;
+                            scheduler.await;
                         }
-                        scheduler.await;
-                    }
-                };
-                match spec.execution_scope {
-                    WorkerExecutionScope::LeaderOnly => self.register_leader_tokio(spec, run),
-                    WorkerExecutionScope::WorkerLocal => self.register_tokio(spec, run),
+                    });
                 }
-                Ok(None)
             }
             ServerWorkerId::MessageOutbox => {
-                let Some(outbox_pg_pool) = self.pg_pool.clone() else {
-                    self.log_skip(spec, "postgres pool unavailable");
-                    return Ok(None);
-                };
-                let outbox_health_registry = self.health_registry.clone();
-                self.register_leader_tokio(spec, move || {
-                    let outbox_pg_pool = outbox_pg_pool.clone();
-                    let outbox_health_registry = outbox_health_registry.clone();
-                    async move {
-                        super::super::message_outbox_loop(outbox_pg_pool, outbox_health_registry)
-                            .await;
-                    }
-                });
-                Ok(None)
+                if let Some(pool) = self.require_pg_pool(spec, "postgres pool unavailable") {
+                    let health_registry = self.health_registry.clone();
+                    self.register_tokio(spec, move || {
+                        super::super::message_outbox_loop(pool.clone(), health_registry.clone())
+                    });
+                }
             }
             ServerWorkerId::RemoteAgentMailbox => {
-                let Some(pool) = self
+                if let Some(pool) = self
                     .pg_pool
                     .clone()
                     .filter(|_| crate::config::remote_agents::has_work())
-                else {
+                {
+                    self.register_tokio(spec, move || {
+                        adk_runtime::services::remote_agent_mailbox::run(pool.clone())
+                    });
+                } else {
                     self.log_skip(spec, "remote mailbox disabled");
-                    return Ok(None);
-                };
-                self.register_tokio(spec, move || {
-                    adk_runtime::services::remote_agent_mailbox::run(pool.clone())
-                });
-                Ok(None)
+                }
             }
             ServerWorkerId::DelegationResultCards => {
-                let Some(pool) = self.pg_pool.clone() else {
-                    self.log_skip(spec, "postgres pool unavailable");
-                    return Ok(None);
-                };
-                let waker = self.health_registry.clone();
-                self.register_leader_tokio(spec, move || {
-                    use crate::services::discord::pg_wakeup::{self, Topic};
+                if let Some(pool) = self.require_pg_pool(spec, "postgres pool unavailable") {
+                    let waker = self.health_registry.clone();
+                    self.register_tokio(spec, move || {
+                        use crate::services::discord::pg_wakeup::{self, Topic};
 
-                    let wakeups =
-                        pg_wakeup::subscribe(&pool, Topic::DelegationResult).into_stream();
-                    crate::services::agents::delegation::result_card_loop_with_wakeup(
-                        pool.as_ref().clone(),
-                        waker.clone().map(|registry| registry as _),
-                        wakeups,
-                        pg_wakeup::FALLBACK,
-                    )
-                });
-                Ok(None)
+                        let wakeups =
+                            pg_wakeup::subscribe(&pool, Topic::DelegationResult).into_stream();
+                        crate::services::agents::delegation::result_card_loop_with_wakeup(
+                            pool.as_ref().clone(),
+                            waker.clone().map(|registry| registry as _),
+                            wakeups,
+                            pg_wakeup::FALLBACK,
+                        )
+                    });
+                }
             }
             ServerWorkerId::WsBatchFlusher => {
                 let tx = broadcast_tx.ok_or_else(|| {
@@ -309,7 +283,7 @@ impl SupervisedWorkerRegistry {
                     spec,
                     _handle: WorkerHandle::SpawnHelper,
                 });
-                Ok(Some(buffer))
+                return Ok(Some(buffer));
             }
             ServerWorkerId::RoutineRuntime | ServerWorkerId::RoutineExecution => {
                 if !self.config.routines.enabled {
@@ -323,11 +297,10 @@ impl SupervisedWorkerRegistry {
                         return Ok(None);
                     }
                 };
-                let Some(routine_pg_pool) = self.pg_pool.clone() else {
-                    self.log_skip(
-                        spec,
-                        "postgres pool unavailable; routines require postgresql",
-                    );
+                let Some(pool) = self.require_pg_pool(
+                    spec,
+                    "postgres pool unavailable; routines require postgresql",
+                ) else {
                     return Ok(None);
                 };
                 let routines_config = self.config.routines.clone();
@@ -335,9 +308,9 @@ impl SupervisedWorkerRegistry {
                 let cluster = self.cluster_runtime.clone();
                 use super::super::routine_runtime::{routine_execution_loop, routine_upkeep_loop};
                 if spec.id == ServerWorkerId::RoutineRuntime {
-                    self.register_leader_tokio(spec, move || {
+                    self.register_tokio(spec, move || {
                         routine_upkeep_loop(
-                            routine_pg_pool.clone(),
+                            pool.clone(),
                             routine_health_registry.clone(),
                             routines_config.clone(),
                             tick_secs,
@@ -346,7 +319,7 @@ impl SupervisedWorkerRegistry {
                 } else {
                     self.register_tokio(spec, move || {
                         routine_execution_loop(
-                            routine_pg_pool.clone(),
+                            pool.clone(),
                             routine_health_registry.clone(),
                             routines_config.clone(),
                             tick_secs,
@@ -354,7 +327,6 @@ impl SupervisedWorkerRegistry {
                         )
                     });
                 }
-                Ok(None)
             }
             ServerWorkerId::ProjectPlanner | ServerWorkerId::ProjectRunner => {
                 use crate::services::discord::{decisions, pg_wakeup};
@@ -362,16 +334,16 @@ impl SupervisedWorkerRegistry {
                 use crate::services::project_engine::{Engine, tool::Runner};
                 use crate::services::routines::discord_port::RoutineBotHttpPort;
 
-                let Some(pool) = self.pg_pool.as_deref().cloned() else {
-                    self.log_skip(spec, "postgres pool unavailable");
+                let Some(pool) = self.require_pg_pool(spec, "postgres pool unavailable") else {
                     return Ok(None);
                 };
+                let pool = (*pool).clone();
                 let woken = |pool: &PgPool| {
                     pg_wakeup::subscribe(pool, pg_wakeup::Topic::ProjectEngine).into_stream()
                 };
                 if spec.id == ServerWorkerId::ProjectPlanner {
                     let registry = self.health_registry.clone();
-                    self.register_leader_tokio(spec, move || {
+                    self.register_tokio(spec, move || {
                         let asking = pool.clone();
                         let engine = Engine {
                             pool: pool.clone(),
@@ -385,27 +357,27 @@ impl SupervisedWorkerRegistry {
                         };
                         planner_loop(engine, woken(&pool), pg_wakeup::FALLBACK)
                     });
-                    return Ok(None);
+                } else {
+                    let Some(root) = crate::config::runtime_root() else {
+                        self.log_skip(spec, "runtime root unavailable");
+                        return Ok(None);
+                    };
+                    let runner = Arc::new(Runner {
+                        pool,
+                        node: self.cluster_runtime.instance_id().to_owned(),
+                        dir: root.join("project-runs"),
+                        api: self.config.server.local_base_url(),
+                        cancelled: Default::default(),
+                        called: Default::default(),
+                    });
+                    self.register_tokio(spec, move || {
+                        let wakeups = woken(&runner.pool);
+                        runner_loop(runner.clone(), wakeups, pg_wakeup::FALLBACK)
+                    });
                 }
-                let Some(root) = crate::config::runtime_root() else {
-                    self.log_skip(spec, "runtime root unavailable");
-                    return Ok(None);
-                };
-                let runner = Arc::new(Runner {
-                    pool,
-                    node: self.cluster_runtime.instance_id().to_owned(),
-                    dir: root.join("project-runs"),
-                    api: self.config.server.local_base_url(),
-                    cancelled: Default::default(),
-                    called: Default::default(),
-                });
-                self.register_tokio(spec, move || {
-                    let wakeups = woken(&runner.pool);
-                    runner_loop(runner.clone(), wakeups, pg_wakeup::FALLBACK)
-                });
-                Ok(None)
             }
         }
+        Ok(None)
     }
 
     pub(super) fn register_tokio<MakeFuture, Fut>(
@@ -416,41 +388,27 @@ impl SupervisedWorkerRegistry {
         MakeFuture: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        let future = super::super::worker_recovery::supervise_worker_local(
-            spec,
-            self.shutdown.clone(),
-            make_future,
-            move |reason, expected_shutdown| {
-                record_worker_local_terminal_signal(spec, reason, expected_shutdown);
-            },
-        );
+        let handle = match spec.execution_scope {
+            WorkerExecutionScope::LeaderOnly => tokio::spawn(Self::supervise_leader_tokio_worker(
+                spec,
+                self.cluster_runtime.clone(),
+                self.shutdown.clone(),
+                make_future,
+            )),
+            WorkerExecutionScope::WorkerLocal => {
+                tokio::spawn(super::super::worker_recovery::supervise_worker_local(
+                    spec,
+                    self.shutdown.clone(),
+                    make_future,
+                    move |reason, expected_shutdown| {
+                        record_worker_local_terminal_signal(spec, reason, expected_shutdown);
+                    },
+                ))
+            }
+        };
         self.running.push(RunningWorker {
             spec,
-            _handle: WorkerHandle::Tokio {
-                _handle: tokio::spawn(future),
-            },
-        });
-    }
-
-    pub(super) fn register_leader_tokio<MakeFuture, Fut>(
-        &mut self,
-        spec: WorkerSpec,
-        make_future: MakeFuture,
-    ) where
-        MakeFuture: Fn() -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = ()> + Send + 'static,
-    {
-        let future = Self::supervise_leader_tokio_worker(
-            spec,
-            self.cluster_runtime.clone(),
-            self.shutdown.clone(),
-            make_future,
-        );
-        self.running.push(RunningWorker {
-            spec,
-            _handle: WorkerHandle::Tokio {
-                _handle: tokio::spawn(future),
-            },
+            _handle: WorkerHandle::Tokio { _handle: handle },
         });
     }
 
