@@ -1,27 +1,3 @@
-//! #3561 — operator monitor for relay-loss signals.
-//!
-//! The internal `relay_health` machinery (RelayHealthSnapshot, relay_recovery)
-//! exists for *recovery*, but there was no operator-facing signal when the
-//! relay-loss invariant signals spike — outages were only discovered after the
-//! fact by grepping logs. This job aggregates the restart-safe
-//! `observability_events` stream (the durable mirror of the relay root-cause
-//! counters + offset invariant violations) over a 1-hour window and reports
-//! every signal that crosses its threshold.
-//!
-//! Design notes (see #3561, #5993):
-//!   * Source of truth is the persistent `observability_events` table, NOT the
-//!     in-memory atomics — atomics reset to 0 on every process restart and are
-//!     per-provider scoped, which breaks delta bookkeeping across deploys.
-//!   * Driven by the hourly leader `MaintenanceJob` scheduler (PG pool in
-//!     hand), the same proven scheduler harness the aggregation rollup uses —
-//!     not the per-provider stall watchdog (hot path, single-provider scope).
-//!   * #5993 retired the Discord human-alert channel. Production never set
-//!     it, so every report was discarded without a trace. A crossing is now a
-//!     WARN line plus a durable `relay_signal_threshold_crossed` observability
-//!     event, and an idle-cleanup preservation is a WARN line plus an
-//!     `idle_cleanup_preserved` event. Neither depends on operator
-//!     configuration, so neither can be silently dropped.
-
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -34,22 +10,13 @@ use super::{
     RelaySignal,
 };
 
-/// `observability_events.event_type` for one signal over its hourly threshold.
-/// `status` carries the signal key.
 pub(super) const RELAY_SIGNAL_THRESHOLD_EVENT_TYPE: &str = "relay_signal_threshold_crossed";
 
-/// `observability_events.event_type` for an idle cleanup that kept a session it
-/// could not prove idle. `status` carries the preserve reason.
 pub(super) const IDLE_CLEANUP_PRESERVED_EVENT_TYPE: &str = "idle_cleanup_preserved";
 
 const IDLE_CLEANUP_PRESERVED_WARN_INTERVAL: Duration =
     Duration::from_secs(RELAY_SIGNAL_REPEAT_WARN_SECS);
 
-/// Read the operator threshold override from kv_meta (mirrored from
-/// `config.kanban.relay_alert_threshold` by `services::settings`). A non-numeric
-/// or absent value yields `None`, so each signal falls back to its conservative
-/// built-in default. Defensive parse: legacy/operator-written junk never breaks
-/// the job — it just means "use the defaults".
 async fn relay_alert_threshold_override_pg(pool: &PgPool) -> Result<Option<u32>> {
     let value = sqlx::query_scalar::<_, String>(
         "SELECT value
@@ -65,10 +32,6 @@ async fn relay_alert_threshold_override_pg(pool: &PgPool) -> Result<Option<u32>>
     Ok(value.and_then(|raw| raw.trim().parse::<u32>().ok()))
 }
 
-/// Effective threshold for `signal`: the operator override when present, else
-/// the conservative built-in default. A `0` override is ignored (treated as
-/// "use default") so a misconfigured `relay_alert_threshold = 0` cannot turn
-/// every window into a warn storm.
 pub(super) fn effective_threshold(signal: &RelaySignal, override_threshold: Option<u32>) -> u32 {
     match override_threshold {
         Some(value) if value > 0 => value,
@@ -76,9 +39,6 @@ pub(super) fn effective_threshold(signal: &RelaySignal, override_threshold: Opti
     }
 }
 
-/// Count the rows for one signal inside the trailing 1-hour window. Uses the
-/// indexed `created_at` column plus the `event_type` / `status` filters.
-/// Debug invariant rows are diagnostic. Rows predating severity still count.
 async fn count_signal_last_hour_pg(pool: &PgPool, signal: &RelaySignal) -> Result<i64> {
     let count = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*)::bigint
@@ -109,10 +69,6 @@ pub(super) fn relay_signal_threshold_summary(
     )
 }
 
-/// #3561 entry point: evaluate every relay-loss signal over the trailing hour
-/// and report each breached one. Returns the number of signals over their
-/// threshold this cycle. Never panics; an individual signal's query failure
-/// surfaces as the job error so the scheduler records it.
 pub async fn report_relay_signal_threshold_crossings_pg(pool: &PgPool) -> Result<u64> {
     let override_threshold = relay_alert_threshold_override_pg(pool).await?;
     let mut counts = Vec::with_capacity(RELAY_SIGNAL_DEFINITIONS.len());
@@ -122,8 +78,6 @@ pub async fn report_relay_signal_threshold_crossings_pg(pool: &PgPool) -> Result
     Ok(report_threshold_crossings(&counts, override_threshold))
 }
 
-/// Report every signal whose hourly count reached its threshold as a WARN line
-/// plus a `relay_signal_threshold_crossed` event.
 fn report_threshold_crossings(
     counts: &[(&RelaySignal, i64)],
     override_threshold: Option<u32>,
@@ -177,14 +131,8 @@ pub(super) fn idle_cleanup_preserved_summary(
     )
 }
 
-/// When the last idle-cleanup WARN went out, and how many preservations were
-/// recorded as events only since. One global slot, no per-session state: the
-/// 5-minute idle-kill tick can re-preserve any number of sessions, but the log
-/// gets at most one line per interval. Events are the full record.
 static PRESERVED_WARN: Mutex<(Option<Instant>, u64)> = Mutex::new((None, 0));
 
-/// #5993: idle cleanup kept a session it could not prove idle. Always records an
-/// `idle_cleanup_preserved` event; warns at most once per interval process-wide.
 pub fn record_idle_cleanup_preserved(
     session_key: &str,
     channel: &str,
@@ -245,7 +193,6 @@ fn record_idle_cleanup_preserved_with(
     );
 }
 
-/// `idle_cleanup_preserved` events recorded for `session_key` (tests only).
 #[cfg(any(test, feature = "test-support"))]
 pub fn idle_cleanup_preserved_count(session_key: &str) -> usize {
     super::events::recent(10_000)
@@ -322,8 +269,6 @@ mod tests {
         assert!(idle_cleanup_preserved_summary("c", "r", None).contains("알 수 없음"));
     }
 
-    /// #5993: every idle-cleanup preservation is an `idle_cleanup_preserved`
-    /// event, but a burst of them logs one WARN line per interval, not one each.
     #[test]
     fn idle_cleanup_preserved_burst_warns_once_per_interval_and_records_every_event() {
         let _runtime = crate::services::observability::test_runtime_lock();
@@ -375,8 +320,6 @@ mod tests {
         assert_eq!(payload["unobserved_minutes"], 435);
     }
 
-    /// #5993: each crossed signal is one WARN line and one
-    /// `relay_signal_threshold_crossed` event; signals under threshold are silent.
     #[test]
     fn threshold_report_warns_and_records_event_per_crossed_signal() {
         let _runtime = crate::services::observability::test_runtime_lock();
