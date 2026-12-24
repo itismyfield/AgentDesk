@@ -7,7 +7,7 @@ pub fn file(file: &std::fs::File) -> std::io::Result<Metadata> {
 }
 
 #[cfg(windows)]
-pub use windows::*;
+pub use windows::{Metadata, file, link, path};
 
 #[cfg(windows)]
 mod windows {
