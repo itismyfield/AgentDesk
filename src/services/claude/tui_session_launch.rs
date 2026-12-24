@@ -847,7 +847,11 @@ invalid
                     let _lock = ClaudeConfigLock::acquire(&link, WAIT).unwrap();
                     let mut config = load();
                     config["mcpServers"][turn.to_string()] = json!({});
-                    std::fs::write(&file, config.to_string()).unwrap();
+                    let next = dir.path().join("claude.tmp");
+                    std::fs::write(&next, config.to_string()).unwrap();
+                    std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o600))
+                        .unwrap();
+                    std::fs::rename(next, &file).unwrap();
                 }
             });
         });
