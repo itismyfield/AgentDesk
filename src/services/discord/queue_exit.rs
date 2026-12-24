@@ -214,11 +214,12 @@ impl queued_card_gate::StalePlaceholderDeleter for QueueExitPendingPlaceholderDe
         placeholder_msg_id: MessageId,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
         Box::pin(async move {
-            channel_id
-                .delete_message(&self.http, placeholder_msg_id)
-                .await
-                .map(|_| ())
-                .map_err(|error| error.to_string())
+            adk_runtime::services::discord_http::admitted(
+                channel_id.delete_message(&self.http, placeholder_msg_id),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
         })
     }
 }

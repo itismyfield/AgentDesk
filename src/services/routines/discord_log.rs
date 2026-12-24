@@ -1,3 +1,4 @@
+use adk_runtime::services::discord_http::admitted;
 use anyhow::{Result, anyhow};
 use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
@@ -477,13 +478,10 @@ async fn create_routine_thread(
     title: &str,
 ) -> Result<(ChannelId, String)> {
     let resolved = resolve_routine_thread_http(bot_http, provider_name, agent_id).await?;
-    let thread = parent_channel_id
-        .create_thread(
-            &*resolved.http,
-            poise::serenity_prelude::builder::CreateThread::new(title)
-                .kind(poise::serenity_prelude::ChannelType::PublicThread)
-                .auto_archive_duration(poise::serenity_prelude::AutoArchiveDuration::OneDay),
-        )
+    let new = poise::serenity_prelude::builder::CreateThread::new(title)
+        .kind(poise::serenity_prelude::ChannelType::PublicThread)
+        .auto_archive_duration(poise::serenity_prelude::AutoArchiveDuration::OneDay);
+    let thread = admitted(parent_channel_id.create_thread(&*resolved.http, new))
         .await
         .map_err(|error| {
             anyhow!(

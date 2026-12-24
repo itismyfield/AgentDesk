@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::discord::gateway::{DiscordGateway, send_intake_placeholder};
+use adk_runtime::services::discord_http::admitted;
 
 pub(in crate::services::discord::router::message_handler) mod mailbox_reaction;
 mod queued_intake_cause;
@@ -344,7 +345,7 @@ pub(super) async fn handle_race_loss_enqueue(
             // HTTP DELETE, delete the orphan, clear the matching pending
             // attempt, and skip the mapping insert.
             drop(persist_guard);
-            let _ = channel_id.delete_message(http, placeholder_msg_id).await;
+            let _ = admitted(channel_id.delete_message(http, placeholder_msg_id)).await;
             let ts = chrono::Local::now().format("%H:%M:%S");
             if dispatch_already_running_for_our_msg {
                 tracing::info!(
@@ -484,7 +485,7 @@ pub(super) async fn handle_race_loss_enqueue(
                     }
                     drop(persist_guard);
                     if still_owned_under_lock {
-                        let _ = channel_id.delete_message(http, placeholder_msg_id).await;
+                        let _ = admitted(channel_id.delete_message(http, placeholder_msg_id)).await;
                         let ts = chrono::Local::now().format("%H:%M:%S");
                         tracing::info!(
                             "  [{ts}] ⚠ RACE: queued placeholder render failed, deleted instead (channel {}, msg {})",
@@ -519,7 +520,7 @@ pub(super) async fn handle_race_loss_enqueue(
         // Background-trigger turns hit the branch above; remaining cases
         // (e.g. is_thread_routed) have no queued card to render — the bare
         // `...` placeholder would otherwise leak.
-        let _ = channel_id.delete_message(http, placeholder_msg_id).await;
+        let _ = admitted(channel_id.delete_message(http, placeholder_msg_id)).await;
     }
     let ts = chrono::Local::now().format("%H:%M:%S");
     // #5170: only the mailbox start-turn claim can be lost to "another turn".

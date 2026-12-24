@@ -92,7 +92,8 @@ async fn send(
         button("a", "이 기기 연결", discord::ButtonStyle::Success),
         button("r", "거절", discord::ButtonStyle::Danger),
     ]);
-    let channel = owner.create_dm_channel(http).await?;
+    let channel =
+        adk_runtime::services::discord_http::admitted(owner.create_dm_channel(http)).await?;
     super::http::send_channel_message_with_components(http, channel.id, &text, vec![row]).await
 }
 
