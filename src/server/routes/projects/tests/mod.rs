@@ -14,6 +14,8 @@ use crate::config::{Config, set_agentdesk_root_for_test};
 use crate::db::projects::{conflict, invalid, missing};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::project_engine::retention::sweep;
+#[cfg(unix)]
+use crate::test_support::wait::{WAIT_CAP, poll_within};
 
 #[cfg(unix)]
 mod loops;
@@ -190,6 +192,46 @@ async fn registered_tools_receive_the_assigned_branch_and_close_policy_pg() {
         assert_eq!(&item["branch"], assigned);
         assert_eq!(item["closes_issue"].as_bool(), Some(closes_issue));
     }
+    world.close(server).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
+    let world = world::World::open().await;
+    let told = async |projects: &[&str]| {
+        let read = async || {
+            let rows = "SELECT target, content FROM message_outbox
+                        WHERE reason_code = 'project_done' ORDER BY id";
+            let rows = sqlx::query_as::<_, (String, String)>(rows).fetch_all(&world.site.pool);
+            let rows = rows.await.unwrap();
+            let ours = |((target, content), id): (&(String, String), &&str)| {
+                target == "channel:4242" && content.contains(*id)
+            };
+            let all = rows.len() == projects.len() && rows.iter().zip(projects).all(ours);
+            all.then_some(()).ok_or_else(|| format!("{rows:?}"))
+        };
+        poll_within(read, WAIT_CAP, "one notice for each project")
+            .await
+            .unwrap();
+    };
+    world.flag("land-two.hold");
+    let server = world.serve(world::SOON);
+    world.project("code", world::headless()).await;
+    for id in ["one", "two"] {
+        world.add("code", id, "초안").await;
+    }
+    world.steps("code", "one").await;
+    world.called("land-two", 1).await;
+    world.lift("land-two.hold");
+    world.steps("code", "two").await;
+    told(&["code"]).await;
+    drop(server);
+    let server = world.serve(world::SOON);
+    world.project("next", world::headless()).await;
+    world.add("next", "three", "초안").await;
+    world.steps("next", "three").await;
+    told(&["code", "next"]).await;
     world.close(server).await;
 }
 
