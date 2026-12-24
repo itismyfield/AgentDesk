@@ -153,7 +153,6 @@ pub async fn no_debt(
         owed.unsealed,
         owed.uncaptured - incomplete,
         owed.binding_pending,
-        owed.verified_work,
         owed.posting,
     ];
     if debt.iter().any(|count| *count != 0) {

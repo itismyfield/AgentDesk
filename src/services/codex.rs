@@ -726,7 +726,7 @@ mod verified_admission_tests {
         HerdrRig, IdleCodex, KEY, NODE, SESSION,
     };
     use crate::services::session_host::{EvidenceGap, HerdrTarget};
-    use crate::services::tui_prompt_dedupe::binding_context::{self, PreparedIncarnation};
+    use crate::services::tui_prompt_dedupe::binding_context;
     use std::{path::Path, sync::Arc};
 
     struct NoEffects;
@@ -908,16 +908,6 @@ mod verified_admission_tests {
                     .await
                     .unwrap();
             assert!(row.is_none());
-        }
-        for fault in ["archive_directory", "archive_link", "archive_parent"] {
-            binding_context::CREATE_FAULT.set(Some(fault));
-            let mut context: binding_context::BindingContext =
-                serde_json::from_slice(&before).unwrap();
-            context.source_policy = Some("verified".into());
-            context.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
-            let actual = PreparedIncarnation::create(context);
-            binding_context::CREATE_FAULT.set(None);
-            assert!(matches!(actual, Err(error) if error.to_string().contains(fault)));
         }
         assert_eq!(std::fs::read(&idle.context).unwrap(), before);
         no_pane_mutation(&rig);

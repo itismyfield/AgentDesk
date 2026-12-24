@@ -487,7 +487,6 @@ pub enum Committed {
 /// publish time, or keep it.
 enum Planned {
     Append(BindingEvent, bool, Option<DateTime<Utc>>),
-    CodexAppend(BindingEvent, Box<codex::Ownership>),
     Keep(Committed),
 }
 
@@ -643,14 +642,11 @@ fn commit_with(
         writer: None,
     });
     let writer = ensure_writer_loaded(log, &path)?;
-    let (record, verified, published_at, codex_ownership) = match plan(writer) {
-        Planned::Append(record, verified, published_at) => (record, verified, published_at, None),
-        Planned::CodexAppend(record, ownership) => (record, false, None, Some(ownership)),
+    let (record, verified, published_at) = match plan(writer) {
+        Planned::Append(record, verified, published_at) => (record, verified, published_at),
         Planned::Keep(committed) => return Ok(committed),
     };
-    let logged = published_at;
-    if let Err(error) = writer.append(&path, &record, verified, logged, codex_ownership.as_deref())
-    {
+    if let Err(error) = writer.append(&path, &record, verified, published_at) {
         // A line that could not be cut back off is re-read from disk before the next append.
         if writer.poisoned {
             log.writer = None;
@@ -1078,14 +1074,12 @@ impl Writer {
         record: &BindingEvent,
         verified: bool,
         published_at: Option<DateTime<Utc>>,
-        codex_ownership: Option<&codex::Ownership>,
     ) -> io::Result<()> {
         read_cache::invalidate(path);
         let logged = LoggedRef {
             event: record,
             verified,
             published_at,
-            codex_ownership,
         };
         let mut line = serde_json::to_vec(&logged).map_err(io::Error::other)?;
         line.push(b'\n');
@@ -1128,9 +1122,6 @@ pub fn forget_channel_for_tests(channel_id: u64) {
 
 #[cfg(test)]
 mod lane_tests;
-
-#[cfg(test)]
-mod codex_claim_tests;
 
 #[cfg(test)]
 mod cache_tests;

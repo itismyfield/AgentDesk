@@ -168,17 +168,6 @@ where
     if let Err(response) = validate_native(row, native) {
         return response;
     }
-    if super::super::managed_reset::verified_codex_reset_refusal_for_target(
-        shared,
-        &shared.provider,
-        channel_id,
-        Some(owner),
-    )
-    .await
-    .is_some()
-    {
-        return Response::NeedsOperator;
-    }
     let Some(pool) = &shared.pg_pool else {
         return Response::Retry;
     };
