@@ -99,7 +99,6 @@ impl<T> Receiver<T> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .sealed;
-        // Seal serializes with every send; the remaining queue cannot keep growing.
         let result = if sealed {
             self.inner
                 .try_recv()
