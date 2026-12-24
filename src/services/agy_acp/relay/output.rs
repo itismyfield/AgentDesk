@@ -77,20 +77,21 @@ pub struct Tool {
     pub steps_only: bool,
     pub(crate) input: Map<String, Value>,
     pub(crate) observed_ms: Option<i64>,
+    pub(crate) ended_ms: Option<i64>,
     pub(crate) recorded_status: Option<&'static str>,
 }
 
 impl Tool {
     fn recorded_span(&self, id: &str, started_ms: Option<i64>) -> RecordedToolSpan {
+        let elapsed = |from: Option<i64>, to: Option<i64>| {
+            to?.checked_sub(from?).filter(|elapsed| *elapsed >= 0)
+        };
         RecordedToolSpan {
             call_id: id.into(),
             tool_name: class(self.card_name().unwrap_or("Tool").trim()),
             status: self.recorded_status.map(str::to_owned),
-            offset_ms: self
-                .observed_ms
-                .zip(started_ms)
-                .and_then(|(at, start)| at.checked_sub(start))
-                .filter(|offset| *offset >= 0),
+            offset_ms: elapsed(started_ms, self.observed_ms),
+            exec_ms: elapsed(self.observed_ms, self.ended_ms).map(i64::unsigned_abs),
         }
     }
 
@@ -573,6 +574,9 @@ impl TurnOutput {
                         return;
                     }
                 };
+                if tool_progress && !self.open_tools.contains(call.id) {
+                    tool.ended_ms = observed_ms;
+                }
                 if self.dialect.streams() {
                     let stream = ToolCall::from_update(data);
                     tool.merge(call, data);

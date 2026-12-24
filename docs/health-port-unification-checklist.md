@@ -11,7 +11,7 @@ AgentDesk prompt/skill/memory assets should follow these rules after the `/api/d
 
 ## Bot Token Rotation Procedure
 
-1. Write the new token to its source: `credential/command_bot_token` or `credential/notify_bot_token` for the utility bots, `discord.bots.<name>.token` in `config/agentdesk.yaml` or `credential/<name>_bot_token` for a provider bot. Startup moves a legacy `credential/announce_bot_token` to `credential/command_bot_token`; a different file already at the new name wins and the old file stays. Do not paste token values into logs or issue comments.
+1. Write the new token to its source: `credential/command_bot_token` or `credential/notify_bot_token` for the utility bots, `discord.bots.<name>.token` in `config/agentdesk.yaml` or `credential/<name>_bot_token` for a provider bot. Do not paste token values into logs or issue comments.
 2. Restart dcserver after active turns have drained:
 
    ```bash

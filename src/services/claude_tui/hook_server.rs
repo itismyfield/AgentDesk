@@ -208,21 +208,6 @@ pub fn current_hook_endpoint() -> Option<String> {
 pub fn subscribe_hook_events() -> broadcast::Receiver<HookEvent> {
     HOOK_SERVER_STATE.subscribe()
 }
-pub(crate) fn drain_matching_hooks(
-    rx: &mut broadcast::Receiver<HookEvent>,
-    mut matched: impl FnMut(&HookEvent) -> bool,
-    mut lagged: impl FnMut(u64),
-) -> bool {
-    use broadcast::error::TryRecvError;
-    loop {
-        match rx.try_recv() {
-            Ok(event) if matched(&event) => return true,
-            Ok(_) => {}
-            Err(TryRecvError::Lagged(skipped)) => lagged(skipped),
-            Err(TryRecvError::Empty | TryRecvError::Closed) => return false,
-        }
-    }
-}
 
 /// Publishes `event` to the live hook subscribers as the receiver would.
 #[cfg(any(test, feature = "test-support"))]
@@ -569,10 +554,6 @@ async fn receive_hook(
     // detection, future telemetry pipelines) do not see the noise.
     //
     // Drop logic:
-    // * `Stop` / `SubagentStop` events ARE useful even with empty bodies
-    //   (they carry their semantics in the path), so they bypass the
-    //   filter — `codex_completion_hook_matches` reads only kind+session,
-    //   and dropping them would regress turn-completion detection.
     // * Every other event kind with `is_informational_empty_payload(payload) == true`
     //   is dropped at the broadcast boundary. The HTTP response stays 202
     //   so the relay CLI cannot tell — that contract is one-way fire-and-forget.

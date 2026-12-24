@@ -46,12 +46,6 @@ impl<'a> PromptViewModel<'a> {
             .and_then(|config| {
                 resolved_config_bot_name(&config, self.token)
                     .filter(|name| name != self.token && is_valid_bot_name(name))
-                    .or_else(|| {
-                        config
-                            .discord
-                            .provider_bot(false)
-                            .map(|(name, _)| name.to_owned())
-                    })
             })
             .unwrap_or_else(|| "provider".to_owned())
     }

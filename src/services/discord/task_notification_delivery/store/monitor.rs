@@ -1,11 +1,7 @@
 //! Monitor observations share a leased card; successful edits atomically retain receipts.
 
-use super::*;
-#[path = "monitor_memory.rs"]
-mod memory;
 use super::super::{TaskCardEvent, content_hash};
-#[cfg(any(test, feature = "test-support"))]
-pub(super) use memory::{claim as claim_memory, record as record_memory};
+use super::*;
 
 #[derive(Clone, Debug)]
 pub(in crate::services::discord::task_notification_delivery) struct Observation {

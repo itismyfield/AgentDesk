@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::{LINEAGE_SCAN_CAP_BYTES, Seen, record_keys};
 use crate::services::tui_o::shadow::capture::{
-    FileMatch, PrefixConsumer, SourceCapture, file_identity, file_match,
+    FileMatch, PrefixConsumer, SourceCapture, file_identity, file_match, stat,
 };
 use crate::services::tui_o::shadow::identity::row_key;
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, SourceId, UnitKind};
@@ -272,7 +272,7 @@ pub(super) fn sync(
     through: u64,
 ) -> Option<Lineage> {
     let readable = |file: &File| {
-        let meta = file.metadata().ok()?;
+        let meta = stat::file(file).ok()?;
         // A renumbered parent was proven by its own reopen.
         let ok = file_match(parent, file_identity(&meta)) != FileMatch::Other
             && meta.len() >= through
