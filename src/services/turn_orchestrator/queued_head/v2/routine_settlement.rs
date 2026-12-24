@@ -45,7 +45,7 @@ impl Owner {
         self.commit(next)
     }
 
-    pub fn routine_delivery_closed(&self, key: &AttemptRef) -> bool {
+    pub(super) fn routine_delivery_closed(&self, key: &AttemptRef) -> bool {
         self.snapshot.head_injection.as_ref().is_some_and(|head| {
             key.matches(head) && head.routine_delivery == Some(RoutineDelivery::Closed)
         })

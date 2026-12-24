@@ -161,8 +161,7 @@ pub(super) async fn run_with_owner(
                     owner.ack_source(&ticket, None)?;
                 }
                 let key = parse(identity)?;
-                let ended = owner.routine_delivery_closed(&key)
-                    || (!pre_key_hold && owner.leaf_outlived_due(&key, &*at));
+                let ended = !pre_key_hold && owner.leaf_outlived_due(&key, &*at);
                 match (held && !ended, refused || ended) {
                     // A restart greeting a Herdr stop closed is cancelled, never held to run later.
                     (true, _) if stopped && owner.seed_attempt(&key) => {

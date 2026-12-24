@@ -15,14 +15,6 @@ impl Owner {
         proof: crate::services::claude_tui::owner_input::NotSentProof,
     ) -> Result<(), String> {
         let reason = proof.into_reason(&serde_json::to_value(key).map_err(|e| e.to_string())?)?;
-        self.refuse_known_not_sent(key, reason)
-    }
-
-    pub(super) fn refuse_known_not_sent(
-        &mut self,
-        key: &AttemptRef,
-        reason: String,
-    ) -> Result<(), String> {
         let mut next = self.snapshot.clone();
         let head = next.head_injection.take_if(|head| key.matches(head));
         let input = head.ok_or("stale refused attempt")?;
