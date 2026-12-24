@@ -170,7 +170,7 @@ enum Destination {
     Remote(
         String,
         Vec<String>,
-        ObserveTargetKind,
+        IntakeRoutingBasis,
         ExecutionRequirements,
     ),
 }
@@ -228,10 +228,9 @@ async fn resolve_target(
     check_owner: bool,
     excluded: &[String],
 ) -> Resolution {
-    let policy = match admission_policy::for_intake(pool, ctx.policy_channel_id, ctx.mode).await {
-        Ok(policy) => policy,
-        Err(reason) => return Err(IntakeRouterDecision::Blocked { reason }),
-    };
+    let policy = admission_policy::for_intake(pool, ctx.policy_channel_id, ctx.mode)
+        .await
+        .map_err(|reason| IntakeRouterDecision::Blocked { reason })?;
     if let Some(agent) = policy.agent {
         let _ = ctx.agent.set(agent);
     }
@@ -334,26 +333,29 @@ async fn resolve_target(
         }
     }
 
+    if let LiveLocal {
+        instance_id,
+        stale_instance_ids,
+    }
+    | LiveForeign {
+        instance_id,
+        stale_instance_ids,
+    } = &owner
+    {
+        log_shadowed_owner_state(ctx, instance_id, node_override, stale_instance_ids);
+    }
+    let local = |rule, reason| {
+        Ok((
+            audit::Selection::fixed(policy.agent_id.as_deref(), rule, !requirements.is_empty()),
+            Destination::Local(reason),
+        ))
+    };
     match owner {
-        SessionOwnerResolution::LiveLocal {
-            instance_id,
-            stale_instance_ids,
-        } => {
-            log_shadowed_owner_state(ctx, &instance_id, node_override, &stale_instance_ids);
-            Ok((
-                audit::Selection::fixed(
-                    policy.agent_id.as_deref(),
-                    "live_session_owner",
-                    !requirements.is_empty(),
-                ),
-                Destination::Local(RanLocalReason::LiveSessionOwnerIsLocal),
-            ))
-        }
-        SessionOwnerResolution::LiveForeign {
-            instance_id,
-            stale_instance_ids,
-        } => {
-            log_shadowed_owner_state(ctx, &instance_id, node_override, &stale_instance_ids);
+        LiveLocal { .. } => local(
+            "live_session_owner",
+            RanLocalReason::LiveSessionOwnerIsLocal,
+        ),
+        LiveForeign { instance_id, .. } => {
             let selected = ctx
                 .fixed_selection(pool, "live_session_owner", &requirements)
                 .await?;
@@ -363,7 +365,7 @@ async fn resolve_target(
                 instance_id,
                 vec![],
                 selected,
-                ObserveTargetKind::LiveForeignOwner,
+                IntakeRoutingBasis::LiveForeignOwner,
                 &requirements,
             )
             .await
@@ -379,14 +381,7 @@ async fn resolve_target(
             {
                 return Err(blocked);
             }
-            Ok((
-                audit::Selection::fixed(
-                    policy.agent_id.as_deref(),
-                    "agy_acp_home",
-                    !requirements.is_empty(),
-                ),
-                Destination::Local(RanLocalReason::AgentDefaultIsLeader),
-            ))
+            local("agy_acp_home", RanLocalReason::AgentDefaultIsLeader)
         }
         SessionOwnerResolution::NoOwner => {
             if let Some(target) = explicit_node_override {
@@ -425,14 +420,6 @@ fn log_shadowed_owner_state(
     }
 }
 
-#[derive(Clone, Copy)]
-enum ObserveTargetKind {
-    LiveForeignOwner,
-    NodeOverride,
-    AgentDefault,
-    PreferredLabels,
-}
-
 async fn existing_open_route(
     pool: &PgPool,
     channel_id: &str,
@@ -459,49 +446,39 @@ async fn remote(
     target: String,
     labels: Vec<String>,
     selected: audit::Selection,
-    observe_target_kind: ObserveTargetKind,
+    basis: IntakeRoutingBasis,
     requirements: &ExecutionRequirements,
 ) -> Resolution {
     let agent_id = selected.agent_id.as_deref().unwrap_or_default();
-    let readiness = match ctx.nodes(pool).await {
-        Ok(nodes) => nodes
+    let readiness = async {
+        let nodes = ctx.nodes(pool).await?;
+        let node = nodes
             .iter()
             .find(|node| node["instance_id"].as_str() == Some(target.as_str()))
-            .map(|node| {
-                let mut report = super::readiness::placement_readiness(
-                    node,
-                    ctx.provider,
-                    &super::readiness::expected_auth_profile(
-                        ctx.provider,
-                        ctx.channel_id,
-                        agent_id,
-                    ),
-                    matches!(observe_target_kind, ObserveTargetKind::AgentDefault),
-                );
-                if ctx.attachments && !super::attachment_transfer::supports(node) {
-                    report.eligible = false;
-                    report
-                        .reasons
-                        .push("attachment_bundle_protocol_missing".into());
-                }
-                report
-            })
-            .ok_or_else(|| "target registry row missing".to_string()),
-        Err(error) => Err(error),
-    };
-    let blocked_detail = match readiness {
-        Ok(report) if !report.eligible => Some(report.reasons.join(", ")),
-        Ok(_) => None,
-        Err(error) => Some(error),
-    };
-    if let Some(detail) = blocked_detail {
+            .ok_or_else(|| "target registry row missing".to_string())?;
+        let mut report = super::readiness::placement_readiness(
+            node,
+            ctx.provider,
+            &super::readiness::expected_auth_profile(ctx.provider, ctx.channel_id, agent_id),
+            matches!(basis, IntakeRoutingBasis::AgentDefault),
+        );
+        if ctx.attachments && !super::attachment_transfer::supports(node) {
+            report.eligible = false;
+            report
+                .reasons
+                .push("attachment_bundle_protocol_missing".into());
+        }
+        if report.eligible {
+            Ok(())
+        } else {
+            Err(report.reasons.join(", "))
+        }
+    }
+    .await;
+    if let Err(detail) = readiness {
         return Err(apply_observe_mode(
             ctx.mode,
-            IntakeRouterDecision::Blocked {
-                reason: IntakeBlockedReason::RoutingDependencyFailed {
-                    detail: format!("target {target} execution readiness: {detail}"),
-                },
-            },
+            required_block(format!("target {target} execution readiness: {detail}")),
         ));
     }
 
@@ -512,7 +489,7 @@ async fn remote(
     }
     Ok((
         selected,
-        Destination::Remote(target, labels, observe_target_kind, requirements.clone()),
+        Destination::Remote(target, labels, basis, requirements.clone()),
     ))
 }
 
@@ -522,7 +499,7 @@ async fn route_to_instance(
     target: &str,
     required_labels: &[String],
     agent_id: &str,
-    observe_target_kind: ObserveTargetKind,
+    basis: IntakeRoutingBasis,
     requirements: &ExecutionRequirements,
 ) -> IntakeRouterDecision {
     if target != ctx.leader_instance_id
@@ -533,11 +510,11 @@ async fn route_to_instance(
             required_block(format!("O channel runs only on its gateway, not {target}")),
         );
     }
-    let resolved_owner = match observe_target_kind {
-        ObserveTargetKind::LiveForeignOwner => ResolvedSessionOwner::LiveForeign,
-        ObserveTargetKind::NodeOverride
-        | ObserveTargetKind::AgentDefault
-        | ObserveTargetKind::PreferredLabels => ResolvedSessionOwner::NoOwner,
+    let resolved_owner = match basis {
+        IntakeRoutingBasis::LiveForeignOwner => ResolvedSessionOwner::LiveForeign,
+        IntakeRoutingBasis::NodeOverride
+        | IntakeRoutingBasis::AgentDefault
+        | IntakeRoutingBasis::PreferredLabels => ResolvedSessionOwner::NoOwner,
     };
     if let Some(decision) = open_route_precheck(
         existing_open_route(pool, ctx.channel_id).await,
@@ -548,19 +525,11 @@ async fn route_to_instance(
         return decision;
     }
     if ctx.mode.is_observe() {
-        let outcome = match observe_target_kind {
-            ObserveTargetKind::LiveForeignOwner => {
-                ObservedIntakeOutcome::WouldForwardLiveForeignOwner {
-                    target_instance_id: target.to_string(),
-                }
-            }
-            ObserveTargetKind::NodeOverride
-            | ObserveTargetKind::AgentDefault
-            | ObserveTargetKind::PreferredLabels => {
-                ObservedIntakeOutcome::WouldAssignNoOwnerToTarget {
-                    target_instance_id: target.to_string(),
-                }
-            }
+        let target_instance_id = target.to_string();
+        let outcome = if resolved_owner == ResolvedSessionOwner::LiveForeign {
+            ObservedIntakeOutcome::WouldForwardLiveForeignOwner { target_instance_id }
+        } else {
+            ObservedIntakeOutcome::WouldAssignNoOwnerToTarget { target_instance_id }
         };
         tracing::info!(
             ?outcome,
@@ -578,12 +547,7 @@ async fn route_to_instance(
         Ok(outbox_id) => IntakeRouterDecision::Forwarded {
             target_instance_id: target.to_string(),
             outbox_id,
-            basis: match observe_target_kind {
-                ObserveTargetKind::LiveForeignOwner => IntakeRoutingBasis::LiveForeignOwner,
-                ObserveTargetKind::NodeOverride => IntakeRoutingBasis::NodeOverride,
-                ObserveTargetKind::AgentDefault => IntakeRoutingBasis::AgentDefault,
-                ObserveTargetKind::PreferredLabels => IntakeRoutingBasis::PreferredLabels,
-            },
+            basis: basis,
         },
         Err(error) => match classify_insert_pending_error(&error) {
             Some(IntakeInsertConflict::OpenRoutePerChannel) => {
@@ -606,11 +570,11 @@ async fn route_to_instance(
                 }
             }
             Some(IntakeInsertConflict::DuplicateMessageAttempt) => {
-                let kind_str = match observe_target_kind {
-                    ObserveTargetKind::LiveForeignOwner => "live foreign owner",
-                    ObserveTargetKind::NodeOverride => "node override",
-                    ObserveTargetKind::AgentDefault => "agent default",
-                    ObserveTargetKind::PreferredLabels => "preferred labels",
+                let kind_str = match basis {
+                    IntakeRoutingBasis::LiveForeignOwner => "live foreign owner",
+                    IntakeRoutingBasis::NodeOverride => "node override",
+                    IntakeRoutingBasis::AgentDefault => "agent default",
+                    IntakeRoutingBasis::PreferredLabels => "preferred labels",
                 };
                 tracing::info!(
                     channel_id = ctx.channel_id,
@@ -648,20 +612,16 @@ async fn agent_id_and_preferred_labels(
     .fetch_optional(pool)
     .await?;
 
-    let Some((agent_id, provider, labels_value)) = row else {
-        return Ok(None);
-    };
-
-    let labels: Vec<String> = labels_value
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    Ok(Some((agent_id, provider, labels)))
+    Ok(row.map(|(agent_id, provider, labels_value)| {
+        let labels = labels_value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        (agent_id, provider, labels)
+    }))
 }
 
 #[cfg(any(test, feature = "test-support"))]
