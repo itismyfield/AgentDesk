@@ -6,7 +6,7 @@ and PRs from `land/` use one wave of 12 workers. Other PRs may schedule scope an
 workers in parallel after the build. Eligible first attempts disable input-based skips for script
 self-tests and publish the audited plan and worker records under the tested
 tree SHA. GitHub must report a successful audit, an upload receipt, and green
-build, worker, fake E2E, non-lib, lint and script shard jobs before CI can use a proof.
+build, worker, fake E2E (including non-lib tests and doctests), lint and script shard jobs before CI can use a proof.
 
 ## CI PR
 
