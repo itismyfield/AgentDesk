@@ -14,6 +14,7 @@ use super::{
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{ChannelMailboxRegistry, CoreState, ProviderKind, placeholder_controller};
+use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxUnreachable};
 
 /// Shared state for the Discord bot — split into independently-lockable groups.
 ///
@@ -174,35 +175,41 @@ impl SharedData {
         self.mailboxes.peek(channel_id)
     }
 
-    #[cfg(unix)]
-    pub(super) async fn active_recorded_mailbox(
+    pub async fn observed_mailbox(
         &self,
-        channel: u64,
-    ) -> Result<Option<crate::services::turn_orchestrator::ChannelMailboxSnapshot>, String> {
-        let id = ChannelId::from(
-            std::num::NonZeroU64::new(channel).ok_or("agy destination is missing")?,
-        );
-        let mailbox = self.mailbox_peek(id);
+        channel: ChannelId,
+    ) -> Result<Option<ChannelMailboxSnapshot>, MailboxUnreachable> {
+        let mailbox = self.mailbox_peek(channel);
         let snapshot = match &mailbox {
             Some(mailbox) => Some(
                 tokio::time::timeout(std::time::Duration::from_secs(2), mailbox.try_snapshot())
                     .await
-                    .map_err(|_| "agy mailbox observation timed out")?
-                    .map_err(|_| "agy mailbox is unreachable")?,
+                    .map_err(|_| MailboxUnreachable)??,
             ),
             None => None,
         };
-        match (mailbox, self.mailbox_peek(id)) {
+        match (mailbox, self.mailbox_peek(channel)) {
             (None, None) => Ok(None),
-            (Some(before), Some(current)) if before.same_actor(&current) => {
-                Ok(snapshot.filter(|snapshot| {
-                    snapshot.cancel_token.is_some()
-                        || snapshot.active_turn_nonce.is_some()
-                        || snapshot.active_user_message_id.is_some()
-                }))
-            }
-            _ => Err("agy recorded mailbox changed during recovery".into()),
+            (Some(before), Some(current)) if before.same_actor(&current) => Ok(snapshot),
+            _ => Err(MailboxUnreachable),
         }
+    }
+
+    #[cfg(unix)]
+    pub(super) async fn active_recorded_mailbox(
+        &self,
+        channel: u64,
+    ) -> Result<Option<ChannelMailboxSnapshot>, String> {
+        let id = std::num::NonZeroU64::new(channel).ok_or("agy destination is missing")?;
+        let snapshot = self
+            .observed_mailbox(id.into())
+            .await
+            .map_err(|_| "agy mailbox could not be observed")?;
+        Ok(snapshot.filter(|snapshot| {
+            snapshot.cancel_token.is_some()
+                || snapshot.active_turn_nonce.is_some()
+                || snapshot.active_user_message_id.is_some()
+        }))
     }
 
     #[cfg(unix)]
