@@ -188,6 +188,7 @@ async fn one_drive_per_channel_hands_each_front_on_once_in_order() {
         }) as Pin<Box<dyn Future<Output = ()> + Send>>
     };
     let drive = Arc::new(Drive {
+        shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel,
@@ -244,6 +245,7 @@ async fn a_front_whose_reservation_was_refused_waits_for_the_next_wake() {
     });
     let (settled, mut passes) = tokio::sync::mpsc::unbounded_channel();
     let drive = Arc::new(Drive {
+        shutdown: None,
         mailbox: mailbox.clone(),
         channel,
         handoff,
@@ -306,6 +308,7 @@ async fn check_cancelled_hold_watch(block_settlement: bool) {
     let barrier = Arc::new(tokio::sync::Notify::new());
     let first_barrier = Mutex::new(block_settlement.then(|| barrier.clone()));
     let drive = Arc::new(Drive {
+        shutdown: None,
         mailbox: mailbox.clone(),
         channel,
         handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
@@ -438,6 +441,7 @@ async fn a_new_hold_outlives_the_watch_of_the_front_it_replaced() {
     let passes = Arc::new(AtomicUsize::new(0));
     let passes_seen = passes.clone();
     let drive = Arc::new(Drive {
+        shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel,
@@ -561,6 +565,7 @@ async fn owner_front_not_delivered_warns_once_through_an_identity_hold() {
 
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
     wake(Arc::new(Drive {
+        shutdown: None,
         mailbox: mailbox.clone(),
         channel,
         handoff,
@@ -660,6 +665,7 @@ async fn held_watch_warns_once_and_reports_probe_totals() {
     };
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
     wake(Arc::new(Drive {
+        shutdown: None,
         mailbox: mailbox.clone(),
         channel,
         handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
@@ -720,6 +726,7 @@ async fn an_external_wake_rechecks_a_held_front_before_the_timer() {
         };
         let (settled, mut passes) = tokio::sync::mpsc::unbounded_channel();
         let drive = Arc::new(Drive {
+            shutdown: None,
             notice: None,
             mailbox: mailbox.clone(),
             channel,
@@ -782,6 +789,7 @@ async fn a_next_turn_front_waits_out_the_running_turn_while_a_person_goes_ahead(
         };
         let (settled, mut passes) = tokio::sync::mpsc::unbounded_channel();
         let drive = Arc::new(Drive {
+            shutdown: None,
             notice: None,
             mailbox: mailbox.clone(),
             channel,
@@ -842,6 +850,7 @@ async fn identical_migrated_inputs_are_each_handed_on_once() {
     };
     let none = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
     let drive = Arc::new(Drive {
+        shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel,
@@ -879,6 +888,7 @@ async fn a_reserve_that_did_not_commit_stops_the_drive_until_the_next_wake() {
         Completion::Submitted
     };
     let drive = Arc::new(Drive {
+        shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel,
@@ -1054,6 +1064,7 @@ async fn a_requeue_beside_a_live_head_keeps_every_ticket_through_its_hold() {
     let handoff = handoff(mailbox.clone(), channel, before, answer);
     let (front, _) = grant(
         &Drive {
+            shutdown: None,
             notice: None,
             mailbox: mailbox.clone(),
             channel,
@@ -1165,6 +1176,7 @@ async fn both_tickets_of_an_equal_copy_settle_with_the_attempt_that_submits_it()
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
     let handoff = handoff(mailbox.clone(), channel, before, answer);
     let drive = Drive {
+        shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel,
@@ -1202,6 +1214,7 @@ async fn a_told_inputs_equal_queued_copy_is_never_submitted() {
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
     let handoff = handoff(mailbox.clone(), channel, before, answer);
     let drive = Drive {
+        shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel,
@@ -1376,6 +1389,7 @@ fn idle_observer_and_transition_refusals_keep_the_cap_across_restart() {
                 });
                 let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
                 wake(Arc::new(Drive {
+                    shutdown: None,
                     mailbox: mailbox.clone(),
                     channel,
                     handoff,

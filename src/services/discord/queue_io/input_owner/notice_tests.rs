@@ -310,6 +310,7 @@ fn delivering(mailbox: &ChannelMailboxHandle, handed: Arc<Mutex<Vec<u64>>>) -> A
         })
     });
     Arc::new(Drive {
+        shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel: CHANNEL,

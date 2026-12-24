@@ -65,6 +65,7 @@ fn command_supports_json(command: &Commands) -> bool {
         Commands::Send(_)
         | Commands::DiscordSendcard(_)
         | Commands::SendToAgent(_)
+        | Commands::AskExternal(_)
         | Commands::Docs(_)
         | Commands::Guide(_)
         | Commands::Decision(_)
@@ -216,6 +217,7 @@ pub(crate) fn execute(
                 "send-to-agent",
             ))
         }
+        Commands::AskExternal(args) => exit_for_cli(super::ask_external::run(args)),
         Commands::Docs(DocsArgs { category, flat }) => exit_for_cli(super::direct::run_async(
             super::direct::cmd_docs(category.as_deref(), flat),
         )),

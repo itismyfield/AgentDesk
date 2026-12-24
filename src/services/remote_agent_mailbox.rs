@@ -8,7 +8,7 @@ use uuid::Uuid;
 mod loopback;
 mod store;
 pub use loopback::run;
-pub use store::{Destination, accept, destination};
+pub use store::{Destination, accept, answer, ask, destination};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -16,6 +16,10 @@ pub enum Error {
     InvalidInput,
     #[error("remote agent request is not accessible")]
     Denied,
+    #[error("remote agent question contains a credential")]
+    Secret,
+    #[error("another question to the remote agent is still open")]
+    Busy,
     #[error("remote agent request expired")]
     Expired,
     #[error("remote agent request conflicts with the existing record")]
@@ -51,6 +55,23 @@ pub struct NewRequest<'a> {
 pub struct Acceptance {
     pub request_id: Uuid,
     pub duplicate: bool,
+}
+
+pub struct Question<'a> {
+    pub request_id: Uuid,
+    pub caller_agent_id: &'a str,
+    pub service: &'a str,
+    pub mailbox: &'a Mailbox,
+    pub text: &'a str,
+}
+
+#[derive(Debug, serde::Serialize, sqlx::FromRow)]
+pub struct Call {
+    pub request_id: Uuid,
+    pub service: String,
+    pub state: String,
+    pub reply: Option<String>,
+    pub deadline_at: DateTime<Utc>,
 }
 
 #[derive(serde::Serialize, sqlx::FromRow)]

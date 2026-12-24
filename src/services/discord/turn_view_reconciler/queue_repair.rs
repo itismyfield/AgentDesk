@@ -14,7 +14,10 @@ pub(super) async fn allows(
     };
     let message = target.message_id;
     let queued = current == Some(TurnViewState::Pending)
-        && mailbox.v2_has_queued_input(message.get()).await == Ok(true)
+        && mailbox.v2_input_location(message.get()).await
+            == Ok(
+                crate::services::turn_orchestrator::queued_head::v2::actor::InputLocation::Queued,
+            )
         || mailbox
             .snapshot()
             .await
