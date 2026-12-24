@@ -1,5 +1,3 @@
-//! Provider-neutral process lifecycle for StreamJson CLIs.
-
 use crate::services::process::stream_child::stream_queue;
 
 use crate::services::process::stream_child::{EXIT_POLL, StreamChild, finish_reader, spawn_reader};
@@ -19,10 +17,6 @@ use super::{
     codec::StreamJsonCodec,
 };
 
-/// Stable marker for a stream that never became live (or stopped producing
-/// output) before its CLI process exited.  Callers use this to discard a
-/// persisted provider resume token: retrying that token would otherwise put
-/// the next turn into the same silent state.
 pub use super::stream_error::NO_OUTPUT_ERROR_MARKER;
 
 pub struct PreparedCommand {
@@ -74,7 +68,6 @@ fn run_prepared_with_clock(
     for (key, value) in &prepared.env {
         command.env(key, value);
     }
-    // Inside a test instance the CLI gets only declared env, never the dcserver's own.
     crate::config::test_instance::environment::configure_child_command(&mut command)?;
     command
         .args(&prepared.args)
@@ -87,8 +80,6 @@ fn run_prepared_with_clock(
             .map_err(start_error)?;
 
     let watchdog = if group.is_managed() {
-        // The guardian owns cancellation for this group. Registering a numeric PID
-        // would let the generic watchdog bypass the group's custody protocol.
         None
     } else {
         register_child_pid(cancel.as_deref(), child.id());
@@ -176,10 +167,6 @@ fn run_prepared_with_clock(
                         return Err(mark_no_output_error(saw_progress, error));
                     }
                 };
-                // Empty/whitespace lines are not protocol progress. In
-                // particular, a noisy wrapper must not keep a poisoned resume
-                // token alive forever by printing blank lines faster than the
-                // polling interval.
                 if !line.trim().is_empty() {
                     saw_progress = true;
                 }
@@ -253,9 +240,6 @@ fn mark_no_output_error(saw_progress: bool, error: String) -> String {
     }
 }
 
-/// Keep a bounded diagnostic prefix while draining the pipe to avoid blocking
-/// the child. Decode after collection so arbitrary bytes and a UTF-8 character
-/// crossing the cap cannot panic or discard the whole diagnostic.
 fn collect_stderr(mut reader: impl Read) -> String {
     const MAX_BYTES: usize = 16 * 1024;
     let mut captured = Vec::with_capacity(MAX_BYTES);
@@ -278,9 +262,6 @@ const DEFAULT_STARTUP_OUTPUT_TIMEOUT_SECS: u64 = 60;
 const UNSET_CALLER_STARTUP_OUTPUT_TIMEOUT_SECS: u64 = 90;
 const MAX_STARTUP_OUTPUT_TIMEOUT_SECS: u64 = 86_400;
 
-/// Non-zero caller timeouts use `runtime.stream_json_startup_output_timeout_secs`
-/// (default 60s; operators can allow a longer wait before the first line).
-/// A zero caller timeout keeps the 90s unset handshake.
 fn startup_output_timeout(timeout: Duration) -> Duration {
     startup_output_timeout_with(timeout, configured_startup_output_timeout_secs())
 }
