@@ -58,7 +58,7 @@ begin relevant test modules.
 
 | Production code coordinate | Model action / role |
 |---|---|
-| `discord/catch_up/phase1_sweep.rs:689`, `phase2_sweep.rs:458` | Replay through the catch-up API. |
+| `discord/catch_up/recovery.rs` `recover_messages`, `discord/catch_up/o_threads.rs` `enqueue_recovered_message` | Both sweep phases replay through the catch-up API. |
 | `discord/catch_up/api.rs:95` | Replay with the classifying snapshot's claim observation. |
 | `discord/health/turn_deliver.rs:373` | Ordinary receipt through the shared adapter. |
 | `discord/queue_exit.rs:308` | Replay of the same original id for internal history recovery. |
