@@ -49,6 +49,46 @@ fn bound_target(rig: &HerdrRig, logical: &str) -> (HostedExecution, HerdrTarget)
     (record, target)
 }
 
+fn tell_session_state(
+    context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
+    payload: &serde_json::Value,
+) {
+    use crate::services::claude_tui::hook_server::{HookServerState, relay_receipts};
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        BINDING_HEADER, CapturedContext, HookBindingEnvelope,
+    };
+    use tower::ServiceExt;
+
+    let envelope = HookBindingEnvelope {
+        context: CapturedContext::Captured(context.clone().into()),
+        observed: Default::default(),
+    };
+    let now = chrono::Utc::now();
+    let request = axum::http::Request::post("/hooks/claude/SessionState?session_id=launch")
+        .header("content-type", "application/json")
+        .header(BINDING_HEADER, envelope.encode().unwrap())
+        .header(
+            relay_receipts::RELAY_REQUEST_ID_HEADER,
+            uuid::Uuid::new_v4().to_string(),
+        )
+        .header(relay_receipts::RELAY_PUBLISHED_AT_HEADER, now.to_rfc3339())
+        .header(
+            relay_receipts::RELAY_DEADLINE_HEADER,
+            (now + chrono::Duration::minutes(30)).to_rfc3339(),
+        )
+        .body(axum::body::Body::from(payload.to_string()))
+        .unwrap();
+    let router = crate::services::claude_tui::hook_server::hook_receiver_router_with_state(
+        HookServerState::new(),
+    );
+    let response = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(router.oneshot(request))
+        .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
+}
+
 #[test]
 fn a_started_or_live_session_takes_each_message_once_without_reading_the_pane() {
     use crate::services::claude_tui::hook_server::HookEventKind;
@@ -105,21 +145,26 @@ fn a_started_or_live_session_takes_each_message_once_without_reading_the_pane() 
                 "text":PERMISSION_WINDOW,"revision":1,"truncated":false}}),
         );
         let (_, target) = bound_target(&rig, &logical);
-        if live {
-            let state = root.path().join("sessions/7.json");
-            std::fs::create_dir(state.parent().unwrap()).unwrap();
-            let mut waiting = json!({"sessionId":native,"updatedAt":7,"status":"waiting",
-                "waitingFor":"dialog open"});
-            std::fs::write(&state, waiting.to_string()).unwrap();
-            let plan = [TuiInputAction::Enter];
-            assert_eq!(
-                run_followup(&logical, &path, &target, &plan, None),
-                InputRun::Refused(InputRefusal::Unknown)
-            );
-            assert!(rig.sends().is_empty());
-            waiting["waitingFor"] = json!("permission prompt");
-            std::fs::write(&state, waiting.to_string()).unwrap();
-        }
+        let menu = |context: &BindingContext, status: &str, waiting_for: Option<&str>| {
+            tell_session_state(context, &json!({"status":status,"waiting_for":waiting_for}));
+        };
+        menu(&context, "waiting", Some("dialog open"));
+        let mut stranger = context.clone();
+        stranger.execution_nonce = "ffeeddccbbaa99887766554433221100".into();
+        menu(&stranger, "idle", None);
+        READY_WAIT_FOR_TESTS.set(Some(Duration::from_millis(50)));
+        let submit = if live { run_followup } else { run_ready };
+        let blocked = submit(&logical, &path, &target, &[TuiInputAction::Enter], None);
+        READY_WAIT_FOR_TESTS.set(None);
+        assert!(
+            matches!(
+                blocked,
+                InputRun::Refused(InputRefusal::Unknown | InputRefusal::Waits(_))
+            ),
+            "live={live}: {blocked:?}"
+        );
+        assert!(rig.sends().is_empty(), "live={live}");
+        menu(&context, "waiting", Some("permission prompt"));
         let attached =
             super::super::Attached::for_test(NONCE.into(), native, path, target, live, false, None);
         let (sender, _receiver) = std::sync::mpsc::channel();
