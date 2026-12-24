@@ -1,5 +1,12 @@
 # Discord Outbound Migration — Coverage Map (#1006 v3 / #1280 / #1436 / #1457)
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/terminal_text_idempotency.rs src/services/discord/recovery_paths/controller_cutover.rs src/services/discord/recovery_paths/restart.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/terminal_text_idempotency.rs src/services/discord/recovery_paths/controller_cutover.rs src/services/discord/recovery_paths/restart.rs src/services/discord/session_relay_sink/task_notification_context.rs src/services/discord/turn_bridge/mod.rs src/services/discord/outbound/delivery_frontier_probe.rs src/services/discord/outbound/turn_output_controller.rs -->
+
+> Last refreshed: 2026-12-24 (against #7651 old relay removal).
+>
+> The turn bridge, the session relay sink, the turn-output controller and the
+> long-message rollback path were removed with the old relay. Answers are posted by
+> the answer writer, which has its own port and ledger (§3.B.3). Refresh notes below
+> that name those files are history.
 
 > Last refreshed: 2026-12-22 (against #8705 T3 managed session host retirement).
 >
@@ -7,13 +14,6 @@
 > Stall alerts still mention the owner in the original channel or thread.
 
 > Last refreshed: 2026-12-14 (manual: #8705 retired the TUI idle response tails; #8710 retired the scheduled outbox producer).
->
-> `outbound/turn_output_controller.rs` handles `Replace`, `SendNewChunks` and
-> `NoOp`. The transport in `turn_output_controller/transport.rs` still sends
-> a replacement after an edit failure when revalidation permits it. No production
-> owner constructed the removed plan. Its isolated retry fingerprints are no
-> longer read or written. The shared delivery record and the relay’s
-> `FreshDelivered` handling are unchanged.
 >
 > — **on unix**, the recovery / fresh-send / orphan family joined the shadow
 > journal, at the anchor S5a corrected. Its three confirmed-delivery entry points
@@ -196,8 +196,7 @@ This is the single source of truth for "where is each Discord outbound callsite
 on the v3 migration path?". The former compatibility facade
 `src/services/discord/outbound/legacy.rs` (removed) was removed in #2535 after the last
 production producers moved to direct v3 envelopes. The outbound API now lives
-in `src/services/discord/outbound/{message,policy,result,delivery,transport}.rs`, plus the #3089 A1 turn-output controller skeleton in
-`outbound/turn_output_controller.rs` (pure add, no live owner yet).
+in `src/services/discord/outbound/{message,policy,result,delivery,transport}.rs`.
 
 As of #2535, "migrated_v3" means the callsite builds a v3
 `DiscordOutboundMessage` and calls `outbound::delivery::deliver_outbound`
@@ -220,35 +219,14 @@ HTTP path.
 | `DiscordOutboundClient`, `HttpOutboundClient`, `OutboundDeduper` | `outbound/transport.rs` | active | Transport trait, HTTP client, nonce-aware Serenity create helper, fingerprint helper, and in-memory dedup store with atomic `reserve` / in-flight wait semantics over the lookup -> send -> record/release window. v3 stores serialized `Vec<DeliveredMessage>`. |
 | `shared_outbound_deduper()` | `outbound/mod.rs` | active | Process-wide in-memory deduper shared by migrated producers once they have built a structured outbound delivery key. This is only the final in-process duplicate-send guard; durable SQL outbox uniqueness still belongs to the `message_outbox` enqueue/claim path. |
 | `validate_send_source_for(...)` / `SendCallerClass` | `services/message_outbox/source_registry.rs` | active — shared by enqueue and send gates | Exact, case-sensitive source authorization with one typed static policy table plus the unchanged known-agent fallback. New internal producers must be registered here and remain caller-class scoped; `message_outbox` validates as `LoopbackInternal` before DB work. |
-| **turn-output controller** `deliver_turn_output<G, L>(...)` | `outbound/turn_output_controller.rs` | **all six owners structurally routed; rollout flags retired in #3998 S1-f2; rollback is git revert** | The single delivery entry point routes the turn-output surfaces through the controller (sink / standby / watcher / turn_bridge / recovery / tui_prompt_relay) whenever each owner’s structural conditions are satisfied. A4/A5 route anchored short-replace and anchored long-chunk-with-delete terminal delivery through the controller; anchored long chunks use `SendNewChunks { delete_anchor: true }` (chunks first, best-effort anchor delete after full success, delete failure records cleanup but stays Delivered). The watcher no-placeholder new-message direct fallback remains legacy because anchor-less fresh-send is not yet a controller verb. The retained exclusions are empty body, `NoRange` deliver-without-advance, headless enqueue, watcher no-placeholder new-message fresh-send, and the TUI completion gate (see §8.1.1). A2b (`session_relay_sink` short-replace) owns lease `commit`+advance inline before any post-send await (I1), never advances on ambiguous/partial transport (I2), maps `ReplaceLongMessageOutcome::PartialContinuationFailure` to non-advance, and drives the live placeholder card to its terminal state via `PlaceholderController.transition` with the explicit `EditFailPlaceholderPolicy` (#2757) fence. The held lease is RAII-released on future cancel/panic via the internal `ControllerLeaseGuard` (review-fix H1 r2), matching legacy `SinkDeliveryLeaseGuard::Drop`; the guard now keys acquire/renew/commit/release on `DeliveryLeaseKey` instead of `TurnKey`, preserving non-zero turn identity while disambiguating id-0 rows with inflight `started_at` + `turn_start_offset` when both are present and otherwise using the explicit degenerate legacy fallback. If no `lease_key` is supplied, the controller uses the existing markerless path and never commits/releases a lease. The `DeliveryLease` trait abstracts the frozen #3041 `DeliveryLeaseCell` so the controller's commit invariants are mutation-tested. |
 
 Retired outbox sources remain readable but cannot enqueue, deliver or redrive.
 The worker stops before dispatch and reports `retired_source`. Binary delivery
 requires a trusted `headless_turn` outbox identity and a stable per-row image nonce.
 
-`DeliveryOutcome::Delivered` replace metadata is additive: `FreshFallbackAfterEditFailure` carries the fallback replacement anchor when Discord returns one, so A6a recovery can re-record D1 idempotency while non-recovery owners continue to ignore the extra field.
-
-For A4 watcher anchored short-replace, #4508 splits edit from fallback-send authority. Both the controller adapter and retained legacy branch capture the watcher transcript path/generation before the edit await, keep the same `DeliveryLease` across edit, durable recheck, and possible fallback, and issue a fresh POST only when the locked path/generation/EOF/frontier snapshot does not prove the range committed. A proven concurrent commit returns `AlreadyCommittedAfterEditFailure`; its stale-placeholder cleanup uses the shared delivered-anchor-aware guard and clears placeholder/orphan tracking only after deletion commits. Thus controller and legacy paths have the same fail-open transport and lifecycle boundary without introducing a new callsite category.
-
 `outbound/mod.rs` re-exports the v3 message/policy/result and shared
 transport primitives. New production callsites should import
 `outbound::delivery::deliver_outbound` explicitly.
-
-The turn-output controller (`outbound/turn_output_controller.rs`, #3089) now has
-**all six owner cutovers structurally routed** (A2b sink, A3 standby, A4 watcher,
-A5 turn_bridge, A6a recovery, A6b tui_prompt_relay). #3998 S1-f2 retired the six
-rollout env flags and deleted their read sites; rollback is now git revert. A4/A5
-move the anchored short-replace arms and anchored long-chunk-with-delete arms off
-legacy. The A4 watcher no-placeholder
-new-message path still stays legacy: with a real ordered range and a non-empty
-non-TUI body, `placeholder_msg_id == None` fails the watcher `has_placeholder`
-gate and takes the raw fresh-send branch because anchor-less fresh-send is not
-yet a controller verb. The retained exclusions are empty body, `NoRange`,
-headless enqueue, watcher no-placeholder new-message fresh-send, and the TUI
-completion gate; §8.1.1 records the remaining A2b/A3/A6a owner-specific arms
-beside the #4053 A4/A5 inventory, so the legacy branches are intentional rather
-than untracked. The former read-only `turn_output_controller_rollout` health block
-was deleted with the rollout flags.
 
 ---
 
@@ -262,13 +240,12 @@ directly.
 | Key | State | v3 ready? | Owner | Source of truth |
 |---|---|---|---|---|
 | `manual_notification` | `mixed` (short text = `migrated_v3`; oversize attachment/chunk shim = compatibility) | partial | outbound | §3.A + §3.B.attachment |
-| `placeholder_sends` | `mixed` (gateway/turn_bridge = `migrated_v3`; tmux watcher = `direct`) | partial | tmux / turn-bridge squad | §3.A + §3.B.placeholder |
+| `placeholder_sends` | `migrated_v3` (queued card, intake notices) | yes | outbound | §3.A |
 | `dashboard_discord_proxy` | n/a (read-only) | not applicable | dashboard squad | §3.C |
 
-`mixed` for `placeholder_sends` is the load-bearing finding: any future
-guard must scope to "new callsites" rather than "no `.send_message`/`.edit_message`
-allowed", because the historical watcher used a direct rollover edit for
-order-preserving multi-message stream continuation (see §4 exclusions). The watcher was deleted in T3; preserve order and receipt fencing in the Herdr bridge.
+A future guard must still scope to "new callsites" rather than "no
+`.send_message`/`.edit_message` allowed": the answer writer posts and edits through
+its own port, because order, retry and proof of a piece belong to its ledger (§3.B.3).
 
 Short `/api/discord/send` text uses v3. Oversize payloads still call the existing
 attachment/chunk helpers until v3 grows attachment-capable transport.
@@ -292,8 +269,7 @@ These callsites already use the unified delivery engine. Rows marked
 | `src/services/discord/gateway/outbound_messages.rs` (`send_intake_placeholder`) | `placeholder_sends` (intake) | **migrated_v3**. Posts the `"..."` placeholder before a turn via direct v3. Uses `preserve_inline_content().without_idempotency()` to preserve streaming behavior. |
 | `src/services/discord/gateway/outbound_messages.rs` (`edit_outbound_message_classified`) | `placeholder_sends` (edit) | **migrated_v3**. Encodes edit through `OutboundOperation::Edit`. |
 | `src/services/discord/task_notification_delivery/gateway.rs` via `gateway/outbound_messages.rs` | durable task-notification cards | **migrated_v3**. Create uses the row's stable nonce with enforcement; edit returns a classified confirmed-missing result only for structured Discord `404/10008`. The PG card authority, not the process deduper, decides create/edit/replacement ownership. |
-| `src/services/discord/formatting/long_send_rollback.rs` via `http.rs` | durable task-response replies | **nonce-hardened required-reference compatibility path**. Sink and watcher share the exact `response_turn_key`; each physical reply chunk derives a distinct stable nonce and sets `enforce_nonce=true`. A retry after Discord POST success but response `sent`-CAS failure reconciles the returned message id instead of duplicating the reply. |
-| `src/services/discord/gateway.rs` (`TurnGateway::{send_message, edit_message}`) | turn-bridge messages/edits | **migrated_v3 transitively via gateway**. Used for handoff, rollover freeze, snapshot, stable update, and terminal edit. |
+| `src/services/discord/gateway.rs` (`TurnGateway::{send_notice_with_nonce, edit_message}`) | queued cards and turn notices | **migrated_v3 transitively via gateway**. A notice carries a stable nonce. |
 | `src/services/discord/outbound/reaction_control.rs` (`send_reaction_control_reply_http`) | reaction-control lifecycle replies | **migrated_v3 and nonce-hardened**. Queued-card POST and queue-reaction failure fallbacks use referenced v3 lifecycle notices. Correlation = `intake-reaction-control:<channel_id>:<message_id>`, semantic = `intake-reaction-control:<channel_id>:<message_id>:<reason_key>`; the same identity derives an enforced stable Discord create nonce for bounded replay suppression across process-local deduper restarts. |
 | `src/services/discord/monitoring_status.rs` (`deliver_monitoring_status`) | monitoring status | **migrated_v3**. Status banner send + edit with `preserve_inline_content`; edits use `without_idempotency()`. |
 | `src/services/routines/discord_log.rs` (`send_or_edit_run_log`; formerly `deliver_or_update_discord_summary`) | routine Discord summary | **migrated_v3**. Uses direct v3 send/edit and disables semantic dedupe for repeated summary writes. |
@@ -354,35 +330,18 @@ lifecycle maintains its own ordering, offset and rollback contracts.
 
 | File:line | Notes | Triage |
 |---|---|---|
-| `src/services/discord/formatting/long_send_rollback.rs` (`send_long_message_raw_with_rollback` family), `src/services/discord/formatting/replace_long_message.rs` (`replace_long_message_raw`) | streaming chunker | **blocker**: needs a future streaming lifecycle variant, not just static split metadata. |
+| `src/services/discord/outbound/o_writer_io.rs` (`GatewayPort`) | the pieces of an answer | excluded — the writer records each piece before the request and settles an unknown result from the channel history (I24 in [`relay-state-contract.md`](../relay-state-contract.md)). |
 | `src/services/discord/router/message_handler.rs` (pre-split line list dropped; the direct notices now live under `router/message_handler/`, e.g. `attachments.rs`, `pre_admission_control.rs`) | watchdog / restore / upload notices | mixed — some are short, some forward to `send_long_message_raw`. Triage: **medium priority**; short notices can migrate now, streaming-forwarding paths wait for the lifecycle contract. |
 
 Total chunker-bucket: **20 callsites**.
 
 #### B.4 tmux watcher placeholder (rollover + lifecycle)
 
-This is the **load-bearing exception**. The watcher streams provider output
-into a single Discord placeholder message, freezes it on rollover, and posts
-a fresh placeholder for the continuation. Order-preservation across multiple
-messages is the invariant; outbound-layer dedup would corrupt it.
-
-This pre-T3 exception is historical. After T3 the managed path uses the
-Herdr turn bridge and commits the continuation offset only after delivery.
-`guarded_bridge_rollover_edit` in src/services/discord/turn_bridge/stream_tick.rs
-is the active streaming boundary.
-
-| File:line | Notes | Triage |
-|---|---|---|
-| [pre-T3 tmux](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux.rs) (pre-split `edit_placeholder_with_operation`, no longer present) | placeholder bookkeeping | **blocker** — order-preserving stream continuation |
-| [pre-T3 tmux](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux.rs) (pre-split) | rollover freeze + new placeholder + fallback `say` | blocker (rollover order) |
-| [pre-T3 tmux](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux.rs) (pre-split) | ready-for-input failure notice | candidate — short fixed string. **low priority**, design question: do we want this dedup-keyed by tmux session? |
-| [pre-T3 tmux](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux.rs) (pre-split) | context-limit notice | candidate — short fixed string. **low priority**, same design question. |
-| [pre-T3 tmux](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux.rs) (pre-split) | auth-error notice | candidate — same shape. **low priority**. |
-| [pre-T3 tmux](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux.rs) (pre-split) | provider-overload retry notice | candidate — same shape. **low priority**. |
-| [pre-T3 tmux](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux.rs) (pre-split) | stale-session recovery edit | candidate — single edit. **medium priority**. |
-
-Total tmux-bucket: **15 callsites**, of which ~9 are short lifecycle notices
-that could migrate, and the rollover/freeze path (~6) is a hard blocker.
+Empty. The watcher streamed provider output into one placeholder message and froze it
+on rollover. T3 removed the watcher and #7651 removed the turn bridge that had taken
+over the streaming edits. The
+[last version of this table](https://github.com/itismyfield/AgentDesk/blob/297f6ef222a04bcdf31a5fd3630a646bb499cdde/docs/agent-maintenance/discord-outbound-migration.md)
+is history.
 
 #### B.5 Restore / watchdog / upload announcements (router)
 
@@ -431,12 +390,10 @@ button hits the manual outbound API, which is covered under §3.A
    once v3 can send multipart attachment payloads or explicitly delegate to a
    chunk/attachment transport variant.
 5. **Direct-send candidates (low priority).** §B.1 remaining duplicate/drain
-   intake-gate notices, §B.4 tmux lifecycle notices, §B.5 router announces.
+   intake-gate notices, §B.5 router announces.
    Each is a fixed short string; v3 buys consistent dedup keying.
 6. **Out of scope (separate follow-up issues recommended).**
-   - §B.3 streaming chunker — needs a v3 stream/placeholder lifecycle variant.
-   - §B.4 tmux rollover freeze/post — needs the same contract variant plus a
-     "placeholder lifecycle" sub-API.
+   - §B.3 answer pieces — owned by the writer's ledger, not by the v3 deduper.
    - §B.1 ACK / interaction replies — needs interaction-token modeling that
      #1175 explicitly deferred.
 
@@ -467,25 +424,13 @@ button hits the manual outbound API, which is covered under §3.A
   `task_notification_card_outbound_message_enforces_nonce_reconciliation` and
   `task_notification_edit_replacement_requires_structured_discord_unknown_message`
   pin nonce enforcement and the exact edit `404/10008` replacement boundary.
-- `src/services/discord/task_notification_delivery/tests.rs` and
-  `src/services/discord/http.rs`:
-  `response_chunk_nonce_is_stable_bounded_and_distinct`,
-  `required_reference_nonce_builder_enforces_discord_reconciliation`, and
-  `response_reply_nonce_reconciles_after_sent_cas_failure_and_lease_takeover_pg`
-  pin per-chunk reply nonces, required references, and the POST-success / failed
-  `sent`-CAS / expired-lease takeover boundary without a second physical reply.
 - `src/services/discord/outbound/reaction_control.rs`,
   `src/services/discord/outbound/serenity_reference.rs`, and
   `src/services/discord/outbound/delivery.rs`:
-  `reaction_control_reply_ids_are_stable_for_queued_card_failure`,
   `lifecycle_notice_nonce_is_stable_and_semantic_event_scoped`, and
   `v3_referenced_send_preserves_reference_and_dedupes` verify stable lifecycle
   identity, reason-scoped enforced nonce reuse, and reference preservation across
   a fresh process-local deduper retry.
-- `src/services/discord/turn_bridge/mod.rs`:
-  `final_completion_delivery_stays_blocked_until_terminal_message_commits`
-  verifies final completion delivery remains blocked until the terminal Discord
-  message commit has happened.
 - `src/services/discord/outbound/manual_delivery/compatibility_tests.rs`:
   `manual_reservation_replays_first_receipt_before_channel_retry` verifies replay
   of the original channel receipt and rejection of a conflicting payload.
@@ -496,19 +441,11 @@ button hits the manual outbound API, which is covered under §3.A
 - `src/services/discord/outbound/manual_delivery.rs`:
   #3807 keeps the manual over-limit notification path on the compatibility
   chunk shim while adding compact continuation context to each split message.
-- `src/services/discord/outbound/completed_turn_ledger.rs` and
-  `src/services/discord/outbound/delivery_record.rs` (#4564): the durable
-  completed-turn ledger is appended ONLY from the `shadow_mirror_delivered_frontier`
-  terminal-delivery funnel (and the recovery `record_durable_frontier` bypass), gated
-  on `is_delivered`, so the catch-up TooOld gate can suppress a false restart-gap
-  notice for an already-answered inbound message.
-  `ledger_append_keys_by_delivery_channel_not_watcher_owner_4564` pins the
-  channel-split invariant: the ledger keys by the DELIVERY channel and records the
-  delivered turn's EXPLICIT inbound `user_msg_id` (passed by the bridge/commit call
-  site from the turn snapshot), never a commit-time reload of the offset-authority
-  `watcher_owner_channel_id` — whose preserved inflight row is an unanswered turn
-  that a reload would false-Settle (silent-loss vector). The same-channel
-  sink/watcher callers pass `None`, keeping `session_relay_sink.rs` untouched.
+- `src/services/discord/outbound/completed_turn_ledger.rs` (#4564): the catch-up gate
+  reads this ledger to skip a false restart-gap notice for a message that was already
+  answered. No delivery appends to it any more. Merged aliases, cancelled agy inputs
+  and leftover pending deliveries still do, and
+  `scripts/check_durable_frontier_writer_call_sites.py` pins those callers.
 
 ## 6. Guardrail proposal (DoD #4)
 
@@ -532,17 +469,13 @@ braces:
        contract; #1175 exclusion)
      - §B.2 — file / attachment uploads (multipart path is out of scope
        for the v3 text-message surface)
-     - §B.3 — long-message streaming chunker / placeholder lifecycle
-     - §B.4-rollover — tmux rollover freeze/post sequence dependent on
-       chunker ordering
+     - §B.3 — the answer writer's port
 
    - `migration_candidate` (tracked here; allowlist must NOT reference —
      when a candidate lands a v3 migration the audit observes the
      callsite disappear with no allowlist change):
      - §B.1-intake-gate — short fixed-string reaction replies in
        `intake_gate.rs` that don't need interaction-token semantics
-     - §B.4-lifecycle — short tmux lifecycle status notices outside the
-       rollover sequence
      - §B.5 — router restore/watchdog announces
 
    When something graduates out of `migration_candidate` to migrated, the
@@ -585,97 +518,12 @@ Expected counts as of the #1457 refresh:
 
 ---
 
-## 8. Turn-output controller rollout flag retirement — decision record (#3998 S1-f2)
+## 8. Turn-output controller rollout flag retirement — closed
 
-> Last refreshed: 2026-07-03 (#3998 S1-f2 — rollout flag retirement TAKEN.
-> Code + tests + docs only; retained legacy-arm deletion is still blocked by
-> the §8.1.1 structural exclusions.)
-
-**Scope.** #3998 S1-f2 retires the six owner rollout flags after the compiled
-default was ON since #3998 S1-f1 / #4057 and production soak stayed clean. The
-controller path is now unconditional for structurally eligible arms. #3998 S1-d
-migrated A4/A5 anchored long chunks, and #3998 S1-e / #4053 / #4054 / #4056
-closed the retained-exclusion GO criteria by either migrating arms or explicitly
-retaining them with blockers. S1-f2 does **not** delete retained legacy arms.
-
-**What "retirement" means precisely.** The six getter functions, their OnceLock
-caches, the shared env parser, the A6b cutover module, and the read-only rollout
-health surface were deleted. Routing decisions now depend only on structural
-conditions such as non-empty body, ordered range, placeholder anchor, direct
-transport availability, and the TUI completion gate. The rollback lever is git
-revert.
-
-### 8.1 Current state (post-#3998 S1-f2)
-
-- Six owner flag getters are deleted; the retired env names are no longer read:
-  `AGENTDESK_SINK_SHORT_REPLACE_CONTROLLER`,
-  `AGENTDESK_STANDBY_RELAY_CONTROLLER`,
-  `AGENTDESK_WATCHER_TERMINAL_CONTROLLER`,
-  `AGENTDESK_TURN_BRIDGE_TERMINAL_CONTROLLER`,
-  `AGENTDESK_RECOVERY_RELAY_CONTROLLER`, and
-  `AGENTDESK_TUI_PROMPT_RELAY_CONTROLLER`.
-- The read-only health key `turn_output_controller_rollout` and
-  `outbound/turn_output_controller_rollout_health.rs` (removed) are deleted.
-- A6b has no independent transport; `tui_prompt_relay_controller_cutover.rs` (removed) is
-  deleted and the bridge site-5 route is the A5 structural decision alone.
-- Anchored A4/A5 long-chunk terminal delivery is controller-routed when its
-  structural conditions are satisfied (#3998 S1-d).
-- Retained exclusions remain legacy by design:
-  - empty body: controller `Skipped` would not match A2b/A3 empty-body parity.
-  - `NoRange` deliver-without-advance: no advance authority until #4048.
-  - headless enqueue: no direct Discord POST for the controller transport.
-  - watcher no-placeholder new-message fresh-send: `placeholder_msg_id == None`
-    fails the A4 `has_placeholder` gate even with a real ordered range and
-    non-empty non-TUI body; anchor-less fresh-send is not yet a controller verb.
-    This matches A6a's `None`-placeholder fresh-send class and must be
-    re-evaluated with the #3998 legacy-retirement follow-up.
-  - TUI completion gate: lifecycle pause/commit semantics retire with #4047.
-
-#### 8.1.1 Retained-exclusion inventory (#3998 S1-e)
-
-#4053 already documents the A4/A5 retained arms. The remaining controller-owner
-arms are explicitly retained here so the Phase-B inventory is closed without
-changing runtime behavior.
-
-| owner / arm | code condition | decision / rationale | blocker / re-eval | pin test |
-|---|---|---|---|---|
-| A2b sink `NoRange` / `cutover_range == None` short-replace | `src/services/discord/session_relay_sink.rs` (`deliver_response`, `cutover_short_replace`) requires `cutover_range.is_some()` before controller routing; otherwise the legacy replace arm runs. | **RETAIN.** This is the no-advance class: without a real ordered `[start,end)` range, the controller has no offset authority to commit. | #4048 advance-authority work / #3998 legacy-retirement follow-up. | none — no entry-level behavior pin yet |
-| A2b sink empty body | `src/services/discord/session_relay_sink.rs` (`deliver_response`, `cutover_short_replace`) requires `!relay_text.is_empty()` before controller routing. | **RETAIN.** Legacy zero-chunk replace is committed/advanced; the controller returns `Skipped`, so migrating would flip Skipped-vs-advance semantics. | #4047 / #4048 semantics re-eval. | `controller_skips_empty_body_so_cutover_gate_keeps_it_legacy` |
-| A3 standby empty body | In `src/services/discord/standby_relay.rs` (removed), `standby_short_replace_should_cutover` gated short-replace on `!formatted.is_empty()` and `deliver_response` handled legacy replace. | **RETAIN.** Same empty-body parity class as A2b/A4/A5: controller `Skipped` would not match legacy committed replace. | #4047 / #4048 semantics re-eval. | `standby_short_replace_should_cutover_pins_both_conditions` |
-| A3 standby transport-only `NoLease` | In `src/services/discord/standby_relay.rs` (removed), `deliver_short_replace_via_controller` used `toc::NoLease`, `lease_key: None`, `advance: None`, and `heartbeat: None`. | **RETAIN.** Standby has no lease, no offset authority, and no heartbeat to unify; this is intentionally transport-only instead of inventing a lease. | #3998 legacy-retirement follow-up. | `edited_original_returns_true_and_does_not_delete_original`; `fallback_after_edit_failure_returns_true_and_preserves_original` |
-| A3 standby `placeholder_msg_id == None` new-message send | In `src/services/discord/standby_relay.rs` (removed), `deliver_response` called legacy `formatting::send_long_message_raw`. | **RETAIN.** Anchor-less fresh-send is not a controller verb yet, same class as watcher no-placeholder (#4053) and A6a `None`-placeholder fresh-send. | #3998 legacy-retirement follow-up after an anchor-less fresh-send verb exists. | `none_placeholder_new_message_stays_legacy` |
-| A6a recovery empty body | `src/services/discord/recovery_paths/controller_cutover.rs:112-117` requires `has_placeholder && !body.is_empty()`. | **RETAIN.** Same empty-body parity class: legacy anchored replace delivers, while the controller would `Skipped` → non-delivered. | #4047 / #4048 semantics re-eval. | `should_cutover_pins_each_condition` |
-| A6a recovery `placeholder == None` fresh-send | `src/services/discord/recovery_paths/controller_cutover.rs:112-117` requires `has_placeholder`; caller legacy branch is `src/services/discord/recovery_engine.rs` via `relay_no_anchor_terminal_text`. | **RETAIN.** Anchor-less fresh-send is not a controller verb yet. #4054 already made this path idempotent through `RecoveryDeliveryContext`, so the residual risk is transport-uniformity, not correctness. The #3297 gone-channel probe remains represented in the anchored controller adapter and must stay. | #3998 legacy-retirement follow-up after an anchor-less fresh-send verb exists. | `should_cutover_pins_each_condition`; `controller_fallback_records_replacement_anchor`; `non_delivered_gone_probe_escalates_permanent` |
-
-### 8.2 Flag retirement evaluation
-
-| retired owner flag | retirement rationale | rollback | decision |
-|---|---|---|---|
-| A2b `sink_short_replace` / A3 `standby_relay` | Excluded empty-body / `None`-range / `None`-placeholder arms are explicitly retained with blockers; the controller path has soaked with flags ON and then compiled default ON. | Git revert. | **TAKEN in S1-f2 (2026-07-03)** |
-| A4 `watcher_terminal` / A5 `turn_bridge_terminal` | Anchored long chunks migrated in #3998 S1-d; retained exclusions (`NoRange`, headless/no direct POST, empty body, watcher no-placeholder new-message fresh-send, TUI-gate) are documented per #4053/#4056. | Git revert. | **TAKEN in S1-f2 (2026-07-03)** |
-| A6a `recovery_relay` | #4054 preserves D1 idempotency and the #3297 probe mapping; `None`-placeholder fresh-send remains an explicit retained legacy arm. | Git revert. | **TAKEN in S1-f2 (2026-07-03)** |
-| A6b `tui_prompt_relay` | Reuses the A5 site-5 route; no independent transport cutover remains. With A5 origin-agnostic and unconditional, the A6b OR-in collapses to the A5 structural decision alone. | Git revert. | **TAKEN in S1-f2 (2026-07-03)** |
-
-### 8.3 Why TAKE Retirement
-
-- **GO conditions satisfied.** #4053/#4054/#4056 and §8.1.1 account for the
-  remaining arms: migrated where represented, retained where the controller does
-  not yet have the needed verb or authority.
-- **Release soak transfers.** Release ran all six owners env-ON since #3794, then
-  compiled default ON since #3998 S1-f1 / #4057. S1-f2 removes the operator flag
-  read layer without changing the controller path.
-- **Rollback is source control.** The rollout flags are no longer a runtime
-  rollback API; reverting this slice restores the old levers if needed.
-- **Legacy deletion is separate.** S1-f2 retires rollout flags only. Removing retained
-  legacy branches belongs to the follow-up legacy-retirement slice after the
-  remaining blockers are resolved.
-
-### 8.4 Follow-Up
-
-1. **Ops cleanup:** remove any stale release config entries for the retired env
-   names in a separate operations change. This is not part of S1-f2.
-2. **Legacy retirement:** delete retained legacy arms only in a follow-up slice,
-   after the blockers called out in §8.1.1 are resolved.
+The controller and every retained legacy arm it was compared with were removed with
+the old relay in #7651. The
+[decision record of #3998 S1-f2](https://github.com/itismyfield/AgentDesk/blob/297f6ef222a04bcdf31a5fd3630a646bb499cdde/docs/agent-maintenance/discord-outbound-migration.md)
+is history. None of the six rollout variables has a reader.
 
 > Last refreshed: 2026-07-05 (#4130 — delivery_record.rs gains a cfg(test)-only shadow_test_seam override; no production callsite/coverage change.)
 

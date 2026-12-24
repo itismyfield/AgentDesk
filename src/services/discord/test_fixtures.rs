@@ -166,12 +166,6 @@ pub fn input_queue_path_for_test(shared: &SharedData, channel: u64) -> std::path
         .0
 }
 
-/// Moves a file's mtime into the past so any rewrite is visible as an mtime change.
-pub fn age_file(path: &std::path::Path, secs: i64) {
-    let at = chrono::Utc::now().timestamp() - secs;
-    filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(at, 0)).unwrap();
-}
-
 /// Bytes and mtime of a durable record; `None` when it does not exist.
 pub fn fingerprint(path: &std::path::Path) -> Option<(Vec<u8>, std::time::SystemTime)> {
     let bytes = std::fs::read(path).ok()?;
@@ -218,21 +212,6 @@ pub async fn v2_attempted_front(
         owner.enqueue_fixture(&behind).map_err(|e| format!("{e:?}"))
     });
     assert_eq!(attempted.await, Ok(true));
-}
-
-/// Writes `state` as a row file without its finalizer id, so the writing loader rewrites it.
-pub fn seed_backfill_row(state: &super::inflight::InflightTurnState) -> std::path::PathBuf {
-    let root = crate::services::discord::runtime_store::discord_inflight_root().unwrap();
-    let provider =
-        crate::services::provider::ProviderKind::from_str_or_unsupported(&state.provider);
-    let path =
-        crate::services::discord::inflight::inflight_state_path(&root, &provider, state.channel_id);
-    let mut raw = serde_json::to_value(state).unwrap();
-    raw.as_object_mut().unwrap().remove("finalizer_turn_id");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
-    age_file(&path, 3_600);
-    path
 }
 
 #[cfg(unix)]

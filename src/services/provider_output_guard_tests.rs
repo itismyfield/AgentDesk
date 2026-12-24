@@ -1,8 +1,6 @@
 use super::provider::ProviderKind;
 use super::provider_output_guard::{
-    BLOCKED_PROVIDER_OUTPUT_BODY, HELD_PROVIDER_OUTPUT_BODY, ProviderOutputKind,
-    ProviderOutputVerdict, inspect_provider_output, inspect_provider_streaming_output,
-    safe_blocked_body, safe_held_body,
+    ProviderOutputKind, ProviderOutputVerdict, inspect_provider_output,
 };
 
 const INCIDENT_TASK_LEAK_4371: &str = r#"다음 Wave 스카우트를 진행합니다.
@@ -21,29 +19,12 @@ const INCIDENT_TOOL_WRAPPER_4371: &str = r#"검증을 완료했습니다.
 
 #[test]
 fn invariant_4371_system_notification_with_private_fields_is_blocked() {
-    let verdict = inspect_provider_output(&ProviderKind::Claude, INCIDENT_TASK_LEAK_4371);
     assert_eq!(
-        verdict,
+        inspect_provider_output(&ProviderKind::Claude, INCIDENT_TASK_LEAK_4371),
         ProviderOutputVerdict::Blocked {
             kind: ProviderOutputKind::ClaudeSystemNotification,
         }
     );
-    let ProviderOutputVerdict::Blocked { kind } = verdict else {
-        panic!("incident fixture must be blocked");
-    };
-    let safe = safe_blocked_body(kind);
-    assert_eq!(safe, BLOCKED_PROVIDER_OUTPUT_BODY);
-    for secret in [
-        "[SYSTEM NOTIFICATION",
-        "<task-notification>",
-        "<task-id>",
-        "<tool-use-id>",
-        "<output-file>",
-        "/private/tmp/",
-        "b3zsyu13i",
-    ] {
-        assert!(!safe.contains(secret), "safe body leaked {secret}");
-    }
 }
 
 #[test]
@@ -116,26 +97,10 @@ fn invariant_4371_streaming_partial_anchor_is_held_fail_closed() {
         "answer <",
     ] {
         let ProviderOutputVerdict::Hold { kind } =
-            inspect_provider_streaming_output(&ProviderKind::Claude, partial)
+            inspect_provider_output(&ProviderKind::Claude, partial)
         else {
             panic!("partial control marker was not held: {partial}");
         };
         assert_eq!(kind, ProviderOutputKind::PartialControlMarker);
-        assert_eq!(safe_held_body(kind), HELD_PROVIDER_OUTPUT_BODY);
     }
-}
-
-#[test]
-fn invariant_4371_streaming_holds_a_lone_complete_anchor_but_terminal_allows_it() {
-    let explanation = "The literal <task-notification> tag is being explained.";
-    assert_eq!(
-        inspect_provider_output(&ProviderKind::Claude, explanation),
-        ProviderOutputVerdict::Clean
-    );
-    assert_eq!(
-        inspect_provider_streaming_output(&ProviderKind::Claude, explanation),
-        ProviderOutputVerdict::Hold {
-            kind: ProviderOutputKind::PartialControlMarker,
-        }
-    );
 }

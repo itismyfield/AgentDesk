@@ -191,35 +191,6 @@ async fn settle_fence(
 // ── GET /api/channels/:id/watcher-state ─────────────────────────
 
 /// #964 / #1133: snapshot the tmux-watcher lifecycle state for a channel.
-///
-/// Core fields (#964): `{ provider, attached, tmux_session,
-/// last_relay_offset, inflight_state_present, last_relay_ts_ms,
-/// last_capture_offset, unread_bytes, desynced, reconnect_count,
-/// has_pending_queue }`.
-///
-/// #5071 relay-tail S2: `unread_bytes` is nullable and `null` means UNMEASURED,
-/// not `0`. The tail could not be counted against this row's relay frontier (no
-/// row `output_path`, a failed stat on it, or a row/watcher tmux mismatch), so
-/// an out-of-band consumer that folds `null` to `0` reads an unknown tail as a
-/// drained one.
-///
-/// #1133 enriched read-only diagnostics (omitted when their source is
-/// absent): `inflight_started_at`, `inflight_updated_at`,
-/// `inflight_user_msg_id`, `inflight_current_msg_id`,
-/// `watcher_owner_channel_id`, `tmux_session_alive` (PID check via
-/// `tmux has-session`), and `mailbox_active_user_msg_id`. All fields are
-/// PII-free scalars so the response is safe for non-privileged operator
-/// dashboards.
-///
-/// Used by operators to diagnose "watcher detached silently while tmux
-/// still producing output" incidents and pre-watcher mailbox queueing.
-/// `desynced=true` means a live tmux-backed inflight appears orphaned,
-/// is owned by another channel, or its capture file diverges from relay
-/// telemetry while stale for at least 30 seconds.
-///
-/// 404 is returned when no watcher, no inflight state, and no mailbox
-/// engagement (active turn or queued intervention) is known for the
-/// channel across all registered providers.
 pub async fn get_watcher_state(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,

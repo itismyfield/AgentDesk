@@ -698,7 +698,7 @@ class Plan(Fixture):
         discord = "services::discord::"
         pg_a = {(BIN, f"{discord}{module}::tests::a_pg") for module in (
             "router", "commands", "dl_turn_presence_test_host", "dl_herdr_terminate_test_host", "tui_prompt_relay")}
-        pg_a |= {("adk-discord", name) for name in (f"{discord}turn_bridge::b_pg", f"{discord}router::b_pg", "outside::case_pg")}
+        pg_a |= {("adk-discord", name) for name in (f"{discord}turn_finalizer::b_pg", f"{discord}router::b_pg", "outside::case_pg")}
         pg_b = {(BIN, f"{discord}{module}::tests::b_pg") for module in (
             "runtime_bootstrap", "dl_turn_finalizer_unix_test_host", "dl_recovery_engine_unix_test_host")}
         pg_b |= {(BIN, "ke_assembly_test_host::slot_reset_host_pg_tests::b_pg"),

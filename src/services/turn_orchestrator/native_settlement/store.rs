@@ -243,12 +243,13 @@ impl ChannelStore {
         })
     }
 
-    pub fn runtime_base(&self) -> &Path {
-        &self.runtime
-    }
-
     pub fn is_activated(&self) -> bool {
         self.lineage.is_some()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn runtime_base(&self) -> &Path {
+        &self.runtime
     }
 
     pub fn namespace(&self) -> &str {

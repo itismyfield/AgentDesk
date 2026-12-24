@@ -31,7 +31,6 @@ pub(super) struct RelayHealthBuildInput {
     pub(super) watcher_owner_channel_id: Option<u64>,
     pub(super) tmux_session: Option<String>,
     pub(super) tmux_alive: Option<bool>,
-    pub(super) delivery_active: bool,
     pub(super) watcher_owns_live_relay: bool,
     pub(super) last_relay_ts_ms: i64,
     pub(super) last_relay_offset: u64,
@@ -59,7 +58,6 @@ pub(super) fn build_relay_health_snapshot(input: RelayHealthBuildInput) -> Relay
         };
     #[cfg(not(unix))]
     let writer_active = false;
-    let delivery_active = input.delivery_active || writer_active;
     let last_relay_ts_ms = (input.last_relay_ts_ms > 0).then_some(input.last_relay_ts_ms);
     RelayHealthSnapshot {
         provider: input.provider,
@@ -71,7 +69,7 @@ pub(super) fn build_relay_health_snapshot(input: RelayHealthBuildInput) -> Relay
         watcher_attached_stale: input.watcher_attached_stale,
         watcher_owner_channel_id: input.watcher_owner_channel_id,
         watcher_owns_live_relay: input.watcher_owns_live_relay,
-        delivery_active,
+        delivery_active: writer_active,
         mailbox_has_cancel_token: input.mailbox_has_cancel_token,
         mailbox_active_user_msg_id: input.mailbox_active_user_msg_id,
         mailbox_turn_started_at_ms: input.mailbox_turn_started_at_ms,

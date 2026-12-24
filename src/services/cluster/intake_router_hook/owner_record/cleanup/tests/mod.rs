@@ -30,7 +30,6 @@ impl Fixture {
         let old = execution::tests::admission(&pool, provider, channel, executor).await;
         if let Some(binding) = native {
             use crate::db::intake_outbox;
-            use crate::services::cluster::intake_router_hook::owner_record::input_start;
             let claimed = intake_outbox::claim_pending_for_target_except(
                 &pool,
                 executor,
@@ -52,23 +51,13 @@ impl Fixture {
                     .await
                     .unwrap()
             );
-            let permit = input_start::prepare(
+            output::tests::start_delivery(
                 &pool,
-                input_start::StartRequest {
-                    delivery_id: old,
-                    executor,
-                    claim_owner: "cleanup-fixture",
-                    incarnation: "cleanup-runtime",
-                    frame: "old frame",
-                    native_binding: &binding,
-                },
+                old,
+                (executor, "cleanup-fixture", "cleanup-runtime"),
+                &binding,
             )
-            .await
-            .unwrap();
-            permit
-                .submit("old frame", &binding, |_| async {})
-                .await
-                .unwrap();
+            .await;
         }
         sqlx::query("UPDATE intake_outbox SET status='done' WHERE id=$1")
             .bind(old)
@@ -230,7 +219,6 @@ async fn held_replan_avoids_duplicate_custody_lock_pg() {
 #[tokio::test]
 async fn owner_cleanup_protected_pending_preserves_body_and_reuses_deadline_for_next_input_pg() {
     use crate::db::{intake_outbox, replay_disposition::write};
-    use crate::services::cluster::intake_router_hook::owner_record::input_start;
     let fx = Fixture::with_native(73369207, None).await;
     let original = fx.row().await;
     let receipt: i64 =
@@ -291,28 +279,12 @@ async fn owner_cleanup_protected_pending_preserves_body_and_reuses_deadline_for_
     intake_outbox::mark_spawned(&fx.pool, next, "next-input")
         .await
         .unwrap();
-    let binding = serde_json::json!({"native":"new-input"});
-    let frame = payload.user_text.clone();
-    let permit = input_start::prepare(
+    output::tests::start_delivery(
         &fx.pool,
-        input_start::StartRequest {
-            delivery_id: next,
-            executor: "mac-b",
-            claim_owner: "next-input",
-            incarnation: "next-runtime",
-            frame: &frame,
-            native_binding: &binding,
-        },
+        next,
+        ("mac-b", "next-input", "next-runtime"),
+        &serde_json::json!({"native":"new-input"}),
     )
-    .await
-    .unwrap();
-    let count = std::sync::atomic::AtomicUsize::new(0);
-    permit
-        .submit(&frame, &binding, |_| async {
-            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        })
-        .await
-        .unwrap();
-    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+    .await;
     fx.pool.close().await;
 }

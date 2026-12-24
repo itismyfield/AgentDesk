@@ -243,36 +243,3 @@ async fn s1b_multiple_origins_share_one_episode() {
     }
     f.close().await;
 }
-
-#[tokio::test]
-async fn pg_s1b_handback_requires_the_bound_episode_and_nonce() {
-    let f = Fixture::create().await;
-    admitting(&f.pool, "handed").await;
-    assert!(
-        bind_episode(&f.pool, "handed", "E0", Some("n0"))
-            .await
-            .unwrap()
-    );
-    ended(&f.pool, "E0").await;
-    assert!(!release_episode(&f.pool, "handed", "E0").await.unwrap());
-    for (episode, nonce) in [("E0", "other"), ("E-other", "n0")] {
-        let handed = hand_back_busy(&f.pool, "handed", (episode, nonce), "9").await;
-        assert!(!handed.unwrap(), "{episode} {nonce}");
-    }
-    assert!(
-        hand_back_busy(&f.pool, "handed", ("E0", "n0"), "9")
-            .await
-            .unwrap()
-    );
-    let row = read_obligation(&f.peer, "handed").await.unwrap().unwrap();
-    assert_eq!(
-        (
-            row.episode_key,
-            row.queued_message_id.as_deref(),
-            row.terminal_seen_at
-        ),
-        (None, Some("9"), None)
-    );
-    assert_eq!(row.inject_nonce.as_deref(), Some("n0"));
-    f.close().await;
-}

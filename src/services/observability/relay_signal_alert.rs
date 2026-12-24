@@ -415,26 +415,26 @@ mod tests {
     fn signal(key: &'static str, default_threshold: u32) -> RelaySignal {
         RelaySignal {
             key,
-            event_type: "relay_root_cause_counter",
-            statuses: &["relay_terminal_ack_timeout"],
+            event_type: "invariant_violation",
+            statuses: &["task_card_post_delivery_ambiguous"],
             default_threshold,
             label: "test signal",
         }
     }
 
     #[tokio::test]
-    async fn hourly_offset_signal_excludes_debug_and_counts_warn_error_and_legacy_pg() {
-        let db = DispatchPostgresTestDb::create("relay_signal", "offset severity").await;
+    async fn hourly_signal_excludes_debug_and_counts_warn_error_and_legacy_pg() {
+        let db = DispatchPostgresTestDb::create("relay_signal", "signal severity").await;
         let pool = db.connect_and_migrate().await;
         let signal = RELAY_SIGNAL_DEFINITIONS
             .iter()
-            .find(|signal| signal.key == "offset_invariant_violation")
+            .find(|signal| signal.key == "task_card_post_ambiguous")
             .unwrap();
 
         sqlx::query(
             "INSERT INTO observability_events (event_type, status, payload_json)
-             VALUES ('invariant_violation', 'response_sent_offset_monotonic', '{\"severity\":\"debug\"}'),
-                    ('invariant_violation', 'last_offset_monotonic', '{\"severity\":\"debug\"}')",
+             VALUES ('invariant_violation', 'task_card_post_delivery_ambiguous', '{\"severity\":\"debug\"}'),
+                    ('invariant_violation', 'task_card_post_delivery_ambiguous', '{\"severity\":\"debug\"}')",
         )
         .execute(&pool)
         .await
@@ -448,9 +448,9 @@ mod tests {
 
         sqlx::query(
             "INSERT INTO observability_events (event_type, status, payload_json)
-             VALUES ('invariant_violation', 'response_sent_offset_monotonic', '{\"severity\":\"warn\"}'),
-                    ('invariant_violation', 'last_offset_monotonic', '{\"severity\":\"error\"}'),
-                    ('invariant_violation', 'last_offset_monotonic', '{}')",
+             VALUES ('invariant_violation', 'task_card_post_delivery_ambiguous', '{\"severity\":\"warn\"}'),
+                    ('invariant_violation', 'task_card_post_delivery_ambiguous', '{\"severity\":\"error\"}'),
+                    ('invariant_violation', 'task_card_post_delivery_ambiguous', '{}')",
         )
         .execute(&pool)
         .await
@@ -484,136 +484,19 @@ mod tests {
 
     #[test]
     fn threshold_summary_names_the_signal_and_counts() {
-        let sig = signal("relay_terminal_ack_timeout", 5);
+        let sig = signal("task_card_post_ambiguous", 5);
         let content = relay_signal_threshold_summary(&sig, 7, 5);
-        assert!(content.contains("relay_terminal_ack_timeout"));
+        assert!(content.contains("task_card_post_ambiguous"));
         assert!(content.contains('7'));
         assert!(content.contains('5'));
     }
 
-    /// The canonical signal table must cover every relay-loss vector #3561
-    /// scopes: the three relay root-cause counters, offset invariant
-    /// violations, and fail-closed ambiguous task responses. A missing entry
-    /// silently drops a signal from the operator monitor, so guard membership.
     #[test]
-    fn signal_table_covers_documented_relay_loss_vectors() {
-        let keys: Vec<&str> = RELAY_SIGNAL_DEFINITIONS.iter().map(|s| s.key).collect();
-        for expected in [
-            "relay_terminal_ack_timeout",
-            "relay_uncommitted_inflight_cleared",
-            "relay_owner_unknown",
-            "offset_invariant_violation",
-            "task_response_chunk_ambiguous",
-            "task_card_post_ambiguous",
-            // #5941: the two halves of one loss — a frame with no delivery
-            // owner, and that frame left without even a durable record.
-            "relay_terminal_authority_denied",
-            "terminal_frame_without_owner_or_record",
-            // #5996 I20: a retirement decision taken with neither a witness nor
-            // a measured tail to read.
-            "retirement_without_progress_witness",
-        ] {
-            assert!(
-                keys.contains(&expected),
-                "relay signal table must monitor {expected}; present: {keys:?}"
-            );
-        }
-    }
-
-    /// #5948 (DoD): the resend-suppression counter must have a real CONSUMER, not
-    /// just a producer. `relay_terminal_authority_denied` is the cautionary case
-    /// #5941 surfaced — emitted for months with nothing reading it. Membership in
-    /// this table is what makes the hourly #3561 operator alert read it, so guard
-    /// both the key and the status string the emit path actually writes.
-    #[test]
-    fn signal_table_monitors_rewind_resend_suppression() {
-        let signal = RELAY_SIGNAL_DEFINITIONS
-            .iter()
-            .find(|s| s.key == "relay_resend_suppressed")
-            .expect("the #5948 resend-suppression counter must be monitored");
-        assert_eq!(
-            signal.event_type, "relay_root_cause_counter",
-            "the parser emits it through `emit_relay_root_cause_counter`"
-        );
-        assert!(
-            signal.statuses.contains(&"relay_resend_suppressed"),
-            "the monitored status must equal the emitted one, or the window query \
-             counts zero forever; present: {:?}",
-            signal.statuses
-        );
-        assert!(
-            signal.default_threshold > 1,
-            "a rewind resend is recoverable and absorbed — paging on a single one \
-             would make the signal noise instead of a root cause"
-        );
-    }
-
-    /// #3579: the operator alert table must NEVER count the watcher-owned
-    /// `frame_ack_outcome` non-attempt as a relay-loss signal. `NotAttempted`
-    /// (the session-bound ack-wait was intentionally SKIPPED because the watcher
-    /// owns terminal delivery) is a BENIGN steady-state, distinct from the real
-    /// `MissingTarget` failure. Wiring either the raw enum debug string
-    /// (`NotAttempted`) or a generic `frame_ack`/`missing_target` counter into a
-    /// signal here would resurrect the false-positive relay-loss tally #3579
-    /// fixes (the ~2307/month phantom misses). Guard the exclusion explicitly so
-    /// a future alert-table edit cannot silently re-conflate them.
-    #[test]
-    fn signal_table_excludes_benign_watcher_owned_non_attempt() {
-        let mut keys: Vec<&str> = RELAY_SIGNAL_DEFINITIONS.iter().map(|s| s.key).collect();
+    fn signal_statuses_match_emit_path_names() {
         let statuses: Vec<&str> = RELAY_SIGNAL_DEFINITIONS
             .iter()
             .flat_map(|s| s.statuses.iter().copied())
             .collect();
-        keys.extend_from_slice(&statuses);
-        for benign in [
-            "NotAttempted",
-            "not_attempted",
-            "frame_ack_outcome",
-            "frame_ack",
-        ] {
-            assert!(
-                !keys.contains(&benign),
-                "relay signal table must NOT count the benign watcher-owned \
-                 non-attempt `{benign}` as a relay-loss signal (#3579); present: {keys:?}"
-            );
-        }
-    }
-
-    /// Every status string in the table must be one the emit path actually
-    /// writes to `observability_events.status`, otherwise the window query
-    /// counts zero forever. These mirror `emit_relay_root_cause_counter`
-    /// (metrics.rs) and the offset invariants (inflight.rs / tmux.rs).
-    #[test]
-    fn signal_statuses_match_emit_path_names() {
-        let mut statuses: Vec<&str> = RELAY_SIGNAL_DEFINITIONS
-            .iter()
-            .flat_map(|s| s.statuses.iter().copied())
-            .collect();
-        statuses.sort_unstable();
-        for expected in [
-            "last_offset_monotonic",
-            "relay_owner_unknown",
-            "relay_terminal_ack_timeout",
-            "relay_uncommitted_inflight_cleared",
-            "response_sent_offset_monotonic",
-            "task_response_chunk_delivery_ambiguous",
-            // #5941: `metrics::record_relay_terminal_authority_denied` writes
-            // this status, and `orphan_terminal_frame` writes the invariant one.
-            "relay_terminal_authority_denied",
-            "terminal_frame_has_a_delivery_owner_or_a_record",
-            // #5996: `stale_reclaim` writes this one, reading the SAME symbol
-            // the table does — so this assertion guards the row's presence, not
-            // a hand-copied string.
-            super::super::LIVE_TURN_PROVEN_BY_PROGRESS_INVARIANT,
-        ] {
-            assert!(
-                statuses.contains(&expected),
-                "status `{expected}` must be monitored; present: {statuses:?}"
-            );
-        }
-        assert!(
-            !statuses.contains(&"turn_start_offset_monotonic"),
-            "the alias-prone WARN-only birth observer remains queryable in observability_events but must not enter the threshold-1 operator paging table"
-        );
+        assert_eq!(statuses, ["task_card_post_delivery_ambiguous"]);
     }
 }

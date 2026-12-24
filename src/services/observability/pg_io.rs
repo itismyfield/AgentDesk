@@ -133,17 +133,15 @@ pub(super) async fn insert_snapshots_pg(pool: &PgPool, snapshots: &[SnapshotRow]
             "INSERT INTO observability_counter_snapshots (
                 provider,
                 channel_id,
-                turn_attempts,
                 guard_fires,
                 watcher_replacements,
                 recovery_fires,
                 turn_successes,
                 turn_failures
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(&snapshot.provider)
         .bind(&snapshot.channel_id)
-        .bind(saturating_i64(snapshot.values.turn_attempts))
         .bind(saturating_i64(snapshot.values.guard_fires))
         .bind(saturating_i64(snapshot.values.watcher_replacements))
         .bind(saturating_i64(snapshot.values.recovery_fires))

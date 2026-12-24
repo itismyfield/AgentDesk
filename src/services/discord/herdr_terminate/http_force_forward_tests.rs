@@ -371,7 +371,7 @@ fn e08_non_owner_real_forward_once_pg() {
         let mut rows_ran = 0;
         let mut node = Node::bind_e08(&rig, herdr::HostedState::Bound).await;
         let old = Forwarding::start(&node, PLAIN, true).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
+        node.start(51, "turn-a").await;
         let before = node.killed(&rig).await;
         let (status, reply) = cli_kill(old.origin.clone(), &node.key, "127.0.0.1:1234").await;
         assert_eq!(
@@ -402,7 +402,7 @@ fn e08_non_owner_real_forward_once_pg() {
                 _ => PLAIN,
             };
             let forwarding = Forwarding::start(&node, wire, false).await;
-            node.start(51, "turn-a", Some(DISPATCH)).await;
+            node.start(51, "turn-a").await;
             let untouched = node.killed(&rig).await;
             let (effects, selection) = (ran(), ran());
             match name {

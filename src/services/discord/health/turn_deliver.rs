@@ -131,28 +131,12 @@ enum MailboxHolder {
     BackgroundTurn,
 }
 
-/// A TUI-direct, adopted or monitor turn owns the channel through its durable row alone; a
-/// headless start there could not create its own row and would lose the input.
-/// A prior process's Herdr row holds the channel the same way, whatever source started it.
-pub fn external_turn_holds_channel(provider: &ProviderKind, channel_id: u64) -> bool {
-    if crate::services::tui_o::cutover::owns_output(channel_id) {
-        return false;
-    }
-    crate::services::discord::inflight::legacy_channel_state(provider, channel_id).is_some_and(
-        |row| row.turn_source != crate::services::discord::inflight::TurnSource::Managed,
-    )
-}
-
-/// A turn-mode direct turn leaves no row, so a confirmed channel also reads its transcript fresh.
 pub(in crate::services::discord) async fn external_turn_hold(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> Option<ExternalHold> {
     use crate::services::discord::turn_presence::activity::{Activity, activity_now};
-    if external_turn_holds_channel(provider, channel_id.get()) {
-        return Some(ExternalHold::Row);
-    }
     if !crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()) {
         return None;
     }
@@ -395,7 +379,7 @@ impl DeliveryPorts for LivePorts {
     fn try_inject(&self) -> BoxFuture<'_, InjectAttempt> {
         Box::pin(async move {
             let origin = match &self.reply {
-                Some(reply) => inject::Origin::Obligated(reply.clone()),
+                Some(_) => inject::Origin::Obligated,
                 None => inject::Origin::External,
             };
             let attempt = inject::attempt(&self.shared, &self.request, origin).await;
@@ -695,38 +679,6 @@ pub(crate) async fn set_human_input_auth_for_tests(
     settings.owner_user_id = owner_user_id;
     settings.allowed_user_ids = allowed_user_ids;
     settings.allow_all_users = allow_all_users;
-}
-
-/// Persists the durable row of a TUI-direct turn that never claimed the mailbox.
-#[cfg(test)]
-pub(crate) fn seed_external_turn_row_for_tests(provider: &ProviderKind, channel_id: u64) {
-    use crate::services::discord::inflight::{InflightTurnState, TurnSource};
-    let mut row = InflightTurnState::new(
-        provider.clone(),
-        channel_id,
-        None,
-        0,
-        0,
-        0,
-        "subagent report".to_string(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    row.turn_source = TurnSource::ExternalInput;
-    crate::services::discord::inflight::save_inflight_state_create_new(&row)
-        .expect("external turn row");
-}
-
-/// How many of `channels` hold an inflight row file on disk.
-#[cfg(test)]
-pub(crate) fn inflight_rows_for_tests(provider: &ProviderKind, channels: &[u64]) -> usize {
-    use crate::services::discord::inflight::{inflight_runtime_root, inflight_state_path};
-    let root = inflight_runtime_root().expect("test runtime root");
-    let row = |channel: &&u64| inflight_state_path(&root, provider, **channel).exists();
-    channels.iter().filter(row).count()
 }
 
 #[cfg(test)]

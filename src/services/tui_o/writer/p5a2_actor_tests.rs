@@ -75,9 +75,6 @@ impl HostIo for Io {
     async fn intake_busy(&self, _: u64) -> bool {
         false
     }
-    fn relaying(&self, _: u64) -> bool {
-        false
-    }
 }
 
 pub(crate) struct Fixture {

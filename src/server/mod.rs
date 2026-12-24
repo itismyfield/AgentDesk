@@ -113,10 +113,6 @@ pub(crate) async fn run(
     } else {
         None
     };
-    if let Some(pool) = pg_pool.as_ref() {
-        // Persist cancel tombstones across restarts even for callers without a pool.
-        crate::db::cancel_tombstones::set_global_pool(pool.clone());
-    }
     crate::services::observability::init_observability(pg_pool.clone());
     let _claude_tui_hook_endpoint =
         if crate::services::provider_hosting::any_requested_tui_hosting_driver_available(&config) {
@@ -391,10 +387,9 @@ mod message_outbox_retry_tests {
             return;
         };
         let pool = pg_db.connect_and_migrate().await;
-        // `relay_uncommitted_inflight_cleared` trips at a single occurrence.
         sqlx::query(
             "INSERT INTO observability_events (event_type, status)
-             VALUES ('relay_root_cause_counter', 'relay_uncommitted_inflight_cleared')",
+             VALUES ('invariant_violation', 'task_card_post_delivery_ambiguous')",
         )
         .execute(&pool)
         .await

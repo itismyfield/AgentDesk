@@ -27,7 +27,8 @@ async fn restarted(channel_id: ChannelId, checkpoint: MessageId) -> Arc<SharedDa
 
 fn append_episode(fx: &Fixture, channel_id: ChannelId, primary: MessageId, nonce: &str) {
     let (provider, channel) = (&fx.provider, channel_id.get());
-    completed_turn_ledger::append_completed_episode(provider, channel, primary.get(), Some(nonce));
+    completed_turn_ledger::append_completed_episode(provider, channel, primary.get(), Some(nonce))
+        .unwrap();
 }
 
 /// P's episode absorbed H and was delivered, so the next scan settles H with no

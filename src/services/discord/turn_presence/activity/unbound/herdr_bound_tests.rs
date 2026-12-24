@@ -75,7 +75,7 @@ async fn seed_row_with(
         &ProviderKind::Claude,
         name,
     );
-    crate::services::discord::inflight::seed_session_row_hashed(
+    crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(
         rig.shared.pg_pool.as_ref().unwrap(),
         &key,
         rig.channel.get(),

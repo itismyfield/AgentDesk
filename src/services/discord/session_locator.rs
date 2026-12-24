@@ -70,6 +70,7 @@ pub(super) async fn owns_completion_key(
 }
 
 /// Both wire formats refer to the one stored actual name; all read evidence must converge.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn candidates(
     pool: Option<&PgPool>,
     hash: &str,
@@ -200,16 +201,10 @@ pub(super) async fn candidates_pg(
     Ok([primary, alternate])
 }
 
-pub fn headless_registration(
-    tmux_name: &mut Option<String>,
-    session_key: Option<&str>,
-    canonical: bool,
-) -> bool {
-    if !canonical || tmux_name.is_none() {
-        return false;
+pub fn headless_registration(tmux_name: &mut Option<String>, session_key: Option<&str>) {
+    if tmux_name.is_some() {
+        *tmux_name = session_key.and_then(super::session_identity::tmux_name_from_session_key);
     }
-    *tmux_name = session_key.and_then(super::session_identity::tmux_name_from_session_key);
-    true
 }
 
 pub async fn channel_key(

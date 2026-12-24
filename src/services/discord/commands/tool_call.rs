@@ -190,7 +190,6 @@ impl CommandContext for DiscordContext<'_> {
         if crate::services::agy_acp::plan::allows_input(
             crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed),
             &self.0.data().provider,
-            false,
         ) && let Some(target) = boot.agy_target(channel)
             && crate::services::turn_host::recorded_endpoint(channel, target.logical_channel())
                 .is_some()

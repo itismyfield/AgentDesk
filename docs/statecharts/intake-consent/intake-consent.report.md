@@ -103,7 +103,7 @@ CHECK_DEADLOCK FALSE만으로 진행성을 주장하지 않는다.
 
 OwnerOnly는 생산 owner transfer가 같은 transaction에서 old open rows를 retire하는
 기존 결합을 제거한다. 실제 `owner_record/custody.rs:190–203`, :323–324,
-:383–392와 `replay_disposition/write.rs:217–228`은 old spawned row를 unknown으로
+:383–392와 `replay_disposition/write.rs`은 old spawned row를 unknown으로
 바꿔 status CAS를 막는다. 새 active-owner hold query나 cleanup은 없다.
 
 MaxClaims=2, epoch 0/1, 한 번의 drift와 consent 변경을 탐색한다. restart는

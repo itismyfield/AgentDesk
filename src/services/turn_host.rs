@@ -22,7 +22,6 @@ use crate::services::tui_prompt_dedupe::herdr_bootstrap_pin;
 #[derive(Debug)]
 pub enum TurnHost {
     NonTerminal,
-    StreamJson,
     Herdr(Box<HerdrTurnPlan>),
     Refused(HerdrRefusal),
 }
@@ -177,19 +176,16 @@ pub async fn for_turn(
         provider,
         channel_id,
         session_key,
-        true,
         ExecutionMode::Interactive,
     )
     .await
 }
 
-/// [`for_turn`], recording its judgement only for the channel's own session key.
 pub async fn for_key(
     pool: Option<&PgPool>,
     provider: &ProviderKind,
     channel_id: u64,
     session_key: Option<&str>,
-    channel_key: bool,
     mode: ExecutionMode,
 ) -> TurnHost {
     let unsupported = || {
@@ -200,17 +196,13 @@ pub async fn for_key(
     if !cfg!(unix) && *provider == ProviderKind::Antigravity {
         return unsupported();
     }
-    let execution = (true, channel_key, mode, None);
+    let execution = (true, mode, None);
     let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, execution).await;
     if *provider == ProviderKind::Antigravity {
         if matches!(host, TurnHost::NonTerminal) {
-            return if channel_key {
-                unsupported()
-            } else {
-                TurnHost::StreamJson
-            };
+            return unsupported();
         }
-    } else if channel_key {
+    } else {
         // Synchronous readers of a thread's current execution read this final judgement.
         thread_host::record_judged(
             channel_id,
@@ -227,7 +219,7 @@ pub async fn for_key(
 fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
     match host {
         TurnHost::Herdr(_) => verified_bound.then_some(true),
-        TurnHost::NonTerminal | TurnHost::StreamJson => None,
+        TurnHost::NonTerminal => None,
         TurnHost::Refused(
             HerdrRefusal::ProviderUnsupported { .. }
             | HerdrRefusal::EndpointNotLocal { .. }
@@ -261,7 +253,7 @@ pub async fn for_planned_turn(
     let Some(recorded) = &plan.recorded else {
         return for_turn(pool, provider, channel_id, session_key).await;
     };
-    let execution = (true, true, ExecutionMode::Interactive, Some(recorded));
+    let execution = (true, ExecutionMode::Interactive, Some(recorded));
     let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, execution).await;
     thread_host::record_judged(
         channel_id,
@@ -295,7 +287,7 @@ pub async fn for_observation_in_mode(
     session_key: Option<&str>,
     mode: ExecutionMode,
 ) -> TurnHost {
-    let observation = (false, false, mode, None);
+    let observation = (false, mode, None);
     resolve(pool, provider, channel_id, session_key, observation)
         .await
         .0
@@ -309,7 +301,7 @@ pub async fn session_start_is_cold(
     mode: ExecutionMode,
 ) -> bool {
     match for_observation_in_mode(Some(pool), provider, channel_id, session_key, mode).await {
-        TurnHost::NonTerminal | TurnHost::StreamJson => true,
+        TurnHost::NonTerminal => true,
         #[cfg(unix)]
         TurnHost::Herdr(plan) => {
             let owner = expected_owner(provider, channel_id, session_key);
@@ -361,7 +353,7 @@ async fn resolve(
     provider: &ProviderKind,
     channel_id: u64,
     session_key: Option<&str>,
-    (execution, channel_key, mode, recorded): (bool, bool, ExecutionMode, Option<&RecordedStdio>),
+    (execution, mode, recorded): (bool, ExecutionMode, Option<&RecordedStdio>),
 ) -> (TurnHost, bool) {
     #[cfg(unix)]
     if let Some(plan) = recorded {
@@ -406,7 +398,7 @@ async fn resolve(
     match (launch, observed) {
         (ThreadLaunch::Herdr { endpoint, kind }, row) => {
             if *provider == ProviderKind::Antigravity
-                && (!channel_key
+                && (!execution
                     || !crate::services::agy_acp::ENABLED
                         .load(std::sync::atomic::Ordering::Relaxed))
             {
@@ -505,24 +497,14 @@ pub async fn refusal_before_turn<F>(
     provider: &ProviderKind,
     channel_id: u64,
     session_key: impl FnOnce() -> F,
-    channel_key: bool,
     mode: ExecutionMode,
 ) -> Option<HerdrRefusal>
 where
     F: std::future::Future<Output = Option<String>>,
 {
     let key = session_key().await;
-    match for_key(
-        pool,
-        provider,
-        channel_id,
-        key.as_deref(),
-        channel_key,
-        mode,
-    )
-    .await
-    {
-        TurnHost::NonTerminal | TurnHost::StreamJson => None,
+    match for_key(pool, provider, channel_id, key.as_deref(), mode).await {
+        TurnHost::NonTerminal => Some(HerdrRefusal::HostUnconfigured),
         TurnHost::Refused(refusal) => Some(refusal),
         TurnHost::Herdr(_) => Some(HerdrRefusal::ExecutorNotWired),
     }
@@ -557,7 +539,7 @@ pub async fn intake_refusal_before_turn_in_mode<F>(
 where
     F: std::future::Future<Output = Option<String>>,
 {
-    match refusal_before_turn(pool, provider, channel_id, session_key, true, mode).await {
+    match refusal_before_turn(pool, provider, channel_id, session_key, mode).await {
         Some(HerdrRefusal::ExecutorNotWired) if herdr_turn_switched_on_for(provider) => None,
         judged => judged,
     }
@@ -947,7 +929,7 @@ pub fn permits_cold_dispatch(host: &TurnHost) -> bool {
             HostedRecord::Known(record) => record.state == HostedState::Retired,
             HostedRecord::Unknown(_) => false,
         }),
-        TurnHost::NonTerminal | TurnHost::StreamJson => true,
+        TurnHost::NonTerminal => true,
         TurnHost::Refused(_) => false,
     }
 }
@@ -994,7 +976,7 @@ pub async fn recheck_cold_dispatch(
             }
             _ => false,
         },
-        TurnHost::NonTerminal | TurnHost::StreamJson => herdr_trace(&Ok(row)).is_none(),
+        TurnHost::NonTerminal => herdr_trace(&Ok(row)).is_none(),
         TurnHost::Refused(_) => false,
     }
 }

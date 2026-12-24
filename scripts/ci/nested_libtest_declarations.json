@@ -145,21 +145,6 @@
       ]
     },
     {
-      "id": "services::discord::session_relay_sink::tests::dc1_isolated_scanner_child",
-      "source": "src/services/discord/session_relay_sink/tests.rs",
-      "platform": "linux",
-      "parents": [],
-      "calls": [
-        {
-          "source": "src/services/discord/session_relay_sink/tests.rs",
-          "function": "dc1_actual_scanner_contract",
-          "stdout": "captured",
-          "sha256": "9f3bdb89e7edd4b44bcf985abe1ead0d04f15d2e8ebc69ccfeeccc37e7606df7",
-          "ignored_args": 1
-        }
-      ]
-    },
-    {
       "id": "services::session_host::herdr::autostart::real_tests::spawn::t7638_helper_ensure",
       "source": "src/services/session_host/herdr/autostart/spawn_real_tests.rs",
       "platform": "linux",

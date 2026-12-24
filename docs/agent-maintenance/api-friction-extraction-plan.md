@@ -36,7 +36,7 @@ the file and entry symbol each proposed module became.
 
 | Consumer | API surface |
 | --- | --- |
-| `src/services/discord/turn_bridge/post_loop_finalize.rs` (`extract_api_friction_reports`), `src/services/discord/turn_bridge/completion_postlude.rs` (`record_api_friction_reports`) | Extracts markers from provider responses and records captured reports with dispatch/session context. |
+| `src/services/discord/turn_finalizer/native_completion.rs` (`extract_api_friction_reports`), `src/services/discord/turn_finalizer/writer_completion.rs` (`record_api_friction_reports`) | Extracts markers from provider responses and records captured reports with dispatch/session context. |
 | `src/server/mod.rs` (`process_api_friction_patterns`) | Runs repeated-pattern processing from the background scheduler. |
 | Inline tests in `src/services/api_friction/issues.rs` | Cover issue body rendering. The planned per-owner test modules were not recreated. |
 
@@ -44,12 +44,12 @@ the file and entry symbol each proposed module became.
 
 | Proposed module | Landed in (path + symbol) | Approx. prod LOC | Approx. test LOC | Responsibility | Main consumers |
 | --- | --- | ---: | ---: | --- | --- |
-| `api_friction::mod` facade plus `types` | `src/services/api_friction/mod.rs` (re-exports) (`ApiFrictionRecordContext`, `ApiFrictionRecordResult`) | 120 retained | 0 | Module declarations, stable re-exports, constants, and public DTOs shared by parser, capture, aggregation, and processing. | `turn_bridge`, `server::mod`, owner modules. |
+| `api_friction::mod` facade plus `types` | `src/services/api_friction/mod.rs` (re-exports) (`ApiFrictionRecordContext`, `ApiFrictionRecordResult`) | 120 retained | 0 | Module declarations, stable re-exports, constants, and public DTOs shared by parser, capture, aggregation, and processing. | `turn_finalizer`, `server::mod`, owner modules. |
 | `api_friction::test_support` | Not created; no shared test-support module exists | 0 | 150 | PG test lifecycle, mock `gh` issue creation, env restoration, and local Memento HTTP response helpers. | Per-owner API friction tests. |
-| `api_friction::parser` | `src/services/api_friction/mod.rs` (`extract_api_friction_reports`, `ApiFrictionReport`) | 190 | 35 | Raw marker DTO, marker extraction, report validation, response cleanup, field normalization, keyword collection, and truncation. | `turn_bridge`, parser tests. |
+| `api_friction::parser` | `src/services/api_friction/mod.rs` (`extract_api_friction_reports`, `ApiFrictionReport`) | 190 | 35 | Raw marker DTO, marker extraction, report validation, response cleanup, field normalization, keyword collection, and truncation. | `turn_finalizer`, parser tests. |
 | `api_friction::source_context` | `src/services/api_friction/mod.rs` (`SourceContext`, `load_source_context_pg`) | 95 | 55 | Dispatch/session source lookup, repo/card/issue/task/agent attribution, and bigint GitHub issue-number handling. | Event storage, Memento request builder, evidence tests. |
 | `api_friction::event_store` | `src/services/api_friction/mod.rs` (`store_api_friction_events_pg`, `build_fingerprint`) | 145 | 90 | Event row preparation, fingerprint generation, JSON payload/keyword serialization, and transactional PG insertion. | Capture flow, pattern aggregation, PG-only write tests. |
-| `api_friction::memory_sync` | `src/services/api_friction/mod.rs` (`record_api_friction_reports`), `src/services/api_friction/mod.rs` (`build_memento_request`) | 210 | 210 | Public record orchestration, Memento backend resolution, Memento request construction, token usage accumulation, and per-event memory status updates. | `turn_bridge`, Memento sync tests. |
+| `api_friction::memory_sync` | `src/services/api_friction/mod.rs` (`record_api_friction_reports`), `src/services/api_friction/mod.rs` (`build_memento_request`) | 210 | 210 | Public record orchestration, Memento backend resolution, Memento request construction, token usage accumulation, and per-event memory status updates. | `turn_finalizer`, Memento sync tests. |
 | `api_friction::patterns` | `src/services/api_friction/issues.rs` (`load_pattern_candidates_pg`, `API_FRICTION_MIN_REPEAT_COUNT`) | 130 | 65 | Repeated-pattern aggregation, minimum-count policy, latest event row mapping, and existing issue metadata loading. | Processor, scheduler, aggregation tests. |
 | `api_friction::issue_body` | `src/services/api_friction/issues.rs` (`build_issue_body_from_evidence`) | 130 | 50 | Evidence lookup, evidence DTO, issue body rendering, fallback wording, and evidence cap. | GitHub issue processor, reporting tests. |
 | `api_friction::processor` | `src/services/api_friction/issues.rs` (`process_api_friction_patterns`) | 180 | 80 | Public repeated-pattern processor, existing-issue skip policy, GitHub issue creation, `api_friction_issues` success/failure upserts. | `server::mod`, scheduler, GitHub issue tests. |

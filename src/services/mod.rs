@@ -9,8 +9,6 @@ pub use adk_runtime::services::analytics;
 pub(crate) use adk_runtime::services::channel_roles;
 pub use adk_runtime::services::claude;
 pub(crate) use adk_runtime::services::claude_command;
-#[cfg(test)]
-pub use adk_runtime::services::claude_compact_trigger;
 pub use adk_runtime::services::claude_tui;
 pub use adk_runtime::services::cluster;
 pub use adk_runtime::services::codex;
@@ -42,14 +40,12 @@ pub mod observability {
     // Named instead of a glob so the layer audit can follow each path to its owner.
     #[allow(unused_imports)]
     pub use adk_runtime::services::observability::{
-        AgentQualityEvent, InvariantSeverity, InvariantViolation,
-        LIVE_TURN_PROVEN_BY_PROGRESS_INVARIANT, emit, emit_agent_quality_event,
-        emit_bridge_latency_spans, emit_inflight_lifecycle_event, emit_intake_latency_spans,
-        emit_intake_placeholder_post_failed, emit_relay_delete, emit_relay_delete_result,
-        emit_relay_delivery, emit_turn_cancelled, emit_turn_finished_with_dispatch_kind,
-        emit_turn_started, emit_watcher_replaced, events, init_observability, metrics,
+        AgentQualityEvent, InvariantSeverity, InvariantViolation, emit, emit_agent_quality_event,
+        emit_intake_latency_spans, emit_intake_placeholder_post_failed, emit_relay_delete,
+        emit_relay_delete_result, emit_turn_cancelled, emit_turn_finished_with_dispatch_kind,
+        emit_watcher_replaced, events, init_observability, metrics,
         record_campaign_node_limit_near, record_cluster_event, record_idle_cleanup_preserved,
-        record_invariant_check, record_invariant_check_with_severity, recovery_audit,
+        record_invariant_check, record_invariant_check_with_severity,
         report_relay_signal_threshold_crossings_pg, retention, session_inventory, turn_lifecycle,
         watcher_latency,
     };
@@ -95,46 +91,13 @@ pub use adk_runtime::services::stream_json_cli;
 pub use adk_runtime::services::termination_audit;
 pub use adk_runtime::services::tmux_common;
 
-// Output track: the shadow and the dormant writer store, each behind an off-by-default flag.
-pub mod tui_o {
-    pub mod cutover {
-        pub use adk_runtime::services::tui_o::cutover::*;
-        #[cfg(all(test, unix))]
-        mod child_funnel_tests {
-            // The child re-runs whose O funnel tests compile in this crate; the rest are in `child_funnel_tests.rs`.
-            use super::test_override::funnel_as_child;
-
-            fn run(prefix: &str, rest: &str) {
-                funnel_as_child(&format!("{prefix}{rest}"));
-            }
-
-            #[test]
-            fn child_w20_idle_range_is_consumed_without_transport() {
-                run(
-                    "services::discord::session_relay_sink::",
-                    "delivery_orchestration_tests::o_delegated_idle_range_is_consumed_once_without_transport_or_evidence",
-                );
-            }
-
-            #[test]
-            fn child_w21_task_response_leaves_no_legacy_claim() {
-                run(
-                    "services::discord::session_relay_sink::",
-                    "task_notification_context::tests::o_delegated_task_response_leaves_no_legacy_claim",
-                );
-            }
-        }
-    }
-    pub use adk_runtime::services::tui_o::{
-        alarm, channel_policy, ownership, repost, shadow, store, topology, turn_mode, writer,
-    };
-}
 pub use adk_engine::services::turn_cancel_finalizer;
 #[cfg(test)]
 pub use adk_engine::services::turn_cancel_queue_guard;
 #[cfg(test)]
 pub use adk_engine::services::turn_lifecycle;
 pub use adk_engine::services::turn_orchestrator;
+pub use adk_runtime::services::tui_o;
 pub(crate) use adk_runtime::services::tui_prompt_control;
 pub(crate) use adk_runtime::services::tui_prompt_dedupe;
 pub(crate) use adk_runtime::services::tui_turn_state;

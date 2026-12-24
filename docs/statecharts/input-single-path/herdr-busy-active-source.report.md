@@ -1,4 +1,5 @@
 # 활성 Claude 턴 busy source 선택 (#8114 실기 수리)
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/runtime_handoff_loop.rs src/services/discord/turn_bridge/runtime_handoff_loop/guarded_save.rs -->
 
 기준 코드 `406da315a7`. 새 producer나 source 권한을 만들지 않고, 기존 `HerdrBusyReobserve`의 검증된 source 계약을 활성 mailbox 소비 경로에 적용한 작은 확장이다. 기존 83 cfg와 세 모델(TLA)은 기준 바이트 그대로다. 새 모델은 `EXTENDS HerdrBusyReobserve`로 기존 상수·변수를 재사용하지만 별도 `ActiveSpec`과 10 cfg를 실행한다. 모델 결과는 Rust 재현 시험의 대체 증거가 아니다.
 
@@ -8,7 +9,7 @@
 |---|---|---|
 | `inflight=Absent` | `src/services/discord/router/message_handler/provider_isolation.rs`의 `prelaunch_inflight_runtime_seed_from_paths`; [당시 intake 출력 경계](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/intake_turn.rs#L1174-L1179) | ClaudeTui 활성 행은 정상적으로 output_path=None에서 시작한다. |
 | `inflight=Old` | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:341-393` | 활성 턴 경로는 frozen inflight output/native로 Registration을 만들고 observation=None을 전달한다. |
-| historyCurrent/registry/pin의 Old→Current | `src/services/tui_prompt_dedupe/runtime_binding.rs:859-883`; `src/services/tui_prompt_dedupe/runtime_binding/claude_source.rs:254` | 정상 hook adoption이 검증된 새 세션·파일·history pin을 발행한다. |
+| historyCurrent/registry/pin의 Old→Current | `src/services/tui_prompt_dedupe/runtime_binding.rs`; `src/services/tui_prompt_dedupe/runtime_binding/claude_source.rs:254` | 정상 hook adoption이 검증된 새 세션·파일·history pin을 발행한다. |
 | nonce, registry/pin/historyCurrent 일치 | `src/services/claude_tui/host_input/busy/herdr.rs:307-349` | 기존 current_source가 같은 writer에서 얻은 nonce history의 current.pin/session, global pin, runtime native/path를 대조한다. |
 | `openedFirstSession` | `src/services/claude_tui/host_input/busy/herdr.rs:333-341`; `src/services/claude_tui/source_verify.rs:271-279` | 정상 발행 뒤 같은 path/dev/ino의 첫 record를 재독한다. foreign은 first session만3이고 registry/pin/historyCurrent는 모두2다. |
 | `ownerChannel` | `src/services/discord/queue_io/input_owner/claude_handoff.rs` | HostedRecord.owner.channel_id가 입력 channel과 다르면 관측 자체가 Held다. source의 추가 필드가 아니다. |

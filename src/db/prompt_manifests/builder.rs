@@ -3,7 +3,7 @@ use anyhow::{Result, anyhow};
 #[cfg(test)]
 use super::model::PromptContentVisibility;
 use super::model::{PromptManifest, PromptManifestLayer};
-use super::redaction::{normalized_opt_owned, usize_to_i64};
+use super::redaction::normalized_opt_owned;
 
 pub struct PromptManifestBuilder {
     turn_id: String,
@@ -83,8 +83,4 @@ impl PromptManifestBuilder {
         manifest.recompute_totals();
         Ok(manifest)
     }
-}
-
-pub fn estimate_tokens_from_chars(chars: usize) -> i64 {
-    usize_to_i64(chars / 4)
 }

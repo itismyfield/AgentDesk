@@ -144,7 +144,12 @@ continuous health, or S8 rollout. E-35 PASS does not distinguish the spawn write
 from the `restore.rs` (removed) old-generation adoption writer because the durable record
 does not encode which writer produced it.
 
-The durable funnel depends on exactly **five symbols** arranged as **four
+> **Record writer removed (#7651).** The legacy record described in this section was
+> written only by the old relay, so nothing writes a new one. A channel with a writer
+> store is judged by the writer's ledger instead
+> (`scripts/e2e/tui_relay/durable_delivery.py`). The four stages below are history.
+
+The durable funnel depended on exactly **five symbols** arranged as **four
 independent enforcement stages**:
 
 1. `shadow_mirror_delivered_frontier_inner` rejects a zero generation and an
@@ -431,8 +436,8 @@ Destructive steps (`restart_dcserver`, `cancel_turn`) are gated by both
 `--allow-destructive` and `AGENTDESK_E2E_ALLOW_DESTRUCTIVE=1`.
 Before a destructive restart, the driver now fails closed if
 `/api/health/detail.mailboxes` shows any foreign channel/provider with active
-mailbox state, cancel token, inflight state, queue depth, recovery/finalizing
-state, pending Discord callback, stale thread proof, or relay stall state.
+mailbox state, cancel token, queue depth, recovery/finalizing state,
+ pending Discord callback, stale thread proof, or relay stall state.
 
 Health waits require HTTP 200 and typed evidence from the resolved channel and
 provider mailbox in `/api/health/detail`. Final health assertions require idle

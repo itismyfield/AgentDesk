@@ -37,38 +37,6 @@ pub use runtime::{ProviderRuntimeExt, ProviderRuntimeProbe};
 
 pub use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
 
-pub fn should_omit_repeated_system_prompt(
-    provider: &ProviderKind,
-    session_id: Option<&str>,
-) -> bool {
-    matches!(provider, ProviderKind::Codex)
-        && session_id
-            .map(str::trim)
-            .is_some_and(|value| !value.is_empty())
-}
-
-/// Returns `Some(prompt)` if the caller should include the system prompt
-/// in this turn, or `None` if it can be safely omitted. The omission
-/// decision is deliberately narrow:
-///
-/// 1. Empty system prompts (always omitted — nothing to send).
-/// 2. The legacy Codex+resumed-session rule
-///    ([`should_omit_repeated_system_prompt`]).
-pub fn system_prompt_for_provider_turn<'a>(
-    provider: &ProviderKind,
-    session_id: Option<&str>,
-    system_prompt: &'a str,
-) -> Option<&'a str> {
-    let trimmed = system_prompt.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if should_omit_repeated_system_prompt(provider, session_id) {
-        return None;
-    }
-    Some(system_prompt)
-}
-
 pub fn compact_resumed_provider_turn_prompt(
     _provider: &ProviderKind,
     _session_id: Option<&str>,
@@ -92,38 +60,7 @@ pub fn is_readonly_tool_policy(allowed_tools: Option<&[String]>) -> bool {
 
 #[cfg(test)]
 mod prompt_reuse_tests {
-    use super::{
-        ProviderKind, compact_resumed_provider_turn_prompt, should_omit_repeated_system_prompt,
-        system_prompt_for_provider_turn,
-    };
-
-    #[test]
-    fn codex_resume_omits_repeated_system_prompt() {
-        assert!(should_omit_repeated_system_prompt(
-            &ProviderKind::Codex,
-            Some("thread-1")
-        ));
-        assert_eq!(
-            system_prompt_for_provider_turn(
-                &ProviderKind::Codex,
-                Some("thread-1"),
-                "full Discord prompt"
-            ),
-            None
-        );
-        assert_eq!(
-            system_prompt_for_provider_turn(&ProviderKind::Codex, None, "full Discord prompt"),
-            Some("full Discord prompt")
-        );
-        assert_eq!(
-            system_prompt_for_provider_turn(
-                &ProviderKind::Claude,
-                Some("session-1"),
-                "full Discord prompt"
-            ),
-            Some("full Discord prompt")
-        );
-    }
+    use super::{ProviderKind, compact_resumed_provider_turn_prompt};
 
     #[test]
     fn codex_resume_context_preserves_payload_without_reuse_prologue() {
@@ -222,19 +159,11 @@ pub struct CancelToken {
     claude_interrupt_claim: AtomicU8,
     /// Monotonic Claude turn identity used for diagnostics and fence observability.
     claude_interrupt_generation: u64,
-    /// Durable episode identity shared with the Discord mailbox actor and inflight row.
-    /// `None` is reserved for explicitly restored legacy rows.
     turn_nonce: Option<String>,
     /// Herdr-only input observation and user-stop intent; absent on all existing paths.
     herdr_interrupt:
         Mutex<Option<std::sync::Arc<cancel_token_claude_interrupt::HerdrInterruptState>>>,
-    /// The protected request attempt this turn's executor started; absent on every legacy turn.
-    replay_attempt: std::sync::OnceLock<
-        std::sync::Arc<crate::services::discord::replay_policy::live::LiveAttempt>,
-    >,
     pub native_stop: native_stop::State,
-    /// Lifecycle-aware restart/handoff mode for inflight preservation.
-    pub restart_mode: AtomicU8,
     #[cfg(any(test, feature = "test-support"))]
     /// Independent destructive claims prevent a PID-only cleanup from suppressing tmux cleanup.
     pub pid_kill_claim: AtomicU8,
@@ -285,27 +214,11 @@ impl CancelToken {
                 .fetch_add(1, Ordering::Relaxed),
             turn_nonce,
             herdr_interrupt: Mutex::new(None),
-            replay_attempt: std::sync::OnceLock::new(),
             native_stop: Default::default(),
-            restart_mode: AtomicU8::new(0),
             pid_kill_claim: AtomicU8::new(0),
             termination_requested: AtomicBool::new(false),
             codex_owed: std::sync::OnceLock::new(),
         }
-    }
-
-    pub fn replay_attempt(
-        &self,
-    ) -> Option<&std::sync::Arc<crate::services::discord::replay_policy::live::LiveAttempt>> {
-        self.replay_attempt.get()
-    }
-
-    /// Binds the attempt whose start permit this turn's executor spent; at most once per token.
-    pub fn attach_replay_attempt(
-        &self,
-        live: std::sync::Arc<crate::services::discord::replay_policy::live::LiveAttempt>,
-    ) -> bool {
-        self.replay_attempt.set(live).is_ok()
     }
 
     pub fn mark_completion_cleanup(&self) {
@@ -403,20 +316,6 @@ impl CancelToken {
             termination_reason: None,
             hard_stop_target: None,
         });
-    }
-
-    pub fn set_restart_mode(&self, mode: Option<crate::domain::lifecycle::InflightRestartMode>) {
-        self.restart_mode.store(
-            mode.map(crate::domain::lifecycle::InflightRestartMode::as_u8)
-                .unwrap_or(0),
-            Ordering::Relaxed,
-        );
-    }
-
-    pub fn restart_mode(&self) -> Option<crate::domain::lifecycle::InflightRestartMode> {
-        crate::domain::lifecycle::InflightRestartMode::from_u8(
-            self.restart_mode.load(Ordering::Relaxed),
-        )
     }
 
     fn set_cancel_source_if_absent_locked(&self, source: impl Into<String>) {

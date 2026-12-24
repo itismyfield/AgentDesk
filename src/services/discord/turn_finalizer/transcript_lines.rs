@@ -1,17 +1,10 @@
 use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
-use crate::services::agent_protocol::{StatusEvent, TaskNotificationKind};
 use crate::services::discord::formatting::{format_tool_input, truncate_str};
-use crate::services::discord::placeholder_live_events::{
-    RecentPlaceholderEvent, events_from_json, status_events_from_json,
-};
 use crate::services::discord::tmux_error_detect::{
     ProviderProseDiagnostic, classify_provider_prose_diagnostic, is_prompt_too_long_message,
 };
-use crate::services::discord::turn_bridge::merge_task_notification_kind;
 use crate::services::provider::ProviderKind;
-use crate::services::session_backend::{
-    StreamLineState, classify_task_notification_kind, observe_stream_context,
-};
+use crate::services::session_backend::StreamLineState;
 #[path = "transcript_lines/tool_transcript.rs"]
 mod tool_transcript;
 use tool_transcript::{NativeRun, tool_id};
@@ -27,11 +20,7 @@ pub struct WatcherLineOutcome {
     pub pre_turn_bytes_skipped: usize,
     pub soft_terminal_candidate: bool,
     pub is_prompt_too_long: bool,
-    pub stale_resume_detected: bool,
     pub auto_compacted: bool,
-    pub task_notification_kind: Option<TaskNotificationKind>,
-    pub task_notification_context:
-        Option<super::super::task_notification_delivery::TaskNotificationContext>,
     pub assistant_text_seen: bool,
 }
 
@@ -54,8 +43,6 @@ pub struct WatcherToolState {
     pub has_post_tool_text: bool,
     pub transcript_events: Vec<SessionTranscriptEvent>,
     prose_diagnostics_recorded: [bool; ProviderProseDiagnostic::COUNT],
-    placeholder_events: Vec<RecentPlaceholderEvent>,
-    status_events: Vec<StatusEvent>,
     codex_rollout: crate::services::codex_tui::rollout_tail::RolloutRecordDecoder,
     native_codex_enabled: bool,
     native_run: Option<NativeRun>,
@@ -71,8 +58,6 @@ impl WatcherToolState {
             has_post_tool_text: false,
             transcript_events: Vec::new(),
             prose_diagnostics_recorded: [false; ProviderProseDiagnostic::COUNT],
-            placeholder_events: Vec::new(),
-            status_events: Vec::new(),
             codex_rollout: Default::default(),
             native_codex_enabled: false,
             native_run: None,
@@ -81,11 +66,6 @@ impl WatcherToolState {
 
     pub fn set_provider(&mut self, provider: &ProviderKind) {
         self.native_codex_enabled = *provider == ProviderKind::Codex;
-    }
-
-    fn record_placeholder_events_from_json(&mut self, value: &serde_json::Value) {
-        self.placeholder_events.extend(events_from_json(value));
-        self.status_events.extend(status_events_from_json(value));
     }
 
     fn set_current_tool_line(&mut self, next_tool_line: Option<String>) {
@@ -243,12 +223,10 @@ fn scan_watcher_lines_for_turn(
                     break;
                 }
             }
-            observe_stream_context(&val, state);
-            tool_state.record_placeholder_events_from_json(&val);
             match event_type {
                 "assistant" => {
                     if let Some(message) = val.get("message") {
-                        state.observe_assistant_usage(&val, None);
+                        state.observe_assistant_usage(&val);
                         if let Some(content) = message.get("content") {
                             if let Some(arr) = content.as_array() {
                                 for block in arr {
@@ -341,8 +319,6 @@ fn scan_watcher_lines_for_turn(
                     }
                 }
                 "result" => {
-                    outcome.stale_resume_detected = outcome.stale_resume_detected
-                        || crate::services::discord::turn_bridge::result_event_has_stale_resume_error(&val);
                     if let Some(session_id) = val.get("session_id").and_then(|value| value.as_str())
                     {
                         state.last_session_id = Some(session_id.to_string());
@@ -437,19 +413,6 @@ fn scan_watcher_lines_for_turn(
                     if let Some(subtype) = val.get("subtype").and_then(|s| s.as_str()) {
                         if subtype == "compact" || subtype == "auto_compact" {
                             outcome.auto_compacted = true;
-                        }
-                        if subtype == "task_notification" {
-                            outcome.task_notification_kind = merge_task_notification_kind(
-                                outcome.task_notification_kind,
-                                classify_task_notification_kind(&val, state),
-                            );
-                            if let Some(context) = super::super::task_notification_delivery::TaskNotificationContext::from_stream_json(&val, state) {
-                                outcome.task_notification_context =
-                                    super::super::task_notification_delivery::merge_context(
-                                        outcome.task_notification_context.take(),
-                                        context,
-                                    );
-                            }
                         }
                         if subtype == "stop_hook_summary" {
                             if let Some(session_id) = val

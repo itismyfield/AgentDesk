@@ -7,10 +7,6 @@ use super::inline_contract_test_support::{
 };
 use super::*;
 
-#[path = "footer_surface_tests.rs"]
-mod footer_surface_tests;
-#[path = "inline_contract_tests/replacement_receipt_tests.rs"]
-mod replacement_receipt_tests;
 #[path = "inline_contract_tests/retention_tests.rs"]
 mod retention_tests;
 
@@ -70,7 +66,6 @@ async fn legacy_ambiguous_post_releases_only_the_claim_pg() {
         "notify",
         content,
         &content_hash(content),
-        StoreIntent::Observation,
     )
     .await
     .unwrap() else {
@@ -152,7 +147,6 @@ async fn unavailable_provider_never_falls_back_to_notify_pg() {
         &clients,
         &transport,
         &monitor(Some("missing-provider"), 1),
-        EnsureIntent::Observation,
     )
     .await;
     assert!(
@@ -187,14 +181,7 @@ async fn monitor_failed_edit_retry_counts_the_event_once_pg() {
     let receipt = deliver(&pool, &transport, &first).await;
     let next = monitor(Some("edit-retry-next"), 2);
     transport.fail_next_edit.store(true, Ordering::Release);
-    let failed = ensure_card(
-        Some(&pool),
-        &clients("claude"),
-        &transport,
-        &next,
-        EnsureIntent::Observation,
-    )
-    .await;
+    let failed = ensure_card(Some(&pool), &clients("claude"), &transport, &next).await;
     assert!(
         matches!(failed, Err(CardEnsureError::Transient(_))),
         "{failed:?}"
