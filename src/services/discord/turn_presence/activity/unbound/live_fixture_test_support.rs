@@ -34,7 +34,7 @@ pub struct Rig {
     _hosts: crate::config::session_hosts::ForcedSessionHosts,
     _namespace: crate::config::TestEnvVarGuard,
     _root_env: crate::config::TestEnvVarGuard,
-    _db: TestPostgresDb,
+    db: TestPostgresDb,
     _live: crate::config_live_reload::TestLiveGuard,
 }
 impl Rig {
@@ -43,6 +43,14 @@ impl Rig {
     }
     pub fn pool(&self) -> &sqlx::PgPool {
         self.shared.pg_pool.as_ref().unwrap()
+    }
+    pub async fn close(self) {
+        let drain = async {
+            crate::services::discord::pg_wakeup::close_fixture_pool(self.pool()).await;
+            self.db.assert_disconnected().await;
+        };
+        crate::test_support::wait::await_within(drain, std::time::Duration::from_secs(15)).await;
+        self.db.drop().await;
     }
     pub fn watch(&self) -> Arc<Mutex<Watch>> {
         Arc::new(Mutex::new(Watch::default()))
@@ -314,7 +322,7 @@ impl Rig {
             _live: live,
             _namespace: namespace,
             _root_env: root_env,
-            _db: db,
+            db,
         };
         if retired {
             rig.seed_retired().await;
