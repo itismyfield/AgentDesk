@@ -288,6 +288,15 @@ scripts/dev-instance.sh down --instance <uuid>
 lease를 잡은 뒤 `runtime/agentdesk`에 소유 `0755` 사본을 만들고 SHA256을 다시 대조해
 그 사본으로 검증·실행한다. 원본 권한은 바꾸지 않으며 `0755` 산출물은 그대로 실행한다.
 
+같은 시험 봇 묶음(`profile.bots`)은 컴퓨터가 달라도 한 번에 하나만 뜬다. `up`은 pool lease 다음에
+묶음별 `.gateway.<해시>.lease`를 잡고, 이미 잡혀 있으면 Gateway를 띄우지 않고 `DEFERRED_BUSY`(exit 5)로
+끝난다. 여러 컴퓨터가 봇을 함께 쓰면 한 대를 리스 호스트로 정한다. 리스 호스트는 설정하지 않고,
+나머지 컴퓨터는 `~/.adk/dev/instances/.lease-host`에 그 SSH 이름을 한 줄로 적는다
+(`AGENTDESK_TEST_LEASE_HOST`가 있으면 그 값을 먼저 쓴다). 비밀번호 없는 SSH와 리스 호스트의
+`python3`가 필요하다. 접속하지 못하면 로컬 잠금으로 대신하지 않고 거절한다. 보유자나 연결이 끝나면
+커널이 잠금을 풀며, 실행 중 연결을 잃은 `up --resources`는 Gateway를 멈추고 `HOLD`로 끝난다.
+한 컴퓨터 안에서는 pool lease 때문에 묶음이 달라도 인스턴스가 하나만 뜬다.
+
 `up`은 foreground에서 Gateway 하나와 keeper가 소유한 PG·Herdr·tmux server만 실행한다.
 인스턴스 PATH에 tmux가 있으면(Gateway가 쓰는 것과 같은 tmux) keeper는 `runtime/tmux/socket`의
 foreground tmux server(`tmux -D`)를 띄워 소유를 확인하고,
