@@ -962,16 +962,29 @@ fn shown(journal: &Value) -> (Option<&str>, &str) {
 #[tokio::test]
 async fn tool_only_turn_is_not_sealed_as_failed() {
     let ended = json!({"stopReason": "end_turn"});
-    for dialect in [Dialect::Claude, Dialect::Codex] {
-        let (outcome, journal, _) = sealed(dialect, &[tool()], ended.clone()).await;
-        assert_eq!(outcome, TerminalOutcome::Completed);
+    for dialect in Dialect::ALL {
+        let (outcome, journal, to_post) = sealed(dialect, &[tool()], ended.clone()).await;
+        assert_eq!(outcome, TerminalOutcome::Completed, "{dialect:?}");
         let (body, footer) = shown(&journal);
         assert_eq!(body, Some("NO_REPLY"));
-        assert!(!footer.contains("실패"), "{footer}");
+        assert!(!footer.is_empty() && !footer.contains("실패"), "{footer}");
+        assert!(to_post.is_empty());
     }
-    let (outcome, journal, _) = sealed(Dialect::Agy, &[tool()], ended).await;
-    assert_eq!(outcome, TerminalOutcome::Failed);
-    assert_eq!(shown(&journal), (None, "-# Antigravity 실행 실패"));
+}
+
+#[tokio::test]
+async fn agy_does_not_complete_empty_or_refused_tool_turns() {
+    for (updates, ending) in [
+        (&[][..], json!({"stopReason": "end_turn"})),
+        (&[tool()], json!({"stopReason": "max_turn_requests"})),
+        (&[tool()], json!({"stopReason": "refusal"})),
+        (&[tool()], Value::Null),
+    ] {
+        let (outcome, journal, to_post) = sealed(Dialect::Agy, updates, ending).await;
+        assert_eq!(outcome, TerminalOutcome::Failed);
+        assert_eq!(shown(&journal), (None, "-# Antigravity 실행 실패"));
+        assert!(to_post.is_empty());
+    }
 }
 
 #[tokio::test]
@@ -1001,8 +1014,15 @@ async fn stopped_turn_keeps_its_partial_body() {
             assert_eq!(to_post, unposted);
         }
     }
-    let (_, journal, _) = sealed(Dialect::Agy, &[text("partial")], stopped).await;
-    assert_eq!(shown(&journal), (None, "-# Antigravity 실행 실패"));
+    for (updates, body, unposted) in [
+        (&[text("partial")][..], "partial", &["partial"][..]),
+        (&[][..], "NO_REPLY", &[][..]),
+    ] {
+        let (outcome, journal, to_post) = sealed(Dialect::Agy, updates, stopped.clone()).await;
+        assert_eq!(outcome, TerminalOutcome::Cancelled);
+        assert_eq!(shown(&journal), (Some(body), "-# 중단했습니다"));
+        assert_eq!(to_post, unposted);
+    }
 }
 
 #[tokio::test]

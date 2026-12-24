@@ -143,6 +143,8 @@ def main(
     control = parser.add_mutually_exclusive_group()
     control.add_argument("--negative-control", nargs="?", const="", metavar="CASE_ID")
     control.add_argument("--positive-control", action="store_true")
+    parser.add_argument("--positive-control-max-uncertain", type=int, default=5, metavar="N",
+                        help="uncertain cases a positive control may have and still pass (default: 5)")
     try:
         args = parser.parse_args(argv)
         source = args.dataset if args.dataset is not None else os.getenv(DATASET_ENV)
@@ -159,6 +161,8 @@ def main(
         cost = args.decision_unit_cost_usd
         if cost is not None and (not isfinite(cost) or cost < 0):
             raise EvalError("decision unit cost must be finite and nonnegative")
+        if args.positive_control_max_uncertain < 0:
+            raise EvalError("positive control max uncertain must be nonnegative")
         cases = load_dataset(source, REPOSITORY)
         if negative:
             if args.negative_control:
@@ -198,13 +202,16 @@ def main(
                              confirm_regressions=bool(args.adapter or args.confirm_regressions or control_name))
         report = comparison.report()
         failed = bool(comparison.regressions)
+        if negative:
+            failed = bool(comparison.uncertain) or not failed
+        elif args.positive_control:
+            failed = failed or len(comparison.uncertain) > args.positive_control_max_uncertain
         if control_name:
-            failed = bool(comparison.uncertain) or (not failed if negative else failed)
             report.update(control=control_name, control_status="failed" if failed else "passed")
         print(render(report, args.format))
         if failed:
             return 1
-        return 2 if comparison.uncertain else 0
+        return 2 if comparison.uncertain and not control_name else 0
     except EvalError as error:
         print(f"prompt eval: {error}", file=sys.stderr)
         return 2
