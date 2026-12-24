@@ -727,6 +727,8 @@ mod tests {
         assert_eq!(queue.len(), pending.len());
         for (entry, prior) in queue.iter().zip(pending.iter()) {
             assert_eq!(entry.message_id, prior.message_id);
+            assert_eq!(entry.source_message_ids, prior.source_message_ids);
+            assert_eq!(entry.text, prior.text);
             let queued = crate::services::discord::queue_io::mailbox_cancel_queued_primary_message(
                 shared,
                 &ProviderKind::Antigravity,
