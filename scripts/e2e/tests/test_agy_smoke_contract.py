@@ -1,18 +1,104 @@
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import uuid
 from unittest import mock
 
 from scripts.e2e.tests import test_agy_cell as fx
+from scripts.dev_instance import keeper, lease, manifest
 from scripts.dev_instance.driver_admission import Admission
 from scripts.e2e.agy_cell import driver, instance, scenario
 from scripts.e2e.continuous import plan, release_host, runner
-from scripts.e2e.continuous.store import read_json
+from scripts.e2e.continuous.store import read_json, write_json
 
 
 class AgySmokeContract(fx.CellFixture):
+    def cell(self):
+        self.deploy_binary()
+        config = instance.load_config(self.config)
+        pool = self.root / ".adk/dev/instances"
+        pool.mkdir(mode=0o700, parents=True)
+        agy = self.root / "agy"
+        agy.touch(mode=0o700)
+        commands, prepared, removed = [], [], []
+
+        def execute(argv, _timeout, **_options):
+            commands.append([str(part) for part in argv])
+            if "prepare" in argv:
+                root = pool / str(uuid.uuid4())
+                root.mkdir(mode=0o700)
+                for sub in ("postgres", "postgres/data", "postgres/socket", "runtime", "runtime/herdr", "runtime/tmux"):
+                    (root / sub).mkdir(mode=0o700)
+                login = {"mode": "dedicated_home", "login_home": str(pool.parent / "agy-login"), "cli": str(agy)}
+                declaration = manifest.declared_manifest(pool, root.name, config["worktree"], fx.HEAD,
+                                                         fx.cell_profile("agy-headless"), 18791, 25432, agy_login=login)
+                write_json(root / manifest.MANIFEST_NAME, declaration)
+                write_json(root / manifest.RECEIPT_NAME, manifest.receipt_for(declaration))
+                prepared.append(root)
+                return json.dumps({"instance_id": root.name})
+            if "down" in argv:
+                self.assertEqual(commands[-1][1:], ["down", "--instance", prepared[-2].name])
+                removed.append(prepared[-2].name)
+            return fx.HEAD if "rev-parse" in argv else '{"status":"DECLARATION_VALID"}' if "validate" in argv else ""
+
+        return lambda: instance.ensure(config, fx.HEAD, execute=execute, pipe=mock.Mock()), commands, prepared, removed
+
+    def test_a_previous_instance_from_an_older_schema_is_replaced(self):
+        ensure, _, prepared, removed = self.cell()
+        previous = ensure()
+        (prepared[0] / "postgres/data/PG_VERSION").touch()
+        for declaration in ('{"schema_version": 0}', "not json"):
+            with self.subTest(declaration=declaration):
+                (prepared[-1] / manifest.MANIFEST_NAME).write_text(declaration)
+                fresh = ensure()
+                self.assertNotEqual(fresh, previous)
+                self.assertEqual(removed[-1], previous)
+                previous = fresh
+
+    def test_a_crashed_keeper_marker_does_not_block_replacement(self):
+        ensure, commands, prepared, removed = self.cell()
+        previous = ensure()
+        (prepared[0] / "postgres/data/PG_VERSION").touch()
+        (prepared[0].parent / keeper.MARKER_NAME).touch()
+        commands.clear()
+        with lease.acquire(prepared[0], previous), self.assertRaises(instance.Busy):
+            ensure()
+        self.assertEqual((commands, removed), ([], []))
+        self.assertNotEqual(ensure(), previous)
+        self.assertEqual(removed, [previous])
+
+    def test_ensure_runs_the_deployed_binary_and_never_builds(self):
+        ensure, commands, prepared, _ = self.cell()
+        copied = self.root / "worktree/target/debug/agentdesk"
+        copied.parent.mkdir(parents=True)
+        copied.write_bytes(b"old build")
+        os.link(copied, copied.with_name("linked"))
+        ensure()
+        self.assertEqual((copied.read_bytes(), os.access(copied, os.X_OK)), (b"deployed", True))
+        self.assertEqual(copied.with_name("linked").read_bytes(), b"old build")
+        self.assertFalse(any("cargo" in part for call in commands for part in call))
+        deployed = self.deploy_binary("b" * 40, b"another head")
+        with self.assertRaisesRegex(fx.InstanceError, "deployed binary"):
+            ensure()
+        self.deploy_binary()
+        deployed.write_bytes(b"tampered")
+        with self.assertRaisesRegex(fx.InstanceError, "deployed binary"):
+            ensure()
+        self.assertEqual((copied.read_bytes(), len(prepared)), (b"deployed", 1))
+
+    def test_manual_ensure_does_not_prepare_during_a_cell_run(self):
+        state = instance.load_config(self.config)["state_dir"]
+        out = io.StringIO()
+        with (mock.patch.object(Path, "home", return_value=self.root), redirect_stdout(out),
+              instance.input_authority(state, lambda: True), mock.patch.object(instance, "ensure") as prepare):
+            self.assertEqual(fx.cell_cli.main(["ensure", "--config", str(self.config), "--head", fx.HEAD]), 0)
+            self.assertEqual(json.loads(out.getvalue())["status"], "DEFERRED_BUSY")
+            prepare.assert_not_called()
+
     def test_declared_cell_rejects_missing_or_mismatched_settings_before_enqueue(self):
         for update, change in (
             ({"channels": []}, {}),
