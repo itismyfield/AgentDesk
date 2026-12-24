@@ -1697,6 +1697,30 @@ async fn watch_once_restart_after_accept_opens_one_turn_pg() {
     let mock = input_discord(None).await;
     let bot = InputBotHttp::new(mock.http.clone());
     std::fs::write(dir.path().join("detected"), "").unwrap();
+    let claims = store.claim_due_runs(1).await.unwrap();
+    assert_eq!(claims.len(), 1);
+    assert!(store.pause_routine(&id).await.unwrap());
+    let (_, paused) = crate::services::routines::execute_due_runs(
+        &store,
+        &loader,
+        Some(&bot),
+        None,
+        None,
+        false,
+        claims,
+    )
+    .await;
+    assert_eq!(paused[0].status, "skipped");
+    assert!(bot.starts.lock().unwrap().is_empty());
+    let paused = store.get_routine(&id).await.unwrap().unwrap();
+    assert!(paused.in_flight_run_id.is_none());
+    assert_eq!(paused.pause_reason.as_deref(), Some("manual"));
+    assert!(
+        store
+            .resume_routine(&id, Some(Some(Utc::now() - Duration::minutes(1))))
+            .await
+            .unwrap()
+    );
     bot.interrupt_after_accept.store(true, Ordering::SeqCst);
     tokio::select! {
         _ = bot.accepted.notified() => {}
@@ -1717,6 +1741,25 @@ async fn watch_once_restart_after_accept_opens_one_turn_pg() {
     .await
     .unwrap();
     assert_eq!(store.recover_stale_running_runs().await.unwrap().len(), 1);
+    let (_, uncertain) = run_due_tick(&store, &loader, None, None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        uncertain[0].result_json.as_ref().unwrap()["reason"],
+        "delivery_unconfirmed"
+    );
+    store
+        .patch_routine(
+            &id,
+            RoutinePatch {
+                next_due_at: Some(Some(Utc::now() - Duration::minutes(1))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::remove_file(dir.path().join("detected")).unwrap();
     run_due_tick(&store, &loader, Some(&bot), None, 1, false)
         .await
         .unwrap();

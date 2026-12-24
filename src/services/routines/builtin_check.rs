@@ -15,6 +15,10 @@ const WEB: &str = "builtin/watch-web";
 const BUILD: &str = "builtin/watch-build";
 const MAIL: &str = "builtin/watch-mail";
 
+pub(super) fn recognizes(script: &str) -> bool {
+    matches!(script, WEB | BUILD | MAIL)
+}
+
 pub(super) fn available() -> impl Iterator<Item = &'static str> {
     [WEB, BUILD]
         .into_iter()
@@ -23,7 +27,15 @@ pub(super) fn available() -> impl Iterator<Item = &'static str> {
 
 fn mail_command() -> Result<PathBuf> {
     std::env::var_os("AGENTDESK_WATCH_MAIL_COMMAND").map(PathBuf::from)
-        .filter(|p| p.is_absolute() && p.is_file())
+        .filter(|p| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                p.is_absolute() && p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(not(unix))]
+            { p.is_absolute() && p.is_file() }
+        })
         .ok_or_else(|| anyhow!("mail_not_connected: set AGENTDESK_WATCH_MAIL_COMMAND to an absolute executable path on this node"))
 }
 
@@ -63,7 +75,11 @@ pub async fn prepare(
     wake: bool,
     once: bool,
 ) -> Result<Option<Value>> {
-    let builtin = matches!(script, WEB | BUILD | MAIL);
+    let builtin = recognizes(script);
+    ensure!(
+        !script.starts_with("builtin/watch-") || builtin || script.ends_with(".js"),
+        "unknown builtin watch"
+    );
     if !builtin && input.is_none() {
         return Ok(None);
     }

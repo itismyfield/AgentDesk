@@ -780,8 +780,9 @@ async fn decision_pause_resumes_once_and_ends_on_reject_or_expiry_pg() {
 #[path = "reliability_pg_tests/run_diagnostics_tests.rs"]
 mod run_diagnostics_tests;
 
-#[test]
-fn builtin_watch_registration_accepts_check_input() {
+#[tokio::test]
+async fn builtin_watch_registration_accepts_check_input() {
+    use crate::services::routines::builtin_check::prepare;
     for (script, input) in [
         (
             "builtin/watch-web",
@@ -802,6 +803,56 @@ fn builtin_watch_registration_accepts_check_input() {
                 "schedule":"@every 5m", "wake_on_check":true, "one_shot":true, "check_input":input
             }))
             .unwrap();
-        assert_eq!(body.script_ref.as_deref(), Some(script));
+        assert_eq!(body.check_input.as_ref(), Some(&input));
+        assert!(
+            prepare(script, body.check_input, true, false)
+                .await
+                .is_err()
+        );
+    }
+    let web = |url: &str| json!({"url":url, "expect":{"status":200}});
+    for url in [
+        "http://example.com",
+        "https://user@example.com",
+        "https://[::1]/",
+        "https://127.0.0.1",
+        "https://169.254.1.1",
+        "https://[::ffff:10.0.0.1]",
+    ] {
+        assert!(
+            prepare("builtin/watch-web", Some(web(url)), true, true)
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        prepare(
+            "builtin/watch-web",
+            Some(web("https://example.com")),
+            true,
+            false
+        )
+        .await
+        .is_ok()
+    );
+    assert!(
+        prepare(
+            "builtin/watch-build",
+            Some(json!({"repo":"example/project","run_id":123})),
+            true,
+            true
+        )
+        .await
+        .is_ok()
+    );
+    for invalid in [
+        json!({"url":"https://example.com","expect":{"contains":"a".repeat(2048)}}),
+        json!({"url":"https://example.com","expect":{"contains":"x","status":200}}),
+    ] {
+        assert!(
+            prepare("builtin/watch-web", Some(invalid), true, true)
+                .await
+                .is_err()
+        );
     }
 }

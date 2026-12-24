@@ -101,28 +101,37 @@ impl RoutineStore {
             Ok(Ok(true)) => {
                 let result = json!({"reason":"input_enqueued","recovered_run":run});
                 if !self.claim_agent_input(&claimed.run_id).await? {
-                    return self.reject_input(claimed, false).await;
+                    let rejected = self.reject_input(claimed, false).await?;
+                    anyhow::ensure!(rejected.is_some(), "lost recovery claim");
+                    return Ok(rejected);
                 }
-                self.complete_agent_input(&claimed.run_id, result.clone(), None, None)
+                let closed = self
+                    .complete_agent_input(&claimed.run_id, result.clone(), None, None)
                     .await?;
+                anyhow::ensure!(closed == CloseOutcome::Closed, "lost recovery claim");
                 ("agent", "succeeded", result)
             }
             _ => {
                 let result = json!({"reason":"delivery_unconfirmed"});
-                self.close_run_guarded(
-                    &claimed.run_id,
-                    CloseRun {
-                        run_status: "skipped",
-                        action: Some("skip"),
-                        result_json: Some(result.clone()),
-                        last_result: Some("delivery_unconfirmed"),
-                        ..Default::default()
-                    },
-                    Some(false),
-                    false,
-                )
-                .await?;
-                ("skip", "skipped", result)
+                let closed = self
+                    .close_run_guarded(
+                        &claimed.run_id,
+                        CloseRun {
+                            run_status: "skipped",
+                            action: Some("skip"),
+                            result_json: Some(result.clone()),
+                            last_result: Some("delivery_unconfirmed"),
+                            ..Default::default()
+                        },
+                        Some(false),
+                        false,
+                    )
+                    .await?;
+                match closed {
+                    CloseOutcome::Closed => ("skip", "skipped", result),
+                    CloseOutcome::Expired => ("skip", "skipped", json!({"reason":"expired"})),
+                    CloseOutcome::Unchanged => anyhow::bail!("lost recovery claim"),
+                }
             }
         };
         Ok(Some(outcome(claimed, action, status, result)))
@@ -142,6 +151,7 @@ impl RoutineStore {
                     action: Some("skip"),
                     result_json: Some(result.clone()),
                     last_result: Some("stopped"),
+                    preserve_due: true,
                     ..Default::default()
                 },
                 Some(reserved),

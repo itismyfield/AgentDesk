@@ -20,12 +20,11 @@ pub async fn execute_claimed_script_run(
     if has_deadline && store.expire_run_if_due(&claimed.run_id).await? {
         return Ok(Some(expired_outcome(claimed)));
     }
-    let state: Value =
-        sqlx::query_scalar("SELECT COALESCE(runner->'$adk','{}'::jsonb) FROM routines WHERE id=$1")
-            .bind(&claimed.routine_id)
-            .fetch_one(store.pool())
-            .await?;
-    if wake && has_runner && claimed.script_ref.starts_with("builtin/watch-") {
+    let state = store.check_state(&claimed.routine_id).await?;
+    if wake
+        && has_runner
+        && crate::services::routines::builtin_check::recognizes(&claimed.script_ref)
+    {
         let action = crate::services::routines::builtin_check::evaluate(
             &claimed.script_ref,
             &claimed.name,
@@ -174,7 +173,7 @@ pub async fn execute_claimed_script_run(
                 Vec::new()
             }
         };
-        match loader.script_refs() {
+        match loader.inventory_refs() {
             Ok(script_refs) => merge_loaded_script_automation_inventory(
                 &mut automation_inventory,
                 script_refs,

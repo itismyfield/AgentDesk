@@ -114,6 +114,15 @@ impl RoutineStore {
         Ok((mode, post_prompt))
     }
 
+    pub(in crate::services::routines) async fn check_state(&self, id: &str) -> Result<Value> {
+        Ok(sqlx::query_scalar(
+            "SELECT COALESCE(runner->'$adk','{}'::jsonb) - 'hook' FROM routines WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(self.pool())
+        .await?)
+    }
+
     pub(in crate::services::routines) fn run_script_flags(
         spec: &Value,
         claimed: &ClaimedRoutineRun,

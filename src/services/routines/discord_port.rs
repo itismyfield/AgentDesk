@@ -120,6 +120,10 @@ pub trait RoutineBotHttpPort: Send + Sync {
     ) -> BoxFuture<'a, Result<bool>> {
         Box::pin(async move {
             use crate::services::agents::input_result::{OriginChannel, lookup};
+            anyhow::ensure!(
+                crate::config::runtime_root().is_some(),
+                "runtime root unavailable"
+            );
             let target = OriginChannel {
                 provider: provider.into(),
                 channel_id,
