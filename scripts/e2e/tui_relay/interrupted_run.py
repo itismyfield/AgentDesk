@@ -34,7 +34,8 @@ class Run:
             raise self.driver.HarnessEvidenceError("sender is not the admitted instance")
         detail = self.check()
         herdr.detail_ready(self.driver, 200, detail, allowed=[], channel=self.ctx.channel_id)
-        herdr.clean_turn(herdr.ready(detail, endpoint=self.args.herdr_endpoint, channel=self.ctx.channel_id))
+        herdr.ready(detail, endpoint=self.args.herdr_endpoint, channel=self.ctx.channel_id)
+        herdr.current_row(herdr_interrupt.read_status(self.ctx), channel=self.ctx.channel_id, provider="claude", cold=True)
         self.idle(detail)
         writers = [r for r in detail.get("tui_o_writer_readiness", []) if isinstance(r, dict)
                    and str(r.get("channel_id")) == self.ctx.channel_id and r.get("provider") == "claude"]
