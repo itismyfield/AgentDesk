@@ -13,7 +13,7 @@ use crate::config::decisions::DecisionsConfig;
 /// How long one read of the forum set is reused; a forum recorded since shows up within it.
 const REFRESH: Duration = Duration::from_secs(30);
 
-/// The forum set this process last read, and when.
+/// The forum set this process last read, and when it must be read again.
 #[derive(Default)]
 pub(crate) struct Forums(Mutex<Option<(Instant, HashSet<u64>)>>);
 
@@ -63,7 +63,7 @@ impl Forums {
         let known = |fresh_only: bool| {
             let read = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             (read.as_ref())
-                .filter(|(at, _)| !fresh_only || at.elapsed() < REFRESH)
+                .filter(|(stale_at, _)| !fresh_only || Instant::now() < *stale_at)
                 .map(|(_, forums)| forums.contains(&parent))
         };
         if let Some(answer) = known(true) {
@@ -73,7 +73,7 @@ impl Forums {
             Ok(forums) => {
                 let answer = forums.contains(&parent);
                 *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some((Instant::now(), forums));
+                    Some((Instant::now() + REFRESH, forums));
                 answer
             }
             Err(error) => {

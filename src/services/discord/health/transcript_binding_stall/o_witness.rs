@@ -52,7 +52,22 @@ pub(in crate::services::discord) fn observe(channel: u64) -> Option<OWitness> {
     if !o_owns(channel) {
         return None;
     }
-    Some(witness_at(channel, progress::read(channel), Instant::now()))
+    Some(witness_at(channel, progress::read(channel), now(channel)))
+}
+
+#[cfg(not(test))]
+fn now(_channel: u64) -> Instant {
+    Instant::now()
+}
+
+#[cfg(test)]
+static AHEAD: Mutex<Vec<(u64, std::time::Duration)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn now(channel: u64) -> Instant {
+    let ahead = AHEAD.lock().unwrap_or_else(PoisonError::into_inner);
+    let lead = ahead.iter().rev().find(|(id, _)| *id == channel);
+    Instant::now() + lead.map(|(_, lead)| *lead).unwrap_or_default()
 }
 
 fn witness_at(channel: u64, position: Option<ChannelProgress>, now: Instant) -> OWitness {
@@ -78,13 +93,12 @@ fn witness_at(channel: u64, position: Option<ChannelProgress>, now: Instant) -> 
 /// process would have seen it.
 #[cfg(test)]
 pub(in crate::services::discord) fn backdate_for_tests(channel: u64, serial: u64, secs: u64) {
-    let since = Instant::now()
-        .checked_sub(std::time::Duration::from_secs(secs))
-        .expect("process clock covers the backdate");
     let mut guard = STILL_SINCE.lock().unwrap_or_else(PoisonError::into_inner);
     guard
         .get_or_insert_with(HashMap::new)
-        .insert(channel, (serial, since));
+        .insert(channel, (serial, Instant::now()));
+    let mut ahead = AHEAD.lock().unwrap_or_else(PoisonError::into_inner);
+    ahead.push((channel, std::time::Duration::from_secs(secs)));
 }
 
 #[cfg(test)]

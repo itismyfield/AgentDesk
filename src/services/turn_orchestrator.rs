@@ -337,7 +337,7 @@ pub struct ChannelMailboxSnapshot {
     /// #6035 — see the same-named field on `ChannelMailboxState`.
     pub active_absorbed_source_ids: Vec<MessageId>,
     pub claim_observation: ClaimObservation,
-    pub pending_user_dispatch_since: Option<Instant>,
+    pub pending_user_dispatch_orphaned_at: Option<Instant>,
     pub pending_user_dispatch_lease_held_by_caller: bool,
     pub recently_valve_cleared_dispatch: Option<(MessageId, Instant)>,
     pub recovery_started_at: Option<Instant>,
@@ -1226,11 +1226,11 @@ struct ChannelMailboxState {
     /// the reservation is (re)set or a user claim/requeue clears it ⇒ the valve
     /// is bounded and provably non-permanent.
     pending_user_dispatch_yield_count: u32,
-    pending_user_dispatch_since: Option<Instant>,
-    /// #5937 — since when the drain has had a free slot it did not use. Only
+    pending_user_dispatch_orphaned_at: Option<Instant>,
+    /// #5937 — when a drain that leaves its free slot unused fails open. Only
     /// idle time accrues, and no claim with work still ahead of it resets it, so
     /// a turn cycle cannot hide a wedge and a fail-open cannot become a duty cycle.
-    inbound_stall_since: Option<Instant>,
+    inbound_stall_ends_at: Option<Instant>,
     /// Which head `RequeueFront` keeps returning unclaimed; see `inbound_order.rs`.
     inbound_restore_streak: inbound_order::HeadRestoreStreak,
     recently_valve_cleared_dispatch: Option<(MessageId, Instant)>,
@@ -2147,24 +2147,29 @@ fn input_mailbox_step(
                 let wall_age = chrono::Duration::from_std(age)
                     .expect("active-turn test age must fit chrono duration");
                 state.turn_started_at = Some(Utc::now() - wall_age);
-                state.turn_started_instant = Some(Instant::now() - age);
+                state.turn_started_instant = Instant::now()
+                    .checked_sub(age)
+                    .or(state.turn_started_instant);
             }
             let _ = reply.send(());
         }
         #[cfg(any(test, feature = "test-support"))]
         ChannelMailboxMsg::AgeInboundWaitsForTest { age, reply } => {
+            let ends_at = |window: Duration| Some(Instant::now() + window.saturating_sub(age));
             if state.pending_user_dispatch.is_some() {
-                state.pending_user_dispatch_since = Some(Instant::now() - age);
+                state.pending_user_dispatch_orphaned_at =
+                    ends_at(PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER);
             }
-            if state.inbound_stall_since.is_some() {
-                state.inbound_stall_since = Some(Instant::now() - age);
+            if state.inbound_stall_ends_at.is_some() {
+                state.inbound_stall_ends_at = ends_at(inbound_order::INBOUND_ORDER_FAIL_OPEN_AFTER);
             }
             let _ = reply.send(());
         }
         #[cfg(any(test, feature = "test-support"))]
         ChannelMailboxMsg::AgeValveClearedDispatchForTest { age, reply } => {
             if let Some((message_id, _)) = state.recently_valve_cleared_dispatch {
-                state.recently_valve_cleared_dispatch = Some((message_id, Instant::now() - age));
+                let left = VALVE_CLEARED_DISPATCH_MARKER_GRACE.saturating_sub(age);
+                state.recently_valve_cleared_dispatch = Some((message_id, Instant::now() + left));
             }
             let _ = reply.send(());
         }
@@ -5707,6 +5712,16 @@ mod persistence_tests {
 
     #[test]
     fn valve_cleared_marker_is_not_imported_until_grace_expires() {
+        import_valve_cleared_marker_aged_past_its_windows_by(Duration::from_secs(1));
+    }
+
+    #[test]
+    fn valve_cleared_marker_grace_expires_at_an_age_no_host_uptime_reaches() {
+        assert!(Instant::now().checked_sub(Duration::MAX).is_none());
+        import_valve_cleared_marker_aged_past_its_windows_by(Duration::MAX);
+    }
+
+    fn import_valve_cleared_marker_aged_past_its_windows_by(past: Duration) {
         let _lock = lock_test_env();
         let tmp = tempfile::tempdir().unwrap();
         let _env_guard = EnvGuard::set_root(tmp.path());
@@ -5730,7 +5745,7 @@ mod persistence_tests {
             drop(taken);
             handle
                 .age_inbound_waits_for_test(
-                    PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER + Duration::from_secs(1),
+                    PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER.saturating_add(past),
                 )
                 .await;
             for attempt in 0..PENDING_USER_DISPATCH_MAX_YIELDS {
@@ -5759,7 +5774,7 @@ mod persistence_tests {
 
             handle
                 .age_valve_cleared_dispatch_for_test(
-                    VALVE_CLEARED_DISPATCH_MARKER_GRACE + Duration::from_secs(1),
+                    VALVE_CLEARED_DISPATCH_MARKER_GRACE.saturating_add(past),
                 )
                 .await;
             let after_grace = handle.hydrate_pending_queue_from_disk(persistence).await;

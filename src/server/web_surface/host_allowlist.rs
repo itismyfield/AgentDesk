@@ -27,8 +27,8 @@ pub(crate) struct HostAllowlist {
     ts_net_label: Option<String>,
     configured_ips: HashSet<IpAddr>,
     local_ips: RwLock<HashSet<IpAddr>>,
-    ips_refreshed: Mutex<Instant>,
-    tailscale_queried: Mutex<Option<Instant>>,
+    ips_refresh_due: Mutex<Instant>,
+    tailscale_requery_due: Mutex<Option<Instant>>,
     discover: bool,
     #[cfg(test)]
     tailscale_responses: Mutex<Option<std::collections::VecDeque<Option<serde_json::Value>>>>,
@@ -57,8 +57,8 @@ impl HostAllowlist {
             ts_net_label: short.map(|label| magicdns_label(&label)),
             configured_ips,
             local_ips: RwLock::new(interface_ips()),
-            ips_refreshed: Mutex::new(Instant::now()),
-            tailscale_queried: Mutex::new(None),
+            ips_refresh_due: Mutex::new(Instant::now() + IP_REFRESH_INTERVAL),
+            tailscale_requery_due: Mutex::new(None),
             discover: true,
             #[cfg(test)]
             tailscale_responses: Mutex::new(None),
@@ -74,8 +74,8 @@ impl HostAllowlist {
             ts_net_label: ts_net_label.map(str::to_string),
             configured_ips: HashSet::new(),
             local_ips: RwLock::new(ips.iter().copied().collect()),
-            ips_refreshed: Mutex::new(Instant::now()),
-            tailscale_queried: Mutex::new(None),
+            ips_refresh_due: Mutex::new(Instant::now() + IP_REFRESH_INTERVAL),
+            tailscale_requery_due: Mutex::new(None),
             discover: false,
             tailscale_responses: Mutex::new(None),
         })
@@ -160,10 +160,11 @@ impl HostAllowlist {
         }
         // An address can appear after boot (VPN, DHCP); re-read interfaces on a miss.
         let refresh = self.discover
-            && self.ips_refreshed.lock().is_ok_and(|mut at| {
-                let due = at.elapsed() >= IP_REFRESH_INTERVAL;
+            && self.ips_refresh_due.lock().is_ok_and(|mut at| {
+                let now = Instant::now();
+                let due = now >= *at;
                 if due {
-                    *at = Instant::now();
+                    *at = now + IP_REFRESH_INTERVAL;
                 }
                 due
             });
@@ -185,14 +186,15 @@ impl HostAllowlist {
         if !self.discover {
             return;
         }
-        let Ok(mut queried) = self.tailscale_queried.lock() else {
+        let Ok(mut requery_due) = self.tailscale_requery_due.lock() else {
             return;
         };
-        if queried.is_some_and(|at| at.elapsed() < TAILSCALE_REQUERY_INTERVAL) {
+        let now = Instant::now();
+        if requery_due.is_some_and(|at| now < at) {
             return;
         }
-        *queried = Some(Instant::now());
-        drop(queried);
+        *requery_due = Some(now + TAILSCALE_REQUERY_INTERVAL);
+        drop(requery_due);
         let this = Arc::clone(self);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
@@ -267,9 +269,9 @@ mod tests {
                 assert!(hosts.host_allowed(host), "{host}");
                 assert!(hosts.origin_allowed(&format!("http://{host}"), Some("localhost")));
             }
-            *hosts.ips_refreshed.lock().unwrap() = Instant::now() - IP_REFRESH_INTERVAL;
+            *hosts.ips_refresh_due.lock().unwrap() = Instant::now();
             assert!(!hosts.host_allowed("192.0.2.250"));
-            assert!(hosts.ips_refreshed.lock().unwrap().elapsed() < IP_REFRESH_INTERVAL);
+            assert!(*hosts.ips_refresh_due.lock().unwrap() > Instant::now());
         }
         config.server.host = "0.0.0.0".into();
         assert!(!HostAllowlist::from_config(&config).host_allowed("0.0.0.0"));
@@ -316,8 +318,7 @@ mod tests {
                 .len(),
             1
         );
-        *hosts.tailscale_queried.lock().unwrap() =
-            Some(Instant::now() - TAILSCALE_REQUERY_INTERVAL);
+        *hosts.tailscale_requery_due.lock().unwrap() = Some(Instant::now());
         assert!(!check(), "unconfirmed name must stay denied");
         wait_for_queries(&hosts, 0).await;
         assert!(
