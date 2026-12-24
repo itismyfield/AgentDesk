@@ -65,6 +65,7 @@ pub trait EvidencePort: Send + Sync {
     fn retry_pending(&self) -> bool {
         false
     }
+    fn source_grew(&self) {}
     fn snapshot(
         &self,
         origin: super::super::input_notices::NoticeOrigin,

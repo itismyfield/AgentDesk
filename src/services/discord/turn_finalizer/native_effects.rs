@@ -395,6 +395,7 @@ impl<'a> NativeEffectPorts<'a> {
                             .await
                             .map_err(|e| format!("{e:?}"))?;
                         drop(owner);
+                        super::live_turn::changed(self.shared, channel_id);
                         if wake {
                             self.wake(channel_id, message).await;
                         }

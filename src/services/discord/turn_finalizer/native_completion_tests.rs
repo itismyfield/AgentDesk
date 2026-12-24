@@ -2746,3 +2746,6 @@ fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
             fixture.close().await;
         });
 }
+
+#[path = "live_turn_pg_tests.rs"]
+mod live_turn;
