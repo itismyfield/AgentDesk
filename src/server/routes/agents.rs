@@ -836,26 +836,15 @@ pub async fn agent_handoff(
         None => body.prompt,
     };
     let mut admission = None;
-    if delegates
-        && let Some(id) = body
-            .origin_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty() && !id.contains('\0'))
-    {
+    let caller = body.origin_id.as_deref().map(str::trim);
+    if delegates && let Some(id) = caller.filter(|id| !id.is_empty() && !id.contains('\0')) {
         use crate::db::postgres::PooledAdvisoryLock;
         admission = match PooledAdvisoryLock::acquire(pool, "delegation_accept", id).await {
             Ok(lock) => Some(lock),
             Err(_) => return refuse((503, "delegation_state_unavailable")),
         };
     }
-    let HandoffOrigin {
-        requester_bindings,
-        metadata,
-        delegation,
-        accept_card_message_id,
-        mut route,
-    } = match handoff_origin(
+    let mut prepared = match handoff_origin(
         pool,
         &body.from_agent_id,
         &to_agent_id,
@@ -870,18 +859,18 @@ pub async fn agent_handoff(
         Err(refusal) => return refuse(refusal),
     };
 
-    let reused = match delegation_worker(
-        pool,
-        &body.from_agent_id,
-        delegation.as_ref(),
-        metadata.as_ref(),
-        route.as_mut().filter(|_| own_thread),
-    )
-    .await
+    let reused = match delegation_worker(pool, &body.from_agent_id, &mut prepared, own_thread).await
     {
         Ok(worker) => worker,
         Err(reason) => return refuse(reason),
     };
+    let HandoffOrigin {
+        requester_bindings,
+        metadata,
+        delegation,
+        accept_card_message_id: card_id,
+        mut route,
+    } = prepared;
     let parent_turn_id = super::agents_turn_target::handoff_parent_turn_id(
         pool,
         registry,
@@ -936,10 +925,13 @@ pub async fn agent_handoff(
     }
     if let Some(route) = route {
         // An unavailable start may have reached the owner before its response was lost.
-        if settle_delegation_route(route, !never_started)
-            .await
-            .is_err()
-        {
+        let settled = if never_started {
+            route.rollback().await
+        } else {
+            route.commit().await
+        };
+        if let Err(error) = settled {
+            tracing::warn!(%error, "delegation route settlement failed");
             return delegation_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "delegation_route_unavailable",
@@ -958,14 +950,8 @@ pub async fn agent_handoff(
             let mut value = response.to_value();
             if let Some(delegation) = delegation {
                 use crate::services::discord::delegation_card::accept_card;
-                let card = accept_card(
-                    pool,
-                    registry,
-                    &delegation,
-                    response.channel_id_num,
-                    accept_card_message_id,
-                )
-                .await;
+                let worker = response.channel_id_num;
+                let card = accept_card(pool, registry, &delegation, worker, card_id).await;
                 value["origin_id"] = json!(delegation.origin.id());
                 value["accept_card"] = match card {
                     Ok(message_id) => json!({"message_id": message_id}),
@@ -990,19 +976,6 @@ pub async fn agent_handoff(
         tracing::warn!(%error, "delegation admission unlock failed");
     }
     reply
-}
-
-#[tracing::instrument(skip_all, level = "debug", err(Debug))]
-async fn settle_delegation_route(
-    route: sqlx::Transaction<'_, sqlx::Postgres>,
-    keep: bool,
-) -> Result<(), anyhow::Error> {
-    let result = if keep {
-        route.commit().await
-    } else {
-        route.rollback().await
-    };
-    result.map_err(|error| anyhow::Error::new(error).context("delegation route settlement failed"))
 }
 
 #[cfg(all(test, unix))]

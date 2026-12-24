@@ -4,7 +4,9 @@ use axum::{Json, http::StatusCode};
 use serde_json::json;
 
 use crate::domain::agent_handoff::InterruptPolicy;
-use crate::services::agents::delegation::{RequesterWake, RequesterWaker};
+use crate::services::agents::delegation::{
+    HandoffOrigin, RequesterWake, RequesterWaker, thread_worker::ThreadWorker,
+};
 use crate::services::provider::ProviderKind;
 
 mod thread;
@@ -50,23 +52,20 @@ pub(super) async fn delegation_requester(
 pub(super) async fn delegation_worker(
     pool: &sqlx::PgPool,
     agent: &str,
-    request: Option<&crate::services::agents::delegation::Delegation>,
-    metadata: Option<&serde_json::Value>,
-    route: Option<&mut sqlx::Transaction<'_, sqlx::Postgres>>,
-) -> Result<
-    Option<crate::services::agents::delegation::thread_worker::ThreadWorker>,
-    (u16, &'static str),
-> {
+    prepared: &mut HandoffOrigin,
+    own_thread: bool,
+) -> Result<Option<ThreadWorker>, (u16, &'static str)> {
     use crate::services::agents::delegation::thread_worker::{
         reuse_thread_worker, worker_channels,
     };
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use poise::serenity_prelude::ChannelId;
-    let Some(request) = request else {
+    let Some(request) = &prepared.delegation else {
         return Ok(None);
     };
-    if let Some(tx) = route
-        && let Some(worker) = reuse_thread_worker(tx, metadata).await?
+    if own_thread
+        && let Some(tx) = &mut prepared.route
+        && let Some(worker) = reuse_thread_worker(tx, prepared.metadata.as_ref()).await?
     {
         return Ok(Some(worker));
     }
