@@ -31,7 +31,7 @@ async fn loses_its_place(lab: &Lab, run: &Run, late: bool, change: impl Future<O
 async fn send_over(lab: &Lab, id: &str) {
     let wanted = Move {
         to_project: "to".to_owned(),
-        expected_revision: Some(1),
+        expected_revision: Some(lab.view("from", id).await.item.revision),
         reason: "시험".to_owned(),
         ..Move::default()
     };
@@ -185,8 +185,19 @@ async fn a_predecessor_added_to_a_waiting_run(late: bool) {
     let run = lab.start(uid, "land", "").await;
     let needs = json!({"depends_on": ["first"]});
     let needs = needs.as_object().unwrap().clone();
-    let patch = control::patch(&lab.pool, &lab.workspaces, ("code", "a"), 1, needs, ME);
-    let patch = async { drop(patch.await.unwrap()) };
+    let patch = async {
+        let revision = lab.view("code", "a").await.item.revision;
+        control::patch(
+            &lab.pool,
+            &lab.workspaces,
+            ("code", "a"),
+            revision,
+            needs,
+            ME,
+        )
+        .await
+        .unwrap();
+    };
     loses_its_place(&lab, &run, late, patch).await;
     assert!(lab.plan(uid).await.1.is_empty());
     lab.finish(first, "land", "", made(json!({"pr": 1}))).await;
