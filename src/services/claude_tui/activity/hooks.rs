@@ -139,6 +139,9 @@ pub(in crate::services::claude_tui) fn observe_hook<'a>(
     if *kind == HookEventKind::SubagentStop {
         frame.children.stop(&source, payload, at);
     }
+    if failed && !stale && !other_prompt && frame.caught_up() {
+        frame.end_turn();
+    }
     let mut state = ledger();
     if Source::current(&source.session).as_ref() != Some(&source) {
         return None;
@@ -161,9 +164,6 @@ pub(in crate::services::claude_tui) fn observe_hook<'a>(
     }
     if stop && continuing {
         frame.continued = frame.stamp.len;
-    }
-    if failed && !other_prompt && frame.caught_up() {
-        frame.end_turn();
     }
     let before = entry.clone();
     fold(entry, pending_prompts, &source, &frame);
