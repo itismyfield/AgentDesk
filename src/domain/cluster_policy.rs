@@ -1,4 +1,3 @@
-//! Closed cluster policy values and declaration-only validation.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
