@@ -7,9 +7,9 @@ use uuid::Uuid;
 
 use super::board::{Board, Case, Slot};
 use super::definition::{
-    BUDGET_STAGE, Candidate, LimitChoice, Stage, Work, option, retry_or_stop, stop,
+    BUDGET_STAGE, Candidate, LimitChoice, RETRY_OR_STOP, Stage, Work, option, stop,
 };
-use super::run::{Ask, Executor, Input, ItemStatus, Kind, Outcome, Owner, Run, State};
+use super::run::{Ask, Executor, Failure, Input, ItemStatus, Kind, Outcome, Owner, Run, State};
 
 const RETRY_MINUTES: [i64; 3] = [1, 5, 15];
 const REPOST_MINUTES: i64 = 60;
@@ -77,9 +77,12 @@ impl Plan {
 
 impl Case {
     pub fn plan(&mut self, desk: &Desk) -> Plan {
-        let board = self.apply();
+        let mut board = self.apply();
         let stopped = |run: &Run| run.ended(Outcome::Stopped) && run.revoked_at.is_none();
         let failed = self.runs.iter().any(stopped);
+        while !failed && self.take_best(&board) {
+            board = self.apply();
+        }
         let mut plan = Plan::default();
         for index in 0..self.runs.len() {
             let run = &self.runs[index];
@@ -99,6 +102,95 @@ impl Case {
         }
         self.sum_up(&board, failed, &mut plan);
         plan
+    }
+
+    fn take_best(&mut self, board: &Board) -> bool {
+        let mut best = Vec::new();
+        let stages = self.definition.stages.iter();
+        for stage in stages.filter(|stage| stage.takes_best()) {
+            for (key, slot) in board.slots(&stage.id).into_iter().flatten() {
+                let open = |run: &Run| run.at(&stage.id, key) && run.open();
+                if self.runs.iter().any(open) || self.judging(stage, key) {
+                    continue;
+                }
+                best.extend(match slot.appeal {
+                    Some(_) => {
+                        let made = self.chosen(board, stage, key);
+                        made.map(|(made, draft)| (made.id, draft.name.clone()))
+                    }
+                    None => self.best_round(stage, key, slot),
+                });
+            }
+        }
+        for run in &mut self.runs {
+            if let Some((id, draft)) = best.iter().find(|(id, _)| *id == run.id) {
+                run.accept(*id, draft.clone());
+            }
+        }
+        !best.is_empty()
+    }
+
+    fn best_round(&self, stage: &Stage, key: &str, slot: &Slot) -> Option<(Uuid, String)> {
+        if slot.made.is_some() || slot.input.is_none() {
+            return None;
+        }
+        let current = |run: &&Run| run.at(&stage.id, key) && run.fits(&slot.digest);
+        let history: Vec<_> = self.runs.iter().filter(current).collect();
+        self.over_limit(stage, key, &history)?;
+        let reset = self.reset(&stage.id, key);
+        let decided = |id: Uuid| {
+            let mut runs = self.runs.iter();
+            runs.any(|by| by.id == id && by.executor == Executor::Decision)
+        };
+        let refused = |failure: &Failure| failure.from.is_none_or(decided);
+        let rejected = history.iter().filter(|run| {
+            let judged = run.attempt > reset && run.ended(Outcome::Rejected);
+            judged && !run.failures.iter().flatten().any(refused)
+        });
+        let scored = rejected.filter_map(|run| {
+            let (name, score) = self.best_draft(run)?;
+            Some((score, run.id, name))
+        });
+        let (_, id, name) = scored.max_by_key(|(score, ..)| *score)?;
+        Some((id, name.to_owned()))
+    }
+
+    fn judging(&self, stage: &Stage, key: &str) -> bool {
+        let mut judges = self.definition.judges_of(stage);
+        judges.any(|judge| {
+            let mut runs = self.runs.iter();
+            runs.any(|run| run.at(&judge.id, key) && run.open())
+        })
+    }
+
+    pub fn taken_as_best(&self, input: &Input) -> Vec<(&Stage, Vec<&Run>)> {
+        let seen = self.ancestors(input);
+        let stages = self.definition.stages.iter().map(|stage| {
+            let runs = seen.iter().map(|index| &self.runs[*index]);
+            let runs = runs.filter(|run| run.stage_id == stage.id && run.taken_as_best());
+            let mut runs: Vec<_> = runs.collect();
+            runs.sort_by(|left, right| left.instance_key.cmp(&right.instance_key));
+            (stage, runs)
+        });
+        stages.filter(|(_, runs)| !runs.is_empty()).collect()
+    }
+
+    fn approval(&self, question: &str, input: Option<&Input>) -> String {
+        let taken = input.map(|input| self.taken_as_best(input));
+        let taken = taken.unwrap_or_default().into_iter();
+        let listed = taken.map(|(stage, runs)| {
+            let runs = runs.into_iter().map(|run| {
+                let place = format!("{} {}회차", run.instance_key, self.round(run));
+                place.trim_start().to_owned()
+            });
+            let places = runs.collect::<Vec<_>>().join(", ");
+            format!("\n- {}: {places}", stage.name)
+        });
+        let listed: String = listed.collect();
+        if listed.is_empty() {
+            return question.to_owned();
+        }
+        format!("{question}\n\n한도까지 기준에 못 미쳐 가장 나은 결과로 채운 곳:{listed}")
     }
 
     pub(super) fn stale(&self, board: &Board, run: &Run) -> bool {
@@ -213,7 +305,12 @@ impl Case {
             let watch = alone.then(|| self.pace(place, &history, Kind::Triage, None, plan));
             return watch.flatten();
         }
+        let judging = self.judging(stage, key);
         if let Some(targets) = &slot.appeal {
+            if judging && stage.takes_best() {
+                plan.wait(place, "judging", None);
+                return None;
+            }
             let ask = self.appeal(board, stage, key, targets);
             return self.pace(place, &history, Kind::Limit, Some(ask), plan);
         }
@@ -229,10 +326,7 @@ impl Case {
             return self.pace(place, &history, Kind::Ask, asked.input.ask.clone(), plan);
         }
         let last = history.iter().rev().find(|run| run.worked());
-        let mut judges = self.definition.judges_of(stage);
-        if last.is_some_and(|run| run.ended(Outcome::Rejected))
-            && judges.any(|judge| open(&judge.id).is_some())
-        {
+        if judging && last.is_some_and(|run| run.ended(Outcome::Rejected)) {
             plan.wait(place, "judging", None);
             return None;
         }
@@ -245,7 +339,8 @@ impl Case {
                 let several = self.definition.by_draft(stage);
                 let names = slot.input.iter().flat_map(|input| &input.candidates);
                 let options = decision.options(names.filter(|_| several));
-                Some(Ask::new(decision.ask.clone(), options))
+                let question = self.approval(&decision.ask, slot.input.as_ref());
+                Some(Ask::new(question, options))
             }
             _ => None,
         };
@@ -433,7 +528,7 @@ impl Case {
         let question = format!("{name} 단계가 같은 종류의 문제로 {count}회 떨어졌습니다.");
         let mut ask = Ask::new(question, Vec::new());
         let maker = stage.maker();
-        for choice in maker.map_or_else(retry_or_stop, |maker| maker.on_limit.clone()) {
+        for choice in maker.map_or(&RETRY_OR_STOP[..], |maker| maker.on_limit.choices()) {
             match choice {
                 LimitChoice::Retry => {
                     let limit = stage.limit(class);
@@ -447,7 +542,7 @@ impl Case {
                     let rounds = history.iter().rev();
                     let rejected = rounds.filter(|run| run.ended(Outcome::Rejected));
                     for run in rejected.take(RECENT_ROUNDS) {
-                        let Some(name) = self.best_draft(run) else {
+                        let Some((name, _)) = self.best_draft(run) else {
                             continue;
                         };
                         let key = format!("accept-{}-{name}", run.attempt);
@@ -462,16 +557,18 @@ impl Case {
         ask
     }
 
-    fn best_draft<'a>(&self, run: &'a Run) -> Option<&'a str> {
-        let mut scores: BTreeMap<&str, usize> = BTreeMap::new();
+    fn best_draft<'a>(&self, run: &'a Run) -> Option<(&'a str, Option<usize>)> {
         let saw = |by: &&Run| by.input.refs.iter().any(|r| r.run_id == run.id);
         let judges = self.runs.iter().filter(saw);
-        let verdicts = judges.filter_map(|by| by.verdict.as_ref());
-        for (name, score) in verdicts.flat_map(|verdict| &verdict.scores) {
-            *scores.entry(name).or_default() += score;
-        }
+        let judged = judges.filter_map(|by| Some((&by.stage_id, &by.verdict.as_ref()?.scores)));
+        let latest: BTreeMap<_, _> = judged.filter(|(_, scores)| !scores.is_empty()).collect();
+        let score = |name: &str| {
+            let scores = latest.values().filter_map(|scores| scores.get(name));
+            scores.copied().reduce(|left, right| left + right)
+        };
         let names = run.outputs.iter().flatten().rev().map(|draft| &*draft.name);
-        names.max_by_key(|name| scores.get(name))
+        let scored = names.map(|name| (name, score(name)));
+        scored.max_by_key(|(_, score)| *score)
     }
 
     fn appeal(&self, board: &Board, stage: &Stage, key: &str, targets: &BTreeSet<Uuid>) -> Ask {
@@ -482,12 +579,14 @@ impl Case {
         let mut ask = Ask::new(question, vec![retry]);
         ask.targets = Some(targets.clone());
         if !targets.is_empty() {
-            let detail =
-                "사람이 받아들였던 결과를 취소하고 그 결과를 만든 단계부터 다시 실행합니다.";
+            let detail = "받아들였던 결과를 취소하고 그 결과를 만든 단계부터 다시 실행합니다.";
             let remake = option("remake", "받아들인 것을 거두고 다시", detail);
             ask.options.push(remake);
         }
-        let mut limits = stage.maker().into_iter().flat_map(|maker| &maker.on_limit);
+        let mut limits = stage
+            .maker()
+            .into_iter()
+            .flat_map(|maker| maker.on_limit.choices());
         let accept = limits.find(|by| **by == LimitChoice::Accept);
         if let Some((made, draft)) = accept.and_then(|_| self.chosen(board, stage, key)) {
             let accepted = (made.id, draft.name.clone());

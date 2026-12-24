@@ -898,11 +898,6 @@ fn accepted_clip() -> Flow {
         flow.pass("clip[s01]");
         flow.miss("clip_check[s01]", "default", &[]);
     }
-    let limit = flow.only("clip[s01]");
-    let options = flow.run(limit).input.ask.clone().unwrap().options;
-    let mut keys = options.into_iter().filter_map(|option| option.key);
-    let accept = keys.rfind(|key| key.starts_with("accept-")).unwrap();
-    flow.choose("clip[s01]", &accept);
     flow
 }
 

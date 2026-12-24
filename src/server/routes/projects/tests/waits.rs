@@ -1014,6 +1014,34 @@ async fn an_agent_stores_a_file_and_asks_first_from_the_command_line_pg() {
 }
 
 #[tokio::test]
+async fn project_item_redo_sends_one_stage_back_with_its_reason_pg() {
+    let world = World::open().await;
+    let server = world.serve(FALLBACK);
+    world.project("code", headless()).await;
+    world.add("code", "fix", "초안").await;
+    assert_eq!(world.steps("code", "fix").await, PASSED);
+    let redo = "agentdesk project item redo code fix --agent lab-agent --reason 다시";
+    let (status, refused) = world.cli(&format!("{redo} --stage make --key s02")).await;
+    let reason = &refused["context"]["reason"];
+    assert_eq!((status, reason), (422, &json!("nothing_to_redo")));
+    let (status, shown) = world.cli(&format!("{redo} --stage make")).await;
+    assert_eq!(status, 200, "{shown}");
+    let steps = world.steps("code", "fix").await;
+    let again = [&["make rejected"][..], &PASSED[1..], &PASSED].concat();
+    assert_eq!(steps, again);
+    let lane = world.called("lane-fix", 2).await;
+    assert_eq!(reasons(&lane[1]["runs"][0]), ["다시"]);
+    let noted = "SELECT actor, payload FROM project_events WHERE kind = 'item_action'";
+    let noted: (String, Value) = sqlx::query_as(noted)
+        .fetch_one(&world.site.pool)
+        .await
+        .unwrap();
+    let sent = json!({"action": "redo", "stage": "make", "key": "", "reason": "다시"});
+    assert_eq!(noted, ("lab-agent".to_owned(), sent));
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn project_item_wait_sends_the_agent_and_current_revision_pg() {
     let world = World::open().await;
     world.project("code", headless()).await;
