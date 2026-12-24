@@ -22,6 +22,108 @@ impl super::super::rotation::SourceLink {
     }
 }
 
+impl super::super::OStore {
+    pub(in crate::services::tui_o) fn foreign_output_settled(
+        root: &Path,
+        channel: u64,
+    ) -> Option<bool> {
+        use super::super::{LEDGER_FILE, agy_delivery, ledger, source_refresh};
+        use crate::services::tui_o::shadow::capture::Fingerprint;
+
+        let store = Self::existing(root)?;
+        let dir = store.channel_dir(channel);
+        let _snapshot = source_refresh::snapshot(&dir).ok()??;
+        store.read_era().ok()??;
+        let init = store.read_init(channel).ok()??;
+        let stamp = || {
+            [LEDGER_FILE, CURSOR_DIR, SPOOL_DIR, "."].map(|name| {
+                let meta = fs::symlink_metadata(dir.join(name)).ok()?;
+                if (name == LEDGER_FILE && meta.is_file()) || (name != LEDGER_FILE && meta.is_dir())
+                {
+                    Fingerprint::of(&meta).ok()
+                } else {
+                    None
+                }
+            })
+        };
+        let before = stamp();
+        if before.contains(&None) {
+            return None;
+        }
+        let mut file =
+            durable::LockedFile::try_shared(File::open(dir.join(LEDGER_FILE)).ok()?).ok()?;
+        let ledger = ledger::read_only(&mut file, init.initial_anchor).ok()?;
+        if !ledger.foreign_posts_settled(channel)
+            || !agy_delivery::survey(root, channel)
+                .ok()?
+                .iter()
+                .all(|s| s.is_terminal())
+        {
+            return Some(false);
+        }
+        let rotation = store.peek_rotation(channel).ok()?;
+        let settled = visit_sources(&dir, &init, |key, stored, origin, mut paths| {
+            let cursor = &stored.cursor;
+            let source = &cursor.source;
+            if !cursor.retired {
+                let meta = fs::metadata(&source.path)?;
+                if !meta.is_file()
+                    || file_match(source, file_identity(&meta)) != FileMatch::Exact
+                    || meta.len() != cursor.captured_through
+                {
+                    return Ok(false);
+                }
+            }
+            let scope = rotation.links.get(key).map_or(Some((0, 0)), |link| {
+                (&link.source == source)
+                    .then(|| link.spool_gc_start())
+                    .flatten()
+            });
+            let mut end = ledger.gc_through(source).unwrap_or(origin);
+            if scope.is_none()
+                || ledger
+                    .gc_segments(source)
+                    .first()
+                    .is_some_and(|&(start, _)| start != origin)
+            {
+                return Ok(false);
+            }
+            if !paths.is_empty() {
+                let Some(proof) = replay::selected(
+                    cursor,
+                    stored.settled_replay.as_ref(),
+                    ledger.settled_replay(source),
+                ) else {
+                    return Ok(false);
+                };
+                if proof.captured_through != cursor.captured_through
+                    || !proof.open_holes.is_empty()
+                    || Some((proof.bind_seq, proof.owed_from)) != scope
+                {
+                    return Ok(false);
+                }
+                paths.sort_unstable_by_key(|(start, _)| *start);
+                for (start, path) in paths {
+                    if start != end {
+                        return Ok(false);
+                    }
+                    let Some(scan) = proof.probe_segment(source, start, &path)? else {
+                        return Ok(false);
+                    };
+                    end = scan.end;
+                }
+            }
+            Ok(end == cursor.captured_through)
+        })
+        .ok()?;
+        Some(
+            stamp() == before
+                && settled.values().all(|v| *v)
+                && rotation.links.keys().all(|key| settled.contains_key(key)),
+        )
+    }
+}
+
 impl ChannelStore {
     pub(in crate::services::tui_o) fn outlived_retention(at: SystemTime, now: SystemTime) -> bool {
         now.duration_since(at)
