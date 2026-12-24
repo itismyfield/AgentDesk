@@ -891,6 +891,56 @@ async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {
     assert!(matches!(claim, QueuedHeadClaim::Reserved(_)));
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn an_http_input_waits_behind_the_queued_agy_input_pg() {
+    use crate::services::discord::health::{
+        end_turn, hold_busy_channel, queue_texts, register_inject_runtime_for_provider,
+    };
+    use crate::services::discord::queue_io::with_post_enqueue_idle_queue_kick_suppressed;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 9_307_101_u64;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ($1, $1, 'antigravity', $2)",
+    )
+    .bind("agy-order-agent")
+    .bind(channel.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let registry = Arc::new(HealthRegistry::new());
+    let shared = register_inject_runtime_for_provider(
+        &registry,
+        &[channel],
+        Some(pool.clone()),
+        ProviderKind::Antigravity,
+    )
+    .await;
+    let _busy = hold_busy_channel(&shared, channel).await;
+    let app = router(Some(pool.clone()), Some(registry));
+    let send = async |text: &str| {
+        let input = json!({"text": text, "author_discord_user_id": "200"}).to_string();
+        let sent = deliver(&app, "agy-order-agent", &input);
+        with_post_enqueue_idle_queue_kick_suppressed(sent).await
+    };
+    let (status, first) = send("first").await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["reason"], "turn_active", "{first}");
+    end_turn(&shared, channel).await;
+
+    let (status, second) = send("second").await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["delivery"], "queued", "{second}");
+    assert_eq!(queue_texts(&shared, channel).await, ["first", "second"]);
+    end_turn(&shared, channel).await;
+    drop(app);
+    pool.close().await;
+    db.drop().await;
+}
+
 /// The route reaches a scripted pane only when switched on; a pane veto hands the input back to
 /// the queue front and names itself.
 #[cfg(unix)]

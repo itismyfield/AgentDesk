@@ -814,6 +814,15 @@ allowed_bot_ids: [900003]
                 self.assertNotIn(SENTINEL, str(caught.exception))
                 self.assertFalse((self.base / self.instance_id).exists())
 
+    def test_profiles_reject_the_removed_busy_paste_switches(self):
+        for key, value in (("ADK_BUSY_INJECT", "all"), ("ADK_QUEUED_HEAD_INJECT", "1")):
+            with self.subTest(key=key):
+                selected = profile()
+                selected["features"]["env"][key] = value
+                with self.assertRaises(InstanceError):
+                    self.prepare(selected)
+                self.assertFalse((self.base / self.instance_id).exists())
+
     def test_database_environment_is_rejected_even_when_empty_before_writes(self):
         for key in ("DATABASE_URL", "PGHOST", "PGPORT", "PGSERVICE", "PGPASSFILE", "PGUNKNOWN"):
             for value in ("", "postgresql://prod@127.0.0.1:5432/agentdesk"):
