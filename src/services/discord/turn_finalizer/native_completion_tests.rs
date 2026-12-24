@@ -2282,7 +2282,7 @@ async fn check_native_claude_tool_offsets(
         json!({"type":"user","uuid":id,"sessionId":"native","timestamp":timestamp,
             "message":{"role":"user","content":body}})
     };
-    let assistant = |id, block, timestamp: Option<&str>| {
+    let assistant = |id: &str, block, timestamp: Option<&str>| {
         json!({"type":"assistant","uuid":id,"sessionId":"native","apiBlockIndex":0,
             "timestamp":timestamp,"message":{"id":id,"role":"assistant","model":"claude-sonnet","content":[block]}})
     };
@@ -2318,7 +2318,7 @@ async fn check_native_claude_tool_offsets(
             row = on_disk(channel).unwrap();
         }
         let source = f.ticket.source.as_ref().unwrap();
-        let agent_call = |span, name, description| {
+        let agent_call = |span: &str, name, description| {
             json!({
                 "type":"tool_use","id":span,"name":name,"input":{"description":description}
             })
@@ -2348,6 +2348,12 @@ async fn check_native_claude_tool_offsets(
             "agent-a"
         } else {
             records.push(a);
+            if batch == OrdinaryReordered {
+                records.extend((0..64).map(|i| {
+                    let call = agent_call(&format!("toolu_pad_{i}"), "Agent", "pad");
+                    assistant(&format!("pad-{i}"), call, None)
+                }));
+            }
             records.push(assistant("agent-b", b, Some("2026-12-05T03:00:00.400Z")));
             "agent-b"
         };
@@ -2360,7 +2366,11 @@ async fn check_native_claude_tool_offsets(
                 json!({"agentId":"child-b","isAsync":true,"totalDurationMs":20,"totalTokens":1});
         }
         let content = match batch {
-            Reordered | OrdinaryReordered => vec![result_b, result_a],
+            Reordered => vec![result_b, result_a],
+            OrdinaryReordered => {
+                let past_limit = json!({"type":"tool_result","tool_use_id":"toolu_pad_63"});
+                vec![result_b, past_limit, result_a]
+            }
             SingleWithoutUuid => vec![result_a],
             DuplicateResult => vec![result_a.clone(), result_b, result_a],
             _ => vec![result_a, result_b],
@@ -2517,7 +2527,8 @@ async fn check_native_claude_tool_offsets(
             .as_array()
             .unwrap()
             .iter()
-            .filter(|event| event["kind"] == "tool_use");
+            .filter(|event| event["kind"] == "tool_use")
+            .filter(|event| !event["span_id"].to_string().contains("toolu_pad_"));
         let actual: Vec<_> = tools
             .map(|event| {
                 (
