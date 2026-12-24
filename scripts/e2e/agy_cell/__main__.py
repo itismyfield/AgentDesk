@@ -1,4 +1,4 @@
-"""agy headless E2E cell: enqueue, drain, ensure, preflight and run (E-65)."""
+"""agy headless E2E cell: enqueue, ensure, preflight and run (E-65)."""
 import argparse
 import json
 from pathlib import Path
@@ -33,7 +33,6 @@ def main(argv=None):
     queue.add_argument("--config", required=True)
     queue.add_argument("--request-id", required=True)
     queue.add_argument("--head", required=True)
-    commands.add_parser("drain").add_argument("--config", required=True)
     prepare = commands.add_parser("ensure")
     prepare.add_argument("--config", required=True)
     prepare.add_argument("--head", required=True)
@@ -58,21 +57,11 @@ def main(argv=None):
                 base, args.instance, spec, profiles=scenario.AGY_PROFILES))
         else:
             config = instance.load_config(args.config)
-            if args.command == "ensure":
-                result = {"status": "READY", "instance_id": instance.ensure(config, args.head)}
-            else:
-                def run_request(request):
-                    try:
-                        instance_id = instance.ensure(config, request["deploy_sha"])
-                    except (InstanceError, OSError, ValueError, KeyError):
-                        return {"status": "INSTANCE_UNAVAILABLE", "transmissions": 0}
-                    return instance.live_run(config, instance_id, request["deploy_sha"],
-                                             lambda uuid: scenario.execute(base, uuid, spec, profiles=scenario.AGY_PROFILES))
-                result = instance.drain(config, run_request)
+            result = instance.guarded(config, lambda: {"status": "READY", "instance_id": instance.ensure(config, args.head)})
     except (InstanceError, OSError, ValueError) as error:
         result = {"status": "REJECTED", "reason": type(error).__name__}
     print(json.dumps(result, sort_keys=True, ensure_ascii=False))
-    return 0 if result.get("status") in ("PASS", "PRECHECK_OK", "READY", "SUBMITTED", "DISABLED", "IDLE",
+    return 0 if result.get("status") in ("PASS", "PRECHECK_OK", "READY", "SUBMITTED", "DISABLED",
                                           "DEFERRED_DEPLOY", "DEFERRED_BUSY") else 3
 
 
