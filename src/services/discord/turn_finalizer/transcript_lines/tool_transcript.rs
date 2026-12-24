@@ -431,6 +431,13 @@ impl ClaudeTools {
             if let Some((parent, agent)) = launch_scope
                 && (!launch
                     || !call.can_project()
+                    || call.uuid.as_deref().is_none_or(|uuid| {
+                        origin.as_str().or_else(|| {
+                            (shared == Some(span))
+                                .then(|| record["sourceToolAssistantUUID"].as_str())
+                                .flatten()
+                        }) != Some(uuid)
+                    })
                     || parent.is_some_and(|id| id != span)
                     || child.as_deref().is_none_or(|id| {
                         agent.is_some_and(|owner| owner != id)

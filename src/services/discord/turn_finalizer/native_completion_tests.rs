@@ -2443,11 +2443,19 @@ async fn claude_mixed_async_agent_and_nested_tools_keep_timing() {
         json!([
             call("agent", "Agent"),
             call("slow", "Bash"),
-            call("fast", "Bash")
+            call("fast", "Bash"),
+            call("sibling", "Read")
         ]),
     );
-    let mut launch = row("user", "ack", 120, json!([result("agent")]));
+    let mut launch = row(
+        "user",
+        "ack",
+        120,
+        json!([result("agent"), result("sibling")]),
+    );
     launch["agentId"] = json!("child");
+    launch["message"]["content"][0]["sourceToolAssistantUUID"] = json!("batch");
+    launch["message"]["content"][1]["sourceToolAssistantUUID"] = json!("batch");
     launch["message"]["content"][0]["toolUseResult"] =
         json!({"agentId":"child","isAsync":true,"totalDurationMs":1,"totalTokens":1});
     let mut fast = under(
@@ -2576,6 +2584,7 @@ async fn claude_mixed_async_agent_and_nested_tools_keep_timing() {
         ("agent", Some(7587), None, Some(38034)),
         ("slow", Some(9010), None, None),
         ("fast", Some(2010), None, None),
+        ("sibling", Some(20), None, None),
         ("child-bash", Some(5177), Some("agent"), None),
         ("repl", Some(3200), None, None),
         ("scoped", Some(1300), Some("repl"), None),
