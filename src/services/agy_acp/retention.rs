@@ -139,6 +139,7 @@ mod retention_tests {
             body: answer.into(),
             sha256: hash(answer),
             split_version: 1,
+            posted: 0,
         };
         let last_seq = recorded.frontier.last_seq;
         let plan = Plan::derive(

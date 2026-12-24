@@ -789,7 +789,11 @@ pub(crate) mod recovery_tests {
     pub(crate) fn seal(
         root: &std::path::Path,
         prompt: &crate::services::agy_acp::relay::output::RecordedPrompt,
-    ) -> (crate::db::turns::TerminalOutcome, serde_json::Value) {
+    ) -> (
+        crate::db::turns::TerminalOutcome,
+        serde_json::Value,
+        Vec<String>,
+    ) {
         let (key, execution) = prompt.ownership();
         let gate = OwnershipGate::default();
         let epoch = gate.acquired();
@@ -808,8 +812,10 @@ pub(crate) mod recovery_tests {
             crate::services::tui_o::store::agy_delivery::survey(root, key.destination.get());
         let states = states.unwrap();
         let state = states.iter().find(|state| state.lease() == lease).unwrap();
-        assert_eq!(state.restore_plan().unwrap().outcome(), outcome);
-        (outcome, serde_json::to_value(state).unwrap())
+        let plan = state.restore_plan().unwrap();
+        assert_eq!(plan.outcome(), outcome);
+        let to_post = plan.body.into_iter().map(|piece| piece.payload).collect();
+        (outcome, serde_json::to_value(state).unwrap(), to_post)
     }
 
     pub(crate) async fn check_resume_footer(
