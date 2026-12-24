@@ -30,10 +30,6 @@ interface MachineProps {
 export function SettingsMachineCard({ open, onToggle, ...machine }: MachineProps & { open: boolean; onToggle: () => void }) {
   const { node, localId, leaseTtlSeconds, stale, now, tr } = machine;
   const connection = machineConnection(node, localId, stale, now, leaseTtlSeconds, tr);
-  const slots = node.capabilities.execution_capacity?.slots;
-  const occupied = node.execution_occupied;
-  const load = connection.tone === "err" || connection.tone === "neutral" || occupied == null ? null
-    : slots == null ? tr(`사용 중 ${occupied}`, `${occupied} in use`) : tr(`사용 중 ${occupied}/${slots}`, `${occupied}/${slots} in use`);
   return (
     <SettingsDisclosure
       as="article"
@@ -41,7 +37,6 @@ export function SettingsMachineCard({ open, onToggle, ...machine }: MachineProps
       tone={connection.tone}
       name={node.hostname || node.instance_id}
       meta={`${nodeRoleLabel(node.effective_role, tr)} · ${connection.label}`}
-      value={load ? <span className="text-[var(--fg-dim)]">{load}</span> : null}
       open={open}
       onToggle={onToggle}
     >
@@ -68,8 +63,6 @@ function MachineDetail({ node, localId, leaseTtlSeconds, heartbeatSeconds, stale
       {children}
       <DetailSection title={tr("작업량", "Workload")}>
         <DetailList>
-          <DetailItem label={tr("실행 중", "Executing")}>{node.execution_active ?? unknown}</DetailItem>
-          <DetailItem label={tr("예약 포함 / 최대", "Occupied / capacity")}>{node.execution_occupied ?? "—"} / {node.capabilities.execution_capacity?.slots ?? "—"}</DetailItem>
           <DetailItem label={tr("활성 세션", "Active sessions")}>{sessionCountsUnavailable ? unknown : node.active_session_count ?? unknown}</DetailItem>
           <DetailItem label={tr("전달 중인 작업", "Dispatches in transit")}>{node.active_dispatch_count ?? unknown}</DetailItem>
         </DetailList>

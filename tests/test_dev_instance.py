@@ -35,7 +35,7 @@ def profile():
                 "ADK_INTAKE_ROUTING_MODE": "enforce", "ADK_IMSG_OBLIGATIONS": "0",
             },
             "tui_writer": True, "tui_turn": True,
-            "capacity_aware": True, "preferred_node": "local",
+            "preferred_node": "local",
         },
     }
 
@@ -124,13 +124,17 @@ class InstanceDeclarationTests(unittest.TestCase):
         (root / "config/standby.yaml").write_text(json.dumps(standby))
         with self.assertRaises(InstanceError):
             validate(self.base, self.instance_id, {})
-        for name, capacity, preferred in (("tui-live", True, "test-home"), ("agy-headless", True, "test-home"),
-                                          ("agy-acp", False, "test-home"), ("agy-acp", True, "arbitrary")):
+        for name, preferred in (("tui-live", "test-home"), ("agy-headless", "test-home"), ("agy-acp", "arbitrary")):
             value = profile() if name == "tui-live" else agy_profile()
             value["name"] = name
-            value["features"].update(capacity_aware=capacity, preferred_node=preferred)
-            with self.subTest(name=name, capacity=capacity, preferred=preferred), self.assertRaises(InstanceError):
+            value["features"]["preferred_node"] = preferred
+            with self.subTest(name=name, preferred=preferred), self.assertRaises(InstanceError):
                 validate_profile(value)
+
+    def test_shared_profiles_that_still_carry_the_retired_capacity_switch_load(self):
+        selected = profile()
+        selected["features"]["capacity_aware"] = True
+        self.assertEqual(validate_profile(selected), validate_profile(profile()))
 
     def test_routines_are_optional_and_confined_to_the_instance(self):
         from scripts.dev_instance.config import build_config
@@ -563,7 +567,7 @@ allowed_bot_ids: [900003]
         self.assertEqual(config["tui_o"]["turn"]["channels"], [900004, 900005])
         self.assertFalse(config["tui_o"]["writer"]["all_tui"])
         self.assertFalse(config["tui_o"]["turn"]["all_owned"])
-        self.assertTrue(config["cluster"]["intake_routing"]["capacity_aware"])
+        self.assertTrue(config["cluster"]["intake_routing"]["enabled"])
         self.assertTrue(manifest["preferred_node_seed_required"])
         self.assertEqual({name: bot.get("agent") for name, bot in config["discord"]["bots"].items()},
                          {"claude": None, "codex": None})
@@ -799,6 +803,7 @@ allowed_bot_ids: [900003]
             lambda p: p.update(root=str(self.home / "outside")),
             lambda p: p.update(database={"url": "postgresql://prod@127.0.0.1:15432/agentdesk"}),
             lambda p: p.update(env_file=str(self.home / "launchd.env")),
+            lambda p: p["features"].update(capacity_aware={"token": SENTINEL}),
             lambda p: p["features"]["env"].update({"ADK_*": "1"}),
             lambda p: p["features"]["env"].update({"DISCORD_TOKEN": SENTINEL}),
             lambda p: p["features"]["env"].update(ADK_TURN_PRESENCE_TAIL=SENTINEL),
@@ -1019,7 +1024,7 @@ allowed_bot_ids: [900003]
             del witness[key]
             with self.subTest(missing=key), self.assertRaises(Unevaluable):
                 require_preconditions(manifest, witness)
-        for key in ("tui_writer", "tui_turn", "capacity_aware"):
+        for key in ("tui_writer", "tui_turn"):
             disabled = copy.deepcopy(manifest)
             disabled["profile"]["features"][key] = False
             with self.subTest(disabled=key), self.assertRaises(Unevaluable):

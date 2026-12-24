@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use sqlx::{Acquire, PgConnection, PgPool, Postgres, Row, Transaction};
 
-use crate::config::{AgentChannel, AgentDef};
+use crate::config::{AgentChannelConfig, AgentDef};
 use crate::domain::provider::ProviderKind;
 
 /// Syncs the `agents` table to config in one transaction, so a failed boot leaves no partial sync.
@@ -88,14 +88,20 @@ async fn upsert_agent_from_config_pg(
     conn: &mut PgConnection,
     agent: &AgentDef,
 ) -> Result<(), String> {
-    let discord_channel_cc = agent.channels.get("claude").and_then(AgentChannel::target);
-    let discord_channel_cdx = agent.channels.get("codex").and_then(AgentChannel::target);
+    let discord_channel_cc = agent
+        .channels
+        .get("claude")
+        .and_then(AgentChannelConfig::target);
+    let discord_channel_cdx = agent
+        .channels
+        .get("codex")
+        .and_then(AgentChannelConfig::target);
     let provider_primary = match ProviderKind::from_str(&agent.provider) {
         Some(ProviderKind::Claude) | Some(ProviderKind::Codex) | None => None,
         Some(_) => agent
             .channels
             .get(&agent.provider)
-            .and_then(AgentChannel::target),
+            .and_then(AgentChannelConfig::target),
     };
     let discord_channel_id = provider_primary.or_else(|| discord_channel_cc.clone());
     let discord_channel_alt = discord_channel_cdx.clone();

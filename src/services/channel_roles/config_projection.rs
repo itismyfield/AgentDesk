@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use super::{RoleProjection, resolve_agent_memory_settings, resolve_memory_settings};
-use crate::config::{AgentChannel, Config};
+use crate::config::{AgentChannelConfig, Config};
 use crate::services::org_catalog::{
     AgentDef, ChannelBinding, OrgSchema, configured_auth_profile, provider_primary_profile,
 };
@@ -57,7 +57,7 @@ pub fn configured_workspaces() -> Vec<String> {
 }
 
 fn match_channel(
-    channel: &AgentChannel,
+    channel: &AgentChannelConfig,
     channel_id: ChannelId,
     channel_name: Option<&str>,
 ) -> Option<u8> {
@@ -81,8 +81,17 @@ pub fn find_channel_binding<'a>(
     config: &'a Config,
     channel_id: ChannelId,
     channel_name: Option<&str>,
-) -> Option<(&'a crate::config::AgentDef, &'static str, &'a AgentChannel)> {
-    let mut best: Option<(&crate::config::AgentDef, &'static str, &AgentChannel, u8)> = None;
+) -> Option<(
+    &'a crate::config::AgentDef,
+    &'static str,
+    &'a AgentChannelConfig,
+)> {
+    let mut best: Option<(
+        &crate::config::AgentDef,
+        &'static str,
+        &AgentChannelConfig,
+        u8,
+    )> = None;
 
     for agent in &config.agents {
         for (provider_key, channel) in agent.channels.iter() {
@@ -112,10 +121,8 @@ pub fn channel_a2ui_enabled(channel_id: ChannelId, channel_name: Option<&str>) -
     let Some(config) = crate::config::runtime_config_optional() else {
         return false;
     };
-    match find_channel_binding(&config, channel_id, channel_name) {
-        Some((_, _, AgentChannel::Detailed(channel))) => channel.a2ui_enabled,
-        _ => false,
-    }
+    find_channel_binding(&config, channel_id, channel_name)
+        .is_some_and(|(_, _, channel)| channel.a2ui_enabled)
 }
 
 #[derive(Default)]
@@ -173,7 +180,7 @@ pub fn channel_link_previews_enabled(channel_id: ChannelId) -> bool {
 pub fn binding_provider(
     _agent: &crate::config::AgentDef,
     provider_key: &str,
-    channel: &AgentChannel,
+    channel: &AgentChannelConfig,
 ) -> Option<ProviderKind> {
     channel
         .provider()
@@ -184,7 +191,7 @@ pub fn binding_provider(
 pub fn role_projection_from_channel(
     agent: &crate::config::AgentDef,
     provider_key: &str,
-    channel: &AgentChannel,
+    channel: &AgentChannelConfig,
 ) -> RoleProjection {
     RoleProjection {
         role_id: agent.id.clone(),
