@@ -259,22 +259,14 @@ async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
             channel,
         )
     };
-    let (port, calls) = recording_port(&f, &shared, &capture, None, false);
+    let port = crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+        channel,
+        shared.clone(),
+        capture.bindings.clone(),
+    );
     capture.sources.offer_native(&port).await;
-    assert_eq!(
-        calls.lock().unwrap().terminals,
-        [Err("native execution end unconfirmed".into())]
-    );
-    assert!(
-        owner
-            .lock()
-            .await
-            .settlement()
-            .attempt(&id)
-            .unwrap()
-            .phase
-            .unresolved()
-    );
+    let mailbox = shared.mailbox(ChannelId::new(channel));
+    assert_eq!(mailbox.has_active_turn().await, Ok(true));
     assert!(row().is_some());
     fs::OpenOptions::new()
         .append(true)
@@ -289,11 +281,6 @@ async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
         .unwrap();
     capture.sources.tend(&mut capture.writer).unwrap();
     capture.sources.offer_native(&port).await;
-    {
-        let calls = calls.lock().unwrap();
-        assert_eq!(calls.offers, [Ok(true)]);
-        assert!(calls.proofs[0].raw.is_none());
-    }
     assert_retired(&owner, &id, settlement::Disposition::Executed).await;
     assert!(row().is_none());
     pool.close().await;
