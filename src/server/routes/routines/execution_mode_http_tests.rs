@@ -168,10 +168,9 @@ fn conditional_state(pool: sqlx::PgPool, dir: &FsPath) -> AppState {
 }
 
 fn conditional_router(state: AppState) -> Router {
-    Router::new().nest(
-        "/api",
-        super::super::domains::ops::router(state.clone()).with_state(state),
-    )
+    use super::super::domains::{ops, runtime};
+    let routes = ops::router(state.clone()).merge(runtime::router(state.clone()));
+    Router::new().nest("/api", routes.with_state(state))
 }
 
 #[tokio::test(flavor = "current_thread")]
