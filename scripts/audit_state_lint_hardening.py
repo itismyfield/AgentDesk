@@ -505,6 +505,8 @@ def audit_migration_integers(lines: list[AddedLine]) -> list[str]:
 MUTANT_HOOK_ROOTS = ("src/", "tests/")
 MUTANT_ENV_RE = re.compile(r"[A-Z][A-Z0-9_]*(?:MUTANT|MUTATION)[A-Z0-9_]*")
 MUTANT_FN_DEF_RE = re.compile(r"\bfn\s+((?:[a-z0-9_]*_)?mutant(?:_[a-z0-9_]+)?)\s*[(<]")
+# (path, env) pairs a committed test really arms; each row needs a one-line reason comment.
+MUTANT_HOOK_ALLOWED: frozenset[tuple[str, str]] = frozenset()
 MUTANT_HOOK_HINT = (
     "test switches stay out of committed code (docs/agent-maintenance/test-policy.md rule 3): "
     "prove the mutant in the lane, revert it, and inject the situation through an argument"
@@ -579,6 +581,8 @@ def audit_mutant_hooks(
         if hooks is None:
             hooks = hook_occurrences(added.text).get(1, [])
         for kind, name in hooks:
+            if kind == "new mutant env" and (added.path, name) in MUTANT_HOOK_ALLOWED:
+                continue
             if offsets[(added.path, kind, name)] > 0:
                 offsets[(added.path, kind, name)] -= 1
                 continue
