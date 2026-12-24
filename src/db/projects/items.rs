@@ -369,7 +369,7 @@ pub async fn create(pool: &PgPool, project: &str, input: ItemInput, actor: &str)
     Ok(item)
 }
 
-pub(crate) async fn add(
+pub async fn add(
     conn: &mut PgConnection,
     project: &Project,
     input: ItemInput,
