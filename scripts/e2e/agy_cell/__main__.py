@@ -59,7 +59,7 @@ def main(argv=None):
         else:
             config = instance.load_config(args.config)
             if args.command == "ensure":
-                result = {"status": "READY", "instance_id": instance.ensure(config, args.head)}
+                result = instance.guarded(config, lambda: {"status": "READY", "instance_id": instance.ensure(config, args.head)})
             else:
                 def run_request(request):
                     try:

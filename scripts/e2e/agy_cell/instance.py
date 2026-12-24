@@ -17,10 +17,11 @@ import sys
 import tempfile
 import time
 
-from scripts.dev_instance import lease as pool_lease, manifest
+from scripts.dev_instance import keeper, lease as pool_lease, manifest
 from scripts.dev_instance.files import (AGY_CREDENTIAL_NAMES, AGY_PROVIDER_CREDENTIAL_NAMES, InstanceError, instance_root,
                                         safe_absolute)
 from scripts.dev_instance.profile import validate_profile
+from scripts.dev_instance.resources import existing_resources
 from scripts.e2e.continuous import channel_lock, companion, inbox, plan, runner
 from scripts.e2e.continuous.release_host import deploying
 from scripts.e2e.continuous.store import read_json, write_json
@@ -200,6 +201,36 @@ def instance_env(config):
     return {"PATH": os.pathsep.join(map(str, dict.fromkeys(paths))), "HOME": str(home), "LC_ALL": "C"}
 
 
+def _cached(config, record, expected_profile):
+    previous = record.get("instance_id")
+    if not previous:
+        return None, False
+    root = instance_root(Path.home() / ".adk/dev/instances", previous)
+    if not root.exists():
+        return None, False
+    metadata = root.stat()
+    if metadata.st_uid != os.geteuid() or metadata.st_mode & 0o077:
+        raise InstanceError("cached instance is not private and owned")
+    declaration = manifest.read_json(root / manifest.MANIFEST_NAME)
+    try:
+        profile = declaration["profile"]
+        owned = (profile["name"] in ("agy-acp", "agy-headless") and (expected_profile is None or profile == expected_profile)
+                 and declaration == manifest.declared_manifest(root.parent, previous, config["worktree"], record["head"],
+                     profile, declaration["api"]["port"], declaration["postgres"]["port"], agy_login=declaration["agy_login"])
+                 and manifest.read_json(root / manifest.RECEIPT_NAME) == manifest.receipt_for(declaration))
+    except (TypeError, KeyError):
+        owned = False
+    if not owned:
+        raise InstanceError("cached instance does not belong to this agy cell")
+    if not pool_idle(config) or os.path.lexists(root.parent / keeper.MARKER_NAME):
+        raise Busy()
+    dirs = ("postgres/data", "postgres/socket", "runtime/herdr", "runtime/tmux")
+    unused = (all(safe_absolute(root / sub).is_dir() for sub in dirs) and not existing_resources(declaration)
+              and set(os.listdir(root / "runtime")) == {"herdr", "tmux"}
+              and not os.path.lexists(root / "runtime/herdr/socket-client.sock") and not any((root / "postgres/socket").iterdir()))
+    return previous, unused
+
+
 def ensure(config, head, *, execute=_execute, pipe=_pipe):
     """Prepare the worktree, binary and a validated instance for exactly this head."""
     if not isinstance(head, str) or not SHA.fullmatch(head):
@@ -208,11 +239,14 @@ def ensure(config, head, *, execute=_execute, pipe=_pipe):
     script, env = worktree / "scripts/dev-instance.sh", instance_env(config)
     # References only, never values: a changed reference set needs a freshly written instance.
     # The profile file decides agy-headless vs agy-acp, so a changed profile also needs a new instance.
-    profile = hashlib.sha256(config["profile"].read_bytes()).hexdigest()
+    profile_bytes = config["profile"].read_bytes()
+    profile = hashlib.sha256(profile_bytes).hexdigest()
     references = hashlib.sha256(json.dumps([config["credentials"], profile], sort_keys=True).encode()).hexdigest()
     current = read_json(state / "instance.json", {})
-    if current.get("head") == head and current.get("credentials") == references:
-        return current["instance_id"]
+    matches = current.get("head") == head and current.get("credentials") == references
+    previous, unused = _cached(config, current, json.loads(profile_bytes) if matches else None)
+    if matches and unused:
+        return previous
     execute(["git", "-C", worktree, "fetch", "origin"], 120)
     execute(["git", "-C", worktree, "checkout", "--detach", head], 60)
     if (execute(["git", "-C", worktree, "rev-parse", "HEAD"], 30).strip() != head
@@ -229,10 +263,9 @@ def ensure(config, head, *, execute=_execute, pipe=_pipe):
     stale = [item for item in current.get("stale_instances", []) if item.get("instance_id") != instance_id]
     record = {"head": head, "instance_id": instance_id, "credentials": references}
     write_json(state / "instance.json", {**record, **({"stale_instances": stale} if stale else {})})
-    previous = current.get("instance_id")
     if previous and previous != instance_id:
         try:
-            execute([script, "down", "--instance", previous], 120, env=env)
+            execute([script, "down", "--if-idle", "--instance", previous], 120, env=env)
         except (InstanceError, subprocess.SubprocessError) as error:
             # The old root stays for a manual `down` (it cannot start without its own admission); keep it visible.
             stale.append({"instance_id": previous, "reason": f"{type(error).__name__}: {error}"[:200]})

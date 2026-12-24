@@ -246,6 +246,7 @@ class DeployRequests(CellFixture):
         stale.assert_not_called()
         self.assertEqual(read_json(self.root / "state/results/deploy-3.json", {})["reasons"], {"request": ["NO_RESULT"]})
 
+    @mock.patch.object(instance, "_cached", lambda _config, current, _profile: (current.get("instance_id"), True))
     def test_ensure_pipes_credentials_and_refuses_an_unclean_head_before_prepare(self):
         config, calls, pipes = instance.load_config(self.config), [], []
         replies = {"rev-parse": HEAD + "\n", "status": "", "prepare": '{"instance_id": "u1"}',
@@ -917,6 +918,7 @@ class AgyRotation(CellFixture):
                 self.assertEqual(result, expected)
                 self.assertEqual(scenario_run.call_count, mode == "live")
 
+    @mock.patch.object(instance, "_cached", lambda _config, current, _profile: (current.get("instance_id"), True))
     def test_a_profile_switch_on_the_same_head_prepares_a_new_instance(self):
         replies = {"rev-parse": HEAD + "\n", "status": "", "prepare": '{"instance_id": "u1"}',
                    "validate": '{"status": "DECLARATION_VALID"}'}
