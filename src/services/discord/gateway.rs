@@ -179,10 +179,7 @@ impl TurnGateway for DiscordGateway {
             ) {
                 return Err(SYNTHETIC_MESSAGE_EDIT_ERROR.to_string());
             }
-            let client = SerenityOutboundClient {
-                http: self.http.clone(),
-                shared: self.shared.clone(),
-            };
+            let client = SerenityOutboundClient::new(self.http.clone(), self.shared.clone());
             let msg = gateway_outbound_message(channel_id, content)
                 .with_operation(OutboundOperation::Edit { message_id });
             outbound_delivery_error(deliver_outbound(&client, shared_outbound_deduper(), msg).await)

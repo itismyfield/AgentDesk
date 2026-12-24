@@ -107,13 +107,6 @@ grandfathered_baseline_paths = [
   # and from this frozen baseline so a future re-expansion cannot be hidden here.
   # completion_guard.rs decomposed in #3479 (-> 872 prod LoC); win-locked out of
   # both `grandfathered` and this frozen baseline (see note in `grandfathered`).
-  # turn_bridge/tmux_runtime.rs dropped to 964 prod LoC in #3479 (the pure
-  # interrupt-policy decisions, the ps-backed process-table discovery, and the
-  # OS-level PID-exit observation moved verbatim into tmux_runtime/ child
-  # modules); no longer a prod-giant, so it is removed from the frozen baseline
-  # as well as `grandfathered` below (win-locked: a re-expanded tmux_runtime
-  # cannot be re-grandfathered — it would have to land as a full [[entry]] or
-  # shrink). The split outputs stay sub-threshold and are not ratcheted.
   "src/services/dispatched_sessions.rs",
   "src/services/observability/pg_io.rs",
   "src/services/onboarding/mod.rs",
@@ -268,15 +261,6 @@ decompose_issue = "#4710"
 # keep records owner/reason. The generator warns about missing or stale fields.
 
 [[entry]]
-# #3834 r2: restart-path scan moved out of the recovery_engine root, but the
-# verbatim `restore_inflight_turns` body remains a tracked giant until follow-up
-# slices can split the scan/session-retry internals without behavior changes.
-file = "src/services/discord/recovery_engine/restore_inflight.rs"
-owner = "discord-relay"
-deadline = "2026-10-31"
-decompose_issue = "#4712"
-
-[[entry]]
 # #3721 first-batch promotion: Discord message intake execution mixes request
 # normalization, mailbox effects, and turn lifecycle wiring. #4552 continues
 # the behavior-preserving decomposition of claim-success bootstrap effects.
@@ -315,13 +299,10 @@ keep_reason = "Retain per-channel health snapshot composition and relay-verdict 
 # had actually landed and their [[entry]] blocks had been removed. They are not
 # giants and must not be re-registered. Measured prod LoC (threshold 1000):
 #   - src/server/worker_registry.rs                              483 (#5688)
-#   - src/services/discord/outbound/turn_output_controller.rs    996 (#5679)
+#   - services/discord/outbound/turn_output_controller.rs        996 (#5679)
 #   - src/services/discord/tui_direct_pending_start.rs           935 (#5699)
 #   - src/services/discord/turn_finalizer.rs                     844
-# WARNING: turn_output_controller.rs sits 4 production lines under the giant
-# threshold (996 of 1000; its 3457 total lines are mostly tests). Four added
-# production lines flip it back to prod-giant and produce a size warning.
-# Review independent responsibilities before deciding whether to split.
+# turn_output_controller.rs was deleted later with the old relay (#7651).
 
 # NOTE: src/services/discord/relay_recovery.rs previously had an [[entry]] here;
 # #4712 extracted decision, idle-tmux repair, and action apply clusters into
@@ -332,26 +313,6 @@ keep_reason = "Retain per-channel health snapshot composition and relay-verdict 
 # 1000-production-LoC giant threshold after its API, reaction application,
 # state resolution, and durable target store moved to cohesive child modules.
 # The registry entry is removed to avoid a ghost registration.
-
-# NOTE: src/services/discord/turn_bridge/terminal_delivery.rs previously had an
-# [[entry]] here; the #3028 splitter fix dropped its production LoC below the
-# giant threshold (its inline test mod was being miscounted as production), so it
-# is no longer a prod-giant and its entry was removed to avoid a ghost
-# registration.
-
-# RETIRED 2026-07-10 (#4230 S11): turn_bridge/mod.rs dropped from 1231 to
-# 997 production LoC after the remaining free-function helper zones and all
-# 460 inline test LoC moved to capped/natural child modules. The #3038-tagged
-# Of the production decrease, -7 is blank-line compaction (imports 3 + spawn_turn_bridge body 4); the remainder is helper-move contribution.
-# registry entry is retired; the root is below the 1000-prod-LoC giant threshold.
-
-
-# RETIRED 2026-07-10 (#4230 S10): terminal_outcome_delivery.rs dropped from
-# 1370 to 882 production LoC after recovery fallback, post-commit epilogue, and
-# empty-response/silent-turn recovery moved to child modules. The root is below
-# the 1000-prod-LoC giant threshold, so its promoted registry entry is removed
-# and cannot remain as a ghost.
-
 
 [[entry]]
 # Crossed the 1000-prod-LoC giant threshold in #3924: the recovery-net

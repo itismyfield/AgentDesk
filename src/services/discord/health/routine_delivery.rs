@@ -215,8 +215,104 @@ mod tests {
     use super::*;
     use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 
-    #[tokio::test]
-    async fn routine_notice_wire_uses_owner_http_without_embeds_or_mentions() {
+    #[test]
+    fn routine_hint_cannot_replace_verified_parent_after_failed_send_pg() {
+        use crate::config::snapshot_reader_support::{Fixture, isolated};
+        isolated(|| {
+            let fixture = Fixture::new();
+            let config = "agents:
+  - id: actual
+    name: Actual
+    link_previews: true
+    channels:
+      claude: {id: '6551003'}
+  - id: split-agent
+    name: Split
+    channels:
+      codex: {id: '6551002'}";
+            fixture.install(config, config);
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(assert_failed_routine_edit());
+        });
+    }
+
+    async fn assert_failed_routine_edit() {
+        use crate::services::discord::{
+            outbound::send_gate::attempt_manual_delivery, session_runtime::timed_channel_read,
+        };
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::raw_sql(
+            "INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx)
+                 VALUES ('split-agent', 'split agent', 'claude', '6551001', '6551002');
+             INSERT INTO routines (id, script_ref, name, agent_id, provider, discord_thread_id, status)
+                 VALUES ('codex-routine', 'r.js', 'codex routine', 'split-agent', 'codex', '6551009', 'enabled');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mock = MockDiscord::start_with(Arc::new(|_, path| {
+            let channel = serde_json::json!({
+                "id": "6551009", "type": 11, "guild_id": "42",
+                "name": "routine", "parent_id": "6551003"
+            });
+            path.ends_with("/channels/6551009")
+                .then_some((200, channel))
+        }))
+        .await;
+        let thread = ChannelId::new(6551009);
+        timed_channel_read(&mock.http, thread, "routine_thread")
+            .await
+            .unwrap();
+        let text = "https://example.test";
+        let send = || dispatch_untrusted_channel_text(&mock.http, thread, text.to_owned());
+        send().await.unwrap();
+        let result = attempt_manual_delivery(
+            &HealthRegistry::new(),
+            Some(&pool),
+            ("channel:6551009", text, "routine-runtime", "command"),
+            (None, None),
+            Default::default(),
+        )
+        .await;
+        assert!(matches!(result, Err(("503 Service Unavailable", _))));
+        send().await.unwrap();
+        let writes = mock.requests_for(thread.get());
+        let posts: Vec<_> = writes.iter().filter(|w| w.starts_with("POST ")).collect();
+        assert_eq!(posts.len(), 2);
+        for write in posts {
+            let payload: serde_json::Value =
+                serde_json::from_str(write.splitn(3, ' ').nth(2).unwrap()).unwrap();
+            assert_eq!(payload["flags"], 0, "{write}");
+        }
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[test]
+    fn routine_notice_wire_uses_owner_http_without_embeds_or_mentions() {
+        use crate::config::snapshot_reader_support::{Fixture, isolated};
+
+        isolated(|| {
+            let fixture = Fixture::new();
+            let initial = "agents:\n  - id: routine\n    name: Routine\n    channels:\n      claude: {id: '321'}\n";
+            let enabled =
+                initial.replace("name: Routine", "name: Routine\n    link_previews: true");
+            fixture.install(initial, &enabled);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(assert_routine_notice_wire(false));
+            fixture.reload();
+            runtime.block_on(assert_routine_notice_wire(true));
+        });
+    }
+
+    async fn assert_routine_notice_wire(enabled: bool) {
         let owner = MockDiscord::start().await;
         let utility = MockDiscord::start().await;
         let registry = HealthRegistry::new();
@@ -249,6 +345,6 @@ mod tests {
         assert_eq!(payload["allowed_mentions"]["parse"], serde_json::json!([]));
         assert_eq!(payload["allowed_mentions"]["replied_user"], false);
         let suppress = poise::serenity_prelude::MessageFlags::SUPPRESS_EMBEDS.bits() as u64;
-        assert_ne!(payload["flags"].as_u64().unwrap() & suppress, 0);
+        assert_eq!(payload["flags"].as_u64().unwrap() & suppress == 0, enabled);
     }
 }

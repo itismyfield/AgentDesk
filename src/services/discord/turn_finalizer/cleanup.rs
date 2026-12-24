@@ -106,8 +106,11 @@ pub fn remove_owned_role_override(
     }
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 fn schedule_reaction_cleanup(shared: Arc<SharedData>, request: ReactionCleanupRequest) {
+    #[cfg(any(test, feature = "test-support"))]
+    if record_reaction_cleanup(&request) {
+        return;
+    }
     super::super::task_supervisor::spawn_observed("turn_finalizer_reaction_cleanup", async move {
         if let Some(http) = shared.serenity_http_or_token_fallback() {
             let _ = super::super::turn_view_reconciler::note_intake_turn_cleared(
@@ -153,7 +156,7 @@ pub fn take_reaction_cleanup_records() -> Vec<ReactionCleanupRecord> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn schedule_reaction_cleanup(_shared: Arc<SharedData>, request: ReactionCleanupRequest) {
+fn record_reaction_cleanup(request: &ReactionCleanupRequest) -> bool {
     if let Some(records) = REACTION_CLEANUP_RECORDS
         .lock()
         .expect("reaction cleanup recorder lock")
@@ -165,6 +168,7 @@ fn schedule_reaction_cleanup(_shared: Arc<SharedData>, request: ReactionCleanupR
             source: request.source,
         });
     }
+    true
 }
 
 #[cfg(test)]

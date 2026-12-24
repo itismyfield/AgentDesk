@@ -644,7 +644,7 @@ class Plan(Fixture):
         pg_b = {(BIN, f"{discord}{module}::tests::b_pg") for module in (
             "runtime_bootstrap", "dl_turn_finalizer_unix_test_host", "dl_recovery_engine_unix_test_host")}
         pg_b |= {(BIN, "ke_assembly_test_host::slot_reset_host_pg_tests::b_pg"),
-                 ("adk-discord", f"{discord}turn_bridge::b_pg"), ("adk-discord", f"{discord}router::b_pg"),
+                 ("adk-discord", f"{discord}turn_finalizer::b_pg"), ("adk-discord", f"{discord}router::b_pg"),
                  ("adk-engine", f"{discord}b_pg"), ("adk-runtime", "services::tmux::b_pg"),
                  ("adk-store", "db::tui_o::b_pg"), ("adk-store", "db::herdr::b_pg")}
         other = {(BIN, f"{discord}router::a"), (BIN, "voice::b_pg_shape"),

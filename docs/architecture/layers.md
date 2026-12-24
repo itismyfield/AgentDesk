@@ -241,9 +241,9 @@ stream frame·terminal resolution은 vocabulary 값 계약이며, 상위 실행 
 `owner_record::fallback`의 입력 배치 정책(application)도 구분한다.
 
 `cluster::session_matcher`는 adapter다. rollout path를 만드는
-`src/services/cluster/session_matcher.rs:409`·:436이
-`src/services/tmux_common.rs:1131`의 `session_temp_path`를 거쳐
-같은 파일 :1068·:1076의 lazy 디렉터리 보장 I/O로 이어진다.
+`src/services/cluster/session_matcher.rs`의 `expected_rollout_path_for`는
+`src/services/session_host/source_fence.rs`의 `session_temp_path`를 호출한다.
+이 함수는 `agentdesk_temp_dir`을 통해 필요할 때 `ensure_sessions_dir_once`로 디렉터리를 만든다.
 주석의 순수 함수 표현이나 문자열 계산만으로 모듈 전체를 foundation으로 내리지 않는다.
 stream relay의 `source_read_proof`와 metadata·enqueue가 섞인 identity도 adapter다.
 

@@ -57,7 +57,6 @@ class SourceContractTests(unittest.TestCase):
         paths = [
             "src/services/claude_tui/host_input.rs",
             "src/services/codex_tui/host_input.rs",
-            "src/services/tui_input/actor/pane.rs",
             "src/services/claude_tui/busy_inject.rs",
             "src/services/codex_tui/busy_inject.rs",
             "src/services/discord/queue_io/input_owner/effect/codex.rs",

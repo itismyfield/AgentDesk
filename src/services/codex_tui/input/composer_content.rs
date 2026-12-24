@@ -55,7 +55,6 @@ impl<'a> Composer<'a> {
         let modal = self.guarded(start);
         Submission {
             ready: start.is_some() && !modal && !self.outside_active(start),
-            modal,
         }
     }
 
@@ -124,19 +123,9 @@ fn edge(line: &str) -> bool {
 
 pub(crate) struct Submission {
     pub(crate) ready: bool,
-    pub(crate) modal: bool,
-}
-
-pub(crate) fn submission(plain: &str) -> Submission {
-    Composer::parse(plain).submission_state()
 }
 
 pub fn submission_modal_in_pane(plain: &str) -> bool {
     let pane = Composer::parse(plain);
     pane.guarded(pane.start())
-}
-
-pub fn submission_busy_in_pane(plain: &str) -> bool {
-    let pane = Composer::parse(plain);
-    pane.outside_active(pane.start())
 }

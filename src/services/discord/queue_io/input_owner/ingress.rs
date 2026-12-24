@@ -359,7 +359,7 @@ async fn held_once(
     };
     crate::services::discord::discord_io::rate_limit_wait(shared, channel).await;
     let message = MessageId::new(original.item.message_id);
-    let send = crate::services::discord::http::send_channel_message_with_reference;
+    let send = crate::services::discord::http::send_notice_with_reference;
     send(&http, channel, &hold.notice(), channel, message)
         .await
         .is_ok()

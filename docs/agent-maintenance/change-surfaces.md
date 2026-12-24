@@ -662,7 +662,6 @@ identity and delivery acknowledgement remain separate.
 <!-- BEGIN GENERATED: GIANT PATHS -->
 Measured giant paths (planning metadata remains manual):
 
-- `src/cli/dcserver.rs`
 - `src/cli/init.rs`
 - `src/config/test_instance/environment.rs`
 - `src/db/campaigns.rs`
@@ -671,27 +670,21 @@ Measured giant paths (planning metadata remains manual):
 - `src/receipt.rs`
 - `src/services/agents/delegation.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
+- `src/services/agy_acp/relay/tests/streams.rs`
 - `src/services/claude/herdr_turn.rs`
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`
 - `src/services/codex/herdr_turn.rs`
 - `src/services/discord/commands/restart/herdr.rs`
 - `src/services/discord/herdr_terminate.rs`
 - `src/services/discord/previous_provider_session.rs`
-- `src/services/discord/router/message_handler/headless_turn.rs`
-- `src/services/discord/router/message_handler/headless_turn/replay_start.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`
 - `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`
 - `src/services/discord/runtime_bootstrap/gateway_lease.rs`
-- `src/services/discord/task_notification_delivery/store/response_fence.rs`
-- `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
 - `src/services/discord/turn_finalizer/active_supply.rs`
-- `src/services/discord/turn_finalizer/native_effects.rs`
 - `src/services/discord/turn_presence/activity.rs`
-- `src/services/discord/turn_stop/codex_stop_delivery.rs`
 - `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
-- `src/services/session_host/herdr/launch_host.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tui_o/store/spool.rs`
 - `src/services/tui_o/writer/agy_delivery/live.rs`

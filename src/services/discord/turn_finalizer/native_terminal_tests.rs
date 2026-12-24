@@ -993,19 +993,31 @@ pub(super) async fn effect_fixture_with_context(
     target: serde_json::Value,
     context: Option<serde_json::Value>,
 ) -> (Fixture, settlement::AttemptId, EffectOwner) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path.with_extension("jsonl"), "").unwrap();
+    effect_fixture_on_transcript(shared, path, channel, message, primary, target, context).await
+}
+
+pub(super) async fn effect_fixture_on_transcript(
+    shared: &Arc<SharedData>,
+    path: &Path,
+    channel: u64,
+    message: u64,
+    primary: bool,
+    target: serde_json::Value,
+    context: Option<serde_json::Value>,
+) -> (Fixture, settlement::AttemptId, EffectOwner) {
     use super::native_redesign_red::{r3_keyed, r3_reserve_at};
     let transcript = path.with_extension("jsonl");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&transcript, "").unwrap();
-    let (dev, ino) =
-        crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
+    let metadata = transcript.metadata().unwrap();
+    let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(&metadata);
     let source = crate::domain::human_input::native_source::Source {
         target,
         provider: shared.provider.as_str().into(),
         session_id: "native".into(),
         transcript,
         file: [dev, ino],
-        offset: 0,
+        offset: metadata.len(),
         binding_watermark: None,
     };
     let (id, key) = r3_reserve_at(

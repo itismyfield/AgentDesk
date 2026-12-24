@@ -1,7 +1,22 @@
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
-pub use adk_runtime::services::discord_http::{NO_LINK_PREVIEWS, text_message};
+use adk_runtime::services::channel_roles::config_projection::channel_link_previews_enabled;
+pub use adk_runtime::services::discord_http::NO_LINK_PREVIEWS;
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, CreateActionRow, CreateMessage, EditMessage, Message, MessageId};
+use serenity::{
+    ChannelId, CreateActionRow, CreateMessage, EditMessage, Message, MessageFlags, MessageId,
+};
+
+pub fn link_preview_flags(agent_channel: Option<ChannelId>) -> MessageFlags {
+    if agent_channel.is_some_and(channel_link_previews_enabled) {
+        MessageFlags::empty()
+    } else {
+        NO_LINK_PREVIEWS
+    }
+}
+
+pub fn text_message(agent_channel: Option<ChannelId>) -> CreateMessage {
+    CreateMessage::new().flags(link_preview_flags(agent_channel))
+}
 
 const DISCORD_EMPTY_MESSAGE_SENTINEL: &str = "\u{200b}";
 const DISCORD_CONTENT_HARD_CAP_UNITS: usize = crate::domain::message_split::DISCORD_MSG_LIMIT;
@@ -61,10 +76,11 @@ pub(in crate::services::discord) fn discord_content_or_zwsp(
 // The outbound-v3 `DiscordGateway` transport does not pass through it.
 
 fn channel_message_builder(
+    agent_channel: Option<ChannelId>,
     content: &str,
     reference: Option<(ChannelId, MessageId)>,
 ) -> Result<CreateMessage, &'static str> {
-    let mut message = text_message()
+    let mut message = text_message(agent_channel)
         .content(discord_content_or_zwsp(content)?)
         .allowed_mentions(relay_allowed_mentions());
     if let Some((reference_channel_id, reference_message_id)) = reference {
@@ -98,7 +114,7 @@ pub async fn send_channel_message(
     channel_id: ChannelId,
     content: &str,
 ) -> serenity::Result<Message> {
-    let message = channel_message_builder(content, None).map_err(serenity::Error::Other)?;
+    let message = channel_message_builder(None, content, None).map_err(serenity::Error::Other)?;
     dispatch_channel_message(http, channel_id, message).await
 }
 
@@ -112,7 +128,7 @@ pub async fn send_channel_message_reply(
         .channel_id
         .send_message(
             http,
-            text_message()
+            text_message(None)
                 .content(content)
                 .reference_message(original)
                 .allowed_mentions(relay_allowed_mentions().replied_user(false)),
@@ -127,7 +143,8 @@ pub async fn send_channel_message_pinging_only(
     reply_to: Option<MessageId>,
     pinged: Option<serenity::UserId>,
 ) -> serenity::Result<Message> {
-    let message = channel_message_builder(content, reply_to.map(|id| (channel_id, id)))
+    let reference = reply_to.map(|id| (channel_id, id));
+    let message = channel_message_builder(Some(channel_id), content, reference)
         .map_err(serenity::Error::Other)?
         .allowed_mentions(serenity::CreateAllowedMentions::new().users(pinged));
     channel_id.send_message(http, message).await
@@ -138,7 +155,7 @@ pub async fn dispatch_channel_message(
     channel_id: ChannelId,
     message: CreateMessage,
 ) -> serenity::Result<Message> {
-    dispatch_channel_message_with_policy(http, channel_id, message, false).await
+    dispatch_channel_message_with_policy(http, channel_id, message, false, None).await
 }
 
 pub async fn dispatch_untrusted_channel_text(
@@ -146,44 +163,39 @@ pub async fn dispatch_untrusted_channel_text(
     channel_id: ChannelId,
     content: String,
 ) -> serenity::Result<Message> {
-    dispatch_channel_message_with_policy(
-        http,
-        channel_id,
-        CreateMessage::new().content(content),
-        true,
-    )
-    .await
+    let message = CreateMessage::new().content(content);
+    dispatch_channel_message_with_policy(http, channel_id, message, true, Some(channel_id)).await
 }
 
-pub(super) async fn dispatch_channel_message_with_policy(
+pub async fn dispatch_channel_message_with_policy(
     http: &serenity::Http,
     channel_id: ChannelId,
     message: CreateMessage,
     untrusted_text: bool,
+    agent_channel: Option<ChannelId>,
 ) -> serenity::Result<Message> {
     let message = if untrusted_text {
         message.allowed_mentions(serenity::CreateAllowedMentions::new().replied_user(false))
     } else {
         message.allowed_mentions(relay_allowed_mentions())
     };
-    let message = match text_flags(&serde_json::to_value(&message)?) {
+    let message = match text_flags(&serde_json::to_value(&message)?, agent_channel) {
         Some(flags) => message.flags(flags),
         None => message,
     };
     channel_id.send_message(http, message).await
 }
 
-pub(in crate::services::discord) async fn send_channel_message_with_reference(
+pub(in crate::services::discord) async fn send_notice_with_reference(
     http: &serenity::Http,
-    channel_id: ChannelId,
+    channel: ChannelId,
     content: &str,
-    reference_channel_id: ChannelId,
-    reference_message_id: MessageId,
+    reference_channel: ChannelId,
+    message: MessageId,
 ) -> serenity::Result<Message> {
-    let message =
-        channel_message_builder(content, Some((reference_channel_id, reference_message_id)))
-            .map_err(serenity::Error::Other)?;
-    channel_id.send_message(http, message).await
+    let notice = channel_message_builder(None, content, Some((reference_channel, message)))
+        .map_err(serenity::Error::Other)?;
+    channel.send_message(http, notice).await
 }
 
 /// Send control components through the ordinary channel request boundary.
@@ -193,7 +205,7 @@ pub async fn send_channel_message_with_components(
     content: &str,
     components: Vec<CreateActionRow>,
 ) -> serenity::Result<Message> {
-    let message = channel_message_builder(content, None)
+    let message = channel_message_builder(None, content, None)
         .map_err(serenity::Error::Other)?
         .components(components);
     dispatch_channel_message(http, channel_id, message).await
@@ -258,18 +270,21 @@ pub async fn dispatch_channel_card(
     http.send_message(channel_id, Vec::new(), &payload).await
 }
 
-fn text_flags(payload: &serde_json::Value) -> Option<serenity::MessageFlags> {
+fn text_flags(
+    payload: &serde_json::Value,
+    agent_channel: Option<ChannelId>,
+) -> Option<serenity::MessageFlags> {
     let embeds = payload["embeds"].as_array();
     embeds.is_none_or(|items| items.is_empty()).then(|| {
         serenity::MessageFlags::from_bits_retain(payload["flags"].as_u64().unwrap_or(0))
-            | NO_LINK_PREVIEWS
+            | link_preview_flags(agent_channel)
     })
 }
 
 fn without_link_previews(message: impl serde::Serialize) -> serde_json::Result<serde_json::Value> {
     let mut payload = serde_json::to_value(message)?;
     if (payload["content"].is_string() || payload["flags"].is_number())
-        && let Some(flags) = text_flags(&payload)
+        && let Some(flags) = text_flags(&payload, None)
     {
         payload["flags"] = flags.bits().into();
     }
@@ -312,8 +327,7 @@ mod tests {
         DISCORD_CONTENT_HARD_CAP_UNITS, DISCORD_CONTENT_LIMIT_ERROR,
         DISCORD_EMPTY_MESSAGE_SENTINEL, channel_edit_builder, channel_message_builder,
         discord_content_or_zwsp, edit_channel_message, edit_channel_message_with_components,
-        send_channel_message, send_channel_message_with_components,
-        send_channel_message_with_reference,
+        send_channel_message, send_channel_message_with_components, send_notice_with_reference,
     };
     use crate::domain::message_split::DISCORD_MSG_LIMIT;
     use crate::services::discord::formatting::{discord_message_units, needs_multiple_messages};
@@ -335,8 +349,8 @@ mod tests {
         let overflow = format!("{exact}x");
         assert_eq!(discord_message_units(&exact), DISCORD_MSG_LIMIT);
         assert_eq!(discord_message_units(&overflow), DISCORD_MSG_LIMIT + 1);
-        assert!(channel_message_builder(&exact, None).is_ok());
-        assert!(channel_message_builder(&overflow, None).is_err());
+        assert!(channel_message_builder(None, &exact, None).is_ok());
+        assert!(channel_message_builder(None, &overflow, None).is_err());
         assert!(!needs_multiple_messages(&exact));
         assert!(needs_multiple_messages(&overflow));
     }
@@ -361,8 +375,7 @@ mod tests {
                 ("send", send_channel_message(&http, channel, &content).await),
                 (
                     "send with reference",
-                    send_channel_message_with_reference(&http, channel, &content, channel, message)
-                        .await,
+                    send_notice_with_reference(&http, channel, &content, channel, message).await,
                 ),
                 (
                     "send with components",
@@ -534,12 +547,16 @@ mod tests {
     fn preview_policy_preserves_native_embeds_and_ors_other_message_flags() {
         use serde_json::json;
         assert!(
-            super::text_flags(&json!({"embeds": [{"title": "설정"}], "content": "모델"})).is_none()
+            super::text_flags(
+                &json!({"embeds": [{"title": "설정"}], "content": "모델"}),
+                None
+            )
+            .is_none()
         );
         for bits in [0, 64, 4096, 32768] {
             let input =
                 json!({"flags": bits, "embeds": [], "attachments": [{"filename":"이미지.png"}]});
-            assert_eq!(super::text_flags(&input).unwrap().bits(), bits | 4);
+            assert_eq!(super::text_flags(&input, None).unwrap().bits(), bits | 4);
         }
     }
 
@@ -716,5 +733,111 @@ mod tests {
                 "shared dispatch must preserve the exact HTTP status and Discord error code"
             );
         }
+    }
+
+    #[test]
+    fn agent_text_follows_live_parent_but_controls_do_not() {
+        use crate::config::snapshot_reader_support::{Fixture, isolated};
+        use crate::services::discord::formatting::text_reply;
+        use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+        use adk_runtime::services::session_host::surface_policy::{
+            Relation, force_relation_for_test,
+        };
+        isolated(|| {
+            let fixture = Fixture::new();
+            let omitted = "agents:\n  - id: relay\n    name: Relay\n    channels:\n      claude: {id: '42'}\n";
+            fixture.install(
+                omitted,
+                &omitted.replace("    channels:", "    link_previews: true\n    channels:"),
+            );
+            let _relation = force_relation_for_test(43, Relation::Child { parent: 42 });
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let mock = MockDiscord::start().await;
+                    let text = "https://example.test/article";
+                    let id = MessageId::new(7);
+                    for enabled in [false, true] {
+                        if enabled {
+                            fixture.reload();
+                        }
+                        for channel in [ChannelId::new(42), ChannelId::new(43)] {
+                            super::dispatch_untrusted_channel_text(
+                                &mock.http,
+                                channel,
+                                text.to_owned(),
+                            )
+                            .await
+                            .unwrap();
+                            super::send_channel_message_pinging_only(
+                                &mock.http, channel, text, None, None,
+                            )
+                            .await
+                            .unwrap();
+                            send_channel_message_with_components(&mock.http, channel, text, vec![])
+                                .await
+                                .unwrap();
+                            edit_channel_message_with_components(
+                                &mock.http,
+                                channel,
+                                id,
+                                Some(text),
+                                vec![],
+                            )
+                            .await
+                            .unwrap();
+                            send_channel_message(&mock.http, channel, text)
+                                .await
+                                .unwrap();
+                            edit_channel_message(&mock.http, channel, id, text)
+                                .await
+                                .unwrap();
+                            let writes = mock.requests_for(channel.get());
+                            let latest = &writes[writes.len() - 6..];
+                            for (write, method, flags) in [
+                                (&latest[0], "POST ", if enabled { 0 } else { 4 }),
+                                (&latest[1], "POST ", if enabled { 0 } else { 4 }),
+                                (&latest[2], "POST ", 4),
+                                (&latest[3], "PATCH ", 4),
+                                (&latest[4], "POST ", 4),
+                                (&latest[5], "PATCH ", 4),
+                            ] {
+                                assert!(write.starts_with(method));
+                                let payload: serde_json::Value =
+                                    serde_json::from_str(write.splitn(3, ' ').nth(2).unwrap())
+                                        .unwrap();
+                                assert_eq!(payload["content"], text);
+                                assert_eq!(payload["flags"], flags, "{write}");
+                            }
+                        }
+                        let channel = ChannelId::new(43);
+                        send_notice_with_reference(&mock.http, channel, text, channel, id)
+                            .await
+                            .unwrap();
+                        let notices = mock
+                            .requests_for(channel.get())
+                            .into_iter()
+                            .filter_map(|write| {
+                                serde_json::from_str::<serde_json::Value>(
+                                    write.splitn(3, ' ').nth(2)?,
+                                )
+                                .ok()
+                            })
+                            .filter(|payload| payload["message_reference"]["message_id"] == "7")
+                            .collect::<Vec<_>>();
+                        assert!(!notices.is_empty());
+                        assert!(notices.iter().all(|payload| payload["flags"] == 4));
+                        for slash in [
+                            serde_json::to_value(text_reply::response()).unwrap(),
+                            serde_json::to_value(text_reply::followup()).unwrap(),
+                            serde_json::to_value(text_reply::edit()).unwrap(),
+                        ] {
+                            assert_eq!(slash["flags"], super::NO_LINK_PREVIEWS.bits());
+                        }
+                    }
+                });
+        });
     }
 }

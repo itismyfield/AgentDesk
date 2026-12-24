@@ -35,11 +35,14 @@ pub(super) fn stored(root: &std::path::Path, parent: u64, child: u64) {
 
 /// This process's one boot over whatever the store holds now.
 pub(super) fn install(parent: u64) {
-    let config = serde_json::from_value(json!({"server":{},
+    crate::services::tui_o::channel_policy::install(&config(parent)).unwrap();
+}
+
+pub(super) fn config(parent: u64) -> crate::config::Config {
+    serde_json::from_value(json!({"server":{},
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
         "agents":[{"id":"custody-agent","name":"fixture","channels":{"claude":{"id":parent.to_string(),"runtime":"tui"}}}],
-        "tui_o":{"writer":{"channels":[parent]}}})).unwrap();
-    crate::services::tui_o::channel_policy::install(&config).unwrap();
+        "tui_o":{"writer":{"channels":[parent]}}})).unwrap()
 }
 
 #[tokio::test]

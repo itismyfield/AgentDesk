@@ -1,13 +1,14 @@
 //! Host and occupancy observations for stale thread and fixed-channel session GC.
 use sqlx::PgPool;
 
+use crate::db::dispatched_sessions::hosted_execution::CleanupRow;
 use crate::db::dispatched_sessions::{
-    delete_stale_thread_cleanup_row_pg, load_stale_thread_cleanup_rows_pg, thread_session_exists_pg,
+    child_retirement_is_current_pg, delete_stale_thread_cleanup_row_pg,
+    load_stale_thread_cleanup_rows_pg,
 };
 use crate::db::session_agent_resolution::parse_thread_channel_id_from_session_key;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::session_host::SessionPresence;
-use crate::services::session_selector_validity::idle_cleanup_session_is_unoccupied;
 use crate::services::tui_o::store::thread_children::ChildStore;
 
 pub async fn gc_stale_thread_sessions_pg(pool: &PgPool, children: &impl ChildStore) -> Vec<String> {
@@ -59,53 +60,59 @@ where
         }
     };
     let mut deleted = Vec::new();
-    for row in candidates {
-        let Some(key) = row.session_key.clone() else {
+    for (row, retained) in candidates {
+        let Some(key) = row.session_key.as_deref() else {
             continue;
         };
-        if !row.record_deletable() || !idle_cleanup_session_is_unoccupied(pool, &key).await {
-            continue;
-        }
-        if !witness(key.clone()).await {
-            continue;
-        }
-        // Pinned before the delete, so an input that arrives after it stales the request.
-        let thread = parse_thread_channel_id_from_session_key(&key);
-        let pinned = thread
-            .as_deref()
-            .and_then(|thread| thread.parse().ok())
-            .and_then(|thread| children.pin(thread));
-        // Recheck occupancy, the idle deadline and the judged row after the external probe.
-        if delete_stale_thread_cleanup_row_pg(pool, &row)
-            .await
-            .unwrap_or(false)
+        let pinned = parse_thread_channel_id_from_session_key(key)
+            .and_then(|thread| Some((children.pin(thread.parse().ok()?)?, thread)));
+        if (retained && pinned.is_none())
+            || !row.record_deletable()
+            || !witness(key.to_owned()).await
         {
-            if let (Some(thread), Some(pinned)) = (thread, pinned) {
-                retire_child_store(pool, children, &thread, pinned).await;
+            continue;
+        }
+        if !retained {
+            if !delete_stale_thread_cleanup_row_pg(pool, &row)
+                .await
+                .unwrap_or(false)
+            {
+                continue;
             }
-            deleted.push(key);
+            deleted.push(key.to_owned());
+        }
+        if let Some((pinned, thread)) = pinned {
+            if retained
+                && !child_retirement_is_current_pg(pool, &thread, &row, true)
+                    .await
+                    .unwrap_or(false)
+            {
+                continue;
+            }
+            retire_child_store(pool, children, &thread, pinned, &row, retained).await;
         }
     }
     deleted
 }
 
-/// Only this row's exact delete asks O to retire the thread's child store; a refusal keeps the
-/// store active and is logged, never retried here.
 async fn retire_child_store<C: ChildStore>(
     pool: &PgPool,
     children: &C,
     thread: &str,
     pinned: C::Pinned,
+    row: &CleanupRow,
+    retained: bool,
 ) {
     let successor = Box::pin(async {
-        thread_session_exists_pg(pool, thread)
+        child_retirement_is_current_pg(pool, thread, row, retained)
             .await
+            .map(|current| !current)
             .map_err(|error| format!("successor read failed: {error}"))
     });
     match children.retire(pinned, successor).await {
         Ok(()) => tracing::info!(
             thread_channel_id = thread,
-            "[dispatched-sessions] thread child store retired after its row delete"
+            "[dispatched-sessions] thread child store retired"
         ),
         Err(reason) => tracing::warn!(
             thread_channel_id = thread,

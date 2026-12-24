@@ -25,71 +25,10 @@ use crate::services::session_host::{
     session_temp_path, with_tmux_source_authority,
 };
 
-const CLAUDE_TUI_READY_SCAN_LINES: usize = 12;
-const CLAUDE_TUI_READY_BANNER: &str = "Ready for input (type message + Enter)";
 const CLAUDE_TUI_PROMPT_MARKER: &str = "\u{276f}";
 
 fn trim_prompt_line(line: &str) -> &str {
     line.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{00a0}')
-}
-
-/// Strict modal veto for machine steering. Normal busy chrome (including
-/// `esc to interrupt` and the persistent `bypass permissions` footer) is not a
-/// modal. Permission approval cards, startup/resume selectors, and generic
-/// confirmation selectors are rejected before any machine key is sent.
-pub fn tmux_capture_indicates_claude_tui_interactive_modal(capture: &str) -> bool {
-    claude_screen::controls(capture).modal
-}
-
-pub fn tmux_capture_indicates_claude_tui_ready_for_input(capture: &str) -> bool {
-    let active_forward = claude_screen::recent(capture);
-    if active_forward
-        .iter()
-        .any(|line| line.contains(CLAUDE_TUI_READY_BANNER))
-    {
-        return true;
-    }
-    if tmux_recent_lines_show_claude_tui_active_work(&active_forward) {
-        return false;
-    }
-    claude_screen::has_prompt(&active_forward)
-}
-
-/// #3107: inflight-INDEPENDENT "the pane is in an active TUI turn" signal.
-///
-/// A multi-step agentic Claude TUI turn can lose its dcserver inflight mid-turn
-/// (a momentary idle observation between tool calls trips the completion gate,
-/// commits, and clears inflight) while the pane keeps producing assistant
-/// output. Once inflight is gone every later batch is treated as ownerless and
-/// suppressed (`should_skip_streaming_placeholder_without_inflight` /
-/// `should_suppress_post_terminal_output_without_inflight`), so the live turn
-/// goes dark even though the watcher is still alive.
-///
-/// This predicate gives the suppression/reclaim paths a way to tell a genuinely
-/// finished turn (returned to ready-for-input, or showing idle-suggestion
-/// chrome — the real post-finish ghost noise we DO want to suppress) apart from
-/// a live turn that merely lost its inflight.
-///
-/// #3107 codex re-review (P2#1): the original definition was
-/// `!ready_for_input && !idle_suggestion`, i.e. it treated the *absence* of
-/// idle markers as "streaming". That false-positived on every pane that is
-/// neither idle-marked nor busy: a scrolled pane, an error screen, a
-/// non-Claude-TUI pane, or a generic prompt-waiting pane all read as
-/// "streaming" → spurious un-suppress + re-acquire + reclaim-block. We now
-/// require a POSITIVE Claude-TUI busy signal, not merely the absence of idle
-/// chrome. `true` means: the pane IS a Claude TUI showing an active/busy
-/// indicator AND is not ready-for-input ⇒ a live turn that lost its inflight.
-/// Anything ambiguous (blank / error / scrolled / non-Claude / generic prompt)
-/// biases to `false` (keep suppressing) — the safe direction.
-pub fn tmux_capture_indicates_claude_tui_actively_streaming(capture: &str) -> bool {
-    if capture.trim().is_empty() {
-        return false;
-    }
-    if tmux_capture_indicates_claude_tui_ready_for_input(capture) {
-        return false;
-    }
-    // Positive busy signal required (bias to FALSE/suppress when ambiguous).
-    tmux_capture_indicates_claude_tui_busy(capture)
 }
 
 /// #3107 codex re-review (P2#1, F2): a POSITIVE "Claude TUI is mid-response
@@ -109,8 +48,6 @@ pub fn tmux_capture_indicates_claude_tui_actively_streaming(capture: &str) -> bo
 ///      chrome. This admits multi-word and earliest truncated frames without a
 ///      fixed verb allowlist while excluding ordinary prose and balanced fenced
 ///      examples.
-/// Plus the explicit `⏺ Running command / Searching for / Reading / Editing …`
-/// active-work markers via `tmux_recent_lines_show_claude_tui_active_work`.
 ///
 /// Bare `processing`/`thinking`/`running` NOT anchored to spinner structure or
 /// the `esc to interrupt` footer are DROPPED. Anything that is not a
@@ -342,16 +279,6 @@ fn is_claude_tui_duration_token(token: &str) -> bool {
             .all(|byte| byte.is_ascii_digit())
 }
 
-fn tmux_recent_lines_show_claude_tui_active_work(forward: &[&str]) -> bool {
-    // Prompt-marker detection intentionally consumes only decisive in-flight
-    // chrome. A suffix-free early spinner can coexist briefly with an already
-    // painted empty composer, so it remains marker-ready here; the final
-    // readiness boundary independently applies the full structured-spinner busy
-    // veto to the same capture.
-    tmux_recent_lines_show_claude_tui_interrupt_chrome(forward)
-        || tmux_recent_forward_lines_show_claude_tui_active_work_without_spinner(forward)
-}
-
 fn tmux_recent_forward_lines_show_claude_tui_active_work(lines: &[&str]) -> bool {
     lines
         .iter()
@@ -368,15 +295,6 @@ fn tmux_recent_forward_lines_show_claude_tui_active_work_without_spinner(lines: 
                 || line.contains("Reading ")
                 || line.contains("Editing "))
     })
-}
-
-pub(crate) fn tmux_capture_indicates_generic_ready_banner(capture: &str) -> bool {
-    capture
-        .lines()
-        .rev()
-        .filter(|l| !l.trim().is_empty())
-        .take(CLAUDE_TUI_READY_SCAN_LINES)
-        .any(|l| l.contains(CLAUDE_TUI_READY_BANNER))
 }
 
 pub const CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT: &str = "claude-tui-settings.json";
@@ -517,9 +435,6 @@ pub fn read_tmux_channel_binding(tmux_session_name: &str) -> Option<u64> {
         .filter(|value: &u64| *value != 0)
 }
 
-/// Public name of the JSONL `type` field for the ready-for-input sentinel.
-pub const WRAPPER_READY_FOR_INPUT_EVENT: &str = "ready_for_input";
-
 #[cfg(unix)]
 pub(crate) fn rotation_target_was_swapped(file: &File, path: &Path) -> std::io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
@@ -579,7 +494,11 @@ Claude Code v2.1.141
 
   ←/→ to adjust · Enter to confirm · Esc to cancel";
 
-        assert!(claude_screen::controls(pane).selector);
+        assert!(
+            claude_screen::ModalScan::Submit
+                .measured_controls(pane)
+                .selector
+        );
     }
 
     #[test]
@@ -588,7 +507,11 @@ Claude Code v2.1.141
   Effort
   ← / → to adjust   Enter to confirm";
 
-        assert!(claude_screen::controls(pane).selector);
+        assert!(
+            claude_screen::ModalScan::Submit
+                .measured_controls(pane)
+                .selector
+        );
     }
 
     #[test]
@@ -602,7 +525,11 @@ Claude Code v2.1.141
 ❯
   ⏵⏵ bypass permissions on";
 
-        assert!(!claude_screen::controls(pane).selector);
+        assert!(
+            !claude_screen::ModalScan::Submit
+                .measured_controls(pane)
+                .selector
+        );
     }
 
     #[test]
@@ -616,7 +543,11 @@ Claude Code v2.1.141
 ❯
   ⏵⏵ bypass permissions on";
 
-        assert!(!claude_screen::controls(pane).selector);
+        assert!(
+            !claude_screen::ModalScan::Submit
+                .measured_controls(pane)
+                .selector
+        );
     }
 
     #[test]
@@ -628,7 +559,11 @@ Claude Code v2.1.141
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
   ⏵⏵ bypass permissions on";
 
-        assert!(!claude_screen::controls(pane).selector);
+        assert!(
+            !claude_screen::ModalScan::Submit
+                .measured_controls(pane)
+                .selector
+        );
     }
 
     #[test]
@@ -641,7 +576,11 @@ Claude Code v2.1.141
 ❯ adjust the layout margins
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done";
 
-        assert!(!claude_screen::controls(pane).selector);
+        assert!(
+            !claude_screen::ModalScan::Submit
+                .measured_controls(pane)
+                .selector
+        );
     }
 }
 
@@ -792,200 +731,6 @@ mod sentinel_tests {
         );
     }
 
-    #[test]
-    fn claude_ready_prompt_rejects_active_work_chrome() {
-        let capture = "\
-⏺ Running 1 shell command…
-· Actioning… (4m 7s · ↓ 9.4k tokens)
-  ⎿  Tip: Use /btw to ask a quick side question without interrupting Claude's
-     current work
-─────────────────────────────────────────────────────────────────────────────
-❯\u{00a0}
-─────────────────────────────────────────────────────────────────────────────
-  🤖 Opus(H) │ █░░░░░░░░░ │ 7%
-  CLAUDE.md: 1, MCP: 2 │ Tools: 12 done
-  ⏵⏵ bypass permissions on";
-
-        assert!(!tmux_capture_indicates_claude_tui_ready_for_input(capture));
-    }
-
-    #[test]
-    fn claude_ready_prompt_accepts_idle_empty_prompt() {
-        let capture = "\
-✻ Churned for 4m 56s
-─────────────────────────────────────────────────────────────────────────────
-❯\u{00a0}
-─────────────────────────────────────────────────────────────────────────────
-  🤖 Opus(H) │ █░░░░░░░░░ │ 7%
-  CLAUDE.md: 1, MCP: 2 │ Tools: 17 done
-  ⏵⏵ bypass permissions on";
-
-        assert!(tmux_capture_indicates_claude_tui_ready_for_input(capture));
-    }
-
-    #[test]
-    fn claude_ready_prompt_accepts_submitted_prompt_with_idle_footer() {
-        let capture = "\
-✻ Crunched for 32s
-─────────────────────────────────────────────────────────────────────────────
-❯\u{00a0}claude-e 추가 채널 확장 진행해
-─────────────────────────────────────────────────────────────────────────────
-  🤖 Opus(H) │ █░░░░░░░░░ │ 5%
-  CLAUDE.md: 1, MCP: 2 │ Tools: 4 done
-  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents";
-
-        assert!(tmux_capture_indicates_claude_tui_ready_for_input(capture));
-    }
-
-    #[test]
-    fn claude_ready_prompt_accepts_zero_tool_idle_and_draft_panes() {
-        let ready = ["", "unfinished draft"].map(|text| {
-            let pane = format!(
-                "⏺ previous response
-✻ Brewed for 2s
-─────────────────────────────────────────────────────────────────────────────
-❯\u{00a0}{text}
-─────────────────────────────────────────────────────────────────────────────
-  🤖 Opus(H) │ ██░░░░░░░░ │ 24%
-  CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
-  ⏵⏵ bypass permissions on"
-            );
-            tmux_capture_indicates_claude_tui_ready_for_input(&pane)
-        });
-        assert_eq!(ready, [true, true]);
-    }
-
-    #[test]
-    fn actively_streaming_detects_busy_pane_with_esc_to_interrupt() {
-        // #3107: a live agentic turn that lost its inflight — the pane still
-        // shows the busy/"esc to interrupt" marker and is producing.
-        let capture = "\
-⏺ Running 1 shell command…
-· Actioning… (4m 7s · esc to interrupt)
-─────────────────────────────────────────────────────────────────────────────
-❯\u{00a0}
-─────────────────────────────────────────────────────────────────────────────
-  🤖 Opus(H) │ █░░░░░░░░░ │ 7%";
-
-        assert!(!tmux_capture_indicates_claude_tui_ready_for_input(capture));
-        assert!(tmux_capture_indicates_claude_tui_actively_streaming(
-            capture
-        ));
-    }
-
-    #[test]
-    fn actively_streaming_rejects_ready_for_input_pane() {
-        // A genuinely finished turn returned to ready-for-input: not streaming.
-        let capture = "\
-✻ Churned for 4m 56s
-─────────────────────────────────────────────────────────────────────────────
-❯\u{00a0}
-─────────────────────────────────────────────────────────────────────────────
-  🤖 Opus(H) │ █░░░░░░░░░ │ 7%
-  CLAUDE.md: 1, MCP: 2 │ Tools: 17 done
-  ⏵⏵ bypass permissions on";
-
-        assert!(tmux_capture_indicates_claude_tui_ready_for_input(capture));
-        assert!(!tmux_capture_indicates_claude_tui_actively_streaming(
-            capture
-        ));
-    }
-
-    #[test]
-    fn actively_streaming_rejects_idle_suggestion_chrome() {
-        // Idle-suggestion chrome is real post-finish ghost noise, not a live
-        // turn — must not be treated as actively streaming.
-        let capture = "\
-⏺ TUI-E2E marker
-✻ Worked for 2s
-────────────────────────────────────────────────────────────────────────────
-❯\u{00a0}좋아, 잘 동작하네
-────────────────────────────────────────────────────────────────────────────
-  🤖 Opus(H) │ ░░░░░░░░░░ │ 4%
-  CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
-  ⏵⏵ bypass permissions on";
-
-        assert!(!tmux_capture_indicates_claude_tui_actively_streaming(
-            capture
-        ));
-    }
-
-    #[test]
-    fn actively_streaming_rejects_empty_capture() {
-        assert!(!tmux_capture_indicates_claude_tui_actively_streaming(""));
-        assert!(!tmux_capture_indicates_claude_tui_actively_streaming(
-            "   \n  \n"
-        ));
-    }
-
-    // #3107 codex re-review (P2#1): the original `!ready && !idle` definition
-    // false-positived any pane that was merely not-idle as "streaming". The
-    // tightened definition requires a POSITIVE busy signal, so a non-Claude /
-    // error / scrolled / generic-prompt pane biases to FALSE (keep suppressing).
-    #[test]
-    fn actively_streaming_rejects_non_claude_pane() {
-        // A plain shell prompt — not a Claude TUI at all — has no busy marker.
-        let capture = "\
-user@host ~/work %\u{00a0}
-$ ls -la
-total 0
-$ ";
-        assert!(!tmux_capture_indicates_claude_tui_actively_streaming(
-            capture
-        ));
-    }
-
-    #[test]
-    fn actively_streaming_rejects_error_screen() {
-        // An error/backtrace screen left in the pane is finished, not streaming.
-        let capture = "\
-thread 'main' panicked at src/lib.rs:42:9:
-called `Result::unwrap()` on an `Err` value: Broken pipe
-note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
-error: process didn't exit successfully (exit status: 101)";
-        assert!(!tmux_capture_indicates_claude_tui_actively_streaming(
-            capture
-        ));
-    }
-
-    #[test]
-    fn actively_streaming_rejects_scrolled_pane_without_busy_marker() {
-        // A scrolled-back pane showing prior assistant output with no live
-        // busy/spinner marker must not read as streaming.
-        let capture = "\
-⏺ Here is the summary of the changes I made earlier.
-  ⎿  Edited 3 files, ran the test suite, all green.
-some scrolled-back prose line
-another scrolled-back prose line";
-        assert!(!tmux_capture_indicates_claude_tui_actively_streaming(
-            capture
-        ));
-    }
-
-    #[test]
-    fn actively_streaming_rejects_generic_prompt_waiting_pane() {
-        // A generic prompt-waiting pane (no Claude busy chrome) is ambiguous and
-        // must bias to FALSE (suppress), not be relayed as streaming.
-        let capture = "\
-Press any key to continue . . .
-> ";
-        assert!(!tmux_capture_indicates_claude_tui_actively_streaming(
-            capture
-        ));
-    }
-
-    #[test]
-    fn actively_streaming_accepts_claude_busy_spinner_verb() {
-        // A real Claude TUI mid-response with a spinner verb + active-work marker
-        // (no ready/idle chrome) is the genuine "live turn lost its inflight" case.
-        let capture = "\
-⏺ Reading src/main.rs
-· Musing… (12s · ↓ 2.1k tokens)";
-        assert!(tmux_capture_indicates_claude_tui_actively_streaming(
-            capture
-        ));
-    }
-
     // #3107 codex re-review (P2, F2): the busy classifier previously accepted any
     // recent line containing the bare substrings `running`/`processing`/`thinking`.
     // Those words appear in normal ASSISTANT BODY text, so a pane that has
@@ -1001,9 +746,6 @@ Press any key to continue . . .
 some more scrolled-back assistant prose
 another line of prior output";
         assert!(!tmux_capture_indicates_claude_tui_busy(capture));
-        assert!(!tmux_capture_indicates_claude_tui_actively_streaming(
-            capture
-        ));
     }
 
     // #3107 F2: a real Claude TUI in-progress frame keyed only on the strongest
@@ -1018,9 +760,6 @@ some earlier assistant prose still on screen
         // while a turn is active. It is intentionally sufficient busy evidence;
         // prose with the same text embedded mid-line is rejected below.
         assert!(tmux_capture_indicates_claude_tui_busy(capture));
-        assert!(tmux_capture_indicates_claude_tui_actively_streaming(
-            capture
-        ));
     }
 
     #[test]
@@ -1034,7 +773,6 @@ some earlier assistant prose still on screen
   🤖 Opus(H) │ 7% │ MCP: 2 │ Tools: 1 done";
 
         assert!(!tmux_capture_indicates_claude_tui_busy(capture));
-        assert!(tmux_capture_indicates_claude_tui_ready_for_input(capture));
 
         for parenthesized_prose in [
             "\
@@ -1053,9 +791,6 @@ some earlier assistant prose still on screen
   🤖 Opus(H) │ 7% │ MCP: 2 │ Tools: 1 done",
         ] {
             assert!(!tmux_capture_indicates_claude_tui_busy(parenthesized_prose));
-            assert!(tmux_capture_indicates_claude_tui_ready_for_input(
-                parenthesized_prose
-            ));
         }
     }
 
@@ -1077,9 +812,6 @@ another line of prior output";
             "· Thinking through the problem and running the tests"
         ));
         assert!(!tmux_capture_indicates_claude_tui_busy(capture));
-        assert!(!tmux_capture_indicates_claude_tui_actively_streaming(
-            capture
-        ));
     }
 
     #[test]
@@ -1090,9 +822,6 @@ another line of prior output";
         assert!(tmux_line_is_claude_tui_spinner_progress(line));
         let capture = format!("earlier assistant prose\n{line}");
         assert!(tmux_capture_indicates_claude_tui_busy(&capture));
-        assert!(tmux_capture_indicates_claude_tui_actively_streaming(
-            &capture
-        ));
     }
 
     #[test]
@@ -1137,31 +866,9 @@ earlier assistant prose
 ❯
 ────────────────────────────────────────────────────
   🤖 Opus(H) │ 7% │ MCP: 2";
-        assert!(tmux_capture_indicates_claude_tui_ready_for_input(
-            live_early_spinner_with_stale_prompt
-        ));
         assert!(tmux_capture_indicates_claude_tui_busy(
             live_early_spinner_with_stale_prompt
         ));
-    }
-
-    #[test]
-    fn compact_footer_displaced_bottom_composer_is_ready_4888() {
-        let mut lines = vec![
-            "compact summary".to_string(),
-            "────────────────────────".to_string(),
-            "❯".to_string(),
-        ];
-        lines.extend((0..30).map(|index| {
-            if index == 29 {
-                "  ◯ background agent finished 30s".to_string()
-            } else {
-                format!("  footer/status row {index}")
-            }
-        }));
-        let capture = lines.join("\n");
-
-        assert!(tmux_capture_indicates_claude_tui_ready_for_input(&capture));
     }
 
     #[test]
@@ -1183,7 +890,6 @@ earlier assistant prose
             "regression fixture must keep the spinner beyond the old 24-line veto"
         );
         assert!(tmux_capture_indicates_claude_tui_busy(&capture));
-        assert!(!tmux_capture_indicates_claude_tui_ready_for_input(&capture));
     }
 
     #[test]
@@ -1211,9 +917,6 @@ pt)
 ────────────────────────────────────────────────────
   🤖 Opus(H) │ 7% │ MCP: 2",
         ] {
-            assert!(!tmux_capture_indicates_claude_tui_ready_for_input(
-                live_wrapped_spinner
-            ));
             assert!(tmux_capture_indicates_claude_tui_busy(live_wrapped_spinner));
         }
 
@@ -1225,9 +928,6 @@ esc to interrupt)
 ❯
 ────────────────────────────────────────────────────
   🤖 Opus(H) │ 7% │ MCP: 2 │ Tools: 1 done";
-        assert!(tmux_capture_indicates_claude_tui_ready_for_input(
-            stale_isolated_wrapped_tail
-        ));
         assert!(!tmux_capture_indicates_claude_tui_busy(
             stale_isolated_wrapped_tail
         ));
@@ -1252,7 +952,6 @@ esc to interrupt)
                 "· {verb}… (12s) is displayed here\n✻ Baked for 2s\n────────────────────────\n❯\n────────────────────────\n  Tools: 1 done"
             );
             assert!(!tmux_capture_indicates_claude_tui_busy(&prose));
-            assert!(tmux_capture_indicates_claude_tui_ready_for_input(&prose));
         }
         assert!(!tmux_line_is_claude_tui_structured_spinner(
             "Architecting… (12s)"
@@ -1316,8 +1015,5 @@ Here is the exact status-line format:
 some scrolled-back prose line
 another scrolled-back prose line";
         assert!(!tmux_capture_indicates_claude_tui_busy(capture));
-        assert!(!tmux_capture_indicates_claude_tui_actively_streaming(
-            capture
-        ));
     }
 }

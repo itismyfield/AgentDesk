@@ -15,13 +15,17 @@ async fn stale_thread_row(pool: &sqlx::PgPool, key: &str, child: u64) {
         "INSERT INTO sessions (
              session_key, provider, identity_kind, discord_token_hash, channel_id,
              status, thread_channel_id, last_heartbeat, hosted_execution
-         ) VALUES ($1, 'claude', 'discord_channel', $3, $1,
+         ) VALUES ($1, 'claude', 'discord_channel', $3, $2,
                    'idle', $2, NOW() - INTERVAL '2 hours', $4)",
     )
     .bind(key)
     .bind(child.to_string())
     .bind(TOKEN)
-    .bind(wire(&record(&owner(key), "retired", HostedState::Retired)))
+    .bind(wire(&record(
+        &owner(&child.to_string()),
+        "retired",
+        HostedState::Retired,
+    )))
     .execute(pool)
     .await
     .unwrap();
@@ -306,4 +310,154 @@ async fn thread_child_writer_owing_output_refuses_retirement_and_keeps_writer_an
     let read: Value = serde_json::from_slice(&mark().unwrap()).unwrap();
     assert_eq!(read, json!({"schema":1,"generation":1,"retired":true}));
     pool.close().await;
+}
+
+#[tokio::test]
+async fn retained_routine_thread_resumes_its_reply_once_pg() {
+    if cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::retained_routine_thread_resumes_its_reply_once_pg"
+    )) {
+        routine_gc_reply(false).await;
+    }
+}
+
+#[tokio::test]
+async fn retired_routine_thread_is_not_rewatched_on_reboot_and_resumes_its_reply_once_pg() {
+    if cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::retired_routine_thread_is_not_rewatched_on_reboot_and_resumes_its_reply_once_pg"
+    )) {
+        routine_gc_reply(true).await;
+    }
+}
+
+async fn routine_gc_reply(restart: bool) {
+    use crate::db::dispatched_sessions::load_provider_session_ids_pg;
+    use crate::services::cluster::intake_router_hook::owner_record::snapshot::tests::Fixture;
+    use crate::services::cluster::intake_worker::{
+        TickOutcome, run_intake_worker_tick, test_executor,
+    };
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg;
+    const SID: &str = "84840000-0000-4000-8000-000000000001";
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let (parent, child) = (73_369_661, 733_696_620_000_001_u64);
+    let fixture = Fixture::new(&parent.to_string()).await;
+    let pool = fixture.pool.clone();
+    booted(root.path(), parent, child);
+    let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
+    let api = discord_mock::DiscordMockState::new();
+    api.allow_guild_channel(parent, "routine");
+    api.add_thread(child, parent);
+    let (proxy, gateway, _server) = discord_mock::start(api).await;
+    let ctx = discord_mock::serenity_context(proxy, gateway).await;
+    assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+    crate::services::tui_o::ownership::gate("claude").acquired();
+    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
+    assert!(hosted(&shared, child).await);
+    let key = format!("test-host:AgentDesk-claude-routine-t{child}");
+    stale_thread_row(&pool, &key, child).await;
+    sqlx::query("UPDATE sessions SET agent_id='custody-agent', claude_session_id=$2, raw_provider_session_id=$2 WHERE session_key=$1")
+        .bind(&key).bind(SID).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO routines (id,agent_id,script_ref,name) VALUES ('routine','custody-agent','script','test')").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO routine_runs (id,routine_id,status,action,result_json) VALUES ('run','routine','succeeded','agent',$1)")
+        .bind(json!({"reason":"input_enqueued","provider":"claude","agent_id":"custody-agent","input_thread_id":child.to_string()}))
+        .execute(&pool).await.unwrap();
+    let ready = host::process_readiness();
+    let children = host::ChildStores;
+    let collect = || gc_stale_thread_sessions_pg(&pool, &children);
+    for status in ["turn_active", "awaiting_bg", "awaiting_user"] {
+        sqlx::query("UPDATE sessions SET status=$2 WHERE session_key=$1")
+            .bind(&key)
+            .bind(status)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(collect().await.is_empty());
+        assert!(host::channel_accepts(child));
+    }
+    sqlx::query("UPDATE sessions SET status='idle' WHERE session_key=$1")
+        .bind(&key)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let successor = sqlx::query_scalar::<_,i64>("INSERT INTO sessions (session_key, provider, thread_channel_id) VALUES ('other-provider','codex',$1) RETURNING id")
+        .bind(child.to_string()).fetch_one(&pool).await.unwrap();
+    assert!(collect().await.is_empty());
+    assert!(host::channel_accepts(child));
+    sqlx::query("DELETE FROM sessions WHERE id=$1")
+        .bind(successor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(collect().await.is_empty());
+    assert!(!ready.is_hosted(child));
+    let restart = restart.then(|| {
+        cutover::test_override::force_boot(
+            BootChannels::reboot_from_store_for_test(
+                &super::thread_child_tests::config(parent),
+                root.path(),
+            )
+            .unwrap(),
+        )
+    });
+    assert!(!ready.is_hosted(child));
+    refresh(&shared).await;
+    assert!(matches!(
+        cutover::intake_route::route("claude", child),
+        IntakeRoute::Hold(_)
+    ));
+    assert!(!ready.is_hosted(child));
+    let selectors = || load_provider_session_ids_pg(&pool, &key, Some("claude"));
+    assert_eq!(
+        selectors()
+            .await
+            .unwrap()
+            .unwrap()
+            .raw_provider_session_id
+            .as_deref(),
+        Some(SID)
+    );
+    let reply = execution::tests::thread_admission(&fixture, child, "mac-a").await;
+    assert!(matches!(
+        for_input_placement("claude", child).await,
+        IntakeRoute::Hold(_)
+    ));
+    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
+    assert!(hosted(&shared, child).await);
+    assert_eq!(
+        for_input_placement("claude", child).await,
+        IntakeRoute::Gateway
+    );
+    let turns = test_executor::record();
+    let not_cancelled = || false;
+    let tick = || {
+        run_intake_worker_tick(
+            &pool,
+            &shared,
+            "mac-a",
+            "claude",
+            "routine-test",
+            &not_cancelled,
+            crate::krx_services_tests::intake_worker_executor_tests::PORT,
+        )
+    };
+    assert_eq!(tick().await.unwrap(), TickOutcome::Processed);
+    assert_eq!(tick().await.unwrap(), TickOutcome::QueueEmpty);
+    assert_eq!(turns.channels(), vec![child]);
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT status='done' AND user_msg_id='90100' FROM intake_outbox WHERE id=$1"
+        )
+        .bind(reply)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
+    let resumed = selectors().await.unwrap().unwrap();
+    assert_eq!(resumed.claude_session_id.as_deref(), Some(SID));
+    assert_eq!(resumed.raw_provider_session_id.as_deref(), Some(SID));
+    drop(restart);
+    fixture.finish().await;
 }

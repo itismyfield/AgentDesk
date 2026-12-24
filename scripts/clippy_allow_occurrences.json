@@ -23,22 +23,12 @@
       "count": 2
     },
     {
-      "path": "src/services/claude.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
       "path": "src/services/claude_tui/hook_relay.rs",
       "lint": "too_many_arguments",
       "count": 6
     },
     {
       "path": "src/services/claude_tui/hook_relay/ordered_queue.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
-      "path": "src/services/cluster/intake_router_hook/owner_record.rs",
       "lint": "too_many_arguments",
       "count": 1
     },
@@ -51,16 +41,6 @@
       "path": "src/services/cluster/node_registry.rs",
       "lint": "too_many_arguments",
       "count": 1
-    },
-    {
-      "path": "src/services/cluster/stream_relay.rs",
-      "lint": "large_enum_variant",
-      "count": 1
-    },
-    {
-      "path": "src/services/codex.rs",
-      "lint": "too_many_arguments",
-      "count": 2
     },
     {
       "path": "src/services/discord/agent_handoff.rs",
@@ -78,42 +58,7 @@
       "count": 1
     },
     {
-      "path": "src/services/discord/footer_view_reconciler/mod.rs",
-      "lint": "too_many_arguments",
-      "count": 2
-    },
-    {
-      "path": "src/services/discord/footer_view_reconciler/registry.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
-      "path": "src/services/discord/formatting/long_send_rollback.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
-      "path": "src/services/discord/formatting/streaming_status.rs",
-      "lint": "too_many_arguments",
-      "count": 2
-    },
-    {
       "path": "src/services/discord/health/headless_turn.rs",
-      "lint": "too_many_arguments",
-      "count": 2
-    },
-    {
-      "path": "src/services/discord/inflight/clear_store/mod.rs",
-      "lint": "too_many_arguments",
-      "count": 3
-    },
-    {
-      "path": "src/services/discord/inflight/model.rs",
-      "lint": "too_many_arguments",
-      "count": 2
-    },
-    {
-      "path": "src/services/discord/outbound/delivery_record.rs",
       "lint": "too_many_arguments",
       "count": 2
     },
@@ -121,11 +66,6 @@
       "path": "src/services/discord/outbound/send_gate.rs",
       "lint": "too_many_arguments",
       "count": 2
-    },
-    {
-      "path": "src/services/discord/placeholder_live_events/mod.rs",
-      "lint": "too_many_arguments",
-      "count": 1
     },
     {
       "path": "src/services/discord/prompt_builder/channel_recent_context.rs",
@@ -178,118 +118,13 @@
       "count": 1
     },
     {
-      "path": "src/services/discord/runtime_bootstrap/gateway_lease.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
       "path": "src/services/discord/runtime_bootstrap/gateway_runtime.rs",
       "lint": "too_many_arguments",
       "count": 1
     },
     {
-      "path": "src/services/discord/runtime_bootstrap/recovery_flush.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
-      "path": "src/services/discord/runtime_bootstrap/shutdown.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
-      "path": "src/services/discord/session_banner.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
-      "path": "src/services/discord/session_relay_sink/task_notification_context.rs",
-      "lint": "too_many_arguments",
-      "count": 2
-    },
-    {
-      "path": "src/services/discord/session_relay_sink/tests.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
       "path": "src/services/discord/task_notification_delivery/mod.rs",
       "lint": "large_enum_variant",
-      "count": 1
-    },
-    {
-      "path": "src/services/discord/task_notification_delivery/mod.rs",
-      "lint": "too_many_arguments",
-      "count": 4
-    },
-    {
-      "path": "src/services/discord/task_notification_delivery/store/response_chunks.rs",
-      "lint": "too_many_arguments",
-      "count": 3
-    },
-    {
-      "path": "src/services/discord/task_notification_delivery/store/response_fence.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
-      "path": "src/services/discord/tui_direct_abort_marker/store.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
-      "path": "src/services/discord/turn_bridge/cancel_finalize_policy.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
-      "path": "src/services/discord/turn_bridge/finalize_epilogue.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
-      "path": "src/services/discord/turn_bridge/retry_state.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
-      "path": "src/services/discord/turn_bridge/single_message_footer.rs",
-      "lint": "too_many_arguments",
-      "count": 4
-    },
-    {
-      "path": "src/services/discord/turn_bridge/status_panel.rs",
-      "lint": "large_enum_variant",
-      "count": 1
-    },
-    {
-      "path": "src/services/discord/turn_bridge/status_panel.rs",
-      "lint": "too_many_arguments",
-      "count": 2
-    },
-    {
-      "path": "src/services/discord/turn_bridge/terminal_controller_cutover.rs",
-      "lint": "too_many_arguments",
-      "count": 10
-    },
-    {
-      "path": "src/services/discord/turn_bridge/terminal_delivery.rs",
-      "lint": "too_many_arguments",
-      "count": 2
-    },
-    {
-      "path": "src/services/discord/turn_bridge/terminal_outcome_delivery/busy_followup_retry.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
-      "path": "src/services/discord/turn_bridge/turn_analytics.rs",
-      "lint": "too_many_arguments",
-      "count": 4
-    },
-    {
-      "path": "src/services/discord/turn_bridge/watcher_handoff.rs",
-      "lint": "too_many_arguments",
       "count": 1
     },
     {
@@ -310,7 +145,7 @@
     {
       "path": "src/services/observability/emit.rs",
       "lint": "too_many_arguments",
-      "count": 5
+      "count": 3
     },
     {
       "path": "src/services/observability/turn_lifecycle.rs",

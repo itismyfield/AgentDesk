@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::services::discord::http::link_preview_flags;
 use adk_runtime::services::discord_http::{Edit, HttpOutbound};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
@@ -40,11 +41,18 @@ pub(in crate::services::discord) fn parse_channel_id(
 }
 
 pub(in crate::services::discord) struct SerenityOutboundClient {
-    pub(in crate::services::discord) http: Arc<serenity::Http>,
-    pub(in crate::services::discord) shared: Arc<SharedData>,
+    http: Arc<serenity::Http>,
+    shared: Arc<SharedData>,
 }
 
 impl SerenityOutboundClient {
+    pub(in crate::services::discord) fn new(
+        http: Arc<serenity::Http>,
+        shared: Arc<SharedData>,
+    ) -> Self {
+        Self { http, shared }
+    }
+
     async fn post(
         &self,
         target_channel: &str,
@@ -56,7 +64,7 @@ impl SerenityOutboundClient {
         let reference = reference
             .map(|(channel, message)| parse_reference(channel, message))
             .transpose()?;
-        let mut message = crate::services::discord::http::text_message()
+        let mut message = crate::services::discord::http::text_message(None)
             .content(content)
             .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions());
         if let Some(nonce) = nonce {
@@ -382,6 +390,7 @@ pub struct HttpOutboundClient {
     client: reqwest::Client,
     token: String,
     discord_api_base: String,
+    pub(in crate::services::discord) agent_channel: Option<ChannelId>,
 }
 
 impl HttpOutboundClient {
@@ -394,6 +403,7 @@ impl HttpOutboundClient {
             client,
             token: token.into(),
             discord_api_base: discord_api_base.into(),
+            agent_channel: None,
         }
     }
 }
@@ -430,6 +440,7 @@ impl DiscordOutboundClient for HttpOutboundClient {
             &self.discord_api_base,
             target_channel,
             content,
+            link_preview_flags(self.agent_channel),
         )
         .await
     }
@@ -447,6 +458,7 @@ impl DiscordOutboundClient for HttpOutboundClient {
             target_channel,
             message_id,
             content,
+            link_preview_flags(self.agent_channel),
         )
         .await
     }

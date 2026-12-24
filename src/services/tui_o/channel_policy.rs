@@ -344,6 +344,11 @@ impl BootChannels {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub fn reboot_from_store_for_test(config: &Config, root: &std::path::Path) -> Result<Self> {
+        children::seeded_from_store(Self::validate(config)?, config, Some(root))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn seeded_for_test(
         self,
         config: &Config,
