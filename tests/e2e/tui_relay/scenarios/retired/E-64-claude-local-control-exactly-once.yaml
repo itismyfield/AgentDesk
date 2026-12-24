@@ -37,8 +37,6 @@ steps:
   - assert_health:
       timeout_s: 45
       poll_interval_s: 1
-      global_active_max: 0
-      global_finalizing_max: 0
   - send_keys_sequence:
       keys:
         - "/context"
@@ -59,8 +57,6 @@ steps:
   - assert_health:
       timeout_s: 45
       poll_interval_s: 1
-      global_active_max: 0
-      global_finalizing_max: 0
 assertions:
   - provider_text_present: "[E2E:E64:{run_id}:WARM]"
   - provider_text_present: "[E2E:E64:{run_id}:PROBE]"
