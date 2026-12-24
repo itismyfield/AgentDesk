@@ -380,8 +380,8 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         crate::config_live_reload::install(rebound);
         publish_runtime_registry(&unavailable);
         unavailable.register("claude".into(), data.shared.clone()).await;
-        assert!(send_gate::resolve_original_bot_http(&unavailable, (channel.get(), guild, bot)).await.is_ok());
-        assert!(send_gate::resolve_original_bot_http(&unavailable, (channel.get(), guild, reply_a)).await.is_err());
+        assert!(send_gate::resolve_original_bot_http(unavailable.as_ref(), (channel.get(), guild, bot)).await.is_ok());
+        assert!(send_gate::resolve_original_bot_http(unavailable.as_ref(), (channel.get(), guild, reply_a)).await.is_err());
         let delivered:Vec<String>=sqlx::query_scalar("SELECT state FROM remote_agent_requests r
             JOIN message_outbox o ON r.outbox_id=o.id WHERE o.status='sent' ORDER BY state").fetch_all(&pool).await.unwrap();
         assert_eq!(delivered,["delivery_unknown","final","final","final","registration_failed"]);
