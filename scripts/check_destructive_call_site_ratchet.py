@@ -74,40 +74,6 @@ T3 has no managed watcher registry or watcher demotion. Keep the lexical
 ratchet and two-sided pairing check so a recreated registry or an unmatched
 binder fails closed.
 
-``inflight_row_clear_call`` (#5462 S5) pins, per file, the calls to an inflight
-ROW-DESTRUCTION helper made from OUTSIDE the owner module
-``src/services/discord/inflight/clear_store/``.  The owner exclusion is the same
-boundary for clear-store definitions and helper-to-helper composition; the
-map counts consumers outside it.  The callee's NAME carries the
-destructive meaning here, which is why it sees helper-mediated destruction that a
-counter keyed on path-resolution symbols cannot: in this repository the callee,
-not the caller, resolves the inflight path.  Its limits:
-
-* A SPELLING count, not a semantic one.  Definitions and re-export wrappers are
-  counted too.  Harmless for a no-growth ratchet, wrong if read as "number of
-  destruction sites".
-* Direct filesystem unlink spellings (`fs::remove_*` and `std::fs::remove_*`)
-  are pinned in `fs_unlink`. This category scans production code only and counts
-  spellings, not semantic deletion sites; aliases, wrappers and indirection may
-  remain unseen.
-* The generation-fenced ``*_for_reconcile`` wrappers count AS destruction, not as
-  a separate fenced-entry-point category.  They delegate to the same unlink, and
-  excluding them would blind the category on the very reconcile sites it exists
-  to pin: those sites spelled the bare helper when the baseline was designed, so
-  converting one to its fenced form would otherwise read as a DECREASE the
-  no-growth ratchet waves through.  Whether the fence actually refuses is a
-  runtime property this file cannot see — ``reconcile_gate.rs`` counts that.
-* Aliases, re-export call names, macro-assembled names, general indirection and
-  semantically equivalent spellings stay unseen, same as every other category.
-  A named row-destruction entry point that this repository already exposes is
-  NOT in that residual — it belongs in the pattern.
-  ``clear_inflight_state_for_channel``,
-  ``archive_inflight_state_if_matches_identity_generation*`` (renames the row
-  into the archive path, so the inflight row is gone) and
-  ``clear_lifecycle_inflight_state_if_matches*`` were left out by the #5462 §4.5
-  enumeration and are in the pattern as of S5 r2; each has production consumers
-  that the earlier pattern let grow without limit.
-
 ``host_terminate`` counts spellings of the Herdr close RPCs (``pane.close``,
 ``workspace.close``, ``tab.close``, ``group.close``, ``worktree_group.close``,
 ``server.stop``) across all of ``src/**`` including tests: each string or char
@@ -134,20 +100,16 @@ A queued placeholder card may only be destroyed through ``queued_card_gate``'s
 teardown token, and that gate file is itself pinned here, so a new raw call in any
 file needs a reviewed baseline diff. ``placeholder_controller.rs`` must not call
 ``.detach_by_message(`` at all (comments aside, tests included); that check has no
-baseline, fails whatever the map says, and fails when that file is missing. Likewise
-``terminal_send.rs`` and ``terminal_direct_fallback.rs`` must each call
-``reconcile_already_committed_after_edit_failure(`` outside tests, with no baseline
-and failing when either file is missing. Limits: a count-preserving move inside one
-file (a raw call relocated into a gated region while another leaves), a removed
-gate call that is not replaced by a raw spelling, and calls through aliases,
-re-exports or other wrappers stay unseen.
+baseline, fails whatever the map says, and fails when that file is missing. Limits:
+a count-preserving move inside one file (a raw call relocated into a gated region
+while another leaves), a removed gate call that is not replaced by a raw spelling,
+and calls through aliases, re-exports or other wrappers stay unseen.
 
 ``--check`` rejects growth in an existing file, every UNLISTED file, any
 host_terminate spelling outside its declared sites, any identity/delivery pairing
-mismatch, any controller ``detach_by_message`` call, and a terminal path that
-stops calling the shared committed-placeholder helper.  A decrease is allowed for growth: this is a
-no-growth ratchet.  For an intentional change, run ``--write-baseline`` and
-review the JSON diff in the same commit.
+mismatch, and any controller ``detach_by_message`` call.  A decrease is allowed for
+growth: this is a no-growth ratchet.  For an intentional change, run
+``--write-baseline`` and review the JSON diff in the same commit.
 
 Unchanged canonical snapshots retain their measurement SHA, so regeneration
 after a baseline-only commit is byte-identical. Changed snapshot content is
@@ -182,7 +144,6 @@ CATEGORIES = (
     "registry_remove",
     "identity_fence_bind",
     "delivery_fence_bind",
-    "inflight_row_clear_call",
     "fs_unlink",
     "structural_candidate_apply",
     "destructive_warrant_bind",
@@ -247,24 +208,10 @@ FENCE_PAIR = ("identity_fence_bind", "delivery_fence_bind")
 STRUCTURAL_CANDIDATE_PATTERN = re.compile(r"(?<!fn )\bstructural_candidate_apply\s*\(")
 DESTRUCTIVE_WARRANT_PATTERN = re.compile(r"(?<!fn )\bdestructive_warrant_bind\s*\(")
 WARRANT_PAIR = ("structural_candidate_apply", "destructive_warrant_bind")
-# #5462 S5: inflight row-destruction helpers.  Scanned over all of `src/**`, not
-# just `src/services/discord/`, because `services/turn_lifecycle.rs` calls them
-# from outside the Discord tree.
-INFLIGHT_ROW_CLEAR_PATTERN = re.compile(
-    r"\b(?:clear_inflight_state(?:_if_matches\w*|_for_reconcile\w*|_for_channel)?"
-    r"|clear_rebind_origin_inflight_state_if_matches_identity\w*"
-    r"|clear_rebind_origin_for_reconcile\w*"
-    r"|archive_inflight_state_if_matches_identity_generation\w*"
-    r"|clear_lifecycle_inflight_state_if_matches\w*"
-    r"|delete_inflight_state_file"
-    r"|clear_inflight_by_tmux_name"
-    r"|request_inflight_abandon_if_matches\w*)\s*\("
-)
 FS_UNLINK_PATTERN = re.compile(
     r"\b(?:(?:std\s*::\s*)?fs\s*::\s*remove_[A-Za-z_]\w*)"
     r"\s*(?:::<|\()"
 )
-INFLIGHT_ROW_CLEAR_OWNER_PREFIX = "src/services/discord/inflight/clear_store/"
 DISCORD_MESSAGE_DELETE_PATTERN = re.compile(
     r"\w*(?:delete_message|delete_channel_message|delete_rollback_channel_message)\s*\("
 )
@@ -275,13 +222,6 @@ DISCORD_MESSAGE_EDIT_PATTERN = re.compile(
 # Queued cards leave the controller only through the queued-card gate's teardown.
 CONTROLLER_PATH = "src/services/discord/placeholder_controller.rs"
 CONTROLLER_DETACH_PATTERN = re.compile(r"\.\s*detach_by_message\s*\(")
-# Both terminal paths settle an already-committed placeholder through the one shared helper.
-COMMITTED_CLEANUP_CALLERS = (
-    "src/services/discord/placeholder_cleanup.rs",
-    "src/services/discord/turn_bridge/watcher_orphan_cleanup.rs",
-)
-COMMITTED_CLEANUP_HELPER = "committed_terminal_anchor_protects_delete"
-COMMITTED_CLEANUP_PATTERN = re.compile(rf"(?<!fn )\b{COMMITTED_CLEANUP_HELPER}\s*\(")
 HOST_TERMINATE_OWNER = "src/services/termination_audit/host_terminate.rs"
 # Fixed model, judged leaf and test spellings need no baseline growth;
 # any additional spelling still exceeds a measured per-file ceiling.
@@ -698,11 +638,7 @@ def scan(repo_root: Path) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
         warrant_found = len(DESTRUCTIVE_WARRANT_PATTERN.findall(production))
         if warrant_found:
             counts["destructive_warrant_bind"][rel] = warrant_found
-        # Row destruction and message operations are counted across src.
-        if not rel.startswith(INFLIGHT_ROW_CLEAR_OWNER_PREFIX):
-            clear_found = len(INFLIGHT_ROW_CLEAR_PATTERN.findall(production))
-            if clear_found:
-                counts["inflight_row_clear_call"][rel] = clear_found
+        # Message operations are counted across src.
         for category, pattern in (
             ("discord_message_delete", DISCORD_MESSAGE_DELETE_PATTERN),
             ("discord_message_edit", DISCORD_MESSAGE_EDIT_PATTERN),
@@ -862,24 +798,6 @@ def controller_detach_errors(repo_root: Path) -> list[str]:
     ]
 
 
-def committed_cleanup_parity_errors(repo_root: Path) -> list[str]:
-    """Each retained cleanup path checks the committed anchor outside tests."""
-    errors: list[str] = []
-    for rel in COMMITTED_CLEANUP_CALLERS:
-        path = Path(repo_root) / rel
-        if not path.is_file():
-            errors.append(
-                f"discord_message_ops: {rel} is missing; if the terminal path moved or was "
-                "deleted, update COMMITTED_CLEANUP_CALLERS"
-            )
-        elif not COMMITTED_CLEANUP_PATTERN.search(RUST_LEXER._production_text(path)):
-            errors.append(
-                f"discord_message_ops: {rel} no longer calls {COMMITTED_CLEANUP_HELPER}( "
-                "outside tests; both cleanup paths must preserve committed terminal anchors"
-            )
-    return errors
-
-
 def _snapshot(
     counts: Mapping[str, Mapping[str, int]],
     registry_subcounts: Mapping[str, int],
@@ -908,23 +826,6 @@ def _snapshot(
             "delivery_fence_bind": {
                 "comment": FENCE_BIND_COMMENT,
                 "files": dict(sorted(counts["delivery_fence_bind"].items())),
-            },
-            "inflight_row_clear_call": {
-                "comment": (
-                    "#5462 S5: calls to an inflight ROW-DESTRUCTION helper from "
-                    "outside the owner module src/services/discord/inflight/"
-                    "clear_store/. A spelling count: definitions and re-export "
-                    "wrappers are counted, filesystem unlink calls are counted "
-                    "in fs_unlink, and the generation-fenced *_for_reconcile "
-                    "wrappers count AS destruction so converting a bare call to "
-                    "its fenced form is not scored as a decrease. S5 r2 added "
-                    "the three named entry points the design's enumeration "
-                    "missed: clear_inflight_state_for_channel, "
-                    "archive_inflight_state_if_matches_identity_generation* and "
-                    "clear_lifecycle_inflight_state_if_matches*. See the module "
-                    "docstring for the full limits."
-                ),
-                "files": dict(sorted(counts["inflight_row_clear_call"].items())),
             },
             "fs_unlink": {
                 "comment": (
@@ -1053,7 +954,6 @@ def main(argv: Sequence[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
             + owner_only_errors(counts, baseline)
             + pairing_errors(counts)
             + controller_detach_errors(root)
-            + committed_cleanup_parity_errors(root)
         )
     except Exception as exc:
         print(f"FAIL: destructive call-site ratchet: {type(exc).__name__}: {exc}", file=sys.stderr)

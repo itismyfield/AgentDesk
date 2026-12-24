@@ -270,6 +270,7 @@ async fn owner_channel_deliver_is_admitted_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_896_402;
+    let _herdr = crate::services::discord::health::HerdrReadyChannel::claude(channel);
     crate::db::agents::insert_agent_channels_for_tests(
         &pool,
         "owner-deliver-agent",
@@ -284,6 +285,8 @@ async fn owner_channel_deliver_is_admitted_pg() {
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "1").unwrap();
     let id = poise::serenity_prelude::ChannelId::new(channel);
+    crate::services::discord::host_defer_gate::tests::map_channel(&shared, id, "owner-deliver")
+        .await;
     crate::services::discord::health::end_turn(&shared, channel).await;
     assert!(
         crate::services::discord::health::queue_texts(&shared, channel)

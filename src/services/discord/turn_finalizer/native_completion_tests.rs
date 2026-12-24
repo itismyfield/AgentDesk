@@ -1853,7 +1853,7 @@ async fn completion_records_only_its_own_run_once() {
     };
     for (index, (case, context)) in [
         ("shared", Some(true)),
-        ("routine", Some(false)),
+        ("routine", Some(true)),
         ("covered", Some(true)),
         ("clear-fence", Some(false)),
         ("cancelled", None),

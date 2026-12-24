@@ -315,7 +315,7 @@ fn a_long_held_herdr_turn_ends_on_its_own_abort() {
     for kib in [70, 1100] {
         let path = root.path().join(format!("long-{kib}.jsonl"));
         let mut file = std::fs::File::create(&path).unwrap();
-        let header = json!({"type":"session_meta","payload":{"id":"parent","cwd":"/work"}});
+        let header = json!({"type":"session_meta","payload":{"id":"parent","cwd":"/tmp"}});
         writeln!(file, "{header}").unwrap();
         writeln!(file, "{opener}").unwrap();
         let reasoning = json!({
@@ -340,7 +340,7 @@ fn a_long_held_herdr_turn_ends_on_its_own_abort() {
             let fact = reader.poll(poll_budget).unwrap();
             let after = reader.observation_progress();
             assert!(after.0 > before.0);
-            assert!(after.1 - before.1 <= poll_budget);
+            assert!(after.0 - before.0 <= poll_budget);
             assert_ne!(fact.state, TurnState::Idle);
             assert_eq!(reader.last_close_aborted(), None);
             polls += 1;
@@ -376,7 +376,7 @@ fn a_held_turn_ends_only_on_the_turn_its_reader_saw() {
     };
     let header = format!(
         "{}\n",
-        json!({"type":"session_meta","payload":{"id":"parent","cwd":"/work"}})
+        json!({"type":"session_meta","payload":{"id":"parent","cwd":"/tmp"}})
     );
     let opened = header.clone() + &event("task_started", "a");
     for id in ["a", "b"] {

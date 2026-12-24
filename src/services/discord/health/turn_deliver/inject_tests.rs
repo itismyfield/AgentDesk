@@ -197,6 +197,7 @@ pub(crate) struct HerdrReadyChannel {
     _admission: crate::services::herdr_admission::ForcedAdmission,
     _owned: crate::services::tui_o::cutover::test_override::ChannelsGuard,
     _writer: crate::services::herdr_launch::WriterAcceptsGuard,
+    _intake: crate::services::tui_o::cutover::intake_route::test_probe::ProbeGuard,
 }
 
 impl HerdrReadyChannel {
@@ -242,6 +243,9 @@ impl HerdrReadyChannel {
                 channel, kind,
             )]),
             _writer: crate::services::herdr_launch::force_writer_accepts(Some(true)),
+            _intake: crate::services::tui_o::cutover::intake_route::test_probe::answer_with(
+                move |id| id == channel,
+            ),
         }
     }
 }

@@ -1,7 +1,7 @@
 //! Entries into a channel the input owner holds, through the real route and kickoff: each reaches
 //! the owner and runs none of the legacy steps.
 use super::*;
-use crate::services::discord::health::HerdrReadyChannel;
+use crate::services::discord::health::{HerdrReadyChannel, claim_kinded};
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionState, status};
 use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::queue_io::input_owner::routine::synthetic_original;
@@ -16,7 +16,8 @@ async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "5").unwrap();
     let channel = fixture.channel.get();
-    let _held = crate::services::discord::health::hold_busy_channel(&fixture.shared, channel).await;
+    let user_turn = crate::services::turn_orchestrator::ActiveTurnKind::UserOrAgent;
+    let _held = claim_kinded(&fixture.shared, channel, user_turn).await;
     let prompt = "start through the owner";
     let request = Request::builder()
         .method(Method::POST)
