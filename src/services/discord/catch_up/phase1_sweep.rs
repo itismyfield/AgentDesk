@@ -549,6 +549,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
         .len();
     let remaining_capacity = catch_up_remaining_queue_capacity(queue_initial_len);
     let noticed = super::classification::noticed_messages(messages, current_bot_user_id);
+    let agy = context.deps.provider == &ProviderKind::Antigravity;
 
     let owned = adk_runtime::services::remote_agent_mailbox::historical_messages(
         shared.pg_pool.as_ref(),
@@ -613,7 +614,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             && !evidence.allowed_bot_ids.contains(&msg.author.id.get())
             && evidence.command_bot_id != Some(msg.author.id.get())
             && evidence.notify_bot_id != Some(msg.author.id.get());
-        let held = (human || context.deps.provider == &ProviderKind::Antigravity)
+        let held = (human || agy)
             && evidence
                 .recovery_after
                 .is_some_and(|after| msg.id.get() > after);
@@ -802,7 +803,8 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
                 if newly_recorded {
                     actionable_too_old_count += 1;
                     if notify {
-                        api.reply_to_expired(msg).await;
+                        api.reply_to_expired(msg, super::restart_notice::expired(agy, 1))
+                            .await;
                     }
                 }
             }
