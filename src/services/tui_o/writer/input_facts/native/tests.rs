@@ -895,3 +895,36 @@ fn native_8487_the_same_text_sent_twice_in_one_turn_settles_both() {
         assert_eq!(evidence.membership_row.as_deref(), Some(row));
     }
 }
+
+#[test]
+fn native_8487_same_text_after_barrier_settles_the_new_ticket() {
+    let f = Fixture::new();
+    f.append(&[user("u0", "start")]);
+    let offset = std::fs::metadata(&f.binding.source.path).unwrap().len();
+    let first = f.register_from("first", "again", false, offset);
+    f.history.note_native_any_key("native-b1", &first).unwrap();
+    f.append(&[user("u1", "again")]);
+    f.settle_with_receipt(&first, "u1");
+
+    f.append(&[user("ext", "manual"), close()]);
+    let registrations = f.history.native_classification_registrations().unwrap();
+    let analysis = f
+        .reopen()
+        .analyze_for_settlement(&registrations, None)
+        .unwrap();
+    let barrier = analysis
+        .barriers
+        .iter()
+        .find(|b| b.ticket == first)
+        .unwrap();
+    assert!(f.history.record_native_barrier(barrier).unwrap());
+
+    let offset = std::fs::metadata(&f.binding.source.path).unwrap().len();
+    let second = f.register_from("second", "again", false, offset);
+    f.history.note_native_any_key("native-b1", &second).unwrap();
+    f.append(&[user("u2", "again"), close()]);
+    let settled = f.settle_with_receipt(&second, "u2");
+    let evidence = settled.iter().find(|e| e.ticket == second).unwrap();
+    assert_eq!(evidence.disposition, Disposition::Executed);
+    assert_eq!(evidence.membership_row.as_deref(), Some("u2"));
+}
