@@ -119,6 +119,7 @@ fn herdr_composer_refusal_keeps_real_owner_proof_and_wake_then_submits_once() {
     let (woken, wake) = tokio::sync::oneshot::channel();
     let woken = Arc::new(std::sync::Mutex::new(Some(woken)));
     let drive = Arc::new(drive::Drive {
+        shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel,
