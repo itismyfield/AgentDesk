@@ -23,6 +23,8 @@ export interface ProviderBotEntry {
   botInfo: BotInfo | null;
 }
 
+export type AgentKind = Wire.OnboardingAgentKind;
+
 export interface AgentDef {
   id: string;
   name: string;
@@ -31,6 +33,7 @@ export interface AgentDef {
   descriptionEn?: string;
   prompt: string;
   custom?: boolean;
+  kind?: AgentKind;
 }
 
 export interface ChannelAssignment {
@@ -173,6 +176,19 @@ export function clearOnboardingDraft(): void {
   removeLocalStorageValue(ONBOARDING_DRAFT_STORAGE_KEY);
 }
 
+export function agentToServerDraft(agent: AgentDef): Wire.OnboardingDraftAgent {
+  return {
+    id: agent.id,
+    name: agent.name,
+    name_en: agent.nameEn ?? null,
+    description: agent.description,
+    description_en: agent.descriptionEn ?? null,
+    prompt: agent.prompt,
+    custom: Boolean(agent.custom),
+    ...(agent.kind ? { kind: agent.kind } : {}),
+  };
+}
+
 export function serverDraftToLocalDraft(serverDraft: ServerOnboardingDraft | null | undefined): OnboardingDraft | null {
   if (!serverDraft || serverDraft.version !== 1) return null;
   return normalizeOnboardingDraft({
@@ -203,6 +219,7 @@ export function serverDraftToLocalDraft(serverDraft: ServerOnboardingDraft | nul
         descriptionEn: agent.description_en ?? undefined,
         prompt: agent.prompt ?? "",
         custom: agent.custom ?? false,
+        ...(agent.kind ? { kind: agent.kind } : {}),
       })) ?? [],
     customName: serverDraft.custom_name ?? "",
     customDesc: serverDraft.custom_desc ?? "",

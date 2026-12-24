@@ -1,5 +1,9 @@
-use crate::services::onboarding::{self, init};
+use crate::services::onboarding::{
+    self,
+    init::{self, OnboardingAgentKind},
+};
 use crate::services::provider::ProviderRuntimeExt;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 #[cfg(target_os = "macos")]
 use std::fmt::Write as FmtWrite;
@@ -77,6 +81,23 @@ fn prompt_select(msg: &str, options: &[&str]) -> usize {
             }
         }
         println!("1-{} 사이의 숫자를 입력하세요.", options.len());
+    }
+}
+
+fn prompt_agent_kind(role: &str) -> Option<OnboardingAgentKind> {
+    println!("  {role}: 에이전트 종류");
+    println!("    [1] 일반 (기본)");
+    println!(
+        "    [2] 비서: 일반과 달리 요청을 먼저 확인하고, 넓게 조사하며, 결제·발송 전에는 물어봅니다."
+    );
+    loop {
+        match prompt_line("    선택 (Enter: 기존 유지, 새 에이전트는 일반): ").as_str()
+        {
+            "" => return None,
+            "1" => return Some(OnboardingAgentKind::General),
+            "2" => return Some(OnboardingAgentKind::Secretary),
+            _ => println!("1 또는 2를 입력하세요."),
+        }
     }
 }
 
@@ -645,9 +666,12 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
     if !solo {
         println!("\n각 채널에 역할 ID를 지정하세요 (예: td, pd, designer):");
     }
-    let channel_mappings: Vec<(String, String)> = selected
+    let mut seen = HashSet::new();
+    let channel_mappings: Vec<_> = selected
         .iter()
-        .map(|&idx| {
+        .copied()
+        .filter(|idx| seen.insert(*idx))
+        .map(|idx| {
             let (name, id) = &text_channels[idx];
             let role = if solo {
                 "assistant".to_string()
@@ -657,8 +681,19 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
                     role => role,
                 }
             };
-            (id.clone(), role)
+            init::InitChannel {
+                id: id.clone(),
+                name: name.clone(),
+                role,
+            }
         })
+        .collect();
+    let role_kinds: BTreeMap<_, _> = channel_mappings
+        .iter()
+        .map(|mapping| &mapping.role)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|role| (role.clone(), prompt_agent_kind(role)))
         .collect();
 
     let provider = cli_init_provider_from_index(prompt_select(
@@ -686,6 +721,7 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
         .write_artifacts(
             root,
             &channel_mappings,
+            &role_kinds,
             if solo {
                 "My Agent Org"
             } else {
@@ -707,7 +743,8 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
         &crate::runtime_layout::shared_prompt_path(root),
         default_shared_prompt(),
     )?;
-    for (_, role) in &channel_mappings {
+    for mapping in &channel_mappings {
+        let role = &mapping.role;
         write_prompt_if_missing(
             &agents_root.join(role).join("IDENTITY.md"),
             &default_agent_prompt(role),
@@ -826,7 +863,8 @@ mod tests {
         }
         .write_config(
             root,
-            Vec::new(),
+            &[],
+            &BTreeMap::new(),
             &crate::config::DatabaseConfig::default(),
             reconfigure,
         )
@@ -866,6 +904,100 @@ mod tests {
             assert_eq!(persisted, Some(expected.as_str()));
             assert_ne!(persisted, Some(labels[index]));
         }
+    }
+
+    #[test]
+    fn cli_init_reconfigure_preserves_and_explicitly_clears_agent_kind() {
+        use crate::config::AgentKind;
+
+        let root = tempfile::tempdir().unwrap();
+        let setup = init::PrimaryBot {
+            guild_id: "12345678901234567",
+            token: "test-token",
+            provider: "claude",
+            owner_id: None,
+        };
+        let write = |kinds: BTreeMap<String, Option<OnboardingAgentKind>>, reconfigure| {
+            let channels: Vec<_> = [
+                ("101", "assistant"),
+                ("102", "assistant"),
+                ("103", "developer"),
+                ("104", "untouched"),
+            ]
+            .into_iter()
+            .filter(|(_, role)| kinds.contains_key(*role))
+            .map(|(id, role)| init::InitChannel {
+                id: id.into(),
+                name: role.into(),
+                role: role.into(),
+            })
+            .collect();
+            let (org, path, _) = setup
+                .write_artifacts(
+                    root.path(),
+                    &channels,
+                    &kinds,
+                    "test",
+                    &crate::config::DatabaseConfig::default(),
+                    reconfigure,
+                )
+                .unwrap();
+            let yaml: serde_yaml::Value =
+                serde_yaml::from_str(&fs::read_to_string(org).unwrap()).unwrap();
+            assert_eq!(
+                yaml["channels"]["by_id"]["101"]["agent"].as_str(),
+                Some("assistant")
+            );
+            assert_eq!(
+                yaml["channels"]["by_id"]["102"]["agent"].as_str(),
+                Some("assistant")
+            );
+            assert_eq!(
+                yaml["channels"]["by_id"]["104"]["agent"].as_str(),
+                Some("untouched")
+            );
+            crate::config::load_from_path(&path).unwrap()
+        };
+        let first = write(
+            BTreeMap::from([
+                ("assistant".into(), Some(OnboardingAgentKind::Secretary)),
+                ("developer".into(), None),
+                ("untouched".into(), Some(OnboardingAgentKind::Secretary)),
+            ]),
+            false,
+        );
+        assert_eq!(
+            first.secretary_scope(101, Some("assistant")),
+            Some(crate::config::SecretaryScope::Agent)
+        );
+        assert_eq!(
+            first.secretary_scope(102, Some("assistant")),
+            Some(crate::config::SecretaryScope::Agent)
+        );
+        assert_eq!(first.secretary_scope(103, Some("developer")), None);
+        let preserved = write(BTreeMap::from([("assistant".into(), None)]), true);
+        assert_eq!(preserved.agents, first.agents);
+        let cleared = write(
+            BTreeMap::from([("assistant".into(), Some(OnboardingAgentKind::General))]),
+            true,
+        );
+        assert_eq!(cleared.secretary_scope(101, Some("assistant")), None);
+        let mut expected = first.agents;
+        expected
+            .iter_mut()
+            .find(|agent| agent.id == "assistant")
+            .unwrap()
+            .kind = None;
+        assert_eq!(cleared.agents, expected);
+        assert_eq!(
+            cleared
+                .agents
+                .iter()
+                .find(|agent| agent.id == "untouched")
+                .unwrap()
+                .kind,
+            Some(AgentKind::Secretary)
+        );
     }
 
     #[test]

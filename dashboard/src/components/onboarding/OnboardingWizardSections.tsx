@@ -18,6 +18,13 @@ export interface StepStatusItem {
   status: "complete" | "active" | "blocked" | "pending";
 }
 
+export function secretaryDescription(tr: (ko: string, en: string) => string) {
+  return tr(
+    "일반 에이전트와 달리 사람의 요청에 먼저 접수를 알리고, 넓게 조사하며, 결제·발송 전에는 물어봐요.",
+    "Unlike a general agent, a secretary first acknowledges human requests, researches broadly, and asks before paying or sending.",
+  );
+}
+
 export function StepIntro({ headingRef, title, children }: { headingRef: RefObject<HTMLHeadingElement | null>; title: string; children?: ReactNode }) {
   return (
     <div className="text-center">
