@@ -3,6 +3,7 @@
 use crate::services::message_outbox::{
     OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
 };
+use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{Channel, ChannelId, Http, MessageId};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -51,7 +52,7 @@ async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Opti
         return None;
     }
     let channel = ChannelId::new(target);
-    let read = channel.message(http, MessageId::new(id));
+    let read = admitted(channel.message(http, MessageId::new(id)));
     let msg = timeout_at(until, read).await.ok()?.ok()?;
     if msg.channel_id != channel
         || msg.id.get() != id
@@ -72,7 +73,7 @@ async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Opti
     }
     let guild = match msg.guild_id {
         Some(guild) => Some(guild),
-        None => match timeout_at(until, channel.to_channel(http)).await {
+        None => match timeout_at(until, admitted(channel.to_channel(http))).await {
             Ok(Ok(Channel::Guild(c))) if c.id == channel => Some(c.guild_id),
             Ok(Ok(Channel::Private(c))) if c.id == channel => None,
             _ => return Some(detail),

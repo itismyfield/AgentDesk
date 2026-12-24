@@ -249,7 +249,7 @@ impl UtilityBotClient {
                     .http
                     .as_ref()
                     .ok_or(UtilityBotUserIdResolution::Unconfigured)?;
-                http.get_current_user()
+                adk_runtime::services::discord_http::admitted(http.get_current_user())
                     .await
                     .map(|user| user.id.get())
                     .map_err(|_| UtilityBotUserIdResolution::Unavailable)

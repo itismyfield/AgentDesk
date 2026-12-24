@@ -1,3 +1,4 @@
+use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
 
@@ -168,11 +169,9 @@ async fn apply_reaction_action_detailed(
     request.record(at, "reaction_attempt", "started", None);
     let started = request.observe.then(Instant::now);
     let result = if request.add {
-        channel_id.create_reaction(http, message_id, reaction).await
+        admitted(channel_id.create_reaction(http, message_id, reaction)).await
     } else {
-        channel_id
-            .delete_reaction(http, message_id, None, reaction)
-            .await
+        admitted(channel_id.delete_reaction(http, message_id, None, reaction)).await
     }
     .map_err(ReactionLifecycleError::from_serenity);
     match &result {
@@ -201,7 +200,7 @@ async fn thread_parent_channel_from_http(
     http: &serenity::Http,
     channel_id: ChannelId,
 ) -> Option<ChannelId> {
-    let channel = channel_id.to_channel(http).await.ok()?.guild()?;
+    let channel = admitted(channel_id.to_channel(http)).await.ok()?.guild()?;
     let is_thread = matches!(
         channel.kind,
         serenity::ChannelType::NewsThread
