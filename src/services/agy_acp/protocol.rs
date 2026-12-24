@@ -89,6 +89,16 @@ pub fn parse_resume(result: &Value) -> Result<(), String> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct RecordedToolSpan {
+    pub call_id: String,
+    pub tool_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_ms: Option<i64>,
+}
+
 /// One `tool_call` / `tool_call_update` as merged so far.
 #[derive(Clone, Copy, Debug)]
 pub struct ToolCall<'a> {
