@@ -1,5 +1,4 @@
 # Daemon restart over an idle herdr Claude pane (#8161, 3rd leg)
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end/owner.rs -->
 
 Base: `land/batch-1115c` 9b42e53297. Model: `ClaudeReadiness.tla` through `InputPath.tla` (`ReadinessSpec`), N = 2.
 Design: [restart-idle-readiness.design.md](restart-idle-readiness.design.md). View: [restart-idle-readiness.view.mjs](restart-idle-readiness.view.mjs).
@@ -10,8 +9,7 @@ Design: [restart-idle-readiness.design.md](restart-idle-readiness.design.md). Vi
 |---|---|---|
 | `Restart` in `ready-restart-*` modes | the ledger empties; the first look sets the restart floor (`restored = "floor"`) | `readiness/mod.rs:136-142`, `:517-520` |
 | `oldIncarnation` | the pane's incarnation was launched before this daemon run; a handoff mode's restart makes a new one (`Booting`, `needsStart`) | T4: `execution_context.created_at < STARTED` |
-| `PreRestartSend`, `lag = "transcript"`, `inflight` | keys reached the provider before the restart; the transcript does not show the turn yet, the screen does; the durable in-flight record survives (`lag = "both"` only in the `late-blind` mutant) | herdr hold `claude/herdr_turn.rs:575`/`:264`, V2 `head_injection`, prior-process row `provider_dispatch/owner_input.rs:207`, `herdr_row_end/owner.rs:105`/`:111` |
-| `RowEnd` | the recovery row end: on an idle screen of the same execution with the last turn closed it settles NoTerminal, drops the in-flight row and wakes the owner | `recovery_engine/herdr_row_end.rs:557` `idle_read` |
+| `PreRestartSend`, `lag = "transcript"`, `inflight` | keys reached the provider before the restart; the transcript does not show the turn yet, the screen does; the durable in-flight record survives (`lag = "both"` only in the `late-blind` config) | herdr hold `claude/herdr_turn.rs:575`/`:264`, V2 `head_injection`, `provider_dispatch/owner_input.rs:207` |
 | `PersonLateSubmit`, `lag = "transcript"` | a person's Enter (or a continuation) not yet recorded; the screen shows the turn | screen check S1 (`herdr_turn/composer.rs:97` `restored_screen_idle`) |
 | `WatchHeld` (restart-draft modes) | the held-front watch wakes a front held by a person's draft once the draft clears, on restored evidence + screen; `HumanClears` and `Observe` alone never wake it | `herdr_turn/first_input.rs:153-171` |
 | `Unproven` | what `Watched::unproven` reads: not Booting, shared Idle, current source, no continuation/compact fence, no current evidence; never the screen, the restored proof or the provider phase | `readiness/mod.rs` `Watched::unproven` |
@@ -31,8 +29,8 @@ Implementation leg (this model revision): every restart config run directly with
 |---|---|---|---|---|
 | `InputPathReadyRestartIdleBefore.cfg` | current code | RED liveness, 1,804 | RED `ReadyRestartIdleEventuallyReceives`, 1,804 | breaks: the incident ([chart](restart-idle-before.chart.mmd)) |
 | `InputPathReadyRestartIdleAfter.cfg` | fixed | GREEN 1,960 | GREEN 1,960 | all hold |
-| `InputPathReadyRestartLateAfter.cfg` | fixed, earlier send unrecorded | GREEN 3,626 (`lag = "both"`) | GREEN 3,626 (`lag = "transcript"` + `RowEnd`) | all hold |
-| `InputPathReadyRestartLateIgnoreDurable.cfg` → `InputPathReadyRestartLateBlind.cfg` | mutant: was "no durable gate"; now "screen blind to the unrecorded send", so `RowEnd` frees the row early | RED `ReadyNoIdleRunningInjection`, 337 | RED `ReadyNoIdleRunningInjection`, 689 | breaks ([chart](restart-idle-late-blind.chart.mmd)) |
+| `InputPathReadyRestartLateAfter.cfg` | fixed, earlier send unrecorded | GREEN 3,626 (`lag = "both"`) | GREEN 3,626 (`lag = "transcript"`) | all hold |
+| `InputPathReadyRestartLateIgnoreDurable.cfg` → `InputPathReadyRestartLateBlind.cfg` | was the mutant "no durable gate", then "screen blind to the unrecorded send"; since #7651 the same blind screen under current code | RED `ReadyNoIdleRunningInjection`, 337 | RED `ReadyNoIdleRunningInjection`, 689 | all hold since #7651 |
 | `InputPathReadyRestartRunningAfter.cfg` | fixed, person's Enter unrecorded | GREEN 2,641 | GREEN 5,790 | all hold |
 | `InputPathReadyRestartRunningIgnoreScreen.cfg` | mutant: no screen check | RED `ReadyNoIdleRunningInjection`, 540 | RED `ReadyNoIdleRunningInjection`, 540 | breaks ([chart](restart-idle-ignore-screen.chart.mmd)) |
 | `InputPathReadyRestartDraftAfter.cfg` | fixed, person draft | GREEN 2,634 | GREEN 506 (held front wakes only through `WatchHeld`) | all hold |
@@ -40,9 +38,10 @@ Implementation leg (this model revision): every restart config run directly with
 | `InputPathReadyRestartHandoffAfter.cfg` | fixed, new incarnation | GREEN 2,334 | GREEN 2,334 | all hold |
 | `InputPathReadyRestartHandoffIgnoreIncarnation.cfg` | mutant: no incarnation check | RED `ReadyNoEarlyInput`, 614 | RED `ReadyNoEarlyInput`, 614 | breaks |
 
-State counts are distinct states from TLC. `LateAfter` keeps 3,626 because with the screen showing the late turn
-`RowEnd` is enabled only after `Finish`, which already clears `inflight`; `LateBlind` shows the same action freeing
-the row early when the screen hides the turn. `DraftAfter` shrank because a restart-draft front no longer wakes on
+State counts are distinct states from TLC. The implementation leg also had a `RowEnd` action: the recovery row
+end read an idle screen and freed the in-flight record. `LateBlind` broke because that read could not see a turn
+the screen hid. #7651 deleted the row and that action, so only the turn's own end frees the durable record and
+`LateBlind` holds. `DraftAfter` shrank because a restart-draft front no longer wakes on
 `Observe`/`HumanClears` or idle wakes; it is reached only through `WatchHeld`, and `DraftNoWatch` proves that path is
 needed.
 
@@ -63,8 +62,9 @@ retained `known_not_sent: vetoed … Refused(Unproven)`.
 - `PersonLateSubmit` is enabled only while the restart floor stands. After a passed floor, a person's Enter not yet
   recorded is the existing unreported-key window (`transcript-readiness.design.md:418`). The liveness premise also
   requires `preSends = 0`, the same window.
-- Screen and transcript both hiding a sent turn is the `late-blind` mutant, not a safe mode. Measurement Q5 (Claude
-  Code 2.1.325) found the screen shows `running UserPromptSubmit hooks…` until the transcript row lands.
+- Screen and transcript both hiding a sent turn (`late-blind`) is safe only through the durable in-flight record.
+  Measurement Q5 (Claude Code 2.1.325) found the screen shows `running UserPromptSubmit hooks…` until the
+  transcript row lands.
 - The model's `Submit` rechecks readiness atomically; the code's screen check precedes the first key by one poll, the
   same check-to-key window as the existing Idle path.
 - The trailing session-metadata fix (design §5.4) does not change what a hard terminal means, so the model has no

@@ -448,7 +448,7 @@ Restart ==
                      !.phase = IF RestartHandoff THEN "Booting" ELSE @,
                      !.needsStart = IF RestartHandoff THEN TRUE ELSE @]
 \* Keys reached the provider before the restart; neither transcript nor screen shows it yet, but the
-\* durable in-flight record (V2 head, inflight turn, herdr input hold) survives the restart.
+\* durable in-flight record (V2 head, herdr input hold) survives the restart.
 PreRestartSend ==
     /\ RestartLate /\ r.preSends > 0 /\ r.restarts > 0 /\ r.phase = "Idle" /\ r.head = 0
     /\ r' = [r EXCEPT !.phase = "Running", !.lag = IF LateBlind THEN "both" ELSE "transcript",
@@ -459,12 +459,6 @@ PersonLateSubmit ==
     /\ RestartRunning /\ r.preSends > 0 /\ r.phase = "Idle" /\ r.head = 0
     /\ r.restored = "floor"
     /\ r' = [r EXCEPT !.phase = "Running", !.lag = "transcript", !.preSends = 0]
-\* Recovery row end (herdr_row_end.rs idle_read): the screen classifies ready on the same
-\* execution and the transcript's last turn closed; with no row stamped after the input it settles
-\* NoTerminal, removes the inflight row and wakes the owner. The input's own turn is not consulted.
-RowEnd ==
-    /\ r.inflight /\ r.restarts = 0 /\ ScreenIdle /\ r.tail = "hard" /\ r.terminal = r.turn
-    /\ r' = [r EXCEPT !.inflight = FALSE, !.awake = TRUE]
 \* The provider writes the late turn's first record.
 LateRecord ==
     /\ r.lag # "none"
@@ -580,12 +574,12 @@ ExistingNext == HerdrRelaunch \/ HerdrDialogOpens \/ HerdrDialogCloses \/ AdoptA
         CompactApprove \/ CompactReplaceExecution \/ CompactRefuse \/ CompactWriteText \/ CompactResultUnknown \/ CompactReadinessTimeout \/
         SuppressStop \/ SoftSummary \/ LateAssistant \/
         NativeStart \/ Revoke \/ Submit \/ Restart \/ CompactSubmit \/ IdleWake \/ PersonTurn \/ PermissionMarker \/
-        PreRestartSend \/ PersonLateSubmit \/ LateRecord \/ LostStart \/ RowEnd \/
+        PreRestartSend \/ PersonLateSubmit \/ LateRecord \/ LostStart \/
         (\E i \in Ids : Hold(i) \/ Expire(i) \/ Prepare(i) \/ SelectBusy(i) \/ BusyInject(i) \/ BusyPublish(i) \/ ReexposeBusy(i) \/ BusyAbsorb(i) \/ BusyConsume(i) \/ Receipt(i) \/ Replay(i))
 ExistingFairness == WF_r(HerdrDialogCloses) /\ WF_r(AdoptAwaitedClear) /\ WF_r(RefuseAwaitedClear) /\ WF_r(RepairClearCertificate) /\ WF_r(InvalidateObservedCertificate) /\ WF_r(RestartClaimed) /\ WF_r(ClearRetire) /\ (ResumeHistory \/ WF_r(Restart)) /\ WF_r(CloseModal) /\ WF_r(WatchModal) /\ WF_r(ChangeClearPending) /\ WF_r(PublishClearFile) /\ WF_r(CompactCompletionEvidence) /\ WF_r(FinishSelfCompactFence) /\ WF_r(PollDialog) /\ WF_r(PermissionRecord) /\ WF_r(SessionStart) /\ WF_r(Finish) /\ WF_r(Observe) /\ WF_r(Stop) /\
             WF_r(SuppressStop) /\ WF_r(SoftSummary) /\ WF_r(LateAssistant) /\
             WF_r(NativeStart) /\
-            WF_r(Revoke) /\ WF_r(Submit) /\ WF_r(CompactSubmit) /\ WF_r(LateRecord) /\ WF_r(PreRestartSend) /\ WF_r(RowEnd) /\
+            WF_r(Revoke) /\ WF_r(Submit) /\ WF_r(CompactSubmit) /\ WF_r(LateRecord) /\ WF_r(PreRestartSend) /\
             (\A i \in Ids : WF_r(Hold(i)) /\ WF_r(Expire(i)) /\ WF_r(Prepare(i)) /\
                     WF_r(SelectBusy(i)) /\ WF_r(BusyInject(i)) /\ WF_r(BusyPublish(i)) /\ WF_r(BusyAbsorb(i)) /\ WF_r(BusyConsume(i)) /\ WF_r(Receipt(i)))
 Next == IF SharedExpiry THEN SharedExpiryNext ELSE ExistingNext

@@ -62,7 +62,7 @@ input-single-path/InputPathReadyRestartHandoffIgnoreIncarnation.cfg	InputPath	Re
 input-single-path/InputPathReadyRestartIdleAfter.cfg	InputPath	-	-
 input-single-path/InputPathReadyRestartIdleBefore.cfg	InputPath	-	ReadyRestartIdleEventuallyReceives
 input-single-path/InputPathReadyRestartLateAfter.cfg	InputPath	-	-
-input-single-path/InputPathReadyRestartLateBlind.cfg	InputPath	ReadyNoIdleRunningInjection	-
+input-single-path/InputPathReadyRestartLateBlind.cfg	InputPath	-	-
 input-single-path/InputPathReadyRestartRunningAfter.cfg	InputPath	-	-
 input-single-path/InputPathReadyRestartRunningIgnoreScreen.cfg	InputPath	ReadyNoIdleRunningInjection	-
 input-single-path/InputPathReadyResume.cfg	InputPath	-	-

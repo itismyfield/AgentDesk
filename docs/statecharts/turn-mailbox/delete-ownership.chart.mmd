@@ -27,20 +27,15 @@ stateDiagram-v2
       [*] --> s0
       [*] --> s1
       s0 --> s2: a record becomes unreadable
-      s1 --> s3: orphan retry reads the turn row
-      s2 --> s4: orphan retry reads the turn row
+      s1 --> s3: orphan retry takes up the message
+      s2 --> s4: orphan retry takes up the message
     }
     --
-    state "Startup reclaim" as r1 {
-      s5: before restart
+    state "Orphan retry" as r1 {
+      s5: waiting for the next drain
+      s6: record cleared
       [*] --> s5
-    }
-    --
-    state "Orphan retry" as r2 {
-      s6: waiting
-      s7: record cleared
-      [*] --> s6
-      s6 --> s7: orphan retry reads the turn row [when Message is not Unowned]
+      s5 --> s6: orphan retry takes up the message [unless Unowned]
     }
   }
   classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
@@ -57,8 +52,7 @@ stateDiagram-v2
   class s4 teal
   class s4 breaks
   class s4 bugPath
+  class s5 blue
   class s5 bugPath
-  class s6 blue
+  class s6 mayBreak
   class s6 bugPath
-  class s7 mayBreak
-  class s7 bugPath

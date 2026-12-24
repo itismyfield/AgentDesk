@@ -1,6 +1,4 @@
 # Herdr composer wait cause (#8161 S0)
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs -->
-<!-- doc-path-refs: removed src/services/discord/inflight/herdr_turn_evidence.rs src/services/discord/router/message_handler/foreign_row.rs -->
 
 Model: `HerdrComposerWaitCause.tla`. Code SHA: `a219f6c716` + S0.
 Code path: `claude/herdr_turn/composer.rs` `when_idle` → `claude_tui/readiness/watched.rs` `expired`.
@@ -17,7 +15,7 @@ Code path: `claude/herdr_turn/composer.rs` `when_idle` → `claude_tui/readiness
 
 `claude_tui/owner_input.rs`의 `screen_refusal`을 첫 입력과 재시도, 진행 중인 턴의 입력에 함께 적용한다. 자동 입력은 권한·질문 창이 열려 있으면 유휴와 진행 중 모두 보류하고, 창이 닫히면 전달한다. 모델은 사용자 메시지만 다루며 입력 출처를 구분하지 않는다. Codex의 입력 정책은 유지한다. 기존 S0b의 권한 창 사례는 당시 동작을 기록한 것이다.
 
-TLC 1.7.4에서 변경된 모델의 97개 설정이 모두 기대 결과와 일치했다. 이 중 48개는 `HerdrComposerWaitCause` 설정이다.
+TLC 1.7.4에서 변경된 모델의 97개 설정이 모두 기대 결과와 일치했다. 이 중 48개는 `HerdrComposerWaitCause` 설정이다. #7651에서 턴 행 되감기 설정 11개를 지워 지금은 37개다.
 
 ## #8888 Safety pause
 
@@ -178,72 +176,10 @@ Added: Policy `U`; scenarios `own_moved`, `own_screen`, `own_restart`, `own_stop
 
 TLC 34/34 as expected (`scripts/ci/statecharts_tlc.py --base`).
 
-## #8441: the inflight row of a start held before its first key
+## #8441: the row of a start held before its first key (retired)
 
-11-26: an AgentDesk start met a composer a person had just made Running (terminal input 0.24 s after
-the start). The first input ended held before its first key, but its durable inflight row stayed
-with a recorded Herdr turn start. No key followed that start, so the row's own end is never proven
-and watcher and finalizer keep it. Every later idle gap restarted the same front and
-`foreign_row::admit` refused it over its own earlier row (6 refusals in 13 min, never delivered).
-Model code SHA: `c28732c52c06a73515c15a6895b331661dc62180`. A design contract check, not a test of
-the code; the restart counterexample is not replayed against a restarted daemon.
-
-Added: policies `Row` (U with the attempt's row modeled as main keeps it) and `Unwind` (the fix);
-scenarios `racer`, `racer_restart`, `keyed_hold`; variables `row`, `sends`, `racers`, `blocked`,
-`rewound`, `lost`; actions `RacerTurnStarts`, `OwnRowEnds`, `CrashMidAttempt`, and the
-`FirstKeyHeld` rewind inside the held branch of `Attempt`; invariants `RetryNotRefusedByUntouched`,
-`TouchedRowKept`, `NoAnswerLost`, `AtMostOnce`; property `HeldInputDelivers`; mutants `NoUnwind`,
-`UnwindTouched`. The 34 earlier configs keep their results (`row` stays `none` there).
-
-| Model | Code |
-|---|---|
-| `row = "untouched"`: the attempt ended Unsubmitted and FinishedUntouched, token still in this process | `provider/herdr_before_start.rs` `claude_observed_input`, `finish_input` |
-| `row = "touched"`: Submitted or Unknown, or text typed without Enter | same; `claude/herdr_turn/first_input.rs` `herdr_input_hold_pending` |
-| `row = "orphan"`: a row of an earlier daemon run, no token here | `recovery_engine/herdr_row_end.rs` `held_at_restore` |
-| `Attempt` refused over a row (`blocked`) | `router/message_handler/foreign_row.rs` `admit` |
-| `FirstKeyHeld` (`Rewinds("untouched")`) | `provider_dispatch/start_failure/herdr_unsent_unwind.rs` `unwind`, called from `Failure::finish` |
-| an untouched row no path ends | `inflight/herdr_turn_evidence.rs` `own_terminal`; `turn_finalizer/cleanup/terminal_release.rs` (removed), [T3 이전 terminal commit epilogue](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_commit_epilogue.rs) |
-| `RacerTurnStarts` | a person's terminal input or a task-notification turn; composer Running at `claude/herdr_turn/composer.rs` |
-| `OwnTurnEnd` wake for a racer | `queue_io/input_owner/drive.rs`, `held_watch.rs` |
-| `OwnRowEnds` | the row's own terminal: watcher terminal commit, bridge epilogue |
-
-| cfg | Row (main) | Unwind (fix) | meaning |
-|---|---|---|---|
-| RowRacer / UnwindRacer | RetryNotRefusedByUntouched, HeldInputDelivers | - | the incident: after one racer the front is refused for good; with the rewind it is delivered once in the next idle gap |
-| RowKeyedHold / UnwindKeyedHold | - | - | a row whose key may have reached the pane stays and ends on its own terminal |
-| RowRacerRestart / UnwindRacerRestart | RetryNotRefusedByUntouched, HeldInputDelivers | HeldInputDelivers | a daemon death mid-attempt leaves a row no token proves untouched; the fix does not cover it (hold cap backstop, #8430) |
-| UnwindRacerMutNoUnwind | | RetryNotRefusedByUntouched, HeldInputDelivers | the fix without its rewind is main |
-| UnwindKeyedHoldMutUnwindTouched | | TouchedRowKept, NoAnswerLost, AtMostOnce | a rewind that skips the Untouched check drops an answering row and lets the front send twice |
-
-`AtMostOnce` in the last row shows the row's part only; the #8201 input hold is a second guard
-outside this model.
-
-TLC 42/42 as expected (`scripts/ci/statecharts_tlc.py --base`).
-
-### #8441 review fix: the exit order and the native producer's cleanup
-
-Review of the first fixed head found two paths the atomic `FirstKeyHeld` hid. The native producer
-unwinds a pre-key attempt itself and cancels its token as cleanup (`Producer::unwind`), which the
-exit read as a stop, so it skipped the rewind. And the launch hook answered the owner as soon as its
-reserve had spent the claim, before the exit rewound the row (`Failure::guard_reply`).
-
-The held attempt now ends in two steps: `Attempt` (the producer returns) and `FinishUnwind` (the
-exit rewinds the untouched row, then answers the owner); the owner retries only once answered
-(`answer`, `unwinding`). Scenario `racer_native` adds the native producer; mutants `CleanupAsStop`
-and `EarlyReply` are the first fixed head. Invariant `AnsweredAfterExit`: the owner hears a refusal
-only after that attempt's exit ran.
-
-| Model | Code |
-|---|---|
-| `FinishUnwind` | `provider_dispatch/start_failure.rs` `Failure::finish` → `start_failure/herdr_unsent_unwind.rs`, then `owner_input.rs` `execute_front`'s last reply |
-| a cleanup cancel is no stop (`racer_native` without `CleanupAsStop`) | `Failure::finish`: a cancel with completion cleanup and no published cause; `/stop` publishes one (`provider/cancel_watchdog.rs`) |
-| the owner waits for the answer (`answer # "pending"`) | `Failure::guard_reply` holds a refusal whose token shows no key reached the pane |
-
-| cfg | first fixed head (mutant) | fix |
-|---|---|---|
-| UnwindRacerNativeMutCleanupAsStop / UnwindRacerNative | RetryNotRefusedByUntouched, HeldInputDelivers | - |
-| UnwindRacerMutEarlyReply / UnwindRacer | AnsweredAfterExit, RetryNotRefusedByUntouched | - |
-
-The earlier 42 configs keep their results. TLC 45/45 as expected (`scripts/ci/statecharts_tlc.py --base`).
-
-<!-- doc-path-refs: removed provider_dispatch/start_failure/herdr_unsent_unwind.rs start_failure/herdr_unsent_unwind.rs -->
+This part modelled how the in-flight row of a start held before its first key was rewound: policies
+`Row` and `Unwind`, the `racer` and `keyed_hold` scenarios, four mutants and 11 configs. #7651 deleted
+the row with the old Discord relay, so such a start leaves only the queue owner's held head, which the
+`U` configs above cover. The last version is in the
+[report before the removal](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/docs/statecharts/input-single-path/herdr-composer-wait-cause.report.md).

@@ -23,9 +23,6 @@ input-single-path/HerdrComposerWaitCauseMutantNoRewakeDialog.cfg	HerdrComposerWa
 input-single-path/HerdrComposerWaitCauseMutantSettleAnyLaunching.cfg	HerdrComposerWaitCause	-	LaunchDelivers
 input-single-path/HerdrComposerWaitCauseProviderWaitBefore.cfg	HerdrComposerWaitCause	ProviderWaitDoesNotHold	HeldInputDelivers
 input-single-path/HerdrComposerWaitCauseProviderWaitFixed.cfg	HerdrComposerWaitCause	-	-
-input-single-path/HerdrComposerWaitCauseRowKeyedHold.cfg	HerdrComposerWaitCause	-	-
-input-single-path/HerdrComposerWaitCauseRowRacer.cfg	HerdrComposerWaitCause	RetryNotRefusedByUntouched	HeldInputDelivers
-input-single-path/HerdrComposerWaitCauseRowRacerRestart.cfg	HerdrComposerWaitCause	RetryNotRefusedByUntouched	HeldInputDelivers
 input-single-path/HerdrComposerWaitCauseS0bDialogUnproven.cfg	HerdrComposerWaitCause	-	DialogDelivers
 input-single-path/HerdrComposerWaitCauseS0bOverlay.cfg	HerdrComposerWaitCause	OverlayNotModal	Resolution
 input-single-path/HerdrComposerWaitCauseUOwnClear.cfg	HerdrComposerWaitCause	-	-
@@ -38,11 +35,3 @@ input-single-path/HerdrComposerWaitCauseUOwnScreenMutRetainScreen.cfg	HerdrCompo
 input-single-path/HerdrComposerWaitCauseUOwnStop.cfg	HerdrComposerWaitCause	-	-
 input-single-path/HerdrComposerWaitCauseUQuietIdle.cfg	HerdrComposerWaitCause	-	-
 input-single-path/HerdrComposerWaitCauseUSourceNone.cfg	HerdrComposerWaitCause	-	-
-input-single-path/HerdrComposerWaitCauseUnwindKeyedHold.cfg	HerdrComposerWaitCause	-	-
-input-single-path/HerdrComposerWaitCauseUnwindKeyedHoldMutUnwindTouched.cfg	HerdrComposerWaitCause	AtMostOnce,NoAnswerLost,TouchedRowKept	-
-input-single-path/HerdrComposerWaitCauseUnwindRacer.cfg	HerdrComposerWaitCause	-	-
-input-single-path/HerdrComposerWaitCauseUnwindRacerMutEarlyReply.cfg	HerdrComposerWaitCause	AnsweredAfterExit,RetryNotRefusedByUntouched	-
-input-single-path/HerdrComposerWaitCauseUnwindRacerMutNoUnwind.cfg	HerdrComposerWaitCause	RetryNotRefusedByUntouched	HeldInputDelivers
-input-single-path/HerdrComposerWaitCauseUnwindRacerNative.cfg	HerdrComposerWaitCause	-	-
-input-single-path/HerdrComposerWaitCauseUnwindRacerNativeMutCleanupAsStop.cfg	HerdrComposerWaitCause	RetryNotRefusedByUntouched	HeldInputDelivers
-input-single-path/HerdrComposerWaitCauseUnwindRacerRestart.cfg	HerdrComposerWaitCause	-	HeldInputDelivers
