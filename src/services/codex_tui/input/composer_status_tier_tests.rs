@@ -68,39 +68,33 @@ fn shared_codex_screen_keeps_distinct_modal_and_composer_proofs() {
 #[test]
 fn codex_history_cannot_authorize_delivery_through_an_approval() {
     use crate::services::codex_tui::busy_inject::{Veto, screen};
-    use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
-    use crate::services::tui_o::shadow::ShadowProvider;
 
     let status = "  gpt-5.4 · Fast off · Context 100% left";
-    for (body, verdict, veto) in [
+    for (body, ready, veto) in [
         (
             "› earlier request\n\nApproval required\n1. Yes\n2. No\nEnter to confirm · Esc to cancel",
-            PaneVerdict::Modal,
+            false,
             Some(Veto::Modal),
         ),
         (
             "› earlier request\n\n• Working (esc to interrupt)",
-            PaneVerdict::NotReady,
+            false,
             None,
         ),
-        (
-            "› earlier request\n output\n  wrapped",
-            PaneVerdict::NotReady,
-            None,
-        ),
+        ("› earlier request\n output\n  wrapped", false, None),
         (
             "──────────\n› notes\n\n  Approval required\n  • Working (esc to interrupt)\n──────────",
-            PaneVerdict::Ready,
+            true,
             None,
         ),
     ] {
         let pane = format!("{body}\n\n{status}\n  ← for agents");
         assert_eq!(
             (
-                judge_pane(ShadowProvider::Codex, &pane),
+                submission_readiness_from_ansi_pane(&pane).0,
                 screen::delivery_veto(&pane)
             ),
-            (verdict, veto),
+            (ready, veto),
             "{body}"
         );
     }
@@ -109,8 +103,6 @@ fn codex_history_cannot_authorize_delivery_through_an_approval() {
 #[test]
 fn codex_indented_menus_block_delivery_but_numbered_drafts_do_not() {
     use crate::services::codex_tui::busy_inject::{Veto, screen};
-    use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
-    use crate::services::tui_o::shadow::ShadowProvider;
 
     let observed = [
         "Run command?\n› 1. Yes\n  2. No\n  Enter to confirm · Esc to cancel",
@@ -122,15 +114,12 @@ fn codex_indented_menus_block_delivery_but_numbered_drafts_do_not() {
     .map(|body| {
         let pane = format!("{body}\n\n  gpt-5.4 · Fast off · Context 100% left");
         (
-            judge_pane(ShadowProvider::Codex, &pane),
+            submission_readiness_from_ansi_pane(&pane).0,
             screen::delivery_veto(&pane),
         )
     });
-    let modal = (PaneVerdict::Modal, Some(Veto::Modal));
-    assert_eq!(
-        observed,
-        [modal, modal, modal, modal, (PaneVerdict::Ready, None)]
-    );
+    let modal = (false, Some(Veto::Modal));
+    assert_eq!(observed, [modal, modal, modal, modal, (true, None)]);
 }
 
 #[test]
@@ -245,8 +234,6 @@ fn launch_and_submission_use_their_own_evidence_on_the_same_capture() {
 #[test]
 fn codex_windows_without_a_composer_are_modal_and_live_composers_are_not() {
     use crate::services::codex_tui::busy_inject::{Veto, screen};
-    use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
-    use crate::services::tui_o::shadow::ShadowProvider;
 
     let windows = include_str!("../../../../tests/fixtures/tui_input/codex-0.179.0-windows.txt");
     let quoted = windows.replace("please runcmd", "explain esc to cancel");
@@ -258,7 +245,6 @@ fn codex_windows_without_a_composer_are_modal_and_live_composers_are_not() {
                 let (name, pane) = window.split_once('\n').unwrap();
                 (
                     name,
-                    judge_pane(ShadowProvider::Codex, pane) == PaneVerdict::Modal,
                     screen::delivery_veto(pane),
                     modal::startup_modal(pane).map(|(reason, _)| reason),
                 )
@@ -267,10 +253,10 @@ fn codex_windows_without_a_composer_are_modal_and_live_composers_are_not() {
         assert_eq!(
             observed,
             [
-                ("approval", true, Some(Veto::Modal), None),
-                ("trust", true, Some(Veto::Modal), Some("folder trust")),
-                ("idle", false, None, None),
-                ("busy", false, None, None),
+                ("approval", Some(Veto::Modal), None),
+                ("trust", Some(Veto::Modal), Some("folder trust")),
+                ("idle", None, None),
+                ("busy", None, None),
             ]
         );
     }

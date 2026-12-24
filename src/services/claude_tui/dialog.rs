@@ -1,13 +1,8 @@
-use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DialogKind {
     SessionPaused,
-}
-
-pub fn dialog_kind(pane: &str) -> Option<DialogKind> {
-    plain_dialog_kind(&strip_ansi_escape_sequences(pane))
 }
 
 pub(crate) fn session_dialog_kind(
