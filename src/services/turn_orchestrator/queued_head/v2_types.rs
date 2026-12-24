@@ -295,6 +295,8 @@ impl RefusedInput {
     }
 }
 
+pub const RESTART_KEYED_NOTICE: &str = "restart_keyed";
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct NoticeIntent {
     pub(crate) kind: String,
