@@ -85,6 +85,7 @@ write_stub top <<'STUB'
 #!/usr/bin/env bash
 echo "Processes: 1175 total, 7 running, 1168 sleeping, 11506 threads"
 echo "Load Avg: 7.77, 10.06, 10.19"
+if [ -n "${STUB_CPU_IDLE_FIRST:-}" ]; then echo "CPU usage: 80.0% user, 10.0% sys, ${STUB_CPU_IDLE_FIRST}% idle"; fi
 echo "CPU usage: 10.0% user, 5.0% sys, ${STUB_CPU_IDLE:-85.0}% idle"
 echo "PhysMem: 47G used (9314M wired, 4330M compressor), ${STUB_TOP_UNUSED:-451M} unused."
 exit "${STUB_TOP_RC:-0}"
@@ -404,6 +405,12 @@ run_headroom STUB_VM_STAT_RC=1 STUB_MP_SWAPOUTS=1000
 assert_contains "failing vm_stat does not fall back to memory_pressure" "swapout-rate=unreadable" "$LINE1"
 
 echo
+echo "== 14. two-sample top uses second sample =="
+run_headroom STUB_CPU_IDLE_FIRST=5.0 STUB_CPU_IDLE=62.5
+assert_eq "two-sample uses second idle (rc=0)" "0" "$RC"
+assert_eq "two-sample line 1 OK" "HEADROOM: OK" "$LINE1"
+assert_contains "two-sample detail notes top -l 2 -s 2" "top -l 2 -s 2 -n 0" "$OUT"
+
 echo "PASS=$PASS FAIL=$FAIL"
 if [ "$FAIL" -ne 0 ]; then
   printf 'failed: %s\n' "${FAIL_NAMES[@]}" >&2
