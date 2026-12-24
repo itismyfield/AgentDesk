@@ -663,11 +663,11 @@ mod projection {
         }
         pub(crate) fn install_failures(&mut self, openers: Vec<u64>) -> bool {
             self.failed_openers = openers;
-            self.close_failed()
+            self.close_failed(false)
         }
-        fn close_failed(&mut self) -> bool {
+        fn close_failed(&mut self, superseded: bool) -> bool {
             let open = matches!(self.state, super::super::TurnState::Open { .. })
-                && self.failed_openers.contains(&self.open_after);
+                && (superseded || self.failed_openers.contains(&self.open_after));
             let Some(range) = self.failure.filter(|_| open) else {
                 return false;
             };
@@ -704,6 +704,9 @@ mod projection {
             if !terminal::parent_row(&self.binding, &value)? {
                 return Ok(());
             }
+            if ClaudeRecord::new(&value).root_prompt() {
+                self.close_failed(true);
+            }
             let (facts, partial) = super::super::scoped_facts(
                 &self.binding,
                 &self.state,
@@ -713,7 +716,7 @@ mod projection {
                 range.0 == 0,
             );
             self.read_value(range, &value, line, facts, partial)?;
-            self.close_failed();
+            self.close_failed(false);
             Ok(())
         }
         fn read_value(
@@ -729,7 +732,8 @@ mod projection {
             let strict = terminal::strict(&facts);
             let closed_as = self.closed_as(super::super::aborted(self.binding.provider, value));
             if !facts.is_empty() {
-                self.failure = ClaudeRecord::new(value).failed_reply().then_some(range);
+                let session = &self.binding.source.session_id;
+                self.failure = (ClaudeRecord::new(value).failed_reply(session)).then_some(range);
             }
             for fact in facts {
                 if let (

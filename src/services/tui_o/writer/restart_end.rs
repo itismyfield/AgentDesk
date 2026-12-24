@@ -385,6 +385,14 @@ pub(super) struct Ended {
 }
 
 impl Window {
+    fn close(&mut self) {
+        self.tracker = TurnTracker::starting_at(0);
+        self.open_after = None;
+        self.native_id = None;
+        self.keys.clear();
+        self.idle = true;
+    }
+
     fn ends_at(&self, end: &VerifiedEnd, source: &SourceId, through: u64) -> bool {
         let reached = match end.failure {
             Some(_) => self.failure.is_some() && (end.captured || end.snapshot.is_some()),
@@ -439,10 +447,7 @@ impl Projection {
         });
         self.applied.insert(end.end_id.clone());
         let keys = std::mem::take(&mut window.keys);
-        window.tracker = TurnTracker::starting_at(0);
-        window.open_after = None;
-        window.native_id = None;
-        window.idle = true;
+        window.close();
         let release = keys
             .iter()
             .filter(|key| !self.windows.values().any(|other| other.keys.contains(*key)))
@@ -459,7 +464,7 @@ impl Projection {
     pub(super) fn observe(
         &mut self,
         (channel_id, provider): (u64, ShadowProvider),
-        key: &str,
+        (source, key): (&SourceId, &str),
         record: &CapturedRecord,
         parsed: Option<&(serde_json::Value, Vec<RecordFact>)>,
     ) {
@@ -480,9 +485,12 @@ impl Projection {
         record.hash_into(&mut window.prefix, &mut window.through);
         if let Some((value, facts)) = parsed {
             let row = row_key(value);
+            if window.failure.is_some() && ClaudeRecord::new(value).root_prompt() {
+                window.close();
+            }
             if !facts.is_empty() {
                 window.failure = ClaudeRecord::new(value)
-                    .failed_reply()
+                    .failed_reply(&source.session_id)
                     .then(|| (value.clone(), record.start..record.end));
             }
             for fact in facts {
@@ -499,16 +507,10 @@ impl Projection {
                         window.idle = false;
                     }
                     TurnEvent::Closed(_) | TurnEvent::StrayIdle | TurnEvent::EdgeTurn => {
-                        window.open_after = None;
-                        window.native_id = None;
-                        window.keys.clear();
-                        window.idle = true;
+                        window.close();
                     }
                     TurnEvent::None if matches!(fact, RecordFact::Idle(_)) => {
-                        window.open_after = None;
-                        window.native_id = None;
-                        window.keys.clear();
-                        window.idle = true;
+                        window.close();
                     }
                     TurnEvent::None
                         if matches!(fact, RecordFact::TurnStart(_))

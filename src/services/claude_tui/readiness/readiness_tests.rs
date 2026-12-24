@@ -380,13 +380,14 @@ fn a_failed_turn_admits_the_next_input_until_that_input_starts() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 fn record_failed_turn(r: &Rig, opener: u64) {
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
     use crate::services::tui_o::shadow::{ShadowProvider, capture};
     use crate::services::tui_o::store::restart_end::{RestartEnd, TurnFailure, append};
     use sha2::Digest;
 
+    install_failed_opener(crate::services::tui_o::writer::physical_end::failed_opener);
     let native = r.ctx.expected_native_session_id.as_deref().unwrap();
     let file = fs::File::open(&r.path).unwrap();
     let (prefix, _) = capture::hash_prefix_into(&file, opener, &mut ()).unwrap();

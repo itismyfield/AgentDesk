@@ -10,9 +10,12 @@ use super::input_facts::InputFacts;
 use super::restart_end::{durable_for_binding, scoped_end};
 use crate::services::claude_tui::hook_server::{EndFailedTurn, FailedStop};
 use crate::services::provider::ProviderKind;
-use crate::services::tui_o::shadow::capture::{Fingerprint, hash_prefix_into, read_at};
+use crate::services::tui_o::shadow::capture::{
+    FileMatch, Fingerprint, file_match, hash_prefix_into, read_at,
+};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
 use crate::services::tui_o::store::restart_end::{self, TurnFailure};
+use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
 
 pub struct Bound {
     binding: SourceBinding,
@@ -83,6 +86,25 @@ pub fn prepare_failure(stop: FailedStop) -> Result<Option<EndFailedTurn>, String
     Ok(Some(Box::new(move || record_failure(&root, bound, stop))))
 }
 
+pub fn failed_opener(
+    context: &BindingContext,
+    session_id: &str,
+    transcript: &Path,
+    file: (u64, u64),
+) -> Option<u64> {
+    let ends = restart_end::read(&crate::config::runtime_root()?, context.channel_id?).ok()?;
+    ends.iter()
+        .filter(|end| {
+            end.failure.is_some()
+                && end.execution_nonce == context.execution_nonce
+                && end.source.session_id == session_id
+                && end.source.path == transcript
+                && file_match(&end.source, file) != FileMatch::Other
+        })
+        .map(|end| end.open_after)
+        .max()
+}
+
 fn record_failure(root: &Path, bound: Bound, stop: FailedStop) -> Result<bool, String> {
     const UNWRITTEN: &str = "failed stop precedes its input row";
     let binding = bound.binding.clone();
@@ -96,19 +118,16 @@ fn record_failure(root: &Path, bound: Bound, stop: FailedStop) -> Result<bool, S
     let asked = opener["timestamp"]
         .as_str()
         .and_then(|at| at.parse::<DateTime<Utc>>().ok());
-    if asked.is_none_or(|at| at > stop.published_at) {
+    if asked.is_some_and(|at| at > stop.published_at) {
         return Ok(false);
     }
-    let own = opener["promptId"].as_str();
-    if own
-        .zip(stop.prompt_id.as_deref())
-        .is_some_and(|(own, stopped)| own != stopped)
-    {
+    let window = facts.open_window();
+    let named = opener["promptId"].as_str().zip(stop.prompt_id.as_deref());
+    if !named.map_or(window.is_some(), |(own, stopped)| own == stopped) {
         return Err(UNWRITTEN.into());
     }
-    let Some((open_after, native_turn_id)) = facts
-        .open_window()
-        .filter(|(open_after, _)| !facts.failure_recorded(*open_after))
+    let Some((open_after, native_turn_id)) =
+        window.filter(|(open_after, _)| asked.is_some() && !facts.failure_recorded(*open_after))
     else {
         return Ok(false);
     };

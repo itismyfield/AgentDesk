@@ -341,7 +341,7 @@ impl UnitDeriver {
         let mut parsed = self.classify_record(record, IDENTITY_VERSION);
         self.restart.observe(
             (self.channel, self.provider),
-            key,
+            (source, key),
             record,
             parsed.as_ref().ok(),
         );

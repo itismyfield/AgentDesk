@@ -223,7 +223,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                 {
                     tail.terminal = offset;
                     End::Hard
-                } else if row.failed_reply() {
+                } else if row.failed_reply(tail.native.as_deref().unwrap_or_default()) {
                     tail.terminal = offset;
                     End::Failed
                 } else {
@@ -260,6 +260,24 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
         return None;
     }
     Some(tail)
+}
+
+pub(super) fn turn_failed(path: &Path, opener: u64, terminal: u64, native: &str) -> Option<bool> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(opener)).ok()?;
+    let mut failed = false;
+    for line in BufReader::new(file.take(terminal.checked_sub(opener)?)).split(b'\n') {
+        let record: Value = serde_json::from_slice(&line.ok()?).ok()?;
+        let row = ClaudeRecord::new(&record);
+        if !row.sidechain && (row.turn_end() || (failed && row.root_prompt())) {
+            return Some(false);
+        }
+        if !row.sidechain && matches!(row.kind, Kind::User | Kind::Assistant) {
+            failed = row.failed_reply(native);
+        }
+    }
+    Some(failed)
 }
 
 type Activity = (u64, u64, Option<chrono::DateTime<chrono::Utc>>);

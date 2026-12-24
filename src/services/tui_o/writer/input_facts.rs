@@ -547,13 +547,13 @@ impl InputFacts {
         self.failed_openers.contains(&open_after)
     }
 
-    fn close_failed(&mut self) {
+    fn close_failed(&mut self, superseded: bool) {
         let Some(range) = self.failure else {
             return;
         };
         let Some((_, native_turn_id)) = self
             .open_window()
-            .filter(|(open_after, _)| self.failure_recorded(*open_after))
+            .filter(|(open_after, _)| superseded || self.failure_recorded(*open_after))
         else {
             return;
         };
@@ -570,7 +570,7 @@ impl InputFacts {
     ) -> Result<ChannelFact, String> {
         self.events.clear();
         self.boundaries.clear();
-        self.close_failed();
+        self.close_failed(false);
         if self.binding.provider == ShadowProvider::Codex {
             strict_parent_session(&self.binding.source.path, &self.binding.source.session_id)
                 .map_err(|e| e.to_string())?;
@@ -660,6 +660,9 @@ impl InputFacts {
             if value.get("isSidechain") == Some(&Value::Bool(true)) {
                 return Err("sidechain record in parent transcript".into());
             }
+            if ClaudeRecord::new(&value).root_prompt() {
+                self.close_failed(true);
+            }
             let row = row_key(&value);
             let was_open = matches!(self.state, TurnState::Open { .. });
             let range = (record.start, record.end);
@@ -675,7 +678,8 @@ impl InputFacts {
             )
             .0;
             if !facts.is_empty() {
-                self.failure = ClaudeRecord::new(&value).failed_reply().then_some(range);
+                let session = &self.binding.source.session_id;
+                self.failure = (ClaudeRecord::new(&value).failed_reply(session)).then_some(range);
             }
             for fact in facts {
                 if self
@@ -782,7 +786,7 @@ impl InputFacts {
                     boundaries: self.events[event_start..].to_vec(),
                 });
             }
-            self.close_failed();
+            self.close_failed(false);
             if record.line.windows(9).any(|bytes| bytes == b"[adk:tok=") {
                 self.events.push(Ordered::Input {
                     range,

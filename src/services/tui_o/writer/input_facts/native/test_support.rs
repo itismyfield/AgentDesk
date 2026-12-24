@@ -101,7 +101,7 @@ pub(crate) fn analyze_batch(
         if !record.boundaries.is_empty()
             || matches!(row.kind, ClaudeKind::User | ClaudeKind::Assistant)
         {
-            failure = row.failed_reply();
+            failure = row.failed_reply(&binding.source.session_id);
         }
         let answered = first_reply.is_some_and(|at| index < at)
             && row.prompt_id().is_some()

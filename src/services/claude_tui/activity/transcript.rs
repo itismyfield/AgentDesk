@@ -168,7 +168,7 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
             || row["type"] == "result"
             || (row["type"] == "system" && row["subtype"] == "turn_duration")
             || interrupted
-            || record.failed_reply();
+            || record.failed_reply(&source.native);
         if terminal {
             frame.terminal = offset;
             frame.uses.clear();
