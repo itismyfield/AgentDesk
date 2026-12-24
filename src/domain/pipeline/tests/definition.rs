@@ -8,6 +8,7 @@ fn problems(source: &Value, workspace: &str) -> Found {
         ("project-agentdesk", "codex"),
         ("project-agentdesk", "antigravity"),
         ("ch-ad", "claude"),
+        ("ch-ad", "codex"),
         ("personal-obiseo", "claude"),
         ("wtfw", "codex"),
     ];
