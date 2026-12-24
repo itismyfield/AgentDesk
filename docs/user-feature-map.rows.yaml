@@ -344,8 +344,8 @@ features:
   pending_assertions:
   - assertion_id: routine_fired_observed
     issue: '#8120'
-    reason: AgentDesk due claim·중복 방지·결과 로그 시험은 main에 있다. 실행 provenance는 routine이며 인간 입력 source와 다르다. E-13 ScheduleWakeup은
-      별개라 실제 routine/run/host/output 관측은 pending이다.
+    reason: AgentDesk due claim·중복 방지·결과 로그 시험은 main에 있다. 실행 provenance는 routine이며 인간 입력 source와 다르다.
+      실제 routine/run/host/output 관측은 pending이다.
     input_sources:
     - human
 - feature_id: herdr-handoff
@@ -389,7 +389,7 @@ features:
   test_names:
   - src/services/discord/commands/config/effort_settings_tests.rs::codex_effort_persists_and_restores_on_its_channel
   - src/services/claude_tui/session/effort_launch_tests.rs::ultra_persists_and_normal_effort_turns_ultracode_off
-  - scripts/e2e/tui_relay/test_driver_health.py::E37CodexModelLocalControl.test_passes_when_model_stays_local_and_prompt_with_empty_sources_is_admitted
+  - src/services/discord/router/message_handler/pre_admission_control.rs::route_branch_table_is_pinned
   applicable:
   - host: herdr
     provider: claude
@@ -405,8 +405,7 @@ features:
   pending_assertions:
   - assertion_id: effort_model_effect_observed
     issue: '#8120'
-    reason: effort/model 저장·다음 턴 전달 시험은 main에 있다. E-37은 Codex local-control 이후 입력 처리만 확인하므로 현재 Claude/human/tui_o
-      칸의 실제 설정 적용 witness는 pending이다.
+    reason: 저장·다음 턴 전달과 Codex /model 라우팅은 기존 시험이 확인한다. Claude/human/tui_o에서 실제 설정 적용은 아직 관측하지 않았다.
     input_sources:
     - human
 - feature_id: campaigns
@@ -577,19 +576,19 @@ host_parity:
     evidence: '`src/services/tui_o/channel_policy.rs:74`, `src/services/tui_o/cutover/channel_gate.rs:242`, `src/services/discord/runtime_bootstrap/owner_execution.rs:70`'
   - feature_id: message-delivery
     scope: API `turn/start`·`turn/deliver` 직접 채널
-    tmux: owner 시작·busy inject·queue
-    herdr: 직접 채널의 외부 Start 및 busy Herdr inject는 연결됨. 생성 요청의 증거·input provenance에 따라 준비되지 않은 내부 snapshot은 기존 거절
+    tmux: owner 시작·queue
+    herdr: 직접 채널의 외부 Start는 연결됨. 생성 요청의 증거·input provenance에 따라 준비되지 않은 내부 snapshot은 기존 거절
     verdict: 같음
     owner: '검증된 외부 직접 채널 계약 main 충족(T1 `c58617c5ca` 및 mm3 `ef2256904f`). 나머지 origin·스레드는 #8125'
     evidence: '`src/server/routes/domains/runtime.rs:132–138`, `src/server/routes/agents_turn_target.rs:191,222`, `src/services/discord/router/message_handler/headless_turn.rs:35,157`,
-      `src/services/discord/health/turn_deliver/inject/herdr.rs`의 `judge`'
+      `src/services/discord/health/turn_deliver.rs`'
   - feature_id: message-delivery
     scope: API의 idle transcript 제출·origin 보존
     tmux: tmux 전용 fast path와 일반 owner/queue 경로
-    herdr: 일반 owner/queue 경로와 실제 Herdr pane의 evidence가 있는 inject. tmux 제출 fast path는 조건 제외
+    herdr: 일반 owner/queue 경로. tmux 제출 fast path는 조건 제외
     verdict: 다름
     owner: '#8125가 origin별 동일 custody와 전달 시점 검증'
-    evidence: '`src/services/discord/health/turn_deliver/inject.rs:310`, `src/services/discord/health/turn_deliver/inject/herdr.rs`의 `judge`,
+    evidence: '`src/services/discord/health/turn_deliver.rs`,
       `src/server/routes/agents_turn_deliver/origin_admission.rs:9,85`. Cancel 후 중복 전송 금지'
   - feature_id: message-delivery
     scope: iMessage 답장 대상
@@ -605,8 +604,8 @@ host_parity:
     herdr: 같은 경로와 exact pane/source pin으로 현재 턴에 합류. 증거 부족 시 보류
     verdict: 같음
     owner: '#8114 실제 Herdr Claude 사용 확인으로 종료. 양쪽 provider·native/managed 지연과 전량 확인 #8120'
-    evidence: '`src/services/discord/router/intake_gate/busy_inject.rs:82,279,298,307,369`, `src/services/discord/router/message_handler/intake_turn.rs:161`,
-      `src/services/discord/health/turn_deliver/inject/herdr.rs`의 `judge`'
+    evidence: '`src/services/discord/router/intake_gate/busy_inject.rs`, `src/services/discord/router/message_handler/intake_turn.rs:161`,
+      `src/services/discord/queue_io/input_owner/effect/claude.rs`, `src/services/discord/queue_io/input_owner/effect/codex.rs`'
     coverage_tuples:
     - host: herdr
       provider: claude
@@ -631,7 +630,7 @@ host_parity:
     verdict: 같음
     owner: 'exact source를 확인한 턴의 계약. managed 증거를 native GREEN으로 환산하지 않으며 #8120 native witness 필요'
     evidence: '`src/services/discord/turn_presence/activity/unbound.rs:305`, `src/services/discord/turn_presence/activity/unbound/herdr_bound.rs:18,58`,
-      `src/services/discord/router/intake_gate/busy_inject.rs:307`'
+      `src/services/discord/router/intake_gate/busy_inject.rs`'
   - feature_id: reaction-display
     scope: 입력 반응
     tmux: ➕ 직접 표시 계약. 실제 첫 시도 거절 시 📬→➕ 보고
@@ -761,7 +760,7 @@ host_parity:
     tmux: row/marker 검사로 재연결
     herdr: hosted row·exact target으로 복원하거나 교체 세대 회복. child 상속·정확한 출력 복원 별도
     verdict: 다름
-    owner: '#8118, #7583 및 #8120 E-8/E-9/E-19/E-61/E-63의 실제 세대·입력·출력 증거'
+    owner: '#8118, #7583 및 #8120 E-8/E-9/E-19/E-63의 실제 세대·입력·출력 증거'
     evidence: '`src/services/discord/runtime_bootstrap/owner_execution.rs:70,147`, `src/services/discord/runtime_bootstrap/queued_recovery.rs:189,210`,
       `src/services/discord/herdr_terminate/root_replaced.rs:69,267,342`'
   - feature_id: reset-clear
@@ -913,8 +912,8 @@ host_parity:
     tmux: Codex local 컴포저 안내
     herdr: 같은 local 컴포저 안내
     verdict: 같음
-    owner: '#8120 E-37은 안내 뒤 입력 admission의 부분 명세'
-    evidence: '`src/services/discord/router/message_handler/pre_admission_control.rs:129,133`, `tests/e2e/tui_relay/scenarios/E-37-codex-model-local-control.yaml:14`'
+    owner: '#8120 Codex 로컬 제어 라우팅과 안내'
+    evidence: '`src/services/discord/router/message_handler/pre_admission_control.rs:87,91,207,208`'
   - feature_id: effort-model
     scope: Codex `/effort`·ultra
     tmux: effort 저장 및 후속 적용 경로

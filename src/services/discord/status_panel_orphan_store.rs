@@ -4,8 +4,6 @@
 //! inflight lifecycle, so [`drain`] can retry the delete across sweeps and
 //! restarts until it commits or the message is permanently gone (404/403/410).
 //!
-//! Layout (atomic temp+rename writes, mirroring `queued_placeholders_store`):
-//!
 //! ```text
 //! runtime/discord_status_panel_orphans/<provider>/<token_hash>/<channel_id>.json
 //! ```
@@ -517,7 +515,7 @@ pub async fn drain(
         if panel_msg_id == 0 || !is_queued(provider, token_hash, channel_id, panel_msg_id) {
             continue;
         }
-        if drain_one(http, shared, provider, token_hash, channel_id, panel_msg_id).await {
+        if drain_one(http, provider, token_hash, channel_id, panel_msg_id).await {
             cleared += 1;
         }
     }
@@ -526,7 +524,6 @@ pub async fn drain(
 
 async fn drain_one(
     http: &Arc<serenity::Http>,
-    shared: &Arc<super::SharedData>,
     provider: &ProviderKind,
     token_hash: &str,
     channel_id: u64,
@@ -546,12 +543,10 @@ async fn drain_one(
     }
     let target = super::delete_ownership::DeleteTarget {
         provider,
-        token_hash,
         channel_id,
         message_id: panel_msg_id,
     };
-    if !super::delete_ownership::delete_permitted(shared, target, "status_panel_orphan_store_drain")
-    {
+    if !super::delete_ownership::delete_permitted(target, "status_panel_orphan_store_drain") {
         return false;
     }
     let delete_result = channel.delete_message(http, message).await;

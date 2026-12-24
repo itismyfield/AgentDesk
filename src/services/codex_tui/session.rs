@@ -9,7 +9,6 @@ use crate::services::session_host::{
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use super::rollout_index::cached_indexed_rollouts;
 use super::rollout_tail::{default_codex_home, default_codex_sessions_dir};
@@ -350,25 +349,11 @@ pub fn read_codex_tui_rollout_marker(tmux_session_name: &str) -> Option<CodexTui
     })
 }
 
-#[derive(Debug, Clone)]
-struct RolloutCandidate {
-    path: PathBuf,
-    modified: SystemTime,
-    len: u64,
-}
-
-/// Resolve the rollout candidates matching `requested_id` + `cwd` under
-/// `sessions_root`, applying the exact legacy filters (TUI-compatible
-/// `session_meta`, requested session id, canonical cwd equality). The directory
-/// walk + header parse are served by the cache-backed
-/// [`cached_indexed_rollouts`] (REQ-001/REQ-006); the per-candidate filtering
-/// and `(modified, len)` projection are unchanged from the legacy scan so
-/// selection semantics (REQ-002/REQ-003) are byte-for-byte identical.
 fn matching_rollout_candidates(
     sessions_root: &Path,
     cwd: &Path,
     requested_id: &str,
-) -> Vec<RolloutCandidate> {
+) -> Vec<PathBuf> {
     let canonical_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     cached_indexed_rollouts(sessions_root)
         .into_iter()
@@ -385,11 +370,7 @@ fn matching_rollout_candidates(
             if session_cwd != canonical_cwd {
                 return None;
             }
-            Some(RolloutCandidate {
-                path: item.path,
-                modified: item.modified,
-                len: item.len,
-            })
+            Some(item.path)
         })
         .collect()
 }
@@ -425,7 +406,7 @@ pub fn prove_codex_rollout_by_session_id(
     };
     let mut matching = matching_rollout_candidates(root, Path::new(cwd), id);
     match matching.len() {
-        1 => Ok(matching.remove(0).path),
+        1 => Ok(matching.remove(0)),
         0 => Err(miss("rollout_for_session_id", 0)),
         many => Err(miss("unique_rollout_for_session_id", many)),
     }
@@ -466,44 +447,6 @@ mod tests {
                 None => unsafe { std::env::remove_var("HOSTNAME") },
             }
         }
-    }
-
-    fn write_rollout(root: &Path, relative: &str, id: &str, cwd: &Path, suffix: &str) -> PathBuf {
-        let path = root.join(relative);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &path,
-            format!(
-                "{}\n{suffix}",
-                serde_json::json!({"type": "session_meta", "payload": {"id": id, "cwd": cwd}})
-            ),
-        )
-        .unwrap();
-        path
-    }
-
-    fn write_rollout_with_source(
-        root: &Path,
-        relative: &str,
-        id: &str,
-        cwd: &Path,
-        source: &str,
-        originator: &str,
-    ) -> PathBuf {
-        let path = root.join(relative);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &path,
-            format!(
-                "{}\n",
-                serde_json::json!({
-                    "type": "session_meta",
-                    "payload": {"id": id, "cwd": cwd, "source": source, "originator": originator},
-                })
-            ),
-        )
-        .unwrap();
-        path
     }
 
     fn lock_test_env() -> MutexGuard<'static, ()> {

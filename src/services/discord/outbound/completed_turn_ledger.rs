@@ -34,8 +34,6 @@ use std::fs;
 use std::path::Path;
 
 use crate::services::discord::runtime_store;
-#[cfg(all(test, unix))]
-pub(crate) use crate::services::discord::runtime_store::completed_turn_ledger_model::settled_commit_ms_by_user_msg_id;
 pub use crate::services::discord::runtime_store::completed_turn_ledger_model::{
     CompletedTurnEntry, CompletedTurnLedger, MergedAlias, ledger_path, read_ledger, read_ledger_at,
 };

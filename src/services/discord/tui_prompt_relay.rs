@@ -87,8 +87,6 @@ use self::session_rotation_settle::settle_claude_session_rotations;
 
 const CODEX_IDLE_ROLLOUT_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL: Duration = Duration::from_secs(5);
-#[cfg(test)]
-pub(super) const CLAUDE_RECOVERY_PERIOD_FOR_TEST: Duration = CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL;
 static CODEX_IDLE_ROLLOUT_RELAY_STARTED: AtomicBool = AtomicBool::new(false);
 static CLAUDE_IDLE_TRANSCRIPT_RELAY_STARTED: AtomicBool = AtomicBool::new(false);
 

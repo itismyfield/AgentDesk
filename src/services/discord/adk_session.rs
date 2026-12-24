@@ -177,7 +177,6 @@ pub async fn record_turn_start_origin(
         model: None,
         tokens: None,
         cwd: None,
-        dispatch_id: None,
         thread_channel_id: None,
         claude_session_id: None,
         session_id: None,

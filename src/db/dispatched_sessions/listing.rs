@@ -9,7 +9,6 @@ pub struct DispatchedSessionSnapshot {
     pub agent_id: Option<String>,
     pub provider: Option<String>,
     pub status: Option<String>,
-    pub active_dispatch_id: Option<String>,
     pub model: Option<String>,
     pub tokens: i64,
     pub cwd: Option<String>,
@@ -19,12 +18,11 @@ pub struct DispatchedSessionSnapshot {
     pub avatar_emoji: Option<String>,
     pub channel_id: Option<String>,
     pub thread_channel_id: Option<String>,
-    pub dispatch_thread_id: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SessionListingMode {
-    Dispatched,
+    Working,
     IncludeMerged,
     Live,
 }
@@ -34,9 +32,8 @@ pub async fn list_dispatched_session_snapshots_pg(
     mode: SessionListingMode,
 ) -> Result<Vec<DispatchedSessionSnapshot>, String> {
     let filter = match mode {
-        SessionListingMode::Dispatched => " WHERE s.active_dispatch_id IS NOT NULL",
         SessionListingMode::IncludeMerged => "",
-        SessionListingMode::Live => {
+        SessionListingMode::Working | SessionListingMode::Live => {
             " WHERE COALESCE(LOWER(BTRIM(s.status)), '') NOT IN ('aborted', 'disconnected')"
         }
     };
@@ -48,7 +45,6 @@ pub async fn list_dispatched_session_snapshots_pg(
             s.agent_id,
             s.provider,
             s.status,
-            s.active_dispatch_id,
             s.model,
             s.tokens,
             s.cwd,
@@ -57,11 +53,9 @@ pub async fn list_dispatched_session_snapshots_pg(
             a.sprite_number,
             a.avatar_emoji,
             s.channel_id,
-            s.thread_channel_id,
-            td.thread_id AS dispatch_thread_id
+            s.thread_channel_id
          FROM sessions s
-         LEFT JOIN agents a ON s.agent_id = a.id
-         LEFT JOIN task_dispatches td ON td.id = s.active_dispatch_id",
+         LEFT JOIN agents a ON s.agent_id = a.id",
     );
 
     let rows = query

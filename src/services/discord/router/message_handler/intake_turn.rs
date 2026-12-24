@@ -1,4 +1,3 @@
-use super::super::super::queue_marker;
 use super::super::super::turn_view_reconciler::note_intake_turn_started_current_with_attempt as tv_start_current_with_attempt;
 use super::provider_dispatch::producer_panic;
 use super::*;
@@ -648,34 +647,6 @@ pub(super) async fn handle_text_message(
         )
         .await;
 
-        let queued_placeholder_handoff = if started {
-            shared
-                .remove_queued_placeholder(channel_id, user_msg_id)
-                .await
-        } else {
-            None
-        };
-
-        if queued_placeholder_handoff.is_some() && !turn_kind.is_background_trigger() {
-            for emoji in crate::services::discord::queue_reactions::QUEUE_PENDING_REACTION_EMOJIS {
-                queue_marker::note_removed_current(
-                    shared,
-                    http,
-                    channel_id,
-                    user_msg_id,
-                    emoji,
-                    "dequeue_head_queue_marker_clear",
-                )
-                .await;
-            }
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] 📭 DEQUEUE: cleared queue-pending reaction(s) on promoted message (channel {}, msg {})",
-                channel_id,
-                user_msg_id
-            );
-        }
-
         // A refused claim owns no start attempt; publish only its durable queue view.
         if !started {
             super::super::intake_dispatch::hand_back_race_lost(
@@ -719,7 +690,6 @@ pub(super) async fn handle_text_message(
             &provider,
             channel_id,
             busy_followup_retry_user_msg_id,
-            queued_placeholder_handoff,
         )
         .await;
         #[cfg(unix)]
@@ -730,14 +700,6 @@ pub(super) async fn handle_text_message(
         let recorded_selected = recorded_candidate.is_some();
         #[cfg(not(unix))]
         let recorded_selected = false;
-        if let Some(existing) = queued_placeholder_handoff {
-            let disposition =
-                queued_card_gate::release_or_rekey(shared, channel_id, existing, &[user_msg_id])
-                    .await;
-            if let QueuedCardDisposition::Released(teardown) = disposition {
-                let _ = queued_card_gate::teardown_delete(http, shared, teardown).await;
-            }
-        }
         let prepared_prompt = retry_prompt::prepare(shared, &provider, channel_id, retry_prompt_context).await;
         let reply_context = prepared_prompt.rendered.clone();
 
@@ -781,7 +743,6 @@ pub(super) async fn handle_text_message(
             // #4658: intake (live user) turns are never scheduled-snapshot turns.
             false,
             dispatch_profile,
-            None,
             codex_fallback || agy_resume.is_some(),
         )
         .await;
@@ -1014,7 +975,6 @@ pub(super) async fn handle_text_message(
             channel_id,
             &turn_id,
             adk_session_key.as_deref(),
-            None,
             ((&selected_strategy, &cancel_token), &turn_host, &provider, tmux_session_name.as_deref()),
         )
         .await;

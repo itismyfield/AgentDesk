@@ -102,15 +102,6 @@ fn load_report(path: &Path) -> Result<Option<RestartCompletionReport>, String> {
     Ok(None)
 }
 #[cfg(test)]
-pub(crate) fn announce_restart(
-    context: &RestartReportContext,
-) -> Result<RestartAttempt, RestartReportError> {
-    announce_restart_in_root(
-        &restart_reports_root().ok_or_else(|| "restart report unavailable".to_string())?,
-        context,
-    )
-}
-#[cfg(test)]
 pub(super) fn prepare_restart_handoff_in_root(
     reports: &Path,
     runtime: &Path,

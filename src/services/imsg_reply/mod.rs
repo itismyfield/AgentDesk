@@ -1,5 +1,3 @@
-//! iMessage reply contracts layered over durable origin admission.
-
 pub mod admission;
 pub mod agy_input;
 pub mod audit_receipts;
@@ -16,20 +14,16 @@ use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 
 pub use admission::{AdmissionInput, AdmissionResponse};
 
-/// The delivery error when a GUID could not be bound before an effect; nothing was delivered.
 pub const UNBOUND: &str = "reply_unbound";
 
-/// Marks a started turn's metadata as the admitted GUID's own, so its prompt carries the contract.
 const STARTED_MARK: &str = "reply_contract";
 
-/// An admitted iMessage being delivered; each delivery binds the GUID before its own effect.
 #[derive(Clone)]
 pub struct ReplyObligation {
     pool: PgPool,
     origin_id: String,
 }
 
-/// Only one committed row counts; a storage error reads as unbound.
 fn committed(result: Result<bool, sqlx::Error>, step: &str) -> bool {
     result.unwrap_or_else(|error| {
         tracing::warn!(%error, step, "iMessage reply binding not committed");
@@ -73,7 +67,6 @@ impl ReplyObligation {
         Self { pool, origin_id }
     }
 
-    /// The text a busy pane receives: the contract, then the person's text unchanged.
     pub fn frame(&self, text: &str) -> String {
         prepend_contract(&self.origin_id, text)
     }
@@ -115,7 +108,6 @@ fn started_contract(source: Option<&str>, metadata: Option<&Value>) -> Option<St
     human.get("origin_id")?.as_str().map(render_contract)
 }
 
-/// A started turn's reply context, led by the contract when its delivery marked the metadata.
 pub fn with_started_contract(
     reply: Option<String>,
     source: Option<&str>,
@@ -139,7 +131,6 @@ pub fn parse_enabled(raw: Option<&str>) -> bool {
     crate::utils::parse_env_flag_for_test("ADK_IMSG_OBLIGATIONS", raw, false)
 }
 
-/// Cache the kill switch once so activation requires a process restart.
 pub fn is_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(enabled_from_env)
@@ -149,7 +140,6 @@ pub fn enabled_for_source(enabled: bool, source: &str) -> bool {
     enabled && source.trim() == "imessage"
 }
 
-/// The iMessage route retains its reply binding and original admission source.
 pub async fn deliver_once<A, AF, D, DF, S>(
     pool: &PgPool,
     input: &AdmissionInput<'_>,

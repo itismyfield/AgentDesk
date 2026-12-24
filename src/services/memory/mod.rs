@@ -51,7 +51,6 @@ pub struct CaptureRequest {
     pub role_id: String,
     pub channel_id: u64,
     pub session_id: String,
-    pub dispatch_id: Option<String>,
     pub user_text: String,
     pub assistant_text: String,
 }

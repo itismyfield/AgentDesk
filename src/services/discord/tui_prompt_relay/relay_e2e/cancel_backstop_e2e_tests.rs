@@ -95,13 +95,12 @@ fn a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it() {
             .register("claude".to_string(), shared.clone())
             .await;
         h.health_registry = Some(registry);
-        let cards = discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
+        discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
             &h.ctx.http,
             &shared,
             &CLAUDE,
         )
         .await;
-        assert!(cards.is_empty(), "the restored queue has no stale cards");
         let (kicked, resume) = install_owner_race_pause(h.channel_id, "kickoff_before_take");
         discord::runtime_bootstrap::complete_active_reconcile(&shared).await;
         discord::spawn_turn_completion_idle_queue_listener(shared.clone(), CLAUDE);

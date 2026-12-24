@@ -948,3 +948,5 @@ prefixLease∈{0,1}은 caller의 기존 scoped actor 소유 유무다. 영속 fl
 `NativePreparationClearOwner*` / `ClearReadOnly*`는 공통 Clear 조합을,
 `NativePreparationClearRoute*`는 actor의 앞선 precheck를 별도로 모델링한다.
 RouteBefore는 삭제 전 반례이며 RouteFixed가 mac-0659에서 승인한 production 순서다.
+
+<!-- doc-path-refs: removed src/services/discord/queue_io/auto_queue_eligibility.rs -->

@@ -5,7 +5,6 @@ use super::{
     SessionIdentityConflictKind, conflict, database_error, preserve_alias, retired_revival_fence,
 };
 use crate::db::dispatched_sessions::HookSessionUpsert;
-use crate::db::session_status::is_terminal_status;
 
 pub(super) async fn update_existing(
     tx: &mut Transaction<'_, Postgres>,
@@ -14,20 +13,12 @@ pub(super) async fn update_existing(
     identity: Option<CanonicalSessionIdentity<'_>>,
     alias_nonce: Option<&str>,
 ) -> Result<(HookSessionUpsertOutcome, i64), HookSessionUpsertError> {
-    let (applied, stale_dispatch) =
-        update_target(tx, target.id, params, identity, alias_nonce).await?;
-    let session_key = if stale_dispatch {
-        target.session_key
-    } else {
-        preserve_alias(tx, params.session_key, target.id).await?;
-        target.session_key
-    };
+    update_target(tx, target.id, params, identity, alias_nonce).await?;
+    preserve_alias(tx, params.session_key, target.id).await?;
     Ok((
         HookSessionUpsertOutcome {
             inserted: false,
-            session_key,
-            applied,
-            stale_dispatch,
+            session_key: target.session_key,
         },
         target.id,
     ))
@@ -46,45 +37,10 @@ async fn update_target(
     params: &HookSessionUpsert<'_>,
     identity: Option<CanonicalSessionIdentity<'_>>,
     expected_terminal_nonce: Option<&str>,
-) -> Result<(bool, bool), HookSessionUpsertError> {
-    // Under the identity resolver's row lock, check both fences and occupancy for `awaiting_bg`.
-    // A stale dispatch skips the entire locked update, including status and heartbeat.
+) -> Result<(), HookSessionUpsertError> {
     let terminal_actor_fenced = expected_terminal_nonce.is_some();
-    let release = is_terminal_status(params.status);
-    let (fence_matches, stale_reason, current_dispatch_id, card_id, applied): (
-        bool,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        bool,
-    ) = sqlx::query_as(concat!(
-        "WITH target AS (
-            SELECT active_dispatch_id,
-                   (NOT $19 OR active_turn_nonce IS NOT DISTINCT FROM $20)
-                   AND ",
-        retired_revival_fence!(),
-        " AS fence_matches
-            FROM sessions WHERE id = $1
-         ), report AS (
-            SELECT target.*, reported.kanban_card_id,
-                   CASE
-                     WHEN active_dispatch_id IS NULL OR active_dispatch_id !~ '[^[:space:]]'
-                       OR active_dispatch_id = $9 THEN NULL
-                     WHEN $9 IS NULL AND (NOT $21 OR $19) THEN NULL
-                     WHEN $21 THEN 'stale_release'
-                     WHEN reported.kanban_card_id IS NULL
-                       OR linked.kanban_card_id IS NULL THEN 'unknown_card'
-                     WHEN reported.kanban_card_id <> linked.kanban_card_id THEN 'different_card'
-                     WHEN reported.created_at IS NULL
-                       OR linked.created_at IS NULL THEN 'unknown_creation_time'
-                     WHEN reported.created_at <= linked.created_at THEN 'not_newer'
-                   END AS stale_reason
-            FROM target
-            LEFT JOIN task_dispatches reported ON reported.id = $9
-            LEFT JOIN task_dispatches linked ON linked.id = target.active_dispatch_id
-                                              AND $9 IS NOT NULL AND NOT $21
-         ), updated AS (
-         UPDATE sessions SET
+    let updated = sqlx::query(concat!(
+        "UPDATE sessions SET
             status = CASE
               WHEN lower($2) = 'awaiting_bg'
                AND COALESCE(active_children, 0) = 0
@@ -103,34 +59,29 @@ async fn update_target(
             tokens = CASE WHEN $7 IS NOT NULL THEN $7 ELSE tokens END,
             tokens_updated_at = CASE WHEN $7 IS NOT NULL THEN NOW() ELSE tokens_updated_at END,
             cwd = COALESCE($8, cwd),
-            active_dispatch_id = CASE
-              WHEN $21 THEN NULL
-              ELSE COALESCE($9, active_dispatch_id)
-            END,
-            agent_id = COALESCE(NULLIF(BTRIM($10), ''), NULLIF(BTRIM(agent_id), '')),
-            thread_channel_id = COALESCE($11, thread_channel_id),
-            channel_id = COALESCE($12, channel_id),
-            identity_kind = COALESCE($13, identity_kind),
-            discord_token_hash = COALESCE($14, discord_token_hash),
-            claude_session_id = COALESCE($15, claude_session_id),
+            agent_id = COALESCE(NULLIF(BTRIM($9), ''), NULLIF(BTRIM(agent_id), '')),
+            thread_channel_id = COALESCE($10, thread_channel_id),
+            channel_id = COALESCE($11, channel_id),
+            identity_kind = COALESCE($12, identity_kind),
+            discord_token_hash = COALESCE($13, discord_token_hash),
+            claude_session_id = COALESCE($14, claude_session_id),
             claude_session_id_recorded_at = CASE
-              WHEN $15 IS NULL THEN claude_session_id_recorded_at
-              WHEN claude_session_id IS DISTINCT FROM $15 THEN NOW()
+              WHEN $14 IS NULL THEN claude_session_id_recorded_at
+              WHEN claude_session_id IS DISTINCT FROM $14 THEN NOW()
               ELSE COALESCE(claude_session_id_recorded_at, NOW())
             END,
-            raw_provider_session_id = COALESCE($16, raw_provider_session_id),
-            active_turn_nonce = COALESCE($17, active_turn_nonce),
+            raw_provider_session_id = COALESCE($15, raw_provider_session_id),
+            active_turn_nonce = COALESCE($16, active_turn_nonce),
             dispatched_origin_turn_nonce = CASE
-              WHEN $17 IS NULL THEN dispatched_origin_turn_nonce
-              WHEN $18 THEN $17
+              WHEN $16 IS NULL THEN dispatched_origin_turn_nonce
+              WHEN $17 THEN $16
               ELSE NULL
             END,
             last_heartbeat = NOW()
-         WHERE id = $1 AND (SELECT fence_matches AND stale_reason IS NULL FROM report)
-         RETURNING id
-         )
-         SELECT fence_matches, stale_reason, active_dispatch_id, kanban_card_id,
-                EXISTS (SELECT 1 FROM updated) FROM report"
+         WHERE id = $1
+           AND (NOT $18 OR active_turn_nonce IS NOT DISTINCT FROM $19)
+           AND ",
+        retired_revival_fence!(),
     ))
     .bind(session_id)
     .bind(params.status)
@@ -140,7 +91,6 @@ async fn update_target(
     .bind(params.model)
     .bind(params.tokens)
     .bind(params.cwd)
-    .bind(params.active_dispatch_id)
     .bind(params.agent_id)
     .bind(params.thread_channel_id)
     .bind(params.channel_id)
@@ -152,22 +102,11 @@ async fn update_target(
     .bind(params.dispatched_origin)
     .bind(terminal_actor_fenced)
     .bind(expected_terminal_nonce)
-    .bind(release)
-    .fetch_one(&mut **tx)
+    .execute(&mut **tx)
     .await
     .map_err(database_error)?;
-    let stale_dispatch = stale_reason.is_some();
-    if !applied && terminal_actor_fenced && (!fence_matches || !stale_dispatch) {
+    if updated.rows_affected() == 0 && terminal_actor_fenced {
         return Err(actor_state_changed());
     }
-    if let Some(reason) = stale_reason.as_deref() {
-        tracing::info!(
-            dispatch_id = params.active_dispatch_id,
-            card_id = card_id.as_deref().unwrap_or_default(),
-            current_dispatch_id = current_dispatch_id.as_deref(),
-            reason,
-            "discarded stale session webhook dispatch report"
-        );
-    }
-    Ok((applied, stale_dispatch))
+    Ok(())
 }

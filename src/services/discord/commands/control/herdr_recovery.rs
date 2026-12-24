@@ -238,7 +238,7 @@ async fn discard_waiting(
     )
     .await;
     match discarded {
-        Ok(mut cleared) => {
+        Ok(cleared) => {
             super::super::super::queue_io::clear_discarded_early(
                 shared,
                 channel,

@@ -5,10 +5,6 @@ use crate::services::discord::queue_io::transport::IntakeDeps;
 use crate::services::discord::shared_state::{PortFuture, QueuedAdmission, QueuedRun};
 
 #[cfg(any(test, feature = "test-support"))]
-#[path = "cancel_backstop_race_support_tests.rs"]
-pub mod cancel_backstop_test_support;
-
-#[cfg(any(test, feature = "test-support"))]
 #[path = "owner_race_hook_test_support.rs"]
 mod owner_race_hook_test_support;
 #[cfg(any(test, feature = "test-support"))]
@@ -17,33 +13,13 @@ pub use owner_race_hook_test_support::{
     pause_before_take,
 };
 
-/// The authority one kickoff runs with: the idle start, or only the busy-TUI paste of the first
-/// ready input, named by the automatic entry point that asked for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum KickoffLane {
-    Idle,
-    QueuedOnly(&'static str),
-}
-
 pub async fn kickoff_idle_queue_channel(
     deps: &IntakeDeps<'_>,
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> IdleQueueKickoffChannelOutcome {
-    kickoff_queue_channel(deps, provider, channel_id, KickoffLane::Idle).await
-}
-
-pub(in crate::services::discord) async fn kickoff_queue_channel(
-    deps: &IntakeDeps<'_>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    lane: KickoffLane,
-) -> IdleQueueKickoffChannelOutcome {
     // Boxed so the futures of callers that await a kickoff stay small.
-    Box::pin(kickoff_queue_channel_inner(
-        deps, provider, channel_id, lane,
-    ))
-    .await
+    Box::pin(kickoff_idle_queue_channel_inner(deps, provider, channel_id)).await
 }
 
 pub async fn leave_queue_idle(
@@ -103,11 +79,10 @@ pub async fn leave_queue_idle(
     );
 }
 
-async fn kickoff_queue_channel_inner(
+async fn kickoff_idle_queue_channel_inner(
     deps: &IntakeDeps<'_>,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    lane: KickoffLane,
 ) -> IdleQueueKickoffChannelOutcome {
     use crate::services::tui_o::cutover::intake_route;
     let shared = deps.shared;
@@ -129,7 +104,7 @@ async fn kickoff_queue_channel_inner(
     let pool = shared.pg_pool.as_ref();
     queue_io::decision_drain::queued::settle_started(pool, channel_id.get()).await;
     let settings_snapshot = shared.settings.read().await.clone();
-    let thread_parent = match session_runtime::validate_queued_channel_routing(
+    match session_runtime::validate_queued_channel_routing(
         deps.http,
         provider,
         &settings_snapshot,
@@ -137,7 +112,7 @@ async fn kickoff_queue_channel_inner(
     )
     .await
     {
-        Ok(Ok(parent)) => parent,
+        Ok(Ok(_)) => {}
         Ok(Err(reason)) => {
             tracing::info!(%channel_id, %reason, "queue routing policy held input");
             return IdleQueueKickoffChannelOutcome::default();
@@ -145,21 +120,12 @@ async fn kickoff_queue_channel_inner(
         Err(error) => {
             tracing::warn!(%channel_id, %error, "queue route unavailable, preserving input");
             let snapshot = mailbox_snapshot(shared, channel_id).await;
-            let input = match lane {
-                KickoffLane::Idle => snapshot.pending_user_dispatch.or_else(|| {
-                    snapshot
-                        .intervention_queue
-                        .first()
-                        .map(|item| item.message_id)
-                }),
-                KickoffLane::QueuedOnly(_) => {
-                    use queue_io::auto_queue_eligibility::{QueuedReach, queued_reach};
-                    match queued_reach(shared, provider, channel_id, &snapshot) {
-                        QueuedReach::Ready(input) => Some(input),
-                        QueuedReach::Wait | QueuedReach::NoCandidate => None,
-                    }
-                }
-            };
+            let input = snapshot.pending_user_dispatch.or_else(|| {
+                snapshot
+                    .intervention_queue
+                    .first()
+                    .map(|item| item.message_id)
+            });
             if let Some(input) = input {
                 (shared.router_ports.watch_queued_parent)(
                     shared,
@@ -170,29 +136,10 @@ async fn kickoff_queue_channel_inner(
             }
             return IdleQueueKickoffChannelOutcome::default();
         }
-    };
+    }
 
-    let queued_gate = Some(
-        shared.router_ports.queued_head_inject_covers as fn(ChannelId, Option<ChannelId>) -> bool,
-    );
-    let trigger = match lane {
-        KickoffLane::Idle => "idle_kickoff",
-        KickoffLane::QueuedOnly(reason) => reason,
-    };
-    let held = queue_io::queued_head_inject::try_busy(
-        deps,
-        provider,
-        channel_id,
-        Some(thread_parent),
-        queued_gate,
-        trigger,
-    )
-    .await;
-    // The queued-only lane ends here whatever the paste answered: it never owns an idle start.
-    if held
-        || lane != KickoffLane::Idle
-        || (intake_route::local_writer_starting(provider.as_str(), channel_id.get())
-            && !intake_route::accepts_queued_input(provider.as_str(), channel_id.get()).await)
+    if intake_route::local_writer_starting(provider.as_str(), channel_id.get())
+        && !intake_route::accepts_queued_input(provider.as_str(), channel_id.get()).await
     {
         return IdleQueueKickoffChannelOutcome::default();
     }
@@ -207,9 +154,6 @@ async fn kickoff_queue_channel_inner(
     if queue_dispatch::canary_workspace::parked(shared, provider, channel_id).await {
         return IdleQueueKickoffChannelOutcome::default();
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    let _cancel_backstop_race = cancel_backstop_test_support::pause(channel_id).await;
 
     #[cfg(any(test, feature = "test-support"))]
     owner_race_pause(channel_id, "kickoff_before_take").await;
@@ -249,17 +193,6 @@ async fn kickoff_queue_channel_inner(
             &source_message_generations,
         )
         .await;
-
-        let drained_cards = gateway::drain_merged_queued_placeholders(
-            shared,
-            channel_id,
-            intervention.message_id,
-            &intervention.source_message_ids,
-        )
-        .await;
-        for teardown in drained_cards {
-            let _ = queued_card_gate::teardown_delete(deps.http, shared, teardown).await;
-        }
     });
     let admission = QueuedAdmission {
         provider: provider.clone(),
@@ -400,18 +333,11 @@ pub async fn kickoff_idle_queues_with_deps(
     let shared = deps.shared;
     // Collect channels with queued items that are idle (no active turn). Dequeue only
     // after the routing guard passes so a rejected channel stays preserved on disk/in memory.
-    // A busy channel whose first ready input may be pasted joins on the queued-only lane.
     let mailbox_snapshots = shared.mailboxes.snapshot_all().await;
-    let mut channels_to_kick: Vec<(ChannelId, KickoffLane)> = Vec::new();
+    let mut channels_to_kick: Vec<ChannelId> = Vec::new();
     for (channel_id, snapshot) in mailbox_snapshots {
         if idle_queue_channel_has_kickable_backlog(shared, provider, channel_id, &snapshot).await {
-            channels_to_kick.push((channel_id, KickoffLane::Idle));
-            continue;
-        }
-        use queue_io::auto_queue_eligibility::{QueuedReach, queued_reach};
-        let reason = "full_reconcile_queued_head";
-        if let QueuedReach::Ready(_) = queued_reach(shared, provider, channel_id, &snapshot) {
-            channels_to_kick.push((channel_id, KickoffLane::QueuedOnly(reason)));
+            channels_to_kick.push(channel_id);
         }
     }
 
@@ -426,8 +352,8 @@ pub async fn kickoff_idle_queues_with_deps(
     );
 
     let mut started_count = 0usize;
-    for (channel_id, lane) in channels_to_kick {
-        let outcome = kickoff_queue_channel(deps, provider, channel_id, lane).await;
+    for channel_id in channels_to_kick {
+        let outcome = kickoff_idle_queue_channel(deps, provider, channel_id).await;
         if outcome.started {
             started_count += 1;
         }

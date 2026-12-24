@@ -102,7 +102,6 @@ pub async fn set_for_channel_pg(
                 model: None,
                 tokens: None,
                 cwd: None,
-                active_dispatch_id: None,
                 thread_channel_id: None,
                 channel_id: Some(identity.channel_id),
                 claude_session_id: None,

@@ -28,11 +28,11 @@ MISS = (ValueError, KeyError, TypeError, AttributeError, OSError, BadZipFile,
 COMMON_JOBS = {"Rust tests build and plan", "Rust tests evidence", "fake_e2e / Fake Discord and Herdr"}
 SCRIPT_SUFFIXES = tuple("" if job == "scripts" else f" ({shard})" for job, shard in nextest.nextest_required.SCRIPT_JOBS.items())
 PR_JOBS = COMMON_JOBS | {
-    "Rust tests base comparison", "Non-lib tests", "Lint runner", "CI required",
+    "Rust tests base comparison", "Lint runner", "CI required",
     *(f"Script checks runner{suffix}" for suffix in SCRIPT_SUFFIXES),
 }
 MAIN_JOBS = COMMON_JOBS | {
-    "Main non-lib tests", "Main lint and non-lib tests",
+    "Main lint",
     *(f"Main script checks{suffix}" for suffix in SCRIPT_SUFFIXES),
 }
 

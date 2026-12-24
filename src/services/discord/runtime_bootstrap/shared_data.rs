@@ -83,29 +83,6 @@ pub(super) fn run_bot_build_shared_data(
         settings,
         api_timestamps,
         tmux_relay_coords,
-        // #3038 S4: wrapped verbatim at the first-member position
-        // (evaluation-order preserved).
-        ui: PlaceholderState {
-            placeholder_controller: Arc::new(
-                crate::services::discord::placeholder_controller::PlaceholderController::default(),
-            ),
-        },
-        // #3038 S1: wrapped verbatim at the first-member position (evaluation-order preserved).
-        queued: QueuedPlaceholderState {
-            queued_placeholders: dashmap::DashMap::new(),
-            queue_exit_placeholder_clears: crate::services::discord::queued_placeholders_store::load_queue_exit_placeholder_clears(provider, &token_hash).into_iter().collect(),
-            queued_placeholders_persist_locks: dashmap::DashMap::new(),
-        },
-        // #3038 S3: wrapped at the first-member position with member
-        // expressions byte-identical. The three trailing members
-        // (`global_finalizing` / `shutdown_remaining` / `shutdown_counted`)
-        // move textually above the TurnFinalizer spawn
-        // calls, but all three are side-effect-free initializers (parameter
-        // move, `Arc::clone`, const constructor), so the relative order of
-        // every side-effecting initializer
-        // (`load_queue_exit_placeholder_clears` ↔ `process_generation` ↔
-        // `Instant::now` ↔ `TurnFinalizer::spawn` ↔ `broadcast::channel`) is
-        // preserved.
         restart: RestartLifecycle {
             timer_woken: Default::default(),
             channel_recovery: Default::default(),

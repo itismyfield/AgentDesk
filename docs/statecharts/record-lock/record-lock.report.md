@@ -2,6 +2,7 @@
 
 <!-- doc-path-refs: removed src/services/discord/outbound/completed_turn_ledger/o_pending.rs src/services/discord/outbound/delivery_record.rs src/services/discord/outbound/delivery_record/owner_context.rs src/services/discord/outbound/delivery_record/store.rs -->
 <!-- doc-path-refs: removed src/services/discord/outbound/delivery_record/frontier.rs src/services/discord/terminal_delivery_custody.rs -->
+<!-- doc-path-refs: removed src/services/discord/health/reachability/ledger.rs -->
 
 기준 커밋은 `de266a1f3971fbca2eeeb67e57e383f1b5a873a6`이다. 전이 좌표는 이번 변경의
 [`record_lock.rs`](../../../src/services/discord/runtime_store/record_lock.rs) blob

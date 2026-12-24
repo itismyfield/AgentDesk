@@ -831,26 +831,3 @@ async fn cancellation_restores_admission_health_and_consumed_barrier_slot() {
         "a new request consumes exactly one restored barrier slot"
     );
 }
-
-#[test]
-fn t4_retry_interval_parse_contract() {
-    for raw in [
-        None,
-        Some(""),
-        Some("abc"),
-        Some("-5"),
-        Some("99999999999999999999"),
-    ] {
-        assert_eq!(
-            queue_exit_clear_retry_interval_from(raw),
-            Some(std::time::Duration::from_secs(600))
-        );
-    }
-    assert_eq!(queue_exit_clear_retry_interval_from(Some("0")), None);
-    for (raw, seconds) in [("1", 30), ("29", 30), ("30", 30), ("31", 31), ("600", 600)] {
-        assert_eq!(
-            queue_exit_clear_retry_interval_from(Some(raw)),
-            Some(std::time::Duration::from_secs(seconds))
-        );
-    }
-}

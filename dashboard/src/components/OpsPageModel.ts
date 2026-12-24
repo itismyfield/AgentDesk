@@ -103,8 +103,6 @@ export function describeDegradedReason(reason: string, isKo: boolean): string {
   }
   if (reason === "db_unavailable") return tr("데이터베이스 연결 안 됨", "Database unavailable");
   if (reason === "no_providers_registered") return tr("등록된 프로바이더 없음", "No providers registered");
-  const relay = reason.match(/^relay_verdict_unknown_([a-z]+)_\d+$/);
-  if (relay) return tr(`${relay[1]} 응답 전달 확인 안 됨`, `${relay[1]} relay delivery unconfirmed`);
   if (reason.startsWith("tui_o:boundary_pending")) return tr("TUI 출력 마무리 대기", "TUI output waiting to finish");
   if (reason.startsWith("tui_o:unresolved")) return tr("TUI 출력 확인 필요", "TUI output unresolved");
   if (reason.startsWith("tui_o:cleanup_retired")) return tr("끝난 TUI 출력 정리 대기", "Retired TUI output awaiting cleanup");

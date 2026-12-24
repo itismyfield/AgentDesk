@@ -48,6 +48,14 @@ jobs:
       - uses: ./.github/actions/ensure-swap
       - name: Prepare fake E2E binaries
         run: bash scripts/ci/prepare-fake-e2e.sh
+      - name: Non-lib tests and doctests
+        shell: bash
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres
+          cargo test --doc ClaudeBinary
       - name: Upload fake E2E agentdesk binary
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

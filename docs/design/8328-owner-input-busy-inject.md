@@ -766,3 +766,5 @@ S2 = Codex 항상 Tab + 채널 lease·slot 공유 표. S1 착지 뒤 별도 설�
 
 
 <!-- doc-path-refs: removed routines/agent_executor/owner_input.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject/herdr.rs -->

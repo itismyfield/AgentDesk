@@ -28,7 +28,6 @@ src/services/discord/inject_disposition_tests.rs
 src/services/discord/model_catalog/bounded_cache_file.rs
 src/services/discord/queue_io/input_owner/drive_tests.rs
 src/services/discord/queue_io/ledger_settlement_tests.rs
-src/services/discord/queue_io/queued_head_inject_tests.rs
 src/services/discord/router/intake_dispatch/queued/transition_busy_tests.rs
 src/services/discord/router/message_handler/provider_dispatch_codex_herdr_tests.rs
 src/services/discord/router/message_handler/provider_dispatch_herdr_tests.rs
@@ -71,7 +70,6 @@ src/services/tui_o/writer/host_first_init_tests.rs
 src/services/tui_prompt_dedupe/binding_context.rs
 src/services/tui_prompt_dedupe/runtime_binding/adopt_skip.rs
 src/services/tui_prompt_dedupe/runtime_binding/codex_verified/provenance/admission_tests.rs
-src/services/turn_orchestrator/injected_inputs_tests.rs
 src/services/turn_orchestrator/mailbox_unreachable_tests/health_barrier_tests.rs
 src/services/turn_summary_line/quota_tests.rs
 src/test_env_panic_probe.rs

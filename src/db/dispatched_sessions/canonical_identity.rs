@@ -23,7 +23,7 @@ macro_rules! retired_revival_fence {
         concat!(
             "NOT (lower($2) = 'turn_active' AND ",
             $crate::db::dispatched_session_canonical_identity::retired_inactive_row!(),
-            " AND ($17::TEXT IS NULL OR $17 IS NOT DISTINCT FROM active_turn_nonce))"
+            " AND ($16::TEXT IS NULL OR $16 IS NOT DISTINCT FROM active_turn_nonce))"
         )
     };
 }
@@ -136,10 +136,6 @@ impl HookSessionUpsertError {
 pub struct HookSessionUpsertOutcome {
     pub inserted: bool,
     pub session_key: String,
-    /// False when an existing row's update was skipped by its `WHERE` fence (no row change).
-    pub applied: bool,
-    /// True when an incoming dispatch failed the ordering check on the locked row.
-    pub stale_dispatch: bool,
 }
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -578,7 +574,6 @@ async fn load_unique_legacy_candidate(
     let mut query = sqlx::QueryBuilder::<Postgres>::new(concat!(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id,
                 (lower(COALESCE(status, '')) NOT IN ('disconnected', 'aborted')
-                 OR active_dispatch_id IS NOT NULL
                  OR raw_provider_session_id IS NOT NULL
                  OR claude_session_id IS NOT NULL) AS operational
          FROM sessions
@@ -771,16 +766,16 @@ async fn insert_target(
     let inserted = sqlx::query_scalar::<_, i64>(
         "INSERT INTO sessions (
             session_key, instance_id, agent_id, provider, status, session_info,
-            model, tokens, tokens_updated_at, cwd, active_dispatch_id,
+            model, tokens, tokens_updated_at, cwd,
             thread_channel_id, channel_id, identity_kind, discord_token_hash,
             claude_session_id, raw_provider_session_id, active_turn_nonce,
             dispatched_origin_turn_nonce, claude_session_id_recorded_at, last_heartbeat
          ) VALUES (
             $1, $2, $3, $4, $5, $6, $7, COALESCE($8, 0),
             CASE WHEN $8 IS NOT NULL THEN NOW() ELSE NULL END,
-            $9, $10, $11, $12, $13, $14, $15, $16, $17,
-            CASE WHEN $18 THEN $17 ELSE NULL END,
-            CASE WHEN NULLIF(BTRIM($15), '') IS NOT NULL THEN NOW() ELSE NULL END,
+            $9, $10, $11, $12, $13, $14, $15, $16,
+            CASE WHEN $17 THEN $16 ELSE NULL END,
+            CASE WHEN NULLIF(BTRIM($14), '') IS NOT NULL THEN NOW() ELSE NULL END,
             NOW()
          )
          RETURNING id",
@@ -794,11 +789,6 @@ async fn insert_target(
     .bind(params.model)
     .bind(params.tokens)
     .bind(params.cwd)
-    .bind(
-        params
-            .active_dispatch_id
-            .filter(|_| super::session_status::is_live_status(params.status)),
-    )
     .bind(params.thread_channel_id)
     .bind(params.channel_id)
     .bind(identity.map(|value| value.kind.as_str()))
@@ -816,8 +806,6 @@ async fn insert_target(
         HookSessionUpsertOutcome {
             inserted: true,
             session_key: params.session_key.to_string(),
-            applied: true,
-            stale_dispatch: false,
         },
         inserted,
     ))

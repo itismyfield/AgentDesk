@@ -827,7 +827,6 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
                WHERE provider='antigravity' AND identity_kind='discord_channel'
                  AND discord_token_hash=$1 AND channel_id=$2 AND instance_id=$3
                  AND hosted_execution=$4 AND raw_provider_session_id=$5
-                 AND active_dispatch_id IS NULL
                  AND (active_turn_nonce IS NULL OR active_turn_nonce=$6 OR status IN ('idle','disconnected'))",
         )
         .bind(&owner.discord_token_hash).bind(&owner.channel_id).bind(&owner.owner_node)
@@ -848,7 +847,6 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
                WHERE provider='antigravity' AND identity_kind='discord_channel'
                  AND discord_token_hash=$2 AND channel_id=$3 AND instance_id=$4
                  AND hosted_execution=$5 AND (raw_provider_session_id IS NOT DISTINCT FROM $6 OR raw_provider_session_id=$1)
-                 AND active_dispatch_id IS NULL
                  AND (active_turn_nonce IS NULL OR active_turn_nonce=$7 OR status IN ('idle','disconnected'))",
         )
         .bind(session).bind(&owner.discord_token_hash).bind(&owner.channel_id).bind(&owner.owner_node)
@@ -871,7 +869,7 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
                WHERE provider='antigravity' AND identity_kind='discord_channel'
                  AND discord_token_hash=$1 AND channel_id=$2 AND instance_id=$3
                  AND hosted_execution=$4 AND raw_provider_session_id=$5
-                 AND active_turn_nonce=$6 AND active_dispatch_id IS NULL AND status='turn_active'",
+                 AND active_turn_nonce=$6 AND status='turn_active'",
         )
         .bind(&owner.discord_token_hash)
         .bind(&owner.channel_id)

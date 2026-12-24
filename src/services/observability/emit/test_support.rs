@@ -10,7 +10,6 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
     emit_turn_finished_with_dispatch_kind(
         "Codex",
         42,
-        Some("dispatch-finished"),
         Some("session-finished"),
         Some("turn-finished"),
         " completed ",
@@ -21,7 +20,6 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
     emit_turn_cancelled(
         Some("Codex"),
         Some(42),
-        Some("dispatch-cancelled"),
         Some("session-cancelled"),
         Some("turn-cancelled"),
         turn_lifecycle::TurnCancellationDetails::new(
@@ -40,7 +38,6 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
         InvariantViolation {
             provider: Some("Codex"),
             channel_id: Some(42),
-            dispatch_id: Some("dispatch-invariant"),
             session_key: Some("session-invariant"),
             turn_id: Some("turn-invariant"),
             invariant: "recent_ring_visibility",
@@ -64,7 +61,6 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
         provider: Some("Codex".to_string()),
         channel_id: Some("42".to_string()),
         card_id: Some("card-1".to_string()),
-        dispatch_id: Some("dispatch-quality".to_string()),
         event_type: "review_pass".to_string(),
         payload: json!({"verdict": "pass"}),
     });
@@ -91,7 +87,6 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
         .expect("turn_finished should be in recent ring");
     assert_eq!(turn_finished.provider.as_deref(), Some("codex"));
     assert_eq!(turn_finished.channel_id, Some(42));
-    assert_eq!(turn_finished.payload["dispatch_id"], "dispatch-finished");
     assert_eq!(turn_finished.payload["duration_ms"], 123);
     assert_eq!(turn_finished.payload["status"], "completed");
 
@@ -100,7 +95,6 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
         .find(|event| event.event_type == "agent_quality_event")
         .expect("agent_quality_event should be in recent ring");
     assert_eq!(quality.payload["quality_event_type"], "review_pass");
-    assert_eq!(quality.payload["dispatch_id"], "dispatch-quality");
     assert_eq!(quality.payload["source_event_id"], "turn-quality");
     assert_eq!(quality.payload["status"], "review_pass");
 }
@@ -112,7 +106,6 @@ pub fn invariant_severity_routes_to_exact_log_level_and_suffix_4422() {
             InvariantViolation {
                 provider: Some("Codex"),
                 channel_id: Some(44_220),
-                dispatch_id: None,
                 session_key: None,
                 turn_id: None,
                 invariant: "condition_true_must_not_emit",
@@ -127,7 +120,6 @@ pub fn invariant_severity_routes_to_exact_log_level_and_suffix_4422() {
             InvariantViolation {
                 provider: Some("Codex"),
                 channel_id: Some(44_220),
-                dispatch_id: None,
                 session_key: None,
                 turn_id: None,
                 invariant: "warn_route_4422",
@@ -142,7 +134,6 @@ pub fn invariant_severity_routes_to_exact_log_level_and_suffix_4422() {
             InvariantViolation {
                 provider: Some("Codex"),
                 channel_id: Some(44_220),
-                dispatch_id: None,
                 session_key: None,
                 turn_id: None,
                 invariant: "error_route_4422",
@@ -157,7 +148,6 @@ pub fn invariant_severity_routes_to_exact_log_level_and_suffix_4422() {
             InvariantViolation {
                 provider: Some("Codex"),
                 channel_id: Some(44_220),
-                dispatch_id: None,
                 session_key: None,
                 turn_id: None,
                 invariant: "debug_route_4422",

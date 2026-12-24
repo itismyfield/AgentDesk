@@ -8,16 +8,6 @@ use serde_json::Value;
 use super::dashboard_response::{PublicE2eCells, PublicHealthSummary, PublicTestInstance};
 use crate::services::discord::health::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
 
-fn withdrawn_relays(json: &Value, field: &str) -> Vec<String> {
-    json.get(field)
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
-}
-
 /// Applied TUI gateway restriction per provider as `<id>:<runtime_role>:<complete|incomplete>:<n>`,
 /// the role evidence readiness needs; a report of this node's state, not a copy of the config.
 fn tui_output_gateway_channels(json: &Value) -> Vec<String> {
@@ -151,8 +141,6 @@ pub(super) fn public_health_projection(json: &Value) -> PublicHealthSummary {
         dashboard_required: flag("dashboard_required"),
         degraded,
         degraded_reasons: sanitize_public_degraded_reasons(json["degraded_reasons"].clone()),
-        expired_relay_ledgers: withdrawn_relays(json, "expired_relay_ledgers"),
-        idle_unobserved_relays: withdrawn_relays(json, "idle_unobserved_relays"),
         delivery_record_rollout: json.get("delivery_record_rollout").cloned(),
         release_source: json.get("release_source").cloned(),
         intake_routing: json.get("intake_routing").cloned(),

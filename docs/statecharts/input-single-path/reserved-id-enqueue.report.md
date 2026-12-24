@@ -62,13 +62,13 @@ begin relevant test modules.
 | `discord/catch_up/recovery.rs` `recover_messages`, `discord/catch_up/o_threads.rs` `enqueue_recovered_message` | Both sweep phases replay through the catch-up API. |
 | `discord/catch_up/api.rs:95` | Replay with the classifying snapshot's claim observation. |
 | `discord/health/turn_deliver.rs:373` | Ordinary receipt through the shared adapter. |
-| `discord/queue_exit.rs:308` | Replay of the same original id for internal history recovery. |
+| `discord/queue_exit.rs` | Replay of the same original id for internal history recovery. |
 | `discord/router/intake_dispatch.rs` | Deferred live input, including absorbed sources; refusal leaves checkpoint unread. |
 | `discord/router/intake_gate/queue_effects.rs:121` | Replay of a soft intake input. |
 | `discord/router/message_handler/intake_turn/race_loss.rs:51,62` | Ordinary receipt; refusal no longer abandons the pending owner. |
 | `discord/router/message_handler/intake_turn.rs:1081` | A legacy queued claim loser hands uploads to its existing restore owner. |
 | `discord/router/intake_dispatch/queued.rs:361`, `queued/race_loss.rs:30` | Authorized owner return; reuse original and lease, then existing race-loss wake. |
-| `discord/mailbox_ops.rs:224`, `queue_io/turn_admission.rs:312` | Shared adapters preserving the refusal reason. |
+| `discord/mailbox_ops.rs:224`, `queue_io/turn_admission.rs` | Shared adapters preserving the refusal reason. |
 | `turn_orchestrator/registry_purge.rs:260,270` | Enqueue through resolved actor; retry only a closed actor. |
 | `turn_orchestrator/claim_observation.rs:214` | Send the actor Enqueue command. |
 | `turn_orchestrator.rs:2093,2100`, `claim_observation.rs:176` | Replay guard before hydrate; refuse a reserved primary or absorbed id. |
@@ -100,3 +100,5 @@ The existing catch-up known-id union (`recovery_known_ids.rs:98`), queue backsto
 wakeup/injection rather than only enqueue admission, so they are not redundant
 with the new guard. No cleanup authority, retry timer, format or Held transition
 was added or removed.
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject/catch_up_race.rs -->

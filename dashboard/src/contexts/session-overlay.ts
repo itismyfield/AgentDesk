@@ -9,7 +9,6 @@ const MUTABLE_RUNTIME_KEYS = new Set<keyof DispatchedSession>([
   "status",
   "session_info",
   "tokens",
-  "active_dispatch_id",
   "last_seen_at",
   "model",
   "provider",

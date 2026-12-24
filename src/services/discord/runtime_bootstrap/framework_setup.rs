@@ -46,9 +46,6 @@ pub(super) async fn run_bot_framework_setup(
         shared_for_migrate.clone(),
         provider_for_setup.clone(),
     );
-    super::drain_pending_queue_exit_placeholder_clears(&shared_for_migrate).await;
-    // Parking remains enabled even when the periodic retry is disabled.
-    super::spawns::run_bot_spawn_queue_exit_clear_retry(&shared_for_migrate);
     health_registry_for_setup
         .register_http(provider_for_setup.as_str().to_string(), ctx.http.clone())
         .await;
@@ -83,10 +80,6 @@ pub(super) async fn run_bot_framework_setup(
     // Background: periodic cleanup for stale Discord upload files
     super::spawns::run_bot_spawn_upload_cleanup(&provider_for_setup);
 
-    // Background: periodic GC for stale thread sessions in DB.
-    // Normal idle/disconnected thread rows expire after 1 hour,
-    // but rows still carrying an active_dispatch_id stay until the
-    // 3-hour safety TTL so warm-resume sessions keep DB ownership.
     super::spawns::run_bot_spawn_stale_session_gc(&shared_clone, &provider_for_setup);
     super::intake_delivery_sweep::spawn_intake_delivery_sweep(shared_clone.clone());
 

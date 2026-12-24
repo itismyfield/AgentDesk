@@ -4,7 +4,6 @@ mod intake_gate;
 mod intake_queue_transaction;
 pub(in crate::services::discord) mod message_handler;
 mod ports;
-use crate::services::discord::queue_reactions::queue_status_presentation;
 #[cfg(unix)]
 pub(super) use message_handler::agy_recorded_input_readiness;
 pub(in crate::services::discord) use message_handler::input_payload;
@@ -53,7 +52,3 @@ pub(super) use turn_start::reserve_headless_turn;
 pub(crate) use turn_start::{
     HeadlessTurnReservation, HeadlessTurnStartError, HeadlessTurnStartOutcome,
 };
-
-// Re-export items used across submodules
-
-pub(in crate::services::discord) use intake_gate::busy_inject::queued_head_covers as queued_head_inject_covers;

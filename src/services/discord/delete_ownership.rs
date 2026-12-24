@@ -1,14 +1,10 @@
 //! Last ownership check before a common cleanup deletes a Discord message: only a proven absence
 //! in every material permits the delete, and an unreadable material keeps the message.
-use poise::serenity_prelude::{ChannelId, MessageId};
-
-use super::SharedData;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::cutover::{CleanupReach, cleanup_reach};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::services::discord) enum OwnerSource {
-    QueuedCard,
     BoundNotice,
 }
 
@@ -22,17 +18,16 @@ pub(in crate::services::discord) enum DeleteOwnership {
 #[derive(Clone, Copy)]
 pub struct DeleteTarget<'a> {
     pub provider: &'a ProviderKind,
-    pub token_hash: &'a str,
     pub channel_id: u64,
     pub message_id: u64,
 }
 
-pub fn delete_permitted(shared: &SharedData, target: DeleteTarget<'_>, source: &str) -> bool {
+pub fn delete_permitted(target: DeleteTarget<'_>, source: &str) -> bool {
     let reach = cleanup_reach(target.channel_id);
     if reach == CleanupReach::Legacy {
         return true;
     }
-    let verdict = recheck(shared, target);
+    let verdict = recheck(target);
     if verdict == DeleteOwnership::ConfirmedAbsent {
         return true;
     }
@@ -40,39 +35,18 @@ pub fn delete_permitted(shared: &SharedData, target: DeleteTarget<'_>, source: &
     false
 }
 
-pub(in crate::services::discord) fn recheck(
-    shared: &SharedData,
-    target: DeleteTarget<'_>,
-) -> DeleteOwnership {
+pub(in crate::services::discord) fn recheck(target: DeleteTarget<'_>) -> DeleteOwnership {
     use DeleteOwnership::{ConfirmedAbsent, Owned, Unreadable};
     let DeleteTarget {
         provider,
-        token_hash,
         channel_id,
         message_id,
     } = target;
-    let (channel, message) = (ChannelId::new(channel_id), MessageId::new(message_id));
     let judged = |read: Result<bool, ()>, source| match read {
         Ok(false) => ConfirmedAbsent,
         Ok(true) => Owned(source),
         Err(()) => Unreadable(source),
     };
-    let in_memory = shared
-        .queued
-        .queued_placeholders
-        .iter()
-        .any(|entry| entry.key().0 == channel && *entry.value() == message);
-    if in_memory {
-        return Owned(OwnerSource::QueuedCard);
-    }
-    let durable = super::queued_placeholders_store::load_channel_queued_placeholders_checked(
-        provider, token_hash, channel,
-    );
-    let durable = durable.map(|cards| cards.values().any(|card| *card == message));
-    let verdict = judged(durable.map_err(drop), OwnerSource::QueuedCard);
-    if verdict != ConfirmedAbsent {
-        return verdict;
-    }
     let notice = super::busy_followup_retry_store::notice_bound_in_channel_checked(
         provider, channel_id, message_id,
     );
@@ -82,10 +56,6 @@ pub(in crate::services::discord) fn recheck(
 impl OwnerSource {
     fn outcomes(self) -> (&'static str, &'static str) {
         match self {
-            Self::QueuedCard => (
-                "skipped_owned:queued_card",
-                "skipped_unreadable:queued_card",
-            ),
             Self::BoundNotice => (
                 "skipped_owned:bound_notice",
                 "skipped_unreadable:bound_notice",
@@ -142,33 +112,8 @@ mod tests {
         std::fs::write(path, bytes).unwrap();
     }
 
-    fn json(value: impl serde::Serialize) -> Vec<u8> {
-        serde_json::to_vec(&value).unwrap()
-    }
-
-    fn setup(case: &str, shared: &SharedData) {
-        let card = |key: u64, card: u64| {
-            let queued = shared.queued.queued_placeholders.insert(
-                (ChannelId::new(CH), MessageId::new(key)),
-                MessageId::new(card),
-            );
-            assert!(queued.is_none());
-        };
-        let disk = |input: u64, card: u64| {
-            let body =
-                serde_json::json!([{"user_message_id": input, "placeholder_message_id": card}]);
-            write(
-                rs::discord_queued_placeholders_root(),
-                &format!("claude/hash/{CH}.json"),
-                &json(body),
-            );
-        };
+    fn setup(case: &str) {
         match case {
-            "queue memory card" => card(INPUT, MSG),
-            "queue memory key" => card(MSG, INPUT),
-            "queue disk card" => disk(INPUT, MSG),
-            "queue disk key" => disk(MSG, INPUT),
-            "queue disk zero id" => disk(0, MSG + 1),
             "bound notice" => {
                 busy_followup_retry_store::bind_notice_if_absent(
                     &ProviderKind::Claude,
@@ -192,25 +137,18 @@ mod tests {
         let provider = ProviderKind::Claude;
         let cases = [
             ("nothing", A),
-            ("queue memory card", O(QueuedCard)),
-            ("queue memory key", A),
-            ("queue disk card", O(QueuedCard)),
-            ("queue disk key", A),
-            ("queue disk zero id", U(QueuedCard)),
             ("bound notice", O(BoundNotice)),
             ("bound notice unreadable", U(BoundNotice)),
         ];
         for (case, expected) in cases {
             let _root = crate::config::TestRuntimeRootGuard::new();
-            let shared = crate::services::discord::make_shared_data_for_tests();
-            setup(case, &shared);
+            setup(case);
             let target = DeleteTarget {
                 provider: &provider,
-                token_hash: "hash",
                 channel_id: CH,
                 message_id: MSG,
             };
-            let got = recheck(&shared, target);
+            let got = recheck(target);
             assert_eq!(got, expected, "{case}");
         }
     }

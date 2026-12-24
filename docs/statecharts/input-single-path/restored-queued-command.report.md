@@ -17,7 +17,7 @@
 | 경계 | 확인 결과 |
 | --- | --- |
 | 스캔 시작 | `native.rs::Projection::reopen`은 저장된 prefix를 검증하면서 바이트 0부터 사실을 복원한다. `fold.rs`는 ticket의 source offset 이전 enqueue를 해당 등록의 후보에서 제외한다. |
-| receipt 형식 | `history/native_row.rs::native_prompt`는 세션과 uuid를 확인한 뒤 prompt mode 및 입력 헤더로 행을 읽는다. writer의 `native/receipt.rs`는 본문 해시를 비교한다. origin이 없는 prompt는 유일한 기존 enqueue와 바로 앞 bare remove까지 일치해야 영수증 후보가 된다. 명시적인 task-notification origin·mode, 잘못된 source, 혼합 본문은 이 경로를 증명하지 못한다. |
+| receipt 형식 | writer의 `native/receipt.rs`는 본문 해시를 비교한다. origin이 없는 prompt는 유일한 기존 enqueue와 바로 앞 bare remove까지 일치해야 영수증 후보가 된다. 명시적인 task-notification origin·mode, 잘못된 source, 혼합 본문은 이 경로를 증명하지 못한다. |
 | 정산과 abstain | `native_supply.rs`는 현재 binding과 등록 집합으로 관측을 재검증한다. 외부 prompt barrier에 기반한 abstain은 기존 경로를 사용한다. |
 | 새 턴과 시작 요청 | `owner_input.rs::admit_start`의 `start_waits`는 부팅 게이트를 확인하고 게이트가 열린 뒤 기존 readiness 검사를 수행한다. 재검사도 같은 게이트를 읽는다. |
 | 복구된 큐 | `owner_input/native_input.rs::recover`는 큐를 복구한 뒤 게이트가 열린 채널을 깨운다. |

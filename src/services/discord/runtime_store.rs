@@ -134,23 +134,6 @@ pub fn discord_busy_followup_retries_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_busy_followup_retries"))
 }
 
-/// #1332 round-3 codex review P2: per-channel sidecar root for the
-/// `queued_placeholders` mapping. Persisted next to `discord_pending_queue/`
-/// so a dcserver restart can re-attach restored mailbox queue entries to the
-/// existing `📬 메시지 대기 중` Discord card instead of leaking a stale card
-/// and posting a fresh placeholder.
-pub fn discord_queued_placeholders_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_queued_placeholders"))
-}
-
-/// #1362: sidecar for queued placeholder cards that exited the queue before
-/// the Serenity context was available. The regular queued-placeholder mapping
-/// is already drained at queue-exit time; this store preserves the visible card
-/// ids until the cached Discord HTTP client can delete them.
-pub fn discord_queue_exit_placeholder_clears_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_queue_exit_placeholder_clears"))
-}
-
 /// Retired durable handoff directory. Kept only so startup can remove
 /// legacy JSON records from builds that had a reader but no live writer.
 pub fn legacy_discord_handoff_root() -> Option<PathBuf> {

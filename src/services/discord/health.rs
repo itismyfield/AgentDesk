@@ -34,8 +34,6 @@ pub(in crate::services::discord) mod mailbox;
 mod provider_probe;
 mod provider_reasons;
 pub(crate) use provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
-#[cfg(unix)]
-pub(in crate::services::discord) mod reachability;
 mod recovery;
 mod redaction;
 mod reply_bots;
@@ -78,18 +76,16 @@ pub use mailbox::purge_idle_channel_mailbox_registry_entry;
 pub(crate) use presence_unknown::attach_turn_presence_unknown;
 #[cfg(all(test, unix))]
 pub(crate) use transcript_binding_stall::o_verdict_for_tests;
-pub(in crate::services::discord) use turn_deliver::CodexLedger;
 #[cfg(test)]
 #[cfg(unix)]
 pub(crate) use turn_deliver::inject::first_input::v2_cold_bootstrap;
 #[cfg(all(test, unix))]
 pub(crate) use turn_deliver::inject_tests::{
-    BusyChannel, HerdrReadyChannel, InjectPane, claim_kinded, end_turn, hold_busy_channel,
-    inject_hook, queue_texts, register_inject_runtime, register_inject_runtime_for_provider,
+    BusyChannel, HerdrReadyChannel, claim_kinded, end_turn, hold_busy_channel, inject_hook,
+    queue_texts, register_inject_runtime, register_inject_runtime_for_provider,
     start_without_gateway,
 };
 pub use turn_deliver::{HumanInputRequest, deliver_human_input};
-pub(crate) use turn_deliver::{InjectAttempt, InjectOrigin, SOURCE_OWNED, inject_human_input};
 pub(crate) use turn_deliver::{deliver_with_reply, preflight_human_input};
 #[cfg(test)]
 pub(crate) use turn_deliver::{register_bot_auth_for_tests, set_human_input_auth_for_tests};
@@ -209,8 +205,6 @@ pub struct HealthRegistry {
     /// to diagnose (#5449). Duplicate-ignored registrations do not advance it.
     registrations: AtomicU64,
     started_at: Instant,
-    /// Wall-clock (Unix seconds) at which this dcserver process booted.
-    started_at_unix: i64,
     /// Discord HTTP clients keyed by provider name (for sending messages via correct bot)
     discord_http: tokio::sync::Mutex<Vec<(String, Arc<serenity::Http>)>>,
     /// HTTP clients and identity caches keyed by stable utility-bot role.
@@ -313,17 +307,10 @@ impl HealthRegistry {
             providers: Arc::default(),
             registrations: AtomicU64::new(0),
             started_at: Instant::now(),
-            started_at_unix: chrono::Utc::now().timestamp(),
             discord_http: tokio::sync::Mutex::new(Vec::new()),
             utility_bots: UtilityBotRole::ALL.map(UtilityBotRuntime::new),
             reply_bots: Default::default(),
         }
-    }
-
-    /// Wall-clock Unix seconds at which this dcserver process booted. Used by
-    /// the stall watchdog to anchor its post-restart grace window (#3041).
-    pub(crate) fn started_at_unix(&self) -> i64 {
-        self.started_at_unix
     }
 
     fn utility_bot(&self, role: UtilityBotRole) -> &UtilityBotRuntime {

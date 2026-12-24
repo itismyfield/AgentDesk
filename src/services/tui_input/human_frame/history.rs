@@ -14,7 +14,6 @@ mod compat_tests;
 mod input_notice_memo_tests;
 mod ledger_path;
 pub mod notice_owner;
-mod screen;
 pub mod state_measure;
 pub mod v2;
 use v2::native::same_file_at_path;
@@ -55,6 +54,18 @@ struct Store {
 
 fn hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+fn fold(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+fn screen_prefix(frame: &str) -> String {
+    let folded = fold(frame);
+    let header = folded
+        .find(']')
+        .map_or(0, |end| folded[..=end].chars().count());
+    folded.chars().take(256.max(header + 1)).collect()
 }
 
 pub(super) fn class_inner(text: &str) -> Option<&str> {
@@ -158,7 +169,7 @@ fn register_inner(
                 .map_or(frame, |(head, _)| head)
                 .to_string()
                 + "]",
-            screen_prefix: screen::prefix(frame),
+            screen_prefix: screen_prefix(frame),
             events: Vec::new(),
             append,
         },
@@ -551,18 +562,6 @@ pub fn receipt_row(id: &str, transcript: &Path) -> Option<String> {
         .find_map(|event| event.row.clone())
 }
 
-pub fn unique_attempt(id: &str, transcript: &Path, frame: &str) -> bool {
-    let Some(store) = path().ok().and_then(|path| readable(&path).ok()) else {
-        return false;
-    };
-    let matching: Vec<_> = store
-        .entries
-        .iter()
-        .filter(|entry| entry.path == transcript && entry.hash == hash(frame))
-        .collect();
-    matches!(matching.as_slice(), [entry] if entry.id == id)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -773,10 +772,6 @@ mod tests {
                 PromptObservation::InjectedSteer
             );
         }
-        assert!(
-            !unique_attempt("ca720103", &transcript, &frame),
-            "ambiguous identical frames cannot mend by body alone"
-        );
         let (_cold_root, cold_transcript, cold_session, cold_frame) = setup("codex-cold");
         register(
             ("codex", &cold_session, "ca720108", "720101"),

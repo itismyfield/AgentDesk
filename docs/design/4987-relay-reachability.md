@@ -6,6 +6,7 @@
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/decision.rs src/services/discord/relay_recovery_auto_heal_apply.rs src/services/discord/relay_recovery_circuit_breaker.rs -->
 <!-- doc-path-refs: removed scripts/check_reachability_row_independence.py src/services/discord/inflight/store.rs src/services/discord/session_relay_sink.rs -->
 <!-- doc-path-refs: removed src/services/discord/turn_bridge/mod.rs src/services/discord/turn_bridge/terminal_delivery.rs -->
+<!-- doc-path-refs: removed src/services/discord/health/reachability/ src/services/discord/health/reachability/ledger.rs src/services/discord/outbound/receipt_index.rs -->
 
 <!-- doc-path-refs: removed scripts/relay_watchdog.py scripts/check_test_lane_coverage.py scripts/test_lane_coverage_baseline.txt src/services/discord/health/stall_verdict.rs -->
 <!-- doc-path-refs: proposed src/services/discord/health/reachability/reconfirm.rs -->
@@ -367,7 +368,7 @@ HEAD            dd46cc807
 | `last_capture_offset` | `session_enrichment.rs:103-113` → `capture_coordinate_for_path()` `session_enrichment.rs` | `desynced`, `unread_bytes` | **인플라이트 행의 `output_path`를 `fs::metadata`한 파일 크기** |
 | `last_relay_offset` | `session_enrichment.rs:86-102` — `tmux_relay_coords[ch].confirmed_end_offset` | `desynced`, 스냅샷 | I4 confirmed-end 워터마크 (인메모리 atomic) |
 | `watcher_attached_stale` | `session_enrichment.rs:58-60` | 분류기 `relay_health.rs:157-159`, 워치독 | 워처 핸들 하트비트 |
-| `stall_shadow_verdict` | `health/stall_verdict.rs:250` (`classify_health_snapshot_lossy`), 호출 `snapshot.rs:807` | `/api/health/detail` 관측 전용 (shadow) | 구조 스냅샷 재분류 |
+| `stall_shadow_verdict` | `health/stall_verdict.rs:250` (`classify_health_snapshot_lossy`), 호출 `snapshot.rs` | `/api/health/detail` 관측 전용 (shadow) | 구조 스냅샷 재분류 |
 | `CaptureAssessment.advancing` | `health/liveness_authority.rs:265-347` | `stall_liveness.rs:364-418` **방어적 사용만** | capture offset 전진 여부 |
 | `DeliveredCommit` (durable frontier) | `outbound/delivery_record.rs`, 기록 `:794 commit_ordered_jsonl_range` | I10/I11 dedup, 재시작 hydration | **확인된 전송 후의 내구 커밋** |
 | `ConfirmedDeliveryReceipt` | `outbound/delivery_record.rs` | dedup / seed 제거 권한 | **Discord `message_id`를 보유한 확정 영수증** |

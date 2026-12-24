@@ -36,7 +36,7 @@ def box(channel, depth, provider="claude"):
 
 
 class RestartQueuedInputs(_OutcomeFixture, unittest.TestCase):
-    def restart_row(self, options, reasons, boxes):
+    def restart(self, options, reasons, boxes):
         kicked, clock = [], [0.0]
 
         def api(base, path, **kwargs):
@@ -55,10 +55,10 @@ class RestartQueuedInputs(_OutcomeFixture, unittest.TestCase):
         driver.time.sleep.side_effect = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
         with patch.object(driver.time, "monotonic", side_effect=lambda: clock[0]), \
                 patch.object(driver.subprocess, "run", side_effect=kickstart):
-            steps = [{"restart_dcserver": options}, {"send_prompt": "after health"}]
-            _, report, _ = self.main_result(self.scenario("E-X", steps))
-        self.assertEqual(len(kicked), 1)
-        return report["scenarios"][0]
+            try:
+                return self.run_health_steps([{"restart_dcserver": options}])
+            finally:
+                self.assertEqual(len(kicked), 1)
 
     def test_restart_passes_only_target_mailbox_queue_within_declared_bound(self):
         e63, e9 = restart_options("E-63-input-order-across-restart"), restart_options("E-9-restart-mid-stream")
@@ -74,11 +74,11 @@ class RestartQueuedInputs(_OutcomeFixture, unittest.TestCase):
         )
         for name, options, reasons, boxes, blocked in cases:
             with self.subTest(name):
-                row = self.restart_row(options, reasons, boxes)
-                self.assertEqual(row["status"], "fail" if blocked else "pass", row.get("reason"))
                 if blocked:
-                    self.assertIn("did not become healthy", row["reason"])
-                    self.assertIn("queue_depth=", row["reason"])
+                    with self.assertRaisesRegex(assertions.AssertionError, "did not become healthy.*queue_depth="):
+                        self.restart(options, reasons, boxes)
+                else:
+                    self.assertEqual(self.restart(options, reasons, boxes)[0]["after"], "boot-after")
 
 
 class QueueNoticeDuplicates(unittest.TestCase):

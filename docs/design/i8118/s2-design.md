@@ -843,3 +843,5 @@ VERDICT: DESIGN_READY
 <!-- doc-path-refs: removed routines/agent_executor/launch.rs -->
 
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/return_input.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs -->

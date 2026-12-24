@@ -285,6 +285,25 @@ mod tests {
     }
 
     #[test]
+    fn tokens_only_recall_result_keeps_background_clear() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let tool = include_str!("../../../../tests/fixtures/claude_letter_active_tool.jsonl")
+            .replace("Bash", "mcp__memento__recall");
+        let result = serde_json::json!({
+            "type": "user",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "running"}]},
+            "toolUseResult": {"totalTokens": 42}
+        });
+        std::fs::write(file.path(), format!("{tool}{result}\n")).unwrap();
+        let source = fixture_source(&file);
+        let frame = read(&source, None).unwrap();
+        assert_eq!(
+            frame.children.state(&source),
+            super::super::Background::Clear
+        );
+    }
+
+    #[test]
     fn local_command_closes_remote_letter_even_across_reads() {
         use std::io::Write;
         let transcript =

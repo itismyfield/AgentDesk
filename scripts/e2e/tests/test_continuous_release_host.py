@@ -299,7 +299,7 @@ class Driver(Fixture):
 
     def test_preflight_refusal_furnishes_bounded_attributed_evidence(self):
         report, prompts, _ = self.drive(detail_fields={**degraded_detail(
-            TARGET_RETENTION, "relay_verdict_unknown_antigravity_30", "opaque:_private_fixture"),
+            TARGET_RETENTION, "o_stall:o_unwitnessed:antigravity:30", "opaque:_private_fixture"),
             "tui_o_writer_readiness": []})
         self.assertEqual((report["status"], prompts, report["native_turns"]), ("UNEVALUABLE", [], 0))
         witness = report.get("preflight_failure", {})
@@ -307,7 +307,7 @@ class Driver(Fixture):
                          {"stage": "writer_not_ready", "http_status": 200, "status": "degraded", "fully_recovered": True})
         self.assertCountEqual(witness["reasons"], [
             {"code": "tui_o:reader_retention_stalled", "scope": "target"},
-            {"code": "relay_verdict_unknown", "scope": "foreign"},
+            {"code": "o_stall", "scope": "foreign"},
             {"code": "unclassified", "scope": "unknown"},
         ])
         self.assertNotIn("_private_fixture", json.dumps(report))
@@ -315,7 +315,7 @@ class Driver(Fixture):
     def test_release_herdr_scoped_evidence_ignores_aggregate_reasons_through_both_entrypoints(self):
         unknown = "turn_presence_unknown:codex:other:session_identity_unresolved:hosted_active_or_unknown:1:80"
         detail = {
-            **degraded_detail(FOREIGN_RETENTION, "relay_verdict_unknown_antigravity_30", unknown),
+            **degraded_detail(FOREIGN_RETENTION, "o_stall:o_unwitnessed:antigravity:30", unknown),
             "turn_presence_unknown": [
                 {"channel_id": 30, "provider": "codex", "agent_id": "other", "reason": "session_identity_unresolved",
                  "hold_leaf": "hosted_active_or_unknown", "elapsed_secs": 80, "unknown_since": "2026-11-20T00:00:00Z"},
@@ -354,7 +354,7 @@ class Driver(Fixture):
         self.assertEqual(runs, [("PASS", 3, None)] * 2)
 
     def test_foreign_degradation_after_clear_preserves_delivery_verdict(self):
-        reasons = ["tui_o:content_transform:30", "relay_verdict_degraded_codex_30",
+        reasons = ["tui_o:content_transform:30",
                    "o_stall:o_drained_turn_open:codex:30",
                    "turn_presence_unknown:codex:other:session_identity_unresolved:current_unresolved:1:80",
                    "turn_presence_unknown:claude:~:open_without_progress:none:1:90"]
@@ -374,7 +374,7 @@ class Driver(Fixture):
         self.assertEqual(report["status"], "PASS", report["verdict"])
 
     def test_release_herdr_aggregate_reasons_never_replace_target_proof(self):
-        for reason in (TARGET_RETENTION, UNATTRIBUTED_RETENTION, "relay_verdict_unknown_codex_20",
+        for reason in (TARGET_RETENTION, UNATTRIBUTED_RETENTION, "o_stall:o_unwitnessed:codex:20",
                        "tui_o:content_transform:20", "tui_o:waiting_too_long",
                        "turn_presence_unknown:codex:other:session_identity_unresolved:hosted_active_or_unknown:1:80"):
             with self.subTest(reason=reason):
@@ -590,7 +590,7 @@ class Supervisor(Fixture):
     def test_scenario_capability_opens_that_scenario_only_past_the_provider_wide_gap(self):
         manifest, e51, e1 = plan.load(), {"scenario": "E-51", "cell": "codex-herdr"}, {"scenario": "E-1", "cell": "codex-herdr"}
         self.assertIsNone(plan.gate(manifest, e51, ["E-51/herdr"]))
-        for row, granted in ((e51, []), (e1, ["E-51/herdr"]), ({"scenario": "E-13", "cell": "claude-pipe"}, ["E-13/pipe"])):
+        for row, granted in ((e51, []), (e1, ["E-51/herdr"]), ({"scenario": "E-17", "cell": "claude-herdr"}, ["E-17/herdr"])):
             self.assertEqual(plan.gate(manifest, row, granted)[0], "BLOCKED_CAPABILITY", (row, granted))
 
     def requests(self):

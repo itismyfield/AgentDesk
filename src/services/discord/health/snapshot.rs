@@ -6,21 +6,12 @@ use super::e2e_cells::E2eCells;
 
 mod provider_status;
 
-// #5942 r4: the relay-verdict operand assembly lives in a child module so this
-// file — a registered `shrink` giant (#5447) — does not grow to carry it. The
-// gate here replaces the per-item `#[cfg(unix)]` the four moved items carried.
-#[cfg(unix)]
-mod relay_probe;
 // The per-channel assembly lives in a child so this registered giant does not grow.
 pub(super) mod health_observation;
 
 use super::HealthRegistry;
 use super::mailbox::{MailboxHealthSnapshot, PersistedQueues};
 use super::provider_probe::{self, ProviderHealthSnapshot};
-#[cfg(unix)]
-use super::reachability::composite::relay_verdict_source;
-#[cfg(unix)]
-use super::reachability::verdict::ReachabilityVerdict;
 use super::redaction;
 use super::session_enrichment::SessionEnrichment;
 use super::transcript_binding_stall::{self, resolve_bound_selector};
@@ -29,8 +20,6 @@ use crate::services::discord::relay_health::{
 };
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
-#[cfg(unix)]
-use relay_probe::{RelayPolaritySinks, detail_executor_witness, relay_verdict_probe};
 
 mod status;
 pub use status::HealthStatus;
@@ -70,10 +59,6 @@ pub struct WatcherStateSnapshot {
     /// mailbox is idle (no active turn).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mailbox_active_user_msg_id: Option<u64>,
-    /// Internal episode identity captured with the active message ID. It is
-    /// intentionally excluded from operator JSON and only authorizes repair.
-    #[serde(skip)]
-    pub(in crate::services::discord) mailbox_active_turn_nonce: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bound_output_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -125,15 +110,6 @@ pub struct DiscordHealthSnapshot {
     #[serde(skip_serializing_if = "super::e2e_cells::E2eCells::is_empty")]
     #[cfg_attr(test, ts(skip))]
     e2e_cells: super::e2e_cells::E2eCells,
-    /// #5942: channels whose reachability ledger outlived every producer that
-    /// could resolve it, and which therefore withdrew from the health polarity
-    /// instead of pinning the node non-GREEN forever. Beside `degraded_reasons`,
-    /// never inside it, and re-projected onto the public `/api/health` body by
-    /// `routes::health_api::public_health_json`. How to read it — count the
-    /// entries, never test emptiness — is in `relay_probe`'s module doc.
-    expired_relay_ledgers: Vec<String>,
-    /// Quiescent channels whose relay verdict is still never observed.
-    idle_unobserved_relays: Vec<String>,
     providers: Vec<ProviderHealthSnapshot>,
     #[cfg_attr(test, ts(skip))]
     mailboxes: Vec<MailboxHealthSnapshot>,
@@ -224,13 +200,7 @@ impl HealthRegistry {
         .await
         {
             Ok(Some(shared)) => {
-                return watcher_state_snapshot_for_shared(
-                    provider.as_str(),
-                    shared,
-                    channel,
-                    self.started_at_unix(),
-                )
-                .await;
+                return watcher_state_snapshot_for_shared(provider.as_str(), shared, channel).await;
             }
             Ok(None) => {}
             Err(_) => {
@@ -268,7 +238,6 @@ impl HealthRegistry {
                     .unwrap_or(entry.name.as_str()),
                 entry.shared.clone(),
                 channel,
-                self.started_at_unix(),
             )
             .await
             {
@@ -283,7 +252,6 @@ async fn watcher_state_snapshot_for_shared(
     provider_name: &str,
     shared: std::sync::Arc<SharedData>,
     channel: ChannelId,
-    process_started_at_unix: i64,
 ) -> Option<WatcherStateSnapshot> {
     let provider_kind = ProviderKind::from_str(provider_name);
     let session = SessionEnrichment::load(&shared, provider_kind.as_ref(), channel).await;
@@ -377,7 +345,6 @@ async fn watcher_state_snapshot_for_shared(
         tmux_session_alive,
         has_pending_queue,
         mailbox_active_user_msg_id,
-        mailbox_active_turn_nonce: mailbox_snapshot.active_turn_nonce.clone(),
         bound_output_path,
         bound_session_id,
         transcript_binding_stall: transcript_binding_stall.as_str(),
@@ -423,12 +390,6 @@ async fn build_health_snapshot_inner(
     let mut provider_entries = Vec::new();
     let mut degraded_reasons = Vec::new();
     let mut e2e_cells = super::e2e_cells::E2eCells::new();
-    // #5942: expired reachability ledgers are published here instead of in
-    // `degraded_reasons`. Separate vector, not a bool or a count: the entry
-    // names the channel whose ledger outlived its producer, which is what an
-    // operator needs to see the set growing.
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let (mut expired_relay_ledgers, mut idle_unobserved_relays) = (Vec::new(), Vec::new());
     let mut status = HealthStatus::Healthy;
     let mut fully_recovered = true;
     let mut deferred_hooks = 0usize;
@@ -438,14 +399,6 @@ async fn build_health_snapshot_inner(
     let mut read_failures = Vec::new();
     let mut persisted_queues = PersistedQueues::new();
     let mut provider_active_turns = 0usize;
-    // Read the authority switch once per snapshot. Structural polarity is a
-    // no-op, so the public build skips channel observation entirely (#5736).
-    #[cfg(unix)]
-    let composite_governs_polarity = relay_verdict_source().governs_health_polarity();
-    #[cfg(unix)]
-    let observe_channels = include_mailbox_details || composite_governs_polarity;
-    #[cfg(not(unix))]
-    let observe_channels = include_mailbox_details;
 
     let first_reads = health_observation::first_reads(&providers, deadline).await;
     for (entry, observations) in providers.iter().zip(&first_reads) {
@@ -460,38 +413,22 @@ async fn build_health_snapshot_inner(
             observations,
             &mut read_failures,
         );
-        let observed_mailboxes = observe_channels
-            .then_some(&provider_probe.mailbox_snapshots)
-            .into_iter()
-            .flatten();
-        health_observation::channel_entries(
-            health_observation::ChannelPass {
-                #[cfg(unix)]
-                registry,
-                entry,
-                provider_kind: &provider_kind,
-                include_mailbox_details,
-                #[cfg(unix)]
-                composite_governs_polarity,
-                deadline,
-            },
-            observed_mailboxes,
-            health_observation::Sinks {
-                #[cfg(unix)]
-                e2e_cells: &mut e2e_cells,
-                #[cfg(unix)]
-                relay_polarity: RelayPolaritySinks {
-                    degraded_reasons: &mut degraded_reasons,
-                    expired_relay_ledgers: &mut expired_relay_ledgers,
-                    idle_unobserved_relays: &mut idle_unobserved_relays,
-                    status: &mut status,
+        if include_mailbox_details {
+            health_observation::channel_entries(
+                health_observation::ChannelPass {
+                    entry,
+                    provider_kind: &provider_kind,
+                    deadline,
                 },
-                mailbox_entries: &mut mailbox_entries,
-                read_failures: &mut read_failures,
-                persisted_queues: &mut persisted_queues,
-            },
-        )
-        .await;
+                provider_probe.mailbox_snapshots.iter(),
+                health_observation::Sinks {
+                    mailbox_entries: &mut mailbox_entries,
+                    read_failures: &mut read_failures,
+                    persisted_queues: &mut persisted_queues,
+                },
+            )
+            .await;
+        }
 
         status = status.worsen(provider_probe.status);
         if !provider_probe.fully_recovered {
@@ -562,8 +499,6 @@ async fn build_health_snapshot_inner(
         recovery_duration,
         degraded_reasons,
         e2e_cells,
-        expired_relay_ledgers,
-        idle_unobserved_relays,
         providers: provider_entries,
         mailboxes: mailbox_entries,
         mailbox_observation_failures: read_failures,
@@ -677,28 +612,7 @@ mod tests {
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
     use super::{
-        HealthRegistry, authoritative_tmux_session, build_health_snapshot,
-        build_public_health_snapshot, resolve_bound_selector,
-    };
-    // #5071 T4-B6: the polarity tests below name the `#[cfg(unix)]` reachability
-    // tree, so they are gated with the seam they exercise. `HealthStatus` rides
-    // the same gate because those tests are its only readers here.
-    #[cfg(unix)]
-    use super::HealthStatus;
-    #[cfg(unix)]
-    use crate::config::RelayVerdictSource;
-    use crate::services::agent_protocol::RuntimeHandoffKind;
-    #[cfg(unix)]
-    use crate::services::discord::health::reachability::composite::{
-        RelayVerdict, apply_relay_verdict_polarity,
-    };
-    #[cfg(unix)]
-    use crate::services::discord::health::reachability::composite::{
-        compose_relay_verdict, set_relay_verdict_source_for_tests,
-    };
-    #[cfg(unix)]
-    use crate::services::discord::health::reachability::verdict::{
-        ReachabilityUnknownReason, ReachabilityVerdict,
+        HealthRegistry, authoritative_tmux_session, build_health_snapshot, resolve_bound_selector,
     };
     use crate::services::provider::{CancelToken, ProviderKind};
 
@@ -710,292 +624,6 @@ mod tests {
     impl Drop for EnvGuard {
         fn drop(&mut self) {
             unsafe { std::env::remove_var(AGENTDESK_ROOT_DIR_ENV) };
-        }
-    }
-
-    /// #5736: the summary build answers the relay-verdict axis instead of
-    /// skipping it.
-    ///
-    /// `GET /api/health` reported `healthy` with an empty `degraded_reasons` at
-    /// the same instant `GET /api/health/detail` reported `degraded` with two
-    /// `relay_verdict_unknown_*` reasons, because the polarity pass sat inside
-    /// the `include_mailbox_details` block. The summary's `healthy` did not mean
-    /// "nothing is degraded", it meant "this axis was never looked at" — and it
-    /// is the summary that every monitor polls, so the miss was fail-open.
-    ///
-    /// Both halves matter. The verdict polarity must be identical across the two
-    /// builds, and the detail-only payload (mailbox entries)
-    /// must still stay off the public allowlist: this raises the judgement, not
-    /// the evidence behind it. (The relay-authority observation blocks this
-    /// comment used to name here were retired in T6-2.)
-    ///
-    /// Driven from a `#[test]` on a current-thread runtime rather than
-    /// `#[tokio::test]`: `lock_test_env()`'s guard pins the process-wide
-    /// `AGENTDESK_ROOT_DIR` for the whole fixture, so it cannot be dropped
-    /// before the two snapshot builds, and holding it across their `.await`s
-    /// inside an `async fn` is exactly what `clippy::await_holding_lock` names.
-    #[cfg(unix)]
-    #[test]
-    fn summary_and_detail_agree_on_the_composite_relay_verdict_polarity() {
-        fn verdict_reasons(reasons: &[String]) -> Vec<String> {
-            reasons
-                .iter()
-                .filter(|reason| reason.starts_with("relay_verdict_"))
-                .cloned()
-                .collect()
-        }
-
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let tmp = tempfile::tempdir().expect("temp runtime root");
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
-
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime")
-            .block_on(async {
-            let registry = HealthRegistry::new();
-            let shared = crate::services::discord::make_shared_data_for_tests();
-            registry
-                .register(ProviderKind::Codex.as_str().to_string(), shared.clone())
-                .await;
-            // An active turn gives the channel a vote even before it has a ledger.
-            let channel = ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
-            crate::services::discord::host_teardown_gate::test_support::nameless_turn(&shared, channel).await;
-
-            let detail = build_health_snapshot(&registry).await;
-            let public = build_public_health_snapshot(&registry).await;
-
-            let detail_reasons = verdict_reasons(&detail.degraded_reasons);
-            let expected_suffix = format!("_{}_{}", ProviderKind::Codex.as_str(), channel.get());
-            assert!(
-                detail_reasons
-                    .iter()
-                    .any(|reason| reason.ends_with(&expected_suffix)),
-                "fixture must produce a non-green verdict on the detail build: {:?}",
-                detail.degraded_reasons
-            );
-            assert_eq!(
-                verdict_reasons(&public.degraded_reasons),
-                detail_reasons,
-                "the summary build must carry the same relay-verdict reasons as the detail build"
-            );
-            assert_eq!(
-                public.status, detail.status,
-                "the summary build must not report a healthier status than the detail build"
-            );
-
-            assert!(
-                public.mailboxes.is_empty(),
-                "detail-only mailbox entries must stay off the public surface"
-            );
-            let public_json = serde_json::to_value(public).expect("serialize public snapshot");
-            assert!(
-                public_json.get("axis_b_observation").is_none(),
-                "the retired axis_b_observation block must never resurface"
-            );
-        });
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_o_owned_channel_keeps_the_legacy_relay_verdict_off_health() {
-        use crate::services::tui_o::cutover::{boot_ownership, test_override};
-
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let tmp = tempfile::tempdir().expect("temp runtime root");
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
-        let owned = NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed);
-        let released = NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed);
-        let tui = RuntimeHandoffKind::ClaudeTui;
-        let _boot = test_override::force_candidates(&[(owned, tui), (released, tui)]);
-        for (channel, _, candidate) in boot_ownership() {
-            let candidate = candidate.expect("selected channel on the home");
-            if channel == owned {
-                assert!(candidate.confirm_store_for_test());
-            } else {
-                candidate.release_for_test(channel);
-            }
-        }
-
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime")
-            .block_on(async {
-                let registry = HealthRegistry::new();
-                let shared = crate::services::discord::make_shared_data_for_tests();
-                let provider = ProviderKind::Claude.as_str();
-                registry
-                    .register(provider.to_string(), shared.clone())
-                    .await;
-                use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
-
-                nameless_turn(&shared, ChannelId::new(owned)).await;
-                nameless_turn(&shared, ChannelId::new(released)).await;
-
-                let detail = build_health_snapshot(&registry).await;
-                let public = build_public_health_snapshot(&registry).await;
-                for (build, reasons) in [
-                    ("detail", &detail.degraded_reasons),
-                    ("public", &public.degraded_reasons),
-                ] {
-                    let verdict_for = |channel: u64| {
-                        let suffix = format!("_{provider}_{channel}");
-                        reasons
-                            .iter()
-                            .any(|r| r.starts_with("relay_verdict_") && r.ends_with(&suffix))
-                    };
-                    assert!(
-                        !verdict_for(owned),
-                        "{build}: O channel degraded: {reasons:?}"
-                    );
-                    assert!(
-                        verdict_for(released),
-                        "{build}: released channel lost: {reasons:?}"
-                    );
-                }
-                let owned_entry = detail
-                    .mailboxes
-                    .iter()
-                    .find(|entry| entry.channel_id == owned)
-                    .expect("the O channel's verdict stays published");
-                assert!(!owned_entry.reachability.governs_health_polarity);
-                assert_ne!(owned_entry.reachability.verdict, "reachable");
-            });
-    }
-
-    #[cfg(unix)]
-    const POLARITY_PROVIDER: &str = "claude";
-    #[cfg(unix)]
-    const POLARITY_CHANNEL: u64 = 4_987_000_000_071;
-
-    /// An `Unknown{TranscriptUnresolved}`: 4987 §4.1's "an unobservable relay
-    /// is not a healthy one", and the plainest verdict that does not permit health.
-    #[cfg(unix)]
-    fn not_green() -> RelayVerdict {
-        let composed = compose_relay_verdict(ReachabilityVerdict::unknown(
-            ReachabilityUnknownReason::TranscriptUnresolved,
-            0,
-        ));
-        assert!(!composed.permits_health());
-        composed
-    }
-
-    /// #5071 T4-B6: the switch's one effect, locked from both sides.
-    ///
-    /// The same verdict is pushed through `apply_relay_verdict_polarity` in both
-    /// modes and only `Composite` may move the snapshot. Dropping the
-    /// `composite_governs_polarity` conjunct makes the `Structural` half fail —
-    /// which is the mutation the r1 review ran green against every gate before
-    /// this test existed.
-    #[cfg(unix)]
-    #[test]
-    fn only_composite_mode_degrades_the_snapshot_for_a_non_green_relay_verdict() {
-        let verdict = not_green();
-
-        let mut composite_reasons = Vec::new();
-        let mut composite_status = HealthStatus::Healthy;
-        apply_relay_verdict_polarity(
-            true,
-            &verdict,
-            POLARITY_PROVIDER,
-            POLARITY_CHANNEL,
-            &mut composite_reasons,
-            &mut Vec::new(),
-            &mut composite_status,
-        );
-        assert_eq!(
-            composite_reasons,
-            vec![format!(
-                "relay_verdict_unknown_{POLARITY_PROVIDER}_{POLARITY_CHANNEL}"
-            )],
-            "Composite must name the non-green channel in the degraded reasons"
-        );
-        assert_eq!(composite_status, HealthStatus::Degraded);
-
-        let mut shadow_reasons = Vec::new();
-        let mut shadow_status = HealthStatus::Healthy;
-        apply_relay_verdict_polarity(
-            false,
-            &verdict,
-            POLARITY_PROVIDER,
-            POLARITY_CHANNEL,
-            &mut shadow_reasons,
-            &mut Vec::new(),
-            &mut shadow_status,
-        );
-        assert!(
-            shadow_reasons.is_empty(),
-            "Structural is a shadow: the same verdict must move no reason, got {shadow_reasons:?}"
-        );
-        assert_eq!(shadow_status, HealthStatus::Healthy);
-    }
-
-    /// #5942 r4 (P1-2): the SERIALIZER keeps the key on both snapshot builds.
-    ///
-    /// r2 titled this "actually on the wire" and said an external monitor
-    /// polling `/api/health` was the consumer. Both claims were false. This
-    /// test serializes the STRUCT BUILDER, two layers below the wire, and
-    /// `routes::health_api::public_health_json` is an explicit allowlist that
-    /// did not name the field — so `/api/health` published nothing at all while
-    /// this stayed green, and the three routine channels #5942 withdraws from
-    /// `degraded_reasons` simply vanished from the credential-free surface. r4
-    /// added that projection and pinned the wire where the wire lives:
-    /// `public_health_json_carries_the_expired_relay_ledgers_onto_the_summary`
-    /// and `summary_and_detail_routes_agree_on_expired_relay_ledgers`.
-    ///
-    /// What remains here is the layer this module CAN see, and it is still load
-    /// bearing precisely because those route tests cannot see it: a
-    /// `#[serde(skip)]` or a `skip_serializing_if = "Vec::is_empty"` on the
-    /// field would starve the projection of anything to project, and the route
-    /// tests would stay green because the allowlist turns both an absent key
-    /// and an empty vector into `[]`.
-    #[tokio::test]
-    async fn the_expired_ledger_vector_survives_serialization_on_every_snapshot_build() {
-        let registry = HealthRegistry::new();
-        for (build, value) in [
-            (
-                "public",
-                serde_json::to_value(build_public_health_snapshot(&registry).await)
-                    .expect("serialize public snapshot"),
-            ),
-            (
-                "detail",
-                serde_json::to_value(build_health_snapshot(&registry).await)
-                    .expect("serialize detail snapshot"),
-            ),
-        ] {
-            let expired = value
-                .get("expired_relay_ledgers")
-                .unwrap_or_else(|| panic!("{build} payload dropped expired_relay_ledgers"));
-            assert!(
-                expired.is_array(),
-                "{build}: expired_relay_ledgers must be an array, got {expired}"
-            );
-            assert!(
-                expired.as_array().expect("array").is_empty(),
-                "{build}: a registry with no channels must expire nothing"
-            );
-            // It rides beside `degraded_reasons`, never inside it: a consumer
-            // that reads a non-empty `degraded_reasons` as "this node is
-            // degraded" must not start seeing expiries again under a new name.
-            // (An empty registry is `no_providers_registered`, so the claim is
-            // about the expired entries specifically, not about emptiness.)
-            let degraded = value
-                .get("degraded_reasons")
-                .and_then(serde_json::Value::as_array)
-                .unwrap_or_else(|| panic!("{build} payload dropped degraded_reasons"));
-            assert!(
-                !degraded.iter().any(|reason| reason
-                    .as_str()
-                    .is_some_and(|reason| reason.starts_with("relay_verdict_expired_"))),
-                "{build}: expiries must not leak into degraded_reasons, got {degraded:?}"
-            );
         }
     }
 

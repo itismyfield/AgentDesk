@@ -31,20 +31,3 @@ pub(crate) fn publish_runtime_registry(registry: &Arc<HealthRegistry>) {
 pub(crate) fn runtime_registry() -> Option<Arc<HealthRegistry>> {
     REGISTRY.get()
 }
-
-#[cfg(test)]
-pub(crate) struct RestoreRuntimeRegistry(Option<Weak<HealthRegistry>>);
-
-#[cfg(test)]
-impl RestoreRuntimeRegistry {
-    pub(crate) fn capture() -> Self {
-        Self(REGISTRY.0.lock().unwrap().clone())
-    }
-}
-
-#[cfg(test)]
-impl Drop for RestoreRuntimeRegistry {
-    fn drop(&mut self) {
-        *REGISTRY.0.lock().unwrap() = self.0.take();
-    }
-}

@@ -340,7 +340,9 @@ class ScriptCheckInputSelection(unittest.TestCase):
                     self.assertEqual(setup[0].get("with", {}).get("enabled", default), "true")
                     self.assertEqual(reference["with"]["enabled"], "${{ runner.environment == 'github-hosted' }}")
                 else:
-                    self.assertEqual(setup[0].get("with"), reference.get("with"))
+                    self.assertEqual(setup[0]["with"], {
+                        **reference["with"],
+                        "components": f'{reference["with"]["components"]}, rustfmt'})
         for profile in ("CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"):
             self.assertEqual(run["env"].get(profile), "0")
 

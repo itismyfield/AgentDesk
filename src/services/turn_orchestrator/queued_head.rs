@@ -106,10 +106,8 @@ pub struct PersistedHeadInjection {
     pub identity: QueueIdentity,
     pub original: PendingQueueItem,
     pub phase: HeadPhase,
-    /// The paste this head may have become, named before it could start; only an older binary's
-    /// record lacks it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attempt: Option<mend::HeadAttempt>,
+    pub attempt: Option<v2_types::HeadAttempt>,
 }
 
 /// The part of a channel snapshot beyond its items; written only while one of them is set.
@@ -229,16 +227,12 @@ pub fn canonical_item(item: &Intervention, channel_id: ChannelId) -> PendingQueu
     canonical
 }
 
-/// The owner's share of a reservation; one only the actor holds is orphaned.
-pub(crate) struct HeadLease;
-
 /// The actor's copy of the channel's snapshot metadata, read from disk once per namespace.
 #[derive(Default)]
 pub(super) struct HeadLedger {
     v2: Option<v2::Owner>,
     adopted: Option<(ProviderKind, String)>,
     pub(super) meta: SnapshotMeta,
-    lease: Option<Arc<HeadLease>>,
     pub(super) persisted_meta: Option<serde_json::Value>,
 }
 
@@ -328,7 +322,6 @@ pub(super) fn adopt(
         false => SnapshotMeta::default(),
     };
     ledger.persisted_meta = meta_value(&ledger.meta);
-    ledger.lease = None;
     ledger.adopted = Some(key);
     reap(ledger);
     Ok(())
@@ -379,7 +372,6 @@ pub(super) fn refuse_destructive(
     persistence: &QueuePersistenceContext,
 ) -> Result<(), String> {
     validate_disk(state, channel, persistence, None)?;
-    reap(&mut state.queued_head);
     if let Some(head) = &state.queued_head.meta.head_injection {
         return Err(format!(
             "channel {channel} queued head is {:?}; purge refused",
@@ -389,8 +381,6 @@ pub(super) fn refuse_destructive(
     Ok(())
 }
 
-/// An explicit clear drops the head and its lease without reading disk; the submitted sources this
-/// owner recorded stay recorded, so none of them can replay. The clear's writer sets what disk holds.
 pub(super) fn release_for_clear(
     state: &mut ChannelMailboxState,
     persistence: &QueuePersistenceContext,
@@ -409,7 +399,6 @@ pub(super) fn release_for_clear(
             head_injection: None,
             terminal_identities,
         },
-        lease: None,
         persisted_meta: None,
     };
 }
@@ -432,22 +421,11 @@ pub(super) fn keep_disk_terminal(state: &mut ChannelMailboxState, path: &Path) {
     }
 }
 
-/// A head nobody owns, after a restart or a dropped ticket: a reservation never pasted is
-/// released, one that may have pasted becomes Unknown.
 fn reap(ledger: &mut HeadLedger) {
-    let orphaned = (ledger.lease.as_ref()).is_none_or(|lease| Arc::strong_count(lease) == 1);
-    let phase = ledger.meta.head_injection.as_ref().map(|head| head.phase);
-    match phase.filter(|_| orphaned) {
-        Some(HeadPhase::Reserved) => ledger.meta.head_injection = None,
-        Some(HeadPhase::MayHaveSent) => set_phase(ledger, HeadPhase::Unknown),
-        Some(HeadPhase::Unknown) | None => return,
-    }
-    ledger.lease = None;
-}
-
-fn set_phase(ledger: &mut HeadLedger, phase: HeadPhase) {
-    if let Some(head) = ledger.meta.head_injection.as_mut() {
-        head.phase = phase;
+    match ledger.meta.head_injection.as_mut() {
+        Some(head) if head.phase == HeadPhase::Reserved => ledger.meta.head_injection = None,
+        Some(head) => head.phase = HeadPhase::Unknown,
+        None => {}
     }
 }
 
@@ -530,7 +508,6 @@ pub(super) fn prepare_write(
     persistence: &QueuePersistenceContext,
 ) -> Result<(), String> {
     validate_disk(state, channel_id, persistence, Some(&persistence.provider))?;
-    reap(&mut state.queued_head);
     strip_submitted_sources(state, channel_id);
     let Some(head) = state.queued_head.meta.head_injection.as_ref() else {
         return Ok(());
@@ -590,7 +567,6 @@ pub(super) fn protected_len(
     if adopt(state, channel_id, persistence).is_err() {
         return 0;
     }
-    reap(&mut state.queued_head);
     let head = state.queued_head.meta.head_injection.as_ref();
     let first = state.intervention_queue.first();
     usize::from(
@@ -612,7 +588,6 @@ pub(super) fn withhold_take(
     persistence: &QueuePersistenceContext,
 ) -> Option<TakeNextSoftResult> {
     let error = validate_disk(state, channel_id, persistence, Some(&persistence.provider)).err();
-    reap(&mut state.queued_head);
     if error.is_none() && state.queued_head.meta.head_injection.is_none() {
         return None;
     }
@@ -649,101 +624,20 @@ pub(super) fn blocks_claims(
     {
         return true;
     }
-    reap(&mut state.queued_head);
     state.queued_head.meta.head_injection.is_some()
 }
 
-pub mod mend;
-pub mod prefix;
-
 mod agy_queue;
 
-#[cfg(any(test, feature = "test-support"))]
-pub use claim::HeadTicket;
+pub use claim::HeadMsg;
 pub(super) use claim::step;
-pub use claim::{HeadMsg, HeadOutcome, HeadSettle, QueuedHeadClaim};
 
-/// The claim and settlement driven by the busy-TUI executor.
 mod claim {
     use super::*;
-
-    pub struct HeadTicket {
-        lease: Arc<HeadLease>,
-        identity: QueueIdentity,
-        item: Box<Intervention>,
-        attempt: Option<mend::HeadAttempt>,
-    }
-
-    impl HeadTicket {
-        pub fn item(&self) -> &Intervention {
-            &self.item
-        }
-
-        /// Names the paste about to start in `session_id`'s transcript, so the MayHaveSent settle
-        /// records it with the head; a paste that cannot be named must not be typed.
-        pub fn name_paste(
-            &mut self,
-            nonce: &str,
-            transcript: &Path,
-            session_id: Option<String>,
-        ) -> Result<(), mend::AttemptUnavailable> {
-            let session_id = session_id.ok_or(mend::AttemptUnavailable::Session)?;
-            let attempt = mend::HeadAttempt::before_paste(nonce, transcript, session_id)?;
-            self.attempt = Some(attempt);
-            Ok(())
-        }
-    }
-
-    type HeadChannelGate = fn(ChannelId, Option<ChannelId>) -> bool;
-    type HeadAdmission = (
-        ChannelId,
-        Option<ChannelId>,
-        HeadChannelGate,
-        super::mend::GateCheck,
-    );
-
-    pub enum QueuedHeadClaim {
-        Reserved(HeadTicket),
-        NotEligible,
-        Contended,
-        BlockedUnknown,
-        PersistenceFailed(String),
-    }
-
-    #[derive(Clone, Copy)]
-    pub enum HeadOutcome {
-        MayHaveSent,
-        Injected,
-        NotSent,
-        Unconfirmed,
-    }
-
-    pub enum HeadSettle {
-        Committed(Option<HeadTicket>),
-        /// Nothing was written and the reservation stands.
-        NotCommitted(HeadTicket, String),
-        /// The head stays as Unknown; nothing retries it.
-        Unknown,
-        /// The ticket no longer names this actor's head.
-        Stale,
-    }
 
     pub enum HeadMsg {
         V2(v2::actor::Message),
         AgyQueue(agy_queue::Check),
-        Claim {
-            expected: QueueIdentity,
-            persistence: QueuePersistenceContext,
-            admission: Option<HeadAdmission>,
-            reply: oneshot::Sender<QueuedHeadClaim>,
-        },
-        Settle {
-            ticket: HeadTicket,
-            outcome: HeadOutcome,
-            persistence: QueuePersistenceContext,
-            reply: oneshot::Sender<HeadSettle>,
-        },
-        Mend(mend::MendMsg),
     }
 
     impl HeadMsg {
@@ -751,13 +645,6 @@ mod claim {
             match self {
                 Self::V2(msg) => msg.refuse(),
                 Self::AgyQueue(check) => check.refuse(error),
-                Self::Claim { reply, .. } => {
-                    let _ = reply.send(QueuedHeadClaim::PersistenceFailed(error));
-                }
-                Self::Settle { ticket, reply, .. } => {
-                    let _ = reply.send(HeadSettle::NotCommitted(ticket, error));
-                }
-                Self::Mend(msg) => msg.refuse(error),
             }
         }
     }
@@ -774,267 +661,7 @@ mod claim {
                     !state.intervention_queue.is_empty() || state.pending_user_dispatch.is_some();
                 msg.run(&mut state.queued_head.v2, v1_holds)
             }
-            HeadMsg::Claim {
-                expected,
-                persistence,
-                admission,
-                reply,
-            } => {
-                let enabled = match admission {
-                    Some((channel, parent, gate, check)) => {
-                        channel == channel_id && check(&persistence.provider, channel, parent, gate)
-                    }
-                    None => cfg!(any(test, feature = "test-support")),
-                };
-                if !enabled {
-                    let _ = reply.send(QueuedHeadClaim::NotEligible);
-                    return;
-                }
-                state.last_persistence = Some(persistence.clone());
-                let _ = reply.send(claim(state, channel_id, &expected, &persistence));
-            }
-            HeadMsg::Settle {
-                ticket,
-                outcome,
-                persistence,
-                reply,
-            } => {
-                state.last_persistence = Some(persistence.clone());
-                let _ = reply.send(settle(state, channel_id, ticket, outcome, &persistence));
-            }
-            HeadMsg::Mend(msg) => mend::step(state, channel_id, msg),
         }
-    }
-
-    /// Reserves the first ready input when it is still `expected`, eligible and unowned. Parked
-    /// inputs ahead of it move behind it in the one write that makes the reservation durable.
-    fn claim(
-        state: &mut ChannelMailboxState,
-        channel_id: ChannelId,
-        expected: &QueueIdentity,
-        persistence: &QueuePersistenceContext,
-    ) -> QueuedHeadClaim {
-        if let Err(error) = adopt(state, channel_id, persistence) {
-            return QueuedHeadClaim::PersistenceFailed(error);
-        }
-        reap(&mut state.queued_head);
-        match state
-            .queued_head
-            .meta
-            .head_injection
-            .as_ref()
-            .map(|h| h.phase)
-        {
-            Some(HeadPhase::Reserved) => return QueuedHeadClaim::Contended,
-            Some(_) => return QueuedHeadClaim::BlockedUnknown,
-            None => {}
-        }
-        if let Some(error) = absorb_disk_queue_error(state, channel_id, persistence) {
-            return QueuedHeadClaim::PersistenceFailed(error);
-        }
-        let (provider, token_hash) = (&persistence.provider, persistence.token_hash.as_str());
-        let namespace = super::super::remint_fence::namespace(persistence);
-        let marker = state.remint_fence.trusts_marker(&namespace).then(|| {
-            super::super::pending_queue_persistence::load_channel_pending_dispatch_marker_checked(
-                provider, token_hash, channel_id,
-            )
-        });
-        let marker_held = match marker {
-            Some(Ok(marker)) => marker.is_some(),
-            Some(Err(error)) => return QueuedHeadClaim::PersistenceFailed(error),
-            None => false,
-        };
-        let owned = marker_held
-            || state.pending_user_dispatch.is_some()
-            || super::super::injected_inputs::holds_order(state);
-        if state.intervention_queue.is_empty() {
-            return QueuedHeadClaim::NotEligible;
-        }
-        // Ownership outranks retry state: an owned queue is contended whatever is parked in it.
-        if owned {
-            return QueuedHeadClaim::Contended;
-        }
-        // Read again under the actor: what the caller saw as parked or ready may have changed.
-        use crate::services::discord::busy_followup_retry_store::input_class;
-        let class = |item: &Intervention| input_class(provider, channel_id, item);
-        let prefix::Prefix::Ready { at } = prefix::select(&state.intervention_queue, class) else {
-            return QueuedHeadClaim::NotEligible;
-        };
-        let head = &state.intervention_queue[at];
-        let identity = QueueIdentity::of(head);
-        if identity != *expected {
-            return QueuedHeadClaim::Contended;
-        }
-        // The first ready input decides alone; a later one never stands in for it.
-        if !prefix::eligible(head) {
-            return QueuedHeadClaim::NotEligible;
-        }
-        let item = Box::new(head.clone());
-        let original = canonical_item(head, channel_id);
-        let lease = Arc::new(HeadLease);
-        let previous_queue = state.intervention_queue.clone();
-        let previous_meta = state.queued_head.meta.clone();
-        state.intervention_queue[..=at].rotate_right(1);
-        let ledger = &mut state.queued_head;
-        let phase = HeadPhase::Reserved;
-        ledger.meta.head_injection = Some(PersistedHeadInjection {
-            identity: identity.clone(),
-            original,
-            phase,
-            attempt: None,
-        });
-        ledger.lease = Some(lease.clone());
-        if let Err(error) = persist_queue(state, channel_id, persistence) {
-            state.intervention_queue = previous_queue;
-            state.queued_head.meta = previous_meta;
-            state.queued_head.lease = None;
-            return QueuedHeadClaim::PersistenceFailed(error);
-        }
-        QueuedHeadClaim::Reserved(HeadTicket {
-            lease,
-            identity,
-            item,
-            attempt: None,
-        })
-    }
-
-    /// Moves the ticket's head on. A write that may have landed after a paste could have started
-    /// leaves the head Unknown, which holds the queue until an explicit clear discards it.
-    fn settle(
-        state: &mut ChannelMailboxState,
-        channel_id: ChannelId,
-        ticket: HeadTicket,
-        outcome: HeadOutcome,
-        persistence: &QueuePersistenceContext,
-    ) -> HeadSettle {
-        let ledger = &state.queued_head;
-        let own = ledger
-            .lease
-            .as_ref()
-            .is_some_and(|l| Arc::ptr_eq(l, &ticket.lease));
-        let head = ledger.meta.head_injection.as_ref();
-        let Some(phase) = head
-            .filter(|h| own && h.identity == ticket.identity)
-            .map(|h| h.phase)
-        else {
-            return HeadSettle::Stale;
-        };
-        let previous_queue = state.intervention_queue.clone();
-        let previous_meta = state.queued_head.meta.clone();
-        match (outcome, phase) {
-            (HeadOutcome::MayHaveSent, HeadPhase::Reserved) => {
-                set_phase(&mut state.queued_head, HeadPhase::MayHaveSent);
-                if let Some(head) = state.queued_head.meta.head_injection.as_mut() {
-                    head.attempt = ticket.attempt.clone();
-                }
-            }
-            (HeadOutcome::Injected, HeadPhase::MayHaveSent) => {
-                state.intervention_queue.remove(0);
-                state.queued_head.meta.head_injection = None;
-                let terminal = &mut state.queued_head.meta.terminal_identities;
-                terminal.push(ticket.identity.clone());
-            }
-            (HeadOutcome::NotSent, _) => state.queued_head.meta.head_injection = None,
-            (HeadOutcome::Unconfirmed, _) => return unknown(state, channel_id, persistence),
-            _ => return HeadSettle::NotCommitted(ticket, "phase out of order".to_string()),
-        }
-        let written = persist_queue(state, channel_id, persistence);
-        state.queued_head.lease = None;
-        match written {
-            Ok(()) if state.queued_head.meta.head_injection.is_some() => {
-                state.queued_head.lease = Some(ticket.lease.clone());
-                HeadSettle::Committed(Some(ticket))
-            }
-            Ok(()) => HeadSettle::Committed(None),
-            Err(error) => {
-                state.intervention_queue = previous_queue;
-                state.queued_head.meta = previous_meta;
-                log_queue_persistence_rollback("queued_head", channel_id, persistence, &error);
-                if phase == HeadPhase::Reserved && !matches!(outcome, HeadOutcome::MayHaveSent) {
-                    state.queued_head.lease = Some(ticket.lease.clone());
-                    return HeadSettle::NotCommitted(ticket, error);
-                }
-                unknown(state, channel_id, persistence)
-            }
-        }
-    }
-
-    fn unknown(
-        state: &mut ChannelMailboxState,
-        channel_id: ChannelId,
-        persistence: &QueuePersistenceContext,
-    ) -> HeadSettle {
-        set_phase(&mut state.queued_head, HeadPhase::Unknown);
-        state.queued_head.lease = None;
-        if let Err(error) = persist_queue(state, channel_id, persistence) {
-            tracing::error!(channel_id = channel_id.get(), %error, "queued head Unknown not written");
-        }
-        HeadSettle::Unknown
-    }
-
-    impl ChannelMailboxHandle {
-        #[cfg(any(test, feature = "test-support"))]
-        pub async fn claim_queued_head(
-            &self,
-            expected: QueueIdentity,
-            persistence: QueuePersistenceContext,
-        ) -> QueuedHeadClaim {
-            self.request_head_claim(expected, persistence, None).await
-        }
-
-        pub async fn claim_queued_head_if_enabled(
-            &self,
-            expected: QueueIdentity,
-            persistence: QueuePersistenceContext,
-            channel: ChannelId,
-            parent: Option<ChannelId>,
-            gate: HeadChannelGate,
-            check: super::mend::GateCheck,
-        ) -> QueuedHeadClaim {
-            let admission = Some((channel, parent, gate, check));
-            self.request_head_claim(expected, persistence, admission)
-                .await
-        }
-
-        async fn request_head_claim(
-            &self,
-            expected: QueueIdentity,
-            persistence: QueuePersistenceContext,
-            admission: Option<HeadAdmission>,
-        ) -> QueuedHeadClaim {
-            self.request(|reply| {
-                head_msg(HeadMsg::Claim {
-                    expected,
-                    persistence,
-                    admission,
-                    reply,
-                })
-            })
-            .await
-            .unwrap_or(QueuedHeadClaim::PersistenceFailed("unreachable".into()))
-        }
-
-        pub async fn settle_queued_head(
-            &self,
-            ticket: HeadTicket,
-            outcome: HeadOutcome,
-            persistence: QueuePersistenceContext,
-        ) -> HeadSettle {
-            self.request(|reply| {
-                head_msg(HeadMsg::Settle {
-                    ticket,
-                    outcome,
-                    persistence,
-                    reply,
-                })
-            })
-            .await
-            .unwrap_or(HeadSettle::Unknown)
-        }
-    }
-
-    fn head_msg(msg: HeadMsg) -> ChannelMailboxMsg {
-        ChannelMailboxMsg::Injection(super::super::injected_inputs::InjectionMsg::Head(msg))
     }
 }
 

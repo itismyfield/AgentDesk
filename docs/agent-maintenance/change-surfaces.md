@@ -201,14 +201,13 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   | `lint` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}` |
   | `pg15_owner_proof` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
   | `relay_authority_mutations` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.relay_authority_mutations == 'true' }}` |
-  | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_non_lib`, `test_evidence`, `lint`, `scripts`, `scripts_*`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets`, `fake_e2e` | `${{ always() && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}` |
+  | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_evidence`, `lint`, `scripts`, `scripts_*`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets`, `fake_e2e` | `${{ always() && (github.event.action != 'labeled' || github.event.label.name == 'ci-retest') }}` |
   | `rust_build` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}` |
   | `rust_scope` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}` |
   | `rust_tests` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
   | `scripts` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}` |
   | `scripts_*` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}` |
   | `test_evidence` | `changes`, `rust_build`, `rust_scope`, `rust_tests` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.result != 'skipped' }}` |
-  | `test_non_lib` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}` |
   <!-- /required-gate-wiring -->
 
 - aggregate execution: the calculator records shell/working-directory
@@ -357,50 +356,6 @@ or a replacement's stale nonce cannot acknowledge another execution's output.
 - Output: src/services/tui_o/writer/.
 - Turn completion: src/services/discord/turn_finalizer/.
 - Compare [historical watcher review surface](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/docs/agent-maintenance/change-surfaces.md#tmux_watcher) for pre-T3 audits only.
-
-### `relay_reachability`
-
-- canonical_modules: `src/services/discord/health/reachability.rs` (module root)
-  and everything under `src/services/discord/health/reachability/**`.
-  The tree is unix-gated: its transcript coordinate is the `(dev, ino)` file
-  identity of 4987 §-1.3, and `std::fs::Metadata` exposes no stable Windows
-  equivalent.
-- status: active in-band observation and health composition. The external
-  input is retired; composition retains the absent-input `Unknown` behavior.
-- invariants: no verdict authorizes a destructive action or a
-  redelivery (4987 §7.1 I15, S7 stays NO-GO). `TransportUnknown` is neither
-  health nor a redelivery warrant: it contributes to degraded and its alarm text
-  must carry the explicit "do not redeliver by hand" notice, because the
-  success→commit crash window looks like a loss and is not one (4987 §-1.3b).
-  `ReachabilityVerdict != Reachable` denies GREEN whatever the structural
-  signals say (4987 §4.1); the converse does not hold.
-- non_guarantees: I15 is a convention, not a sealed capability. The ghost-path
-  check of `scripts/check_reachability_change_surface.py` (run by
-  `scripts/ci-script-checks.sh`) is lexical: `not yet on disk` exempts only the
-  concrete source path immediately before the marker in the same bullet, before
-  another concrete path appears.
-- do_not_edit_without_migration_plan: n/a (no giant file). The transcript
-  observation task that wrote the ledger went away with the tmux host (#7651 T3);
-  composition reads whatever ledger file is already there.
-- active_callsite_coverage: machine-checked since #5071 T4-B2a: exactly one file outside the
-  tree may name the module — `src/services/discord/health.rs`, and only in the
-  `mod` declaration. Naming it anywhere else there would re-export it under an
-  alias the consumer scan cannot recognise, which is also why the scan reads the
-  bare module name inside `use` items rather than only qualified
-  `reachability::` paths: `use super::reachability as rx;` is a consumer.
-  `scripts/check_reachability_canonical_equivalence.py` also rejects a
-  `warn_bound`/`fail_bound` appearing inside the tree, because 4987 §10 makes a
-  hardcoded threshold at S1 a NO-GO: the bounds are the OUTPUT of the 30-day
-  observation. Both are source lints, not type proofs — the alias shapes they
-  catch are the lexically visible ones, and a path a macro assembles from string
-  fragments or a `#[path]` redirection still passes. The destructive half is not
-  duplicated there: a destructive call site added to this tree moves
-  `scripts/check_destructive_call_site_ratchet.py`, whose four categories are
-  exactly 4987's destructive surfaces.
-- tests: `services::discord::health::reachability::composite::tests` in the
-  nextest lib run; `tests/test_reachability_change_surface.py` and
-  `tests/test_reachability_canonical_equivalence.py` for the gates themselves.
-- related_issues: #5071, #4987, #4986, #4974.
 
 ### `dashboard_routes`
 
