@@ -13,16 +13,52 @@ impl Message {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum InputLocation {
+    Unobserved,
+    Queued,
+    Held,
+    Left,
+}
+
 impl ChannelMailboxHandle {
-    pub async fn v2_has_queued_input(&self, message: u64) -> Result<bool, String> {
+    pub async fn v2_input_location(&self, message: u64) -> Result<InputLocation, String> {
         self.v2_request(move |slot| {
-            Ok(slot.as_ref().is_some_and(|owner| {
-                let queue = &owner.snapshot;
-                let injecting = queue.head_injection.iter().flat_map(|head| head.members());
-                queue.items.iter().chain(injecting).any(|item| {
-                    item.message_id == message || item.source_message_ids.contains(&message)
+            let Some(owner) = slot.as_ref() else {
+                return Ok(InputLocation::Unobserved);
+            };
+            let queue = &owner.snapshot;
+            let names = |item: &PendingQueueItem| {
+                item.message_id == message || item.source_message_ids.contains(&message)
+            };
+            if queue
+                .retained_inputs
+                .iter()
+                .any(|r| r.native_held() && r.holds_custody(message))
+                || queue.head_injection.as_ref().is_some_and(|head| {
+                    head.phase != HeadPhase::Reserved
+                        && head.has_native_intent()
+                        && head.members().any(names)
                 })
-            }))
+                || owner
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(_, next)| next.holds_source(message))
+            {
+                return Ok(InputLocation::Held);
+            }
+            Ok(
+                if queue
+                    .items
+                    .iter()
+                    .chain(queue.head_injection.iter().flat_map(|head| head.members()))
+                    .any(names)
+                {
+                    InputLocation::Queued
+                } else {
+                    InputLocation::Left
+                },
+            )
         })
         .await
     }
