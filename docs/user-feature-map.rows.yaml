@@ -577,19 +577,19 @@ host_parity:
     evidence: '`src/services/tui_o/channel_policy.rs:74`, `src/services/tui_o/cutover/channel_gate.rs:242`, `src/services/discord/runtime_bootstrap/owner_execution.rs:70`'
   - feature_id: message-delivery
     scope: API `turn/start`·`turn/deliver` 직접 채널
-    tmux: owner 시작·busy inject·queue
-    herdr: 직접 채널의 외부 Start 및 busy Herdr inject는 연결됨. 생성 요청의 증거·input provenance에 따라 준비되지 않은 내부 snapshot은 기존 거절
+    tmux: owner 시작·queue
+    herdr: 직접 채널의 외부 Start는 연결됨. 생성 요청의 증거·input provenance에 따라 준비되지 않은 내부 snapshot은 기존 거절
     verdict: 같음
     owner: '검증된 외부 직접 채널 계약 main 충족(T1 `c58617c5ca` 및 mm3 `ef2256904f`). 나머지 origin·스레드는 #8125'
     evidence: '`src/server/routes/domains/runtime.rs:132–138`, `src/server/routes/agents_turn_target.rs:191,222`, `src/services/discord/router/message_handler/headless_turn.rs:35,157`,
-      `src/services/discord/health/turn_deliver/inject/herdr.rs`의 `judge`'
+      `src/services/discord/health/turn_deliver.rs`'
   - feature_id: message-delivery
     scope: API의 idle transcript 제출·origin 보존
     tmux: tmux 전용 fast path와 일반 owner/queue 경로
-    herdr: 일반 owner/queue 경로와 실제 Herdr pane의 evidence가 있는 inject. tmux 제출 fast path는 조건 제외
+    herdr: 일반 owner/queue 경로. tmux 제출 fast path는 조건 제외
     verdict: 다름
     owner: '#8125가 origin별 동일 custody와 전달 시점 검증'
-    evidence: '`src/services/discord/health/turn_deliver/inject.rs:310`, `src/services/discord/health/turn_deliver/inject/herdr.rs`의 `judge`,
+    evidence: '`src/services/discord/health/turn_deliver.rs`,
       `src/server/routes/agents_turn_deliver/origin_admission.rs:9,85`. Cancel 후 중복 전송 금지'
   - feature_id: message-delivery
     scope: iMessage 답장 대상
@@ -605,8 +605,8 @@ host_parity:
     herdr: 같은 경로와 exact pane/source pin으로 현재 턴에 합류. 증거 부족 시 보류
     verdict: 같음
     owner: '#8114 실제 Herdr Claude 사용 확인으로 종료. 양쪽 provider·native/managed 지연과 전량 확인 #8120'
-    evidence: '`src/services/discord/router/intake_gate/busy_inject.rs:82,279,298,307,369`, `src/services/discord/router/message_handler/intake_turn.rs:161`,
-      `src/services/discord/health/turn_deliver/inject/herdr.rs`의 `judge`'
+    evidence: '`src/services/discord/router/intake_gate/busy_inject.rs`, `src/services/discord/router/message_handler/intake_turn.rs:161`,
+      `src/services/discord/queue_io/input_owner/effect/claude.rs`, `src/services/discord/queue_io/input_owner/effect/codex.rs`'
     coverage_tuples:
     - host: herdr
       provider: claude
@@ -631,7 +631,7 @@ host_parity:
     verdict: 같음
     owner: 'exact source를 확인한 턴의 계약. managed 증거를 native GREEN으로 환산하지 않으며 #8120 native witness 필요'
     evidence: '`src/services/discord/turn_presence/activity/unbound.rs:305`, `src/services/discord/turn_presence/activity/unbound/herdr_bound.rs:18,58`,
-      `src/services/discord/router/intake_gate/busy_inject.rs:307`'
+      `src/services/discord/router/intake_gate/busy_inject.rs`'
   - feature_id: reaction-display
     scope: 입력 반응
     tmux: ➕ 직접 표시 계약. 실제 첫 시도 거절 시 📬→➕ 보고
