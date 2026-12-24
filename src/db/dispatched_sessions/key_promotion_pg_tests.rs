@@ -41,19 +41,6 @@ fn key(name: &str) -> String {
 async fn session_webhook_keeps_newer_active_dispatch_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    sqlx::query("INSERT INTO kanban_cards (id, title) VALUES ('webhook-card', 'Webhook card')")
-        .execute(&pool)
-        .await
-        .expect("create card");
-    sqlx::query(
-        "INSERT INTO task_dispatches (id, kanban_card_id, status, created_at) VALUES
-         ('D1', 'webhook-card', 'completed', '2026-01-01T00:00:00Z'),
-         ('D2', 'webhook-card', 'dispatched', '2026-01-01T00:00:01Z')",
-    )
-    .execute(&pool)
-    .await
-    .expect("create ordered dispatches for the card");
-
     let session_key = key("AgentDesk-claude-dispatch-webhook");
     let post = async |status: &str,
                       dispatch: Option<&str>,
@@ -87,6 +74,9 @@ async fn session_webhook_keeps_newer_active_dispatch_pg() {
         .await
         .unwrap();
     assert_eq!(snapshot().await.0.as_deref(), Some("D1"));
+    post("disconnected", Some("D1"), None, None, false)
+        .await
+        .unwrap();
     post("turn_active", Some("D2"), Some("n2"), None, false)
         .await
         .unwrap();
@@ -139,18 +129,6 @@ async fn session_webhook_keeps_newer_active_dispatch_pg() {
 async fn session_webhook_alias_release_requires_the_slot_owner_pg() {
     let (db, pool, old, new, snapshot) = setup().await;
     promote(&pool, &snapshot, &new).await.unwrap();
-    sqlx::query("INSERT INTO kanban_cards (id, title) VALUES ('webhook-card', 'Webhook card')")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO task_dispatches (id, kanban_card_id, created_at) VALUES
-         ('owner', 'webhook-card', '2026-01-01T00:00:00Z'),
-         ('newer', 'webhook-card', '2026-01-01T00:00:01Z')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
     let mut owner = params(&new, "new");
     owner.status = "turn_active";
     owner.active_dispatch_id = Some("owner");

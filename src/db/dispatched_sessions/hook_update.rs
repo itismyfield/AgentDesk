@@ -57,9 +57,8 @@ async fn update_target(
     // A stale dispatch skips the entire locked update, including status and heartbeat.
     let terminal_actor_fenced = expected_terminal_nonce.is_some();
     let release = is_terminal_status(params.status);
-    let (fence_matches, stale_reason, current_dispatch_id, card_id, applied): (
+    let (fence_matches, stale_reason, current_dispatch_id, applied): (
         bool,
-        Option<String>,
         Option<String>,
         Option<String>,
         bool,
@@ -74,23 +73,15 @@ async fn update_target(
         " AS fence_matches
             FROM sessions WHERE id = $1
          ), report AS (
-            SELECT target.*, reported.kanban_card_id,
+            SELECT target.*,
                    CASE
                      WHEN active_dispatch_id IS NULL OR active_dispatch_id !~ '[^[:space:]]'
                        OR active_dispatch_id = $9 THEN NULL
                      WHEN $9 IS NULL AND (NOT $24 OR $19 OR $22) THEN NULL
                      WHEN $24 THEN 'stale_release'
-                     WHEN reported.kanban_card_id IS NULL
-                       OR linked.kanban_card_id IS NULL THEN 'unknown_card'
-                     WHEN reported.kanban_card_id <> linked.kanban_card_id THEN 'different_card'
-                     WHEN reported.created_at IS NULL
-                       OR linked.created_at IS NULL THEN 'unknown_creation_time'
-                     WHEN reported.created_at <= linked.created_at THEN 'not_newer'
+                     ELSE 'different_dispatch'
                    END AS stale_reason
             FROM target
-            LEFT JOIN task_dispatches reported ON reported.id = $9
-            LEFT JOIN task_dispatches linked ON linked.id = target.active_dispatch_id
-                                              AND $9 IS NOT NULL AND NOT $24
          ), updated AS (
          UPDATE sessions SET
             status = CASE
@@ -137,7 +128,7 @@ async fn update_target(
          WHERE id = $1 AND (SELECT fence_matches AND stale_reason IS NULL FROM report)
          RETURNING id
          )
-         SELECT fence_matches, stale_reason, active_dispatch_id, kanban_card_id,
+         SELECT fence_matches, stale_reason, active_dispatch_id,
                 EXISTS (SELECT 1 FROM updated) FROM report"
     ))
     .bind(session_id)
@@ -179,7 +170,6 @@ async fn update_target(
     if let Some(reason) = stale_reason.as_deref() {
         tracing::info!(
             dispatch_id = params.active_dispatch_id,
-            card_id = card_id.as_deref().unwrap_or_default(),
             current_dispatch_id = current_dispatch_id.as_deref(),
             reason,
             "discarded stale session webhook dispatch report"

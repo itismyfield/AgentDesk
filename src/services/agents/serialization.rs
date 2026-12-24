@@ -35,7 +35,6 @@ pub struct DispatchedSessionView {
     pub channel_deeplink_url: Option<String>,
     pub deeplink_url: Option<String>,
     pub thread_deeplink_url: Option<String>,
-    pub kanban_card_id: Option<String>,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
