@@ -18,7 +18,6 @@ pub(crate) use durable::{append_file_synced, replace_private};
 pub(crate) mod input_notice_floor;
 pub mod ledger;
 pub mod restart_end;
-pub mod restart_notice;
 pub mod rotation;
 mod source_refresh;
 pub mod spool;
@@ -584,7 +583,7 @@ impl ChannelStore {
     }
 
     /// The runtime root of `<root>/o_store/<channel>`, beside which End records live.
-    fn runtime_root(&self) -> Result<&Path, String> {
+    pub(super) fn runtime_root(&self) -> Result<&Path, String> {
         (self.dir.parent())
             .filter(|parent| {
                 parent
