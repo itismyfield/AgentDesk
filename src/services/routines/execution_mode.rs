@@ -258,6 +258,7 @@ pub struct ClaimDefinitionRow {
     pub discord_thread_id: Option<String>,
     pub post_prompt: bool,
     pub wake_on_check: bool,
+    pub one_shot: bool,
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 

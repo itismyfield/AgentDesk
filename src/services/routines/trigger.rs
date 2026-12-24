@@ -14,10 +14,13 @@ use crate::services::process::{
 };
 use crate::utils::format::safe_prefix;
 
-const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
-const CHECK_OUTPUT_LIMIT: usize = 4096;
-pub(super) fn wake_action(script: &LoadedRoutineScript) -> AnyResult<RoutineAction> {
-    let result = run_check(script);
+pub(super) const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const CHECK_OUTPUT_LIMIT: usize = 4096;
+pub(super) fn wake_action(
+    script: &LoadedRoutineScript,
+    input: Option<&Value>,
+) -> AnyResult<RoutineAction> {
+    let result = run_check(script, input);
     if result["status"] != "exited" {
         bail!(
             "wake check {}",
@@ -56,9 +59,9 @@ pub(super) fn wake_action(script: &LoadedRoutineScript) -> AnyResult<RoutineActi
     RoutineAction::validate(json!({"action": "agent", "prompt": prompt}))
 }
 
-pub(super) fn run_check(script: &LoadedRoutineScript) -> Value {
+pub(super) fn run_check(script: &LoadedRoutineScript, input: Option<&Value>) -> Value {
     let started = Instant::now();
-    let mut trigger = match check_output(script) {
+    let mut trigger = match check_output(script, input) {
         Ok(output) => {
             let stdout = String::from_utf8_lossy(&output.stdout.bytes);
             json!({
@@ -85,7 +88,10 @@ pub(super) fn run_check(script: &LoadedRoutineScript) -> Value {
     trigger
 }
 
-fn check_output(script: &LoadedRoutineScript) -> Result<GroupOutput, &'static str> {
+fn check_output(
+    script: &LoadedRoutineScript,
+    input: Option<&Value>,
+) -> Result<GroupOutput, &'static str> {
     let entrypoint = script.metadata["check"]["entrypoint"]
         .as_str()
         .ok_or("entrypoint_invalid")?;
@@ -112,9 +118,27 @@ fn check_output(script: &LoadedRoutineScript) -> Result<GroupOutput, &'static st
     if !metadata.is_file() || !executable {
         return Err("not_executable");
     }
-    let mut command = isolated_command(&path, &root);
+    capture(isolated_command(&path, &root), input)
+}
+
+pub(super) fn capture(
+    mut command: Command,
+    input: Option<&Value>,
+) -> Result<GroupOutput, &'static str> {
+    command
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     configure_child_process_group(&mut command);
-    let child = command.spawn().map_err(|_| "spawn_failed")?;
+    let mut child = command.spawn().map_err(|_| "spawn_failed")?;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        use std::io::Write;
+        let _ = stdin.write_all(input.to_string().as_bytes());
+    }
     match capture_group_output(child, CHECK_TIMEOUT, CHECK_OUTPUT_LIMIT + 1, || false) {
         Ok(output) if output.stop == GroupStop::TimedOut => Err("timeout"),
         Ok(output) => Ok(output),
@@ -127,10 +151,7 @@ fn isolated_command(program: &Path, cwd: &Path) -> Command {
     command
         .current_dir(cwd)
         .env_clear()
-        .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin");
     if let Some(home) = std::env::var_os("HOME") {
         command.env("HOME", home);
     }
@@ -170,7 +191,7 @@ mod tests {
         let loaded = loader.get_script("check.js").unwrap().unwrap();
 
         let started = Instant::now();
-        let result = run_check(&loaded);
+        let result = run_check(&loaded, None);
         let elapsed = started.elapsed();
         if let Ok(pid) = std::fs::read_to_string(dir.path().join("escaped")) {
             unsafe {

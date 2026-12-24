@@ -65,11 +65,22 @@ impl RoutineStore {
         let mut runner = execution
             .map(|definition| definition.runner.clone())
             .or_else(|| {
-                hook_token_sha256.and(new_routine.script_ref.as_deref().map(RunnerSpec::quickjs))
+                new_routine
+                    .script_ref
+                    .as_deref()
+                    .filter(|_| hook_token_sha256.is_some() || lifecycle.check_state.is_some())
+                    .map(RunnerSpec::quickjs)
             })
             .map(|runner| runner.to_value());
         if let (Some(hash), Some(runner)) = (hook_token_sha256, runner.as_mut()) {
             runner["$adk"] = json!({"hook": {"tokenSha256": hash, "seen": []}});
+        }
+        if let (Some(serde_json::Value::Object(fields)), Some(runner)) =
+            (lifecycle.check_state, runner.as_mut())
+        {
+            for (key, value) in fields {
+                runner["$adk"][key] = value;
+            }
         }
         let id = Uuid::new_v4().to_string();
         sqlx::query_as(concat!(
