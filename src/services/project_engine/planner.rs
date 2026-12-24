@@ -25,7 +25,7 @@ use crate::services::provider_usage::{policy, snapshots};
 const TEND_LIMIT: Duration = Duration::from_secs(60);
 const FINISHED: &str = "SELECT MAX(e.seq) FROM project_events e
      JOIN project_items i ON i.uid = e.item_uid AND i.project_id = $1 AND i.eval IS NULL
-     WHERE e.project_id = $1 AND e.kind = 'item_status' AND e.payload->>'status' = 'done'
+     WHERE e.kind = 'item_status' AND e.payload->>'status' = 'done'
        AND EXISTS (SELECT 1 FROM projects WHERE id = $1 AND status = 'active')
        AND NOT EXISTS (SELECT 1 FROM project_items WHERE project_id = $1 AND eval IS NULL
                        AND status NOT IN ('done', 'cancelled'))
@@ -158,7 +158,7 @@ impl Engine {
         evals::conclude(&self.pool, &opened).await?;
         let projects = crate::db::projects::list(&self.pool).await?;
         for project in &projects {
-            if let Err(error) = self.tell_finished(config, project).await {
+            if let Err(error) = self.tell_finished(config, &project.id).await {
                 tracing::warn!(project = %project.id, %error, "finished project not told");
             }
         }
@@ -166,26 +166,25 @@ impl Engine {
         Ok(next)
     }
 
-    async fn tell_finished(&self, config: &Config, project: &Project) -> Result<()> {
-        let finished = || sqlx::query_scalar::<_, i64>(FINISHED).bind(&project.id);
+    async fn tell_finished(&self, config: &Config, id: &str) -> Result<()> {
+        let finished = || sqlx::query_scalar::<_, i64>(FINISHED).bind(id);
         if finished().fetch_optional(&self.pool).await?.is_none() {
             return Ok(());
         }
-        let owner = decision::asker(config, project);
-        let (_, channel) = agent::parent_of(&self.pool, owner, None).await?;
         let mut tx = self.pool.begin().await?;
-        let lock = sqlx::query("SELECT 1 FROM projects WHERE id = $1 FOR UPDATE");
-        lock.bind(&project.id).execute(&mut *tx).await?;
+        let project = crate::db::projects::lock(&mut tx, id).await?;
         let Some(seq) = finished().fetch_optional(&mut *tx).await? else {
             return Ok(());
         };
+        let owner = decision::asker(config, &project);
+        let (_, channel) = agent::parent_of(&self.pool, owner, None).await?;
         let at = Place {
-            project: &project.id,
+            project: id,
             item: None,
             run: None,
         };
         record(&mut tx, at, "project_done", ACTOR, json!({})).await?;
-        let (id, name) = (&project.id, &project.name);
+        let name = &project.name;
         let session = format!("project:{id}:done:{seq}");
         let message = OutboxMessage {
             target: &format!("channel:{channel}"),
