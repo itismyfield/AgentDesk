@@ -215,6 +215,79 @@ class InstanceLeaseTests(unittest.TestCase):
         self.assertEqual(resource.getrlimit(resource.RLIMIT_NOFILE), original_limits)
 
 
+class BotLeaseTests(unittest.TestCase):
+    TUI = {"claude": "900001", "codex": "900002", "driver": "900003"}
+    AGY = {"antigravity": "900004", "driver": "900003"}
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="bot-lease-")
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name).resolve()
+        self.shared = self.home / "lease-host/.adk/dev/instances"
+        self.other = self.home / "other-host/.adk/dev/instances"
+        for pool in (self.shared, self.other):
+            pool.mkdir(mode=0o700, parents=True)
+        ssh = self.home / "bin/ssh"
+        ssh.parent.mkdir()
+        ssh.write_text(f"""#!{sys.executable}
+import os, subprocess, sys, threading
+host, command = sys.argv[-2:]
+if host != "lease-host" or "BatchMode=yes" not in sys.argv:
+    sys.exit(255)
+os.environ["HOME"] = {str(self.home / "lease-host")!r}
+with subprocess.Popen(["sh", "-c", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as remote:
+    def relay():
+        while data := os.read(remote.stdout.fileno(), 4096):
+            os.write(1, data)
+        os._exit(0)
+    threading.Thread(target=relay, daemon=True).start()
+    while data := os.read(0, 4096):
+        remote.stdin.write(data)
+""")
+        ssh.chmod(0o700)
+        self.enterContext(mock.patch.dict(os.environ, {
+            "PATH": os.pathsep.join((str(ssh.parent), str(Path(sys.executable).parent), "/usr/bin", "/bin"))}))
+
+    def test_one_bot_set_has_one_holder_and_is_free_as_soon_as_it_closes(self):
+        with lease.acquire_bots(self.shared, self.TUI, {}):
+            with self.assertRaises(lease.LeaseBusy):
+                lease.acquire_bots(self.shared, dict(reversed(self.TUI.items())), {})
+            with lease.acquire_bots(self.shared, self.AGY, {}) as other:
+                self.assertTrue(other.alive())
+        with lease.acquire_bots(self.shared, self.TUI, {}):
+            pass
+
+    def test_two_hosts_contend_for_the_same_kernel_lock_and_link_loss_frees_it(self):
+        (self.other / lease.HOST_FILE).write_text("lease-host\n")
+        with lease.acquire_bots(self.shared, self.TUI, {}):
+            with self.assertRaises(lease.LeaseBusy):
+                lease.acquire_bots(self.other, self.TUI, {})
+            with lease.acquire_bots(self.other, self.AGY, {}):
+                pass
+        remote = lease.acquire_bots(self.other, self.TUI, {})
+        self.addCleanup(remote.close)
+        with self.assertRaises(lease.LeaseBusy):
+            lease.acquire_bots(self.shared, self.TUI, {})
+        self.assertTrue(remote.alive())
+        remote.holder.kill()
+        remote.holder.wait(timeout=10)
+        self.assertFalse(remote.alive())
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                lease.acquire_bots(self.shared, self.TUI, {}).close()
+                break
+            except lease.LeaseBusy:
+                self.assertLess(time.monotonic(), deadline, "a dead link kept the shared lock")
+
+    def test_an_unreachable_or_option_like_lease_host_never_falls_back_to_a_local_lock(self):
+        for host in ("unreachable-host", "-oProxyCommand=true"):
+            with self.subTest(host=host), self.assertRaises(InstanceError) as refused:
+                lease.acquire_bots(self.other, self.TUI, {lease.HOST_ENV: host})
+            self.assertNotIsInstance(refused.exception, lease.LeaseBusy)
+        self.assertEqual(list(self.other.glob(".gateway.*")), [])
+
+
 class InstanceSupervisorTests(unittest.TestCase):
     def test_verified_sigterm_scope_is_temporary_and_legacy_is_untouched(self):
         original = signal.getsignal(signal.SIGTERM)
@@ -501,6 +574,8 @@ sys.exit({exit_code})
                         self.assertEqual(wrapper.returncode, -9)
                         with self.assertRaises(lease.LeaseBusy):
                             lease.acquire(self.root, self.fixture.instance_id)
+                        with self.assertRaises(lease.LeaseBusy):
+                            lease.acquire_bots(self.fixture.base, self.manifest["profile"]["bots"], {})
                         self.assertEqual(lease_path.stat().st_ino, original_inode)
                         connected.shutdown(socket.SHUT_WR)
                         self.assertEqual(connected.recv(1), b"")
@@ -526,6 +601,14 @@ sys.exit({exit_code})
                                       "--wall-timeout", "1", "--stop-grace", "0.1")
         self.assertEqual(result.returncode, 5, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"status": "DEFERRED_BUSY", "live_ready": False})
+
+    def test_up_defers_before_spawn_while_another_host_uses_its_bots(self):
+        digest, spawn = self.binary_fixture(), mock.Mock()
+        with lease.acquire_bots(self.fixture.base, self.manifest["profile"]["bots"], {}):
+            with self.assertRaises(lease.LeaseBusy):
+                self.supervise(digest, spawn=spawn)
+        spawn.assert_not_called()
+        self.assertEqual(self.supervise(digest)["status"], "STOPPED")
 
 
 
@@ -912,7 +995,7 @@ class ResourceAuthorityTests(ResourceFixture):
 
 
 class VerifiedSupervisorWiringTests(unittest.TestCase):
-    def run_verified_stop(self, refused, sockets=None):
+    def run_verified_stop(self, refused, sockets=None, bots=None):
         from scripts.dev_instance import identity, keeper
         manifest = {'root':'/synthetic/verified-instance', 'head':'a'*40}
         nonce, digest, observed = str(uuid.uuid4()), 'b'*64, []
@@ -947,7 +1030,7 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
         with mock.patch('scripts.dev_instance.lifecycle.resource_spec',
                         return_value=({'startup_timeout':1, 'stop_grace':1}, None)), \
                 mock.patch.object(keeper, 'launch', return_value=(process, control)), \
-                mock.patch.object(keeper, 'receive', side_effect=[ready, stop, closed]), \
+                mock.patch.object(keeper, 'receive', side_effect=[ready, closed] if bots else [ready, stop, closed]), \
                 mock.patch.object(keeper, 'send', side_effect=acknowledge) as send, \
                 mock.patch.object(identity, 'wait_health', return_value={'live_ready':True}) as health, \
                 mock.patch.object(identity, 'cooperative_stop', side_effect=cooperative) as cooperate, \
@@ -958,9 +1041,9 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
                 mock.patch.object(lifecycle.select, 'select', return_value=([control], [], [])):
             result = lifecycle._supervise_resources(manifest, {}, Path('/synthetic/agentdesk'), {}, owner,
                                                     20, 1, spawn, None,
-                                                    verification=(32, digest, observed))
+                                                    verification=(32, digest, observed), bots=bots)
         spawn.assert_called_once()
-        self.assertEqual(spawn.call_args.kwargs['pass_fds'], (31, 32))
+        self.assertEqual(spawn.call_args.kwargs['pass_fds'], (31, 33, 32) if bots else (31, 32))
         health.assert_called_once()
         self.assertEqual(publication.call_count, 2)
         ready, ended = publication.call_args_list
@@ -971,7 +1054,7 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
         self.assertEqual(ended.args[2], {**ready.args[2], 'live_ready':False})
         self.assertEqual(ended.kwargs['expected_identity'], (171, 181))
         self.assertEqual(ended.kwargs['live_sockets'], {})
-        cooperate.assert_called_once_with(manifest, nonce, child, digest, observed, stop['deadline'])
+        cooperate.assert_called_once_with(manifest, nonce, child, digest, observed, 11 if bots else stop['deadline'])
         send.assert_called_once()
         self.assertLess(events.index('cooperative-stop'), events.index('gateway-wait'))
         self.assertLess(events.index('gateway-wait'), events.index('keeper-exit-ack'))
@@ -997,6 +1080,10 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
         self.assertFalse(result['forced_cleanup'])
         child.terminate.assert_not_called()
         child.kill.assert_not_called()
+
+    def test_a_lost_bot_lease_stops_the_gateway_and_never_reports_a_clean_stop(self):
+        result, child = self.run_verified_stop(False, bots=mock.Mock(fd=33, alive=lambda: False))
+        self.assertEqual((result['status'], child.returncode), ('HOLD', 0))
 
     def test_ready_withdrawal_drops_removed_owned_socket_witness(self):
         with mock.patch.object(lifecycle.os, 'stat', side_effect=FileNotFoundError()):
