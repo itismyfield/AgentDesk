@@ -246,7 +246,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `codex_tui_restore (T3 이전),317` | fence→Source→verified registration·under-authority hint writer. Source 재진입 금지 | AFenceContender/ARecheck |
 | `codex.rs,1520,1546,1588` | wrapper 기존 Herdr 거절 유지. 삭제/owner 게시/생성 경계 fence. A는 LegacyTmuxWrapper hint를 정리하지 않음 | fence; live takeover 범위 밖 |
 | `absence_launch (T3 이전),149,283,293` | 기존 거절·Source 검증 유지, under-source cleanup outer fence | ARecheck; 기존 caller 권한 불변 |
-| `tmux_common/session_markers.rs:125`, `tmux_common.rs:1183,1196` | 정상 writer/cleanup과 under-authority variant가 같은 물리 fence 참여. A는 broad cleanup 호출 금지 | AUnlinkCanonical/AUnlinkAlias의 구현 전제 |
+| `tmux_common/session_markers.rs:125`, [당시 세션 파일 정리](https://github.com/itismyfield/AgentDesk/blob/289f41b1d0f48fab0dc426e652308eced4326fce/src/services/tmux_common.rs#L1183-L1196) | 정상 writer/cleanup과 under-authority variant가 같은 물리 fence 참여. A는 broad cleanup 호출 금지 | AUnlinkCanonical/AUnlinkAlias의 구현 전제 |
 | `clear_relaunch (T3 이전),220` | 기존 explicit_clear Source closure 앞 fence | AChange(epoch), 권한 불변 |
 | `discord/commands/control/clear_teardown/execution_cleanup.rs:283,298`, `managed_reset.rs (T3 이전 78행),117` | fence→try Source, 기존 end/kill 판단 유지. 경합 Retry | AChange(epoch), 권한 불변 |
 | `herdr_launch/runtime_marker.rs:14,26,68,91` | 기존 Fresh/Retired host·nonce·Missing 관문 유지, outer fence | A와 별도 nonce 엄격 경로 |
@@ -341,7 +341,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `discord/runtime_bootstrap/queued_recovery.rs:50` | restore_queued_and_inflight_work | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `discord/tmux_reaper.rs` (removed; former lines 346,689) | clean_orphan_sessions / reap_fresh_routine_orphan | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `qwen/session_lifecycle.rs` (removed), former lines 111 | execute_streaming_local_tmux | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
-| `tmux_common.rs:1183,1185,1193,1196` | cleanup_cleared_session_temp_files / cleanup_session_temp_files / cleanup_session_temp_files_under_source_authority | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
+| [당시 세션 파일 정리](https://github.com/itismyfield/AgentDesk/blob/289f41b1d0f48fab0dc426e652308eced4326fce/src/services/tmux_common.rs#L1183-L1196) | cleanup_cleared_session_temp_files / cleanup_session_temp_files / cleanup_session_temp_files_under_source_authority | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | [T3 이전 clear relaunch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/clear_relaunch.rs#L220) | commit | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `turn_lifecycle.rs:505` | stop_turn_with_policy | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `turn_orchestrator/checked_purge.rs:128,582` | queue_file / try_purge_queue | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |

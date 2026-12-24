@@ -1,12 +1,8 @@
-//! Pane judgement, bounded tmux effects and prompt submission shared by the live input paths.
-
-pub mod actor;
 pub(crate) mod ansi;
 pub mod human_frame;
 pub mod input_key;
 pub(crate) mod literal_chunks;
 pub(crate) mod plan;
-pub(crate) mod submission;
 
 #[cfg(test)]
 mod human_frame_tests;
