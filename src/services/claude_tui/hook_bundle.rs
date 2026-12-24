@@ -5,6 +5,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 mod launch_settings;
+pub(super) mod session_state;
 pub mod statusline;
 pub use launch_settings::write_claude_launch_settings;
 

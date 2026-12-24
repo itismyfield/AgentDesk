@@ -39,7 +39,7 @@ pub(super) fn retries(provider: &str, event: &str, error: &RelayFailure) -> bool
     };
     let evidence = matches!(
         HookEventKind::from_path(event),
-        HookEventKind::SessionStart | HookEventKind::StopFailure
+        HookEventKind::SessionStart | HookEventKind::SessionState | HookEventKind::StopFailure
     );
     if !(provider == "claude" && evidence && transport) {
         return false;
