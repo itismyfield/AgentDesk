@@ -217,25 +217,29 @@ class DecisionApiJudge:
             "format": "bool", "question": question, "state": state,
             "true_description": "Yes", "false_description": "No",
         }
-        self.calls += 1
-        if self.cost_usd is not None:
-            self.cost_usd += self.unit_cost_usd
-        response = self.api.post("/api/decision", payload)
-        if response is None:
-            return None
-        if not isinstance(response, dict):
-            raise EvalError("Decision API returned an invalid bool result")
-        answer, confidence = response.get("answer"), response.get("confidence")
-        if type(answer) is not bool or not valid_number(confidence) or confidence > 1:
-            raise EvalError("Decision API returned an invalid bool result")
-        probabilities = response.get("probabilities")
-        if "probabilities" in response and (
-            not isinstance(probabilities, dict)
-            or any(key not in ("true", "false") or not valid_number(value) or value > 1
-                   for key, value in probabilities.items())
-        ):
-            raise EvalError("Decision API returned invalid bool probabilities")
-        return answer if confidence >= self.min_confidence else None
+        for attempt in range(2):
+            self.calls += 1
+            self.retries += attempt
+            if self.cost_usd is not None:
+                self.cost_usd += self.unit_cost_usd
+            response = self.api.post("/api/decision", payload)
+            if response is None:
+                return None
+            if not isinstance(response, dict):
+                raise EvalError("Decision API returned an invalid bool result")
+            answer, confidence = response.get("answer"), response.get("confidence")
+            if type(answer) is not bool or not valid_number(confidence) or confidence > 1:
+                raise EvalError("Decision API returned an invalid bool result")
+            probabilities = response.get("probabilities")
+            if "probabilities" in response and (
+                not isinstance(probabilities, dict)
+                or any(key not in ("true", "false") or not valid_number(value) or value > 1
+                       for key, value in probabilities.items())
+            ):
+                raise EvalError("Decision API returned invalid bool probabilities")
+            if confidence >= self.min_confidence:
+                return answer
+        return None
 
     def __call__(self, *, surface, input_text, user_correction, must_follow, must_avoid, answer,
                  judge_question=None):
