@@ -41,7 +41,14 @@ pub(super) async fn note(
     .await;
     if noted {
         // The exit could have happened while the reaction request was in flight.
-        clear_left(shared, channel, [message], "owner_accept_pending_left").await;
+        clear_left(
+            shared,
+            channel,
+            [message],
+            false,
+            "owner_accept_pending_left",
+        )
+        .await;
     }
 }
 
@@ -82,15 +89,6 @@ pub(crate) async fn clear_left(
     shared: &SharedData,
     channel: ChannelId,
     ids: impl IntoIterator<Item = MessageId>,
-    source: &'static str,
-) {
-    settle_left(shared, channel, ids, false, source).await;
-}
-
-async fn settle_left(
-    shared: &SharedData,
-    channel: ChannelId,
-    ids: impl IntoIterator<Item = MessageId>,
     started: bool,
     source: &'static str,
 ) {
@@ -101,16 +99,9 @@ async fn settle_left(
             target,
             started,
             || async {
-                let left = match shared.mailbox_peek(channel) {
-                    Some(mailbox) => {
-                        matches!(
-                            mailbox.v2_input_location(message.get()).await,
-                            Ok(InputLocation::Left)
-                        )
-                    }
-                    None => false,
-                };
-                left.then_some(TurnViewState::None)
+                let mailbox = shared.mailbox_peek(channel)?;
+                let location = mailbox.v2_input_location(message.get()).await;
+                matches!(location, Ok(InputLocation::Left)).then_some(TurnViewState::None)
             },
             source,
         ))
@@ -124,7 +115,7 @@ pub async fn sweep_boot(shared: &SharedData, channel: ChannelId) {
         .persisted_accept_pending(shared, Some(channel))
         .into_iter()
         .map(|target| target.message_id);
-    clear_left(shared, channel, ids, "boot_accept_pending_sweep").await;
+    clear_left(shared, channel, ids, false, "boot_accept_pending_sweep").await;
     let told = shared
         .mailbox(channel)
         .v2_request(|slot| {
@@ -134,7 +125,7 @@ pub async fn sweep_boot(shared: &SharedData, channel: ChannelId) {
         })
         .await;
     let told = told.into_iter().flatten().map(MessageId::new);
-    settle_left(shared, channel, told, true, "retained_notice_told").await;
+    clear_left(shared, channel, told, true, "retained_notice_told").await;
 }
 
 /// A committed queue exit can leave only the persisted early reaction to recover.
@@ -162,6 +153,7 @@ pub async fn sweep_boot_outside_recovery(shared: &SharedData, recovering: &HashS
                 shared,
                 channel,
                 [target.message_id],
+                false,
                 "boot_accept_pending_sweep",
             )
             .await;
