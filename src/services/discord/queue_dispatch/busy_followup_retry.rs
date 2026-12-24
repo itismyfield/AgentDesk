@@ -76,7 +76,6 @@ pub async fn defer_unstarted_turn(
     cancel: &std::sync::Arc<CancelToken>,
     requeue: bool,
     reason: &'static str,
-    release: super::super::queue_io::QueueReleaseWatch,
 ) -> bool {
     let channel = ChannelId::new(turn.channel_id);
     let requeue = requeue && !turn.silent_turn && turn.delivery_bot.is_none();
@@ -136,7 +135,7 @@ pub async fn defer_unstarted_turn(
         accepted = queued.enqueued,
         "{reason}"
     );
-    let accepted = queued.persistence_error.is_none()
+    queued.persistence_error.is_none()
         && (queued.enqueued
             || queued.merged
             || matches!(
@@ -145,11 +144,7 @@ pub async fn defer_unstarted_turn(
                     EnqueueRefusalReason::SourceIdAlreadyQueued
                         | EnqueueRefusalReason::LastItemDedup
                 )
-            ));
-    if accepted {
-        release.arm(None, reason);
-    }
-    accepted
+            ))
 }
 
 async fn fence_handback(

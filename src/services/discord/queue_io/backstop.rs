@@ -171,7 +171,7 @@ pub struct QueueReleaseWatch {
     channel: ChannelId,
     pg: Option<(
         sqlx::PgPool,
-        crate::services::discord::pg_wakeup::QueueReleaseSubscription,
+        crate::services::discord::pg_wakeup::Subscription,
     )>,
     config: tokio::sync::watch::Receiver<Option<Arc<crate::config::Config>>>,
 }
@@ -193,6 +193,11 @@ impl QueueReleaseWatch {
         }
     }
 
+    pub fn retry_after(mut self, delay: std::time::Duration, reason: &'static str) {
+        self.pg = None;
+        self.arm(Some(tokio::time::Instant::now() + delay), reason);
+    }
+
     pub fn arm(self, deadline: Option<tokio::time::Instant>, reason: &'static str) {
         let Self {
             shared,
@@ -201,26 +206,28 @@ impl QueueReleaseWatch {
             mut pg,
             mut config,
         } = self;
-        if let Some((_, release)) = &mut pg {
-            release.arm();
-        }
-        super::task_supervisor::spawn_observed("queued_gate_release", async move {
+        let Some(owner) = shared.upgrade() else {
+            return;
+        };
+        let wait = super::task_supervisor::spawn_observed("queued_gate_release", async move {
+            let has_pg = pg.is_some();
             let pg_changed = async {
-                let (pool, release) = pg.as_ref().unwrap();
-                tokio::select! { current = release.changed() => current, _ = pool.close_event() => false }
+                let (pool, release) = pg.as_mut().unwrap();
+                tokio::select! { () = release.changed() => true, _ = pool.close_event() => false }
             };
             let changed = tokio::select! {
                 changed = config.changed() => changed.is_ok(),
-                current = pg_changed, if pg.is_some() => current,
+                open = pg_changed, if has_pg => open,
                 () = async { tokio::time::sleep_until(deadline.unwrap()).await }, if deadline.is_some() => true,
             };
-            if changed
-                && pg.as_ref().is_none_or(|(_, release)| release.current())
-                && let Some(shared) = shared.upgrade()
-            {
+            if changed && let Some(shared) = shared.upgrade() {
                 schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);
             }
         });
+        let waits = &owner.restart.queue_release_waits;
+        if let Some(previous) = waits.insert(channel, wait.abort_handle()) {
+            previous.abort();
+        }
     }
 }
 
@@ -237,7 +244,6 @@ pub(in crate::services::discord) fn schedule_recovered_queue_kick(
     );
 }
 
-/// An input owner's queue is woken by its own events, never by a backstop timer.
 async fn owned(shared: &SharedData, channel_id: ChannelId) -> bool {
     #[cfg(unix)]
     return super::input_owner::ingress::installed(&shared.mailbox(channel_id)).await == Ok(true);

@@ -1008,7 +1008,10 @@ enum ChannelMailboxMsg {
         persistence: QueuePersistenceContext,
         reply: oneshot::Sender<HasPendingSoftQueueResult>,
     },
-    DispatchDropped(std::sync::Weak<DispatchLease>),
+    DispatchDropped(
+        std::sync::Weak<DispatchLease>,
+        mpsc::WeakUnboundedSender<ChannelMailboxMsg>,
+    ),
     TakeNextSoft {
         on_drop: DispatchReleased,
         wake: QueueWake,
@@ -1747,15 +1750,16 @@ fn input_mailbox_step(
             }
             let _ = reply.send(pending_result);
         }
-        ChannelMailboxMsg::DispatchDropped(lease) => {
+        ChannelMailboxMsg::DispatchDropped(lease, mailbox) => {
             if state
                 .pending_user_dispatch_lease
                 .as_ref()
                 .is_some_and(|saved| saved.ptr_eq(&lease))
-            {
-                state.wake_after_release(|state| {
+                && !state.wake_after_release(|state| {
                     dispatch_reservation::release_unclaimed(state, channel_id)
-                });
+                })
+            {
+                dispatch_reservation::retry_dropped_release(lease, mailbox);
             }
         }
         ChannelMailboxMsg::TakeNextSoft {

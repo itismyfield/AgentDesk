@@ -17,6 +17,7 @@ use policy::{CheckedInputView, SourceRead, read_source_in_root};
 pub use policy::{auto_pick, decode_checked};
 
 pub const MAX_BUSY_RETRY_COUNT: u32 = 6;
+pub const BUSY_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 pub(in crate::services::discord) const MAX_BUSY_RETRY_ELAPSED: Duration =
     Duration::from_secs(5 * 60);
 const BUSY_RETRY_STORE_TTL: Duration = Duration::from_secs(24 * 60 * 60);

@@ -10,7 +10,9 @@ use std::{
 
 use super::{
     CancelToken, ChannelId, ExecutionContext, HeadlessTurnStartError, IntakeExecution, MessageId,
-    ProviderKind, SharedData, intake_turn::replay_start::SetupError, serenity,
+    ProviderKind, SharedData,
+    intake_turn::replay_start::{SetupError, TRANSITION_BUSY},
+    serenity,
 };
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
@@ -349,7 +351,7 @@ impl Candidate {
             .as_deref()
             .ok_or("agy recorded session key is unavailable")?;
         let transition = UnplacedLease::try_acquire(shared.as_ref(), self.destination)
-            .map_err(|_| "agy recorded channel transition busy")?;
+            .map_err(|_| TRANSITION_BUSY)?;
         let gateway = (&self.channel.gate, self.channel.epoch.get());
         let (placement, host) = prepare_recorded(
             &self.channel.root,

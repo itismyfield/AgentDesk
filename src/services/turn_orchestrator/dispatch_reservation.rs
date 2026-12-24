@@ -287,6 +287,18 @@ impl ChannelMailboxState {
     }
 }
 
+pub(super) fn retry_dropped_release(
+    lease: std::sync::Weak<DispatchLease>,
+    mailbox: tokio::sync::mpsc::WeakUnboundedSender<super::ChannelMailboxMsg>,
+) {
+    tokio::spawn(async move {
+        tokio::time::sleep(PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER).await;
+        if let Some(sender) = mailbox.upgrade() {
+            let _ = sender.send(super::ChannelMailboxMsg::DispatchDropped(lease, mailbox));
+        }
+    });
+}
+
 pub(super) fn release_unclaimed(state: &mut ChannelMailboxState, channel_id: ChannelId) -> bool {
     let Some(message) = state.pending_user_dispatch else {
         return false;

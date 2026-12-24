@@ -170,12 +170,20 @@ pub(crate) async fn admit_queued_intake(
     }
     let route_wait = match &admission {
         IntakeAdmission::DeferredOpenRoute { wake_at, .. } => Some(*wake_at),
-        IntakeAdmission::ReplayDeferred(_) | IntakeAdmission::Blocked { .. } => Some(None),
+        IntakeAdmission::ReplayDeferred(_)
+        | IntakeAdmission::Blocked { .. }
+        | IntakeAdmission::WriterBlocked { .. } => Some(None),
         _ => None,
     };
     let writer_boot = matches!(&admission, IntakeAdmission::DeferredWriterBoot(..));
     let transient = match &admission {
         IntakeAdmission::Transient(reason, _) => Some(*reason),
+        IntakeAdmission::WriterBlocked {
+            cause,
+            reason: super::IntakeBlockedReason::RoutingDependencyFailed { .. },
+        } if *cause != super::writer_hold::LOCAL_INPUT_EXCLUDED => {
+            Some(super::TransientIntake::WriterStarting)
+        }
         _ => None,
     };
     let local_permit = match admission {

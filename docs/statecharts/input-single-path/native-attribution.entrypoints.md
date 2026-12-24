@@ -968,8 +968,8 @@ RouteBefore는 삭제 전 반례이며 RouteFixed가 mac-0659에서 승인한 pr
 | HostClears / Wake | `src/services/discord/recovery_engine/herdr_reader.rs:779` | Herdr ready/reconnect의 기존 wake. 서버 교체 request/release의 수명주기는 바꾸지 않는다. |
 | RouteClears / Wake | `src/services/discord/router/intake_dispatch/admission.rs:319` | pending stale route만 기존 CAS/timeout 대상으로 삼고 claimed/accepted/spawned는 보존한다. 이 경계까지 남은 시간은 단발이다. |
 | RouteClears / Wake | `src/services/discord/router/intake_dispatch/queued.rs:171` | 해제 관찰은 routing 입구에서 채집하고 실제 영속 handback 뒤에만 대기한다. 알려진 read 장애는 기존 transient watch를 사용한다. |
-| RouteClears / Wake | `src/services/discord/queue_io/backstop.rs:196` | 설정·PG commit/reconnect·기존 deadline 중 첫 신호에서만 재판정한다. 최신 armed 티켓만 깨우고 단순한 관찰은 대기자를 교체하지 않는다. |
-| RouteClears / Wake | `migrations/postgres/20261225072700_queue_release_wakeup.sql:1` | 채널의 outbox terminal/proof와 소유권/세션 전환만 기존 PG 알림으로 전달한다. worker 적격성 변경은 관련 대기자에게 전달한다. |
+| RouteClears / Wake | `src/services/discord/queue_io/backstop.rs:196` | 설정·PG commit/reconnect·기존 deadline 중 첫 신호에서만 재판정한다. 채널마다 마지막에 건 대기자 하나만 남기고 단순한 관찰은 대기자를 교체하지 않는다. |
+| RouteClears / Wake | `migrations/postgres/20261225072700_queue_release_wakeup.sql:1` | 채널의 outbox terminal/proof와 소유권/세션 전환(host 실행 기록 포함)만 기존 PG 알림으로 전달한다. worker 적격성 변경은 관련 대기자에게 전달한다. |
 | RouteClears / Wake | `src/services/discord/queue_dispatch/canary_workspace.rs:27` | 기존 설정 reload와 core 세션 첫 attach에서 실제 park가 적격으로 바뀔 때만 즉시 kick한다. |
 | Clear / Retire / Successor | `src/services/turn_orchestrator/registry_purge.rs:90` | close 또는 V2 인수 뒤 옛 actor의 release 요청이 후속 epoch/record를 바꾸지 않는다. |
 

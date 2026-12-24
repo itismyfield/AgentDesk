@@ -63,7 +63,6 @@ pub enum DashboardNotice {
 #[derive(Default)]
 struct Signal {
     generation: AtomicU64,
-    latest_queue_observer: AtomicU64,
     notify: Notify,
 }
 
@@ -252,57 +251,8 @@ pub fn subscribe_intake(pool: &PgPool, target: &str, provider: &str) -> Subscrip
     Subscription::new(hub, SubscriptionSource::Intake(signal))
 }
 
-pub struct QueueReleaseSubscription {
-    subscription: Subscription,
-    ticket: u64,
-}
-
-impl QueueReleaseSubscription {
-    pub fn arm(&mut self) {
-        let signal = self.subscription.source.signal(&self.subscription.hub);
-        self.ticket = signal
-            .latest_queue_observer
-            .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1);
-        signal.notify.notify_waiters();
-    }
-
-    pub fn current(&self) -> bool {
-        self.subscription
-            .source
-            .signal(&self.subscription.hub)
-            .latest_queue_observer
-            .load(Ordering::Acquire)
-            == self.ticket
-    }
-
-    pub async fn changed(&self) -> bool {
-        let signal = self.subscription.source.signal(&self.subscription.hub);
-        loop {
-            let notified = signal.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if !self.current() {
-                return false;
-            }
-            if self.subscription.generation() != self.subscription.seen {
-                return true;
-            }
-            notified.await;
-        }
-    }
-}
-
-pub fn subscribe_queue_release(
-    pool: &PgPool,
-    provider: &str,
-    channel: &str,
-) -> QueueReleaseSubscription {
-    let subscription = subscribe_intake(pool, &format!("queue-release:{provider}"), channel);
-    QueueReleaseSubscription {
-        subscription,
-        ticket: 0,
-    }
+pub fn subscribe_queue_release(pool: &PgPool, provider: &str, channel: &str) -> Subscription {
+    subscribe_intake(pool, &format!("queue-release:{provider}"), channel)
 }
 
 pub fn subscribe_dashboard(

@@ -10,9 +10,11 @@ BEGIN
                 OLD.routing_receipt_id, OLD.owner_instance_id, OLD.owner_generation)
                 IS NOT DISTINCT FROM ROW(NEW.status, NEW.routing_state, NEW.replay_preserved,
                 NEW.routing_receipt_id, NEW.owner_instance_id, NEW.owner_generation);
-            WHEN 'sessions' THEN unchanged := ROW(OLD.channel_id, OLD.provider, OLD.instance_id,
+            WHEN 'sessions' THEN unchanged := ROW(OLD.channel_id, OLD.thread_channel_id, OLD.provider, OLD.instance_id,
+                OLD.discord_token_hash, OLD.closed_at, OLD.hosted_execution,
                 COALESCE(LOWER(BTRIM(OLD.status)), '') IN ('disconnected', 'aborted'))
-                IS NOT DISTINCT FROM ROW(NEW.channel_id, NEW.provider, NEW.instance_id,
+                IS NOT DISTINCT FROM ROW(NEW.channel_id, NEW.thread_channel_id, NEW.provider, NEW.instance_id,
+                NEW.discord_token_hash, NEW.closed_at, NEW.hosted_execution,
                 COALESCE(LOWER(BTRIM(NEW.status)), '') IN ('disconnected', 'aborted'));
             WHEN 'intake_session_owners' THEN unchanged := ROW(OLD.provider, OLD.raw_channel_id,
                 OLD.owner_instance_id, OLD.generation, OLD.status, OLD.routing_cleanup)
@@ -42,7 +44,8 @@ AFTER INSERT OR DELETE OR UPDATE OF status, routing_state, replay_preserved, rou
 FOR EACH ROW EXECUTE FUNCTION adk_queue_release_changed();
 
 CREATE TRIGGER adk_queue_release_sessions
-AFTER INSERT OR DELETE OR UPDATE OF channel_id, provider, instance_id, status ON sessions
+AFTER INSERT OR DELETE OR UPDATE OF channel_id, thread_channel_id, provider, instance_id, discord_token_hash,
+    closed_at, hosted_execution, status ON sessions
 FOR EACH ROW EXECUTE FUNCTION adk_queue_release_changed();
 
 CREATE TRIGGER adk_queue_release_owners
