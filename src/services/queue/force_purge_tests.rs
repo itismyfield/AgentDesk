@@ -1,4 +1,3 @@
-//! A forced cancel purge drains the channel queue without a live session key.
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -82,9 +81,6 @@ fn force_purge_channel_mailbox_drains_queue_without_session_key() {
     });
 }
 
-/// #4535 mutation guard: a restart replay can hydrate durable work and then
-/// dedup without reporting a fresh enqueue. Handle creation must already
-/// have published the actor so force purge reaches the live hydrated queue.
 #[test]
 fn force_purge_reaches_queue_hydrated_by_dedup_replay() {
     let _lock = crate::config::shared_test_env_lock()
@@ -144,7 +140,6 @@ fn force_purge_reaches_queue_hydrated_by_dedup_replay() {
     });
 }
 
-/// Force purge without a live actor, asked with the Discord health registry as the cancel port.
 mod actorless_purge {
     use std::sync::{Arc, atomic::Ordering};
 
@@ -160,8 +155,6 @@ mod actorless_purge {
         root_test_support::{TOKEN, bytes, ctx, human, path, queue, reserve_unknown, root, run},
     };
 
-    /// Without a live actor, force purge removes only namespaces whose file holds no head or
-    /// submitted source and parses cleanly.
     #[test]
     fn an_actorless_force_purge_keeps_held_or_unreadable_snapshots() {
         let _root = root();
