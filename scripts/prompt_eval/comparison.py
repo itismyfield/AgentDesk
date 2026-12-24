@@ -6,8 +6,10 @@ import re
 from typing import Protocol, Sequence
 
 if __package__:
+    from .adapters import EFFORT, MODEL
     from .dataset import Case, DecisionUnavailableError, EvalError, external_file_path, reject_json_constant, unique_fields, write_external_json
 else:
+    from adapters import EFFORT, MODEL
     from dataset import Case, DecisionUnavailableError, EvalError, external_file_path, reject_json_constant, unique_fields, write_external_json
 
 
@@ -19,6 +21,7 @@ class Judge(Protocol):
     def __call__(
         self, *, surface: str, input_text: str, user_correction: str,
         must_follow: tuple[str, ...], must_avoid: tuple[str, ...], answer: str,
+        judge_question: str | None,
     ) -> bool | None: ...
 
 
@@ -85,6 +88,7 @@ def run_case(case: Case, prompt: str, side: str, generator: Generator, judge: Ju
         passed = judge(
             surface=case.surface, input_text=case.input_text, user_correction=case.user_correction,
             must_follow=case.must_follow, must_avoid=case.must_avoid, answer=answer,
+            judge_question=case.judge_question,
         )
     except DecisionUnavailableError:
         raise
@@ -127,7 +131,7 @@ def metrics(adapter) -> tuple:
 def compare(
     cases: Sequence[Case], baseline: Sequence[str], candidate: Sequence[str],
     generator: Generator, judge: Judge, *, cache: Path | None = None,
-    model: str = "haiku", confirm_regressions: bool = False,
+    model: str = f"{MODEL}@{EFFORT}", confirm_regressions: bool = False,
 ) -> Comparison:
     if not cases:
         raise EvalError("comparison requires at least one case")

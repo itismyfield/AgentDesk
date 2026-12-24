@@ -3,7 +3,6 @@
 
 use super::*;
 
-const CREATED_AT: &str = "created_at < NOW() - ($1::INT || ' days')::INTERVAL";
 // `stat_date` is a zero-padded `YYYY-MM-DD` string, so text order is date order.
 const STAT_DATE: &str = "stat_date < to_char(CURRENT_DATE - $1::INT, 'YYYY-MM-DD')";
 
@@ -69,13 +68,9 @@ const CAPS: [(&str, &str, i32); 10] = [
     ),
 ];
 
-pub(super) async fn retain(
-    pool: &PgPool,
-    dry_run: bool,
-    report: &mut RetentionReport,
-) -> Result<()> {
+pub(super) async fn retain(pool: &PgPool, report: &mut RetentionReport) -> Result<()> {
     for (table, aged, days) in CAPS {
-        retain_table_by_where(pool, dry_run, report, table, aged, days).await?;
+        retain_table_by_where(pool, report, table, aged, days).await?;
     }
     Ok(())
 }
@@ -220,23 +215,7 @@ mod tests {
             }
             all
         };
-        let seeded = survivors(pool.clone(), keyed.clone()).await;
-
-        let dry = db_retention_job(&pool, true).await.expect("dry-run pass");
-        for (table, _) in &keyed {
-            assert_eq!(
-                dry.get(table, "delete_would").map(|t| t.rows_affected),
-                Some(1),
-                "{table}: dry-run counts the one aged row"
-            );
-        }
-        assert_eq!(
-            survivors(pool.clone(), keyed.clone()).await,
-            seeded,
-            "dry-run deletes nothing"
-        );
-
-        let report = db_retention_job(&pool, false).await.expect("live pass");
+        let report = db_retention_job(&pool).await.expect("live pass");
         for (table, _) in &keyed {
             assert_eq!(
                 report.get(table, "delete").map(|t| t.rows_affected),

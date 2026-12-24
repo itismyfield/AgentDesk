@@ -1,4 +1,3 @@
-//! Provider auth catalog and launch overlay values; no storage or account routing.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
@@ -65,10 +64,7 @@ pub struct ProfileBinding {
     pub agent_id: String,
     pub provider: String,
     pub profile_id: String,
-    /// `None` is an agent-level profile; `Some` identifies an independent channel override.
     pub channel_id: Option<String>,
-    /// Whether this effective profile was explicitly pinned at the agent or
-    /// channel level rather than inherited from the provider primary.
     pub is_explicit: bool,
 }
 

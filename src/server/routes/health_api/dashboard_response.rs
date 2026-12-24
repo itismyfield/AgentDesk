@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -67,7 +67,7 @@ pub(super) struct PublicE2eCells {
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(super) struct PublicTestInstance {
     pub(super) schema: u32,
     pub(super) instance_id: String,
@@ -81,7 +81,7 @@ pub(super) struct PublicTestInstance {
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(super) struct PublicTestIdentity {
     pub(super) name: String,
     pub(super) application_id: String,

@@ -27,7 +27,7 @@ use super::receipt::KeyedLocks;
 use super::request_actor::{DashboardState, OriginRule, RequestActor, resolve, same_origin};
 use super::respond::{
     Reply, cursor_position, database_unavailable, default_limit, next_cursor, page_limit,
-    strict_body, strict_query,
+    strict_body, strict_query, trimmed_nonempty,
 };
 use crate::app_state::AppState;
 use crate::config::{Config, WorkspaceConfig, workspaces::ordered};
@@ -121,6 +121,10 @@ fn error(error: impl Into<ProjectError>) -> AppError {
     context.fold(answer, |answer, (key, value)| {
         answer.with_context(key, value)
     })
+}
+
+fn json_result<T>(result: Result<T, ProjectError>) -> AppResult<Json<T>> {
+    result.map(Json).map_err(error)
 }
 
 impl Scope {
@@ -469,8 +473,8 @@ pub async fn revisions(
     scope: Scope,
     Path(id): Path<String>,
 ) -> AppResult<Json<PipelineRevisionsResponse>> {
-    let revisions = pipelines::history(&scope.pool, &id).await.map_err(error)?;
-    Ok(Json(PipelineRevisionsResponse { revisions }))
+    let revisions = pipelines::history(&scope.pool, &id).await;
+    json_result(revisions.map(|revisions| PipelineRevisionsResponse { revisions }))
 }
 
 pub async fn revision(
@@ -478,9 +482,7 @@ pub async fn revision(
     Path((id, n)): Path<(String, i64)>,
 ) -> AppResult<Json<PipelineResponse>> {
     let found = pipelines::get(&mut *scope.conn().await?, &id, n).await;
-    Ok(Json(PipelineResponse {
-        pipeline: found.map_err(error)?,
-    }))
+    json_result(found.map(|pipeline| PipelineResponse { pipeline }))
 }
 
 #[derive(Deserialize)]
@@ -505,14 +507,12 @@ pub async fn save(
     let reason = explained(&body.reason)?;
     let (wanted, definition) = ((body.expected_revision, body.dry_run), &body.definition);
     let saved = pipelines::save(&scope.pool, &id, wanted, definition, &actor, reason).await;
-    Ok(Json(saved.map_err(error)?))
+    json_result(saved)
 }
 
 fn explained(reason: &str) -> AppResult<&str> {
-    match reason.trim() {
-        "" => Err(error(invalid("reason_missing", "이유를 적으세요."))),
-        reason => Ok(reason),
-    }
+    trimmed_nonempty(Some(reason))
+        .ok_or_else(|| error(invalid("reason_missing", "이유를 적으세요.")))
 }
 
 #[derive(Deserialize)]
@@ -596,7 +596,5 @@ pub async fn shadow(
     Query(query): Query<After>,
 ) -> AppResult<Json<ProjectEventsResponse>> {
     let listed = events::list(&scope.pool, &id, Some("would_start"), query.after).await;
-    Ok(Json(ProjectEventsResponse {
-        events: listed.map_err(error)?,
-    }))
+    json_result(listed.map(|events| ProjectEventsResponse { events }))
 }

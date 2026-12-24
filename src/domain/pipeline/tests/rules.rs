@@ -985,6 +985,27 @@ fn a_full_lane_gives_the_work_away_and_a_waiting_tool_gives_up_its_resource() {
     flow.plan();
     assert_eq!(implementer(&flow), lane("lane_wsl", "codex"));
 
+    let mut flow = implementing(None, |_, _, by| Ok(usize::from(by.provider == "codex")));
+    let running = flow.only("implement");
+    let run = flow.case.runs.last_mut().unwrap();
+    run.started_at = None;
+    (run.resource_held, run.batch_id) = (true, Some(running));
+    let handle = json!({"session": "already-started"});
+    let mut waiting = full_lane();
+    waiting["handle"] = handle.clone();
+    flow.settle(running, waiting).unwrap();
+    let run = flow.run(running);
+    assert!(run.open() && run.state == State::Started && !run.resource_held);
+    assert_eq!(run.handle, Some(handle));
+    assert!(run.started_at.is_some());
+    flow.plan();
+    assert_eq!(flow.works("implement"), 1);
+    let run = flow.case.runs.last_mut().unwrap();
+    run.state = State::Unknown;
+    assert!(run.check_after.is_some());
+    assert_eq!(flow.case.halt(true), [running]);
+    assert!(flow.run(running).open());
+
     let mut flow = until(Flow::new("code", 0), "deploy");
     let deploy = flow.only("deploy");
     let run = flow.case.runs.last_mut().unwrap();

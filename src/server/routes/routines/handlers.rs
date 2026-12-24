@@ -325,7 +325,7 @@ pub async fn attach_routine(
         .await
         .map_err(definition_store_error)?;
     let discord_log = routine_discord_logger(&state)?
-        .log_routine_event_with_store(&store, &routine, RoutineLifecycleEvent::Attached)
+        .log_routine_event_by_id(&store, &routine.id, RoutineLifecycleEvent::Attached)
         .await;
     let routine = routine_view(&store, routine).await?;
     let mut body = json!({ "routine": routine, "discord_log": discord_log });

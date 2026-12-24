@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 use super::agents_turn_deliver::deliver_without_origin;
 use super::agents_turn_target::resolve_agent_turn_target;
 use super::auth::{HumanInputCaller, is_tailnet_peer};
+use super::respond::present;
 use super::{ApiRouter, AppState, protected_api_domain};
 use crate::domain::human_input::HumanInputDelivery;
 use crate::services::cluster::session_routing::resolve_worker_api_base_url;
@@ -140,12 +141,6 @@ struct Create {
     resume_prompt: Option<String>,
     #[serde(default, deserialize_with = "present")]
     routine_wait: Option<ScreenWaitRef>,
-}
-
-fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
-    d: D,
-) -> Result<Option<T>, D::Error> {
-    T::deserialize(d).map(Some)
 }
 
 async fn create(

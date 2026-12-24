@@ -38,11 +38,7 @@ pub struct PrePostIntent {
 
 impl PrePostIntent {
     pub async fn retire(self) -> io::Result<()> {
-        tokio::task::spawn_blocking(move || {
-            retire_spool_file(&self.file, &self.path, &self.drained_path)
-        })
-        .await
-        .map_err(io::Error::other)?
+        blocking(move || retire_spool_file(&self.file, &self.path, &self.drained_path)).await
     }
 }
 
@@ -56,6 +52,14 @@ struct SpooledEvent {
     actor: String,
     detail: Value,
     recorded_at: DateTime<Utc>,
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(io::Error::other)?
 }
 
 fn should_spill_without_retry(error: &sqlx::Error) -> bool {
@@ -75,10 +79,7 @@ pub async fn record_intent(pool: &PgPool, event: Event<'_>) -> io::Result<PrePos
     let line = serde_json::to_string(&record).map_err(io::Error::other)?;
     let dir = layout.dir;
     let stem = format!("{:016x}.intent.{}", layout.hash, record.spool_id);
-    let (path, file) =
-        tokio::task::spawn_blocking(move || write_atomic_spool_file(&dir, &stem, &line))
-            .await
-            .map_err(io::Error::other)??;
+    let (path, file) = blocking(move || write_atomic_spool_file(&dir, &stem, &line)).await?;
     Ok(PrePostIntent {
         file,
         path,
@@ -187,8 +188,7 @@ pub async fn publish_pending(pool: &PgPool, key: Option<&str>) -> Result<(), sql
         return Ok(());
     };
     let detach = layout.clone();
-    if let Ok(Err(error)) = tokio::task::spawn_blocking(move || detach_primary_spool(&detach)).await
-    {
+    if let Err(error) = blocking(move || detach_primary_spool(&detach)).await {
         tracing::warn!(%error, "could not detach primary Discord audit spool");
     }
     drain_atomic_files(
@@ -219,8 +219,6 @@ fn spool_db_hash(pool: &PgPool) -> u64 {
 struct SpoolLayout {
     dir: PathBuf,
     hash: u64,
-    data_path: PathBuf,
-    lock_path: PathBuf,
     drained_path: PathBuf,
 }
 
@@ -230,8 +228,6 @@ fn spool_layout(pool: &PgPool) -> io::Result<SpoolLayout> {
     let hash = spool_db_hash(pool);
     let dir = root.join("runtime").join("discord_audit_spool");
     Ok(SpoolLayout {
-        data_path: dir.join(format!("{hash:016x}.jsonl")),
-        lock_path: dir.join(format!("{hash:016x}.lock")),
         drained_path: dir.join(format!("{hash:016x}.drained")),
         dir,
         hash,
@@ -239,14 +235,15 @@ fn spool_layout(pool: &PgPool) -> io::Result<SpoolLayout> {
 }
 
 fn detach_primary_spool(layout: &SpoolLayout) -> io::Result<()> {
-    if !layout.data_path.is_file() {
+    let data_path = layout.dir.join(format!("{:016x}.jsonl", layout.hash));
+    if !data_path.is_file() {
         return Ok(());
     }
     let lock = OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
-        .open(&layout.lock_path)?;
+        .open(layout.dir.join(format!("{:016x}.lock", layout.hash)))?;
     match lock.try_lock() {
         Ok(()) => {}
         Err(fs::TryLockError::WouldBlock) => return Ok(()),
@@ -258,7 +255,7 @@ fn detach_primary_spool(layout: &SpoolLayout) -> io::Result<()> {
         0,
         uuid::Uuid::new_v4().simple()
     ));
-    fs::rename(&layout.data_path, &detached)?;
+    fs::rename(&data_path, &detached)?;
     crate::domain::file_sync::fsync_parent_dir(&detached)
 }
 
@@ -294,11 +291,7 @@ async fn spool_event(pool: &PgPool, record: &SpooledEvent) -> io::Result<()> {
         "{:016x}.fallback.{ts_ms:020}.{seq:08}.{pid}.{nonce}",
         layout.hash
     );
-    tokio::task::spawn_blocking(move || {
-        write_atomic_spool_file(&layout.dir, &stem, &line).map(drop)
-    })
-    .await
-    .map_err(io::Error::other)?
+    blocking(move || write_atomic_spool_file(&layout.dir, &stem, &line).map(drop)).await
 }
 
 fn make_spooled_event(event: &Event<'_>) -> SpooledEvent {
@@ -334,24 +327,22 @@ fn list_prefixed_jsonl_files(dir: &Path, prefix: &str) -> Vec<PathBuf> {
 }
 
 fn parse_spooled_lines(content: &[u8]) -> Vec<SpooledEvent> {
-    let mut entries = Vec::new();
-    for raw_line in content.split(|&byte| byte == b'\n') {
-        let line = raw_line.trim_ascii();
-        if line.is_empty() {
-            continue;
-        }
-        match serde_json::from_slice::<SpooledEvent>(line) {
-            Ok(entry) => entries.push(entry),
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    bytes = line.len(),
-                    "skipping corrupt Discord audit spool line"
-                );
-            }
-        }
-    }
-    entries
+    content
+        .split(|&byte| byte == b'\n')
+        .map(<[u8]>::trim_ascii)
+        .filter(|line| !line.is_empty())
+        .filter_map(|line| {
+            serde_json::from_slice::<SpooledEvent>(line)
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        %error,
+                        bytes = line.len(),
+                        "skipping corrupt Discord audit spool line"
+                    );
+                })
+                .ok()
+        })
+        .collect()
 }
 
 fn retire_spool_file(file: &fs::File, path: &Path, drained_path: &Path) -> io::Result<()> {
@@ -363,8 +354,7 @@ fn retire_spool_file(file: &fs::File, path: &Path, drained_path: &Path) -> io::R
     if file.set_len(0).is_ok() {
         let _ = file.sync_all();
     }
-    crate::domain::file_sync::fsync_parent_dir(drained_path)?;
-    Ok(())
+    crate::domain::file_sync::fsync_parent_dir(drained_path)
 }
 
 async fn drain_atomic_files(
@@ -379,59 +369,44 @@ async fn drain_atomic_files(
         .unwrap_or_default();
     for path in files {
         let read_path = path.clone();
-        let (file, entries) = match tokio::task::spawn_blocking(move || {
-            read_atomic_spool_file(&read_path)
-        })
-        .await
-        {
-            Ok(Ok(Some(claimed))) => claimed,
-            Ok(Ok(None)) => continue,
-            Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => continue,
-            Ok(Err(error)) => {
+        let (file, entries) = match blocking(move || read_atomic_spool_file(&read_path)).await {
+            Ok(Some(claimed)) => claimed,
+            Ok(None) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => {
                 tracing::warn!(path = %path.display(), %error, "could not read atomic Discord audit spool file");
                 continue;
             }
-            Err(_) => continue,
         };
 
         let has_entries = !entries.is_empty();
         let mut all_flushed = true;
-        let mut timeout_error = None;
         for entry in entries {
             if key.is_some_and(|wanted| wanted != entry.key) {
                 all_flushed = false;
                 continue;
             }
-            match stage_row(pool, &entry, Some(entry.recorded_at)).await {
-                Ok(()) => {}
-                Err(error) => {
-                    all_flushed = false;
-                    let timed_out = should_spill_without_retry(&error);
-                    tracing::warn!(
-                        event_key = entry.key,
-                        %error,
-                        "deferred atomic Discord audit entry still blocked"
-                    );
-                    if timed_out {
-                        timeout_error = Some(error);
-                        break;
-                    }
+            if let Err(error) = stage_row(pool, &entry, Some(entry.recorded_at)).await {
+                all_flushed = false;
+                tracing::warn!(
+                    event_key = entry.key,
+                    %error,
+                    "deferred atomic Discord audit entry still blocked"
+                );
+                if should_spill_without_retry(&error) {
+                    return Err(error);
                 }
             }
         }
         if all_flushed && (key.is_none() || has_entries) {
-            let retire_path = path.clone();
-            let drained_path = layout.drained_path.clone();
-            let retired = tokio::task::spawn_blocking(move || {
-                retire_spool_file(&file, &retire_path, &drained_path)
-            })
-            .await;
-            if let Ok(Err(error)) = retired {
+            let claimed = PrePostIntent {
+                file,
+                path: path.clone(),
+                drained_path: layout.drained_path.clone(),
+            };
+            if let Err(error) = claimed.retire().await {
                 tracing::warn!(path = %path.display(), %error, "could not retire drained atomic audit file");
             }
-        }
-        if let Some(error) = timeout_error {
-            return Err(error);
         }
     }
     Ok(())
