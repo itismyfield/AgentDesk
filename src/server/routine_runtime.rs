@@ -7,10 +7,11 @@ use sqlx::PgPool;
 
 use crate::services::discord::health::{
     HealthRegistry,
-    routine_ports::{build_routine_discord_logger, routine_target},
+    routine_ports::{RoutineTarget, build_routine_discord_logger, routine_target},
 };
 use crate::services::discord::pg_wakeup::{self, Topic};
 use crate::services::routines::discord_port::RoutineBotHttpPort;
+use crate::services::routines::run_diagnostics::RunEntryPath;
 
 // Preserve the target used by log filters before the loop moved here.
 const TRACING_TARGET: &str = "agentdesk::server";
@@ -346,20 +347,20 @@ pub(super) async fn is_local_routine(
     store: &crate::services::routines::RoutineStore,
     cluster: &crate::services::cluster::node_registry::ClusterRuntime,
     registry: Option<&HealthRegistry>,
-    (_, agent, mode): (String, Option<String>, Option<String>),
+    (id, agent, mode): (String, Option<String>, Option<String>),
 ) -> anyhow::Result<bool> {
     if !cluster.is_clustered() {
         return Ok(true);
     }
-    let target = routine_target(
-        store.pool(),
-        registry,
-        agent.as_deref(),
-        mode.as_deref(),
-        cluster.leader_epoch().map(|_| cluster.instance_id()),
-    )
-    .await?;
-    Ok(target.as_deref() == Some(cluster.instance_id()))
+    let target = routine_target(store.pool(), registry, agent.as_deref(), mode.as_deref()).await?;
+    Ok(match target {
+        RoutineTarget::CallerDefault => cluster.leader_epoch().is_some(),
+        RoutineTarget::Node(node) => node == cluster.instance_id(),
+        RoutineTarget::Unavailable(reason) => {
+            RunEntryPath::Scheduled.record_unavailable(&id, reason);
+            false
+        }
+    })
 }
 
 #[derive(sqlx::FromRow)]
