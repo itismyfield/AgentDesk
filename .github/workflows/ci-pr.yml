@@ -408,6 +408,7 @@ jobs:
               - 'src/services/discord/tui_prompt_relay/session_rotation_settle.rs'
               - 'src/services/discord/tui_prompt_relay/tests.rs'
               - 'src/services/discord/turn_finalizer.rs'
+              - 'src/services/discord/turn_finalizer/channel_lanes.rs'
               - 'src/services/discord/turn_finalizer/episode.rs'
               - 'src/services/discord/turn_finalizer/execution_context.rs'
               - 'src/services/discord/turn_finalizer/finalize.rs'
