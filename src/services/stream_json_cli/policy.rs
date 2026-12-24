@@ -1,8 +1,5 @@
-//! Typed tool-policy provenance for StreamJson CLI providers.
-
 use std::collections::BTreeSet;
 
-/// AgentDesk-normalized tool names (Read/Grep/Glob/…).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AgentTool(pub String);
 
@@ -62,9 +59,6 @@ impl ConfiguredToolPolicy {
         Self::Explicit(ToolPolicy::ProviderDefault)
     }
 
-    /// Preserve the legacy meaning of a materialized bot tool list without
-    /// losing an explicit read-only restriction. Full/default legacy vectors
-    /// remain provider-default because they were not authored as allowlists.
     pub fn from_legacy_allowed_tools(allowed_tools: &[String]) -> Self {
         if allowed_tools.is_empty() {
             return Self::for_new_stream_json_provider();
@@ -84,7 +78,6 @@ impl ConfiguredToolPolicy {
     pub fn effective_for_stream_json(&self) -> ToolPolicy {
         match self {
             Self::Explicit(policy) => policy.clone(),
-            // Never treat a materialized default vector as an allowlist.
             Self::LegacyAllowedTools(_) => ToolPolicy::ProviderDefault,
         }
     }

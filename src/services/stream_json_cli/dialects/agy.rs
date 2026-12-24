@@ -1,5 +1,3 @@
-//! Antigravity CLI dialect (canonical id `antigravity`, binary `agy`).
-
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 

@@ -327,6 +327,7 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
         />
         <Step4ChannelSetup
           actionRow=""
+          agents={[{ id: "reviewer", name: "Reviewer", description: "Review", prompt: "Review carefully", kind: "secretary" }]}
           borderInput=""
           btnPrimary=""
           btnSecondary=""
