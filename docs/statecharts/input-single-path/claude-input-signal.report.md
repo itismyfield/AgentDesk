@@ -2,11 +2,11 @@
 
 - 모델: [`ClaudeInputSignal.tla`](ClaudeInputSignal.tla). 설정은 `ClaudeInputSignal*.cfg` 16개, 기대 결과는 `docs/statecharts/expected/input-single-path/ClaudeInputSignal.tsv`.
 - 그림: [지금 흐름](claude-input-signal.chart.mmd)(`AfterFresh`), [이전 흐름](claude-input-signal.before.chart.mmd)(`BeforeLive`). 문구는 [`claude-input-signal.view.mjs`](claude-input-signal.view.mjs).
-- 코드 기준: `a546434370f6a385225eafc40f81dea3e9310321`(이전 기준 `f14b651e980aadfe25982efb0bbdfc413c8b7d6e`). 아래 줄 번호는 `a546434370`의 `src/services/`에서 센 것이고, "이전에" 열은 이전 기준으로 가는 고정 링크다.
+- 코드 기준: `3e6b0626f03356bfb51bee571c5f898a9a56a75c`(이전 기준 `f14b651e980aadfe25982efb0bbdfc413c8b7d6e`). 아래 줄 번호는 `3e6b0626f0`의 `src/services/`에서 센 것이고, "이전에" 열은 이전 기준으로 가는 고정 링크다.
 
 ## 규칙
 
-1. **새로 띄운 세션의 첫 글**은 Claude의 `SessionStart` 훅이 올 때까지 기다린다. 30초 안에 안 오면 아무것도 넣지 않고, 폴더 이름을 적은 이유로 거절한다.
+1. **새로 띄운 세션의 첫 글**은 Claude의 `SessionStart` 훅이 올 때까지 기다린다. 30초 안에 안 오면 아무것도 넣지 않는다. 글은 대기열 맨 앞에 남아 다시 시도되고, 끝내 시작하지 않으면 보관하고 알린다.
 2. **이미 떠 있는 세션과 작업 중인 턴**에는 바로 넣는다. 권한 창이나 질문 창이 떠 있어도 막지 않는다.
 3. **들어갔는지**는 transcript(Claude 대화 기록)에 그 글이 그대로 적혔는지로만 본다. 보통 입력, 작업 중 대기열, 질문 창의 답으로 적힌 것을 모두 센다.
 4. 쉬는 입력창에 넣을 때는 첫 키 전에 보류 파일을 쓴다. Enter의 결과를 모르면 보류가 남는다. 15초가 지나도 기록이 없으면 알림 1건을 남기고, 입력창을 보지 않고 비운 뒤 다음 글을 넣는다. 비우지 못했으면 보류를 유지하고 30초 뒤 다시 한다.
@@ -30,7 +30,7 @@ Claude Code 2.1.357과 2.1.353을 Herdr 0.9.5의 pane에서 재었다(WSL Linux,
 |---|---|---|
 | 권한 창, 계획 승인 창 | `PermissionRequest` 훅이 19~32밀리초 뒤, `Notification`이 6.5초 뒤 | 대기열에 들어간다(`UserPromptSubmit`). 아무것도 승인하지 않는다 |
 | 질문 창 | 위와 같음 | 열리고 0.5초 안이면 대기열, 2.5초 뒤면 **그 질문의 답**이 된다. 글은 그대로 전달된다 |
-| 폴더 신뢰, 첫 실행 안내, 권한 우회 경고 창 | 없음(`SessionStart`가 오지 않음) | 미지원. 첫 글이 규칙 1의 이유로 거절된다 |
+| 폴더 신뢰, 첫 실행 안내, 권한 우회 경고 창 | 없음(`SessionStart`가 오지 않음) | 미지원. 규칙 1대로 첫 글을 넣지 않고 대기열에 둔다. 사람이 창을 닫으면 그때 들어간다 |
 | `Session paused` 창(안전 거절. `switchModelsOnFlag: false`일 때만) | 창이 떠 있는 동안 없음 | 미지원. 첫 항목이 선택되고 글은 사라진다. 전달 확인 실패로 알린다 |
 | 사람이 연 메뉴(`/model`, `Switch model?`, `/status`) | 없음 | 미지원. 글이 메뉴로 들어간다 |
 
@@ -52,7 +52,7 @@ Claude Code 2.1.357과 2.1.353을 Herdr 0.9.5의 pane에서 재었다(WSL Linux,
 | `/compact` | `claude_tui/input/compact.rs:58` `send_herdr` | [input/compact.rs L61](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude_tui/input/compact.rs#L61), [L114](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude_tui/input/compact.rs#L114) |
 | 자동 대기 압축 | `claude_tui/readiness/compact.rs:53` `poll`, `:159` `spawn`(`claude_compact_trigger.rs:422`) | [readiness/compact.rs L120](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude_tui/readiness/compact.rs#L120), [L168](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude_tui/readiness/compact.rs#L168) |
 | `/effort`, `/fast` | `discord/commands/tui_passthrough/herdr_settings.rs:216` `ready_pane`, `:233` `submit` | [herdr_settings.rs L219](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/discord/commands/tui_passthrough/herdr_settings.rs#L219) |
-| 답이 나오기 전에 멈춘 글이 입력창으로 돌아온 것의 정리 | `claude/herdr_stop_restored.rs:44` `spawn`, `:15` `clear_settled` | [herdr_stop_restored.rs L38](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude/herdr_stop_restored.rs#L38), [L59](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude/herdr_stop_restored.rs#L59), [L76](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude/herdr_stop_restored.rs#L76) |
+| 답이 나오기 전에 멈춘 글이 입력창으로 돌아온 것의 정리 | `claude/herdr_stop_restored.rs:39` `spawn`, `:10` `clear_settled` | [herdr_stop_restored.rs L38](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude/herdr_stop_restored.rs#L38), [L59](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude/herdr_stop_restored.rs#L59), [L76](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude/herdr_stop_restored.rs#L76) |
 | 바꾸지 않음 | Codex 멈춤 `discord/turn_stop/codex_stop_delivery.rs:193`, `:891`, `:914`. 세션 화면 보기 `session_host/herdr_registry.rs:427` | 같음 |
 
 ## 모델 행동과 코드
@@ -60,16 +60,16 @@ Claude Code 2.1.357과 2.1.353을 Herdr 0.9.5의 pane에서 재었다(WSL Linux,
 | 모델 | 코드 |
 |---|---|
 | `Boot`, `Started` | `claude/herdr_turn.rs:620` `session_started`; `claude_tui/readiness/mod.rs:616` `note_hook`, `:170` `observe_restored` |
-| `Refuse` | `claude/herdr_turn.rs:620`(30초, `SESSION_START_WAIT`) |
+| `Refuse` | `claude/herdr_turn.rs:620`(30초, `SESSION_START_WAIT`). 그 뒤의 다시 시도는 `turn_orchestrator/queued_head/v2/retry_wait.rs:134` `enter_retry_wait`(모델 밖) |
 | `TypeBusy` | `claude_tui/host_input/busy/herdr.rs:36`, `:88`; `discord/health/turn_deliver/inject/herdr.rs:55` |
 | `Paste` | `claude/herdr_turn/first_input.rs:352` `hold_record::write` → `claude_tui/host_input.rs:519` `run_herdr` |
 | `Enter`, `EnterUnclear`, `Outcome` | `claude/herdr_turn/first_input.rs:486` `record_outcome`; `claude/herdr_turn/hold_record.rs:147` `outcome` |
 | `Restart` | `claude/herdr_turn/hold_record.rs:102` `read`, `:127` `write` |
-| `Record`, `Settle`, `Found` | `claude/herdr_turn/hold_resolve.rs:260` `delivered`; `claude_tui/busy_inject.rs:69` `transcript_submission`; `tui_input/human_frame.rs:140` `question_answer`; `tui_o/writer/input_facts/native.rs:73`, `:117` |
+| `Record`, `Settle`, `Found` | `claude/herdr_turn/hold_resolve.rs:260` `delivered`; `claude_tui/busy_inject.rs:63` `transcript_submission`; `claude_tui/busy_inject/receipt.rs:41` `question_answer`; `tui_o/writer/input_facts/native.rs:73`, `:117` |
 | `Judging` | `claude_tui/composer_lock.rs` `with_composer_mutation_lock`(글 쓰는 쪽과 같은 잠금); `hold_resolve.rs:346` `watch`(30초 뒤 다시) |
 | `Tell`, `Key`, `rows` | `hold_resolve.rs:211` `secure_notice` → `first_input.rs:444` `notice_of` → `discord/queue_io/retained_notice.rs` `input_hold`(키 `input-hold:{nonce}:{hold}`) |
 | `Note` | `hold_resolve.rs:211`이 알림 줄을 만든 뒤 `notice_enqueued_at`을 보류 파일에 적음 |
-| `Empty`, `Released` | `hold_resolve.rs:151` → `claude/herdr_stop_restored.rs:11` `empty_composer` → `claude_tui/host_input.rs:188` `Step::EmptyComposer`; `hold_resolve.rs` `release` |
+| `Empty`, `Released` | `hold_resolve.rs:151` → `claude_tui/host_input.rs:529` `empty_composer` → `:188` `Step::EmptyComposer`; `hold_resolve.rs` `release` |
 | `reserved` | `hold_resolve.rs` `entrust`, `release`(`Reservation::not_sent`); `composer.rs` `take_touched` |
 
 ## 결과
@@ -80,7 +80,7 @@ TLC 1.7.4, `scripts/ci/statecharts_tlc.py`: 16개 모두 기대와 같다. 전�
 |---|---|---|
 | `AfterFresh` | 새 세션, 창 1번, 재시작 1번 | GREEN |
 | `AfterLive` | 떠 있는 세션, 아무도 답하지 않는 창 2번, 재시작 1번 | GREEN |
-| `AfterNoStart` | 신뢰 창이나 첫 실행 창에서 멈춘 새 세션 | GREEN. 키 0개, 이유로 거절 |
+| `AfterNoStart` | 신뢰 창이나 첫 실행 창에서 멈춘 새 세션 | GREEN. 키 0개. 한 번의 시도가 이유와 함께 끝남 |
 | `AfterUnclear` | Enter의 응답을 두 번 잃음, 비우기나 알림이 한 번 거절됨, 재시작 1번 | GREEN |
 | `BeforeLive` | 이전 코드, 아무도 답하지 않는 창 | `EveryInputEnds`, `ComposerGetsInput` RED. 글이 창 뒤에서 끝없이 기다림 |
 | `MutNoStart` | 첫 글이 `SessionStart`를 기다리지 않음 | `NoKeyBeforeStart`, `LostIsTold`, `EveryInputEnds` RED |
@@ -117,6 +117,7 @@ TLC 1.7.4, `scripts/ci/statecharts_tlc.py`: 16개 모두 기대와 같다. 전�
 
 ## 한계
 
+- 모델의 `Refuse`는 한 번의 시도가 끝난 것이다. 코드에서는 그 글이 대기열에 남아 30초~5분 간격으로 다섯 번까지 다시 시도된다. 그사이 훅이 오면 바로 들어간다. 다섯 번 뒤에도 시작하지 않으면 원문을 보관하고 알림을 남긴다. 모델은 이 다시 시도를 다루지 않는다.
 - 사람이 입력창에 쓰다 만 글은 지키지 않는다. 보류를 풀 때, 답 전에 멈춘 턴 뒤의 다음 글, `/compact`·`/effort`·`/fast`는 입력창을 비운다. 그 밖의 글은 쓰다 만 글 뒤에 붙는다(이전에도 같았다).
 - 모델은 `Tell`에 다음 글이 필요 없다. 코드에서 보류는 다음 글이 오거나 작업 중 입력이 끝날 때 정산된다. 그 전에는 결과를 모르는 글 자체의 "전달 여부를 확인하지 못해" 알림이 나간다.
 - 작업 중인 턴에 넣는 글은 보류를 만들지 않고, 남은 보류에 막히지도 않는다. 그 Enter의 결과를 모르면 남은 글이 다음 글과 합쳐질 수 있다(이전에도 같았다).

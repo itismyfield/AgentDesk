@@ -143,8 +143,8 @@ Empty ==
     /\ r.noted \/ (Mode = "silent" /\ ~Taken(r.hold))
     /\ \/ r' = Released([r EXCEPT !.at[r.hold] = IF @ = "composer" THEN "lost" ELSE @])
        \/ r.refusals > 0 /\ r' = IF Mode = "release-anyway" THEN Released(Refused) ELSE Refused
-\* No SessionStart: the input is refused with a reason that names the folder. Time is not
-\* modelled: this happens only where the start can never come.
+\* No SessionStart: this try ends with nothing typed and a reason that names the folder. The
+\* queue's later tries and time are not modelled: the start can never come here.
 Refuse ==
     \E i \in Ids :
         /\ First(i) /\ Cold(i) /\ ~Starts /\ ~MayType(i)
