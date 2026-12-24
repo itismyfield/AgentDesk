@@ -1,6 +1,5 @@
 #[cfg(unix)]
 use super::turn_finalizer::execution_context::ExecutionContext;
-use crate::services::provider::ProviderKind;
 use crate::services::tui_input::input_key::is_discord_key;
 
 #[cfg(unix)]
