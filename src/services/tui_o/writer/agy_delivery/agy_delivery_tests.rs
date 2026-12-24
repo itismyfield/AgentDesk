@@ -351,17 +351,19 @@ impl Projection for Effects {
     fn confirm_delivery(
         &self,
         _: TurnLease,
-        _: (Uuid, &[String], Option<&TranscriptSource>),
-        _: crate::db::turns::TerminalOutcome,
+        (_, _, source): (Uuid, &[String], Option<&TranscriptSource>),
+        outcome: crate::db::turns::TerminalOutcome,
         body: Option<&str>,
         _: (&[u64], [u8; 32]),
-        (usage, events): (
+        (usage, metadata): (
             Option<crate::db::turns::TurnTokenUsage>,
-            &[crate::db::session_transcripts::SessionTranscriptEvent],
+            super::TranscriptMetadata<'_>,
         ),
     ) -> impl Future<Output = Result<(), String>> + Send {
         self.delivered_usage.set(usage);
-        *self.delivered_events.borrow_mut() = events.to_vec();
+        *self.delivered_events.borrow_mut() = source
+            .and_then(|_| metadata.events(outcome, body))
+            .unwrap_or_default();
         *self.transcript.borrow_mut() = body.map(str::to_owned);
         std::future::ready(Ok(()))
     }
