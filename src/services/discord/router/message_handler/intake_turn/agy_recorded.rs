@@ -738,6 +738,7 @@ mod tests {
             .await
             .removed
             .unwrap();
+            assert_eq!(queued.reply_context, prior.reply_context);
             let context = queued.reply_context.as_deref().unwrap_or_default();
             assert!(
                 context.contains("source: wake-watch") && context.contains("ready"),
