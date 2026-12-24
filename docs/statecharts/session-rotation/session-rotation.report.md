@@ -99,3 +99,5 @@ python3 scripts/ci/statecharts_tlc.py --java java --jar "$TLA2TOOLS" \
 | Witness | 17/17 도달 | W_* 전부(W_ExitDeclined·W_SeedRollback 추가) | |
 
 남은 모형 범위(리뷰 P2, 비차단): source 불일치 captured 증거, selector rollback의 PG 성공·Owner 기록 사이 crash·ACK 유실(P5b 회귀 시험 범위), launch 불명 중 clear·claim 전 선택 변경·seed 전 native 입력의 경합 창, retained hold 뒤 custody 재개는 아직 탐색하지 않는다.
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs src/services/discord/health/turn_deliver/inject/herdr.rs -->

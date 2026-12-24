@@ -5,7 +5,6 @@ use poise::serenity_prelude::{MessageId, UserId};
 
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 
-use super::retry_prompt_codec::{Preludes, RetryPromptContext};
 use super::{QueuedRoute, SourceMessageQueuedGeneration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,12 +87,6 @@ impl Intervention {
                         && source.origin.is_none()
                         && source.origin_id.is_none()
                 })
-    }
-
-    pub(super) fn retry_prompt_context_is_empty(&self) -> bool {
-        self.reply_context.is_none()
-            || RetryPromptContext::decode(self.reply_context.as_deref())
-                .is_some_and(|ctx| ctx.raw.is_none() && ctx.selected == Preludes::default())
     }
 
     #[cfg(any(test, feature = "test-support"))]

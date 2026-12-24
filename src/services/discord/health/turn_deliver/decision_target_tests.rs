@@ -1,6 +1,6 @@
 //! The first attempt of an approved Decision event against fake ports and a real PG row.
 use super::super::decision_ports::deliver_once;
-use super::super::{HealthRegistry, InjectAttempt, InjectMode, MailboxHolder};
+use super::super::{HealthRegistry, MailboxHolder};
 use super::*;
 use crate::db::decisions::EventKind;
 use crate::db::test_postgres_db::TestPostgresDb;
@@ -47,14 +47,6 @@ impl DeliveryPorts for &Ports {
                 None => Ok("discord:7:queued".into()),
             }
         })
-    }
-
-    fn inject_mode(&self) -> InjectMode {
-        InjectMode::All
-    }
-
-    fn try_inject(&self) -> BoxFuture<'_, InjectAttempt> {
-        Box::pin(async move { panic!("a decision never joins a running turn through the pane") })
     }
 
     fn owner_takes(&self) -> BoxFuture<'_, bool> {
