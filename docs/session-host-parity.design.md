@@ -655,7 +655,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/claude_tui/tui_relay.rs:260` | `handle_send_with_backend` | 진단 문자열 → `send-keys` | 해당 없음 · 데이터 |
 | `src/services/cluster/readiness.rs:652` | `collect` | 바이너리 가용성 → `is_available` | 해당 없음 · 도구 확인 |
 | [pre-T3 first input L132](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch/first_input.rs#L132) | `create` | 세션 옵션 → `set_option` | 아니오 · T |
-| `src/services/codex.rs:959` | `wire_cancel_token_to_tmux_session` | 관찰 → `pane_pid` | 아니오 · T |
+| [pre-T3 codex L950](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex.rs#L950) | `wire_cancel_token_to_tmux_session` | 관찰 → `pane_pid` | 아니오 · T |
 | [pre-T3 capture L30](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/execution_end/capture.rs#L30) | `capture_under` | 관찰 → `session_presence` | 아니오 · T |
 | [pre-T3 capture L70](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/execution_end/capture.rs#L70) | `capture_under` | 관찰 → `pane_pid` | 아니오 · T |
 | [pre-T3 confirm L28](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/execution_end/confirm.rs#L28) | `observe` | 관찰 → `session_presence` | 아니오 · T |
