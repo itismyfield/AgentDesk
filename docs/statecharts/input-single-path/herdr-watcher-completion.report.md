@@ -1,5 +1,6 @@
 # Claude Herdr watcher의 terminal과 다음 입력 전달
 <!-- doc-path-refs: removed src/services/discord/health/recovery/carried_turn_close.rs src/services/discord/recovery_engine/herdr_row_end.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/operator_release.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end_live.rs src/services/discord/recovery_engine/restore_inflight.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/terminal_watcher.rs src/services/discord/router/intake_gate/stale_turn.rs -->
 

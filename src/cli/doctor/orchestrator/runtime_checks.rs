@@ -1,47 +1,38 @@
 use super::{
-    BTreeSet, Check, CheckGroup, CheckStatus, FixSafety, HealthSnapshot, SecurityExposure,
-    Severity, Value, dcserver_log_hint, health, health_detail_endpoint, health_endpoint,
-    highest_reason_fix_safety, highest_reason_severity, json, observation_checks,
+    BTreeSet, Check, CheckGroup, CheckStatus, CheckTemplate, FixSafety, HealthSnapshot,
+    SecurityExposure, Severity, Value, dcserver_log_hint, health, health_detail_endpoint,
+    health_endpoint, highest_reason_fix_safety, highest_reason_severity, json, observation_checks,
 };
 
 pub(super) fn check_runtime_path() -> Check {
+    let tmpl = CheckTemplate::new("runtime_path", CheckGroup::ProviderRuntime, "Runtime PATH");
     let current = std::env::var("PATH").unwrap_or_default();
     match crate::services::platform::merged_runtime_path() {
-        Some(merged) if merged == current => Check::ok(
-            "runtime_path",
-            CheckGroup::ProviderRuntime,
-            "Runtime PATH",
-            "current PATH already matches provider runtime PATH",
-        )
-        .with_expected_actual("runtime PATH resolved", "runtime PATH matches current PATH"),
+        Some(merged) if merged == current => tmpl
+            .ok("current PATH already matches provider runtime PATH")
+            .with_expected_actual("runtime PATH resolved", "runtime PATH matches current PATH"),
         Some(merged) => {
             let entry_count = std::env::split_paths(&merged).count();
-            Check::ok(
-                "runtime_path",
-                CheckGroup::ProviderRuntime,
-                "Runtime PATH",
-                format!(
-                    "provider subprocesses will use merged login-shell PATH ({entry_count} entries)"
-                ),
-            )
+            tmpl.ok(format!(
+                "provider subprocesses will use merged login-shell PATH ({entry_count} entries)"
+            ))
             .with_expected_actual(
                 "runtime PATH resolved",
                 format!("merged runtime PATH with {entry_count} entries"),
             )
         }
-        None => Check::fail(
-            "runtime_path",
-            CheckGroup::ProviderRuntime,
-            "Runtime PATH",
-            "unable to resolve provider runtime PATH",
-            "Could not read the login shell PATH. Compare the service environment PATH with your shell PATH.",
-        )
-        .with_expected_actual("runtime PATH resolved", "runtime PATH resolution failed")
-        .with_next_steps(vec!["echo $PATH".to_string()]),
+        None => tmpl
+            .fail(
+                "unable to resolve provider runtime PATH",
+                "Could not read the login shell PATH. Compare the service environment PATH with your shell PATH.",
+            )
+            .with_expected_actual("runtime PATH resolved", "runtime PATH resolution failed")
+            .with_next_steps(vec!["echo $PATH".to_string()]),
     }
 }
 
 pub(super) fn check_server_running(snapshot: &HealthSnapshot) -> Check {
+    let tmpl = CheckTemplate::new("server", CheckGroup::Core, "Server");
     match snapshot.body.as_ref() {
         Some(body) => {
             let ver = body
@@ -59,13 +50,12 @@ pub(super) fn check_server_running(snapshot: &HealthSnapshot) -> Check {
                 })
                 .unwrap_or_else(|| "unknown".to_string());
             let detail = format!("{status} v{ver} on {}", snapshot.base);
+            let with_path = tmpl.with_path(health_endpoint(&snapshot.base));
             if status == "healthy" {
-                Check::ok("server", CheckGroup::Core, "Server", detail)
-                    .with_path(health_endpoint(&snapshot.base))
-                    .with_expected_actual(
-                        "reachable healthy health endpoint",
-                        format!("status={status}"),
-                    )
+                with_path.ok(detail).with_expected_actual(
+                    "reachable healthy health endpoint",
+                    format!("status={status}"),
+                )
             } else {
                 let observation = health::degraded_reasons(body);
                 let reasons = observation.as_deref().unwrap_or(&[]);
@@ -84,30 +74,24 @@ pub(super) fn check_server_running(snapshot: &HealthSnapshot) -> Check {
                             .join(",")
                     )
                 };
-                Check::fail(
-                    "server",
-                    CheckGroup::Core,
-                    "Server",
-                    reason_detail.clone(),
-                    "The health endpoint responded, but the service status is not healthy. Check the subsystem for each degraded reason first.",
-                )
-                .with_subsystem("health")
-                .with_severity(highest_reason_severity(&reasons))
-                .with_fix_safety(highest_reason_fix_safety(&reasons))
-                .with_security_exposure(SecurityExposure::OperationalMetadata)
-                .with_evidence(match &observation {
-                    Ok(reasons) => health::reasons_evidence(reasons),
-                    Err(issue) => json!({"measurement_issue": issue}),
-                })
-                .with_path(health_endpoint(&snapshot.base))
-                .with_expected_actual(
-                    "reachable healthy health endpoint",
-                    reason_detail,
-                )
-                .with_next_steps(vec![
-                    format!("curl -s {}", health_detail_endpoint(&snapshot.base)),
-                    format!("tail -n 200 {}", dcserver_log_hint()),
-                ])
+                with_path
+                    .fail(
+                        reason_detail.clone(),
+                        "The health endpoint responded, but the service status is not healthy. Check the subsystem for each degraded reason first.",
+                    )
+                    .with_subsystem("health")
+                    .with_severity(highest_reason_severity(&reasons))
+                    .with_fix_safety(highest_reason_fix_safety(&reasons))
+                    .with_security_exposure(SecurityExposure::OperationalMetadata)
+                    .with_evidence(match &observation {
+                        Ok(reasons) => health::reasons_evidence(reasons),
+                        Err(issue) => json!({"measurement_issue": issue}),
+                    })
+                    .with_expected_actual("reachable healthy health endpoint", reason_detail)
+                    .with_next_steps(vec![
+                        format!("curl -s {}", health_detail_endpoint(&snapshot.base)),
+                        format!("tail -n 200 {}", dcserver_log_hint()),
+                    ])
             }
         }
         None => {
@@ -135,76 +119,66 @@ pub(super) fn check_server_running(snapshot: &HealthSnapshot) -> Check {
                     "Check if the dcserver/axum server is running and if the firewall/port is accessible.",
                 )
             };
-            Check::fail(
-                "server",
-                CheckGroup::Core,
-                "Server",
-                format!("{status} — {} ({error})", snapshot.base),
-                guidance,
-            )
-            .with_subsystem("server")
-            .with_severity(severity)
-            .with_fix_safety(FixSafety::ExplicitRestartRequired)
-            .with_security_exposure(SecurityExposure::OperationalMetadata)
-            .with_path(health_detail_endpoint(&snapshot.base))
-            .with_expected_actual("reachable health endpoint", error)
-            .with_next_steps(vec![
-                "agentdesk doctor --fix --allow-restart".to_string(),
-                format!("curl -s {}", health_endpoint(&snapshot.base)),
-            ])
+            tmpl.fail(format!("{status} — {} ({error})", snapshot.base), guidance)
+                .with_subsystem("server")
+                .with_severity(severity)
+                .with_fix_safety(FixSafety::ExplicitRestartRequired)
+                .with_security_exposure(SecurityExposure::OperationalMetadata)
+                .with_path(health_detail_endpoint(&snapshot.base))
+                .with_expected_actual("reachable health endpoint", error)
+                .with_next_steps(vec![
+                    "agentdesk doctor --fix --allow-restart".to_string(),
+                    format!("curl -s {}", health_endpoint(&snapshot.base)),
+                ])
         }
     }
 }
 
 pub(super) fn check_runtime_root() -> Check {
+    let tmpl = CheckTemplate::new("runtime_root", CheckGroup::Core, "Runtime Root");
     match crate::config::runtime_root() {
-        Some(path) if path.exists() && path.is_dir() => Check::ok(
-            "runtime_root",
-            CheckGroup::Core,
-            "Runtime Root",
-            format!("{}", path.display()),
-        )
-        .with_path(path.display().to_string())
-        .with_expected_actual("runtime root exists", "runtime root exists"),
-        Some(path) => Check::fail(
-            "runtime_root",
-            CheckGroup::Core,
-            "Runtime Root",
-            format!("{} — missing", path.display()),
-            "you can create the default runtime directory with agentdesk doctor --fix.",
-        )
-        .with_path(path.display().to_string())
-        .with_expected_actual("runtime root exists", "runtime root missing")
-        .with_next_steps(vec!["agentdesk doctor --fix".to_string()]),
-        None => Check::fail(
-            "runtime_root",
-            CheckGroup::Core,
-            "Runtime Root",
-            "unable to determine runtime root",
-            "check AGENTDESK_ROOT_DIR or the default ~/.adk/release path.",
-        )
-        .with_expected_actual(
-            "runtime root path resolvable",
-            "runtime root path unresolved",
-        ),
+        Some(path) if path.exists() && path.is_dir() => tmpl
+            .ok(format!("{}", path.display()))
+            .with_path(path.display().to_string())
+            .with_expected_actual("runtime root exists", "runtime root exists"),
+        Some(path) => tmpl
+            .fail(
+                format!("{} — missing", path.display()),
+                "you can create the default runtime directory with agentdesk doctor --fix.",
+            )
+            .with_path(path.display().to_string())
+            .with_expected_actual("runtime root exists", "runtime root missing")
+            .with_next_steps(vec!["agentdesk doctor --fix".to_string()]),
+        None => tmpl
+            .fail(
+                "unable to determine runtime root",
+                "check AGENTDESK_ROOT_DIR or the default ~/.adk/release path.",
+            )
+            .with_expected_actual(
+                "runtime root path resolvable",
+                "runtime root path unresolved",
+            ),
     }
 }
 
 pub(super) fn check_degraded_reasons(snapshot: &HealthSnapshot) -> Check {
+    let tmpl = CheckTemplate::new(
+        "health_degraded_reasons",
+        CheckGroup::Core,
+        "Health Reasons",
+    )
+    .with_subsystem("health");
     let Some(body) = snapshot.body.as_ref() else {
-        return Check::fail(
-            "health_degraded_reasons",
-            CheckGroup::Core,
-            "Health Reasons",
-            snapshot
-                .error
-                .clone()
-                .unwrap_or_else(|| "health endpoint unavailable".to_string()),
-            "could not classify degraded reasons because the health endpoint is unavailable.",
-        )
-        .with_subsystem("health")
-        .with_security_exposure(SecurityExposure::OperationalMetadata)
-        .with_fix_safety(FixSafety::NotFixable);
+        return tmpl
+            .fail(
+                snapshot
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "health endpoint unavailable".to_string()),
+                "could not classify degraded reasons because the health endpoint is unavailable.",
+            )
+            .with_security_exposure(SecurityExposure::OperationalMetadata)
+            .with_fix_safety(FixSafety::NotFixable);
     };
     let reasons = match health::degraded_reasons(body) {
         Ok(reasons) => reasons,
@@ -213,15 +187,10 @@ pub(super) fn check_degraded_reasons(snapshot: &HealthSnapshot) -> Check {
         }
     };
     if reasons.is_empty() {
-        return Check::ok(
-            "health_degraded_reasons",
-            CheckGroup::Core,
-            "Health Reasons",
-            "no degraded reasons",
-        )
-        .with_subsystem("health")
-        .with_path(health_detail_endpoint(&snapshot.base))
-        .with_expected_actual("degraded_reasons classified", "none");
+        return tmpl
+            .ok("no degraded reasons")
+            .with_path(health_detail_endpoint(&snapshot.base))
+            .with_expected_actual("degraded_reasons classified", "none");
     }
 
     let detail = reasons
@@ -245,17 +214,11 @@ pub(super) fn check_degraded_reasons(snapshot: &HealthSnapshot) -> Check {
     };
     let mut check = match status {
         CheckStatus::Pass => unreachable!(),
-        CheckStatus::Warn => Check::warn(
-            "health_degraded_reasons",
-            CheckGroup::Core,
-            "Health Reasons",
+        CheckStatus::Warn => tmpl.warn(
             detail.clone(),
             "check health degraded reasons by subsystem.",
         ),
-        CheckStatus::Fail => Check::fail(
-            "health_degraded_reasons",
-            CheckGroup::Core,
-            "Health Reasons",
+        CheckStatus::Fail => tmpl.fail(
             detail.clone(),
             "resolve error/critical degraded reasons first.",
         ),

@@ -1,6 +1,7 @@
 //! Receipts of every owner that ends an execution and removes its row, committed before the row
 //! goes; a row whose commit failed stays marked until boot or the next admission records it.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -495,6 +496,42 @@ impl BootReceipts {
     }
 }
 
+impl SharedData {
+    pub(in crate::services::discord) fn retire_captured_row(
+        self: &Arc<Self>,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        row: &InflightTurnState,
+        nonce: Option<&str>,
+    ) -> GuardedClearOutcome {
+        let expected = InflightTurnIdentity::from_state(row);
+        let channel = channel.get();
+        #[cfg(not(unix))]
+        return inflight::clear_inflight_state_for_captured_episode(
+            provider, channel, &expected, nonce,
+        );
+        #[cfg(unix)]
+        {
+            use inflight::clear_store::identity::clear_episode_with;
+            let mut anchor = None;
+            let stage = |current: &InflightTurnState| {
+                if provider != &ProviderKind::Claude || current.native_execution().is_none() {
+                    return true;
+                }
+                current.channel_id == channel
+                    && self.stage_native_placeholder(provider, current, &mut anchor)
+            };
+            let cleared = clear_episode_with(provider, channel, |_| expected, nonce, stage);
+            if cleared == GuardedClearOutcome::Cleared
+                && let Some(id) = anchor
+            {
+                self.retry_native_placeholder(channel, id);
+            }
+            cleared
+        }
+    }
+}
+
 /// The terminal of a row a finalizer claim removes, decided by the finalize's own event.
 #[derive(Clone, Copy)]
 enum FinalizerOutcome {
@@ -518,9 +555,7 @@ impl FinalizerClear {
                 FinalizerOutcome::Fixed(TerminalOutcome::Failed)
             }
             TerminalEvent::Cancel => FinalizerOutcome::Fixed(TerminalOutcome::Cancelled),
-            TerminalEvent::GateTimeout { .. } | TerminalEvent::OperatorRelease(_) => {
-                FinalizerOutcome::Fixed(TerminalOutcome::Failed)
-            }
+            TerminalEvent::GateTimeout { .. } => FinalizerOutcome::Fixed(TerminalOutcome::Failed),
             // The terminated host, which the Herdr census keeps unnamed here, ends as a stop.
             #[cfg(unix)]
             other if other.is_mute_settlement() => {
