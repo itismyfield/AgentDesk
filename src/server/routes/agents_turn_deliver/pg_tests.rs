@@ -549,7 +549,7 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
     }
     assert!(clears().await.is_empty());
 
-    host.hold_owner_wakes();
+    host.shared.restart.legacy_deferred_begin();
     let generation = crate::services::discord::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "5").unwrap();
