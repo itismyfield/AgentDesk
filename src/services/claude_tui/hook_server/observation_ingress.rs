@@ -267,6 +267,7 @@ pub struct FailedStop {
     pub session_id: String,
     pub transcript: std::path::PathBuf,
     pub error: Option<String>,
+    pub prompt_id: Option<String>,
     pub published_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -314,6 +315,7 @@ pub(super) async fn record_failed_stop(
         session_id: session_id.to_owned(),
         transcript,
         error: payload["error"].as_str().map(str::to_owned),
+        prompt_id: payload["prompt_id"].as_str().map(str::to_owned),
         published_at,
     };
     let prepared = match PREPARE_FAILED_STOP.get() {

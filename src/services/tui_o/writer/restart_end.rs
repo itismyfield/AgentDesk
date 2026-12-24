@@ -11,6 +11,7 @@ use super::deliver::ChannelWriter;
 use super::input_notices::NoticeOrigin;
 use super::pieces::UnitDeriver;
 use super::{AlarmSink, DeliveryLease, DiscordPort, WriterAlarm};
+use crate::services::agent_protocol::claude_record::ClaudeRecord;
 use crate::services::tui_o::shadow::capture::{FileMatch, Fingerprint, SourceCapture, file_match};
 use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
@@ -18,7 +19,7 @@ use crate::services::tui_o::shadow::{
     CapturedRecord, ShadowProvider, SourceAnomalyKind, SourceBinding, SourceId, UnitKey,
 };
 use crate::services::tui_o::store::ChannelStore;
-use crate::services::tui_o::store::restart_end::{self, RestartEnd, TurnFailure};
+use crate::services::tui_o::store::restart_end::{self, RestartEnd};
 use crate::services::tui_o::store::spool::{Cursor, SpoolFrame};
 
 pub(crate) fn same_source(left: &SourceId, right: &SourceId) -> bool {
@@ -41,6 +42,33 @@ pub(super) fn scope_matches(
         && event.tmux_session == end.tmux_session
         && event.execution_nonce == end.execution_nonce
         && bound_source(event) == Some(&end.source)
+}
+
+pub(super) fn scoped_end(
+    binding: &SourceBinding,
+    event: &BindingEvent,
+    end_id: String,
+    (cutoff, prefix_hash): (u64, String),
+    (open_after, native_turn_id): (u64, Option<String>),
+) -> Result<RestartEnd, String> {
+    let end = RestartEnd {
+        end_id,
+        channel: binding.channel_id,
+        provider: binding.provider,
+        source: binding.source.clone(),
+        tmux_session: event.tmux_session.clone(),
+        execution_nonce: event.execution_nonce.clone(),
+        binding_seq: event.seq,
+        cutoff,
+        prefix_hash,
+        open_after,
+        native_turn_id,
+        failure: None,
+    };
+    if !scope_matches(&end, event, binding) {
+        return Err("restart binding changed".into());
+    }
+    Ok(end)
 }
 
 #[derive(Clone, Debug)]
@@ -304,7 +332,7 @@ fn verify(
         let previous = checked
             .iter()
             .rev()
-            .find(|old| old.source == end.source)
+            .find(|old| old.source == end.source && old.failure.is_none())
             .map_or(0, |old| old.cutoff);
         if end.open_after > end.cutoff || end.open_after == 0 {
             rejected(&end, "invalid opener");
@@ -343,7 +371,7 @@ struct Window {
     native_id: Option<String>,
     keys: BTreeSet<UnitKey>,
     last: Option<CapturedRecord>,
-    settled: Range<u64>,
+    failure: Option<(serde_json::Value, Range<u64>)>,
     idle: bool,
     prefix: Option<Sha256>,
     through: u64,
@@ -353,24 +381,20 @@ pub(super) struct Ended {
     pub source: SourceId,
     pub record: CapturedRecord,
     pub release: BTreeSet<UnitKey>,
-    pub failure: Option<(TurnFailure, Range<u64>)>,
+    pub failure: Option<(serde_json::Value, Range<u64>)>,
 }
 
 impl Window {
     fn ends_at(&self, end: &VerifiedEnd, source: &SourceId, through: u64) -> bool {
-        let captured = self.last.as_ref().is_some_and(|last| last.end == through);
-        let reached = match end.cutoff == through {
-            true => end.accepts_prefix(self.prefix.as_ref(), source),
-            false => {
-                end.failure.is_some()
-                    && (self.settled.end..through).contains(&end.cutoff)
-                    && (end.captured || end.snapshot.is_some())
+        let reached = match end.failure {
+            Some(_) => self.failure.is_some() && (end.captured || end.snapshot.is_some()),
+            None => {
+                end.cutoff == through
+                    && end.accepts_prefix(self.prefix.as_ref(), source)
+                    && (self.last.as_ref()).is_some_and(|record| record.end == end.cutoff)
             }
         };
-        captured
-            && reached
-            && self.open_after == Some(end.open_after)
-            && self.native_id == end.native_turn_id
+        reached && self.open_after == Some(end.open_after) && self.native_id == end.native_turn_id
     }
 }
 
@@ -389,27 +413,30 @@ impl Projection {
         if self.ends.is_empty() {
             return None;
         }
-        let window = self.windows.get_mut(key);
+        for end in &self.ends {
+            if same_source(&end.source, source)
+                && end.failure.is_none()
+                && through > end.cutoff
+                && !self.applied.contains(&end.end_id)
+                && self.missed.insert(end.end_id.clone())
+            {
+                rejected(end, "capture passed the unapplied cutoff");
+            }
+        }
+        let window = self.windows.get_mut(key)?;
         let end = self.ends.iter().find(|end| {
             !self.applied.contains(&end.end_id)
                 && same_source(&end.source, source)
-                && window
-                    .as_ref()
-                    .is_some_and(|window| window.ends_at(end, source, through))
-        });
-        for passed in &self.ends {
-            if same_source(&passed.source, source)
-                && through > passed.cutoff
-                && end.is_none_or(|end| end.end_id != passed.end_id)
-                && !self.applied.contains(&passed.end_id)
-                && self.missed.insert(passed.end_id.clone())
-            {
-                rejected(passed, "capture passed the unapplied cutoff");
-            }
-        }
-        let (window, end) = window.zip(end)?;
+                && window.ends_at(end, source, through)
+        })?;
         let record = window.last.clone()?;
-        let failure = end.failure.clone().zip(Some(window.settled.clone()));
+        let failure = end.failure.as_ref().and_then(|hook| {
+            let (mut row, range) = window.failure.take()?;
+            if row["error"].is_null() {
+                row["error"] = serde_json::json!(hook.error);
+            }
+            Some((row, range))
+        });
         self.applied.insert(end.end_id.clone());
         let keys = std::mem::take(&mut window.keys);
         window.tracker = TurnTracker::starting_at(0);
@@ -446,7 +473,7 @@ impl Projection {
                 through: record.start,
                 keys: BTreeSet::new(),
                 last: None,
-                settled: record.start..record.start,
+                failure: None,
                 open_after: None,
                 native_id: None,
             });
@@ -454,7 +481,9 @@ impl Projection {
         if let Some((value, facts)) = parsed {
             let row = row_key(value);
             if !facts.is_empty() {
-                window.settled = record.start..record.end;
+                window.failure = ClaudeRecord::new(value)
+                    .failed_reply()
+                    .then(|| (value.clone(), record.start..record.end));
             }
             for fact in facts {
                 if let RecordFact::Idle(Some(close)) = fact
@@ -508,11 +537,11 @@ impl Projection {
         window.last = Some(record.clone());
     }
 
-    pub(super) fn failed_ends(&self) -> Vec<(SourceId, (u64, u64))> {
+    pub(super) fn failed_openers(&self) -> Vec<(SourceId, u64)> {
         self.ends
             .iter()
             .filter(|end| end.failure.is_some())
-            .map(|end| (end.source.clone(), (end.open_after, end.cutoff)))
+            .map(|end| (end.source.clone(), end.open_after))
             .collect()
     }
 
@@ -710,7 +739,6 @@ pub(super) struct BootBacklog {
 pub(super) struct BacklogScan {
     pub(super) native: Option<Fingerprint>,
     pub(super) spool_through: u64,
-    pub(super) physical_ends: HashSet<u64>,
     pub(super) through: Option<u64>,
     pub(super) open: Option<(u64, Option<String>)>,
     pub(super) closed: Vec<Range<u64>>,

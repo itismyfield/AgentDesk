@@ -398,7 +398,7 @@ pub(super) struct NativeSources {
     retry: RetrySources,
     #[cfg(unix)]
     source_revision: u64,
-    failed_ends: Vec<(SourceId, (u64, u64))>,
+    failed_openers: Vec<(SourceId, u64)>,
     anchors: super::super::reply_anchor::Anchors,
     gauge: crate::services::process_boot::Gauge<
         { crate::services::process_boot::cache::NATIVE_SOURCES },
@@ -406,11 +406,11 @@ pub(super) struct NativeSources {
 }
 
 #[cfg(unix)]
-fn failed_ends(ends: &[(SourceId, (u64, u64))], source: &SourceId) -> Vec<(u64, u64)> {
+fn failed_openers(ends: &[(SourceId, u64)], source: &SourceId) -> Vec<u64> {
     let same = crate::services::tui_o::shadow::capture::same_file;
     ends.iter()
         .filter(|(ended, _)| same(ended, source))
-        .map(|(_, end)| *end)
+        .map(|(_, opener)| *opener)
         .collect()
 }
 
@@ -429,11 +429,11 @@ pub(super) fn open_native(
             provider,
             source: cursor.source.clone(),
         };
-        let (capture, seed) = super::super::input_facts::native::Projection::reopen_with_ends(
+        let (capture, seed) = super::super::input_facts::native::Projection::reopen_with_failures(
             binding,
             cursor.captured_through,
             &cursor.prefix_hash,
-            failed_ends(&native.failed_ends, &cursor.source),
+            failed_openers(&native.failed_openers, &cursor.source),
         )?;
         native.deferred.remove(&cursor.source);
         native.anchors.track(&cursor.source);
@@ -606,11 +606,11 @@ impl NativeSources {
 
 #[cfg(unix)]
 impl<B: BindingEvents> Sources<B> {
-    pub(in crate::services::tui_o::writer) fn native_failed_ends(
+    pub(in crate::services::tui_o::writer) fn native_failed_openers(
         &self,
         source: &SourceId,
-    ) -> Vec<(u64, u64)> {
-        (self.native.as_ref()).map_or_else(Vec::new, |n| failed_ends(&n.failed_ends, source))
+    ) -> Vec<u64> {
+        (self.native.as_ref()).map_or_else(Vec::new, |n| failed_openers(&n.failed_openers, source))
     }
 
     pub(in crate::services::tui_o::writer) fn notice_projection(
@@ -648,20 +648,20 @@ impl<B: BindingEvents> Sources<B> {
         self
     }
 
-    pub(in crate::services::tui_o::writer) fn install_failed_ends(
+    pub(in crate::services::tui_o::writer) fn install_failures(
         &mut self,
-        ends: Vec<(SourceId, (u64, u64))>,
+        openers: Vec<(SourceId, u64)>,
     ) {
-        let Some(native) = (self.native.as_mut()).filter(|native| native.failed_ends != ends)
+        let Some(native) = (self.native.as_mut()).filter(|native| native.failed_openers != openers)
         else {
             return;
         };
-        native.failed_ends = ends;
+        native.failed_openers = openers;
         #[cfg(unix)]
         {
             let mut closed = false;
             for (source, seed) in &mut native.seeds {
-                closed |= seed.install_failed_ends(failed_ends(&native.failed_ends, source));
+                closed |= seed.install_failures(failed_openers(&native.failed_openers, source));
             }
             native.source_revision = native.source_revision.wrapping_add(u64::from(closed));
         }

@@ -638,10 +638,6 @@ fn failed(code: &str) -> Value {
         "message":{"id":"error","content":[{"type":"text","text":"API Error"}]}})
 }
 
-fn failed_end(opener: u64, cutoff: u64) -> (u64, u64) {
-    (opener, cutoff)
-}
-
 #[test]
 fn a_failure_recorded_before_its_error_row_closes_the_turn_on_that_row() {
     use crate::services::tui_o::shadow::CapturedRecord;
@@ -651,7 +647,7 @@ fn a_failure_recorded_before_its_error_row_closes_the_turn_on_that_row() {
     let start = live.through();
     let line = failed("rate_limit").to_string().into_bytes();
     let end = start + line.len() as u64 + 1;
-    live.install_failed_ends(vec![failed_end(start, end)]);
+    live.install_failures(vec![start]);
     assert!(!live.idle(), "the error row is not captured yet");
     live.append(&CapturedRecord { start, end, line }).unwrap();
     assert!(live.idle());
@@ -667,11 +663,11 @@ fn a_failed_turn_never_reads_as_executed() {
     f.append(&[failed("authentication_failed")]);
     let bytes = std::fs::read(&f.binding.source.path).unwrap();
     let registrations = f.history.native_evidence_registrations().unwrap();
-    let hooked = Projection::reopen_with_ends(
+    let hooked = Projection::reopen_with_failures(
         f.binding.clone(),
         bytes.len() as u64,
         &hex::encode(sha2::Sha256::digest(&bytes)),
-        vec![failed_end(start, bytes.len() as u64)],
+        vec![start],
     );
     let hooked = hooked.unwrap().1.unwrap().evidence(&registrations).unwrap();
     f.append(&[close()]);

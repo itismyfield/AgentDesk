@@ -130,8 +130,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         let bindings = self.bindings.as_ref();
         super::super::restart_end::refresh(&mut self.writer, &mut self.deriver, bindings, provider)
             .await?;
-        let ends = self.deriver.restart_projection().failed_ends();
-        self.sources.install_failed_ends(ends);
+        let openers = self.deriver.restart_projection().failed_openers();
+        self.sources.install_failures(openers);
         Ok(())
     }
 

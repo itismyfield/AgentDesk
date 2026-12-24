@@ -159,8 +159,8 @@ where
         .await
         {
             Ok(()) => {
-                let ends = actor.deriver.restart_projection().failed_ends();
-                actor.sources.install_failed_ends(ends);
+                let openers = actor.deriver.restart_projection().failed_openers();
+                actor.sources.install_failures(openers);
                 true
             }
             Err(alarm) => {

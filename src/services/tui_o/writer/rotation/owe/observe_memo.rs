@@ -92,8 +92,8 @@ impl Seed {
         }
     }
 
-    pub(super) fn install_failed_ends(&mut self, ends: Vec<(u64, u64)>) -> bool {
-        let closed = (self.projection.as_mut()).is_ok_and(|p| p.install_failed_ends(ends));
+    pub(super) fn install_failures(&mut self, openers: Vec<u64>) -> bool {
+        let closed = (self.projection.as_mut()).is_ok_and(|p| p.install_failures(openers));
         if closed {
             self.invalidate_offer();
             self.memo = Mutex::default();

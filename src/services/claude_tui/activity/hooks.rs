@@ -95,8 +95,7 @@ pub(in crate::services::claude_tui) fn observe_hook<'a>(
         return None;
     }
     super::poll::start();
-    let failed = *kind == HookEventKind::StopFailure;
-    let stop = failed || *kind == HookEventKind::Stop;
+    let stop = matches!(kind, HookEventKind::Stop | HookEventKind::StopFailure);
     let final_stop = stop && !continuing;
     let prompt_id = payload["prompt_id"].as_str();
     if *kind == HookEventKind::UserPromptSubmit || (final_stop && source.is_none()) {
@@ -138,9 +137,6 @@ pub(in crate::services::claude_tui) fn observe_hook<'a>(
     }
     if *kind == HookEventKind::SubagentStop {
         frame.children.stop(&source, payload, at);
-    }
-    if failed && !stale && !other_prompt && frame.caught_up() {
-        frame.end_turn();
     }
     let mut state = ledger();
     if Source::current(&source.session).as_ref() != Some(&source) {

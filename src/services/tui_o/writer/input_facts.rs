@@ -14,7 +14,7 @@ use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
     CaptureOutcome, CaptureSource, CapturedRecord, ShadowProvider, SourceBinding,
 };
-use crate::services::tui_o::store::restart_end::{self, Appended, RestartEnd, TurnFailure};
+use crate::services::tui_o::store::restart_end::{self, Appended, RestartEnd};
 
 pub mod native;
 mod queued;
@@ -88,11 +88,6 @@ impl PreparedPhysicalEnd {
         &self.end
     }
 
-    pub(super) fn failed(mut self, failure: TurnFailure) -> Self {
-        self.end.failure = Some(failure);
-        self
-    }
-
     pub fn verified(&self, previous: u64) -> Result<VerifiedEnd, String> {
         super::restart_end::verified_observed(self.end.clone(), previous, &self.snapshot)
     }
@@ -129,6 +124,8 @@ pub struct InputFacts {
     open_after: Option<u64>,
     assistant_only_from: Option<u64>,
     restart_ends: Vec<VerifiedEnd>,
+    failed_openers: Vec<u64>,
+    failure: Option<(u64, u64)>,
     prefix: Option<Sha256>,
     prefix_through: u64,
     restart_stale: bool,
@@ -204,6 +201,8 @@ impl InputFacts {
             open_after: None,
             assistant_only_from: None,
             restart_ends: Vec::new(),
+            failed_openers: Vec::new(),
+            failure: None,
             prefix: (offset == 0).then(Sha256::new),
             prefix_through: offset,
             restart_stale: false,
@@ -243,6 +242,7 @@ impl InputFacts {
         let resume = self.resume_point().ok_or("not a typed block")?;
         let mut next = Self::resume_observation(self.binding.clone(), resume)?;
         next.set_restart_ends(self.restart_ends.clone());
+        next.failed_openers.clone_from(&self.failed_openers);
         old.validate_handoff().map_err(|e| e.to_string())?;
         Ok(next)
     }
@@ -310,7 +310,10 @@ impl InputFacts {
     }
 
     /// Installs ends whose source, binding provenance and prefix a worker already checked.
-    pub fn set_restart_ends(&mut self, mut ends: Vec<VerifiedEnd>) {
+    pub fn set_restart_ends(&mut self, ends: Vec<VerifiedEnd>) {
+        let (failed, mut ends): (Vec<_>, Vec<_>) =
+            ends.into_iter().partition(|end| end.failure.is_some());
+        self.failed_openers = failed.iter().map(|end| end.open_after).collect();
         ends.sort_by(|a, b| {
             (a.cutoff, a.open_after, &a.end_id).cmp(&(b.cutoff, b.open_after, &b.end_id))
         });
@@ -483,13 +486,7 @@ impl InputFacts {
         assistant_only_from: Option<u64>,
     ) -> Result<Option<PreparedPhysicalEnd>, String> {
         self.assistant_only_from = assistant_only_from;
-        while self.observation_progress().0 < snapshot.len {
-            let before = self.observation_progress().0;
-            self.poll((8 * 1024 * 1024).min(snapshot.len - before))?;
-            if self.restart_stale || self.observation_progress().0 <= before {
-                return Err("physical end changed during capture".into());
-            }
-        }
+        self.read_through(snapshot.len)?;
         let mut opener = self.open_window();
         if self.capture.captured_through() != snapshot.len {
             let record = self.capture.take_tail(snapshot)?;
@@ -516,28 +513,54 @@ impl InputFacts {
                 false => Err("transcript changed during physical end".into()),
             };
         };
-        let end = RestartEnd {
+        let end = super::restart_end::scoped_end(
+            &self.binding,
+            event,
             end_id,
-            channel: self.binding.channel_id,
-            provider: self.binding.provider,
-            source: self.binding.source.clone(),
-            tmux_session: event.tmux_session.clone(),
-            execution_nonce: event.execution_nonce.clone(),
-            binding_seq: event.seq,
-            cutoff: snapshot.len,
-            prefix_hash,
-            open_after,
-            native_turn_id,
-            failure: None,
-        };
-        if !super::restart_end::scope_matches(&end, event, &self.binding) {
-            return Err("restart binding changed".into());
-        }
+            (snapshot.len, prefix_hash),
+            (open_after, native_turn_id),
+        )?;
         Ok(Some(PreparedPhysicalEnd {
             end,
             snapshot: snapshot.clone(),
             was_open: matches!(self.state, TurnState::Open { .. }),
         }))
+    }
+
+    pub(super) fn read_through(&mut self, len: u64) -> Result<(), String> {
+        while self.observation_progress().0 < len {
+            let before = self.observation_progress().0;
+            self.poll((8 * 1024 * 1024).min(len - before))?;
+            if self.restart_stale || self.observation_progress().0 <= before {
+                return Err("physical end changed during capture".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn last_opener(&self) -> Option<(u64, u64)> {
+        self.open_range
+            .or(self.last_closed_range.map(|(open, _)| open))
+    }
+
+    pub(super) fn failure_recorded(&self, open_after: u64) -> bool {
+        self.failed_openers.contains(&open_after)
+    }
+
+    fn close_failed(&mut self) {
+        let Some(range) = self.failure else {
+            return;
+        };
+        let Some((_, native_turn_id)) = self
+            .open_window()
+            .filter(|(open_after, _)| self.failure_recorded(*open_after))
+        else {
+            return;
+        };
+        self.mark(TurnState::Idle, range, native_turn_id, false);
+        self.tracker = TurnTracker::starting_at(0);
+        self.prompts = OpenPrompts::default();
+        self.local = false;
     }
 
     fn poll_inner(
@@ -547,6 +570,7 @@ impl InputFacts {
     ) -> Result<ChannelFact, String> {
         self.events.clear();
         self.boundaries.clear();
+        self.close_failed();
         if self.binding.provider == ShadowProvider::Codex {
             strict_parent_session(&self.binding.source.path, &self.binding.source.session_id)
                 .map_err(|e| e.to_string())?;
@@ -641,7 +665,7 @@ impl InputFacts {
             let range = (record.start, record.end);
             #[cfg(all(any(test, feature = "test-support"), unix))]
             let event_start = self.events.len();
-            for fact in scoped_facts(
+            let facts = scoped_facts(
                 &self.binding,
                 &self.state,
                 &value,
@@ -649,8 +673,11 @@ impl InputFacts {
                 &mut self.prompts,
                 record.start == 0,
             )
-            .0
-            {
+            .0;
+            if !facts.is_empty() {
+                self.failure = ClaudeRecord::new(&value).failed_reply().then_some(range);
+            }
+            for fact in facts {
                 if self
                     .assistant_only_from
                     .is_some_and(|start| start <= record.start)
@@ -731,7 +758,8 @@ impl InputFacts {
                 };
                 let opens = matches!(next, Some(TurnState::Open { .. }));
                 if let Some(next) = next {
-                    self.mark(next, range, closed, &value);
+                    let aborted = aborted(self.binding.provider, &value);
+                    self.mark(next, range, closed, aborted);
                 }
                 self.local = matches!(self.state, TurnState::Open { .. })
                     && local.is_some_and(|setting| if opens { setting } else { self.local });
@@ -754,6 +782,7 @@ impl InputFacts {
                     boundaries: self.events[event_start..].to_vec(),
                 });
             }
+            self.close_failed();
             if record.line.windows(9).any(|bytes| bytes == b"[adk:tok=") {
                 self.events.push(Ordered::Input {
                     range,
@@ -799,7 +828,7 @@ impl InputFacts {
         )
     }
 
-    fn mark(&mut self, next: TurnState, range: (u64, u64), closed: Option<String>, value: &Value) {
+    fn mark(&mut self, next: TurnState, range: (u64, u64), closed: Option<String>, aborted: bool) {
         self.physical_end_id = None;
         self.physical_snapshot = None;
         match &next {
@@ -814,7 +843,6 @@ impl InputFacts {
             }
             _ if self.state != TurnState::Idle => {
                 self.open_after = None;
-                let aborted = aborted(self.binding.provider, value);
                 let opened = self.opened;
                 self.last_close_aborted = opened.then_some(aborted);
                 self.last_closed_range = self.open_range.take().map(|open| (open, range.1));

@@ -640,6 +640,13 @@ pub enum Disposition {
     OperatorReleased,
     ClosedEpisode,
     Abstained,
+    Failed,
+}
+
+impl Disposition {
+    pub fn ran(self) -> bool {
+        matches!(self, Self::Executed | Self::Failed)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -774,10 +781,7 @@ pub enum Refusal {
 
 impl Outcome {
     fn valid(&self) -> bool {
-        let needs_range = matches!(
-            self.disposition,
-            Disposition::Executed | Disposition::Withdrawn
-        );
+        let needs_range = self.disposition.ran() || self.disposition == Disposition::Withdrawn;
         match self.range {
             Some([start, end]) => start < end,
             None => !needs_range,

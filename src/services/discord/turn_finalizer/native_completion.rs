@@ -65,7 +65,7 @@ pub async fn record(
     ) else {
         return;
     };
-    if evidence.disposition != Disposition::Executed {
+    if !evidence.disposition.ran() {
         return;
     }
     let Some(saved) = &settlement.outcome else {

@@ -1,12 +1,17 @@
 ------------------------ MODULE HookTranscriptRefresh ------------------------
 EXTENDS Naturals
-CONSTANTS Refresh, KeepTicket, RetryStop, RequireRegisteredPin, FailureHook, OwnTurnOnly
+CONSTANTS Refresh, KeepTicket, RetryStop, RequireRegisteredPin,
+          FailureHook, OwnTurnOnly, KeepEarlyHook, CloseOnRow, FailedOutcome, FailureFrees
 VARIABLES scenario, hook, binding, seq, cursor, checkpoint, proof, proofSeq,
           notice, outcome, posts, restarted, intent, diskKeys, ready
-VARIABLES turn, failed, errorRow, sent, ends, result, errorPosts, footers, reopened
+VARIABLES turn, failed, errorRow, arrived, ends, reopened, freed
+VARIABLES captured, late, native, closer, settled, errorPosts, footers
 refreshVars == <<scenario, hook, binding, seq, cursor, checkpoint, proof, proofSeq,
                  notice, outcome, posts, restarted, intent, diskKeys, ready>>
-failureVars == <<turn, failed, errorRow, sent, ends, result, errorPosts, footers, reopened>>
+hookVars == <<turn, failed, errorRow, arrived, ends, reopened, freed>>
+captureVars == <<captured, late, native, closer>>
+postVars == <<errorPosts, footers>>
+failureVars == <<hookVars, captureVars, settled, postVars>>
 vars == <<refreshVars, failureVars>>
 
 Old == [session |-> "A", path |-> "a", ino |-> 1, dev |-> 1]
@@ -22,20 +27,20 @@ Saved == [source |-> Old, through |-> 17, prefix |-> "old-prefix"]
 Unregistered == {"noRegisteredStat", "replacedRegisteredInode"}
 FirstPinCases == Unregistered \cup {"foreignFirstRecord", "registeredFirstPin"}
 
-Turns == {1, 2, 3}
-\* Turns 1 and 2 share an execution and turn 3 follows a resume of the same transcript.
-Execution(t) == IF t = 3 THEN 2 ELSE 1
+Turns == {1, 2}
 
 Init == /\ scenario \in (FirstPinCases \cup {"renumber", "compact", "foreign", "oldTicket", "bootStop", "stopFailure"})
         /\ hook = "waiting" /\ binding = Old /\ seq = 1
         /\ cursor = Saved /\ checkpoint = 1
         /\ proof = Old /\ proofSeq = 1
-        /\ notice = "pending" /\ outcome = 0
+        /\ notice = IF scenario = "stopFailure" THEN "excluded" ELSE "pending"
+        /\ outcome = IF scenario = "stopFailure" THEN 1 ELSE 0
         /\ ready = (scenario # "bootStop")
         /\ posts = 0 /\ restarted = FALSE
         /\ intent = "absent" /\ diskKeys = {Old}
-        /\ turn = 1 /\ failed = {} /\ errorRow = {} /\ sent = {} /\ ends = {}
-        /\ result = [t \in Turns |-> "open"] /\ reopened = FALSE
+        /\ turn = 1 /\ failed = {} /\ errorRow = {} /\ arrived = {} /\ ends = {}
+        /\ reopened = FALSE /\ freed = FALSE /\ captured = {} /\ late = {} /\ closer = {}
+        /\ native = [t \in Turns |-> "open"] /\ settled = [t \in Turns |-> "none"]
         /\ errorPosts = [t \in Turns |-> 0] /\ footers = [t \in Turns |-> 0]
 
 \* The pane name and incarnation have been checked before this durable log append.
@@ -92,7 +97,7 @@ Capture == /\ cursor.source = Compacted /\ cursor.through = 0
            /\ UNCHANGED <<scenario, hook, binding, seq, checkpoint, proof, proofSeq,
                           notice, outcome, restarted, intent, diskKeys, ready>>
 
-Observe == /\ hook = "accepted" /\ cursor.source = Live /\ cursor.through > 0
+Observe == /\ hook = "accepted" /\ scenario # "stopFailure" /\ cursor.source = Live /\ cursor.through > 0
            /\ intent # "committed"
            /\ proofSeq # checkpoint
            /\ proof' = cursor.source /\ proofSeq' = checkpoint
@@ -111,55 +116,72 @@ SettleNotice == /\ Exact /\ notice = "pending" /\ notice' = "excluded"
 RefreshNext == Hook \/ Restore \/ Stage \/ Commit \/ InstallKey \/ Apply \/ Restart \/ Capture
                \/ Observe \/ Settle \/ SettleNotice
 
-\* A failed turn writes one error row and no native closer. Its hook can overtake the row.
-Fail == /\ scenario = "stopFailure" /\ result[turn] = "open" /\ turn \notin failed
-        /\ failed' = failed \cup {turn} /\ sent' = sent \cup {turn}
-        /\ UNCHANGED <<refreshVars, turn, errorRow, ends, result, errorPosts, footers, reopened>>
+Fail == /\ scenario = "stopFailure" /\ native[turn] = "open" /\ turn \notin failed
+        /\ failed' = failed \cup {turn}
+        /\ UNCHANGED <<refreshVars, turn, errorRow, arrived, ends, reopened, freed,
+                       captureVars, settled, postVars>>
 WriteError == /\ turn \in failed \ errorRow /\ errorRow' = errorRow \cup {turn}
-              /\ errorPosts' = [errorPosts EXCEPT ![turn] = @ + 1]
-              /\ UNCHANGED <<refreshVars, turn, failed, sent, ends, result, footers, reopened>>
-\* A delivered hook stays in `sent`, so it can arrive again at any later point.
-Receive(t) == /\ FailureHook /\ t \in sent /\ hook = "accepted"
-              /\ IF OwnTurnOnly
-                    THEN /\ t = turn /\ t \in errorRow
-                         /\ Execution(t) = Execution(turn)
-                    ELSE TRUE
-              /\ result[turn] = "open" /\ ends' = ends \cup {turn}
-              /\ UNCHANGED <<refreshVars, turn, failed, errorRow, sent, result, errorPosts,
-                             footers, reopened>>
-\* The writer applies a durable end only after it follows the refreshed source.
-CloseFailed == /\ turn \in ends /\ result[turn] = "open"
-               /\ cursor.source = binding /\ checkpoint = seq
-               /\ result' = [result EXCEPT ![turn] = "failed"]
-               /\ footers' = [footers EXCEPT ![turn] = @ + 1]
-               /\ UNCHANGED <<refreshVars, turn, failed, errorRow, sent, ends, errorPosts, reopened>>
-Complete == /\ scenario = "stopFailure" /\ result[turn] = "open" /\ turn \notin failed
-            /\ result' = [result EXCEPT ![turn] = "completed"]
-            /\ footers' = [footers EXCEPT ![turn] = @ + 1]
-            /\ UNCHANGED <<refreshVars, turn, failed, errorRow, sent, ends, errorPosts, reopened>>
+              /\ UNCHANGED <<refreshVars, turn, failed, arrived, ends, reopened, freed,
+                             captureVars, settled, postVars>>
+Receive(t) == /\ FailureHook /\ t \in failed /\ hook = "accepted"
+              /\ arrived' = IF t = turn THEN arrived \cup {t} ELSE arrived
+              /\ ends' = IF /\ native[turn] = "open"
+                            /\ OwnTurnOnly => t = turn
+                            /\ KeepEarlyHook \/ turn \in errorRow
+                            /\ KeepEarlyHook \/ t \notin arrived
+                           THEN ends \cup {turn} ELSE ends
+              /\ late' = IF ~CloseOnRow /\ ends' # ends /\ turn \in captured THEN late \cup {turn} ELSE late
+              /\ UNCHANGED <<refreshVars, turn, failed, errorRow, reopened, freed,
+                             captured, native, closer, settled, postVars>>
+Free == /\ FailureFrees /\ turn \in arrived /\ ~freed /\ freed' = TRUE
+        /\ UNCHANGED <<refreshVars, turn, failed, errorRow, arrived, ends, reopened,
+                       captureVars, settled, postVars>>
 \* A prompt may also overtake the hook of a written error, which then closes nothing.
 NextPrompt == /\ scenario = "stopFailure" /\ turn + 1 \in Turns
-              /\ result[turn] # "open" \/ turn \in errorRow
-              /\ turn' = turn + 1
-              /\ UNCHANGED <<refreshVars, failed, errorRow, sent, ends, result, errorPosts,
-                             footers, reopened>>
-\* Reopening folds the transcript with its durable ends; delivered unit keys are kept.
+              /\ native[turn] # "open" \/ turn \in errorRow
+              /\ turn' = turn + 1 /\ freed' = FALSE
+              /\ UNCHANGED <<refreshVars, failed, errorRow, arrived, ends, reopened,
+                             captureVars, settled, postVars>>
+
+CaptureError(t) == /\ t \in errorRow \ captured /\ \A u \in errorRow \ captured : t <= u
+                   /\ cursor.source = binding /\ checkpoint = seq
+                   /\ captured' = captured \cup {t}
+                   /\ errorPosts' = [errorPosts EXCEPT ![t] = @ + 1]
+                   /\ UNCHANGED <<refreshVars, hookVars, late, native, closer, settled, footers>>
+CloseFailed(t) == /\ t \in ends \cap captured /\ native[t] = "open"
+                  /\ CloseOnRow \/ t \in late
+                  /\ native' = [native EXCEPT ![t] = "failed"]
+                  /\ UNCHANGED <<refreshVars, hookVars, captured, late, closer, settled, postVars>>
+NativeCloser == /\ scenario = "stopFailure" /\ native[turn] = "open"
+                /\ turn \in failed => turn \in captured
+                /\ closer' = closer \cup {turn}
+                /\ native' = [native EXCEPT ![turn] = IF turn \in failed THEN "failed" ELSE "completed"]
+                /\ UNCHANGED <<refreshVars, hookVars, captured, late, settled, postVars>>
 Reopen == /\ scenario = "stopFailure" /\ ~reopened /\ reopened' = TRUE
-          /\ result' = [t \in Turns |-> IF t \in ends /\ result[t] = "open"
-                                          THEN "failed" ELSE result[t]]
-          /\ footers' = [t \in Turns |-> IF result'[t] # result[t]
-                                           THEN footers[t] + 1 ELSE footers[t]]
-          /\ UNCHANGED <<refreshVars, turn, failed, errorRow, sent, ends, errorPosts>>
-FailureNext == Fail \/ WriteError \/ (\E t \in Turns : Receive(t)) \/ CloseFailed
-               \/ Complete \/ NextPrompt \/ Reopen
+          /\ native' = [t \in Turns |-> IF t \in ends \cap captured THEN "failed" ELSE native[t]]
+          /\ UNCHANGED <<refreshVars, turn, failed, errorRow, arrived, ends, freed,
+                         captured, late, closer, settled, postVars>>
+
+SettleInput(t) == /\ settled[t] = "none" /\ native[t] # "open"
+                  /\ settled' = [settled EXCEPT ![t] =
+                                   IF FailedOutcome THEN native[t] ELSE "completed"]
+                  /\ UNCHANGED <<refreshVars, hookVars, captureVars, postVars>>
+PostFooter(t) == /\ footers[t] = 0 /\ t \in (ends \cap captured) \cup closer
+                 /\ footers' = [footers EXCEPT ![t] = @ + 1]
+                 /\ UNCHANGED <<refreshVars, hookVars, captureVars, settled, errorPosts>>
+FailureNext == Fail \/ WriteError \/ Free \/ NextPrompt \/ NativeCloser \/ Reopen
+               \/ \E t \in Turns : \/ Receive(t) \/ CaptureError(t) \/ CloseFailed(t)
+                                   \/ SettleInput(t) \/ PostFooter(t)
 
 Next == (RefreshNext /\ UNCHANGED failureVars) \/ FailureNext
 Spec == Init /\ [][Next]_vars
         /\ WF_refreshVars(Stage) /\ WF_refreshVars(Commit)
         /\ WF_refreshVars(Hook) /\ WF_refreshVars(Restore) /\ WF_refreshVars(Apply) /\ WF_refreshVars(Capture)
         /\ WF_refreshVars(Observe) /\ WF_refreshVars(Settle) /\ WF_refreshVars(SettleNotice)
-        /\ WF_failureVars(WriteError) /\ WF_failureVars(\E t \in Turns : Receive(t))
-        /\ WF_failureVars(CloseFailed)
+        /\ WF_failureVars(WriteError) /\ WF_failureVars(Free)
+        /\ \A t \in Turns : /\ WF_failureVars(Receive(t)) /\ WF_failureVars(CaptureError(t))
+                            /\ WF_failureVars(CloseFailed(t)) /\ WF_failureVars(SettleInput(t))
+                            /\ WF_failureVars(PostFooter(t))
 
 NoPrefixReplay == IF scenario = "compact" THEN posts <= 1 ELSE posts = 0
 OnePublishedKey == intent # "committed" => diskKeys = {cursor.source}
@@ -175,10 +197,13 @@ CompactSettles == (scenario = "compact" /\ hook = "accepted")
 OldTicketSettles == (scenario = "oldTicket" /\ checkpoint = 2) ~> (outcome = 1)
 BootStopApplied == (scenario = "bootStop" /\ ready) ~> (cursor.source = Renumbered /\ checkpoint = 2)
 FirstPinIsVerified == scenario \in (Unregistered \cup {"foreignFirstRecord"}) => hook # "accepted"
-FailureIsNotSuccess == \A t \in failed : result[t] # "completed"
-OnlyOwnFailureCloses == \A t \in Turns : result[t] = "failed" => t \in errorRow
+FailureIsNotSuccess == \A t \in failed : native[t] # "completed" /\ settled[t] # "completed"
+OnlyOwnFailureCloses == \A t \in Turns :
+    native[t] = "failed" => t \in captured /\ t \in arrived \cup closer
 OnePostPerFailure == \A t \in Turns : errorPosts[t] <= 1 /\ footers[t] <= 1
+ClosedFailed(t) == native[t] = "failed" /\ settled[t] = "failed" /\ errorPosts[t] = 1 /\ footers[t] = 1
 FailureCloses == \A t \in Turns :
-    (t \in errorRow) ~> ((result[t] = "failed" /\ errorPosts[t] = 1 /\ footers[t] = 1) \/ turn # t)
+    (t \in errorRow) ~> (ClosedFailed(t) \/ (t \notin arrived /\ turn # t))
+FailureFreesInput == \A t \in Turns : (t \in arrived /\ turn = t) ~> (freed \/ turn # t)
 RegisteredPinAppears == (scenario = "registeredFirstPin") ~> (hook = "accepted")
 =============================================================================

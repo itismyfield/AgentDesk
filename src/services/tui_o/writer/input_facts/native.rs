@@ -366,7 +366,7 @@ mod projection {
         },
         Closed {
             range: (u64, u64),
-            aborted: bool,
+            disposition: Disposition,
             partial_refusal: Option<String>,
         },
     }
@@ -383,7 +383,7 @@ mod projection {
         interrupt: Option<Vec<String>>,
     }
     impl Fact {
-        fn closing(range: (u64, u64), aborted: bool) -> Self {
+        fn closing(range: (u64, u64), disposition: Disposition) -> Self {
             Self {
                 range,
                 row: None,
@@ -393,7 +393,7 @@ mod projection {
                 event: None,
                 boundaries: vec![Edge::Closed {
                     range,
-                    aborted,
+                    disposition,
                     partial_refusal: None,
                 }],
                 receipt: None,
@@ -415,8 +415,8 @@ mod projection {
         through: u64,
         closed_through: u64,
         open_after: u64,
-        settled: (u64, u64),
-        failed_ends: Vec<(u64, u64)>,
+        failure: Option<(u64, u64)>,
+        failed_openers: Vec<u64>,
     }
     struct Decoder {
         projection: Projection,
@@ -440,13 +440,13 @@ mod projection {
             through: u64,
             hash: &str,
         ) -> io::Result<(SourceCapture, Result<Self, String>)> {
-            Self::reopen_with_ends(binding, through, hash, Vec::new())
+            Self::reopen_with_failures(binding, through, hash, Vec::new())
         }
-        pub(crate) fn reopen_with_ends(
+        pub(crate) fn reopen_with_failures(
             binding: SourceBinding,
             through: u64,
             hash: &str,
-            failed_ends: Vec<(u64, u64)>,
+            failed_openers: Vec<u64>,
         ) -> io::Result<(SourceCapture, Result<Self, String>)> {
             let decoder = Decoder {
                 projection: Self {
@@ -461,15 +461,14 @@ mod projection {
                     through: 0,
                     closed_through: 0,
                     open_after: 0,
-                    settled: (0, 0),
-                    failed_ends,
+                    failure: None,
+                    failed_openers,
                 },
                 partial: Vec::new(),
                 error: None,
             };
-            let (capture, mut decoder) =
+            let (capture, decoder) =
                 SourceCapture::reopen_with_prefix(binding.source.clone(), through, hash, decoder)?;
-            decoder.projection.close_failed();
             let result = if let Some(error) = decoder.error {
                 Err(error)
             } else if !decoder.partial.is_empty() || decoder.projection.through != through {
@@ -506,7 +505,7 @@ mod projection {
             };
             analysis.evidence.retain(|e| match &e.membership_row {
                 Some(row) => confirmed(&e.namespace, &e.ticket, row),
-                None => e.disposition != Disposition::Executed,
+                None => !e.disposition.ran(),
             });
             analysis
                 .barriers
@@ -540,7 +539,7 @@ mod projection {
                 return Ok(self.rollout.analyze(&self.binding, registrations));
             }
             let raw = self.raw_closer(raw);
-            let closer = raw.map(|raw| Fact::closing(raw.range(), raw.aborted));
+            let closer = raw.map(|raw| Fact::closing(raw.range(), self.closed_as(raw.aborted)));
             let facts = (self.facts.as_slice(), closer.as_ref());
             let mut analysis = reduce(
                 &self.binding,
@@ -655,32 +654,32 @@ mod projection {
             }
             self.read(&record.line)
         }
-        pub(crate) fn install_failed_ends(&mut self, ends: Vec<(u64, u64)>) -> bool {
-            self.failed_ends = ends;
+        fn closed_as(&self, aborted: bool) -> Disposition {
+            match (aborted, self.failure) {
+                (true, _) => Disposition::Cancelled,
+                (false, Some(_)) => Disposition::Failed,
+                (false, None) => Disposition::Executed,
+            }
+        }
+        pub(crate) fn install_failures(&mut self, openers: Vec<u64>) -> bool {
+            self.failed_openers = openers;
             self.close_failed()
         }
         fn close_failed(&mut self) -> bool {
-            let mut closed = false;
-            for (open_after, cutoff) in std::mem::take(&mut self.failed_ends) {
-                if cutoff > self.through {
-                    self.failed_ends.push((open_after, cutoff));
-                } else if matches!(self.state, super::super::TurnState::Open { .. })
-                    && self.open_after == open_after
-                    && self.settled.1 <= cutoff
-                {
-                    let at = self
-                        .facts
-                        .partition_point(|fact| fact.range.1 <= self.settled.1);
-                    self.facts.insert(at, Fact::closing(self.settled, false));
-                    self.state = super::super::TurnState::Idle;
-                    self.tracker = TurnTracker::starting_at(0);
-                    self.prompts = OpenPrompts::default();
-                    self.awaiting_first_reply = None;
-                    self.closed_through = self.settled.1;
-                    closed = true;
-                }
-            }
-            closed
+            let open = matches!(self.state, super::super::TurnState::Open { .. })
+                && self.failed_openers.contains(&self.open_after);
+            let Some(range) = self.failure.filter(|_| open) else {
+                return false;
+            };
+            let at = self.facts.partition_point(|fact| fact.range.1 <= range.1);
+            self.facts
+                .insert(at, Fact::closing(range, Disposition::Failed));
+            self.state = super::super::TurnState::Idle;
+            self.tracker = TurnTracker::starting_at(0);
+            self.prompts = OpenPrompts::default();
+            self.awaiting_first_reply = None;
+            self.closed_through = range.1;
+            true
         }
         pub(crate) fn closed_through(&self) -> u64 {
             self.closed_through.max(self.rollout.closed_through)
@@ -692,7 +691,6 @@ mod projection {
             self.through
         }
         fn read(&mut self, line: &[u8]) -> Result<(), String> {
-            self.close_failed();
             let range = (self.through, self.through + line.len() as u64 + 1);
             self.through = range.1;
             if line.iter().all(u8::is_ascii_whitespace) {
@@ -714,7 +712,9 @@ mod projection {
                 &mut self.prompts,
                 range.0 == 0,
             );
-            self.read_value(range, &value, line, facts, partial)
+            self.read_value(range, &value, line, facts, partial)?;
+            self.close_failed();
+            Ok(())
         }
         fn read_value(
             &mut self,
@@ -727,8 +727,9 @@ mod projection {
             let row = row_key(value);
             let mut boundaries = Vec::new();
             let strict = terminal::strict(&facts);
+            let closed_as = self.closed_as(super::super::aborted(self.binding.provider, value));
             if !facts.is_empty() {
-                self.settled = range;
+                self.failure = ClaudeRecord::new(value).failed_reply().then_some(range);
             }
             for fact in facts {
                 if let (
@@ -770,7 +771,7 @@ mod projection {
                     match &next {
                         _ if partial.is_some() => boundaries.push(Edge::Closed {
                             range,
-                            aborted: true,
+                            disposition: Disposition::Cancelled,
                             partial_refusal: partial.clone(),
                         }),
                         super::super::TurnState::Open { native_turn_id } => {
@@ -784,7 +785,7 @@ mod projection {
                             self.closed_through = range.1;
                             boundaries.push(Edge::Closed {
                                 range,
-                                aborted: super::super::aborted(self.binding.provider, value),
+                                disposition: closed_as.clone(),
                                 partial_refusal: None,
                             })
                         }

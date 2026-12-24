@@ -451,15 +451,13 @@ impl UnitDeriver {
     }
 
     fn failure_summary(&mut self, ended: &super::restart_end::Ended) -> Vec<Derived> {
-        let Some(((failure, row), summary)) = ended.failure.as_ref().zip(self.summary.as_mut())
+        let Some(((closer, row), summary)) = ended.failure.as_ref().zip(self.summary.as_mut())
         else {
             return Vec::new();
         };
         summary.enter(&ended.source.path);
-        let closer = serde_json::json!({"type": "assistant", "isApiErrorMessage": true,
-            "error": failure.error, "timestamp": failure.at});
         let mut derived = summary.close(
-            &closer,
+            closer,
             None,
             (Some(&ended.source), IDENTITY_VERSION),
             (|| None, || None),

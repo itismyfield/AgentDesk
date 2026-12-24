@@ -42,6 +42,7 @@ pub(super) enum End {
     Hard,
     Summary,
     Reply,
+    Failed,
 }
 #[derive(Clone)]
 pub(super) struct Tail {
@@ -222,6 +223,9 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                 {
                     tail.terminal = offset;
                     End::Hard
+                } else if row.failed_reply() {
+                    tail.terminal = offset;
+                    End::Failed
                 } else {
                     End::None
                 };

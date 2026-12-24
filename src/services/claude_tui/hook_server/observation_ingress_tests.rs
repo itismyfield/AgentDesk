@@ -986,7 +986,9 @@ fn claude_stop_failure_closes_current_turn_once() {
         if refused || !hook_first {
             assert_eq!(fail(&payload, &id, &current), 202, "{error}");
         }
-        write(json!({"type": "last-prompt"}));
+        if hook_first {
+            write(json!({"type": "last-prompt"}));
+        }
         let posts = settle();
         assert_eq!(posts.len(), posted.len() + 1, "{error}: {posts:?}");
         let footer = posts.last().unwrap();
@@ -1000,7 +1002,7 @@ fn claude_stop_failure_closes_current_turn_once() {
         let ends = restart_end::read(&root, channel).unwrap();
         assert_eq!(ends.len(), turn + 1);
         let bytes = fs::read(&path).unwrap();
-        let native = Projection::reopen_with_ends(
+        let native = Projection::reopen_with_failures(
             SourceBinding {
                 channel_id: channel,
                 provider: ShadowProvider::Claude,
@@ -1008,9 +1010,7 @@ fn claude_stop_failure_closes_current_turn_once() {
             },
             bytes.len() as u64,
             &hex::encode(Sha256::digest(&bytes)),
-            ends.iter()
-                .map(|end| (end.open_after, end.cutoff))
-                .collect(),
+            ends.iter().map(|end| end.open_after).collect(),
         );
         assert!(native.unwrap().1.unwrap().idle(), "{error}");
 

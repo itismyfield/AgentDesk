@@ -92,6 +92,7 @@ struct Ledger {
     entries: HashMap<Source, Entry>,
     continuations: HashMap<FileKey, (u64, DateTime<Utc>)>,
     final_stops: HashMap<FileKey, FinalStop>,
+    failed_stops: HashSet<FileKey>,
     revision: u64,
     starts: HashMap<(String, String), (DateTime<Utc>, Source)>,
     unread_continuations: HashSet<(PathBuf, Option<String>)>,
@@ -215,9 +216,14 @@ fn evidence(
     }) {
         return None;
     }
-    let native_idle = tail
-        .as_ref()
-        .is_none_or(|tail| idle_reading(&source.path, tail));
+    let failed = tail.as_ref().is_some_and(|tail| {
+        let key = (source.path.clone(), tail.stamp.file, source.nonce.clone());
+        tail.end == End::Failed && ledger().failed_stops.contains(&key)
+    });
+    let native_idle = failed
+        || tail
+            .as_ref()
+            .is_none_or(|tail| idle_reading(&source.path, tail));
     let launched_before = restart_ok && launched_before_start(&source);
     let restorable = || {
         ledger()
@@ -378,7 +384,8 @@ fn evidence(
                     let after_continuation = blocked.is_none_or(|(floor, at)| {
                         ends_after(floor) && tail.activity_at.is_some_and(|seen| seen > at)
                     });
-                    let terminal = matches!(tail.end, End::Hard | End::Reply)
+                    let terminal = failed
+                        || matches!(tail.end, End::Hard | End::Reply)
                         || (tail.end == End::Summary
                             && final_stop.is_some_and(|floor| tail.activity <= floor));
                     (terminal && after_clear && recovered && after_pending && after_continuation)
@@ -661,7 +668,9 @@ pub fn note_hook(
             return;
         }
         if let Some(tail) = evidence::read(&path) {
-            if published.is_some_and(|at| tail.activity_at.is_some_and(|seen| seen > at)) {
+            if *kind != HookEventKind::StopFailure
+                && published.is_some_and(|at| tail.activity_at.is_some_and(|seen| seen > at))
+            {
                 return;
             }
         }
@@ -787,6 +796,14 @@ pub fn note_hook(
         }
         state.published.insert(key.clone(), at);
     }
+    match kind {
+        HookEventKind::UserPromptSubmit => state.failed_stops.remove(&key),
+        HookEventKind::StopFailure if context.is_some() && published.is_some() => {
+            settle_recovery(&mut state, &path, published);
+            state.failed_stops.insert(key.clone())
+        }
+        _ => false,
+    };
     if *kind == HookEventKind::UserPromptSubmit && context.is_some() {
         for (source, entry) in &mut state.entries {
             if source.path == path
@@ -814,7 +831,7 @@ pub fn note_hook(
             .insert(key.clone(), (stamp.len, published.unwrap_or_else(Utc::now)));
         state.final_stops.remove(&key);
     } else if let Some(tail) = evidence::read(&path)
-        && matches!(kind, HookEventKind::Stop | HookEventKind::StopFailure)
+        && *kind == HookEventKind::Stop
         && !super::memento_feedback::stop_hook_active(payload)
         && context.is_some()
         && published.is_some_and(|at| tail.activity_at.is_some_and(|seen| seen <= at))
@@ -851,15 +868,7 @@ pub fn note_hook(
                     reply,
                 },
             );
-            for (source, entry) in &mut state.entries {
-                if source.path == path
-                    && entry
-                        .recovery
-                        .is_some_and(|(_, restored)| published.is_some_and(|at| at >= restored))
-                {
-                    entry.recovery = None;
-                }
-            }
+            settle_recovery(&mut state, &path, published);
         }
     }
     // Invalidate every outstanding proof of this exact file before returning a continuation.
@@ -872,6 +881,18 @@ pub fn note_hook(
         }
     }
     changed(&mut state);
+}
+
+fn settle_recovery(state: &mut Ledger, path: &Path, published: Option<DateTime<Utc>>) {
+    for (source, entry) in &mut state.entries {
+        if source.path == path
+            && entry
+                .recovery
+                .is_some_and(|(_, restored)| published.is_some_and(|at| at >= restored))
+        {
+            entry.recovery = None;
+        }
+    }
 }
 
 /// A stop settled the unanswered turn ending at `end` of `path`: a fence at or before `end` (its

@@ -251,13 +251,10 @@ impl ChannelSettlement {
         };
         match &input.phase {
             phase if phase.unresolved() && phase.may_have_sent() => clear.fence.cancel_after_host(),
-            AttemptPhase::OutcomeCommitted { outcome, .. }
-                if outcome.disposition == Disposition::Executed =>
-            {
-                input.phase.effect().is_some_and(|debt| {
-                    matches!(debt.next(), None | Some(EffectStep::QueueEligible))
-                })
-            }
+            AttemptPhase::OutcomeCommitted { outcome, .. } if outcome.disposition.ran() => input
+                .phase
+                .effect()
+                .is_some_and(|debt| matches!(debt.next(), None | Some(EffectStep::QueueEligible))),
             AttemptPhase::OutcomeCommitted { outcome, .. }
                 if outcome.disposition == Disposition::Cancelled =>
             {

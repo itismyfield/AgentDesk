@@ -94,8 +94,15 @@ pub(crate) fn analyze_batch(
     let mut barriers = vec![None; registered.len()];
     let mut unmatched_dequeue = false;
     let mut first_reply = None;
+    let mut failure = false;
     for (index, record) in records.iter().enumerate() {
         let row = ClaudeRecord::new(&record.value);
+        let failed = failure;
+        if !record.boundaries.is_empty()
+            || matches!(row.kind, ClaudeKind::User | ClaudeKind::Assistant)
+        {
+            failure = row.failed_reply();
+        }
         let answered = first_reply.is_some_and(|at| index < at)
             && row.prompt_id().is_some()
             && record.boundaries.is_empty();
@@ -217,10 +224,10 @@ pub(crate) fn analyze_batch(
                                 && !ambiguous[i]
                                 && barriers[i].is_none()
                             {
-                                let disposition = if *aborted {
-                                    Disposition::Cancelled
-                                } else {
-                                    Disposition::Executed
+                                let disposition = match (*aborted, failed) {
+                                    (true, _) => Disposition::Cancelled,
+                                    (false, true) => Disposition::Failed,
+                                    (false, false) => Disposition::Executed,
                                 };
                                 results[i] = Some(owned.close(registered[i], *range, disposition));
                             }

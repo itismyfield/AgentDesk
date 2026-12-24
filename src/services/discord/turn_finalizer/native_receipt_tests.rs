@@ -509,7 +509,12 @@ async fn a_failed_claude_turn_is_stored_as_failed_pg() {
     db.drop().await;
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].1.as_deref(), Some("failed"));
-    assert!(saved[0].0.contains(&origin.to_owned()));
+    for consumed in [
+        origin.to_owned(),
+        crate::db::turns::discord_delivery_origin(channel, channel + 1),
+    ] {
+        assert!(saved[0].0.contains(&consumed), "{consumed}: {saved:?}");
+    }
 }
 
 #[tokio::test]

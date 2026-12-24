@@ -64,31 +64,50 @@ the writer can advance the checkpoint. The model abstracts deduplication, storag
 ## Failed turn
 
 Claude writes an API error row but no guaranteed native closer when a turn
-fails. `StopFailure` supplies the missing end. The `stopFailure` case adds a
-durable end to the source refresh above. Turns 1 and 2 share one execution and
-turn 3 follows a resume.
+fails. `StopFailure` supplies the missing end. It names the opener of the
+running turn, so it can be stored before or after the error row. The
+`stopFailure` case adds that durable end to the source refresh above. The model
+keeps the live capture, the input settlement and the output posts apart.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Open
-    Open --> ErrorWritten: Claude writes the error row
-    ErrorWritten --> ErrorWritten: Hook from an earlier turn or execution
-    ErrorWritten --> EndDurable: Own StopFailure is accepted
-    EndDurable --> ClosedFailed: Writer reaches the end or reopens
-    ErrorWritten --> Superseded: Next prompt overtakes the hook
-    ClosedFailed --> ClosedFailed: Duplicate hook
-    Open --> Completed: Native closer without an error
+    state "Transcript and hook" as T {
+        [*] --> Open
+        Open --> EvidenceFirst: Own StopFailure is stored
+        Open --> ErrorFirst: Claude writes the error row
+        EvidenceFirst --> Both: Claude writes the error row
+        ErrorFirst --> Both: Own StopFailure is stored
+        ErrorFirst --> Superseded: Next prompt overtakes the hook
+    }
+    state "Live capture" as C {
+        [*] --> Capturing
+        Capturing --> RowCaptured: Error row is captured
+        RowCaptured --> ClosedFailed: End names this opener, or a closer row follows
+    }
+    state "Input settlement" as S {
+        [*] --> Pending
+        Pending --> Failed: Capture closed the turn as failed
+        Pending --> Completed: Capture closed the turn without an error
+    }
+    state "Output" as O {
+        [*] --> NoFooter
+        NoFooter --> Footer: Durable end or closer row
+    }
 ```
 
 | Transition | Code | Rule |
 | --- | --- | --- |
 | Hook registered | `src/services/claude_tui/hook_bundle.rs:23` | Claude only. |
 | `Hook` | `src/services/tui_prompt_dedupe/binding_events.rs:112` | `StopFailure` refreshes the source as `Stop` does. |
-| `WriteError` | Existing assistant output path | The error row is posted unchanged. |
-| `Receive` | `src/services/claude_tui/hook_server.rs:384`, `src/services/claude_tui/hook_server/observation_ingress.rs:283`, `src/services/tui_o/writer/physical_end.rs:123`, `src/services/tui_o/writer/physical_end.rs:81`, `src/services/tui_o/writer/physical_end.rs:136` | The pane, execution nonce, session, path, last root row and publish time must match an open turn. A missing row returns 425 for up to ten seconds. |
-| `CloseFailed` for output | `src/services/tui_o/writer/restart_end.rs:388`, `src/services/tui_o/writer/restart_end.rs:360`, `src/services/tui_o/writer/pieces.rs:452` | The turn footer is derived once from the durable end. |
-| `CloseFailed` for native input | `src/services/tui_o/writer/actor/publishing.rs:163`, `src/services/tui_o/writer/rotation/owe.rs:651`, `src/services/tui_o/writer/input_facts/native.rs:662` | The native projection closes after the error row. |
-| `Reopen` | `src/services/tui_o/writer/input_facts/native.rs:445`, `src/services/tui_o/writer/restart_end.rs:388` | A replay applies the same end at the same cutoff. Unit keys do not change. |
+| `WriteError` | `src/services/agent_protocol/claude_record.rs:98` | Claude writes the row. One shared predicate names it as the failure of its turn. |
+| `Receive` | `src/services/claude_tui/hook_server.rs:380`, `src/services/claude_tui/hook_server/observation_ingress.rs:334`, `src/services/tui_o/writer/physical_end.rs:73`, `src/services/tui_o/writer/physical_end.rs:86` | The pane, execution nonce, session, path and prompt id must match the open turn, and its opener must not be newer than the hook. The error row is not required. Only a missing opener row returns 425, for up to ten seconds. |
+| `Free` | `src/services/claude_tui/readiness/mod.rs:801`, `src/services/claude_tui/readiness/mod.rs:221` | The hook and the failed tail together admit the next input. The next prompt expires the hook. |
+| `CaptureError` | `src/services/tui_o/writer/pieces.rs:518` | The error row is posted unchanged. |
+| `CloseFailed` | `src/services/tui_o/writer/input_facts/native.rs:668`, `src/services/tui_o/writer/actor/publishing.rs:163`, `src/services/tui_o/writer/rotation/owe.rs:651` | The native projection closes after it has read the error row, in either order of arrival. |
+| `NativeCloser` | `src/services/tui_o/writer/input_facts/native.rs:657` | A closer row right after the error row also closes the turn as failed. |
+| `SettleInput` | `src/services/discord/turn_finalizer/native_effects.rs:314` | A failed turn is stored as `failed`. Its input still counts as consumed, so it is never submitted again. |
+| `PostFooter` | `src/services/tui_o/writer/restart_end.rs:412`, `src/services/tui_o/writer/restart_end.rs:388`, `src/services/tui_o/writer/pieces.rs:453` | The turn footer is derived once from the durable end. |
+| `Reopen` | `src/services/tui_o/writer/input_facts/native.rs:445`, `src/services/tui_o/writer/stale_backlog.rs:234` | A replay closes the same turn at the same row. Unit keys do not change. |
 | Korean cause and action | `src/services/turn_summary_line.rs:66` | Limit, model and authentication only. |
 
 Every entry point that can end the turn:
@@ -101,9 +120,22 @@ Every entry point that can end the turn:
 | `StopFailure` with `agent_id` | Belongs to a subagent and leaves the parent turn open. |
 | `/effort` restart | Uses the same record without a failure. Its footer behavior is unchanged. |
 
-`After` also checks `FailureIsNotSuccess`, `OnlyOwnFailureCloses`,
-`OnePostPerFailure` and `FailureCloses`. `FailureIgnored` drops the hook and
-breaks `FailureCloses`. `FailureUnscoped` accepts any hook for the current
-turn and breaks `OnlyOwnFailureCloses`. When the next prompt is written before
-the hook is recorded, the failed turn is not closed by the hook. The model
-keeps that case as `turn # t`.
+`After` also checks the rules below. Each control changes one switch and breaks
+the named rules.
+
+| Control | Change | Broken rules |
+| --- | --- | --- |
+| `FailureIgnored` | The hook is dropped. | `FailureCloses` |
+| `FailureEarlyHookLost` | A hook that arrives before the error row is consumed without evidence. | `FailureCloses` |
+| `FailureLiveStuck` | An end stored before the row is captured never closes the live turn. | `FailureCloses` |
+| `FailureStoredCompleted` | The settlement stores every closed turn as completed. | `FailureIsNotSuccess`, `FailureCloses` |
+| `FailureUnscoped` | Any hook ends the current turn. | `OnlyOwnFailureCloses` |
+| `FailureKeepsInputHeld` | Readiness ignores the hook. | `FailureFreesInput` |
+
+`FailureCloses` requires the closed capture, the failed settlement, one error
+post and one footer. It holds even when the next prompt starts before the
+capture. The only exception is a hook that first arrives after the next prompt,
+which closes nothing. The model does not split the opener row from its turn, so
+the 425 wait for a missing opener is covered by the receiver test only.
+Readiness keeps the hook in memory, so an application restart loses it. The
+durable end still closes and settles the turn after that restart.

@@ -4,7 +4,6 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
@@ -44,7 +43,6 @@ pub struct RestartEnd {
 pub struct TurnFailure {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    pub at: DateTime<Utc>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -272,7 +270,7 @@ pub(crate) fn checked_snapshot(
 
 fn verify_source_eof(witness: &RestartEnd, observed: Option<&Fingerprint>) -> Result<(), String> {
     let (stamp, tail) = checked_snapshot(witness, 0).map_err(|e| e.to_string())?;
-    (stamp.len == witness.cutoff
+    ((witness.failure.is_some() || stamp.len == witness.cutoff)
         && observed.map_or(
             tail.is_none() && (stamp.dev, stamp.ino) == (witness.source.dev, witness.source.ino),
             |seen| *seen == stamp,
