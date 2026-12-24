@@ -1,0 +1,4 @@
+input-single-path/DelegationThreadWorkerFixed.cfg	DelegationThreadWorker	-	-
+input-single-path/DelegationThreadWorkerRecursive.cfg	DelegationThreadWorker	NoNestedDelegation	-
+input-single-path/DelegationThreadWorkerStartBeforeRecord.cfg	DelegationThreadWorker	OneWorker	-
+input-single-path/DelegationThreadWorkerStopParent.cfg	DelegationThreadWorker	ParentUntouched	-
