@@ -23,7 +23,7 @@ pub const LIFECYCLE_NOTIFIER_SOURCE: &str = "lifecycle_notifier";
 pub use crate::domain::outbound::outbox::OutboxMessage;
 
 pub mod mentions {
-    use poise::serenity_prelude::CreateAllowedMentions;
+    use poise::serenity_prelude::{CreateAllowedMentions, MessageFlags};
 
     pub fn relay_allowed_mentions() -> CreateAllowedMentions {
         CreateAllowedMentions::new()
@@ -32,10 +32,10 @@ pub mod mentions {
             .all_roles(false)
     }
 
-    pub fn relay_message_payload(content: &str) -> serde_json::Value {
+    pub fn relay_message_payload(content: &str, flags: MessageFlags) -> serde_json::Value {
         serde_json::json!({
             "content": content,
-            "flags": crate::services::discord_http::NO_LINK_PREVIEWS.bits(),
+            "flags": flags.bits(),
             "allowed_mentions": relay_allowed_mentions(),
         })
     }

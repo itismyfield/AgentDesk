@@ -1620,6 +1620,7 @@ fn write_agentdesk_config(
                 channels: crate::config::AgentChannels::default(),
                 peer_keywords: Vec::new(),
                 peer_directory: true,
+                link_previews: false,
                 avatar_emoji: None,
                 preferred_intake_node_labels: None,
                 o_home: None,
