@@ -268,6 +268,15 @@ class CellHelpers(unittest.TestCase):
         cli.assert_called_once()
         self.assertEqual((observed["response_ids"], observed["settled"]), (["14002"], True))
 
+    def test_hold_prompt_requires_the_start_line_before_any_tool_call(self):
+        early, late = "ADK-CLI-order_KILL_STARTED", "ADK-CLI-order_KILL_LATE"
+        prompt = driver.build_provider_hold_prompt(
+            {"ok_marker": early, "late_marker": late, "hold_seconds": 20}, scenario_id="cli-cell-smoke",
+        )
+        steps = {line[0]: line for line in prompt.splitlines() if line[:2] in {"1.", "2."}}
+        self.assertRegex(steps["1"], rf"^1\. Before any tool call, .*{early}$")
+        self.assertRegex(steps["2"], r"^2\. Only after that line is written, .*command tool to run:$")
+
     def test_supported_cells_cover_provider_runtime_matrix(self):
         self.assertEqual(
             set(driver.SUPPORTED_CELLS),

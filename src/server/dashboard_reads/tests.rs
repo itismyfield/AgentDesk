@@ -200,11 +200,23 @@ async fn dashboard_reads_share_one_query_and_take_at_most_four_connections_pg() 
     let others: Vec<_> = (0..3).map(|n| ask(format!("/users?n={n}"))).collect();
     waiting(4).await.unwrap();
 
-    let refused = await_within(ask("/users?n=busy".into()), WAIT_CAP).await;
-    let refused = refused.unwrap();
-    assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(refused.body["context"]["reason"], "dashboard_busy");
-    assert_eq!(refused.headers[header::RETRY_AFTER], "1");
+    let asked = [
+        (Method::GET, "/users?n=busy"),
+        (Method::GET, "/user-session"),
+        (Method::POST, "/projects/p/items"),
+        (Method::POST, "/my-tasks"),
+        (Method::PATCH, "/users/user"),
+        (Method::POST, "/decision-inbox/d/opinions"),
+    ];
+    let refused = asked.map(|(method, path)| {
+        let app = &app;
+        async move { (path, send(app, method, path, &[]).await) }
+    });
+    for (path, refused) in await_within(join_all(refused), WAIT_CAP).await {
+        assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert_eq!(refused.body["context"]["reason"], "dashboard_busy");
+        assert_eq!(refused.headers[header::RETRY_AFTER], "1");
+    }
     waiting(4).await.unwrap();
     let message = sqlx::query("INSERT INTO kv_meta (key, value) VALUES ('message', 'handled')");
     await_within(message.execute(&pool), WAIT_CAP)
@@ -236,6 +248,69 @@ async fn dashboard_reads_share_one_query_and_take_at_most_four_connections_pg() 
     drop(app);
     pool.close().await;
     other_node.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn only_committed_changes_of_one_node_reach_the_other_nodes_events_pg() {
+    let db = TestPostgresDb::create().await;
+    let (one, two) = (
+        db.connect_and_migrate().await,
+        db.connect_and_migrate().await,
+    );
+    sqlx::raw_sql(
+        r#"INSERT INTO agents (id, name, provider, discord_channel_id)
+               VALUES ('coord', 'coord', 'codex', '8211300001');
+           INSERT INTO projects (id, workspace_id, name, status, pipeline_revision)
+               VALUES ('p', 'lab', 'p', 'active', 1);
+           INSERT INTO project_pipeline_revisions
+               (id, project_id, revision, definition, actor, reason)
+               VALUES (gen_random_uuid(), 'p', 1,
+                   '{"pipeline":"p","stages":[{"id":"make","name":"make",
+                     "run":{"tool":"write"},"outputs":{"doc":"data"}}]}', 'coord', 'new')"#,
+    )
+    .execute(&one)
+    .await
+    .unwrap();
+    let bus = new_broadcast();
+    let mut events = bus.subscribe();
+    let _relay = crate::server::dashboard_events::spawn(&two, bus);
+    let resync = await_within(events.recv(), WAIT_CAP).await.unwrap();
+    assert_eq!(resync.event, crate::eventbus::DASHBOARD_RESYNC);
+    let app = server(&one, Default::default());
+
+    let mut undone = one.begin().await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO project_items (uid, project_id, id, title, status)
+             VALUES (gen_random_uuid(), 'p', 'undone', 'title', 'draft');
+         UPDATE projects SET revision = revision + 1 WHERE id = 'p'",
+    )
+    .execute(&mut *undone)
+    .await
+    .unwrap();
+    undone.rollback().await.unwrap();
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/projects/p/items")
+        .header("content-type", "application/json")
+        .header("x-agent-id", "coord")
+        .body(Body::from(
+            json!({"id": "kept", "title": "private"}).to_string(),
+        ))
+        .unwrap();
+    let made = reply(&app, request).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+
+    let limit = Duration::from_secs(2);
+    let first = await_within(events.recv(), limit).await.unwrap();
+    assert_eq!(
+        first.data,
+        json!({"topic": "project_item", "id": "kept", "project_id": "p", "op": "created",
+               "revision": 1, "hint": {"board_stage": "$todo"}})
+    );
+    drop(app);
+    one.close().await;
+    two.close().await;
     db.drop().await;
 }
 
