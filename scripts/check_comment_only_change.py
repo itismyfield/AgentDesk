@@ -130,7 +130,7 @@ def rustfmt_normal_form(text: str) -> bytes | None:
     try:
         return subprocess.run(
             ["rustfmt", "--edition", "2024", "--config", "skip_children=true"],
-            cwd=REPO_ROOT, input=normalize(text)[0].encode("utf-8"),
+            cwd=REPO_ROOT.anchor, input=normalize(text)[0].encode("utf-8"),
             capture_output=True, check=True,
         ).stdout
     except (OSError, subprocess.CalledProcessError):
