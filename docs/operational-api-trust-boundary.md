@@ -121,6 +121,10 @@ A에서 재시도해야 한다.
 [`/api/discord/send`](../src/server/routes/health_api.rs)에도 별도의 loopback 또는
 Bearer 검사가 있다.
 
+[외부 세션 입양 API](../src/server/routes/herdr_terminate.rs) `/api/sessions/adopt-external`은
+이 호스트의 비브라우저 프로세스만 직접 호출할 수 있다. 다른 노드가 전달한 요청은 토큰 미설정이면
+Tailscale 주소로 직접 연결한 비브라우저 요청만, 토큰을 설정했으면 유효한 Bearer만 받는다.
+
 [`/ws`](../src/server/ws.rs)는 토큰 미설정 시 토큰 검사 없이 연결을 허용한다.
 토큰을 설정한 설치의 브라우저는 `POST /api/auth/ws-ticket`으로 발급한 1회용
 `?ticket=` 값을 쓸 수 있다. 티켓은 Origin·Host에 묶이고 15초 후 만료된다.

@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::AppState;
+use super::{AppState, auth::is_tailnet_peer};
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 use crate::services::discord::external_adopt::{self, AdoptRequest, Refusal, UnbindCause};
 use crate::services::discord::herdr_terminate::{OperatorTerminate, terminate_registered_herdr};
@@ -108,16 +108,7 @@ fn local_operator(
             "local operator only",
         ));
     }
-    let token_mode = state
-        .config
-        .server
-        .auth_token
-        .as_deref()
-        .is_some_and(|token| !token.is_empty());
-    let admitted = principal.is_some_and(|Extension(principal)| {
-        !token_mode || principal.auth_strength == AuthStrength::ServerAdmin
-    });
-    if !admitted {
+    if !authenticated(state, principal, true) {
         return Err(refused(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
@@ -125,6 +116,18 @@ fn local_operator(
         ));
     }
     Ok(())
+}
+
+fn authenticated(
+    state: &AppState,
+    principal: Option<Extension<RequestPrincipal>>,
+    without_token: bool,
+) -> bool {
+    let token = state.config.server.auth_token.as_deref();
+    principal.is_some_and(|Extension(principal)| match token {
+        None | Some("") => without_token,
+        Some(_) => principal.auth_strength == AuthStrength::ServerAdmin,
+    })
 }
 
 /// Only a retire is success; a run that cannot say what it left is a server error.
@@ -170,14 +173,12 @@ impl<'a> Caller<'a> {
         headers: HeaderMap,
     ) -> Result<Self, Reply> {
         if is_forwarded_request(&headers) {
-            let peer_admin = principal.is_some_and(|Extension(principal)| {
-                principal.auth_strength == AuthStrength::ServerAdmin
-            });
-            if !peer_admin {
+            let tailnet_node = is_tailnet_peer(Some(peer)) && !headers.contains_key(ORIGIN);
+            if !authenticated(state, principal, tailnet_node) {
                 return Err(refused(
                     StatusCode::UNAUTHORIZED,
                     "unauthorized",
-                    "node Bearer required",
+                    "cluster node required",
                 ));
             }
         } else {
