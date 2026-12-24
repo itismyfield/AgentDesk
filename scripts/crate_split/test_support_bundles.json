@@ -135,13 +135,6 @@
    {"file": "src/services/tui_o/writer/replay.rs", "item": "fn snapshots", "cfg": "test"},
    {"file": "src/services/tui_o/writer/replay.rs", "item": "type Snapshot", "cfg": "test"}
   ]},
-  {"name": "AFTER_APPEND", "class": "A", "why": "step-e errors: src/services/tui_prompt_dedupe/binding_events/codex/commit/resume_companions.rs:13 E0425; src/services/tui_prompt_dedupe/binding_events/codex/commit/resume_companions.rs:18 E0425", "items": [
-   {"file": "src/services/tui_prompt_dedupe/binding_events/codex/commit/resume_companions.rs", "item": "fn after_companion_for_tests", "cfg": "test"},
-   {"file": "src/services/tui_prompt_dedupe/binding_events/codex/commit/resume_companions.rs", "item": "fn corrupt_companion_candidate_for_tests", "cfg": "test"},
-   {"file": "src/services/tui_prompt_dedupe/binding_events/codex/commit/resume_companions.rs", "item": "fn plan_companion > stmt let ownership = {", "cfg": "test"},
-   {"file": "src/services/tui_prompt_dedupe/binding_events/codex/commit/resume_companions.rs", "item": "fn settle > stmt if let Some(action) = AFTER_APPEND.with(|slot| slot.borrow_mut().take()) {", "cfg": "test"},
-   {"file": "src/services/tui_prompt_dedupe/binding_events/codex/commit/resume_companions.rs", "item": "thread_local!{AFTER_APPEND}", "cfg": "test"}
-  ]},
   {"name": "TEST_ROOT", "class": "A", "why": "step-e errors: src/services/tui_prompt_dedupe/binding_events.rs:1041 E0425; src/services/tui_prompt_dedupe/binding_events.rs:1046 E0425", "items": [
    {"file": "src/services/tui_prompt_dedupe/binding_events.rs", "item": "fn set_test_root", "cfg": "test"},
    {"file": "src/services/tui_prompt_dedupe/binding_events.rs", "item": "fn test_root", "cfg": "test"},
