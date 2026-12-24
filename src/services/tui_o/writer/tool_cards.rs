@@ -351,7 +351,6 @@ fn piece(unit_key: UnitKey, payload: String, tool_card_members: Vec<String>) -> 
     })
 }
 
-#[cfg(unix)]
 pub fn render_activity_tool(name: &str, input: &str, cwd: Option<&str>, status: char) -> String {
     let summary = safe_tool_summary(name, input, cwd);
     let (skill, detail) = tool_card_extras(name, input, summary.as_deref());
@@ -374,7 +373,6 @@ pub fn render_activity_tool(name: &str, input: &str, cwd: Option<&str>, status: 
     )
 }
 
-#[cfg(unix)]
 pub(crate) fn render_activity_thought(text: &str) -> Vec<String> {
     use crate::domain::message_split::{
         DISCORD_MSG_LIMIT, discord_message_units, split_message_with_limit,
