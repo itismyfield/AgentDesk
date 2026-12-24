@@ -117,94 +117,89 @@ fn ran_local_telemetry(reason: &RanLocalReason) -> IntakeRoutingTelemetry<'stati
 pub(crate) fn telemetry_for_decision(
     decision: &IntakeRouterDecision,
 ) -> IntakeRoutingTelemetry<'_> {
-    match decision {
-        IntakeRouterDecision::RanLocal { reason } => ran_local_telemetry(reason),
-        IntakeRouterDecision::Observed { outcome } => match outcome {
-            ObservedIntakeOutcome::WouldKeepLocalExistingOwner => IntakeRoutingTelemetry {
-                reason_code: "live_owner_local",
-                would_assign_target: None,
-                owner_resolution: "live_local",
-                preferred_label_match: "not_evaluated",
-            },
-            ObservedIntakeOutcome::WouldForwardLiveForeignOwner { target_instance_id } => {
-                IntakeRoutingTelemetry {
-                    reason_code: "live_owner_foreign",
-                    would_assign_target: Some(target_instance_id),
-                    owner_resolution: "live_foreign",
-                    preferred_label_match: "not_evaluated",
-                }
-            }
-            ObservedIntakeOutcome::WouldAssignNoOwnerToTarget { target_instance_id } => {
-                IntakeRoutingTelemetry {
-                    reason_code: "no_owner_target_selected",
-                    would_assign_target: Some(target_instance_id),
-                    owner_resolution: "no_owner",
-                    preferred_label_match: "matched_worker",
-                }
-            }
-            ObservedIntakeOutcome::WouldKeepNoOwnerLocal { reason } => ran_local_telemetry(reason),
-            ObservedIntakeOutcome::WouldSkipDuplicate { resolved_owner } => {
-                IntakeRoutingTelemetry {
-                    reason_code: "duplicate_message",
-                    would_assign_target: None,
-                    owner_resolution: owner_resolution_code(*resolved_owner),
-                    preferred_label_match: "not_evaluated",
-                }
-            }
-            ObservedIntakeOutcome::WouldDeferOpenRoute {
-                target_instance_id,
-                resolved_owner,
-            } => IntakeRoutingTelemetry {
-                reason_code: "open_route_deferred",
-                would_assign_target: Some(target_instance_id),
-                owner_resolution: owner_resolution_code(*resolved_owner),
-                preferred_label_match: "not_evaluated",
-            },
-            ObservedIntakeOutcome::WouldBlock { reason } => reason.into(),
-        },
-        IntakeRouterDecision::Forwarded {
+    use IntakeRouterDecision as Decision;
+    use ObservedIntakeOutcome as Outcome;
+
+    let (reason_code, target, owner_resolution, preferred_label_match) = match decision {
+        Decision::RanLocal { reason }
+        | Decision::Observed {
+            outcome: Outcome::WouldKeepNoOwnerLocal { reason },
+        } => return ran_local_telemetry(reason),
+        Decision::Observed {
+            outcome: Outcome::WouldKeepLocalExistingOwner,
+        } => return ran_local_telemetry(&RanLocalReason::LiveSessionOwnerIsLocal),
+        Decision::Observed {
+            outcome: Outcome::WouldForwardLiveForeignOwner { target_instance_id },
+        }
+        | Decision::Forwarded {
             target_instance_id,
-            basis,
+            basis: IntakeRoutingBasis::LiveForeignOwner,
             ..
-        } => match basis {
-            IntakeRoutingBasis::LiveForeignOwner => IntakeRoutingTelemetry {
-                reason_code: "live_owner_foreign",
-                would_assign_target: Some(target_instance_id),
-                owner_resolution: "live_foreign",
-                preferred_label_match: "not_evaluated",
-            },
-            IntakeRoutingBasis::NodeOverride | IntakeRoutingBasis::AgentDefault => {
-                IntakeRoutingTelemetry {
-                    reason_code: "no_owner_target_selected",
-                    would_assign_target: Some(target_instance_id),
-                    owner_resolution: "no_owner",
-                    preferred_label_match: "not_evaluated",
-                }
-            }
-            IntakeRoutingBasis::PreferredLabels => IntakeRoutingTelemetry {
-                reason_code: "no_owner_target_selected",
-                would_assign_target: Some(target_instance_id),
-                owner_resolution: "no_owner",
-                preferred_label_match: "matched_worker",
-            },
-        },
-        IntakeRouterDecision::SkippedDuplicate { resolved_owner } => IntakeRoutingTelemetry {
-            reason_code: "duplicate_message",
-            would_assign_target: None,
-            owner_resolution: owner_resolution_code(*resolved_owner),
-            preferred_label_match: "not_evaluated",
-        },
-        IntakeRouterDecision::DeferredOpenRoute {
+        } => (
+            "live_owner_foreign",
+            Some(target_instance_id),
+            "live_foreign",
+            "not_evaluated",
+        ),
+        Decision::Observed {
+            outcome: Outcome::WouldAssignNoOwnerToTarget { target_instance_id },
+        }
+        | Decision::Forwarded {
+            target_instance_id,
+            basis: IntakeRoutingBasis::PreferredLabels,
+            ..
+        } => (
+            "no_owner_target_selected",
+            Some(target_instance_id),
+            "no_owner",
+            "matched_worker",
+        ),
+        Decision::Forwarded {
+            target_instance_id,
+            basis: IntakeRoutingBasis::NodeOverride | IntakeRoutingBasis::AgentDefault,
+            ..
+        } => (
+            "no_owner_target_selected",
+            Some(target_instance_id),
+            "no_owner",
+            "not_evaluated",
+        ),
+        Decision::SkippedDuplicate { resolved_owner }
+        | Decision::Observed {
+            outcome: Outcome::WouldSkipDuplicate { resolved_owner },
+        } => (
+            "duplicate_message",
+            None,
+            owner_resolution_code(*resolved_owner),
+            "not_evaluated",
+        ),
+        Decision::DeferredOpenRoute {
             target_instance_id,
             resolved_owner,
             ..
-        } => IntakeRoutingTelemetry {
-            reason_code: "open_route_deferred",
-            would_assign_target: Some(target_instance_id),
-            owner_resolution: owner_resolution_code(*resolved_owner),
-            preferred_label_match: "not_evaluated",
-        },
-        IntakeRouterDecision::Blocked { reason } => reason.into(),
+        }
+        | Decision::Observed {
+            outcome:
+                Outcome::WouldDeferOpenRoute {
+                    target_instance_id,
+                    resolved_owner,
+                },
+        } => (
+            "open_route_deferred",
+            Some(target_instance_id),
+            owner_resolution_code(*resolved_owner),
+            "not_evaluated",
+        ),
+        Decision::Blocked { reason }
+        | Decision::Observed {
+            outcome: Outcome::WouldBlock { reason },
+        } => return reason.into(),
+    };
+    IntakeRoutingTelemetry {
+        reason_code,
+        would_assign_target: target.map(String::as_str),
+        owner_resolution,
+        preferred_label_match,
     }
 }
 
@@ -341,6 +336,75 @@ mod tests {
             check(telemetry_for_decision(&IntakeRouterDecision::Blocked {
                 reason: reason.clone(),
             }));
+        }
+    }
+
+    #[test]
+    fn forwarded_and_observed_targets_preserve_projection() {
+        use IntakeRouterDecision as Decision;
+        use ObservedIntakeOutcome as Outcome;
+
+        for (basis, code, owner, preferred) in [
+            (
+                IntakeRoutingBasis::LiveForeignOwner,
+                "live_owner_foreign",
+                "live_foreign",
+                "not_evaluated",
+            ),
+            (
+                IntakeRoutingBasis::NodeOverride,
+                "no_owner_target_selected",
+                "no_owner",
+                "not_evaluated",
+            ),
+            (
+                IntakeRoutingBasis::AgentDefault,
+                "no_owner_target_selected",
+                "no_owner",
+                "not_evaluated",
+            ),
+            (
+                IntakeRoutingBasis::PreferredLabels,
+                "no_owner_target_selected",
+                "no_owner",
+                "matched_worker",
+            ),
+        ] {
+            let forwarded = Decision::Forwarded {
+                target_instance_id: "worker".into(),
+                outbox_id: 1,
+                basis,
+            };
+            let expected = IntakeRoutingTelemetry {
+                reason_code: code,
+                would_assign_target: Some("worker"),
+                owner_resolution: owner,
+                preferred_label_match: preferred,
+            };
+            assert_eq!(telemetry_for_decision(&forwarded), expected);
+
+            let outcome = if basis == IntakeRoutingBasis::LiveForeignOwner {
+                Outcome::WouldForwardLiveForeignOwner {
+                    target_instance_id: "worker".into(),
+                }
+            } else {
+                Outcome::WouldAssignNoOwnerToTarget {
+                    target_instance_id: "worker".into(),
+                }
+            };
+            let observed = Decision::Observed { outcome };
+            let projected_preference = if owner == "no_owner" {
+                "matched_worker"
+            } else {
+                preferred
+            };
+            assert_eq!(
+                telemetry_for_decision(&observed),
+                IntakeRoutingTelemetry {
+                    preferred_label_match: projected_preference,
+                    ..expected
+                }
+            );
         }
     }
 
