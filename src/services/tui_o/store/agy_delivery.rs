@@ -350,6 +350,10 @@ impl State {
                                         && write.payload != card.payload
                                 })
                         }
+                        (None, None, true) => card
+                            .image
+                            .as_ref()
+                            .is_some_and(|image| image.data.is_empty()),
                         _ => false,
                     }
             })

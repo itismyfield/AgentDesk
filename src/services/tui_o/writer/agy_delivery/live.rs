@@ -453,7 +453,12 @@ impl<'a> LiveReplay<'a> {
             .cards
             .iter()
             .position(|card| card.ordinal == activity.ordinal && card.piece == activity.piece);
-        match publication(card.is_some(), live.hidden_through, activity.ordinal, show) {
+        match publication(
+            card.is_some() || image.is_some(),
+            live.hidden_through,
+            activity.ordinal,
+            show,
+        ) {
             Publication::Skip => return Ok(Progress::Complete),
             Publication::Hide => {
                 return self.commit(|state| {
@@ -925,6 +930,9 @@ impl<'a> LiveReplay<'a> {
                         Post::Created(_) => {
                             return held(true, "receipt_already_used");
                         }
+                        Post::NotSent(reason) if next.attachment.is_some() => {
+                            return self.abandon_image(port, (index, serial), &reason);
+                        }
                         Post::NotSent(reason) => {
                             self.commit(|state| {
                                 activity_write(state, index).attempt = Attempt::Prepared
@@ -955,6 +963,13 @@ impl<'a> LiveReplay<'a> {
                             });
                         }
                         Ok(_) => return held(true, "receipt_already_used"),
+                        Err(Error::PostEvidence { ambiguous, reason })
+                            if next.attachment.is_some()
+                                && (ambiguous
+                                    || self.journal.state().reposted.contains(&serial)) =>
+                        {
+                            return self.abandon_image(port, (index, serial), reason);
+                        }
                         Err(Error::PostEvidence { ambiguous, reason }) => {
                             return held(ambiguous, reason);
                         }
@@ -988,6 +1003,26 @@ impl<'a> LiveReplay<'a> {
         }
         drop(hold);
         result
+    }
+
+    fn abandon_image(
+        &mut self,
+        port: &impl LiveTransport,
+        (index, serial): (usize, u64),
+        reason: &str,
+    ) -> Result<Progress, Error> {
+        let key = self.lease.key;
+        tracing::warn!(channel = key.destination.get(), serial, %reason, "agy tool image left unconfirmed");
+        let result = self.commit(|state| {
+            state.reposted.retain(|post| *post != serial);
+            let card = activity_card(state, index);
+            card.pending = None;
+            if let Some(image) = &mut card.image {
+                image.data.clear();
+            }
+        })?;
+        super::clear_post_alarm(port, key, Some(serial));
+        Ok(result)
     }
 
     fn discard_translation(&mut self, index: usize) -> Result<Progress, Error> {
@@ -1082,8 +1117,8 @@ enum Publication {
     Skip,
 }
 
-fn publication(existing: bool, hidden: Option<usize>, ordinal: usize, show: bool) -> Publication {
-    if existing {
+fn publication(pinned: bool, hidden: Option<usize>, ordinal: usize, show: bool) -> Publication {
+    if pinned {
         Publication::Show
     } else if hidden.is_some_and(|end| ordinal <= end) {
         Publication::Skip
@@ -1109,7 +1144,7 @@ impl CardChanges {
         let activity = &card.activity;
         let key = (activity.ordinal, activity.piece);
         match publication(
-            self.seen.contains_key(&key),
+            self.seen.contains_key(&key) || card.image.is_some(),
             self.hidden_through,
             activity.ordinal,
             card.show,
@@ -1195,7 +1230,7 @@ pub(super) fn visible_cards(
         let Activity::Tool(id) = &output.activity[ordinal].1 else {
             continue;
         };
-        for image in &output.tools[id].images {
+        for (index, image) in output.tools[id].images.iter().enumerate() {
             let result = UnitKey {
                 channel_id: channel,
                 provider: ShadowProvider::Antigravity,
@@ -1207,11 +1242,11 @@ pub(super) fn visible_cards(
                 continue;
             };
             visible.push(VisibleCard {
-                show: tools,
+                show: true,
                 thought: false,
                 activity: RenderedActivity {
                     ordinal,
-                    piece: image.index + 1,
+                    piece: index + 1,
                     body_offset,
                     payload: work.payload,
                 },

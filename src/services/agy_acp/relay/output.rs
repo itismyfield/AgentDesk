@@ -713,11 +713,11 @@ impl<'a> SessionOutput<'a> {
                         self.turn.update(update, false, entry.observed_ms);
                         if let Record::Inbound { tool_images, .. } = &entry.record
                             && !tool_images.is_null()
-                            && let Ok(row) = serde_json::to_value(&entry.record)
                         {
                             use crate::services::tui_o::{
                                 shadow::ShadowProvider, writer::tool_images,
                             };
+                            let row = serde_json::json!({ "tool_images": tool_images });
                             for image in tool_images::extract(ShadowProvider::Antigravity, &row) {
                                 if let Some(tool) = self.turn.tools.get_mut(&image.call_id) {
                                     tool.images.push(image);
