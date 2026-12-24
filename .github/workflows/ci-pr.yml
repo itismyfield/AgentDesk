@@ -83,7 +83,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 2
       - name: Detect changed areas
         id: filter
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
@@ -485,6 +485,15 @@ jobs:
               - 'src/services/discord/session_relay_sink/tests.rs'
               - 'scripts/run_relay_authority_mutations.sh'
               - 'scripts/relay_mutation_wiring_digest.py'
+      - name: Fetch comparison history
+        id: comparison_history
+        timeout-minutes: 2
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci/pr_comparison_history.py
       - name: Comment-only gate
         id: comment_only
         if: github.event_name == 'pull_request'
