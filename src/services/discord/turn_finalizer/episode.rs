@@ -383,7 +383,10 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let channel = ChannelId::new(575406);
         let finalizer = TurnFinalizer {
-            lanes: channel_lanes::ChannelLanes::captured(channel, tx),
+            lanes: channel_lanes::ChannelLanes {
+                lanes: Arc::new([(channel, tx)].into_iter().collect()),
+                runtime: None,
+            },
             guarded_finish_residues: Default::default(),
         };
         let mut source_nonce = "episode-a".to_string();

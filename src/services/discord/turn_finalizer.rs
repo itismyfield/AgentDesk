@@ -3,7 +3,7 @@
 //! Finalization used to be a distributed handshake (`mailbox_finish_turn`
 //! called from ~17 sites, a per-handle `mailbox_finalize_owed` CAS, ≥10
 //! `global_active` decrement sites) whose races caused the recurring "turn
-//! never finalizes / inflight stuck" bug. This module is ONE actor per channel that OWNS
+//! never finalizes / inflight stuck" bug. This module is ONE actor that OWNS
 //! the side-effects of finalize as an atomic, exactly-once unit: (1) inflight
 //! clear (honouring `PlannedRestartSkipped`), (2) mailbox cancel_token release
 //! via `mailbox_finish_turn`, (3) `global_active` decrement gated on
@@ -13,7 +13,7 @@
 //!
 //! Exactly-once is decided in one place — the actor task's `Terminal` handling
 //! — via a per-turn ledger phase gate (`Pending → Finalizing → Finalized`)
-//! inside a single task per channel, so no CAS arbitrates who finalizes. Because
+//! inside a single task, so no CAS arbitrates who finalizes. Because
 //! `mailbox_finish_turn` is idempotent and the counter decrement is gated on
 //! `removed_token.is_some()`, a double-finalize is a harmless no-op — never an
 //! underflow, never a double Discord notice.
@@ -468,7 +468,7 @@ impl TurnFinalizer {
     }
 }
 
-/// The channel's single owning task. Owns the ledger and a NON-owning cached handle to
+/// The single owning task. Owns the ledger and a NON-owning cached handle to
 /// `SharedData`, and drives the reconcile timer in the same task via `select!`
 /// so the deadline-armed gate-timeout finalize fires deterministically (no
 /// cross-task nudge ordering to reason about).
@@ -514,8 +514,8 @@ async fn actor_loop(mut inbox: channel_lanes::LaneInbox) {
                         shared,
                         ack,
                     } => {
-                        // #3866: the actor is the channel's single, never-respawned task
-                        // and owns its finalize. The crate unwinds
+                        // #3866: the actor is a single, never-respawned task that
+                        // owns finalize for the whole process. The crate unwinds
                         // (not `panic = "abort"`), so without this guard ONE panic
                         // in a finalize side-effect would silently kill the loop
                         // and every subsequent turn would fall through to
@@ -697,9 +697,6 @@ pub(in crate::services::discord) fn arm_finalize_panic_once_for_test() {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
-
-#[cfg(test)]
-mod channel_isolation_tests;
 
 #[cfg(test)]
 pub(super) mod tests {
@@ -2502,4 +2499,144 @@ pub(super) mod tests {
     //   * exactly-once → no double-finalize when both a terminal and the
     //     backstop window apply.
     // ===================================================================
+
+    mod channel_isolation {
+        use super::*;
+        use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+        use serenity::model::id::{MessageId, UserId};
+
+        struct BridgeTurn {
+            key: TurnKey,
+            token: Arc<CancelToken>,
+        }
+
+        async fn start_bridge_turn(
+            shared: &Arc<SharedData>,
+            channel: u64,
+            message: u64,
+        ) -> BridgeTurn {
+            let key = TurnKey::new(
+                ChannelId::new(channel),
+                message,
+                shared.restart.current_generation,
+            );
+            let token = Arc::new(CancelToken::new());
+            assert!(
+                crate::services::discord::mailbox_try_start_turn(
+                    shared,
+                    key.channel_id,
+                    token.clone(),
+                    UserId::new(7),
+                    MessageId::new(key.user_msg_id),
+                )
+                .await
+            );
+            shared.restart.global_active.fetch_add(1, Ordering::Relaxed);
+            shared
+                .turn_finalizer
+                .register_start_with_completion_admission(
+                    key,
+                    ProviderKind::Codex,
+                    RelayOwnerKind::None,
+                    CompletionAdmissionPlan::Immediate,
+                    shared,
+                );
+            BridgeTurn { key, token }
+        }
+
+        async fn finish_bridge_turn(shared: &Arc<SharedData>, key: TurnKey) -> FinalizeOutcome {
+            shared
+                .turn_finalizer
+                .submit_terminal_with_claim_snapshot(
+                    key,
+                    ProviderKind::Codex,
+                    TerminalEvent::Complete,
+                    FinalizeContext::bridge(),
+                    None,
+                    shared.clone(),
+                )
+                .await
+        }
+
+        fn released(outcome: &FinalizeOutcome, turn: &BridgeTurn) -> bool {
+            matches!(
+                outcome,
+                FinalizeOutcome::Finalized { removed_token: Some(token), .. }
+                    if Arc::ptr_eq(token, &turn.token)
+            )
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn bridge_settlement_waiting_on_one_channel_holds_no_other_channel() {
+            let _runtime = crate::config::TestRuntimeRootGuard::new();
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let a = start_bridge_turn(&shared, 9_054_100, 9_054_101).await;
+            let b = start_bridge_turn(&shared, 9_054_200, 9_054_201).await;
+
+            let (release, gate) = std::sync::mpsc::channel::<()>();
+            let (entered, holding) = oneshot::channel();
+            let mailbox = shared.mailbox(a.key.channel_id);
+            let held = tokio::spawn(async move {
+                mailbox
+                    .v2_request(move |_| {
+                        let _ = entered.send(());
+                        let _ = gate.recv();
+                        Ok(())
+                    })
+                    .await
+            });
+            await_within(holding, WAIT_CAP).await.unwrap();
+
+            let mut first = Box::pin(finish_bridge_turn(&shared, a.key));
+            assert!(futures::poll!(first.as_mut()).is_pending());
+            let second =
+                tokio::time::timeout(Duration::from_secs(10), finish_bridge_turn(&shared, b.key))
+                    .await;
+            let waiting = futures::poll!(first.as_mut()).is_pending();
+            drop(release);
+            held.await.unwrap().unwrap();
+            let first = if waiting {
+                await_within(first, WAIT_CAP).await
+            } else {
+                panic!("A settled while its mailbox was held");
+            };
+
+            assert!(
+                second.is_ok_and(|outcome| released(&outcome, &b)),
+                "B's bridge settlement waited for A's mailbox"
+            );
+            assert!(released(&first, &a));
+            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+            for turn in [&a, &b] {
+                assert!(matches!(
+                    finish_bridge_turn(&shared, turn.key).await,
+                    FinalizeOutcome::AlreadyFinalized
+                ));
+            }
+        }
+
+        #[tokio::test(flavor = "current_thread", start_paused = true)]
+        async fn a_channel_settles_again_after_its_idle_actor_retired() {
+            with_isolated_runtime_root(|| async {
+                let shared = crate::services::discord::make_shared_data_for_tests();
+                for message in [9_054_301, 9_054_302] {
+                    let turn = start_bridge_turn(&shared, 9_054_300, message).await;
+                    assert!(released(
+                        &finish_bridge_turn(&shared, turn.key).await,
+                        &turn
+                    ));
+                    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+                    tokio::time::sleep(COMPLETION_ADMISSION_TTL + RECONCILE_INTERVAL * 3).await;
+                    assert!(
+                        !shared
+                            .turn_finalizer
+                            .lanes
+                            .lanes
+                            .contains_key(&turn.key.channel_id)
+                    );
+                }
+            })
+            .await;
+        }
+    }
 }

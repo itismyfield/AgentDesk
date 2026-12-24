@@ -89,7 +89,7 @@ async fn run_backstop_finalize(
     }
 }
 
-/// Consume the channel's identity-guarded finalize miss without ever converting a stale
+/// Consume identity-guarded finalize misses without ever converting a stale
 /// terminal into channel-scoped release authority.
 ///
 /// A different mailbox owner id or episode nonce means a newer turn won and
@@ -117,9 +117,6 @@ async fn reconcile_guarded_finish_residue(
             && current.observed_before == residue.observed_before
     };
     let snapshot = crate::services::discord::mailbox_snapshot(shared, channel_id).await;
-    // The owner we recorded is gone — idle mailbox, different id, or a
-    // successor that reused the id under a new nonce. Nothing of ours is
-    // left to recover, so consume the record without mutating anything.
     if !residue.matches_observed_owner(&snapshot) {
         shared
             .turn_finalizer
@@ -138,9 +135,6 @@ async fn reconcile_guarded_finish_residue(
         _ => false,
     };
     if proven_different_episode {
-        // This is the protected counter-direction: a stale terminal saw a
-        // genuinely newer episode. The record has been consumed; no
-        // recovery work belongs to that live owner.
         shared
             .turn_finalizer
             .guarded_finish_residues()
@@ -160,7 +154,6 @@ async fn reconcile_guarded_finish_residue(
         .as_ref()
         .expect("active residual snapshot must carry its token");
     let separately_cancelled = token.cancelled.load(std::sync::atomic::Ordering::Relaxed);
-    // Single definition, shared with the health reporter (#5068 r2).
     let release_authorized = residue.release_authorized(&snapshot);
     let bridge_live = token.native_stop.has_live_bridge();
     let tui_structurally_idle =
@@ -214,7 +207,7 @@ async fn reconcile_guarded_finish_residue(
     }
 }
 
-/// The channel's one reconciler. Finalizes deadline-armed gate-timeouts whose backstop
+/// The one reconciler. Finalizes deadline-armed gate-timeouts whose backstop
 /// elapsed, GUARANTEES the phase-5a watcher far-backstop for watcher-owned
 /// `register_start` Pending entries that never received a terminal (re-checking
 /// liveness so a paused-live turn is deferred, never over-finalized), and

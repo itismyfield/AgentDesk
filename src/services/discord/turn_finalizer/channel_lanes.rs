@@ -5,8 +5,8 @@ use std::sync::Weak;
 type Lanes = DashMap<ChannelId, mpsc::UnboundedSender<FinalizeMsg>>;
 
 pub(super) struct ChannelLanes {
-    lanes: Arc<Lanes>,
-    runtime: Option<tokio::runtime::Handle>,
+    pub(super) lanes: Arc<Lanes>,
+    pub(super) runtime: Option<tokio::runtime::Handle>,
 }
 
 impl ChannelLanes {
@@ -14,14 +14,6 @@ impl ChannelLanes {
         Self {
             lanes: Arc::default(),
             runtime: tokio::runtime::Handle::try_current().ok(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn captured(channel: ChannelId, tx: mpsc::UnboundedSender<FinalizeMsg>) -> Self {
-        Self {
-            lanes: Arc::new(DashMap::from_iter([(channel, tx)])),
-            runtime: None,
         }
     }
 
@@ -68,11 +60,6 @@ impl ChannelLanes {
             }
         }
         Some(pending)
-    }
-
-    #[cfg(test)]
-    pub(super) fn is_open(&self, channel: ChannelId) -> bool {
-        self.lanes.contains_key(&channel)
     }
 }
 
