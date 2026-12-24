@@ -11,7 +11,7 @@ use super::*;
 use crate::config::Config;
 use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
 use crate::services::tui_o::channel_policy::BootChannels;
-use crate::services::tui_o::cutover::{o_owns_tui_output_for_channel_reserving, test_override};
+use crate::services::tui_o::cutover::{peek_o_owns_tui_output_for_channel, test_override};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
@@ -333,7 +333,7 @@ async fn gateway_takeover() {
         let claim = std::thread::spawn(move || {
             let _channels = share();
             at_claim.send(()).unwrap();
-            o_owns_tui_output_for_channel_reserving(raced, Some(CodexTui)).map(|c| c.owned)
+            peek_o_owns_tui_output_for_channel(raced, Some(CodexTui))
         });
         reached.recv().unwrap();
         std::thread::sleep(Duration::from_millis(200));
@@ -594,7 +594,10 @@ async fn busy_takeover() {
     rest.release_posts.send_replace(true);
     assert!(within(60, confirmed).await, "O records the posting receipt");
     assert_eq!(
-        crate::services::tui_o::cutover::o_owns_tui_output_for_channel(channel, Some(ClaudeTui)),
+        crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel(
+            channel,
+            Some(ClaudeTui)
+        ),
         Ok(true),
         "O owns the answer's body"
     );

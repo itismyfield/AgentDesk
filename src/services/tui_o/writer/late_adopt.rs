@@ -4,7 +4,7 @@ use super::adoption::{self, Hold};
 use super::binding::{BindingEvent, BindingEvents, BindingRecord, BindingTarget, bound_source};
 use super::deferred::{self, Waiting};
 use super::host::{BootRetry, HostIo, release, until_owned};
-use crate::services::tui_o::channel_policy::{Adoption, Candidate, LateBoundary};
+use crate::services::tui_o::channel_policy::{Adoption, Candidate};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::OStore;
@@ -133,10 +133,6 @@ pub async fn activate<I: HostIo>(
                     checked = true;
                 }
             }
-            let sends = {
-                let _adoption = candidate.lock();
-                candidate.sends()
-            };
             let events = log
                 .binding_events_since(channel, 0)
                 .map(super::renumbered::first_named);
@@ -152,17 +148,10 @@ pub async fn activate<I: HostIo>(
             if let Some(done) = unbound(io, (channel, provider), parts).await {
                 return done;
             }
-            let boundary = candidate.fix_late_boundary(|| LateBoundary {
-                takeover_after: events.last().map_or(0, |event| event.seq),
-                sends,
-            });
-            let floor = claude::Floor {
-                seq: boundary.takeover_after,
-                sends: boundary.sends,
-            };
+            let floor = candidate.fix_late_boundary(|| events.last().map_or(0, |event| event.seq));
             let mut looked = claude::look(&at, &events, floor).await;
             if let claude::Look::Pass(_) = &looked
-                && let Some(first) = claude::look_first_successor(&at, &events, sends).await
+                && let Some(first) = claude::look_first_successor(&at, &events).await
             {
                 looked = first;
             }
@@ -171,7 +160,7 @@ pub async fn activate<I: HostIo>(
             }
             match looked {
                 claude::Look::Committed => {
-                    tracing::info!(channel, ?floor, "[tui_o] Claude takeover committed");
+                    tracing::info!(channel, floor, "[tui_o] Claude takeover committed");
                     return true;
                 }
                 claude::Look::Final(detail) => {
