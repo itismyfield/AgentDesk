@@ -95,6 +95,28 @@ class AgySmokeContract(fx.CellFixture):
         self.assertEqual(commands, [])
         self.assertEqual((copied.read_bytes(), len(prepared)), (b"deployed", 1))
 
+    def test_an_unverified_deployed_build_is_skipped_with_its_reason_and_no_command(self):
+        cell = fx.AgyRotation()
+        cell.setUp()
+        self.addCleanup(cell.doCleanups)
+        cell.deploy_binary().unlink()
+        config = instance.load_config(cell.config)
+        skipped = {"status": "SKIPPED_BUILD", "reason": "DEPLOYED_SHA_UNVERIFIED", "transmissions": 0}
+        with mock.patch.object(instance.subprocess, "run", side_effect=AssertionError("command ran")):
+            occurrence = driver.run(cell.config, fx.HEAD, "r1", idle=lambda _config: True, inherited=lambda: None)
+            instance.enqueue(cell.config, "deploy-1", fx.HEAD)
+            outcome = instance.drain(config, lambda request: instance.ensure(config, request["deploy_sha"]),
+                                     idle=lambda _config: True)
+        self.assertEqual(occurrence, {"schema_version": 2, **skipped})
+        self.assertEqual(outcome["status"], "SKIPPED_BUILD")
+        recorded = read_json(config["state_dir"] / "results/deploy-1.json", {})
+        self.assertEqual({key: recorded[key] for key in skipped}, skipped)
+        self.assertEqual(read_json(config["state_dir"] / "requests.json", {}), {"deploy-1": "SKIPPED_BUILD"})
+        cell.reply(occurrence)
+        self.assertEqual(cell.tick(100)["scheduled"]["status"], "SKIPPED_BUILD")
+        cell.reply(fx.REPORT)
+        self.assertEqual(cell.tick(400)["scheduled"]["status"], "UNEVALUABLE")
+
     def test_manual_ensure_does_not_prepare_during_a_cell_run(self):
         state = instance.load_config(self.config)["state_dir"]
         out = io.StringIO()

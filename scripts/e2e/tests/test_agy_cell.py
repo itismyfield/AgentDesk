@@ -762,25 +762,6 @@ class AgyRotation(CellFixture):
         self.assertEqual((len(self.calls()), self.deploys.call_count), (2, 0))
         self.assertEqual(self.tick(400 + 43200)["deploy"]["status"], "PASS")
 
-    def test_an_unverified_deployed_build_is_skipped_with_its_reason_and_no_command(self):
-        self.deploy_binary().unlink()
-        config = instance.load_config(self.config)
-        skipped = {"status": "SKIPPED_BUILD", "reason": "DEPLOYED_SHA_UNVERIFIED", "transmissions": 0}
-        with mock.patch.object(instance.subprocess, "run", side_effect=AssertionError("command ran")):
-            occurrence = driver.run(self.config, HEAD, "r1", idle=lambda _config: True, inherited=lambda: None)
-            instance.enqueue(self.config, "deploy-1", HEAD)
-            outcome = instance.drain(config, lambda request: instance.ensure(config, request["deploy_sha"]),
-                                     idle=lambda _config: True)
-        self.assertEqual(occurrence, {"schema_version": 2, **skipped})
-        self.assertEqual(outcome["status"], "SKIPPED_BUILD")
-        recorded = read_json(config["state_dir"] / "results/deploy-1.json", {})
-        self.assertEqual({key: recorded[key] for key in skipped}, skipped)
-        self.assertEqual(read_json(config["state_dir"] / "requests.json", {}), {"deploy-1": "SKIPPED_BUILD"})
-        self.reply(occurrence)
-        self.assertEqual(self.tick(100)["scheduled"]["status"], "SKIPPED_BUILD")
-        self.reply(REPORT)
-        self.assertEqual(self.tick(400)["scheduled"]["status"], "UNEVALUABLE")
-
     def unified(self, **runner_changes):
         """The one agy config file: cell keys plus the rotation settings under `runner`."""
         cell = json.loads(self.config.read_text())
