@@ -14,6 +14,7 @@ use crate::services::memory::TokenUsage;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_o::{
     cutover::test_override,
+    shadow::capture::{file_identity, stat},
     writer::progress::{ChannelProgress, Publisher},
 };
 use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
@@ -831,11 +832,8 @@ async fn live_pinned_unowned_case() {
         Arc::get_mut(&mut driver.shared).unwrap().pg_pool = Some(db.connect_and_migrate().await);
         *driver.queued_dispatches.lock().unwrap() = Some(0);
         let (ctx, mut state, source) = receipt_parts(&driver, ProviderKind::Codex);
-        let rollout = crate::services::tui_o::shadow::capture::stat::path(
-            state.inflight_state.output_path.as_deref().unwrap(),
-        );
-        let pinned = crate::services::tui_o::shadow::capture::file_identity(&rollout.unwrap());
-        state.inflight_state.tui_terminal_source_file_identity = Some(pinned);
+        let rollout = stat::path(state.inflight_state.output_path.as_deref().unwrap()).unwrap();
+        state.inflight_state.tui_terminal_source_file_identity = Some(file_identity(&rollout));
         state.inflight_state.full_response = body.clone();
         inflight::save_inflight_state(&state.inflight_state).unwrap();
         enqueue_waiting_input(&driver, &ProviderKind::Codex).await;
