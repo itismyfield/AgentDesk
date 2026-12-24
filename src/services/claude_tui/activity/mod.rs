@@ -143,8 +143,10 @@ fn read_source(source: &Source) -> Option<Frame> {
     Some(frame)
 }
 
+#[cfg(unix)]
 const MAX_CATCH_UP_CHUNKS: u64 = 64;
 
+#[cfg(unix)]
 fn read_caught_up(source: &Source, max_len: u64) -> Option<Frame> {
     let stamp = source.stamp()?;
     if stamp.len > max_len {
@@ -472,7 +474,8 @@ fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
     .then_some(snapshot)
 }
 
-pub fn background_for_idle_cleanup(session: &str) -> Background {
+#[cfg(unix)]
+pub(crate) fn background_for_idle_cleanup(session: &str) -> Background {
     poll::start();
     observe_with(session, clock(session), false, |source| {
         read_caught_up(source, MAX_CATCH_UP_CHUNKS * transcript::READ_LIMIT)

@@ -1632,29 +1632,14 @@ fn idle_cleanup_catches_up_a_long_claude_transcript_in_one_proof() {
         ),
     ] {
         activity::forget_for_tests(IDLE_CLAUDE);
-        std::fs::write(
-            &claude.path,
-            format!("{initial}{prefix}{padding}{suffix}{result}"),
-        )
-        .unwrap();
-        assert_eq!(
-            target
-                .idle_cleanup_proven(&claude.row, 360)
-                .map_err(|why| why.as_str()),
-            expected,
-            "{name}"
-        );
+        let transcript = format!("{initial}{prefix}{padding}{suffix}{result}");
+        std::fs::write(&claude.path, transcript).unwrap();
+        let proof = target.idle_cleanup_proven(&claude.row, 360);
+        assert_eq!(proof.map_err(|why| why.as_str()), expected, "{name}");
         if expected != unknown {
-            let cached = activity::cached_for_channel(channel).map(|s| s.background);
-            assert_eq!(
-                cached,
-                Some(if expected.is_ok() {
-                    Background::Clear
-                } else {
-                    Background::ChildPending
-                }),
-                "{name}"
-            );
+            let cached = activity::cached_for_channel(channel).unwrap();
+            let background = expected.map_or(Background::ChildPending, |_| Background::Clear);
+            assert_eq!(cached.background, background, "{name}");
         }
     }
 }
