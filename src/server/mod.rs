@@ -1,6 +1,7 @@
 mod bind_security_diagnostics;
 mod campaign_deploy_checks;
 mod dashboard_auth;
+mod dashboard_events;
 mod dashboard_provision;
 #[cfg(test)]
 mod database_fixture_invariant_tests;
@@ -169,6 +170,9 @@ pub(crate) async fn run(
     let dashboard_dir = dashboard_provision::prepare_dashboard(modules.dashboard).await;
 
     let broadcast_tx = crate::eventbus::new_broadcast();
+    if modules.dashboard {
+        dashboard_events::spawn(runtime_pool, broadcast_tx.clone());
+    }
     let batch_buffer = worker_registry.start_after_websocket_broadcast(broadcast_tx.clone())?;
     let control_plane_auth_state = routes::AppState {
         pg_pool: pg_pool.clone(),

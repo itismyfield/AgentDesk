@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use sqlx::postgres::{PgConnectOptions, PgListener, PgPoolOptions};
 use sqlx::{Acquire, PgPool};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, broadcast};
 use tokio::time::Instant;
 
 pub const FALLBACK: Duration = Duration::from_secs(60);
@@ -18,6 +18,8 @@ const PRESENCE_UNBOUND: &str = "adk_presence_unbound";
 const OWNER_CONTROL: &str = "adk_owner_control";
 const USER_PAIRING: &str = "adk_user_pairing";
 const PROJECT_ENGINE: &str = "adk_project_engine";
+const DASHBOARD: &str = "adk_dashboard";
+const DASHBOARD_BACKLOG: usize = 256;
 
 static HUBS: Mutex<Vec<Weak<Hub>>> = Mutex::new(Vec::new());
 
@@ -30,6 +32,12 @@ pub enum Topic {
     PresenceUnbound,
     UserPairing,
     ProjectEngine,
+}
+
+#[derive(Clone)]
+pub enum DashboardNotice {
+    Changed(String),
+    Missed,
 }
 
 #[derive(Default)]
@@ -57,6 +65,7 @@ pub(crate) struct Hub {
     presence_unbound: Signal,
     user_pairing: Signal,
     project_engine: Signal,
+    dashboard: broadcast::Sender<DashboardNotice>,
     intake: Mutex<HashMap<IntakeKey, Weak<Signal>>>,
 }
 
@@ -94,6 +103,7 @@ impl Hub {
         self.presence_unbound.pulse();
         self.user_pairing.pulse();
         self.project_engine.pulse();
+        let _ = self.dashboard.send(DashboardNotice::Missed);
         self.wake_intake(None);
     }
 }
@@ -214,6 +224,21 @@ pub fn subscribe_intake(pool: &PgPool, target: &str, provider: &str) -> Subscrip
     Subscription::new(hub, SubscriptionSource::Intake(signal))
 }
 
+pub fn subscribe_dashboard(
+    pool: &PgPool,
+) -> impl futures::Stream<Item = DashboardNotice> + Send + use<> {
+    let hub = hub(pool);
+    let notices = hub.dashboard.subscribe();
+    futures::stream::unfold((hub, notices), |(hub, mut notices)| async move {
+        let notice = match notices.recv().await {
+            Ok(notice) => notice,
+            Err(broadcast::error::RecvError::Lagged(_)) => DashboardNotice::Missed,
+            Err(broadcast::error::RecvError::Closed) => return None,
+        };
+        Some((notice, (hub, notices)))
+    })
+}
+
 fn hub(pool: &PgPool) -> Arc<Hub> {
     let options = pool.connect_options();
     let mut hubs = HUBS.lock().unwrap_or_else(|err| err.into_inner());
@@ -242,6 +267,7 @@ fn hub(pool: &PgPool) -> Arc<Hub> {
         presence_unbound: Signal::default(),
         user_pairing: Signal::default(),
         project_engine: Signal::default(),
+        dashboard: broadcast::Sender::new(DASHBOARD_BACKLOG),
         intake: Mutex::new(HashMap::new()),
     });
     let close = pool.close_event();
@@ -288,6 +314,7 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
             PRESENCE_UNBOUND,
             USER_PAIRING,
             PROJECT_ENGINE,
+            DASHBOARD,
         ])
         .await?;
     let Some(connected) = hub.upgrade() else {
@@ -313,6 +340,10 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
                 PRESENCE_UNBOUND => connected.presence_unbound.pulse(),
                 USER_PAIRING => connected.user_pairing.pulse(),
                 PROJECT_ENGINE => connected.project_engine.pulse(),
+                DASHBOARD => {
+                    let changed = DashboardNotice::Changed(notice.payload().to_owned());
+                    let _ = connected.dashboard.send(changed);
+                }
                 INTAKE if notice.payload().is_empty() => connected.wake_intake(None),
                 INTAKE => {
                     if let Ok(key) = serde_json::from_str::<IntakeKey>(notice.payload()) {
