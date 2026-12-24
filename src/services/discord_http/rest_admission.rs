@@ -45,7 +45,9 @@ impl Drop for Counted<'_> {
 
 fn start_or_time_left() -> Option<Duration> {
     let mut last = LAST_START.lock().unwrap_or_else(PoisonError::into_inner);
-    let left = last.and_then(|at| START_GAP.checked_sub(at.elapsed()));
+    let left = last
+        .and_then(|at| START_GAP.checked_sub(at.elapsed()))
+        .filter(|left| !left.is_zero());
     if left.is_none() {
         *last = Some(Instant::now());
     }
