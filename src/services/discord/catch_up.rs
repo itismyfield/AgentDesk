@@ -1303,6 +1303,17 @@ mod catch_up_recovery_tests {
     }
 
     #[test]
+    fn expiry_notice_is_recognized_without_hiding_a_users_quoted_or_similar_text() {
+        for agy in [true, false] {
+            let notice = super::restart_notice::expired(agy, 2);
+            assert!(is_restart_gap_notice(&notice));
+            assert!(!is_restart_gap_notice(&format!("지난 안내: {notice}")));
+            assert!(!is_restart_gap_notice(&format!("{notice} 왜 그런가요?")));
+            assert!(!is_restart_gap_notice(&notice.replace("2건", "무슨 일")));
+        }
+    }
+
+    #[test]
     fn announce_bot_message_recovers_without_dispatch_marker() {
         // #3576: a catch-up scan must recover announce-authored trigger
         // traffic even without the DISPATCH:/monitor marker.

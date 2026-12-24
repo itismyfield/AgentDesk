@@ -95,7 +95,7 @@ static POST_SCOPES: Counts = Mutex::new(BTreeMap::new());
 
 fn shared_post_count(store: &ChannelStore) -> Arc<AtomicUsize> {
     let scope = (
-        store.restart_notice_root().map(Path::to_path_buf),
+        store.runtime_root().ok().map(Path::to_path_buf),
         store.init().channel,
     );
     let mut counts = POST_SCOPES.lock().unwrap_or_else(PoisonError::into_inner);
