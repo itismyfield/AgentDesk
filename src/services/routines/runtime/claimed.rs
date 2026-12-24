@@ -54,11 +54,16 @@ pub async fn execute_claimed_script_run(
         .await;
     }
     let from_hook = hook_trigger.is_some();
-    let mut trigger = match hook_trigger {
-        Some(trigger) => Some(trigger),
-        None => store.decision_answer(&claimed.run_id).await?,
+    let mut trigger = match (claimed.screen_generation, hook_trigger) {
+        (Some(generation), _) => Some(
+            json!({"source": "human_gate", "type": "screen", "outcome": "done", "generation": generation}),
+        ),
+        (_, Some(trigger)) => Some(trigger),
+        _ => store.decision_answer(&claimed.run_id).await?,
     };
-    let mut quiet_until = None;
+    let mut quiet_until = claimed
+        .screen_generation
+        .and_then(|_| checkpoint::quiet_until(claimed.checkpoint.as_ref()));
     if trigger.is_none()
         && let Ok(script) = &script
         && script.metadata.get("check").is_some()
