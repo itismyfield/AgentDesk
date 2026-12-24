@@ -114,6 +114,7 @@ class HerdrExpectedFailure(unittest.TestCase):
     def test_deadline_in_text_stop_subcase_keeps_send_ids_and_contact(self):
         from unittest.mock import Mock
         from tui_relay import herdr
+        from tui_relay.test_driver_health import _idle_mailbox
         scenario = driver.yaml.safe_load((Path(__file__).resolve().parents[3] / 'tests/e2e/tui_relay/scenarios/E-18-stop-mid-turn-cancel.yaml').read_text())
         args = Namespace(cell='claude-herdr', channel_id='41', base_url='http://unused.test', dry_run=False,
                          reset_before_each=False, allow_destructive=True, final_refetches=1)
@@ -133,6 +134,7 @@ class HerdrExpectedFailure(unittest.TestCase):
         client.fetch_messages.side_effect = lambda *a, **k: list(rows)
         sink = {}
         with patch.object(herdr, 'observe', return_value={'herdr': {}}), patch.object(herdr.time, 'sleep'), \
+             patch.object(driver, "_read_api_json", return_value=(200, {"mailboxes": [_idle_mailbox("41", "claude")]})), \
              patch.object(driver, 'cancel_turn'), \
              patch.dict('os.environ', {'AGENTDESK_E2E_ALLOW_DESTRUCTIVE': '1'}):
             with self.assertRaises(driver.PhaseDeadlineExpired):

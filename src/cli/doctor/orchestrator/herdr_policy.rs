@@ -60,22 +60,6 @@ fn user_default_check(cfg: &config::Config, snapshot: &HealthSnapshot) -> Option
         "UserDefault last observed fresh readiness={ready}; startup proof is independent. {}",
         evidence
     );
-    let check = if ready {
-        Check::ok(
-            "herdr_user_default",
-            CheckGroup::Core,
-            "Herdr user server policy",
-            detail,
-        )
-    } else {
-        Check::warn(
-            "herdr_user_default",
-            CheckGroup::Core,
-            "Herdr user server policy",
-            detail,
-            "Inspect each endpoint's node, next_restart_ready, startup_proof, reason/action and checker diagnostics. Run bare herdr manually on its execution node if absent; repair its user config and retry. Doctor does not write config, create a daemon, or restart servers.",
-        )
-    };
     let mut evidence = evidence;
     if let Some(checker) = snapshot
         .body
@@ -84,26 +68,40 @@ fn user_default_check(cfg: &config::Config, snapshot: &HealthSnapshot) -> Option
     {
         evidence["checker_evidence"] = checker.clone();
     }
-    Some(
-        check
-            .with_subsystem("health")
-            .with_fix_safety(FixSafety::NotFixable)
-            .with_evidence(evidence),
+    let tmpl = CheckTemplate::new(
+        "herdr_user_default",
+        CheckGroup::Core,
+        "Herdr user server policy",
     )
+    .with_subsystem("health")
+    .with_fix_safety(FixSafety::NotFixable)
+    .with_evidence(evidence);
+    let check = if ready {
+        tmpl.ok(detail)
+    } else {
+        tmpl.warn(
+            detail,
+            "Inspect each endpoint's node, next_restart_ready, startup_proof, reason/action and checker diagnostics. Run bare herdr manually on its execution node if absent; repair its user config and retry. Doctor does not write config, create a daemon, or restart servers.",
+        )
+    };
+    Some(check)
 }
 
 fn check_health_db_dashboard(snapshot: &HealthSnapshot) -> Check {
+    let base = CheckTemplate::new(
+        "health_db_dashboard",
+        CheckGroup::Core,
+        "DB/Dashboard Health",
+    )
+    .with_subsystem("health");
     let Some(body) = snapshot.body.as_ref() else {
-        return Check::fail(
-            "health_db_dashboard",
-            CheckGroup::Core,
-            "DB/Dashboard Health",
-            "health payload unavailable",
-            "The dcserver health detail endpoint must be reachable to summarize DB/dashboard status.",
-        )
-        .with_subsystem("health")
-        .with_fix_safety(FixSafety::NotFixable)
-        .with_security_exposure(SecurityExposure::OperationalMetadata);
+        return base
+            .fail(
+                "health payload unavailable",
+                "The dcserver health detail endpoint must be reachable to summarize DB/dashboard status.",
+            )
+            .with_fix_safety(FixSafety::NotFixable)
+            .with_security_exposure(SecurityExposure::OperationalMetadata);
     };
 
     let db_ok = body.get("db").and_then(Value::as_bool);
@@ -118,80 +116,58 @@ fn check_health_db_dashboard(snapshot: &HealthSnapshot) -> Check {
         "dashboard": dashboard_ok,
         "server_up": body.get("server_up").and_then(Value::as_bool)
     });
+    let tmpl = base
+        .with_path(health_detail_endpoint(&snapshot.base))
+        .with_evidence(evidence);
 
     match (db_ok, dashboard_ok) {
-        (Some(true), Some(true)) => Check::ok(
-            "health_db_dashboard",
-            CheckGroup::Core,
-            "DB/Dashboard Health",
-            detail.clone(),
-        )
-        .with_subsystem("health")
-        .with_path(health_detail_endpoint(&snapshot.base))
-        .with_expected_actual("db=true dashboard=true", detail)
-        .with_evidence(evidence),
-        (Some(false), _) => Check::fail(
-            "health_db_dashboard",
-            CheckGroup::Core,
-            "DB/Dashboard Health",
-            detail.clone(),
-            "DB health is false. Check the Postgres source-of-truth status first.",
-        )
-        .with_subsystem("health")
-        .with_severity(Severity::Error)
-        .with_path(health_detail_endpoint(&snapshot.base))
-        .with_expected_actual("db=true", detail)
-        .with_evidence(evidence)
-        .with_security_exposure(SecurityExposure::OperationalMetadata),
-        (_, Some(false)) => Check::warn(
-            "health_db_dashboard",
-            CheckGroup::Core,
-            "DB/Dashboard Health",
-            detail.clone(),
-            "Dashboard dist is missing or unreadable. Even if the API is working, check the UI asset deployment status.",
-        )
-        .with_subsystem("health")
-        .with_path(health_detail_endpoint(&snapshot.base))
-        .with_expected_actual("dashboard=true", detail)
-        .with_evidence(evidence)
-        .with_security_exposure(SecurityExposure::OperationalMetadata),
-        _ => Check::warn(
-            "health_db_dashboard",
-            CheckGroup::Core,
-            "DB/Dashboard Health",
-            detail.clone(),
-            "The health detail payload does not provide a DB/dashboard summary.",
-        )
-        .with_subsystem("health")
-        .with_path(health_detail_endpoint(&snapshot.base))
-        .with_expected_actual("db/dashboard fields present", detail)
-        .with_evidence(evidence),
+        (Some(true), Some(true)) => tmpl
+            .ok(detail.clone())
+            .with_expected_actual("db=true dashboard=true", detail),
+        (Some(false), _) => tmpl
+            .fail(
+                detail.clone(),
+                "DB health is false. Check the Postgres source-of-truth status first.",
+            )
+            .with_severity(Severity::Error)
+            .with_expected_actual("db=true", detail)
+            .with_security_exposure(SecurityExposure::OperationalMetadata),
+        (_, Some(false)) => tmpl
+            .warn(
+                detail.clone(),
+                "Dashboard dist is missing or unreadable. Even if the API is working, check the UI asset deployment status.",
+            )
+            .with_expected_actual("dashboard=true", detail)
+            .with_security_exposure(SecurityExposure::OperationalMetadata),
+        _ => tmpl
+            .warn(
+                detail.clone(),
+                "The health detail payload does not provide a DB/dashboard summary.",
+            )
+            .with_expected_actual("db/dashboard fields present", detail),
     }
 }
 
 fn check_config_audit(snapshot: &HealthSnapshot) -> Check {
+    let base = CheckTemplate::new("config_audit", CheckGroup::Core, "Config Audit")
+        .with_subsystem("config_audit");
     let Some(body) = snapshot.body.as_ref() else {
-        return Check::fail(
-            "config_audit",
-            CheckGroup::Core,
-            "Config Audit",
-            "health payload unavailable",
-            "Cannot read config audit report.",
-        )
-        .with_subsystem("config_audit")
-        .with_fix_safety(FixSafety::NotFixable);
+        return base
+            .fail(
+                "health payload unavailable",
+                "Cannot read config audit report.",
+            )
+            .with_fix_safety(FixSafety::NotFixable);
     };
+    let endpoint = health_detail_endpoint(&snapshot.base);
+    let with_path = base.with_path(&endpoint);
     let Some(report) = body.get("config_audit") else {
-        return Check::warn(
-            "config_audit",
-            CheckGroup::Core,
-            "Config Audit",
-            "no persisted config audit report in health detail",
-            "The dcserver startup config audit has not run yet, or there is no persisted report.",
-        )
-        .with_subsystem("config_audit")
-        .with_path(health_detail_endpoint(&snapshot.base))
-        .with_expected_actual("config_audit report present", "missing");
+        return with_path
+            .warn(
+                "no persisted config audit report in health detail",
+                "The dcserver startup config audit has not run yet, or there is no persisted report.",
+            )
+            .with_expected_actual("config_audit report present", "missing");
     };
     let status = report
         .get("status")
@@ -219,32 +195,19 @@ fn check_config_audit(snapshot: &HealthSnapshot) -> Check {
         }
     });
     let detail = format!("status={status} warnings={warnings_count} actions={actions_count}");
-    if status == "ok" && warnings_count == 0 {
-        Check::ok(
-            "config_audit",
-            CheckGroup::Core,
-            "Config Audit",
-            detail.clone(),
-        )
-        .with_subsystem("config_audit")
-        .with_path(health_detail_endpoint(&snapshot.base))
-        .with_expected_actual("config audit ok", detail)
+    let tmpl = with_path
         .with_evidence(evidence)
-        .with_security_exposure(SecurityExposure::OperationalMetadata)
+        .with_security_exposure(SecurityExposure::OperationalMetadata);
+    if status == "ok" && warnings_count == 0 {
+        tmpl.ok(detail.clone())
+            .with_expected_actual("config audit ok", detail)
     } else {
-        Check::warn(
-            "config_audit",
-            CheckGroup::Core,
-            "Config Audit",
+        tmpl.warn(
             detail.clone(),
             "agentdesk.yaml/legacy role map/bot settings drift summary를 확인하세요. public health에는 raw source path를 노출하지 않습니다.",
         )
-        .with_subsystem("config_audit")
-        .with_path(health_detail_endpoint(&snapshot.base))
         .with_expected_actual("config audit ok", detail)
-        .with_evidence(evidence)
-        .with_security_exposure(SecurityExposure::OperationalMetadata)
-        .with_next_steps(vec![format!("curl -s {}", health_detail_endpoint(&snapshot.base))])
+        .with_next_steps(vec![format!("curl -s {endpoint}")])
     }
 }
 

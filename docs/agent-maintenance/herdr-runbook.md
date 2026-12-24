@@ -493,13 +493,7 @@ python3 scripts/e2e/post_deploy_turn_smoke.py judge \
   --channel-id <test-channel> --driver-rc <driver-rc>
 ```
 
-하네스는 detail readiness와 현재 CLI row·hold를 검사한다. 정상 row는 Bound, 해당 provider, `provider_running`, `launch_evidence="recorded"`, 유효 nonce, hold 없음이어야 한다. cold 관측에는 row 부재가 허용된다.
-
-근거: `scripts/e2e/tui_relay/herdr.py:38`, `:108`, `:130`, `:158`; `scripts/e2e/post_deploy_turn_smoke.py:101`, `:335`.
-
-공유 노드의 degraded reason 예외는 `--herdr-allowed-degraded-reason <pattern>`으로 해당 실행에만 줄 수 있다. 대상 채널 또는 Herdr 사유, 빈 패턴, `*` 단독은 면제하지 않는다. 집계 사유가 대상 채널과 무관하다는 증거를 별도로 확보할 수 없으면 면제하지 않는다. report의 waiver 기록을 검수한다.
-
-근거: `scripts/e2e/tui_relay/herdr.py:30`, `:38`, `:67`, `:72`.
+단채널 시험은 detail HTTP 200, 대상 채널의 부팅 시 로컬 endpoint 배정과 현재 CLI row·hold를 확인한다. 정상 row는 Bound, 해당 provider, `provider_running`, `launch_evidence="recorded"`, 유효 nonce, hold 없음이어야 한다. cold 관측에는 row 부재가 허용된다. 공유 노드의 전체 상태는 배포 검사에서 따로 확인한다.
 
 E-50은 지원된 `!clear` 거절 답장을 실패로 처리한다. clear 완료·거절은 해당 송신 응답 이후 답장을 기준으로 관측한다. 이 gate를 stop·terminate·전체 재시작 시나리오나 Codex·Mac 두 대 검증으로 확대 해석하지 않는다. 다른 채널의 gate 성공은 §3의 대상 채널 legacy 복귀 증거가 아니다.
 
@@ -529,9 +523,9 @@ python3 scripts/e2e/run_tui_relay.py <common-args> \
 
 근거: `scripts/e2e/tui_relay/herdr_restart.py:1`, `:21`, `:105`, `:126`.
 
-재접속 검사는 `published>0`, `channels=published`, `withheld/unknown/pending=0`과 정상 현재 row를 요구한다. 노드 전체 관측이므로 다른 채널의 문제로도 실패할 수 있다.
+재접속은 대상 채널의 정상 CLI row와 mark의 pane ID·nonce가 일치하는지 확인한다. 타 채널의 재접속 완료를 기다리지 않는다.
 
-근거: `scripts/e2e/tui_relay/herdr.py:113`, `:121`, `:130`.
+근거: `scripts/e2e/tui_relay/herdr.py`의 `current_row`, `scripts/e2e/tui_relay/herdr_restart.py`의 `run`.
 
 `server_uptime` 판정은 mark 완료 후 경과와 uptime을 비교한 추정이다. boot ID 수준의 incarnation 증명이 아니다. mark에 완료 시각·지원된 부팅 시계가 없으면 새 mark가 필요하다. uptime 부재는 `not_proven`, 충분한 재시작 증거가 없으면 `not_observed`다. 별도 운영자 재시작 증거를 보존한다. 이 관측으로 Herdr 서버 교체를 증명하지 않는다.
 

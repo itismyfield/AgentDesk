@@ -1,4 +1,4 @@
-use super::{Check, CheckGroup};
+use super::{Check, CheckGroup, CheckTemplate};
 use serde_json::json;
 use std::{fs, io, path::Path};
 
@@ -86,123 +86,112 @@ fn scan_root(path: &Path) -> io::Result<(u64, Vec<(String, u64)>)> {
 }
 
 pub(super) fn check_disk_usage() -> Check {
+    let base = CheckTemplate::new("disk_usage", CheckGroup::Core, "Disk Usage");
     match crate::config::runtime_root() {
-        Some(path) if !path.exists() => Check::warn(
-            "disk_usage",
-            CheckGroup::Core,
-            "Disk Usage",
-            format!("{} — runtime root missing", path.display()),
-            "you can create the default runtime directory with agentdesk doctor --fix.",
-        )
-        .with_path(path.display().to_string())
-        .with_expected_actual(
-            "runtime root exists for disk usage scan",
-            "runtime root missing",
-        )
-        .with_next_steps(vec!["agentdesk doctor --fix".to_string()]),
-        Some(path) => match scan_root(&path) {
-            Ok((raw_total, mut children)) => {
-                let mut excluded_total = 0u64;
-                for (name, size) in &children {
-                    if DISK_USAGE_EXCLUDED_ROOT_CHILDREN.contains(&name.as_str()) {
-                        excluded_total = excluded_total.saturating_add(*size);
+        Some(path) if !path.exists() => base
+            .with_path(path.display().to_string())
+            .warn(
+                format!("{} — runtime root missing", path.display()),
+                "you can create the default runtime directory with agentdesk doctor --fix.",
+            )
+            .with_expected_actual(
+                "runtime root exists for disk usage scan",
+                "runtime root missing",
+            )
+            .with_next_steps(vec!["agentdesk doctor --fix".to_string()]),
+        Some(path) => {
+            let tmpl = base.with_path(path.display().to_string());
+            match scan_root(&path) {
+                Ok((raw_total, mut children)) => {
+                    let mut excluded_total = 0u64;
+                    for (name, size) in &children {
+                        if DISK_USAGE_EXCLUDED_ROOT_CHILDREN.contains(&name.as_str()) {
+                            excluded_total = excluded_total.saturating_add(*size);
+                        }
+                    }
+                    let total = raw_total.saturating_sub(excluded_total);
+                    let mb = total as f64 / 1_048_576.0;
+                    children.sort_by(|left, right| right.1.cmp(&left.1));
+                    let top_children = children
+                        .into_iter()
+                        .take(5)
+                        .map(|(name, size)| {
+                            json!({
+                                "name": name,
+                                "mb": (size as f64 / 1_048_576.0),
+                                "excluded_from_threshold": DISK_USAGE_EXCLUDED_ROOT_CHILDREN.contains(&name.as_str())
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    let measured = tmpl.with_evidence(json!({
+                        "runtime_root": path.display().to_string(),
+                        "total_bytes": total,
+                        "raw_total_bytes": raw_total,
+                        "excluded_root_children": DISK_USAGE_EXCLUDED_ROOT_CHILDREN,
+                        "excluded_bytes": excluded_total,
+                        "warn_threshold_bytes": DISK_WARN_BYTES,
+                        "fail_threshold_bytes": DISK_FAIL_BYTES,
+                        "top_children": top_children
+                    }));
+                    let detail = if excluded_total > 0 {
+                        format!(
+                            "{:.1} MB operational usage in {} ({:.1} MB excluded: workspaces/worktrees)",
+                            mb,
+                            path.display(),
+                            excluded_total as f64 / 1_048_576.0
+                        )
+                    } else {
+                        format!("{:.1} MB recursively in {}", mb, path.display())
+                    };
+                    if total >= DISK_FAIL_BYTES {
+                        measured
+                            .fail(
+                                detail,
+                                "runtime root disk usage exceeded failure threshold; inspect large child directories before deleting anything.",
+                            )
+                            .with_expected_actual(
+                                format!("< {:.1} MB", DISK_FAIL_BYTES as f64 / 1_048_576.0),
+                                format!("{:.1} MB", mb),
+                            )
+                            .with_next_steps(vec![format!("du -sh {}/*", path.display())])
+                    } else if total >= DISK_WARN_BYTES {
+                        measured
+                            .warn(
+                                detail,
+                                "runtime root disk usage is above warning threshold; review generated logs/artifacts.",
+                            )
+                            .with_expected_actual(
+                                format!("< {:.1} MB", DISK_WARN_BYTES as f64 / 1_048_576.0),
+                                format!("{:.1} MB", mb),
+                            )
+                            .with_next_steps(vec![format!("du -sh {}/*", path.display())])
+                    } else {
+                        measured.ok(detail).with_expected_actual(
+                            "disk usage below threshold",
+                            format!("{:.1} MB", mb),
+                        )
                     }
                 }
-                let total = raw_total.saturating_sub(excluded_total);
-                let mb = total as f64 / 1_048_576.0;
-                children.sort_by(|left, right| right.1.cmp(&left.1));
-                let top_children = children
-                    .into_iter()
-                    .take(5)
-                    .map(|(name, size)| {
-                        json!({
-                            "name": name,
-                            "mb": (size as f64 / 1_048_576.0),
-                            "excluded_from_threshold": DISK_USAGE_EXCLUDED_ROOT_CHILDREN.contains(&name.as_str())
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                let evidence = json!({
-                    "runtime_root": path.display().to_string(),
-                    "total_bytes": total,
-                    "raw_total_bytes": raw_total,
-                    "excluded_root_children": DISK_USAGE_EXCLUDED_ROOT_CHILDREN,
-                    "excluded_bytes": excluded_total,
-                    "warn_threshold_bytes": DISK_WARN_BYTES,
-                    "fail_threshold_bytes": DISK_FAIL_BYTES,
-                    "top_children": top_children
-                });
-                let detail = if excluded_total > 0 {
-                    format!(
-                        "{:.1} MB operational usage in {} ({:.1} MB excluded: workspaces/worktrees)",
-                        mb,
-                        path.display(),
-                        excluded_total as f64 / 1_048_576.0
+                Err(e) => tmpl
+                    .warn(
+                        format!("{} — unreadable ({e})", path.display()),
+                        "runtime root 권한을 확인하세요.",
                     )
-                } else {
-                    format!("{:.1} MB recursively in {}", mb, path.display())
-                };
-                if total >= DISK_FAIL_BYTES {
-                    Check::fail(
-                        "disk_usage",
-                        CheckGroup::Core,
-                        "Disk Usage",
-                        detail.clone(),
-                        "runtime root disk usage exceeded failure threshold; inspect large child directories before deleting anything.",
-                    )
-                    .with_path(path.display().to_string())
                     .with_expected_actual(
-                        format!("< {:.1} MB", DISK_FAIL_BYTES as f64 / 1_048_576.0),
-                        format!("{:.1} MB", mb),
+                        "runtime root readable",
+                        format!("runtime root unreadable: {e}"),
                     )
-                    .with_evidence(evidence)
-                    .with_next_steps(vec![format!("du -sh {}/*", path.display())])
-                } else if total >= DISK_WARN_BYTES {
-                    Check::warn(
-                        "disk_usage",
-                        CheckGroup::Core,
-                        "Disk Usage",
-                        detail.clone(),
-                        "runtime root disk usage is above warning threshold; review generated logs/artifacts.",
-                    )
-                    .with_path(path.display().to_string())
-                    .with_expected_actual(
-                        format!("< {:.1} MB", DISK_WARN_BYTES as f64 / 1_048_576.0),
-                        format!("{:.1} MB", mb),
-                    )
-                    .with_evidence(evidence)
-                    .with_next_steps(vec![format!("du -sh {}/*", path.display())])
-                } else {
-                    Check::ok("disk_usage", CheckGroup::Core, "Disk Usage", detail)
-                        .with_path(path.display().to_string())
-                        .with_expected_actual("disk usage below threshold", format!("{:.1} MB", mb))
-                        .with_evidence(evidence)
-                }
+                    .with_next_steps(vec![format!("ls -la {}", path.display())]),
             }
-            Err(e) => Check::warn(
-                "disk_usage",
-                CheckGroup::Core,
-                "Disk Usage",
-                format!("{} — unreadable ({e})", path.display()),
-                "runtime root 권한을 확인하세요.",
+        }
+        None => base
+            .fail(
+                "cannot determine runtime root",
+                "check AGENTDESK_ROOT_DIR or the default ~/.adk/release path.",
             )
-            .with_path(path.display().to_string())
             .with_expected_actual(
-                "runtime root readable",
-                format!("runtime root unreadable: {e}"),
-            )
-            .with_next_steps(vec![format!("ls -la {}", path.display())]),
-        },
-        None => Check::fail(
-            "disk_usage",
-            CheckGroup::Core,
-            "Disk Usage",
-            "cannot determine runtime root",
-            "check AGENTDESK_ROOT_DIR or the default ~/.adk/release path.",
-        )
-        .with_expected_actual(
-            "runtime root path resolvable",
-            "runtime root path unresolved",
-        ),
+                "runtime root path resolvable",
+                "runtime root path unresolved",
+            ),
     }
 }

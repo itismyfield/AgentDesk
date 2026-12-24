@@ -109,9 +109,15 @@ async fn decision_forum_message_stops_at_the_gate_before_agent_intake_pg() {
 
 #[test]
 fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_pg() {
+    use crate::domain::{agent_handoff::AgentHandoffChannelKind, bot_role::UtilityBotRole};
+    use crate::services::discord::agent_handoff::{AgentCommandRequest, send_agent_handoff};
+    use crate::services::discord::command_audit::CommandActor;
     use crate::services::discord::herdr_terminate::route_tests;
     use crate::services::discord::mailbox_snapshot;
-    use crate::services::discord::{health::HealthRegistry, outbound::send_gate};
+    use crate::services::discord::{
+        health::HealthRegistry,
+        outbound::{send_gate, send_to_agent},
+    };
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use adk_runtime::services::remote_agent_mailbox as mailbox;
     use futures::StreamExt;
@@ -166,28 +172,63 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         message.guild_id = Some(serenity::GuildId::new(96_326_000_999));
         let id = message.id.get();
         let guild = message.guild_id.unwrap().get();
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let (command, allowed, notify, unknown) = (201, 202, 203, 204);
+        let registry = Arc::new(HealthRegistry::new());
+        registry.set_utility_bot_user_id_for_tests(UtilityBotRole::Command, command).await;
+        registry.set_utility_bot_http_for_tests(UtilityBotRole::Notify, ctx.http.clone()).await;
+        let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
         {
             let mut settings = shared.settings.write().await;
             settings.owner_user_id = Some(message.author.id.get());
             settings.allowed_channel_ids = vec![channel.get(), second.get()];
             settings.allow_all_users = true;
+            settings.allowed_bot_ids = vec![allowed, notify, bot];
+            settings.allowed_user_ids = vec![unknown];
+            assert!(!settings.allows_human_input(command) && !settings.allows_human_input(allowed));
         }
         let data = Data {
             shared: shared.clone(),
             token: "test-token".into(),
             provider: ProviderKind::Claude,
         };
+        for (offset, author, flagged) in [(8, command, true), (9, allowed, false)] {
+            let mut sample = message.clone();
+            sample.id = serenity::MessageId::new(id + offset);
+            sample.author.id = serenity::UserId::new(author);
+            sample.author.bot = flagged;
+            router::handle_event(&ctx, &serenity::FullEvent::Message { new_message: sample }, &data).await.unwrap();
+            assert!(mailbox::historical_message(Some(&pool), id + offset).await.unwrap(), "known sender {author} lost while the notify bot is unresolved");
+        }
+        registry.set_utility_bot_user_id_for_tests(UtilityBotRole::Notify, notify).await;
         let mut other = message.clone();
-        other.author.id = serenity::UserId::new(message.author.id.get() + 1);
+        other.author.id = serenity::UserId::new(205);
         other.id = serenity::MessageId::new(id + 1);
         let other_id = other.id.get();
         let rejected = serenity::FullEvent::Message { new_message: other };
         router::handle_event(&ctx, &rejected, &data).await.unwrap();
         assert!(!mailbox::historical_message(Some(&pool), other_id).await.unwrap());
 
+        for (offset, author, webhook, text) in [
+            (2, bot, false, "self"),
+            (3, notify, false, "notify"),
+            (4, unknown, false, "unlisted bot"),
+            (5, command, true, "webhook"),
+            (6, allowed, false, "-# ⌨️ tool output"),
+            (7, command, false, "[origin=monitor_auto_turn] ping"),
+        ] {
+            let mut sample = message.clone();
+            sample.id = serenity::MessageId::new(id + offset);
+            sample.author.id = serenity::UserId::new(author);
+            sample.author.bot = true;
+            sample.content = text.into();
+            sample.webhook_id = webhook.then(|| serenity::WebhookId::new(301));
+            router::handle_event(&ctx, &serenity::FullEvent::Message { new_message: sample }, &data).await.unwrap();
+            assert!(!mailbox::historical_message(Some(&pool), id + offset).await.unwrap(), "{text}");
+        }
+
         let event = serenity::FullEvent::Message { new_message: message };
-        sqlx::query("ALTER TABLE remote_agent_requests ADD CONSTRAINT fixture_refuse CHECK (false)")
+        sqlx::query("ALTER TABLE remote_agent_requests ADD CONSTRAINT fixture_refuse CHECK (false) NOT VALID")
             .execute(&pool).await.unwrap();
         assert!(router::handle_event(&ctx, &event, &data).await.is_err());
         assert!(!mailbox::historical_message(Some(&pool), id).await.unwrap());
@@ -210,15 +251,40 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         assert_eq!(mailbox::local_input_excluded(None,channel.get()+1,other_id).await, Err(mailbox::Error::Storage));
         assert_eq!(mailbox::local_input_excluded(None,channel.get(),id).await, Ok(true));
         shared.http.cached_serenity_ctx.set(ctx.clone()).ok().unwrap();
-        let registry = Arc::new(HealthRegistry::new());
         registry.register("claude".into(), shared).await;
+        let target = config.remote_agents.bindings[0].service.as_str();
+        let request = AgentCommandRequest {
+            from_agent_id: "fixture", to_agent_id: target, message: "hello",
+            channel_kind: AgentHandoffChannelKind::Cc, prefix: false,
+            expect_reply: Some(false), delivery_id: None,
+        };
+        let missing = send_agent_handoff(&registry, &pool, request, CommandActor::ServerAdmin).await.unwrap_err();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(missing.body()["to_agent_id"], target);
+        let body = json!({"role_id":target, "message":"hello"}).to_string();
+        let (status, _) = send_to_agent::handle_send_to_agent(registry.as_ref(), Some(&pool), &body, CommandActor::ServerAdmin).await;
+        assert_eq!(status, "404 Not Found");
+        sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_cc) VALUES ('remote-bound', 'Remote', 'claude', $1)")
+            .bind(channel.get().to_string()).execute(&pool).await.unwrap();
+        let body = json!({"role_id":"remote-bound", "message":"hello"}).to_string();
+        let (status, reply) = send_to_agent::handle_send_to_agent(registry.as_ref(), Some(&pool), &body, CommandActor::ServerAdmin).await;
+        assert_eq!(status, "403 Forbidden");
+        assert!(reply.contains("channel not in role-map"), "{reply}");
+        assert!(posts.lock().unwrap().is_empty());
         assert!(send_gate::resolve_original_bot_http(registry.as_ref(), (channel.get(), guild, bot + 1)).await.is_err());
         assert!(send_gate::resolve_original_bot_http(registry.as_ref(), (channel.get(), guild + 1, bot)).await.is_err());
-        for (offset,text) in [(10,"uncertain"),(11,"reject")] {
+        for (offset,author,text) in [(10,command,"uncertain"),(11,allowed,"reject")] {
             let mut message=discord_mock::user_message(id+offset,text);
             message.channel_id=channel;
             message.guild_id=Some(serenity::GuildId::new(guild));
-            router::handle_event(&ctx,&serenity::FullEvent::Message {new_message:message},&data).await.unwrap();
+            message.author.id=serenity::UserId::new(author);
+            message.author.bot=true;
+            let event = serenity::FullEvent::Message {new_message:message};
+            router::handle_event(&ctx,&event,&data).await.unwrap();
+            router::handle_event(&ctx,&event,&data).await.unwrap();
+            let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM remote_agent_requests WHERE discord_message_id=$1 AND request_text=$2")
+                .bind((id+offset).to_string()).bind(text).fetch_one(&pool).await.unwrap();
+            assert_eq!(rows, 1, "{text}: expected one request from configured bot");
         }
         let wire = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let observed = wire.clone();
@@ -252,7 +318,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         await_within(async {
             loop {
                 let settled: i64=sqlx::query_scalar("SELECT count(*) FROM remote_agent_requests WHERE outbox_id IS NOT NULL").fetch_one(&pool).await.unwrap();
-                if settled==3 {break;}
+                if settled==5 {break;}
                 events.next().await.unwrap().unwrap();
             }
         },WAIT_CAP).await;
@@ -262,13 +328,13 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         }
         let delivered:Vec<String>=sqlx::query_scalar("SELECT state FROM remote_agent_requests r
             JOIN message_outbox o ON r.outbox_id=o.id WHERE o.status='sent' ORDER BY state").fetch_all(&pool).await.unwrap();
-        assert_eq!(delivered,["delivery_unknown","final","registration_failed"]);
+        assert_eq!(delivered,["delivery_unknown","final","final","final","registration_failed"]);
         assert_eq!(wire.lock().unwrap().iter().filter(|s|s.as_str()=="uncertain").count(),1);
         {
             let posts = posts.lock().unwrap();
-            assert_eq!(posts.len(),3);
+            assert_eq!(posts.len(),5);
             let bodies:Vec<_>=posts.iter().map(|post|post["content"].as_str().unwrap()).collect();
-            assert_eq!(bodies.iter().filter(|s|s.ends_with("/clear @everyone https://example.test/")).count(),1);
+            assert_eq!(bodies.iter().filter(|s|s.ends_with("/clear @everyone https://example.test/")).count(),3);
             assert_eq!(bodies.iter().filter(|s|s.contains("다시 보내지 않습니다")).count(),1);
             assert_eq!(bodies.iter().filter(|s|s.contains("등록하지 못했습니다")).count(),1);
             for post in posts.iter() {

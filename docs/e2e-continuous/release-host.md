@@ -60,12 +60,11 @@ manifest의 `codex/herdr` 공백은 회전 묶음을 계속 막고, `E-51/herdr`
 
 - 채널 lease를 상속받지 못했거나, 켜지 않은 칸이거나, 셀이 idle이 아니면 입력 없이 거절한다(턴 0, 토큰 0).
 - **idle 증명·하네스·판정은 서버가 실제로 그 채널을 돌리는 host를 따른다.** 서버가 Herdr로 받는 채널이면 하네스 셀은
-  `<provider>-herdr`이고, preflight는 `/api/health/detail`의 Herdr 블록과 릴리스 바이너리의 `herdr status`로 입력 hold가
-  0인지 본다. 판정도 Herdr detail·CLI 증거가 있어야 PASS다. 서버의 Herdr 채널 목록에 없는 채널은 host를
+  `<provider>-herdr`이고, preflight는 HTTP 200인 `/api/health/detail`에서 대상 writer의 입력 허용과 대상 mailbox/큐의
+  유휴 상태를, 릴리스 바이너리의 `herdr status`에서 대상 실행의 입력 hold가 없는지를 확인한다. 판정도 Herdr detail·CLI 증거가 있어야 PASS다. 서버의 Herdr 채널 목록에 없는 채널은 host를
   `unconfigured`로 읽는다. 관측한 host가 계획한 칸과 다르면 `HOST_MISMATCH`,
   대상 채널의 `herdr.channel_endpoints` 값이 없거나 로컬 endpoint가 아니면 `HERDR_ENDPOINT_AMBIGUOUS`로 입력 전에 거절한다.
-  다른 채널의 endpoint는 이 판정에 영향을 주지 않는다.
-  이 경로는 서버 상태가 `healthy`일 때만 idle로 본다(degraded 사유 허용 목록 없음).
+  다른 채널의 endpoint·입력 hold·큐와 서버 종합 상태 및 복구 집계는 이 판정에 영향을 주지 않는다.
 - **하네스는 driver 프로세스 안에서 돈다.** 채널 lease를 가진 프로세스가 곧 입력을 보내는 프로세스다. driver가 죽으면
   입력도 같이 끝나고, lease가 풀린 뒤 남아서 보내는 프로세스가 없다.
 - **턴마다 예산을 확인한다.** 하네스의 모든 채널 입력은 보내기 직전에 gate를 지난다(`tui_relay/discord.py`의 `input_gate`).
