@@ -13,7 +13,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
     resume_plan::{self, OperatorSource, OperatorTarget},
 };
-use crate::domain::host_observation::EffortResume;
 use crate::services::codex::herdr_turn::restart_intent::moved_conversation;
 use crate::services::discord::external_adopt::EXTERNAL_OWNED_NOTICE;
 use crate::services::discord::health::health_port::{
@@ -29,6 +28,7 @@ use crate::services::discord::queue_io::input_owner::restart_seed::{
 };
 use crate::services::herdr_launch::clear_epoch::{self, Epoch};
 use crate::services::provider::ProviderKind;
+use crate::services::session_host::terminal_switch::Begin;
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
 const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.\n인사말 turn은 시작하지 못했습니다.";
@@ -36,14 +36,12 @@ const UNMOVED: &str =
     "터미널 엔진을 바꾸지 않았습니다. 이어 갈 대화를 확인하지 못해 현재 세션을 그대로 둡니다.";
 const REFUSED: &str = "세션을 재시작하지 않았습니다. 현재 세션을 안전하게 확인할 수 없습니다.";
 
-type Move = Box<dyn FnOnce(Option<EffortResume>) + Send>;
-
 pub(super) async fn run<Warn, WarnFut, Say, SayFut>(
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel: ChannelId,
     (id, command, requester): (&str, &'static str, &str),
-    switch: Option<Move>,
+    switch: Option<Begin>,
     warn: Warn,
     say: Say,
 ) -> Result<(), super::Error>
@@ -168,7 +166,7 @@ struct Request {
     operation: Operation,
     by: (&'static str, String),
     target: Option<Box<Target>>,
-    switch: Option<Move>,
+    switch: Option<Begin>,
 }
 
 /// The canonical row a restart acts on.
@@ -379,7 +377,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     if let Some(switch) = switch
         && let Ok(Applied::Vacant | Applied::Retired | Applied::Ended) = &ended
     {
-        switch(resume);
+        switch(resume).await;
     }
     match ended {
         Ok(Applied::Cleared) => {

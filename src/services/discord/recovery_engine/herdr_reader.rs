@@ -27,7 +27,7 @@ use crate::services::herdr_launch::retire::Scope;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
     HerdrEndpointId, HerdrExecutionMatch, HerdrExecutionReader, HerdrPaneReading, HerdrUnknown,
-    HostKind, NoHerdrEndpoint, ServerWitness, SocketHerdrReader, herdr_endpoints, registry,
+    NoHerdrEndpoint, ServerWitness, SocketHerdrReader, herdr_endpoints, registry,
     thread_host::{self, PolicyHost, ReattachRoute},
 };
 use crate::services::tui_prompt_dedupe::{admitted_herdr_source_at, herdr_listing};
@@ -278,6 +278,7 @@ fn reconnect_pass(
         endpoints,
         admitted: Vec::new(),
     };
+    let hosts: Vec<_> = hosts.iter().map(|host| host.as_str()).collect();
     let rows = match runtime.block_on(list_local_rows_pg(
         pool,
         &node,
@@ -482,7 +483,7 @@ fn resolve_unplaced_rows(
         let endpoint = channel
             .and_then(thread_host::reattach_route)
             .map(|route| route.endpoint)
-            .filter(|endpoint| endpoint.host == HostKind::Herdr);
+            .filter(|endpoint| !registry::finds_its_launches(endpoint.host));
         let (Some(channel), Some(endpoint)) = (channel, endpoint) else {
             continue;
         };

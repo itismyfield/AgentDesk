@@ -32,7 +32,7 @@ impl HostKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EffortResume {
     pub operation: String,
     pub native_session: String,

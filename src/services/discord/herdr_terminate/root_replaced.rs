@@ -42,7 +42,7 @@ pub(in crate::services::discord) type ChannelTransition<'a> =
     SessionTransitionLease<'a, SharedData>;
 use crate::services::herdr_launch::retired_hold::{self, RetiredHoldOutcome};
 use crate::services::tui_prompt_dedupe as dedupe;
-use adk_runtime::services::session_host::{HerdrExecutionMatch, HerdrMismatch};
+use adk_runtime::services::session_host::{HerdrExecutionMatch, HerdrMismatch, registry};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -387,16 +387,7 @@ async fn recover_inner(
                 ..
             }
         ) {
-            let ended = if CoreExecution::of(record).is_some() {
-                execution_end((**record).clone()).await == ExecutionEnd::Ended
-            } else {
-                let Some(probe) = herdr_endpoints().retired_probe(record) else {
-                    return held("missing retired child endpoint".into());
-                };
-                let proof = tokio::task::spawn_blocking(move || probe.observe()).await;
-                matches!(proof, Ok(Ok(proof)) if proof.matches(record))
-            };
-            if !ended {
+            if !registry::retired_ended(record).await {
                 return held("retired child end unconfirmed".into());
             }
         }

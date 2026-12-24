@@ -312,6 +312,10 @@ pub(super) fn launch_planned(
     child: Option<dispatch::Child>,
 ) -> Result<Attached, String> {
     let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
+    let turn = &HerdrTurn {
+        force_fresh: turn.force_fresh || child.is_some(),
+        ..turn.clone()
+    };
     launch_on(turn, runtime, ports, child, &|launch, prepare, resume| {
         let host = host.clone();
         runtime.block_on(launch_from_predecessor(
@@ -418,7 +422,7 @@ pub(crate) fn launch_on<T: Seat>(
         let (selection, resumed) = select_operator(turn, &overlay, &operator.target)
             .map_err(|error| launch_error("operator_resume", error))?;
         (selection, Decision::resume(resumed))
-    } else if child.is_some() || turn.force_fresh || fence.is_some() {
+    } else if turn.force_fresh || fence.is_some() {
         Default::default()
     } else if stale {
         let prior = switched.map(|spent| spent.session.as_str());
@@ -445,6 +449,10 @@ pub(crate) fn launch_on<T: Seat>(
             .map_err(|e| launch_error("fresh_session", e))?
             .session_id
     };
+    if T::moved(channel).is_some_and(|moved| moved.native_session != session_id) {
+        let why = format!("session {session_id} is not the conversation being moved");
+        return Err(launch_error("moved_session", why));
+    }
     let prepare = |prepared: &PreparedIncarnation, _: &HostedRecord| {
         // A greeting's own execution is known before its Pending row or pane can exist.
         crate::services::claude_tui::owner_input::record_successor(

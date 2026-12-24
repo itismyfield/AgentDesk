@@ -308,7 +308,7 @@ impl Rig {
             prompt: PROMPT,
             working_dir,
             session_id: None,
-            force_fresh: child.is_some(),
+            force_fresh: false,
             system_prompt: None,
             model: self.model,
             effort: None,
@@ -386,6 +386,7 @@ impl Program {
             let context = self.context(session);
             let id = context.expected_native_session_id.clone().unwrap();
             session.conversation.clone_from(&id);
+            session.resumes = ["claude", "--resume"];
             let path = claude_transcript_path(&self.home, &id, Some(&self.home)).unwrap();
             if self.opens_early {
                 append(&path, &[json!({"type": "system", "subtype": "init"})]);

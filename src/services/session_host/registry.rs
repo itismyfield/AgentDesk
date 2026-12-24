@@ -7,9 +7,10 @@ use super::herdr::pane_probe::{HostOs, ProcessOs, start_text};
 use super::herdr_gate::{HerdrTarget, admit_recorded, close_recorded};
 use super::model::{
     HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
-    HostSessionRef, SubmitAck, TerminateOutcome,
+    HostSessionRef, InterruptOutcome, SubmitAck, TerminateOutcome,
 };
 use super::traits::InteractiveSessionHost;
+use super::turn_switch::herdr_turn_switched_on_for;
 #[cfg(unix)]
 use super::{
     HerdrEndpointId, HerdrExecutionReader, HerdrPaneEvidence, HerdrPaneReading, ServerWitness,
@@ -23,29 +24,83 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 #[cfg(unix)]
 use crate::services::herdr_launch::retire::{self, Proof, RetireRefusal, Retired, Scope};
+use crate::services::provider::ProviderKind;
 use crate::services::tui_input::writer_lease;
 
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 const EXIT_POLL: Duration = Duration::from_millis(50);
+const INTERRUPT_WAIT: Duration = Duration::from_secs(5);
+
+type Opened = Result<Option<Box<dyn InteractiveSessionHost>>, String>;
+
+struct Registered {
+    kind: HostKind,
+    open: fn(&Path) -> Opened,
+    takes_turns: fn(&ProviderKind) -> bool,
+    finds_its_launches: bool,
+}
+
+const HOSTS: [Registered; 3] = [
+    Registered {
+        kind: HostKind::Herdr,
+        open: |_| Ok(None),
+        takes_turns: herdr_turn_switched_on_for,
+        finds_its_launches: false,
+    },
+    Registered {
+        kind: HostKind::HerdrCore,
+        open: herdr_core,
+        takes_turns: |_| true,
+        finds_its_launches: true,
+    },
+    Registered {
+        kind: HostKind::Rex,
+        open: rex,
+        takes_turns: |_| true,
+        finds_its_launches: true,
+    },
+];
+
+fn registered(kind: HostKind) -> Option<&'static Registered> {
+    HOSTS.iter().find(|host| host.kind == kind)
+}
+
+pub fn hosted_kinds() -> impl Iterator<Item = HostKind> {
+    HOSTS.iter().map(|host| host.kind)
+}
+
+pub fn takes_turns(kind: HostKind, provider: &ProviderKind) -> bool {
+    registered(kind).is_some_and(|host| (host.takes_turns)(provider))
+}
+
+pub fn finds_its_launches(kind: HostKind) -> bool {
+    registered(kind).is_some_and(|host| host.finds_its_launches)
+}
+
+pub fn core_host(kind: HostKind, socket: &Path) -> Opened {
+    registered(kind).map_or(Ok(None), |host| (host.open)(socket))
+}
 
 #[cfg(unix)]
-pub fn core_host(
-    kind: HostKind,
-    socket: &Path,
-) -> Result<Option<Box<dyn InteractiveSessionHost>>, String> {
-    let socket = socket.to_owned();
-    Ok(Some(match kind {
-        HostKind::HerdrCore => Box::new(super::herdr_core::HerdrCoreHost::new(socket)),
-        HostKind::Rex => {
-            let binary = rex_binary(&socket).ok_or("rex is not installed on this node")?;
-            Box::new(super::rex::RexHost::new(binary, socket))
-        }
-        HostKind::Process | HostKind::Herdr => return Ok(None),
-    }))
+fn herdr_core(socket: &Path) -> Opened {
+    let host = super::herdr_core::HerdrCoreHost::new(socket.to_owned());
+    Ok(Some(Box::new(host)))
+}
+
+#[cfg(unix)]
+fn rex(socket: &Path) -> Opened {
+    let binary = rex_binary(socket).ok_or("rex is not installed on this node")?;
+    let host = super::rex::RexHost::new(binary, socket.to_owned());
+    Ok(Some(Box::new(host)))
 }
 
 #[cfg(not(unix))]
-pub fn core_host(_: HostKind, _: &Path) -> Result<Option<Box<dyn InteractiveSessionHost>>, String> {
+fn herdr_core(_: &Path) -> Opened {
+    Ok(None)
+}
+
+#[cfg(not(unix))]
+fn rex(_: &Path) -> Opened {
     Ok(None)
 }
 
@@ -100,6 +155,19 @@ pub struct CoreExecution {
     at: HostedLocation,
     nonce: String,
     expected: ExpectedExecution,
+}
+
+#[cfg(unix)]
+pub async fn retired_ended(record: &HostedExecution) -> bool {
+    if let Some(core) = CoreExecution::of(record) {
+        let gone = tokio::task::spawn_blocking(move || core.gone()).await;
+        return gone.unwrap_or(false);
+    }
+    let Some(probe) = herdr_endpoints().retired_probe(record) else {
+        return false;
+    };
+    let proof = tokio::task::spawn_blocking(move || probe.observe()).await;
+    matches!(proof, Ok(Ok(proof)) if proof.matches(record))
 }
 
 #[derive(Debug)]
@@ -172,28 +240,42 @@ impl CoreExecution {
         format!("{}#{}", self.at.socket_addr, self.at.pane_id)
     }
 
+    fn admitted<R>(&self, send: impl FnOnce() -> R) -> Result<R, HostRefusal> {
+        let live = || (self.liveness() == HostLiveness::Live).then(send);
+        let why = match admit_recorded(&self.at, &self.nonce, live) {
+            Ok(Some(sent)) => return Ok(sent),
+            Ok(None) => "the recorded process is not confirmed".into(),
+            Err(why) => format!("{why:?}"),
+        };
+        Err(HostRefusal::Precondition(why))
+    }
+
     pub fn submit(&self, text: &str) -> Result<SubmitAck, HostError> {
         let kind = self.host.kind().as_str();
         let send = || Ok(self.host.submit_input(self.session(), text));
         let owned = || writer_lease::content(kind, &self.writer(), send);
         let refused = |why| SubmitAck {
-            mutation: HostMutation::Refused(HostRefusal::Precondition(why)),
+            mutation: HostMutation::Refused(why),
             turn: None,
             started: None,
         };
-        match admit_recorded(&self.at, &self.nonce, owned) {
+        match self.admitted(owned) {
             Ok(Ok(sent)) => sent,
-            Ok(Err(why)) => Ok(refused(why)),
-            Err(why) => Ok(refused(format!("{why:?}"))),
+            Ok(Err(why)) => Ok(refused(HostRefusal::Precondition(why))),
+            Err(why) => Ok(refused(why)),
         }
     }
 
     pub fn press(&self, keys: &[HostKey]) -> Result<HostMutation, HostError> {
         let send = || self.host.send_keys(self.session(), keys);
-        admit_recorded(&self.at, &self.nonce, send).unwrap_or_else(|why| {
-            let why = HostRefusal::Precondition(format!("{why:?}"));
-            Ok(HostMutation::Refused(why))
-        })
+        self.admitted(send)
+            .unwrap_or_else(|why| Ok(HostMutation::Refused(why)))
+    }
+
+    pub fn interrupt(&self) -> Result<InterruptOutcome, HostError> {
+        let send = || self.host.interrupt(self.session(), INTERRUPT_WAIT);
+        self.admitted(send)
+            .unwrap_or_else(|why| Ok(InterruptOutcome::Refused(why)))
     }
 
     pub fn fence(&self) -> Result<TerminationFence, HerdrGateRefusal> {
@@ -268,6 +350,32 @@ pub fn working_dir(record: &HostedExecution) -> Option<PathBuf> {
         Some(core) => core.working_dir(),
         None => herdr_endpoints().working_dir(record),
     }
+}
+
+pub fn presence(record: &HostedExecution) -> Option<HostPresence> {
+    match CoreExecution::of(record) {
+        Some(core) => Some(core.presence()),
+        None => herdr_endpoints().execution_presence(record),
+    }
+}
+
+pub fn kept_dir(record: &HostedExecution) -> Option<Option<PathBuf>> {
+    match CoreExecution::of(record) {
+        Some(core) if core.gone() => Some(None),
+        Some(core) => core.working_dir().map(Some),
+        None => herdr_endpoints().view(record).map(|_| None),
+    }
+}
+
+pub fn check_child_close(record: &HostedExecution) -> Result<(), String> {
+    match execution_host(record).ok_or("missing child target")? {
+        Execution::Core(_) => Ok(()),
+        Execution::Herdr(target) => target.check_child_close(),
+    }
+}
+
+pub fn keeps_turn_target(record: &HostedExecution) -> bool {
+    CoreExecution::of(record).is_some() || herdr_endpoints().stale_turn_target_matches(record, None)
 }
 
 pub fn capture_execution(

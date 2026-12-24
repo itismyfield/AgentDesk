@@ -444,7 +444,7 @@ where
         _ => None,
     };
     let of = (shared.pg_pool.as_ref(), &data.provider, channel_id.get());
-    let switch = match Switch::admit(of, (engine, id), conversation).await {
+    let switch = match Switch::admit(of, engine, conversation).await {
         Ok(switch) => switch,
         Err(why) => return say(format!("터미널 엔진을 바꾸지 않았어요: {why}.")).await,
     };

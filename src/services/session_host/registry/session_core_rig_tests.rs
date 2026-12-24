@@ -68,6 +68,7 @@ pub struct CoreSession {
     pub typed: Vec<String>,
     pub keys: Vec<String>,
     pub conversation: String,
+    pub resumes: [&'static str; 2],
     events: Vec<Event>,
 }
 
@@ -131,6 +132,7 @@ impl World {
             typed: Vec::new(),
             keys: Vec::new(),
             conversation: "native".into(),
+            resumes: ["codex", "resume"],
             events: Vec::new(),
         };
         if let Some(start) = &mut self.on_create
@@ -331,7 +333,7 @@ impl World {
                 let session = &self.sessions[index];
                 let record = |trusted: bool, id: &str| {
                     json!({"owner": "tui", "cwd": session.cwd, "chosen": true, "trusted": trusted,
-                        "command": ["codex", "resume", id]})
+                        "command": [session.resumes[0], session.resumes[1], id]})
                 };
                 let own = record(true, &session.conversation);
                 Ok(json!({"records": [record(false, "planted"), own]}))

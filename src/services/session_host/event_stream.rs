@@ -197,12 +197,7 @@ impl FirstInput<'_> {
             return FirstSubmitOutcome::Started;
         }
         let turn = before.and_then(|before| before.turn).or(ack.turn);
-        match self.wait(
-            &mut stream,
-            waits.start,
-            |now| began(before, turn, now),
-            &started,
-        ) {
+        match self.wait(&mut stream, waits.start, |now| began(turn, now), &started) {
             Waited::Reported(_) => FirstSubmitOutcome::Started,
             Waited::Cancelled => FirstSubmitOutcome::Indeterminate(
                 "cancelled after the first input was typed".into(),
@@ -264,10 +259,9 @@ impl FirstInput<'_> {
     }
 }
 
-fn began(before: Option<Osc7501Record>, turn: Option<u64>, now: Osc7501Record) -> bool {
+fn began(turn: Option<u64>, now: Osc7501Record) -> bool {
     now.state == Osc7501State::Working
         || matches!((turn, now.turn), (Some(old), Some(new)) if new > old)
-        || before.is_some_and(|before| now.state != before.state && now.state != Osc7501State::Idle)
 }
 
 #[cfg(test)]

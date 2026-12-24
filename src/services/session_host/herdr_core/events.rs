@@ -35,7 +35,8 @@ impl OscRawConnector for Connector {
             Some(opening) => opening,
             None => {
                 let params = json!({"terminal": self.terminal});
-                (Instant::now() + READ_WAIT, self.socket.ask(METHOD, params)?)
+                let until = Instant::now() + READ_WAIT;
+                (until, self.socket.ask(METHOD, params, until)?)
             }
         };
         let reply = lines.next(deadline.min(until));

@@ -11,8 +11,8 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedLocation, HostedOwner, HostedRecord, HostedState, LIVE, SourceRef,
-    list_local_rows_pg, retire_pg,
+    HERDR_HOST, HostedExecution, HostedLocation, HostedOwner, HostedRecord, HostedState, LIVE,
+    SourceRef, list_local_rows_pg, retire_pg,
 };
 use crate::services::claude::herdr_turn::HoldRelease;
 use crate::services::session_host::herdr_socket_rig_tests::{
@@ -296,12 +296,7 @@ fn a_retire_whose_cas_fails_keeps_the_hold_pg() {
     hold(NONCE);
     let rows = node
         .rt
-        .block_on(list_local_rows_pg(
-            &node.pool,
-            NODE,
-            &[HostKind::Herdr],
-            LIVE,
-        ))
+        .block_on(list_local_rows_pg(&node.pool, NODE, &[HERDR_HOST], LIVE))
         .unwrap();
     let HostedRecord::Known(record) = &rows[0].record else {
         panic!("{rows:?}");

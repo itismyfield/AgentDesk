@@ -3,25 +3,26 @@ use std::collections::HashMap;
 use tokio::task::block_in_place;
 
 use super::super::hosted_turn_launch::tests::Rig;
-use super::super::session_temp_path;
+use super::super::model::CreateSpec;
 use super::super::thread_host::end_switch;
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
+use crate::domain::provider::naming::build_hosted_session_name;
 use crate::services::codex::herdr_turn::restart_intent::moved_conversation;
-use crate::services::discord::runtime_store::channel_prefs::save_terminal;
+use crate::services::discord::runtime_store::channel_prefs::end_terminal_move;
 
 const PROVIDERS: [ProviderKind; 2] = [ProviderKind::Claude, ProviderKind::Codex];
 
 async fn moved(rig: &Rig, engine: &str) -> Switch {
     let conversation = Some(rig.conversation());
     let at = (Some(&rig.pool), &rig.provider, rig.channel);
-    let switch = Switch::admit(at, (engine, "1"), conversation).await;
+    let switch = Switch::admit(at, engine, conversation).await;
     let switch = switch.unwrap_or_else(|why| panic!("{why}"));
     let record = rig.record();
     let resume = moved_conversation(&record, "restart-operation".into()).unwrap();
     let host = record.location.unwrap().host;
     rig.end(HostKind::from_persisted(&host).unwrap());
-    switch.begin()(resume);
+    switch.begin()(resume).await;
     switch
 }
 
@@ -123,7 +124,7 @@ async fn a_move_that_cannot_work_is_refused_before_anything_changes() {
     let (codex, agy) = (&ProviderKind::Codex, &ProviderKind::Antigravity);
     let admit = async |pool, provider, channel, engine, kept: &str| {
         let conversation = Some(kept.to_owned());
-        let admitted = Switch::admit((pool, provider, channel), (engine, "1"), conversation);
+        let admitted = Switch::admit((pool, provider, channel), engine, conversation);
         admitted.await.err()
     };
     let (pool, kept) = (Some(&rig.pool), rig.conversation());
@@ -177,7 +178,7 @@ async fn a_move_whose_old_session_was_kept_changes_and_tells_nothing() {
     rig.answers();
     assert_eq!(rig.turn(), Ok(()));
     let at = (Some(&rig.pool), &rig.provider, rig.channel);
-    let switch = Switch::admit(at, ("hc", "1"), None).await;
+    let switch = Switch::admit(at, "hc", None).await;
     let switch = switch.unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(told(switch), None);
     assert_eq!(rig.turn(), Ok(()));
@@ -185,7 +186,7 @@ async fn a_move_whose_old_session_was_kept_changes_and_tells_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restart_restores_the_saved_choice_and_goes_on_with_an_unsaved_move() {
+async fn a_restart_restores_the_saved_choice() {
     let channel = 7_583_331;
     let rig = Rig::start(HostKind::HerdrCore, ProviderKind::Claude, channel).await;
     rig.answers();
@@ -194,20 +195,8 @@ async fn a_restart_restores_the_saved_choice_and_goes_on_with_an_unsaved_move() 
     assert_eq!(rig.turn(), Ok(()));
     let forget = || install_choices(HashMap::new());
 
-    let unsaved = sqlx::query("DELETE FROM kv_meta WHERE starts_with(key, 'channel_pref:')");
-    unsaved.execute(&rig.pool).await.unwrap();
-    forget();
-    assert_eq!(policy_host(channel), Some(HostKind::HerdrCore));
-    restore_choices(&rig.pool).await.unwrap();
-    let bound = "the daemon stopped between the bind and the save";
-    assert_eq!(switching(channel), Some(HostKind::Rex), "{bound}");
-    assert_eq!(rig.turn(), Ok(()));
-    assert_eq!(switching(channel), None);
-    let saved = terminals(&rig.pool).await.unwrap();
-    assert_eq!(saved, HashMap::from([(channel, "rex".to_owned())]));
-    assert_eq!(sessions(&rig), [vec![(false, 1)], vec![(true, 2)]]);
-
-    save_terminal(&rig.pool, channel + 1, "tmux").await.unwrap();
+    let unknown = end_terminal_move(&rig.pool, channel + 1, Some("tmux")).await;
+    unknown.unwrap();
     forget();
     restore_choices(&rig.pool).await.unwrap();
     assert_eq!(
@@ -237,14 +226,6 @@ async fn a_restart_while_the_new_core_creates_goes_on_there_and_leaves_one_sessi
         let unrestored = "only rex can tell what the last launch left";
         assert!(refused.contains(unrestored), "{provider:?}: {refused}");
 
-        let record = rig.record();
-        let marker = session_temp_path(&record.owner.logical_key, "spawn_nonce");
-        std::fs::write(&marker, "of an earlier launch").unwrap();
-        restore_choices(&rig.pool).await.unwrap();
-        let unmarked = "a launch that marked no host created nothing";
-        assert_eq!(switching(channel), None, "{unmarked}");
-
-        std::fs::write(&marker, &record.execution_nonce).unwrap();
         restore_choices(&rig.pool).await.unwrap();
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
         assert_eq!(rig.conversation(), conversation, "{provider:?}");
@@ -270,8 +251,8 @@ async fn a_live_thread_stays_on_its_core_when_its_parent_moves_and_follows_once_
     rig.answers();
     assert_eq!(rig.turn(), Ok(()));
     let at = (Some(&rig.pool), &rig.provider, parent);
-    let switch = Switch::admit(at, ("rex", "1"), None).await;
-    switch.unwrap_or_else(|why| panic!("{why}")).begin()(None);
+    let switch = Switch::admit(at, "rex", None).await;
+    switch.unwrap_or_else(|why| panic!("{why}")).begin()(None).await;
     end_switch(parent, true);
     assert_eq!(policy_host(parent), Some(HostKind::Rex));
     assert_eq!(rig.turn(), Ok(()));
@@ -367,7 +348,7 @@ async fn asking_whether_a_core_answers_opens_and_ends_nothing_there() {
     foreign.unwrap();
     rex.world().calls.clear();
     let at = (Some(&rig.pool), &rig.provider, channel);
-    let admitted = Switch::admit(at, ("rex", "1"), Some(rig.conversation())).await;
+    let admitted = Switch::admit(at, "rex", Some(rig.conversation())).await;
     assert_eq!(admitted.err(), None);
     let world = rex.world();
     let changed = |call: &String| matches!(call.as_str(), "session.create" | "session.destroy");
@@ -383,7 +364,7 @@ async fn a_session_that_opened_a_conversation_named_like_the_kept_one_is_not_mov
     let own = rig.conversation();
     rig.core(HostKind::Rex).world().sessions[0].conversation = format!("{own}-other");
     let at = (Some(&rig.pool), &rig.provider, rig.channel);
-    let refused = Switch::admit(at, ("hc", "1"), Some(own)).await.err();
+    let refused = Switch::admit(at, "hc", Some(own)).await.err();
     let refused = refused.unwrap_or_default();
     assert!(refused.contains("다른 대화를 열고 있어요"), "{refused:?}");
 }

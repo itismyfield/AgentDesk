@@ -20,14 +20,14 @@ use crate::services::claude_tui::{composer_lock, hook_bundle::statusline, readin
 use crate::services::codex_tui::signal::CodexPane;
 use crate::services::provider::ProviderKind;
 
-const INTERRUPT_WAIT: Duration = Duration::from_secs(5);
-
 pub trait HostedRun: CodexPane {
     fn nonce(&self) -> &str;
     fn rests(&self) -> bool;
     fn ended(&self) -> bool;
-    fn pin_cancel(&self) -> bool;
-    fn drop_pin(&self);
+    fn pin_cancel(&self) -> bool {
+        true
+    }
+    fn drop_pin(&self) {}
     fn interrupt(&self) -> Result<HostMutation, HostError>;
     fn enter(&self, command: &str) -> InputRun;
     #[cfg(unix)]
@@ -130,15 +130,8 @@ impl HostedRun for CoreExecution {
         self.gone()
     }
 
-    fn pin_cancel(&self) -> bool {
-        self.alive()
-    }
-
-    fn drop_pin(&self) {}
-
     fn interrupt(&self) -> Result<HostMutation, HostError> {
-        let sent = self.host().interrupt(self.session(), INTERRUPT_WAIT)?;
-        Ok(match sent {
+        Ok(match CoreExecution::interrupt(self)? {
             InterruptOutcome::Refused(why) => HostMutation::Refused(why),
             InterruptOutcome::Indeterminate(why) => HostMutation::Indeterminate(why),
             _ => HostMutation::Confirmed,

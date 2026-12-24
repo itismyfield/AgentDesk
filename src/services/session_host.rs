@@ -77,6 +77,7 @@ pub(crate) mod termination;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod traits;
+pub mod turn_switch;
 // Test seams: the Herdr internals the session-host tests reach from their upper-crate hosts.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod herdr_for_test {

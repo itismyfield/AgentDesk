@@ -434,7 +434,7 @@ fn the_recorded_execution_is_the_verified_evidence_not_the_turns_permission() {
     let _hosts = force_hosts(Some("test-node"), &[(CHANNEL, "test-node")]);
     let endpoint = launch_endpoint(crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap());
     let planned = TurnHost::Hosted(Box::new(HerdrTurnPlan {
-        host: HostKind::Herdr,
+        host: session_host::HostKind::Herdr,
         endpoint,
         row: None,
         bootstrap: false,

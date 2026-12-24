@@ -9,7 +9,6 @@ use crate::services::session_host::call_failure::CallFailure;
 use crate::services::session_host::model::{HostError, HostRefusal};
 
 pub(super) const READ_WAIT: Duration = Duration::from_secs(2);
-const WRITE_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub(super) struct CoreSocket(pub PathBuf);
@@ -39,20 +38,33 @@ impl CoreSocket {
         params: Value,
         wait: Duration,
     ) -> Result<Value, CallFailure> {
-        let mut lines = self.ask(method, params)?;
-        answered(method, lines.next(Instant::now() + wait))
+        let deadline = Instant::now() + wait;
+        let mut lines = self.ask(method, params, deadline)?;
+        answered(method, lines.next(deadline))
     }
 
-    pub(super) fn ask(&self, method: &str, params: Value) -> Result<Lines, CallFailure> {
+    pub(super) fn ask(
+        &self,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+    ) -> Result<Lines, CallFailure> {
         let not_sent = |error: std::io::Error| CallFailure::NotSent(error.to_string());
         let stream = UnixStream::connect(&self.0).map_err(not_sent)?;
-        stream
-            .set_write_timeout(Some(WRITE_WAIT))
-            .map_err(not_sent)?;
         let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-        (&stream)
-            .write_all(format!("{request}\n").as_bytes())
-            .map_err(|error| CallFailure::Unknown(error.to_string()))?;
+        let request = format!("{request}\n");
+        let mut unsent = request.as_bytes();
+        while !unsent.is_empty() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let written = stream
+                .set_write_timeout(Some(left.max(Duration::from_nanos(1_000))))
+                .and_then(|()| (&stream).write(unsent));
+            match written {
+                Ok(sent) if sent > 0 => unsent = &unsent[sent..],
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                stopped => return Err(CallFailure::Unknown(format!("{method}: {stopped:?}"))),
+            }
+        }
         Ok(Lines {
             reader: BufReader::new(stream),
             partial: Vec::new(),
@@ -88,19 +100,29 @@ impl Lines {
                 .get_ref()
                 .set_read_timeout(Some(left))
                 .map_err(transport)?;
-            match self.reader.read_until(b'\n', &mut self.partial) {
-                Ok(_) if self.partial.ends_with(b"\n") => {
-                    let line = std::mem::take(&mut self.partial);
-                    return serde_json::from_slice(&line)
-                        .map_err(|error| HostError::Protocol(error.to_string()));
+            let taken = match self.reader.fill_buf() {
+                Ok([]) => return Err(HostError::Transport("core closed the connection".into())),
+                Ok(read) => {
+                    let end = read.iter().position(|byte| *byte == b'\n');
+                    let taken = end.map_or(read.len(), |end| end + 1);
+                    self.partial.extend_from_slice(&read[..taken]);
+                    taken
                 }
-                Ok(_) => return Err(HostError::Transport("core closed the connection".into())),
                 Err(error)
                     if matches!(
                         error.kind(),
                         ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                    ) => {}
+                    ) =>
+                {
+                    continue;
+                }
                 Err(error) => return Err(transport(error)),
+            };
+            self.reader.consume(taken);
+            if self.partial.ends_with(b"\n") {
+                let line = std::mem::take(&mut self.partial);
+                return serde_json::from_slice(&line)
+                    .map_err(|error| HostError::Protocol(error.to_string()));
             }
         }
     }

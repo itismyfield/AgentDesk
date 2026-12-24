@@ -49,6 +49,14 @@ impl InteractiveSessionHost for HerdrCoreHost {
         HostCapabilities { create: true }
     }
 
+    fn answers(&self) -> Result<(), HostError> {
+        let params = json!({"labels": {OPERATION_LABEL: ""}});
+        Ok(self
+            .socket
+            .call("terminal.list", params, READ_WAIT)
+            .map(drop)?)
+    }
+
     fn create(&self, spec: &CreateSpec<'_>) -> Result<CreatedSession, CreateError> {
         let mut labels: BTreeMap<_, _> = spec
             .labels

@@ -37,6 +37,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedOwner, HostedRecord, HostedState, HostedTransitionError, bind_published_source_pg,
     load_hosted_execution_pg,
 };
+use crate::domain::host_observation::EffortResume;
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::agent_protocol::claude_record::{ClaudeKind, ClaudeRecord};
 use crate::services::agent_protocol::{
@@ -239,6 +240,9 @@ pub(crate) trait Seat: HostedPane + Sized + 'static {
     fn of(record: &HostedExecution) -> Result<Self, String>;
     fn confirmed(&self) -> bool;
     fn gone(&self) -> bool;
+    fn moved(_channel: u64) -> Option<EffortResume> {
+        None
+    }
     fn write(
         input: (&str, Option<&CancelToken>),
         to: (Attached<Self>, bool),

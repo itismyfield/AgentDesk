@@ -29,6 +29,18 @@ pub enum HerdrLaunchKind {
     Bound,
 }
 
+#[derive(Debug)]
+pub struct HerdrTurnPlan {
+    pub host: HostKind,
+    pub endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint,
+    /// `None` while the channel has no sessions row yet.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub row: Option<HostedObservation>,
+    /// The retired canary's launch its blocked writer waits for; the launch reads the old pane's
+    /// vacancy again before its Pending row.
+    pub bootstrap: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThreadLaunch {
     Hosted {
@@ -144,7 +156,7 @@ impl<'a> ThreadLaunchFacts<'a> {
                 }
                 if expected_owner(provider, self.channel, self.session_key).as_ref()
                     != Some(&record.owner)
-                    || !record.ended_on_another_host(endpoint.host)
+                    || !record.ended_on_another_host(endpoint.host.as_str())
                         && record
                             .location
                             .as_ref()
@@ -217,7 +229,7 @@ fn fresh_predecessor(row: Option<&HostedObservation>) -> bool {
 }
 
 #[cfg(unix)]
-impl crate::services::turn_host::HerdrTurnPlan {
+impl HerdrTurnPlan {
     pub fn child_fresh(&self, channel: u64) -> bool {
         fresh_predecessor(self.row.as_ref())
             && matches!(

@@ -201,19 +201,6 @@ pub struct CreateSpec<'a> {
     pub labels: &'a [(&'a str, String)],
 }
 
-impl<'a> CreateSpec<'a> {
-    pub fn lookup(host_name: &'a str, idempotency_key: &'a str) -> Self {
-        Self {
-            host_name,
-            cwd: Path::new("/"),
-            argv: &[],
-            env: &[],
-            idempotency_key,
-            labels: &[],
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatedSession {
     pub handle: String,

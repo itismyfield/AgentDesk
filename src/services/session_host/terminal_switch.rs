@@ -2,23 +2,25 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use futures::future::BoxFuture;
 use sqlx::PgPool;
 use tokio::task::spawn_blocking;
 use tokio::time::{Instant, sleep};
 
-use super::registry::{CoreExecution, core_host};
+use super::registry::{CoreExecution, core_host, hosted_kinds};
 use super::thread_host::{
     PolicyHost, begin_switch, install_choices, note_live, parent_policy, switching,
 };
 use super::thread_launch::host_of;
-use super::{CreateSpec, HostKind, HostResumeObservation};
+use super::{HostKind, HostResumeObservation};
 use crate::config::session_hosts::boot::{local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, LIVE, list_local_rows_pg, list_local_unplaced_pending_pg,
 };
 use crate::domain::host_observation::EffortResume;
-use crate::domain::provider::naming::build_hosted_session_name;
-use crate::services::discord::runtime_store::channel_prefs::terminals;
+use crate::services::discord::runtime_store::channel_prefs::{
+    TerminalMove, begin_terminal_move, terminal_moves, terminals,
+};
 use crate::services::provider::ProviderKind;
 
 const SETTLE_WAIT: Duration = Duration::from_secs(120);
@@ -30,17 +32,12 @@ pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
     let saved = terminals(pool).await?.into_iter();
     let known = |(channel, host): (u64, String)| Some((channel, HostKind::from_persisted(&host)?));
     install_choices(saved.filter_map(known).collect());
-    for (channel, host, _) in live_sessions(pool).await? {
-        let elsewhere = match parent_policy(channel) {
-            PolicyHost::Hosted { endpoint, .. } => endpoint.host != host,
-            PolicyHost::Unconfigured => true,
-            PolicyHost::Unknown(_) => false,
-        };
-        if elsewhere && host != HostKind::Herdr {
-            begin_switch(channel, host, None);
+    for (channel, moved) in terminal_moves(pool).await? {
+        if let Some(host) = HostKind::from_persisted(&moved.host) {
+            begin_switch(channel, host, moved.resume);
         }
     }
-    Ok(())
+    live_sessions(pool).await.map(drop)
 }
 
 async fn live_sessions(
@@ -49,7 +46,7 @@ async fn live_sessions(
     let Some(node) = local_node() else {
         return Ok(Vec::new());
     };
-    let hosts = [HostKind::Herdr, HostKind::HerdrCore, HostKind::Rex];
+    let hosts: Vec<_> = hosted_kinds().map(HostKind::as_str).collect();
     let mut rows = list_local_rows_pg(pool, &node, &hosts, LIVE).await?;
     rows.extend(list_local_unplaced_pending_pg(pool, &node).await?);
     let mut live = Vec::new();
@@ -68,13 +65,17 @@ async fn live_sessions(
 pub struct Switch {
     channel: u64,
     host: HostKind,
+    pool: PgPool,
+    told: Option<String>,
     begun: Arc<AtomicBool>,
 }
+
+pub type Begin = Box<dyn FnOnce(Option<EffortResume>) -> BoxFuture<'static, ()> + Send>;
 
 impl Switch {
     pub async fn admit(
         (pool, provider, channel): (Option<&PgPool>, &ProviderKind, u64),
-        (engine, id): (&str, &str),
+        engine: &str,
         conversation: Option<String>,
     ) -> Result<Self, String> {
         if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
@@ -95,37 +96,51 @@ impl Switch {
         if now.execution_node != core.execution_node {
             return Err(format!("이 채널은 {}에서 실행해요", now.execution_node));
         }
-        let live = live_sessions(pool.ok_or("저장소를 열 수 없어요")?).await?;
+        let pool = pool.ok_or("저장소를 열 수 없어요")?;
+        let live = live_sessions(pool).await?;
         let running = (live.into_iter())
             .find(|(at, _, record)| *at == channel && record.owner.provider == provider.as_str())
             .and_then(|(_, _, record)| CoreExecution::of(&record));
-        let probe = format!("probe-{id}");
         let (host, socket, engine) = (core.host, core.socket_path, engine.to_owned());
+        let provider = provider.clone();
         let looked = spawn_blocking(move || {
-            if let Some(kept) = conversation
-                && running.is_some_and(|running| tells_another(&running, &kept))
-            {
+            let told = running.map_or(Ok(None), |running| told(&running, &provider))?;
+            if told.is_some() && conversation.is_some() && told != conversation {
                 return Err("실행 중인 세션이 저장된 것과 다른 대화를 열고 있어요".into());
             }
             let core = core_host(host, &socket)?.filter(|core| core.capabilities().create);
-            let name = build_hosted_session_name(channel);
-            let answer = (core.ok_or("세션을 만들 수 없는 호스트예요")?)
-                .find_by_idempotency_key(&CreateSpec::lookup(&name, &probe));
-            (answer.map(drop)).map_err(|why| format!("{engine}이(가) 응답하지 않아요({why:?})"))
+            let answer = core.ok_or("세션을 만들 수 없는 호스트예요")?.answers();
+            answer.map_err(|why| format!("{engine}이(가) 응답하지 않아요({why:?})"))?;
+            Ok::<_, String>(told)
         });
-        looked.await.map_err(|error| error.to_string())??;
         Ok(Self {
             channel,
             host,
+            pool: pool.clone(),
+            told: looked.await.map_err(|error| error.to_string())??,
             begun: Arc::default(),
         })
     }
 
-    pub fn begin(&self) -> Box<dyn FnOnce(Option<EffortResume>) + Send> {
-        let (channel, host, begun) = (self.channel, self.host, Arc::clone(&self.begun));
+    pub fn begin(&self) -> Begin {
+        let (channel, host, pool) = (self.channel, self.host, self.pool.clone());
+        let (told, begun) = (self.told.clone(), Arc::clone(&self.begun));
         Box::new(move |resume| {
-            begin_switch(channel, host, resume);
-            begun.store(true, Ordering::Release);
+            Box::pin(async move {
+                let resume = resume.map(|resume| EffortResume {
+                    native_session: told.unwrap_or(resume.native_session),
+                    ..resume
+                });
+                let moved = TerminalMove {
+                    host: host.as_str().into(),
+                    resume: resume.clone(),
+                };
+                if let Err(error) = begin_terminal_move(&pool, channel, &moved).await {
+                    tracing::warn!(channel, error, "a restart would forget this terminal move");
+                }
+                begin_switch(channel, host, resume);
+                begun.store(true, Ordering::Release);
+            })
         })
     }
 
@@ -156,10 +171,25 @@ impl Switch {
     }
 }
 
-fn tells_another(running: &CoreExecution, kept: &str) -> bool {
-    matches!(running.host().observe_resume_command(running.session()),
-        HostResumeObservation::Available(told)
-            if !told.argv.iter().any(|word| word.contains(kept)))
+fn told(running: &CoreExecution, provider: &ProviderKind) -> Result<Option<String>, String> {
+    let HostResumeObservation::Available(told) =
+        running.host().observe_resume_command(running.session())
+    else {
+        return Ok(None);
+    };
+    let mut words = told.argv.iter().map(String::as_str);
+    let id = match provider {
+        ProviderKind::Codex => words.find(|word| *word == "resume").and(words.next()),
+        _ => words
+            .find_map(|word| match word {
+                "--resume" | "-r" => Some(None),
+                _ => word.strip_prefix("--resume=").map(Some),
+            })
+            .and_then(|joined| joined.or_else(|| words.next())),
+    };
+    let id = id.filter(|id| !id.is_empty() && !id.starts_with('-'));
+    let id = id.ok_or("실행 중인 세션이 알려 준 재개 명령을 읽을 수 없어요")?;
+    Ok(Some(id.to_owned()))
 }
 
 #[cfg(test)]

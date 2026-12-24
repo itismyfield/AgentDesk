@@ -5,7 +5,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedLookupKey, HostedObservation, HostedOwner, HostedRecord,
     HostedState, load_hosted_execution_pg,
 };
-use crate::domain::host_observation::HostKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::codex::fresh_start::writer_refusal;
@@ -13,11 +12,14 @@ use crate::services::codex_tui::canary::CANARY_TMUX;
 use crate::services::herdr_admission::{self, StopCause};
 use crate::services::herdr_launch::{HerdrLaunchEndpoint, o_bootstrap_base, o_writer_ready};
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::host_decision::{self, HoldReason};
+use crate::services::session_host::host_decision::HoldReason;
+use crate::services::session_host::registry;
 use crate::services::session_host::thread_host;
+pub use crate::services::session_host::thread_launch::HerdrTurnPlan;
 use crate::services::session_host::thread_launch::{
     HerdrLaunchKind, ThreadLaunch, ThreadLaunchFacts,
 };
+pub use crate::services::session_host::turn_switch::*;
 use crate::services::tui_prompt_dedupe::herdr_bootstrap_pin;
 
 #[derive(Debug)]
@@ -60,21 +62,9 @@ impl ExecutionMode {
     }
 }
 
-#[derive(Debug)]
-pub struct HerdrTurnPlan {
-    pub host: HostKind,
-    pub endpoint: HerdrLaunchEndpoint,
-    /// `None` while the channel has no sessions row yet.
-    #[cfg_attr(not(unix), allow(dead_code))]
-    pub row: Option<HostedObservation>,
-    /// The retired canary's launch its blocked writer waits for; the launch reads the old pane's
-    /// vacancy again before its Pending row.
-    pub bootstrap: bool,
-}
-
 impl HerdrTurnPlan {
     pub fn switched_on(&self, provider: &ProviderKind) -> bool {
-        host_decision::takes_turns(self.host, provider)
+        registry::takes_turns(self.host, provider)
     }
 
     pub fn places(&self, record: &HostedExecution) -> bool {
@@ -342,7 +332,7 @@ pub async fn session_start_is_cold(
 
 #[cfg(unix)]
 async fn herdr_session_start_is_cold(plan: &HerdrTurnPlan, owner: Option<&HostedOwner>) -> bool {
-    use crate::services::session_host::{HostRecovery, recover, registry};
+    use crate::services::session_host::{HostRecovery, recover};
 
     let record = match plan.row.as_ref().map(|row| &row.record) {
         None | Some(HostedRecord::Legacy) => return true,
@@ -563,74 +553,6 @@ where
     refusal_before_turn(pool, provider, channel_id, session_key, true, mode).await
 }
 
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static FORCED_SWITCH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-    static FORCED_CODEX_SWITCH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
-/// Whether a configured channel's turn of `provider` runs on Herdr; any other provider never does.
-pub fn herdr_turn_switched_on_for(provider: &ProviderKind) -> bool {
-    match provider {
-        ProviderKind::Claude => herdr_turn_switched_on(),
-        ProviderKind::Codex => {
-            #[cfg(any(test, feature = "test-support"))]
-            if let Some(forced) = FORCED_CODEX_SWITCH.with(std::cell::Cell::get) {
-                return forced;
-            }
-            cfg!(unix)
-                && crate::config_live_reload::current()
-                    .and_then(|config| config.runtime.herdr_codex_turn_enabled)
-                    .unwrap_or(false)
-        }
-        _ => false,
-    }
-}
-
-/// Whether a configured channel's Claude turn runs on Herdr; unset or false keeps it refused.
-pub fn herdr_turn_switched_on() -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(forced) = FORCED_SWITCH.with(std::cell::Cell::get) {
-        return forced;
-    }
-    cfg!(unix)
-        && crate::config_live_reload::current()
-            .and_then(|config| config.runtime.herdr_turn_enabled)
-            .unwrap_or(false)
-}
-
-/// Stands in for the live switch on this thread until dropped.
-#[cfg(any(test, feature = "test-support"))]
-pub struct ForcedSwitch(Option<bool>);
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn force_switch_for_test(on: Option<bool>) -> ForcedSwitch {
-    ForcedSwitch(FORCED_SWITCH.with(|cell| cell.replace(on)))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for ForcedSwitch {
-    fn drop(&mut self) {
-        FORCED_SWITCH.with(|cell| cell.set(self.0));
-    }
-}
-
-/// Stands in for the live Codex switch on this thread until dropped.
-#[cfg(any(test, feature = "test-support"))]
-pub struct ForcedCodexSwitch(Option<bool>);
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn force_codex_switch_for_test(on: Option<bool>) -> ForcedCodexSwitch {
-    ForcedCodexSwitch(FORCED_CODEX_SWITCH.with(|cell| cell.replace(on)))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for ForcedCodexSwitch {
-    fn drop(&mut self) {
-        FORCED_CODEX_SWITCH.with(|cell| cell.set(self.0));
-    }
-}
-
 async fn configured_turn(
     pool: Option<&PgPool>,
     provider: &ProviderKind,
@@ -665,9 +587,7 @@ async fn configured_plan(
     // Execution checks the provider switch before any read; observation never starts a turn.
     let kind = match provider {
         ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
-        ProviderKind::Codex
-            if !execution || host_decision::takes_turns(endpoint.host, provider) =>
-        {
+        ProviderKind::Codex if !execution || registry::takes_turns(endpoint.host, provider) => {
             RuntimeHandoffKind::CodexTui
         }
         _ => {
@@ -784,7 +704,7 @@ fn first_child_launch(
         return false;
     };
     let unsent = |record: &HostedExecution| match record.state {
-        HostedState::Pending => host_decision::finds_its_launches(endpoint.host),
+        HostedState::Pending => registry::finds_its_launches(endpoint.host),
         _ => unsent_child(record, parent).is_ok(),
     };
     let row = row
@@ -812,7 +732,7 @@ pub fn claude_missing_eligible(
         return false;
     };
     let admits: fn(u64, &str, &str) -> bool = match &record.location {
-        Some(at) if at.is_at(endpoint) || record.ended_on_another_host(endpoint.host) => {
+        Some(at) if at.is_at(endpoint) || record.ended_on_another_host(endpoint.host.as_str()) => {
             handoff::missing_writer_admits
         }
         None if record.expected.is_none() => handoff::missing_writer_admits_unplaced,
@@ -1018,7 +938,7 @@ pub async fn recheck_cold_dispatch(
                         expected_owner(provider, channel, key).as_ref() == Some(&record.owner)
                             && (record.location.is_none()
                                 || plan.places(record)
-                                || record.ended_on_another_host(plan.host))
+                                || record.ended_on_another_host(plan.host.as_str()))
                     }
                     HostedRecord::Legacy => true,
                     _ => false,

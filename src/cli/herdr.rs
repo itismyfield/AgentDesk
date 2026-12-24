@@ -187,11 +187,11 @@ mod node {
 
     use super::HerdrCommand;
     use crate::db::dispatched_sessions::hosted_execution::{
-        HostedExecution, HostedObservation, HostedRecord, HostedState, LIVE, ProcessStamp,
-        list_local_rows_pg,
+        HERDR_HOST, HostedExecution, HostedObservation, HostedRecord, HostedState, LIVE,
+        ProcessStamp, list_local_rows_pg,
     };
     use crate::services::claude::herdr_turn::{HoldRelease, input_holds, release_hold};
-    use crate::services::session_host::{HostKind, PaneProvider, PaneReading, herdr_endpoints};
+    use crate::services::session_host::{PaneProvider, PaneReading, herdr_endpoints};
 
     use crate::services::herdr_launch::retire::{RetireRefusal, Retired, Scope};
     use crate::services::session_host::registry;
@@ -270,7 +270,7 @@ mod node {
         node: &str,
         states: &[&str],
     ) -> Result<Vec<HostedObservation>, String> {
-        list_local_rows_pg(pool, node, &[HostKind::Herdr], states).await
+        list_local_rows_pg(pool, node, &[HERDR_HOST], states).await
     }
 
     fn known(row: &HostedObservation) -> Option<&HostedExecution> {

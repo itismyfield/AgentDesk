@@ -2,7 +2,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::config::session_hosts::ChannelEndpoint;
-use crate::domain::host_observation::{HostKind, hosts_sessions};
+use crate::domain::host_observation::hosts_sessions;
 
 pub const HOSTED_EXECUTION_SCHEMA: u32 = 1;
 pub const HERDR_HOST: &str = "herdr";
@@ -200,12 +200,9 @@ impl HostedExecution {
         }
     }
 
-    pub fn ended_on_another_host(&self, host: HostKind) -> bool {
+    pub fn ended_on_another_host(&self, host: &str) -> bool {
         self.state == HostedState::Retired
-            && self
-                .location
-                .as_ref()
-                .is_some_and(|at| at.host != host.as_str())
+            && self.location.as_ref().is_some_and(|at| at.host != host)
     }
 
     pub fn external(&self) -> Option<&ExternalAdoption> {

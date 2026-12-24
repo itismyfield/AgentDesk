@@ -12,7 +12,9 @@ use crate::services::tui_o::store::OStore;
 use crate::services::tui_prompt_dedupe::binding_context::{
     BindingContext, ResumeStart, execution_context,
 };
-use crate::services::tui_prompt_dedupe::binding_events::SourceId;
+use crate::services::tui_prompt_dedupe::binding_events::{
+    BindingTarget, SourceId, binding_events_since,
+};
 
 thread_local! {
     static OPERATION: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -177,13 +179,30 @@ pub fn moved_conversation(
 ) -> Result<Option<EffortResume>, String> {
     let (owner, nonce) = (&record.owner, &record.execution_nonce);
     let channel = owner.channel_id.parse().map_err(|_| "no channel")?;
-    if owner.provider != "codex" || !super::hook_logged(channel, &owner.logical_key, nonce)? {
-        return Ok(None);
-    }
-    let native_session = match live_source(channel, record) {
-        Ok((_, source)) => source.session_id,
-        Err(_) if record.state == HostedState::Retired => return Ok(None),
-        Err(unread) => return Err(unread),
+    let native_session = if owner.provider == "claude" {
+        let logged = binding_events_since(channel, 0).map_err(|error| error.to_string())?;
+        let own = logged.into_iter().rev().find(|event| {
+            event.tmux_session == owner.logical_key
+                && event.execution_nonce.as_ref() == Some(nonce)
+                && !matches!(event.new, BindingTarget::Rejected { .. })
+        });
+        match own.map(|event| event.new) {
+            Some(BindingTarget::Source(source) | BindingTarget::Resolved { source, .. })
+                if record.state != HostedState::Retired =>
+            {
+                source.session_id
+            }
+            _ => return Ok(None),
+        }
+    } else {
+        if !super::hook_logged(channel, &owner.logical_key, nonce)? {
+            return Ok(None);
+        }
+        match live_source(channel, record) {
+            Ok((_, source)) => source.session_id,
+            Err(_) if record.state == HostedState::Retired => return Ok(None),
+            Err(unread) => return Err(unread),
+        }
     };
     Ok(Some(EffortResume {
         operation,

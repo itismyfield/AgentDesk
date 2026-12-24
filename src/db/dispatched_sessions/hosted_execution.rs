@@ -13,7 +13,6 @@ use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityConflictKind, SessionIdentityKind, moved_terminal,
     open_operational_row, ordinary_legacy_row, resolve_session_row_pg,
 };
-use crate::domain::host_observation::HostKind;
 
 #[path = "hosted_execution/derive.rs"]
 pub mod derive;
@@ -345,10 +344,9 @@ pub const LIVE: &[&str] = &["pending", "bound"];
 pub async fn list_local_rows_pg(
     pool: &PgPool,
     node: &str,
-    hosts: &[HostKind],
+    hosts: &[&str],
     states: &[&str],
 ) -> Result<Vec<HostedObservation>, String> {
-    let hosts: Vec<&str> = hosts.iter().map(|host| host.as_str()).collect();
     let rows = sqlx::query(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution
          FROM sessions

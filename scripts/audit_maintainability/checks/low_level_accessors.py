@@ -21,7 +21,8 @@ HOST_POLICY_OWNED = ("src/services/session_host.rs", "src/services/session_host/
 RULES = {
     "HostKind": {"accessor": "HostKind", "owned_paths": HOST_POLICY_OWNED},
     "is_hosted": {"accessor": "is_hosted", "owned_paths": HOST_POLICY_OWNED},
-    "herdr_endpoints": {"accessor": "herdr_endpoints", "owned_paths": INVENTORY},
+    "herdr_endpoints": {"accessor": "herdr_endpoints",
+        "owned_paths": (*INVENTORY, "src/services/session_host/registry.rs")},
     "herdr_endpoint": {"accessor": "herdr_endpoint", "owned_paths": INVENTORY},
     "herdr_configured_for_tui_launch": {"accessor": "herdr_configured_for_tui_launch",
         "owned_paths": ("src/services/herdr_launch.rs", "src/services/herdr_launch/")},

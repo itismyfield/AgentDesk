@@ -39,7 +39,7 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::resume_plan;
 use crate::db::dispatched_sessions::hosted_execution::{
-    ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLocation, HostedLookup,
+    ExpectedExecution, HERDR_HOST, HostedCasOutcome, HostedExecution, HostedLocation, HostedLookup,
     HostedLookupKey, HostedObservation, HostedOwner, HostedRecord, HostedState, SourceRef,
     install_pending_pg, load_hosted_execution_pg, record_launch_evidence_pg,
     record_pane_location_pg, retire_pg,
@@ -47,7 +47,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::claude_tui::hook_output_guard::configured_claude_projects_root;
-use crate::services::session_host::{self, EvidenceGap, HostKind, ServerWitness};
+use crate::services::session_host::{self, EvidenceGap, ServerWitness};
 use crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel;
 use crate::services::tui_o::store::OStore;
 use crate::services::tui_prompt_dedupe::binding_context::{
@@ -630,7 +630,7 @@ fn child_policy(
         .map_err(HerdrLaunchError::Prepare)?;
     let has_native = launch.expected_native_session_id.is_some();
     let valid_intent = match owner.provider.as_str() {
-        "claude" => !launch.resume && has_native,
+        "claude" => has_native,
         "codex" => launch.resume == has_native,
         _ => false,
     };
@@ -643,7 +643,7 @@ fn child_policy(
 }
 
 struct Reservation<'a> {
-    host: HostKind,
+    host: &'static str,
     identity: SessionIdentityKind,
     relay: &'a RecordedRelay,
     policy: Option<String>,
@@ -665,7 +665,7 @@ pub(crate) async fn reserve_alone(
     launch: HerdrLaunch,
     prepare: Prepare<'_>,
     preparation: Option<ResumePreparation>,
-    host: HostKind,
+    host: &'static str,
 ) -> Result<Reserved, HerdrLaunchError> {
     let open = open(pool, &launch, (CHANNEL_OWNER, &None), preparation.as_ref()).await?;
     vacant(&launch, &open.observed.record).await?;
@@ -879,7 +879,7 @@ async fn launch_as(
         .await
         .map_err(HerdrLaunchError::Prepare)?;
     let mut how = Reservation {
-        host: HostKind::Herdr,
+        host: HERDR_HOST,
         identity,
         relay: &relay,
         policy: None,
@@ -1203,9 +1203,9 @@ fn herdr_incarnation(
     PreparedIncarnation::create(context).map_err(|error| format!("create binding context: {error}"))
 }
 
-fn record_host_marker(logical_key: &str, host: HostKind) -> Result<(), String> {
+fn record_host_marker(logical_key: &str, host: &str) -> Result<(), String> {
     let path = session_host::session_temp_path(logical_key, HOST_KIND_TEMP_EXT);
-    std::fs::write(&path, host.as_str()).map_err(|error| format!("{path}: {error}"))
+    std::fs::write(&path, host).map_err(|error| format!("{path}: {error}"))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1308,7 +1308,7 @@ async fn checked(
 
 fn pane_location(endpoint: &HerdrLaunchEndpoint, pane_id: String) -> HostedLocation {
     HostedLocation {
-        host: HostKind::Herdr.as_str().to_string(),
+        host: HERDR_HOST.to_string(),
         execution_node: endpoint.execution_node.clone(),
         endpoint_config_key: endpoint.config_key.clone(),
         socket_addr: endpoint.socket_addr.clone(),
@@ -1499,12 +1499,11 @@ pub(crate) fn check_child(
     owner: &HostedOwner,
     endpoint: &HerdrLaunchEndpoint,
     row: Option<&HostedRecord>,
-    fresh: bool,
     error: &str,
 ) -> Result<(), String> {
     if let Some(plan) = child {
         plan.check(owner, endpoint)?;
-        if !fresh || !plan.admits(row.unwrap_or(&HostedRecord::Legacy)) {
+        if !plan.admits(row.unwrap_or(&HostedRecord::Legacy)) {
             return Err(error.into());
         }
     }

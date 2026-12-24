@@ -23,6 +23,10 @@ pub trait InteractiveSessionHost: Send + Sync {
         HostCapabilities::default()
     }
 
+    fn answers(&self) -> Result<(), HostError> {
+        Err(HostError::Unsupported(self.kind(), "answers"))
+    }
+
     fn create(&self, _spec: &CreateSpec<'_>) -> Result<CreatedSession, CreateError> {
         Err(CreateError::Unsupported)
     }

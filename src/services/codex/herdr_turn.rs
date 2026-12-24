@@ -125,9 +125,6 @@ pub trait CodexHerdrPorts {
 }
 
 pub(crate) trait CodexSeat: Seat + CodexPane {
-    fn moved(_channel: u64) -> Option<EffortResume> {
-        None
-    }
     fn await_start(&self, _cancel: Option<&CancelToken>, _working_dir: &str) -> Result<(), String> {
         Ok(())
     }
@@ -238,7 +235,6 @@ pub(crate) fn execute_on<T: CodexSeat>(
         &turn.owner,
         &turn.endpoint,
         turn.row,
-        true,
         "child predecessor changed",
     )?;
     let runtime = runtime()?;
@@ -477,7 +473,7 @@ fn fresh_launch<T: CodexSeat>(
         let cleared = resume_plan::cleared_since_pg(turn.pool, &turn.owner, at);
         runtime.block_on(cleared).map_err(|error| error.to_string())
     };
-    let moved = <T as CodexSeat>::moved(turn.channel_id);
+    let moved = <T as Seat>::moved(turn.channel_id);
     let start =
         restart_intent::resume_of(turn, moved, || ports.effort_resume(), &cleared_since, &root)?;
     let (mut launch, fallback) = launch_of(turn, Some(root), start);
@@ -585,6 +581,16 @@ pub(crate) fn hook_logged(channel: u64, logical: &str, nonce: &str) -> Result<bo
     Ok(events.iter().any(|event| {
         event.tmux_session == logical && event.execution_nonce.as_deref() == Some(nonce)
     }))
+}
+
+pub(crate) fn prompt_logged(channel: u64, logical: &str, nonce: &str) -> Result<bool, String> {
+    if execution_source(channel, logical, nonce).is_some() {
+        return Ok(true);
+    }
+    match hook_logged(channel, logical, nonce)? {
+        false => Ok(false),
+        true => Err("codex execution logged no started source".into()),
+    }
 }
 
 /// The source execution `nonce`'s own startup/resume hook recorded, while it is the pane's

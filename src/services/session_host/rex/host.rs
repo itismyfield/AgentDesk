@@ -31,17 +31,6 @@ fn session_id(reply: &Value) -> Option<&str> {
     reply["session_id"].as_str().or(nested)
 }
 
-fn first_block(view: &Value) -> Option<&str> {
-    match view {
-        Value::Object(fields) => fields
-            .get("block_id")
-            .and_then(Value::as_str)
-            .or_else(|| fields.values().find_map(first_block)),
-        Value::Array(items) => items.iter().find_map(first_block),
-        _ => None,
-    }
-}
-
 fn text(value: &Value) -> Option<String> {
     value.as_str().map(str::to_owned)
 }
@@ -97,31 +86,16 @@ impl RexHost {
         Ok(process.map(|_| CreatedSession { handle }))
     }
 
-    fn opened_with(&self, spec: &CreateSpec<'_>) -> Result<Option<CreatedSession>, CallFailure> {
-        let label = spec.host_name;
-        let reply = self.cli.api("session.list", &json!({}), READ_WAIT)?;
-        let sessions = reply["sessions"].as_array();
-        let mut sessions = sessions
-            .ok_or_else(|| CallFailure::Unknown("session.list named no sessions".into()))?
-            .iter();
-        if sessions.all(|session| session["label"] != label) {
-            return Ok(None);
+    fn labels(&self) -> Result<Vec<Value>, CallFailure> {
+        let mut reply = self.cli.api("session.list", &json!({}), READ_WAIT)?;
+        match reply["sessions"].take() {
+            Value::Array(sessions) => {
+                Ok(sessions.into_iter().map(|it| it["label"].clone()).collect())
+            }
+            _ => Err(CallFailure::Unknown(
+                "session.list named no sessions".into(),
+            )),
         }
-        let replay = json!({"idempotency_key": spec.idempotency_key, "label": label});
-        let reply = self.cli.api("session.create", &replay, MUTATION_WAIT)?;
-        let session = session_id(&reply)
-            .ok_or_else(|| CallFailure::Unknown("session.create named no session".into()))?;
-        let own = json!({"session_id": session});
-        let view = match self.cli.api("session.view", &own, READ_WAIT) {
-            Err(CallFailure::Refused(HostRefusal::TargetMissing)) => return Ok(None),
-            view => view?,
-        };
-        if let Some(block) = first_block(&view) {
-            return self.living(session, block);
-        }
-        let empty = json!({"session_id": session, "undoable": false});
-        self.cli.api("session.destroy", &empty, MUTATION_WAIT)?;
-        Ok(None)
     }
 }
 
@@ -132,6 +106,10 @@ impl InteractiveSessionHost for RexHost {
 
     fn capabilities(&self) -> HostCapabilities {
         HostCapabilities { create: true }
+    }
+
+    fn answers(&self) -> Result<(), HostError> {
+        Ok(self.labels().map(drop)?)
     }
 
     fn create(&self, spec: &CreateSpec<'_>) -> Result<CreatedSession, CreateError> {
@@ -146,10 +124,10 @@ impl InteractiveSessionHost for RexHost {
         &self,
         spec: &CreateSpec<'_>,
     ) -> Result<Option<CreatedSession>, HostError> {
-        Ok(match spec.argv {
-            [] => self.opened_with(spec)?,
-            _ => self.open(spec)?,
-        })
+        match self.labels()?.iter().any(|label| label == spec.host_name) {
+            true => Ok(self.open(spec)?),
+            false => Ok(None),
+        }
     }
 
     fn submit_input(

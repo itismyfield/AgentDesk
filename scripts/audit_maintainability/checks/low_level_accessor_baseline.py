@@ -135,7 +135,8 @@ def baseline_growth(repo, rows, *, base_ref=None):
         def counts(sites):
             result = Counter()
             for row in sites:
-                result[(row["rule"], row["normalized_hash"])] += row["count"]
+                key = identity(row) if row["rule"] in new_rules else (row["rule"], row["normalized_hash"])
+                result[key] += row["count"]
             return result
         before, after = counts(old), counts(rows)
         return [f"approval baseline grew against PR base: {key}" for key in sorted(after) if after[key] > before[key]]

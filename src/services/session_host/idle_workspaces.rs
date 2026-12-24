@@ -4,9 +4,8 @@ use sqlx::PgPool;
 
 use super::herdr_registry;
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedRecord, HostedState, list_local_rows_pg, lock_idle_workspace_channel,
+    HERDR_HOST, HostedRecord, HostedState, list_local_rows_pg, lock_idle_workspace_channel,
 };
-use crate::domain::host_observation::HostKind;
 use crate::services::herdr_launch::workspace_marker;
 
 pub fn spawn(pool: PgPool, node: Option<String>, idle_for: Duration) {
@@ -29,13 +28,8 @@ pub fn spawn(pool: PgPool, node: Option<String>, idle_for: Duration) {
 }
 
 async fn sweep(pool: &PgPool, node: &str, root: &str, idle_for: Duration) -> Result<(), String> {
-    let rows = list_local_rows_pg(
-        pool,
-        node,
-        &[HostKind::Herdr],
-        &["pending", "bound", "retired"],
-    )
-    .await?;
+    let rows =
+        list_local_rows_pg(pool, node, &[HERDR_HOST], &["pending", "bound", "retired"]).await?;
     let channels: std::collections::BTreeSet<_> = rows
         .into_iter()
         .filter_map(|row| match row.record {

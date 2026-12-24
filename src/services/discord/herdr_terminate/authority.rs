@@ -7,7 +7,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::discord::ChannelId;
 use crate::services::provider::ProviderKind;
-use adk_runtime::services::session_host::{herdr_endpoints, registry::CoreExecution};
+use adk_runtime::services::session_host::registry;
 use sqlx::PgPool;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -95,13 +95,11 @@ pub async fn check_child_clear(
         return Err("child execution lacks exact launch evidence".into());
     }
     current(pool, row).await?;
-    if record.state == HostedState::Retired || CoreExecution::of(record).is_some() {
+    if record.state == HostedState::Retired {
         return Ok(());
     }
-    let target = herdr_endpoints()
-        .target(record)
-        .ok_or("missing child target")?;
-    tokio::task::spawn_blocking(move || target.check_child_close())
+    let checked = record.clone();
+    tokio::task::spawn_blocking(move || registry::check_child_close(&checked))
         .await
         .map_err(|error| error.to_string())??;
     current(pool, row).await

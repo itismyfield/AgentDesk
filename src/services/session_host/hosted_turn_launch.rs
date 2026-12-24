@@ -1,13 +1,16 @@
 use std::cell::RefCell;
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
+use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use tokio::runtime::Handle;
 
 use super::event_stream::{FirstInput, FirstSubmitOutcome};
-use super::hosted_run::{taken, typed, unclear};
+use super::hosted_run::{HostedRun, taken, typed, unclear};
 use super::registry::{self, CoreExecution, core_host, end_session, live_process};
+use super::session_temp_path;
 use super::thread_host::{end_switch, herdr_parent, switch_resume, switching};
 use super::thread_launch::host_of;
 use super::traits::InteractiveSessionHost;
@@ -29,8 +32,9 @@ use crate::services::claude::herdr_turn::first_input::{
 };
 use crate::services::claude::herdr_turn::{
     Attached, HerdrTurn, HerdrTurnPorts, Seat, attach, bound_source, dispatch, handoff, load,
-    prompt_recorded, retry_probe, start_logged,
+    not_held, prompt_recorded, retry_probe, start_logged,
 };
+use crate::services::claude_tui::composer_lock::with_composer_mutation_lock;
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::host_input::{
     EMPTY_COMPOSER_KEYS, HostedPane, InputRefusal, InputRun, PlanRun, StopCause, past_completion,
@@ -38,11 +42,12 @@ use crate::services::claude_tui::host_input::{
 use crate::services::claude_tui::input::{EffectPhase, PreparationHold};
 use crate::services::claude_tui::owner_input::{Lineage, first_key_held};
 use crate::services::codex::herdr_turn::{
-    self as codex_turn, CodexHerdrPorts, CodexHerdrTurn, CodexSeat, hook_logged, verified_start,
+    self as codex_turn, CodexHerdrPorts, CodexHerdrTurn, CodexSeat, hook_logged, prompt_logged,
+    verified_start,
 };
 use crate::services::codex_tui::input::{TuiInputAction, submission::plan_text};
 use crate::services::codex_tui::signal::CodexPane;
-use crate::services::discord::runtime_store::channel_prefs::save_terminal;
+use crate::services::discord::runtime_store::{atomic_write, channel_prefs::end_terminal_move};
 use crate::services::herdr_launch::{
     ChildLaunchPlan, HerdrLaunch, HerdrLaunchEndpoint, HerdrLaunchError, HerdrLaunchOutcome,
     Prepare, Reserved, ResumePreparation, Start, reserve_alone, retire::Scope, retire_own_pending,
@@ -50,6 +55,8 @@ use crate::services::herdr_launch::{
 };
 use crate::services::platform::merged_runtime_path;
 use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
+use crate::services::termination_audit::host_terminate::{CloseAuthority, RetireFailure};
+use crate::services::tmux_common::CORE_OPENING_TEMP_EXT;
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 
 pub fn claude(
@@ -65,26 +72,32 @@ pub fn claude(
     let (owner, endpoint) = (turn.owner.clone(), turn.endpoint.clone());
     let place = Place::new(turn.pool, (turn.channel_id, &owner), (kind, &endpoint))?;
     let source = |turn: &HerdrTurn<'_>, runtime: &Handle, child: Option<ChildLaunchPlan>| {
-        let launch = |turn: &HerdrTurn<'_>, child| {
-            let (child, start) = (turn.launch_child(child)?, place.starter()?);
+        let launch = |turn: &HerdrTurn<'_>, child, lineage| {
+            let (child, start) = (turn.launch_child(child)?, place.starter(turn.model)?);
             let attached = handoff::launch_on(turn, runtime, ports, child, &*start)?;
-            Ok((attached, Lineage::Created))
+            Ok((attached, lineage))
         };
         let Some(record) = place.running(turn.row)? else {
-            return launch(turn, child);
+            return launch(turn, child, Lineage::Created);
         };
-        if record.state == HostedState::Bound {
-            return Ok((bound_source(turn, ports, record)?, Lineage::Existing));
-        }
-        if place.earlier(record)?.is_none() {
+        let after = |lineage| {
             let row = place.row(record)?;
             let child = turn.plan_child(Some(&row), row.session_key())?;
             let turn = HerdrTurn {
                 row: Some(&row.record),
-                force_fresh: turn.force_fresh || child.is_some(),
                 ..turn.clone()
             };
-            return launch(&turn, child);
+            launch(&turn, child, lineage)
+        };
+        if record.state == HostedState::Bound {
+            if !place.retired_for_model(turn, ports, record)? {
+                return Ok((bound_source(turn, ports, record)?, Lineage::Existing));
+            }
+            let previous_nonce = record.execution_nonce.clone();
+            return after(Lineage::Replaced { previous_nonce });
+        }
+        if place.earlier(record)?.is_none() {
+            return after(Lineage::Created);
         }
         let nonce = record.execution_nonce.clone();
         let session = execution_context("claude", &nonce)?
@@ -137,7 +150,7 @@ pub fn codex(
         place.retire(record)?;
         Ok(false)
     };
-    let launcher = || place.starter();
+    let launcher = || place.starter(None);
     let ran =
         codex_turn::execute_on::<CoreExecution>(turn, child, ports, sender, &launcher, &pending);
     place.settle();
@@ -152,6 +165,28 @@ struct Place<'a> {
     kind: HostKind,
     endpoint: &'a HerdrLaunchEndpoint,
     runtime: Handle,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Opening {
+    nonce: String,
+    cwd: PathBuf,
+    argv: Vec<String>,
+    env: Vec<(String, String)>,
+    model: Option<String>,
+}
+
+impl Opening {
+    fn spec<'s>(&'s self, name: &'s str, labels: &'s [(&'s str, String)]) -> CreateSpec<'s> {
+        CreateSpec {
+            host_name: name,
+            cwd: &self.cwd,
+            argv: &self.argv,
+            env: &self.env,
+            idempotency_key: &self.nonce,
+            labels,
+        }
+    }
 }
 
 enum Made {
@@ -220,16 +255,60 @@ impl<'a> Place<'a> {
         at.is_some_and(|at| *at == self.location(at.pane_id.clone()))
     }
 
-    fn starter(&self) -> Result<Box<Start<'a>>, String> {
-        let (place, host) = (self.clone(), self.host()?);
+    fn starter(&self, model: Option<&str>) -> Result<Box<Start<'a>>, String> {
+        let (place, host, model) = (self.clone(), self.host()?, model.map(str::to_owned));
         Ok(Box::new(move |launch, prepare, resume| {
-            place.create(host.as_ref(), launch, prepare, resume)
+            place.create((host.as_ref(), &model), launch, prepare, resume)
         }))
+    }
+
+    fn opening_path(&self) -> PathBuf {
+        session_temp_path(&self.owner.logical_key, CORE_OPENING_TEMP_EXT).into()
+    }
+
+    fn opening(&self, nonce: &str) -> Result<Option<Opening>, String> {
+        let text = match std::fs::read_to_string(self.opening_path()) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            text => text.map_err(|error| error.to_string())?,
+        };
+        let kept: Opening = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+        Ok(Some(kept).filter(|kept| kept.nonce == nonce))
+    }
+
+    fn retired_for_model(
+        &self,
+        turn: &HerdrTurn<'_>,
+        ports: &dyn HerdrTurnPorts,
+        record: &HostedExecution,
+    ) -> Result<bool, String> {
+        let nonce = &record.execution_nonce;
+        let same = |kept: Opening| kept.model.as_deref() == turn.model;
+        if self.opening(nonce)?.is_none_or(same) {
+            return Ok(false);
+        }
+        with_composer_mutation_lock(&self.owner.logical_key, || {
+            let core = <CoreExecution as Seat>::of(record)?;
+            if !core.rests() || cancel_requested(turn.cancel.as_deref()) {
+                return Ok(false);
+            }
+            not_held(nonce)?;
+            let row = self.row(record)?;
+            let retire = ports.owner_port().retire_bound;
+            let retired = retire(self.pool, &row, CloseAuthority::Operator);
+            match self.runtime.block_on(retired) {
+                Ok(()) => Ok(true),
+                Err(
+                    RetireFailure::Refused(why)
+                    | RetireFailure::Unconfirmed(why)
+                    | RetireFailure::Ended(why),
+                ) => Err(why),
+            }
+        })
     }
 
     fn create(
         &self,
-        host: &dyn InteractiveSessionHost,
+        (host, model): (&dyn InteractiveSessionHost, &Option<String>),
         launch: HerdrLaunch,
         prepare: Prepare<'_>,
         resume: Option<ResumePreparation>,
@@ -245,21 +324,22 @@ impl<'a> Place<'a> {
         let labels: Vec<_> = (labels.into_iter())
             .filter_map(|(name, value)| Some((name, value?)))
             .collect();
-        let reserved = reserve_alone(self.pool, launch, prepare, resume, self.kind);
+        let reserved = reserve_alone(self.pool, launch, prepare, resume, self.kind.as_str());
         let reserved = self.runtime.block_on(reserved)?;
         let nonce = reserved.in_flight.nonce().to_owned();
         let program = format!("exec {}", reserved.command.command);
         let path = merged_runtime_path().map(|path| ("PATH".to_owned(), path));
-        let spec = CreateSpec {
-            host_name: &self.endpoint.herdr_session,
-            cwd: &reserved.command.cwd,
-            argv: &["/bin/sh".into(), "-c".into(), program],
-            env: path.as_slice(),
-            idempotency_key: &nonce,
-            labels: &labels,
+        let opening = Opening {
+            nonce: nonce.clone(),
+            cwd: reserved.command.cwd.clone(),
+            argv: vec!["/bin/sh".into(), "-c".into(), program],
+            env: path.into_iter().collect(),
+            model: model.clone(),
         };
-        let made = match reserved.checked.begin_effect() {
-            Ok(_permit) => make(host, &spec),
+        let kept = serde_json::to_string(&opening).map_err(|error| error.to_string());
+        let kept = kept.and_then(|kept| atomic_write(&self.opening_path(), &kept));
+        let made = match kept.and_then(|()| reserved.checked.begin_effect()) {
+            Ok(_permit) => make(host, &opening.spec(&self.endpoint.herdr_session, &labels)),
             Err(why) => Made::Nothing(why),
         };
         let unclear = |detail: String| {
@@ -324,9 +404,13 @@ impl<'a> Place<'a> {
         if launch_in_flight(nonce) {
             return Err(format!("launch {nonce} is still being created"));
         }
-        let sought = CreateSpec::lookup(&self.endpoint.herdr_session, nonce);
         let host = self.host()?;
-        let found = host.find_by_idempotency_key(&sought);
+        let found = match self.opening(nonce)? {
+            Some(kept) => {
+                host.find_by_idempotency_key(&kept.spec(&self.endpoint.herdr_session, &[]))
+            }
+            None => Ok(None),
+        };
         if let Some(found) = found.map_err(|error| format!("launch {nonce}: {error:?}"))? {
             let session = HostSessionRef {
                 kind: self.kind,
@@ -384,19 +468,26 @@ impl<'a> Place<'a> {
         if switching(self.channel) != Some(self.kind) {
             return;
         }
-        match state {
-            HostedState::Retired => end_switch(self.channel, false),
-            HostedState::Bound if self.holds(record) => {
-                let saved = save_terminal(self.pool, self.channel, self.kind.as_str());
-                match self.runtime.block_on(saved) {
-                    Ok(()) => end_switch(self.channel, true),
-                    Err(error) => {
-                        tracing::warn!(channel = self.channel, error, "terminal choice not saved");
-                    }
-                }
+        let committed = match state {
+            HostedState::Retired => false,
+            HostedState::Bound if self.holds(record) && self.carried(record) => true,
+            HostedState::Bound | HostedState::Pending => return,
+        };
+        let saved = committed.then_some(self.kind.as_str());
+        let ended = end_terminal_move(self.pool, self.channel, saved);
+        match self.runtime.block_on(ended) {
+            Ok(()) => end_switch(self.channel, committed),
+            Err(error) => {
+                tracing::warn!(channel = self.channel, error, "terminal choice not saved");
             }
-            HostedState::Bound | HostedState::Pending => {}
         }
+    }
+
+    fn carried(&self, record: &HostedExecution) -> bool {
+        switch_resume(self.channel).is_none_or(|moved| {
+            execution_context(&self.owner.provider, &record.execution_nonce)
+                .is_ok_and(|now| now.expected_native_session_id == Some(moved.native_session))
+        })
     }
 }
 
@@ -431,6 +522,10 @@ impl Seat for CoreExecution {
 
     fn gone(&self) -> bool {
         self.gone()
+    }
+
+    fn moved(channel: u64) -> Option<EffortResume> {
+        switch_resume(channel)
     }
 
     fn write(
@@ -480,10 +575,6 @@ impl Seat for CoreExecution {
 }
 
 impl CodexSeat for CoreExecution {
-    fn moved(channel: u64) -> Option<EffortResume> {
-        switch_resume(channel)
-    }
-
     fn type_in(
         &self,
         (logical, channel, nonce): (&str, u64, &str),
@@ -494,7 +585,7 @@ impl CodexSeat for CoreExecution {
         let text = plan_text(plan);
         let prompt = past_completion(&text);
         let run = if first {
-            let recorded = || hook_logged(channel, logical, nonce);
+            let recorded = || prompt_logged(channel, logical, nonce);
             first_prompt(self, cancel, &recorded, &prompt).unwrap_or_else(|why| {
                 tracing::warn!(logical, why, "the first input was not delivered");
                 InputRun::Refused(InputRefusal::Unknown)

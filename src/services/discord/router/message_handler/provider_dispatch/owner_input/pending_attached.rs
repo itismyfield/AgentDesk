@@ -17,9 +17,7 @@ pub(in crate::services::discord::router::message_handler::provider_dispatch) fn 
         }
         (Lineage::Existing, Lineage::Replaced { previous_nonce }) => {
             let previous = &attempt["target"];
-            attempt["provider"] == "codex"
-                && owns
-                && previous["host"].is_string()
+            owns && previous["host"].is_string()
                 && previous["host"] == target["host"]
                 && previous["owner"] == target["owner"]
                 && previous["root"].is_string()
