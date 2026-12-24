@@ -199,13 +199,17 @@ mod dashboard_relay_tests {
         socket
     }
 
-    async fn next(socket: &mut Socket) -> Value {
-        loop {
-            let frame = await_within(socket.next(), WAIT_CAP).await.unwrap();
-            if let tungstenite::Message::Text(text) = frame.unwrap() {
-                return serde_json::from_str(&text).unwrap();
+    #[track_caller]
+    fn next(socket: &mut Socket) -> impl Future<Output = Value> {
+        let event = async move {
+            loop {
+                let frame = socket.next().await.unwrap().unwrap();
+                if let tungstenite::Message::Text(text) = frame {
+                    return serde_json::from_str(&text).unwrap();
+                }
             }
-        }
+        };
+        await_within(event, WAIT_CAP)
     }
 
     async fn assert_resync(socket: &mut Socket, reason: &str) {
