@@ -179,10 +179,10 @@ PR마다 새 파일 하나(`<이슈>-<slug>.toml`)로 적는다. 효력은 base�
 기록하고, 이후 미분류 편입의 이전 매핑은 이 갱신을 담은 commit으로 고정한다.
 
 `services::tmux_common` 본체와 `host_marker`·`session_markers`는 adapter다.
-본체는 pane capture(`src/services/tmux_common.rs:539`), lazy 디렉터리 보장(:1061),
-source authority 아래 파일 정리(:1183), JSONL 기록(:1315)을 실행한다.
-`claude_footer`는 문자열과 task count만 판독하므로 foundation override를 함께 둔다.
-두 규칙으로 논리 모듈 4개를 분류하고, `services`의 상위 미분류 규칙은 유지한다.
+본체는 source authority 아래 파일 정리(`cleanup_session_temp_files_under_source_authority`)와
+채널 기록 파일의 쓰기·읽기(`write_tmux_channel_binding`, `read_tmux_channel_binding`)를 실행한다.
+이 규칙으로 논리 모듈 3개를 분류하고, `services`의 상위 미분류 규칙은 유지한다.
+편입 당시 foundation override였던 `claude_footer`(footer 문자열 판독)는 #8081이 Claude 화면 판독과 함께 삭제했다.
 같은 source에서 K commit의 매핑을 이전 매핑으로 고정해 `--admit-classification`으로
 기록한다. 새 역방향 편입은 0 ID·0회이며 기존 역방향 130 ID·316회 한도는 유지한다.
 

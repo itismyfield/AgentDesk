@@ -50,7 +50,6 @@ input-single-path/HerdrBusyReobserveRestartNonce.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveRestartNoticeCrash.cfg	HerdrBusyReobserve	RHNoCrashReplay	-
 input-single-path/HerdrBusyReobserveRestartOldReply.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveRestartOldSnapshot.cfg	HerdrBusyReobserve	-	-
-input-single-path/HerdrBusyReobserveRestartPaneUnreadable.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveRestartPending.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveRestartPrompt.cfg	HerdrBusyReobserve	-	-
 input-single-path/HerdrBusyReobserveRestartRace.cfg	HerdrBusyReobserve	-	-

@@ -92,20 +92,6 @@ fn local_control_first_start_and_restored_idle_require_no_busy_or_draft_chrome()
     assert!(!r.ready());
     assert!(!control_ready(&r.session, Some("another-execution")));
     assert!(control_ready(&r.session, Some(&r.ctx.execution_nonce)));
-
-    let border = "─".repeat(20);
-    let capture =
-        format!("{border}\n❯\u{a0}\n{border}\n  ⏵⏵ bypass permissions\n  on (shift+tab to cycle)");
-    assert!(control_composer_clear(&capture));
-    assert!(!control_composer_clear(
-        &capture.replace("❯\u{a0}", "❯ draft")
-    ));
-    assert!(!control_composer_clear(&format!(
-        "{capture}\n  Enter to confirm · Esc to cancel"
-    )));
-    assert!(control_composer_clear(
-        &capture.replace("❯\u{a0}", "❯\u{a0}\x1b[2mTry a question\x1b[0m")
-    ));
     r.append(json!({"type":"user","timestamp":Utc::now(),
         "message":{"role":"user","content":"still working"}}));
     assert!(!control_ready(&r.session, Some(&r.ctx.execution_nonce)));
