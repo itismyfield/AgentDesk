@@ -1209,6 +1209,77 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unanswered_approval_repost_once_pg() {
+        for case in ["silent", "fresh", "answered", "closed", "answered_late"] {
+            let rig = Rig::new().await;
+            let id = rig.ask().await;
+            rig.sweep().await;
+            if case != "fresh" {
+                sqlx::query(
+                    "UPDATE decision_publications SET started_at = NOW() - INTERVAL '2 hours'",
+                )
+                .execute(&rig.pool)
+                .await
+                .unwrap();
+            }
+            match case {
+                "answered" => {
+                    rig.says(OWNER, "조금 더 생각해 볼게요");
+                }
+                "closed" => {
+                    let owner = (id, CAPABILITY);
+                    assert!(followup::close(&rig.pool, owner, "끝냄").await.unwrap());
+                }
+                _ => {}
+            }
+            rig.sweep().await;
+            rig.sweep().await;
+            let staged: (i64, i64) = sqlx::query_as(
+                "SELECT COUNT(*), COUNT(o.id) FROM decision_followups f
+                 LEFT JOIN message_outbox o ON o.id = f.outbox_id
+                 WHERE f.request_id = $1 AND f.idempotency_key = 'unanswered-1'",
+            )
+            .bind(id)
+            .fetch_one(&rig.pool)
+            .await
+            .unwrap();
+            let expected = i64::from(matches!(case, "silent" | "answered_late"));
+            assert_eq!(staged, (expected, expected), "{case}");
+            if case == "answered_late" {
+                rig.says(OWNER, "진행");
+                rig.sweep().await;
+            }
+            if expected == 1 {
+                let inputs = store::pending(&rig.pool, id).await.unwrap().len();
+                assert_eq!(inputs, usize::from(case == "answered_late"), "{case}");
+                let before = rig.mock.lock().unwrap().messages.len();
+                let sent = rig.drain().await;
+                let posted = rig.mock.lock().unwrap().messages.len() - before;
+                let answer = match case {
+                    "silent" => ("200 OK", 1),
+                    _ => ("422 Unprocessable Entity", 0),
+                };
+                assert_eq!((sent[0].0.as_str(), posted), answer, "{case}: {sent:?}");
+            }
+            if case == "silent" {
+                let refused = sqlx::query(
+                    "INSERT INTO decision_followups (followup_id, request_id, kind,
+                         idempotency_key, body_sha256, outbox_id)
+                     VALUES ($1, $2, 'repost', 'unanswered-1', '', 0)",
+                )
+                .bind(Uuid::new_v4())
+                .bind(id)
+                .execute(&rig.pool)
+                .await
+                .unwrap_err();
+                let code = refused.as_database_error().and_then(|error| error.code());
+                assert_eq!(code.as_deref(), Some("23514"));
+            }
+            rig.close().await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn decision_close_ends_every_unsent_input_and_a_lost_followup_is_never_reposted_pg() {
         use AttemptState::{Closing, Failed, MayHaveSent, NormalWait, Resolving};
         let rig = Rig::new().await;

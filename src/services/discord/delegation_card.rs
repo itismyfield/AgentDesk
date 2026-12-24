@@ -69,14 +69,25 @@ pub(super) async fn component(
     let reply = if let Some((click, origin)) = delegation {
         let bot_owner = data.shared.settings.read().await.owner_user_id;
         let config = crate::config::snapshot();
-        let actor = Actor::for_card_click(
-            config.as_deref(),
-            bot_owner,
-            component.user.id.get(),
-            component.channel_id,
-        );
-        match origin.resolve(data.shared.pg_pool.as_ref()).await {
-            Ok(origin) => click_reply(&Loopback(&data.shared), click, &origin, &actor).await,
+        let parent =
+            super::session_runtime::checked_thread_parent(&ctx.http, component.channel_id).await;
+        let resolved = match parent {
+            Ok(parent) => {
+                (origin.resolve(data.shared.pg_pool.as_ref()).await).map(|origin| (origin, parent))
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        match resolved {
+            Ok((origin, parent)) => {
+                let actor = Actor::for_card_click(
+                    config.as_deref(),
+                    bot_owner,
+                    component.user.id.get(),
+                    component.channel_id,
+                    parent,
+                );
+                click_reply(&Loopback(&data.shared), click, &origin, &actor).await
+            }
             Err(error) => ["위임 카드를 읽지 못했습니다: ", &error].concat(),
         }
     } else {

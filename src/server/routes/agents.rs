@@ -786,12 +786,18 @@ pub async fn agent_handoff(
     use crate::services::agents::delegation::{
         DelegationTerms, HandoffOrigin, forget_next_check, handoff_origin, keep_accept_card,
         require_superseded_stopped,
+        thread_worker::{refuse_worker_delegation, runs_in_own_thread},
     };
+    use crate::services::discord::agent_handoff::thread_worker::{
+        ThreadWorkerHandoff, start_thread_worker,
+    };
+    let delegates = body.delegation == Some(true);
+    let own_thread = runs_in_own_thread(delegates, &body.from_agent_id, &to_agent_id);
     let delegation_error =
         |status, error: &str| (status, Json(json!({"ok": false, "error": error})));
     let supersedes = body.supersedes_origin_id.as_deref();
     let terms = DelegationTerms::from_request(
-        body.delegation == Some(true),
+        delegates,
         &body.from_agent_id,
         body.report_by,
         body.next_check_at.as_deref(),
@@ -814,17 +820,42 @@ pub async fn agent_handoff(
     };
     let reply_to = match body.requester_channel_id.as_deref().map(str::trim) {
         None => None,
-        Some(_) if body.delegation != Some(true) => {
+        Some(_) if !delegates => {
             return delegation_error(StatusCode::BAD_REQUEST, "delegation_required");
         }
         Some(raw) => {
             let from = body.from_agent_id.trim();
             let resolve = super::agents_turn_target::resolve_agent_turn_target;
             match resolve(pool, Some(registry), from, None, Some(raw)).await {
-                Ok(target) => Some((target.channel_id, target.provider)),
+                Ok(target) => Some((
+                    target.logical_channel(),
+                    (target.channel_id, target.provider),
+                )),
                 Err(refused) => return refused,
             }
         }
+    };
+    let (requester_parent, reply_to) = reply_to.unzip();
+    if delegates
+        && let Err((status, error)) = refuse_worker_delegation(
+            pool,
+            &body.from_agent_id,
+            reply_to.as_ref().map(|(channel, _)| *channel),
+            body.parent_turn_id.as_deref(),
+        )
+        .await
+    {
+        super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "handoff", error);
+        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
+        return delegation_error(status, error);
+    }
+    static WORKER_STARTS: std::sync::LazyLock<super::receipt::KeyedLocks> =
+        std::sync::LazyLock::new(super::receipt::KeyedLocks::default);
+    let _worker_guard = match body.origin_id.as_deref().map(str::trim) {
+        Some(origin) if own_thread && !origin.is_empty() => {
+            Some(WORKER_STARTS.lock_for(origin).lock_owned().await)
+        }
+        _ => None,
     };
     let metadata = match body.interrupt_policy {
         Some(policy) => match policy.place(body.metadata) {
@@ -847,7 +878,7 @@ pub async fn agent_handoff(
         pool,
         &body.from_agent_id,
         &to_agent_id,
-        body.delegation == Some(true),
+        delegates,
         body.origin_id.as_deref(),
         metadata,
         reply_to,
@@ -870,21 +901,41 @@ pub async fn agent_handoff(
         body.parent_turn_id.as_deref(),
     )
     .await;
-    let started = crate::services::discord::agent_handoff::start_agent_handoff_turn(
-        registry,
-        pool,
-        &body.from_agent_id,
-        &to_agent_id,
-        &prompt,
-        channel_kind,
-        body.prefix.unwrap_or(true),
-        body.expect_reply,
-        body.source,
-        metadata,
-        &terms.with_parent(parent_turn_id.as_deref()),
-        route.as_mut(),
-    )
-    .await;
+    let terms = terms.with_parent(parent_turn_id.as_deref());
+    let prefix = body.prefix.unwrap_or(true);
+    let started = match &delegation {
+        Some(delegation) if own_thread => {
+            let handoff = ThreadWorkerHandoff {
+                agent_id: &to_agent_id,
+                prompt: &prompt,
+                prefix,
+                expect_reply: body.expect_reply,
+                source: body.source,
+                metadata,
+                terms,
+                delegation,
+                parent: requester_parent.unwrap_or(delegation.origin.requester_channel),
+            };
+            Box::pin(start_thread_worker(registry, pool, handoff, route.take())).await
+        }
+        _ => {
+            crate::services::discord::agent_handoff::start_agent_handoff_turn(
+                registry,
+                pool,
+                &body.from_agent_id,
+                &to_agent_id,
+                &prompt,
+                channel_kind,
+                prefix,
+                body.expect_reply,
+                body.source,
+                metadata,
+                &terms,
+                route.as_mut(),
+            )
+            .await
+        }
+    };
     let never_started = (started.as_ref().err())
         .is_some_and(|error| error.status() != StatusCode::SERVICE_UNAVAILABLE);
     if let (true, None, Some(delegation)) = (never_started, &route, &delegation)

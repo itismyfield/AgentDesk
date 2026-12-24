@@ -22,6 +22,8 @@ use crate::domain::outbound::outbox::OutboxMessage;
 use crate::services::channel_roles::config_projection::find_channel_binding;
 use crate::services::provider::ProviderKind;
 
+pub mod thread_worker;
+
 const NONCE_LEN: usize = 16;
 /// Discord rejects a component whose custom_id is longer.
 const CUSTOM_ID_MAX: usize = 100;
@@ -77,6 +79,8 @@ pub struct DelegationTerms {
     pub report_by: ReportBy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_check_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_parent: Option<u64>,
 }
 
 impl DelegationTerms {
@@ -109,6 +113,7 @@ impl DelegationTerms {
             requester_agent: Some(requester_agent.trim().to_string()),
             report_by: report_by.unwrap_or_default(),
             next_check_at_ms,
+            thread_parent: None,
         })
     }
 
@@ -368,6 +373,11 @@ impl DelegationOrigin {
         format!("{ORIGIN_PREFIX}{channel}:{nonce}:{}", self.worker_agent)
     }
 
+    fn reference(&self) -> String {
+        let caller_id = self.caller_id.as_deref();
+        caller_id.map_or_else(|| self.id(), receipt_reference)
+    }
+
     pub fn card_id_text(&self) -> String {
         self.id().replace('`', "＇").replace(['\r', '\n'], " ")
     }
@@ -547,6 +557,16 @@ pub async fn handoff_origin(
     })
 }
 
+fn target_entity(metadata: Option<&Value>, routed: bool) -> Option<String> {
+    metadata_receipt_origins(metadata).find(|origin| {
+        if routed {
+            is_receipt_reference(origin)
+        } else {
+            DelegationOrigin::parse(origin).is_some()
+        }
+    })
+}
+
 /// Records the start channel for a delegation. A caller route and its target commit together.
 pub async fn record_target(
     pool: &PgPool,
@@ -555,14 +575,7 @@ pub async fn record_target(
     terms: &DelegationTerms,
     route: Option<&mut Transaction<'_, Postgres>>,
 ) -> Result<(), String> {
-    let origin = metadata_receipt_origins(metadata).find(|origin| {
-        if route.is_some() {
-            is_receipt_reference(origin)
-        } else {
-            DelegationOrigin::parse(origin).is_some()
-        }
-    });
-    let Some(origin) = origin else {
+    let Some(origin) = target_entity(metadata, route.is_some()) else {
         return Ok(());
     };
     let insert = sqlx::query(
@@ -608,7 +621,7 @@ pub async fn forget_next_check(pool: &PgPool, origin: &DelegationOrigin) -> Resu
           WHERE entity_type = $1 AND entity_id = $2 AND detail ? 'next_check_at_ms'",
     )
     .bind(TARGET_AUDIT_TYPE)
-    .bind(origin.id())
+    .bind(origin.reference())
     .execute(pool)
     .await
     .map(|_| ())
@@ -627,11 +640,7 @@ impl Click {
             Self::Status => STATUS_TAG,
             Self::Stop => "dlg-stop",
         };
-        let id = origin
-            .caller_id
-            .as_deref()
-            .map_or_else(|| origin.id(), receipt_reference);
-        format!("{tag}|{id}")
+        format!("{tag}|{}", origin.reference())
     }
 }
 
@@ -688,19 +697,19 @@ pub struct Actor {
 }
 
 impl Actor {
-    /// Resolves the owner from the exact channel where the interaction occurred.
     pub fn for_card_click(
         config: Option<&Config>,
         bot_owner: Option<u64>,
         user: u64,
         channel: ChannelId,
+        thread_parent: Option<ChannelId>,
     ) -> Self {
-        let owner = config
-            .and_then(|config| find_channel_binding(config, channel, None))
-            .and_then(|(_, _, binding)| match binding {
-                AgentChannel::Detailed(binding) => binding.owner_id,
-                AgentChannel::Legacy(_) => None,
-            })
+        let bound_owner = |channel| match find_channel_binding(config?, channel, None)?.2 {
+            AgentChannel::Detailed(binding) => binding.owner_id,
+            AgentChannel::Legacy(_) => None,
+        };
+        let owner = bound_owner(channel)
+            .or_else(|| thread_parent.and_then(bound_owner))
             .or(bot_owner);
         Self {
             owner,
