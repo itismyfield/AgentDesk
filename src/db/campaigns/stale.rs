@@ -205,19 +205,20 @@ fn decision_holds(campaign: &Campaign) -> Vec<DecisionHold> {
         .collect()
 }
 
-pub(super) async fn store_decision_deadlines(
-    tx: &mut Transaction<'_, Postgres>,
-    campaign: &Campaign,
-) -> Result<(), sqlx::Error> {
-    let holds = decision_holds(campaign);
-    if holds.is_empty() {
-        return Ok(());
-    }
-    let requests: Vec<_> = holds.iter().map(|hold| hold.request).collect();
-    let bindings: Vec<_> = holds.iter().map(|hold| &hold.binding).collect();
-    let deadlines: Vec<_> = holds.iter().map(|hold| hold.due_at).collect();
-    sqlx::query(
-        "WITH dated AS (
+impl Campaign {
+    pub(super) async fn store_decision_deadlines(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<(), sqlx::Error> {
+        let holds = decision_holds(self);
+        if holds.is_empty() {
+            return Ok(());
+        }
+        let requests: Vec<_> = holds.iter().map(|hold| hold.request).collect();
+        let bindings: Vec<_> = holds.iter().map(|hold| &hold.binding).collect();
+        let deadlines: Vec<_> = holds.iter().map(|hold| hold.due_at).collect();
+        sqlx::query(
+            "WITH dated AS (
              UPDATE decision_requests r SET expires_at = k.due_at
              FROM UNNEST($1::UUID[], $2::JSONB[], $3::TIMESTAMPTZ[])
                   AS k(request_id, binding, due_at)
@@ -226,13 +227,14 @@ pub(super) async fn store_decision_deadlines(
              RETURNING r.request_id)
          UPDATE decision_publications SET moderated_at = NULL
          WHERE request_id IN (SELECT request_id FROM dated)",
-    )
-    .bind(&requests)
-    .bind(&bindings)
-    .bind(&deadlines)
-    .execute(&mut **tx)
-    .await
-    .map(drop)
+        )
+        .bind(&requests)
+        .bind(&bindings)
+        .bind(&deadlines)
+        .execute(&mut **tx)
+        .await
+        .map(drop)
+    }
 }
 
 pub async fn blocked_until(
