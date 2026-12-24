@@ -22,6 +22,7 @@ use poise::serenity_prelude::{ChannelId, MessageId};
 
 use crate::services::provider::ProviderKind;
 
+use super::grant_fence::{GrantFence, GrantGate, ShutdownChange};
 use super::{ModelPickerPendingState, QueueExitVisibleCard, SharedData, placeholder_controller};
 
 type CatchUpRetrySweep = for<'a> fn(
@@ -520,6 +521,7 @@ pub struct RestartLifecycle {
     pub recovering_channels: dashmap::DashMap<ChannelId, std::time::Instant>,
     /// Global shutdown flag — when set, watchers exit quietly via cancel path
     pub shutting_down: Arc<std::sync::atomic::AtomicBool>,
+    pub input_grants: Arc<GrantGate>,
     /// Provider-local intake tick activity; the deferred-restart poller uses
     /// it to fence admissions before consuming this provider's shutdown slot.
     pub intake_worker_lifecycle: crate::services::cluster::intake_worker::IntakeWorkerLifecycle,
@@ -710,9 +712,15 @@ impl RestartLifecycle {
         ShutdownReader(self.shutting_down.clone())
     }
 
+    pub fn grant_fence(&self) -> GrantFence {
+        GrantFence::new(self.shutting_down.clone(), self.input_grants.clone())
+    }
+
     /// Deferred-restart poller admission-fence publish (`begin_deferred_restart`).
     pub fn legacy_deferred_begin(&self) {
-        self.shutting_down.store(true, Ordering::SeqCst);
+        self.input_grants.publish(ShutdownChange::Begin, || {
+            self.shutting_down.store(true, Ordering::SeqCst);
+        });
     }
 
     /// Deferred-restart poller health-visible ack (`prepare_deferred_restart`).
@@ -731,8 +739,10 @@ impl RestartLifecycle {
         {
             waiter.withdraw();
         }
-        self.shutting_down.store(false, Ordering::SeqCst);
-        self.restart_pending.store(false, Ordering::SeqCst);
+        self.input_grants.publish(ShutdownChange::Rollback, || {
+            self.shutting_down.store(false, Ordering::SeqCst);
+            self.restart_pending.store(false, Ordering::SeqCst);
+        });
     }
 
     /// Standby promotion fence, applied to every provider runtime.
@@ -748,15 +758,18 @@ impl RestartLifecycle {
     /// Gateway lease loss self-fence: shuts down and leaves the restart
     /// request behind so launchd brings the process back.
     pub fn legacy_lease_lost(&self) {
-        self.shutting_down.store(true, Ordering::SeqCst);
-        self.restart_pending.store(true, Ordering::SeqCst);
+        self.input_grants.publish(ShutdownChange::Terminal, || {
+            self.shutting_down.store(true, Ordering::SeqCst);
+            self.restart_pending.store(true, Ordering::SeqCst);
+        });
     }
 
     /// SIGTERM handler.
     pub fn legacy_sigterm(&self) {
-        self.shutting_down.store(true, Ordering::SeqCst);
-        // Drain mode: no new queue/checkpoint mutations during shutdown.
-        self.restart_pending.store(true, Ordering::SeqCst);
+        self.input_grants.publish(ShutdownChange::Terminal, || {
+            self.shutting_down.store(true, Ordering::SeqCst);
+            self.restart_pending.store(true, Ordering::SeqCst);
+        });
     }
 }
 

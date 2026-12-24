@@ -1,5 +1,3 @@
-//! Stateful StreamJson codecs.
-
 use serde_json::Value;
 
 use crate::services::agent_protocol::StreamMessage;
@@ -13,7 +11,6 @@ pub trait StreamJsonCodec: Send {
     ) -> Result<Vec<StreamMessage>, String>;
 }
 
-/// AGY `event=init|step_update|result` codec.
 pub struct AgyCodec {
     session_id: Option<String>,
     body: String,
@@ -59,8 +56,6 @@ impl StreamJsonCodec for AgyCodec {
             .get("event")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        // AGY 1.2.x wraps payloads under the event name. Older versions emit
-        // fields at the top level. Never mix terminal fields across the two.
         let json = match envelope.get(event) {
             Some(payload) if payload.is_object() => payload,
             Some(_) => return Err(format!("AGY {event} payload must be an object")),
@@ -145,9 +140,6 @@ impl StreamJsonCodec for AgyCodec {
                         content: response.to_string(),
                     });
                 }
-                // Finalization needs both the terminal record and process exit.
-                // In particular, SUCCESS may accompany a permission denial on
-                // stderr, or precede a failing exit after partial output.
                 self.terminal = Some(Ok(()));
                 Ok(out)
             }

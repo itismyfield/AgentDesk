@@ -25,9 +25,9 @@ async fn receive(
     match store::receive(&pool, &mailbox, reply).await {
         Ok(()) => StatusCode::NO_CONTENT,
         Err(Error::Denied) => StatusCode::NOT_FOUND,
-        Err(Error::InvalidInput) => StatusCode::BAD_REQUEST,
+        Err(Error::InvalidInput | Error::Secret) => StatusCode::BAD_REQUEST,
         Err(Error::Expired) => StatusCode::GONE,
-        Err(Error::Conflict) => StatusCode::CONFLICT,
+        Err(Error::Conflict | Error::Busy) => StatusCode::CONFLICT,
         Err(Error::Storage) => StatusCode::SERVICE_UNAVAILABLE,
     }
 }

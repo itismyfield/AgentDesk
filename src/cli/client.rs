@@ -8,7 +8,6 @@ pub use transport::cmd_api;
 pub(crate) use transport::get_json_at;
 use transport::request_json;
 pub(crate) use transport::{LOCAL_POST_READ, get_local_with, post_local_with};
-#[cfg(test)]
 pub(crate) use transport::{LocalPostError, post_local};
 pub(crate) use transport::{post_full, post_json_local_at};
 mod runtime_config;
@@ -34,7 +33,7 @@ fn auth_token() -> Option<String> {
     cfg.server.auth_token.clone()
 }
 
-fn print_json(value: &Value) {
+pub(super) fn print_json(value: &Value) {
     println!("{}", serde_json::to_string_pretty(value).unwrap());
 }
 

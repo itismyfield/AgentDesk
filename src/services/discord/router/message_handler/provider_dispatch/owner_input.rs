@@ -154,6 +154,7 @@ pub(in crate::services::discord) fn owner_drive(
     let drains = pool.clone();
     let notice = runtime.clone().map(delay_notice::DelayNotice::discord);
     let notice_runtime = runtime.clone();
+    let shutdown = runtime.as_ref().map(|shared| shared.restart.grant_fence());
     let handoff: Handoff = std::sync::Arc::new(move |front| {
         let (mailbox, pool, provider, idle, runtime) = (
             busy.clone(),
@@ -358,6 +359,7 @@ pub(in crate::services::discord) fn owner_drive(
     #[cfg(any(test, feature = "test-support"))]
     let settled = owned_busy::observe_settlement(channel, settled);
     Drive {
+        shutdown,
         mailbox,
         channel,
         handoff,
