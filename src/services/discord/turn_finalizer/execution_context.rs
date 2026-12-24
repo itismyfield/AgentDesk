@@ -119,18 +119,18 @@ impl ExecutionContext {
             turn.started_at = claim.capture().confirmed_at.to_rfc3339();
             return Ok(turn);
         };
-        turn.request_owner_user_id = field(stored, "request_owner_user_id")?;
-        turn.user_text = field(stored, "user_text")?;
-        turn.session_key = field(stored, "session_key")?;
-        turn.channel_name = field(stored, "channel_name")?;
-        turn.logical_channel_id = field(stored, "logical_channel_id")?;
-        turn.thread_id = field(stored, "thread_id")?;
-        turn.thread_title = field(stored, "thread_title")?;
-        turn.worktree_path = field(stored, "worktree_path")?;
-        turn.followup_reply_context = field(stored, "followup_reply_context")?;
-        turn.started_at = field(stored, "started_at")?;
-        turn.input_origin_ids = field(stored, "input_origin_ids")?;
-        turn.tmux_session_name = field(stored, "tmux_session_name")?;
+        turn.request_owner_user_id = field(&stored, "request_owner_user_id")?;
+        turn.user_text = field(&stored, "user_text")?;
+        turn.session_key = field(&stored, "session_key")?;
+        turn.channel_name = field(&stored, "channel_name")?;
+        turn.logical_channel_id = field(&stored, "logical_channel_id")?;
+        turn.thread_id = field(&stored, "thread_id")?;
+        turn.thread_title = field(&stored, "thread_title")?;
+        turn.worktree_path = field(&stored, "worktree_path")?;
+        turn.followup_reply_context = field(&stored, "followup_reply_context")?;
+        turn.started_at = field(&stored, "started_at")?;
+        turn.input_origin_ids = field(&stored, "input_origin_ids")?;
+        turn.tmux_session_name = field(&stored, "tmux_session_name")?;
         Ok(turn)
     }
 }
