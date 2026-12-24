@@ -7,7 +7,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::services::codex_tui::rollout_index::strict_parent_session;
-use crate::services::tui_o::shadow::capture::file_identity;
+use crate::services::tui_o::shadow::capture::{file_identity, stat};
 use crate::services::tui_o::shadow::identity::{RecordFact, classify};
 use crate::services::tui_o::shadow::{MAX_READ_BYTES, ShadowProvider, SourceId};
 use crate::services::tui_prompt_dedupe::is_codex_context_record;
@@ -127,7 +127,7 @@ pub(in crate::services::tui_o::writer::late_adopt) fn read_identity(
     let shown = source.path.display();
     let wait = |error: std::io::Error| Verdict::Wait(format!("source {shown}: {error}"));
     let file = std::fs::File::open(&source.path).map_err(wait)?;
-    let meta = file.metadata().map_err(wait)?;
+    let meta = stat::file(&file).map_err(wait)?;
     if file_identity(&meta).1 != source.ino || (strict && file_identity(&meta).0 != source.dev) {
         return Err(Verdict::Refuse(format!("source {shown} was replaced")));
     }
