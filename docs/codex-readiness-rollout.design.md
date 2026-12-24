@@ -374,7 +374,7 @@ marker 정의를 바꿀 때 영향을 받는 소비자(1.6의 전수에서 "판�
 
 | 전제 | 코드 좌표 | 확정 범위 |
 |---|---|---|
-| Codex CLI 버전 | `claude_tui/hook_bundle.rs:695` `probe_codex_cli_version_with_path`, `:452` `codex_hook_capability` | [F] 0.157.1에서 SessionStart·UserPromptSubmit·Stop payload와 `turn_id` 일치를 실측. SessionStart는 첫 프롬프트와 함께 온다. 운영은 0.169.0이다(맥북·맥미니·WSL, 코디네이터 확인). [U] 0.169.0의 같은 payload. 조각 A의 첫 작업이 `tests/fixtures/hook_payload/codex-0.169.0.json` 캡처다(5절) |
+| Codex CLI 버전 | `codex/tui_session_launch.rs` `codex_herdr_launch_admissible`(버전이 아니라 `resume --help`의 우회 옵션 광고로 판정) | [F] 0.157.1에서 SessionStart·UserPromptSubmit·Stop payload와 `turn_id` 일치를 실측. SessionStart는 첫 프롬프트와 함께 온다. 운영은 0.169.0이다(맥북·맥미니·WSL, 코디네이터 확인). [U] 0.169.0의 같은 payload. 조각 A의 첫 작업이 `tests/fixtures/hook_payload/codex-0.169.0.json` 캡처다(5절) |
 | Stop 훅이 종료 증거라는 전제 | AgentDesk는 Codex Stop에 턴을 잇는 응답을 내지 않는다(`hook_server.rs:446`의 flush는 `provider == "claude"`만) | [C] AgentDesk 쪽. [U] 사용자층 `~/.codex/hooks.json`의 Stop 훅(moshi-hook, herdr)은 block하지 않는다. 판정은 "Stop 훅 뒤 같은 턴의 rollout이 더 자라면 증거 무효"로 이 전제에 기대지 않게 한다(2절). 확인: 조각 A |
 | 유휴 Codex pane은 자식 프로세스가 0개다 | `claude_tui/activity/processes.rs`(T3 이전 19행) `observe`, `ancestry`(T3 이전 53행) | [U] 리뷰가 이 호스트의 e2e pane 두 개에서 읽기만으로 확인했다(0.169.0 launcher가 `process.execve`로 native codex가 된다). `execve`가 없는 Node에서는 node가 부모로 남아 항상 `Present`가 되고 단계 4가 열리지 않는다(죽이지는 않는다). 확인: 조각 C의 probe 시험 |
 | rollout 기록 이름 | `rollout.rs:339`(`task_started`+`root_turn_id`), `:389`(`task_complete`·`turn_aborted`) | [C] 모르는 이름·이름 없는 종료는 `Unknown`으로 떨어져 대체 단계로 간다 |
