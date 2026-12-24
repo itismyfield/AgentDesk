@@ -34,18 +34,9 @@ async fn live_parent_id(
     shared: &SharedData,
     channel: ChannelId,
 ) -> Result<Option<String>, MailboxUnreachable> {
-    let Some(handle) = shared.mailbox_peek(channel) else {
+    let Some(snapshot) = shared.observed_mailbox(channel).await? else {
         return Ok(None);
     };
-    let snapshot = tokio::time::timeout(std::time::Duration::from_secs(2), handle.try_snapshot())
-        .await
-        .map_err(|_| MailboxUnreachable)??;
-    if shared
-        .mailbox_peek(channel)
-        .is_none_or(|current| !current.same_actor(&handle))
-    {
-        return Err(MailboxUnreachable);
-    }
     Ok(
         match (snapshot.cancel_token, snapshot.active_user_message_id) {
             (Some(token), Some(message))

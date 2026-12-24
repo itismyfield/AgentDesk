@@ -132,13 +132,13 @@ async fn recorded_parent(
     }
     let owned = sqlx::query_scalar::<_, bool>(
         "WITH evidence AS (
-            SELECT agent_id, channel_id FROM turns WHERE turn_id = $1
+            SELECT agent_id, COALESCE(thread_id, channel_id) AS channel_id
+              FROM turns WHERE turn_id = $1
             UNION ALL SELECT agent_id, channel_id FROM session_transcripts WHERE turn_id = $1
          )
          SELECT ($4 OR EXISTS (SELECT FROM evidence WHERE agent_id = $2
                                AND ($3::text IS NULL OR channel_id = $3)))
-            AND ($3 IS NULL OR NOT EXISTS (SELECT FROM evidence
-                          WHERE agent_id <> $2 OR channel_id <> $3))",
+            AND ($3 IS NULL OR NOT EXISTS (SELECT FROM evidence WHERE agent_id <> $2))",
     )
     .bind(id)
     .bind(requester.trim())
@@ -161,17 +161,13 @@ impl AgentTurnTarget {
         requester: &str,
         requested: Option<&str>,
     ) -> Option<String> {
-        let Some(raw) = requested.filter(|id| !id.trim().is_empty()) else {
+        let Some(id) = requested.map(str::trim).filter(|id| !id.is_empty()) else {
             return registry
                 .active_turn_id_for_requester(self.channel_id, &self.provider, self.thread.as_ref())
                 .await;
         };
-        if raw.chars().any(char::is_control) {
-            return None;
-        }
-        let id = raw.trim();
         let discord = id.starts_with("discord:");
-        if discord && discord_parent_channel(raw)? != self.channel_id {
+        if discord && discord_parent_channel(id)? != self.channel_id {
             return None;
         }
         recorded_parent(pool, requester, id, Some(self.channel_id), discord).await
