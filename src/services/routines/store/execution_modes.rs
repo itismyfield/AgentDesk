@@ -9,7 +9,7 @@ use crate::services::routines::execution_mode::{
 impl RoutineStore {
     pub(super) async fn insert_scheduled_run(
         tx: &mut Transaction<'_, Postgres>,
-        candidate: RoutineClaimCandidate,
+        candidate: ClaimedRoutineRun,
     ) -> Result<ClaimedRoutineRun> {
         let run = Self::insert_running_run(tx, candidate, false).await?;
         sqlx::query(
@@ -80,17 +80,21 @@ impl RoutineStore {
         mode.ok_or_else(|| anyhow!("routine run {run_id} not found while reading its mode"))
     }
 
-    pub async fn run_delivery_spec(
-        &self,
-        run_id: &str,
-    ) -> Result<(Option<RoutineExecutionMode>, bool)> {
+    async fn run_spec(&self, run_id: &str) -> Result<Value> {
         let spec: Option<Value> =
             sqlx::query_scalar("SELECT run_spec FROM routine_runs WHERE id = $1")
                 .bind(run_id)
                 .fetch_one(&*self.pool)
                 .await
-                .map_err(|e| anyhow!("read routine run {run_id} delivery spec: {e}"))?;
-        let spec = spec.unwrap_or_default();
+                .map_err(|e| anyhow!("read routine run {run_id} spec: {e}"))?;
+        Ok(spec.unwrap_or_default())
+    }
+
+    pub async fn run_delivery_spec(
+        &self,
+        run_id: &str,
+    ) -> Result<(Option<RoutineExecutionMode>, bool)> {
+        let spec = self.run_spec(run_id).await?;
         let mode = match &spec["execution_mode"] {
             Value::Null => None,
             raw => Some(
@@ -111,12 +115,7 @@ impl RoutineStore {
         &self,
         claimed: &ClaimedRoutineRun,
     ) -> Result<(bool, bool, bool)> {
-        let spec: Option<Value> =
-            sqlx::query_scalar("SELECT run_spec FROM routine_runs WHERE id = $1")
-                .bind(&claimed.run_id)
-                .fetch_one(&*self.pool)
-                .await?;
-        let spec = spec.unwrap_or_default();
+        let spec = self.run_spec(&claimed.run_id).await?;
         let wake = spec["wake_on_check"] == true;
         let has_deadline = !spec["expires_at"].is_null();
         if claimed.script_ref.is_empty()
