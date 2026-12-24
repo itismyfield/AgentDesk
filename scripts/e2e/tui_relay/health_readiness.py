@@ -14,8 +14,6 @@ STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)
 QUEUE_REASON = re.compile(r"provider:([a-z0-9_-]+):pending_queue_depth:([1-9][0-9]*)\Z")
 CHANNEL_NUMBER = r"[1-9][0-9]{0,19}"
 WRITER_ALARM = re.compile(rf"tui_o:([a-z][a-z0-9_]*):({CHANNEL_NUMBER})")
-RELAY_VERDICT = re.compile(
-    rf"relay_verdict_(unknown|degraded|transport_unknown|unreachable)_(?:claude|codex|antigravity)_({CHANNEL_NUMBER})")
 OUTPUT_STALL = re.compile(
     rf"o_stall:(?:o_delivery_stalled|o_drained_turn_open|o_unwitnessed):(?:claude|codex|antigravity):({CHANNEL_NUMBER})")
 
@@ -131,9 +129,6 @@ def classify_degraded_reasons(body, target_channel):
             code, channels = PREFIX, presence.get(reason, set())
         elif match := WRITER_ALARM.fullmatch(reason):
             code = "tui_o:reader_retention_stalled" if match[1] == "reader_retention_stalled" else "tui_o"
-            channels = {channel_id(match[2])}
-        elif match := RELAY_VERDICT.fullmatch(reason):
-            code = "relay_verdict_unknown" if match[1] == "unknown" else "relay_verdict"
             channels = {channel_id(match[2])}
         elif match := OUTPUT_STALL.fullmatch(reason):
             code, channels = "o_stall", {channel_id(match[1])}
