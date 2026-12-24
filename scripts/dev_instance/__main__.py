@@ -35,6 +35,7 @@ def main(argv=None):
     create.add_argument("--claude-slot", type=int, default=2, help="Linux test login slot (2 or 3)")
     create.add_argument("--codex-login", action="store_true", help="Use a dedicated Codex test login")
     create.add_argument("--codex-slot", type=int, choices=(1, 2, 3), default=1)
+    create.add_argument("--codex-cli", metavar="PATH", help="Absolute path to the native Codex executable for --codex-login")
     create.add_argument("--agy-login", action="store_true", help="Run agy from the dedicated ~/.adk/dev/agy-login home")
     inspect = commands.add_parser("validate")
     inspect.add_argument("--instance", required=True)
@@ -68,12 +69,15 @@ def main(argv=None):
         args = parser.parse_args(argv)
         base = safe_absolute(Path.home() / ".adk/dev/instances")
         if args.command == "prepare":
+            if args.codex_cli is not None and not args.codex_login:
+                raise InstanceError("--codex-cli requires --codex-login")
             profile = read_json(Path(args.profile).absolute())
             instance_id = args.instance or str(uuid.uuid4())
             result = prepare(base, instance_id, Path(args.worktree).absolute(), profile, os.environ,
                              args.api_port, args.pg_port, host_claude_login(Path.home(), args.claude_slot) if args.claude_login else None,
                              discover_agy_login(Path.home(), instance_root(base, instance_id)) if args.agy_login else None,
-                             host_codex_login(Path.home(), args.codex_slot, instance_root(base, instance_id)) if args.codex_login else None)
+                             host_codex_login(Path.home(), args.codex_slot, instance_root(base, instance_id),
+                                              args.codex_cli) if args.codex_login else None)
         elif args.command == "down":
             result = remove(base, args.instance, os.environ)
         elif args.command == "observe-agy-acp":

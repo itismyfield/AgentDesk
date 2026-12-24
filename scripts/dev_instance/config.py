@@ -265,12 +265,21 @@ def validate_codex_login(value, root):
     return dict(value)
 
 
-def host_codex_login(home, slot, root):
+def host_codex_login(home, slot, root, cli=None):
     directory = codex_slot_dir(home, slot)
     value = {'mode': 'test_slot', 'account_slot': slot, 'login_home': str(directory),
              'codex_home': str(provider_home(root, 'codex'))}
     check_codex_slot(value)
-    return validate_codex_login({**value, 'cli': discover_codex_cli(home)}, root)
+    if cli is None:
+        cli = discover_codex_cli(home)
+    else:
+        try:
+            valid = _native_codex(cli, home)
+        except (OSError, ValueError):
+            valid = False
+        if not valid:
+            raise InstanceError('Codex native executable is unavailable')
+    return validate_codex_login({**value, 'cli': str(cli)}, root)
 
 
 class BlockedAgyLogin(InstanceError):
