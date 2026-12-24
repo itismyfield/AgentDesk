@@ -244,10 +244,14 @@ impl ClaudeTools {
         }) else {
             return;
         };
-        if let Some(child) = note.task_id
-            && let Some(call) = note.tool_use_id.and_then(|span| self.calls.get_mut(&span))
-        {
-            call.associate(child);
+        let (span, child) = (note.tool_use_id.as_ref(), note.task_id.as_ref());
+        let mut owners = self.calls.iter_mut().filter(|(id, call)| {
+            let known = call.child.as_ref();
+            child.is_some()
+                && span.is_none_or(|span| span == *id)
+                && (known == child || (known.is_none() && span.is_some()))
+        });
+        if let (Some((_, call)), None) = (owners.next(), owners.next()) {
             call.record_usage((
                 note.duration_ms.and_then(|ms| ms.parse().ok()),
                 note.subagent_tokens.and_then(|tokens| tokens.parse().ok()),
