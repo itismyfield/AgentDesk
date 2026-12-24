@@ -2016,6 +2016,12 @@
         "location": "query",
         "required": false,
         "type": "integer"
+      },
+      "q": {
+        "description": "Case-insensitive literal substring of user or assistant text; blank means no filter",
+        "location": "query",
+        "required": false,
+        "type": "string"
       }
     },
     "path": "/api/agents/{id}/transcripts"
