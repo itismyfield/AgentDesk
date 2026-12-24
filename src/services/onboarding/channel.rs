@@ -9,7 +9,7 @@ use crate::error::{AppError, AppResult};
 
 use super::{
     ChannelMapping, CompleteBody, DISCORD_API_BASE, discord_list_guild_channels,
-    load_onboarding_config,
+    init::{load_onboarding_config, onboarding_config_path},
 };
 
 pub(super) fn apply_runtime_config_defaults<R>(
@@ -151,11 +151,7 @@ pub async fn validate_token(
     body: ValidateTokenBody,
 ) -> (StatusCode, Json<OnboardingValidateTokenResponse>) {
     let client = reqwest::Client::new();
-    let resp = client
-        .get("https://discord.com/api/v10/users/@me")
-        .header("Authorization", format!("Bot {}", body.token))
-        .send()
-        .await;
+    let resp = super::discord_get(&client, &body.token, "/users/@me").await;
 
     match resp {
         Ok(r) if r.status().is_success() => {
@@ -240,23 +236,19 @@ async fn load_channels(
     let client = reqwest::Client::new();
 
     // Fetch guilds
-    let guilds: Vec<serde_json::Value> = match client
-        .get(format!("{DISCORD_API_BASE}/users/@me/guilds"))
-        .header("Authorization", format!("Bot {}", token))
-        .send()
-        .await
-    {
-        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
-        _ => {
-            return Ok((
-                StatusCode::OK,
-                Json(OnboardingChannelsResponse {
-                    guilds: Vec::new(),
-                    error: Some("Failed to fetch guilds"),
-                }),
-            ));
-        }
-    };
+    let guilds: Vec<serde_json::Value> =
+        match super::discord_get(&client, &token, "/users/@me/guilds").await {
+            Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+            _ => {
+                return Ok((
+                    StatusCode::OK,
+                    Json(OnboardingChannelsResponse {
+                        guilds: Vec::new(),
+                        error: Some("Failed to fetch guilds"),
+                    }),
+                ));
+            }
+        };
 
     let mut result_guilds = Vec::new();
     for guild in &guilds {
@@ -303,7 +295,7 @@ async fn load_channels(
 pub(super) fn saved_onboarding_bot_token() -> Option<String> {
     let config = crate::config::runtime_root()
         .as_ref()
-        .and_then(|root| load_onboarding_config(root).ok());
+        .and_then(|root| load_onboarding_config(&onboarding_config_path(root)).ok());
     let (name, token) = config
         .as_ref()
         .and_then(|config| config.discord.provider_bot(false))
