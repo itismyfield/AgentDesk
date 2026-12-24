@@ -1,6 +1,3 @@
-//! Postgres insert primitives for events and snapshots, `pub(super)` so the
-//! worker can share them without touching the global runtime.
-
 use anyhow::{Result, anyhow};
 use sqlx::{PgPool, Postgres, postgres::PgArguments, query::Query};
 
@@ -40,10 +37,6 @@ pub(super) async fn insert_events_pg(pool: &PgPool, events: &[QueuedEvent]) -> R
     Ok(())
 }
 
-/// #2049 Finding 1 / Finding 5: When bulk insert rolls back the whole tx,
-/// re-attempt each row in its own short tx so good rows still land. Returns
-/// the rows that still failed (candidates for dead-letter JSONL or queue
-/// push-back).
 pub(super) async fn insert_events_pg_row_isolated(
     pool: &PgPool,
     events: &[QueuedEvent],
@@ -99,8 +92,6 @@ pub(super) async fn insert_quality_events_pg(
     Ok(())
 }
 
-/// #2049 Finding 1 / Finding 5: Row-isolated retry for `agent_quality_event`
-/// so one enum-cast failure cannot lose the whole 64-row batch.
 pub(super) async fn insert_quality_events_pg_row_isolated(
     pool: &PgPool,
     events: &[QueuedQualityEvent],

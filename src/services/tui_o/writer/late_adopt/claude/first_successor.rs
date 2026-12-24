@@ -24,10 +24,8 @@ impl Proof {
         candidate: &Candidate,
         channel: u64,
         events: &[BindingEvent],
-        sends: (u64, u64),
     ) -> Option<Self> {
-        if sends != (0, 0)
-            || candidate.child_surface().is_some()
+        if candidate.child_surface().is_some()
             || events.iter().any(|event| {
                 event.channel_id != channel || event.provider != ShadowProvider::Claude
             })
@@ -134,8 +132,7 @@ impl Proof {
         candidate: &Candidate,
         channel: u64,
         events: &[BindingEvent],
-        sends: (u64, u64),
     ) -> bool {
-        Self::read(store, candidate, channel, events, sends).as_ref() == Some(self)
+        Self::read(store, candidate, channel, events).as_ref() == Some(self)
     }
 }

@@ -16,7 +16,7 @@ pub fn recovered_reaction_cleanup(
     };
     let observed: Vec<_> = TURN_VIEW_REACTIONS
         .into_iter()
-        .filter(|&emoji| emoji != '✅' && mine(emoji))
+        .filter(|&emoji| !FINAL_INTAKE_REACTIONS.contains(&emoji) && mine(emoji))
         .collect();
     if observed.is_empty() {
         return None;

@@ -110,13 +110,14 @@ fn incomplete_judgements_are_refused() {
     let picture = json!({"id": "picture", "pass": true, "reason": "맞다"});
     let missing = findings(json!([picture]));
     assert_eq!(code(flow.settle(review, missing)), "criteria_mismatch");
-    let twice = findings(json!([picture, picture, {"id": "stable", "pass": true}]));
+    let style = json!({"id": "style", "pass": true});
+    let twice = findings(json!([picture, picture, style, {"id": "stable", "pass": true}]));
     assert_eq!(code(flow.settle(review, twice)), "criteria_mismatch");
     let words = json!({"status": "failed", "reason": "별로다"});
     assert_eq!(code(flow.settle(review, words)), "criteria_mismatch");
     let typo = json!({"status": "ok", "criterias": []});
     assert_eq!(code(flow.settle(review, typo)), "malformed");
-    let silent = findings(json!([picture, {"id": "stable", "pass": false}]));
+    let silent = findings(json!([picture, style, {"id": "stable", "pass": false}]));
     assert_eq!(code(flow.settle(review, silent)), "reason_missing");
     let one =
         json!({"status": "needs_decision", "question": "어때요?", "options": [{"label": "좋다"}]});

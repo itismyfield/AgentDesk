@@ -314,7 +314,7 @@ r2c-2 §6의 RED·GREEN 표가 정본이다. 시험 이름과 위치는 다음�
 | 19 | `src/services/discord/turn_bridge/stream_loop/content_arms.rs:339-357`, `…/turn_bridge/response_delivery.rs:116-127`, `src/services/discord/inflight/store.rs:497`, `…/turn_bridge/stream_tick/runtime.rs:222` | #8160 | 유지(9절) |
 | 20 | `src/db/turns.rs:246-285`(`consumed_origin_ids`) | 한 턴이 여러 원본을 소비한 영수증 | 유지. steering 입력의 원본을 여기 더한다 |
 | 21 | `src/services/routines/agent_executor/launch.rs:6-72`, `src/services/provider_exec.rs`의 `execute_simple_blocking_inner`, `src/config/test_instance/agy_cell.rs:42-124`, `scripts/e2e/agy_cell/E-65.yaml` | 루틴, 단순 실행, E2E 셀 | 유지(12절) |
-| 22 | `src/services/discord/turn_stop/interrupt_policy.rs (T3 이전 32행),67`, `src/services/provider/registry.rs` (`resolve_kind_runtime_path`), `src/services/provider_auth_profile.rs:212,308` | 인터럽트 계획, 바이너리, 인증 overlay | 유지. ACP 자식도 같은 overlay를 쓴다 |
+| 22 | `src/services/discord/turn_stop/interrupt_policy.rs`(삭제됨), `src/services/provider/registry.rs` (`resolve_kind_runtime_path`), `src/services/provider_auth_profile.rs:212,308` | 옛 프로세스 중단 경로, 바이너리, 인증 overlay | 옛 경로는 삭제됐다. 바이너리 해석과 ACP 자식의 인증 overlay는 유지한다 |
 
 ### 4. 입구 변환 경계
 
