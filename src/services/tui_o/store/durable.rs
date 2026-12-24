@@ -103,6 +103,11 @@ pub(super) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_with_options(path, bytes, OpenOptions::new())
 }
 
+#[cfg(windows)]
+pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace(path, bytes)
+}
+
 #[cfg(unix)]
 pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;

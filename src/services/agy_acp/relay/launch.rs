@@ -7,9 +7,8 @@ pub use recorded_turn::{
     PromptFailure, RecordedObserver, RecordedRequest, prompt_recorded, recover_prompt,
 };
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -17,11 +16,14 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
-use super::journal::{check_socket, invalid, open_private};
+use super::journal::{check_socket, create_directory, create_private, invalid, open_private};
 use super::{Controller, Header, Relay};
 use crate::services::agy_acp::Launch;
 use crate::services::agy_acp::plan::RecordedStdio;
-use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint, unset_herdr_env};
+#[cfg(unix)]
+use crate::services::herdr_launch::unset_herdr_env;
+use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint};
+#[cfg(unix)]
 use crate::services::process::reaping::CommandReapExt;
 use crate::services::session_host::ServerWitness;
 use crate::services::tui_prompt_dedupe::binding_context::{CONTEXT_ENV, context_path};
@@ -68,6 +70,17 @@ pub struct CreateView<'a> {
     pub witness: &'a ServerWitness,
 }
 
+fn lifetime_lock(base: &Path) -> io::Result<fs::File> {
+    #[cfg(unix)]
+    {
+        fs::File::open(base)
+    }
+    #[cfg(windows)]
+    {
+        open_private(&base.join(SPEC))
+    }
+}
+
 pub fn retention_status(
     base: &Path,
     protected: &std::collections::HashSet<uuid::Uuid>,
@@ -84,10 +97,81 @@ pub fn retention_status(
     {
         return Err(invalid("invalid relay retention identity"));
     }
-    let base_lock = fs::File::open(base)?;
+    let base_lock = lifetime_lock(base)?;
     let released = base_lock.try_lock().is_ok()
         && Relay::released(&spec.dir, header, protected).unwrap_or(false);
     Ok((header.destination, released))
+}
+
+#[cfg(unix)]
+fn relay_command(context: &Path, spec_path: &Path, relay_entry: &Path) -> io::Result<String> {
+    let quote = |path: &Path| crate::services::process::shell_escape(&path.to_string_lossy());
+    let environment = crate::config::test_instance::environment::relay_shell_environment()
+        .map_err(io::Error::other)?;
+    let child = format!(
+        "{} && {environment}export {CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
+        unset_herdr_env(false)
+    );
+    Ok(format!(
+        "unset {CONTEXT_ENV} {RELAY_ENV} && /bin/sh -c {} relay {} {} {}",
+        crate::services::process::shell_escape(&child),
+        quote(context),
+        quote(spec_path),
+        quote(relay_entry)
+    ))
+}
+
+#[cfg(windows)]
+const DETACH_ENV: &str = "AGENTDESK_AGY_ACP_DETACH";
+
+#[cfg(windows)]
+fn relay_command(context: &Path, spec_path: &Path, relay_entry: &Path) -> io::Result<String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let quote = |path: &Path| {
+        path.to_str()
+            .map(|s| s.replace('\'', "''"))
+            .ok_or_else(|| invalid("invalid relay path"))
+    };
+    let script = format!(
+        "$env:{CONTEXT_ENV}='{}'; $env:{RELAY_ENV}='{}'; $env:{DETACH_ENV}='1'; & '{}'; exit $LASTEXITCODE",
+        quote(context)?,
+        quote(spec_path)?,
+        quote(relay_entry)?
+    );
+    let encoded = STANDARD.encode(
+        script
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
+    Ok(format!(
+        "powershell.exe -NoProfile -NonInteractive -EncodedCommand {encoded}"
+    ))
+}
+
+#[cfg(windows)]
+fn detached_command() -> io::Result<std::process::Command> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::{
+        CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
+    };
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command
+        .creation_flags(CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS)
+        .env_remove(DETACH_ENV)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Ok(command)
+}
+
+#[cfg(windows)]
+fn run_detached() -> io::Result<()> {
+    let status = detached_command()?.status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!("relay exited with {status}")));
+    }
+    Ok(())
 }
 
 impl RelayLaunch {
@@ -110,10 +194,18 @@ impl RelayLaunch {
         let mut header = Header::new(destination, plan.execution_nonce, config_id);
         header.owner_node = Some(plan.owner.owner_node.clone());
         fs::create_dir_all(root)?;
+        #[cfg(unix)]
         let publication = fs::File::open(root.join(".."))?;
+        #[cfg(windows)]
+        let publication = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join("..").join("agy-publication.lock"))?;
         publication.lock_shared()?;
         let base = root.join(nonce);
-        fs::DirBuilder::new().mode(0o700).create(&base)?;
+        create_directory(&base)?;
         let spec_path = base.join(SPEC);
         let spec = Spec {
             header: header.clone(),
@@ -129,30 +221,11 @@ impl RelayLaunch {
                 .chain(HERDR_PANE_ENV.map(str::to_owned))
                 .collect(),
         };
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&spec_path)?;
+        let mut file = create_private(&spec_path, false)?;
         file.write_all(&serde_json::to_vec(&spec)?)?;
         file.sync_all()?;
         drop(publication);
-        let quote = |path: &Path| crate::services::process::shell_escape(&path.to_string_lossy());
-        // Herdr can inspect the child shell before it execs. Publish the binding
-        // only in the relay's exec environment, after removing the pane variables.
-        let environment = crate::config::test_instance::environment::relay_shell_environment()
-            .map_err(io::Error::other)?;
-        let child = format!(
-            "{} && {environment}export {CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
-            unset_herdr_env(false)
-        );
-        let command = format!(
-            "unset {CONTEXT_ENV} {RELAY_ENV} && /bin/sh -c {} relay {} {} {}",
-            crate::services::process::shell_escape(&child),
-            quote(&context),
-            quote(&spec_path),
-            quote(relay_entry)
-        );
+        let command = relay_command(&context, &spec_path, relay_entry)?;
         Ok(Self {
             plan,
             header,
@@ -366,7 +439,9 @@ pub async fn serve(spec_path: &Path) -> io::Result<()> {
     let base = spec_path
         .parent()
         .ok_or_else(|| invalid("missing relay base"))?;
-    let lifetime = fs::File::open(base)?;
+    #[cfg(windows)]
+    super::journal::check_directory(base)?;
+    let lifetime = lifetime_lock(base)?;
     lifetime.lock_shared()?;
     let mut body = Vec::new();
     open_private(spec_path)?.read_to_end(&mut body)?;
@@ -385,12 +460,17 @@ pub async fn serve(spec_path: &Path) -> io::Result<()> {
             command.env_remove(key);
         }
     }
+    #[cfg(unix)]
     command.env_remove(RELAY_ENV);
     command.envs(
         spec.env
             .into_iter()
             .filter(|(key, _)| !key.starts_with("HERDR_")),
     );
+    #[cfg(windows)]
+    {
+        command.env_remove(RELAY_ENV).env_remove(DETACH_ENV);
+    }
     if let Err(error) =
         crate::config::test_instance::environment::configure_child_command(&mut command)
     {
@@ -402,6 +482,15 @@ pub async fn serve(spec_path: &Path) -> io::Result<()> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    #[cfg(windows)]
+    match tokio::process::Command::from(command)
+        .kill_on_drop(true)
+        .spawn()
+    {
+        Ok(child) => relay.run(child).await,
+        Err(error) => relay.fail_before_spawn(error).await,
+    }
+    #[cfg(unix)]
     match command.spawn_reaping() {
         Ok(child) => relay.run_reaping(child).await,
         Err(error) => relay.fail_before_spawn(error).await,
@@ -411,6 +500,14 @@ pub async fn serve(spec_path: &Path) -> io::Result<()> {
 /// The relay process's entry when this binary was started with a spec handoff; `None` otherwise.
 pub fn run_from_env() -> Option<Result<(), String>> {
     let spec = PathBuf::from(std::env::var_os(RELAY_ENV)?);
+    #[cfg(windows)]
+    if std::env::var_os(DETACH_ENV).is_some() {
+        return Some(run_detached().map_err(|error| error.to_string()));
+    }
+    #[cfg(windows)]
+    if let Err(error) = crate::services::platform::windows_job::own_relay_children() {
+        return Some(Err(error));
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build();
@@ -433,6 +530,7 @@ mod recorded_tests {
     use crate::services::herdr_launch::HerdrLaunchEndpoint;
     use crate::services::provider::CancelToken;
     use crate::services::session_host::ServerWitness;
+    #[cfg(unix)]
     use crate::services::tui_o::ownership::OwnershipGate;
     use crate::services::tui_o::store::agy_delivery::TurnKey;
     use crate::test_support::wait::WAIT_CAP;
@@ -608,6 +706,172 @@ mod recorded_tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_relay_survives_launcher_job_exit() {
+        use crate::services::agy_acp::relay::retire_quiet;
+        use std::process::Command;
+        const ROLE: &str = "ADK_TEST_RELAY_ROLE";
+        let name = format!(
+            "{}::windows_relay_survives_launcher_job_exit",
+            module_path!().split_once("::").unwrap().1
+        );
+        let exe = std::env::current_exe().unwrap();
+        match std::env::var(ROLE).as_deref() {
+            Ok("host") => {
+                crate::services::platform::windows_job::own_runtime_children().unwrap();
+                let mut relay = super::detached_command().unwrap();
+                relay.args(["--exact", &name]).env(ROLE, "relay");
+                assert!(relay.status().unwrap().success());
+                return;
+            }
+            Ok("relay") => {
+                super::run_from_env().unwrap().unwrap();
+                return;
+            }
+            _ => {}
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("ar");
+        let plan = TestRelay::plan();
+        let provider = crate::services::agy_acp::Launch {
+            program: "powershell.exe".into(),
+            resolution: None,
+            args: [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[void][Console]::In.ReadLineAsync().Wait(30000)",
+            ]
+            .map(String::from)
+            .to_vec(),
+            cwd: tmp.path().into(),
+            env: vec![],
+            unset_env: vec![],
+        };
+        let launch =
+            RelayLaunch::prepare(&root, plan.clone(), &provider, "fixture".into(), &exe).unwrap();
+        let source = launch.cancel_source().unwrap();
+        let mut host = Command::new(&exe)
+            .args(["--exact", &name])
+            .env(ROLE, "host")
+            .env(
+                super::RELAY_ENV,
+                launch.dir().parent().unwrap().join(super::SPEC),
+            )
+            .spawn()
+            .unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let first = launch.attach(WAIT_CAP).await.unwrap();
+                host.kill().unwrap();
+                host.wait().unwrap();
+                drop(first);
+                let reopened = RelayLaunch::reopen(&root, plan, &source, &provider).unwrap();
+                let mut next = reopened.attach(WAIT_CAP).await.unwrap();
+                let end = next.frontier().await.unwrap();
+                assert!(
+                    retire_quiet(reopened.dir(), reopened.header().clone(), end)
+                        .await
+                        .unwrap()
+                );
+                tokio::time::timeout(WAIT_CAP, async {
+                    let mut end = end;
+                    while let Ok(progress) = next.after(end).await {
+                        end = progress;
+                    }
+                })
+                .await
+                .unwrap();
+            });
+    }
+
+    #[tokio::test]
+    async fn reopened_relay_delivers_once_across_controller_restart() {
+        use crate::services::agy_acp::relay::{Action, Controller, Direction, transport};
+        use tokio::time::timeout;
+        #[cfg(unix)]
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        #[cfg(windows)]
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("relay user's root");
+        let plan = TestRelay::plan();
+        #[cfg(unix)]
+        let (program, args) = ("/bin/sh", vec!["-c", "read a && read b && echo \"$a/$b\""]);
+        #[cfg(windows)]
+        let (program, args) = (
+            "powershell.exe",
+            vec![
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$a=[Console]::ReadLine(); $b=[Console]::ReadLine(); [Console]::WriteLine($a + '/' + $b)",
+            ],
+        );
+        let provider = crate::services::agy_acp::Launch {
+            program: program.into(),
+            resolution: None,
+            args: args.into_iter().map(str::to_owned).collect(),
+            cwd: tmp.path().into(),
+            env: vec![],
+            unset_env: vec![],
+        };
+        let launch = RelayLaunch::prepare(
+            &root,
+            plan.clone(),
+            &provider,
+            "fixture".into(),
+            &std::env::current_exe().unwrap(),
+        )
+        .unwrap();
+        let source = launch.cancel_source().unwrap();
+        let spec = launch.dir().parent().unwrap().join(super::SPEC);
+        assert!(transport::connect(launch.dir()).await.is_err());
+        let running = tokio::spawn(async move { super::serve(&spec).await });
+        timeout(WAIT_CAP, async {
+            let mut first = launch.attach(WAIT_CAP).await.unwrap();
+            let cause = first.intent(serde_json::json!({"turn":1})).await.unwrap();
+            let action = |text: &str| Action {
+                key: text.into(),
+                cause: cause.start,
+                members: vec![],
+                direction: Direction::Notification,
+                rpc_id: None,
+                raw: format!("{text}\n").into_bytes(),
+            };
+            let receipt = first.accept(action("first")).await.unwrap();
+            drop(first);
+            drop(launch);
+            let reopened = RelayLaunch::reopen(&root, plan, &source, &provider).unwrap();
+            let dir = reopened.dir();
+            let mut foreign = reopened.header().clone();
+            foreign.execution_nonce = Uuid::new_v4();
+            assert!(Controller::attach(dir, &foreign).await.is_err());
+            let mut next = reopened.attach(WAIT_CAP).await.unwrap();
+            assert!(next.barrier().start >= receipt.end);
+            assert!(next.accept(action("first")).await.is_err());
+            let mut last = reopened.attach(WAIT_CAP).await.unwrap();
+            last.accept(action("second")).await.unwrap();
+            running.await.unwrap().unwrap();
+            assert!(transport::connect(dir).await.is_err());
+            let mut reader = Prefix::open(dir, reopened.header()).unwrap();
+            let end = reader.durable_end().unwrap();
+            let mut replies = vec![];
+            while let Some(entry) = reader.next_until(end).unwrap() {
+                if let Record::Inbound { raw, .. } = entry.record {
+                    replies.push(String::from_utf8(raw).unwrap().trim().to_owned());
+                }
+            }
+            assert_eq!(replies, ["first/second"]);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_refused_reattach_logs_its_channel_and_the_differing_fields() {
         let root = tempfile::tempdir_in("/tmp").unwrap();
@@ -648,6 +912,7 @@ mod recorded_tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn inline_media_recorded_recovery_replays_one_foreground_input() {
         for mode in ["recover", "repeat", "output", "tool", "usage"] {
@@ -655,21 +920,25 @@ mod recorded_tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn inline_media_recorded_trajectory_stop_replays_without_profile() {
         recorded_budget("trajectory").await;
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn inline_media_recorded_planner_progress_prevents_duplicate_delivery() {
         recorded_budget("reached").await;
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn inline_media_model_refusal_leaves_a_resumable_fresh_session() {
         recorded_budget("config").await;
     }
 
+    #[cfg(unix)]
     async fn recorded_budget(mode: &str) {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir_in("/tmp").unwrap();
