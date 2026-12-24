@@ -150,7 +150,9 @@ retains its ordinary receipt path at
 tests and the superseded remote-refusal test have removal entries in
 `scripts/ci/test-removal-justifications.txt`.
 
-## Agy print ownership (#8621, S1)
+## Historical agy print ownership (#8621, S1)
+
+The print runner, guardian, and their startup and shutdown hooks were removed in #8339. The table records the retired model; it does not describe recorded ACP relay ownership.
 
 [`AgyPrintOwnership.cfg`](AgyPrintOwnership.cfg) checks that prior-generation
 groups are gone before accepting agy print work, live local groups retain an

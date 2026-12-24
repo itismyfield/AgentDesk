@@ -4037,8 +4037,8 @@ mod pending {
         use super::*;
         let mismatch = case == 6;
         use crate::services::agy_acp::relay::{Prefix, launch::serve, retire_quiet};
+        use crate::services::provider::ConfiguredToolPolicy;
         use crate::services::provider::ProviderKind;
-        use crate::services::stream_json_cli::{ConfiguredToolPolicy, ProviderTurnRequest};
         let channel = owner.channel_id.parse::<u64>().unwrap();
         let gate = OwnershipGate::default();
         let epoch = gate.acquired();
@@ -4137,25 +4137,26 @@ IFS= read -r stop
                              selector: Option<String>,
                              reattach: bool,
                              budget: Duration| {
-            let request = ProviderTurnRequest::for_discord_turn(
-                ProviderKind::Antigravity,
-                if selector.is_some() {
+            let request = crate::services::provider::ProviderTurnRequest {
+                provider: ProviderKind::Antigravity,
+                prompt: if selector.is_some() {
                     "followup"
                 } else {
                     "initial"
                 }
                 .into(),
-                None,
-                ConfiguredToolPolicy::from_legacy_allowed_tools(&[]),
-                None,
-                root.into(),
-                None,
-                false,
-                budget,
-                None,
-                Some(channel),
-            )
-            .unwrap();
+                system_prompt: None,
+                model: None,
+                working_directory: root.into(),
+                tool_policy: ConfiguredToolPolicy::default(),
+                timeout: budget,
+                cancel: None,
+                auth_overlay: crate::services::discord::org_schema::spawn_auth_overlay(
+                    ProviderKind::Antigravity,
+                    Some(channel),
+                )
+                .unwrap(),
+            };
             let transcript = TranscriptSource {
                 session_key: format!(
                     "antigravity/{}/{}:{}",

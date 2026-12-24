@@ -104,10 +104,6 @@ pub fn stream_error_has_stale_resume_error(message: &str, stderr: &str) -> bool 
     contains_stale_resume_error_text(message) || contains_stale_resume_error_text(stderr)
 }
 
-pub fn stream_error_requires_terminal_session_reset(message: &str, stderr: &str) -> bool {
-    crate::services::stream_json_cli::stream_error::has_no_output_marker(message, stderr)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,17 +247,5 @@ mod tests {
                 "{error}"
             );
         }
-    }
-
-    #[test]
-    fn terminal_reset_matchers_cover_no_output_and_existing_provider_failures() {
-        assert!(stream_error_requires_terminal_session_reset(
-            "[stream-json-no-output] StreamJson CLI produced no output for 90 seconds",
-            ""
-        ));
-        assert!(!stream_error_requires_terminal_session_reset(
-            "claude error: no conversation found",
-            ""
-        ));
     }
 }

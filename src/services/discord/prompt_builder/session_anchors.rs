@@ -158,15 +158,10 @@ mod tests {
     use super::*;
     use crate::domain::memory::MemoryBackendKind;
     use crate::services::memory::with_memento_test_endpoint;
-    use crate::services::stream_json_cli::{
-        dialects::agy, policy::ConfiguredToolPolicy, request::ProviderTurnRequest,
-        session::ProviderSessionToken,
-    };
     use axum::{Json, Router, routing::post};
     use serde_json::{Value, json};
     use std::path::Path;
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
 
     async fn with_memento_fixture(run: impl AsyncFnOnce(Arc<Mutex<Vec<Value>>>, &Path)) {
         let workspace = tempfile::tempdir().unwrap();
@@ -209,12 +204,12 @@ mod tests {
         server.abort();
     }
 
-    async fn agy_turn_argv(
+    async fn agy_turn_envelope(
         workspace: &Path,
         channel: u64,
         session_id: Option<&str>,
         fresh: bool,
-    ) -> Vec<String> {
+    ) -> String {
         let channel = ChannelId::new(channel);
         let provider = ProviderKind::Antigravity;
         let settings = ResolvedMemorySettings {
@@ -268,25 +263,13 @@ mod tests {
             session_id,
             &built.system_prompt,
         );
-        agy::build_argv(&ProviderTurnRequest {
-            provider: provider.clone(),
-            prompt: "fixture question".into(),
-            system_prompt: system_prompt.map(str::to_owned),
-            tool_policy: ConfiguredToolPolicy::for_new_stream_json_provider(),
-            model: None,
-            working_directory: workspace.to_owned(),
-            session: session_id.map(ProviderSessionToken::new_opaque),
-            timeout: Duration::from_secs(1),
-            cancel: None,
-            auth_overlay: crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
-                provider,
-            ),
-        })
-        .unwrap()
+        crate::services::agy_acp::protocol::compose_envelope(
+            system_prompt.unwrap_or_default(),
+            "fixture question",
+        )
     }
 
-    fn agy_envelope_system(argv: &[String]) -> &str {
-        let envelope = argv.windows(2).find(|pair| pair[0] == "--print").unwrap()[1].as_str();
+    fn agy_envelope_system(envelope: &str) -> &str {
         let (header, body) = envelope.split_once("\nSYSTEM:\n").unwrap();
         let (system, _) = body.split_once("\nEND_SYSTEM\nUSER:\n").unwrap();
         assert_eq!(header, format!("SYSTEM_LEN={}", system.len()));
@@ -296,8 +279,8 @@ mod tests {
     #[tokio::test]
     async fn fresh_agy_session_envelope_contains_memento_anchors_and_scope_hints() {
         with_memento_fixture(async |calls, workspace| {
-            let argv = agy_turn_argv(workspace, 7_378_903, None, true).await;
-            let system = agy_envelope_system(&argv);
+            let envelope = agy_turn_envelope(workspace, 7_378_903, None, true).await;
+            let system = agy_envelope_system(&envelope);
             assert!(system.contains("[Proactive Memory Guidance]"));
             assert!(system.contains("- scope hints: read=`workspace=anchor-fixture, agentId="));
             assert!(
@@ -307,7 +290,7 @@ mod tests {
             assert!(
                 system.contains("[ANCHOR MEMORY]\n- 합성 anchor 1\n\n[End Memento anchor context]")
             );
-            assert!(!argv.iter().any(|arg| arg == "--conversation"));
+            assert!(envelope.ends_with("\nUSER:\nfixture question\nEND_USER\n"));
             let calls = calls.lock().unwrap();
             assert_eq!(calls.len(), 1);
             assert_eq!(calls[0]["workspace"], "anchor-fixture");

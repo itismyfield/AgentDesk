@@ -19,17 +19,32 @@ mod runtime;
 pub mod session_probe;
 pub mod session_prompt;
 pub mod session_source;
+pub mod tool_policy;
 pub use output_reader::herdr_provider_terminal_only;
 pub use output_reader::poll_output_file_until_result;
+pub use tool_policy::{ConfiguredToolPolicy, ToolPolicy};
 #[cfg(any(test, feature = "test-support"))]
 pub mod read_fault;
 pub use cancel_watchdog::{CancelWatchdog, spawn_cancel_watchdog};
 pub use registry::{
     ProviderCatalogEntry, ProviderExecutionAdapter, ProviderReadinessAdapter,
-    ProviderRegistryEntry, StreamJsonDialectId, intern_provider_id, provider_registry,
-    public_provider_catalog, supported_provider_ids,
+    ProviderRegistryEntry, intern_provider_id, provider_registry, public_provider_catalog,
+    supported_provider_ids,
 };
 pub use session_probe::SessionProbe;
+
+#[derive(Clone)]
+pub struct ProviderTurnRequest {
+    pub provider: ProviderKind,
+    pub prompt: String,
+    pub system_prompt: Option<String>,
+    pub tool_policy: ConfiguredToolPolicy,
+    pub model: Option<String>,
+    pub working_directory: std::path::PathBuf,
+    pub timeout: std::time::Duration,
+    pub cancel: Option<std::sync::Arc<CancelToken>>,
+    pub auth_overlay: crate::domain::provider_auth_profile::ProviderAuthOverlay,
+}
 
 pub use crate::domain::provider::naming::parse_thread_channel_name;
 pub use crate::domain::provider::{ProviderCapabilities, ProviderDefaultBehavior, ProviderKind};

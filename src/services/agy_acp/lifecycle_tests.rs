@@ -132,15 +132,14 @@ mod recorded_relay {
     fn acp_request(
         root: &Path,
         auth_overlay: crate::services::provider_auth_profile::ProviderAuthOverlay,
-    ) -> crate::services::stream_json_cli::request::ProviderTurnRequest {
-        crate::services::stream_json_cli::request::ProviderTurnRequest {
+    ) -> crate::services::provider::ProviderTurnRequest {
+        crate::services::provider::ProviderTurnRequest {
             provider: crate::services::provider::ProviderKind::Antigravity,
             prompt: "hello".into(),
             system_prompt: None,
             tool_policy: Default::default(),
             model: None,
             working_directory: root.join("tmp"),
-            session: None,
             timeout: std::time::Duration::from_secs(10),
             cancel: None,
             auth_overlay,
@@ -231,7 +230,14 @@ mod recorded_relay {
         let request = acp_request(root, overlay);
         let capture = root.join("runtime/agy-env");
         std::fs::write(&capture, "").unwrap();
-        let provider = installed(&request, destination).unwrap();
+        let provider = installed(
+            &request.provider,
+            &request.tool_policy,
+            &request.working_directory,
+            &request.auth_overlay,
+            destination,
+        )
+        .unwrap();
         assert_eq!(provider.unset_env, ["NVIDIA_API_KEY"]);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -418,7 +424,14 @@ mod recorded_relay {
         .unwrap();
         let request = acp_request(&root, overlay);
         for channel in [41, 42] {
-            let launch = installed(&request, channel).unwrap();
+            let launch = installed(
+                &request.provider,
+                &request.tool_policy,
+                &request.working_directory,
+                &request.auth_overlay,
+                channel,
+            )
+            .unwrap();
             let tmp = root.join("agy_acp").join(channel.to_string()).join("tmp");
             assert!(tmp.is_dir());
             assert_eq!(
@@ -476,10 +489,25 @@ mod recorded_relay {
             let mut request = acp_request(&root, overlay);
             request.provider = provider;
             std::os::unix::fs::symlink(root.join(entry), bin.join(entry)).unwrap();
-            let refused = installed(&request, 41).err().unwrap();
+            let refused = installed(
+                &request.provider,
+                &request.tool_policy,
+                &request.working_directory,
+                &request.auth_overlay,
+                41,
+            )
+            .err()
+            .unwrap();
             assert!(refused.ends_with("ACP adapter not found"), "{refused}");
             std::fs::write(root.join(entry), "").unwrap();
-            let launch = installed(&request, 41).unwrap();
+            let launch = installed(
+                &request.provider,
+                &request.tool_policy,
+                &request.working_directory,
+                &request.auth_overlay,
+                41,
+            )
+            .unwrap();
             assert_eq!(launch.program, bin.join(entry));
             assert!(launch.args.is_empty(), "{:?}", launch.args);
             assert_eq!(

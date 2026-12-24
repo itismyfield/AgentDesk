@@ -6,7 +6,7 @@ use crate::services::platform::apply_binary_resolution;
 use super::Launch;
 
 impl Launch {
-    fn provider_command(&self) -> Result<Command, String> {
+    pub(crate) fn provider_command(&self) -> Result<Command, String> {
         let mut command = Command::new(&self.program);
         if let Some(resolution) = &self.resolution {
             apply_binary_resolution(&mut command, resolution);

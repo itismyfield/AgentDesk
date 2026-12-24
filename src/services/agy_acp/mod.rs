@@ -35,9 +35,10 @@ use std::sync::atomic::Ordering;
 
 use serde::{Deserialize, Serialize};
 
+use crate::domain::provider::ProviderKind;
+use crate::domain::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::platform::BinaryResolution;
-use crate::services::stream_json_cli::ProviderTurnRequest;
-use crate::services::stream_json_cli::policy::ToolPolicy;
+use crate::services::provider::tool_policy::{ConfiguredToolPolicy, ToolPolicy};
 use dialect::Dialect;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,21 +95,24 @@ fn state_dir(destination: u64) -> Option<PathBuf> {
 }
 
 /// The destination's provider launch; a recorded relay starts `agy acp` with this same value.
-pub(crate) fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Launch, String> {
-    let dialect = Dialect::named(request.provider.as_str())
-        .ok_or("this provider has no recorded ACP launch")?;
-    if !matches!(
-        request.tool_policy.effective_for_stream_json(),
-        ToolPolicy::ProviderDefault
-    ) {
+pub(crate) fn installed(
+    provider: &ProviderKind,
+    policy: &ConfiguredToolPolicy,
+    cwd: &std::path::Path,
+    auth: &ProviderAuthOverlay,
+    destination: u64,
+) -> Result<Launch, String> {
+    let dialect =
+        Dialect::named(provider.as_str()).ok_or("this provider has no recorded ACP launch")?;
+    if !matches!(policy.effective(), ToolPolicy::ProviderDefault) {
         return Err(format!(
             "UnsupportedToolPolicy: {} restricted tool policy is not proven",
             dialect.label()
         ));
     }
-    let mut env = crate::services::provider_auth_profile::overlay_env_pairs(&request.auth_overlay);
+    let mut env = crate::services::provider_auth_profile::overlay_env_pairs(auth);
     let resolution = match dialect {
-        Dialect::Agy => crate::services::stream_json_cli::dialects::agy::resolve_agy_binary(),
+        Dialect::Agy => crate::services::platform::resolve_agy_binary(),
         Dialect::Claude => CLAUDE_CLI
             .get()
             .ok_or("Claude CLI resolver not registered")?()?,
@@ -142,10 +146,34 @@ pub(crate) fn installed(request: &ProviderTurnRequest, destination: u64) -> Resu
         program,
         resolution: Some(resolution),
         args,
-        cwd: request.working_directory.clone(),
+        cwd: cwd.to_owned(),
         env,
-        unset_env: crate::services::provider_auth_profile::overlay_unset_keys(
-            &request.auth_overlay,
-        ),
+        unset_env: crate::services::provider_auth_profile::overlay_unset_keys(auth),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn envelope_preserves_lengths() {
+        let envelope = protocol::compose_envelope("가", "user\nEND_SYSTEM\n");
+        assert_eq!(
+            envelope,
+            "SYSTEM_LEN=3\nSYSTEM:\n가\nEND_SYSTEM\nUSER:\nuser\nEND_SYSTEM\n\nEND_USER\n"
+        );
+    }
+
+    #[test]
+    fn restricted_policy_fails_before_prepare() {
+        let provider = ProviderKind::Antigravity;
+        let policy = ConfiguredToolPolicy::Explicit(ToolPolicy::ReadOnly);
+        let auth = ProviderAuthOverlay::default_for(provider.clone());
+        assert!(
+            installed(&provider, &policy, std::path::Path::new("."), &auth, 41)
+                .unwrap_err()
+                .starts_with("UnsupportedToolPolicy:")
+        );
+    }
 }

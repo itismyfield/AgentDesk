@@ -17,7 +17,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 pub use crate::services::agy_acp::relay::launch::PromptFailure as ProduceFailure;
 use crate::services::agy_acp::{
     self,
-    plan::{Driver, ExecutionPlan, RecordedStdio},
+    plan::{ExecutionPlan, RecordedStdio},
     relay::{
         launch::{RecordedObserver, RecordedRequest, RelayLaunch, prompt_recorded},
         output::RecordedPrompt,
@@ -31,13 +31,13 @@ use crate::services::herdr_launch::{
     unplaced::{self, Resolution, Unplaced},
 };
 use crate::services::provider::ProviderKind;
+use crate::services::provider::ProviderTurnRequest;
 use crate::services::provider_auth_profile::{DEFAULT_PROFILE_ID, ProviderAuthOverlay};
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::{
     herdr::contract::{FrameWrite, HerdrTransportError, WriteAdmission},
     herdr_endpoints,
 };
-use crate::services::stream_json_cli::ProviderTurnRequest;
 use crate::services::termination_audit::host_terminate::herdr_terminate::{
     HerdrTerminateResult, terminate_placed_recovery_once,
 };
@@ -475,7 +475,13 @@ pub async fn prepare_recorded(
     let launch_request = request.clone();
     let provider_launch = tokio::task::spawn_blocking(move || {
         crate::services::platform::with_provider_execution_context(context, || {
-            agy_acp::installed(&launch_request, channel)
+            agy_acp::installed(
+                &launch_request.provider,
+                &launch_request.tool_policy,
+                &launch_request.working_directory,
+                &launch_request.auth_overlay,
+                channel,
+            )
         })
     })
     .await
@@ -566,8 +572,7 @@ pub async fn produce_recorded(
     delivery: &impl DeliveryLease,
 ) -> Result<Plan, ProduceFailure> {
     let plan = turn.placement.launch.plan();
-    if turn.placement.execution.driver != Driver::Acp
-        || turn.placement.execution.recorded.as_ref() != Some(plan)
+    if turn.placement.execution.recorded.as_ref() != Some(plan)
         || plan.owner.channel_id != turn.lease.key.destination.to_string()
     {
         return Err(ProduceFailure::Unsent(

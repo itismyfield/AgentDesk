@@ -4,11 +4,11 @@ use crate::config::session_hosts::force_config_for_test;
 use crate::services::agy_acp::relay::{Prefix, Record, launch::serve, steering_tests};
 use crate::services::claude::herdr_turn::boot_launch_host;
 use crate::services::provider::ProviderKind;
+use crate::services::provider::{ConfiguredToolPolicy, ProviderTurnRequest};
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::herdr_for_test::{
     launch_host::SocketHerdrLaunchHost, transport::HerdrSocketConfig,
 };
-use crate::services::stream_json_cli::{ConfiguredToolPolicy, ProviderTurnRequest};
 use crate::services::tui_o::store::agy_delivery::survey;
 use crate::services::turn_host;
 use std::os::unix::{fs::PermissionsExt, net::UnixListener};
@@ -57,20 +57,21 @@ struct Rig {
 
 impl Rig {
     fn request(&self, prompt: &str) -> ProviderTurnRequest {
-        ProviderTurnRequest::for_discord_turn(
-            ProviderKind::Antigravity,
-            prompt.into(),
-            None,
-            ConfiguredToolPolicy::from_legacy_allowed_tools(&[]),
-            None,
-            self.root.clone(),
-            None,
-            false,
-            WAIT_CAP,
-            None,
-            Some(CHANNEL),
-        )
-        .unwrap()
+        crate::services::provider::ProviderTurnRequest {
+            provider: ProviderKind::Antigravity,
+            prompt: prompt.into(),
+            system_prompt: None,
+            model: None,
+            working_directory: self.root.clone(),
+            tool_policy: ConfiguredToolPolicy::default(),
+            timeout: WAIT_CAP,
+            cancel: None,
+            auth_overlay: crate::services::discord::org_schema::spawn_auth_overlay(
+                ProviderKind::Antigravity,
+                Some(CHANNEL),
+            )
+            .unwrap(),
+        }
     }
 
     fn session_key(&self) -> String {

@@ -9,14 +9,6 @@ use crate::services::herdr_launch::HerdrLaunchEndpoint;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::ServerWitness;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Driver {
-    /// `agy --print`.
-    Print,
-    /// The resident `agy acp` client.
-    Acp,
-}
-
 /// The `recorded_stdio` capability: a host pane runs the relay that owns the provider's pipes.
 /// Every field is fixed before launch; a create that names anything else is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,7 +32,6 @@ impl RecordedStdio {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutionPlan {
-    pub driver: Driver,
     pub recorded: Option<RecordedStdio>,
 }
 
@@ -53,16 +44,10 @@ pub fn separate_call(provider: &ProviderKind, text: &str) -> bool {
 }
 
 impl ExecutionPlan {
-    /// `enabled` is the boot switch, `eligible` the turn's own ACP admission, `host` a recorded
-    /// placement its caller already read. Off or ineligible is `--print` with no host.
     pub fn select(enabled: bool, eligible: bool, host: Option<RecordedStdio>) -> Self {
-        let driver = if enabled && eligible {
-            Driver::Acp
-        } else {
-            Driver::Print
-        };
-        let recorded = host.filter(|_| driver == Driver::Acp && cfg!(unix));
-        Self { driver, recorded }
+        Self {
+            recorded: host.filter(|_| enabled && eligible && cfg!(unix)),
+        }
     }
 }
 
@@ -72,21 +57,16 @@ mod tests {
 
     #[test]
     fn channel_input_uses_acp_regardless_of_author_but_dispatch_does_not() {
-        use Driver::{Acp, Print};
         use ProviderKind::{Antigravity, Claude};
         for (enabled, provider, text, expected) in [
-            (true, Antigravity, "channel", Acp),
-            (true, Antigravity, "DISPATCH: task", Print),
-            (false, Antigravity, "channel", Print),
-            (true, Claude, "channel", Print),
+            (true, Antigravity, "channel", true),
+            (true, Antigravity, "DISPATCH: task", false),
+            (false, Antigravity, "channel", false),
+            (true, Claude, "channel", false),
         ] {
             let dispatch = separate_call(&provider, text);
             let eligible = allows_input(enabled, &provider, dispatch);
-            assert_eq!(eligible, expected == Driver::Acp);
-            assert_eq!(
-                ExecutionPlan::select(enabled, eligible, None).driver,
-                expected
-            );
+            assert_eq!(eligible, expected);
         }
     }
 }

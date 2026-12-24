@@ -48,7 +48,7 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 
 | Path | Purpose |
 | --- | --- |
-| `src/services/claude.rs`, `codex.rs`, `src/services/stream_json_cli/dialects/agy.rs` | Provider-specific session execution and stream handling. |
+| `src/services/claude.rs`, `codex.rs`, `src/services/agy_acp/mod.rs` | Provider-specific session execution and stream handling. |
 | `src/services/provider.rs` / `provider_exec.rs` | Provider abstraction, dispatch, runtime metadata. |
 | `src/services/session_backend.rs` | Child-process session backend for non-tmux execution paths. |
 | `src/services/claude.rs`, `src/services/codex.rs` | Launch provider TUIs in tmux via `execute_streaming_local_tui_tmux`. |
@@ -77,7 +77,7 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 
 1. `src/services/discord/router/message_handler.rs` — intake, session/worktree selection, dispatch context hints.
 2. `src/services/discord/turn_bridge/mod.rs` — turn spawn, stream loop, completion path.
-3. Provider file: `src/services/claude.rs`, `codex.rs`, or `src/services/stream_json_cli/dialects/agy.rs`.
+3. Provider file: `src/services/claude.rs`, `codex.rs`, or `src/services/agy_acp/mod.rs`.
 
 ### Session died or output stopped
 

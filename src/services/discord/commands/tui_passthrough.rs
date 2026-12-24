@@ -162,7 +162,7 @@ impl CompactAdapter {
         match provider.compaction_adapter()? {
             ClaudeEnvironment => Some(Self::Claude),
             CodexCli => Some(Self::Codex),
-            StreamJsonDisabled(_) => None,
+            AgyDisabled => None,
         }
     }
 }

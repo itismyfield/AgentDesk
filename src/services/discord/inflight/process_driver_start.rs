@@ -20,7 +20,7 @@ pub fn stamp_process_driver_start(
     let process_cli = state
         .provider_kind()
         .is_some_and(|provider| provider == crate::services::provider::ProviderKind::Antigravity);
-    state.headless_process_start = matches!(host, TurnHost::NonTerminal | TurnHost::StreamJson)
+    state.headless_process_start = matches!(host, TurnHost::NonTerminal)
         && match state.runtime_kind {
             Some(RuntimeHandoffKind::ProcessBackend) => true,
             Some(_) => false,

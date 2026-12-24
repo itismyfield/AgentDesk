@@ -148,7 +148,6 @@ use skill_usage::record_skill_usage_from_tool_use;
 use sqlx::Row;
 use stale_resume::{
     output_file_has_stale_resume_error_after_offset, stream_error_has_stale_resume_error,
-    stream_error_requires_terminal_session_reset,
 };
 use status_panel::{
     bridge_epilogue_identity_guards_inflight_clear, migrate_separate_status_panel_to_footer,

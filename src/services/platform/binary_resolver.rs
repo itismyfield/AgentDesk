@@ -154,6 +154,24 @@ pub(crate) fn resolve_binaries_with_shared_path<'a>(
     })
 }
 
+pub fn resolve_agy_binary() -> BinaryResolution {
+    let resolution = probe_provider_binary_version("agy").resolution;
+    if resolution.resolved_path.is_some() {
+        return resolution;
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let candidate = PathBuf::from(local).join("agy").join("bin").join("agy.exe");
+        if candidate.is_file() {
+            return resolution::finalize_fallback_resolution(
+                resolution,
+                candidate,
+                "localappdata_agy_bin",
+            );
+        }
+    }
+    resolution
+}
+
 /// Public generic provider-binary resolver.
 ///
 /// #4627: for the normalized `claude` provider this scrubs the raw path fields
@@ -887,6 +905,132 @@ fn join_paths_lossy(paths: Vec<PathBuf>) -> Option<OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_launches_an_agy_found_on_a_relative_path_entry_by_absolute_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let bin = tempfile::TempDir::new().expect("temp dir");
+        std::fs::write(bin.path().join("agy"), "#!/bin/sh\necho 'agy 1.0.0'\n").expect("stub");
+        std::fs::set_permissions(
+            bin.path().join("agy"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .expect("chmod");
+        let cwd = std::env::current_dir().expect("cwd");
+        let relative: PathBuf = cwd
+            .components()
+            .skip(1)
+            .map(|_| std::path::Path::new(".."))
+            .chain(
+                bin.path()
+                    .components()
+                    .skip(1)
+                    .map(|part| part.as_os_str().as_ref()),
+            )
+            .collect();
+        let _path =
+            crate::config::TestEnvVarGuard::prepend_path_after_shared_test_env_lock(&relative);
+        let _override = crate::config::TestEnvVarGuard::capture_after_shared_test_env_lock(
+            "AGENTDESK_AGY_PATH",
+        );
+        unsafe { std::env::remove_var("AGENTDESK_AGY_PATH") };
+
+        let executable = PathBuf::from(
+            resolve_agy_binary()
+                .resolved_path
+                .expect("agy on a relative PATH entry"),
+        );
+        assert_eq!(executable, cwd.join(&relative).join("agy"));
+        assert!(executable.is_absolute());
+        assert!(
+            Command::new(executable)
+                .current_dir(bin.path())
+                .arg("acp")
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn localappdata_fallback_runs_the_found_agy_by_absolute_path_from_another_cwd() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "ADK_AGY_LOCALAPPDATA_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let selector = format!(
+                "{}::localappdata_fallback_runs_the_found_agy_by_absolute_path_from_another_cwd",
+                module_path!().split_once("::").unwrap().1
+            );
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &selector, "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            crate::config::test_instance::test_support::assert_single_test_passed(
+                &output, &selector,
+            );
+            return;
+        }
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let root = tempfile::TempDir::new().expect("temp dir");
+        let isolate = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
+        let _home = isolate("HOME", root.path());
+        let _path = isolate("PATH", root.path());
+        let (bin, marker) = (root.path().join("agy/bin"), root.path().join("ran"));
+        std::fs::create_dir_all(&bin).expect("bin dir");
+        let stub = format!(
+            "#!/bin/sh\n[ \"$1\" = acp ] || exit 1\n: > '{}'\n",
+            marker.display()
+        );
+        std::fs::write(bin.join("agy.exe"), stub).expect("stub");
+        std::fs::set_permissions(bin.join("agy.exe"), std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+        let cwd = std::env::current_dir().expect("cwd");
+        let relative: PathBuf = cwd
+            .components()
+            .skip(1)
+            .map(|_| std::path::Path::new(".."))
+            .chain(
+                root.path()
+                    .components()
+                    .skip(1)
+                    .map(|part| part.as_os_str().as_ref()),
+            )
+            .collect();
+        let _local = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "LOCALAPPDATA",
+            &relative,
+        );
+        let _override = crate::config::TestEnvVarGuard::capture_after_shared_test_env_lock(
+            "AGENTDESK_AGY_PATH",
+        );
+        unsafe { std::env::remove_var("AGENTDESK_AGY_PATH") };
+        let child_cwd = root.path().join("a/b/c/d/e/f/g/h/i/j/k/l/m");
+        std::fs::create_dir_all(&child_cwd).expect("child cwd");
+
+        let executable = PathBuf::from(
+            resolve_agy_binary()
+                .resolved_path
+                .expect("agy from LOCALAPPDATA"),
+        );
+        assert_eq!(executable, cwd.join(&relative).join("agy/bin/agy.exe"));
+        assert!(executable.is_absolute());
+        assert!(
+            Command::new(executable)
+                .current_dir(child_cwd)
+                .arg("acp")
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            marker.exists(),
+            "the selected agy must start from the child cwd"
+        );
+    }
 
     #[test]
     fn parses_codex_cli_semver_from_version_output() {

@@ -25,20 +25,23 @@ fn spawn_agy() -> Result<(), String> {
         &Default::default(),
     )
     .map_err(|error| format!("{error:?}"))?;
-    let request = crate::services::stream_json_cli::request::ProviderTurnRequest {
-        provider: ProviderKind::Antigravity,
-        prompt: "hello".into(),
-        system_prompt: None,
-        tool_policy: crate::services::stream_json_cli::policy::ConfiguredToolPolicy::for_new_stream_json_provider(),
-        model: None,
-        working_directory: current()?.unwrap().root.join("tmp"),
-        session: None,
-        timeout: std::time::Duration::from_secs(10),
-        cancel: None,
-        auth_overlay: overlay,
-    };
-    let (sender, _receiver) = std::sync::mpsc::channel();
-    crate::services::stream_json_cli::dialects::agy::execute(request, sender)
+    let launch = crate::services::agy_acp::installed(
+        &ProviderKind::Antigravity,
+        &Default::default(),
+        &current()?.unwrap().root.join("tmp"),
+        &overlay,
+        41,
+    )?;
+    let status = launch
+        .provider_command()?
+        .current_dir(&launch.cwd)
+        .status()
+        .map_err(|error| error.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("fixture ACP exited {status}"))
+    }
 }
 
 #[test]
@@ -104,6 +107,7 @@ fn agy_child_gets_only_declared_env_and_the_mcp_free_login_home() {
             root.join("fixture-worktree/target/debug").display()
         );
         for (kind, env) in &runs {
+            assert!(matches!(kind.as_str(), "--version" | "acp"));
             assert_eq!(
                 env.get("HOME").map(String::as_str),
                 login.to_str(),

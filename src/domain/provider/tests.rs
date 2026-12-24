@@ -114,9 +114,7 @@ fn provider_kind_catalog_helpers_preserve_known_alias_and_unknown_contract() {
     );
     assert_eq!(
         ProviderKind::Antigravity.execution_adapter(),
-        Some(super::ProviderExecutionAdapter::StreamJsonCli(
-            super::StreamJsonDialectId::Agy
-        ))
+        Some(super::ProviderExecutionAdapter::AgyAcp)
     );
     assert_eq!(ProviderKind::provider_for_cli_init_index(3), None);
     assert_eq!(ProviderKind::provider_for_cli_init_index(usize::MAX), None);

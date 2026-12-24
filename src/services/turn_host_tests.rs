@@ -566,7 +566,6 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     let enabled = crate::services::agy_acp::relay::steering_tests::enable();
     let bot = crate::services::agy_acp::plan::allows_input(true, &agy, false);
     let plan = ExecutionPlan::select(true, bot, Some(relay));
-    assert_eq!(plan.driver, crate::services::agy_acp::plan::Driver::Acp);
     assert!(plan.recorded.is_some());
     assert!(matches!(
         for_turn(Some(&pool), &agy, CHANNEL, Some(SESSION_KEY)).await,
@@ -583,12 +582,8 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
         )
         .await;
         assert!(matches!(
-            (independent, host),
-            (true, TurnHost::StreamJson)
-                | (
-                    false,
-                    TurnHost::Refused(HerdrRefusal::ProviderUnsupported { .. })
-                )
+            host,
+            TurnHost::Refused(HerdrRefusal::ProviderUnsupported { .. })
         ));
     }
     for legacy in [false, true] {

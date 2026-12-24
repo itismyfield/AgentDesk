@@ -22,7 +22,6 @@ use crate::services::tui_prompt_dedupe::herdr_bootstrap_pin;
 #[derive(Debug)]
 pub enum TurnHost {
     NonTerminal,
-    StreamJson,
     Herdr(Box<HerdrTurnPlan>),
     Refused(HerdrRefusal),
 }
@@ -204,11 +203,7 @@ pub async fn for_key(
     let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, execution).await;
     if *provider == ProviderKind::Antigravity {
         if matches!(host, TurnHost::NonTerminal) {
-            return if channel_key {
-                unsupported()
-            } else {
-                TurnHost::StreamJson
-            };
+            return unsupported();
         }
     } else if channel_key {
         // Synchronous readers of a thread's current execution read this final judgement.
@@ -227,7 +222,7 @@ pub async fn for_key(
 fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
     match host {
         TurnHost::Herdr(_) => verified_bound.then_some(true),
-        TurnHost::NonTerminal | TurnHost::StreamJson => None,
+        TurnHost::NonTerminal => None,
         TurnHost::Refused(
             HerdrRefusal::ProviderUnsupported { .. }
             | HerdrRefusal::EndpointNotLocal { .. }
@@ -309,7 +304,7 @@ pub async fn session_start_is_cold(
     mode: ExecutionMode,
 ) -> bool {
     match for_observation_in_mode(Some(pool), provider, channel_id, session_key, mode).await {
-        TurnHost::NonTerminal | TurnHost::StreamJson => true,
+        TurnHost::NonTerminal => true,
         #[cfg(unix)]
         TurnHost::Herdr(plan) => {
             let owner = expected_owner(provider, channel_id, session_key);
@@ -522,7 +517,7 @@ where
     )
     .await
     {
-        TurnHost::NonTerminal | TurnHost::StreamJson => None,
+        TurnHost::NonTerminal => None,
         TurnHost::Refused(refusal) => Some(refusal),
         TurnHost::Herdr(_) => Some(HerdrRefusal::ExecutorNotWired),
     }
@@ -947,7 +942,7 @@ pub fn permits_cold_dispatch(host: &TurnHost) -> bool {
             HostedRecord::Known(record) => record.state == HostedState::Retired,
             HostedRecord::Unknown(_) => false,
         }),
-        TurnHost::NonTerminal | TurnHost::StreamJson => true,
+        TurnHost::NonTerminal => true,
         TurnHost::Refused(_) => false,
     }
 }
@@ -994,7 +989,7 @@ pub async fn recheck_cold_dispatch(
             }
             _ => false,
         },
-        TurnHost::NonTerminal | TurnHost::StreamJson => herdr_trace(&Ok(row)).is_none(),
+        TurnHost::NonTerminal => herdr_trace(&Ok(row)).is_none(),
         TurnHost::Refused(_) => false,
     }
 }

@@ -102,7 +102,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `GEMINI_API_KEY_FALLBACK` | `src/services/decision_gate/runtime/key_initial_env.rs` | # Safety Call only before the binary starts threads or children. |
 | `HOME` | `src/cli/doctor/orchestrator/fd_headroom.rs`, `src/cli/herdr.rs`, `src/config/session_hosts.rs`, `src/services/observability/events.rs`, `src/services/project_engine/tool.rs`, `src/services/routines/trigger.rs`, `src/services/session_host/herdr/autostart/spawn.rs`, `src/utils/home_path.rs` | Absolute socket path; defaults to $HOME/.config/herdr/herdr.sock |
 | `HOSTNAME` | `src/server/outbox_worker.rs`, `src/services/session_host/source_fence.rs` |  |
-| `LOCALAPPDATA` | `src/services/platform/binary_resolver.rs`, `src/services/stream_json_cli/dialects/agy.rs` |  |
+| `LOCALAPPDATA` | `src/services/platform/binary_resolver.rs` |  |
 | `MEMENTO_WORKSPACE` | `src/server/routes/memory_api.rs`, `src/services/memory/runtime_state.rs` |  |
 | `MISE_DATA_DIR` | `src/services/platform/binary_resolver.rs` |  |
 | `N_PREFIX` | `src/services/platform/binary_resolver.rs` |  |

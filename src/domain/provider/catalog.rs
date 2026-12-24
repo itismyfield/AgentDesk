@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use super::{
     CODEX_FALLBACK_CONTEXT_WINDOW, ProviderCapabilities, ProviderCompactionAdapter,
     ProviderDefaultBehavior, ProviderExecutionAdapter, ProviderKind, ProviderReadinessAdapter,
-    StreamJsonDialectId,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,11 +133,10 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         cli_init_label: "antigravity (agy)",
         channel_suffix: Some("-ag"),
         default_channel_provider: false,
-        capabilities: ProviderExecutionAdapter::StreamJsonCli(StreamJsonDialectId::Agy)
-            .supported_capabilities(),
-        execution_adapter: ProviderExecutionAdapter::StreamJsonCli(StreamJsonDialectId::Agy),
-        compaction_adapter: ProviderCompactionAdapter::StreamJsonDisabled(StreamJsonDialectId::Agy),
-        readiness_adapter: ProviderReadinessAdapter::GenericBanner(StreamJsonDialectId::Agy),
+        capabilities: ProviderExecutionAdapter::AgyAcp.supported_capabilities(),
+        execution_adapter: ProviderExecutionAdapter::AgyAcp,
+        compaction_adapter: ProviderCompactionAdapter::AgyDisabled,
+        readiness_adapter: ProviderReadinessAdapter::AgyBanner,
         default_behavior: ProviderDefaultBehavior {
             resume_without_reset: true,
             runtime_model: None,

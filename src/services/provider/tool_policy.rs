@@ -55,13 +55,9 @@ impl ConfiguredToolPolicy {
         }
     }
 
-    pub fn for_new_stream_json_provider() -> Self {
-        Self::Explicit(ToolPolicy::ProviderDefault)
-    }
-
     pub fn from_legacy_allowed_tools(allowed_tools: &[String]) -> Self {
         if allowed_tools.is_empty() {
-            return Self::for_new_stream_json_provider();
+            return Self::default();
         }
         let tools: Vec<AgentTool> = allowed_tools
             .iter()
@@ -75,7 +71,7 @@ impl ConfiguredToolPolicy {
         }
     }
 
-    pub fn effective_for_stream_json(&self) -> ToolPolicy {
+    pub fn effective(&self) -> ToolPolicy {
         match self {
             Self::Explicit(policy) => policy.clone(),
             Self::LegacyAllowedTools(_) => ToolPolicy::ProviderDefault,
@@ -85,7 +81,7 @@ impl ConfiguredToolPolicy {
 
 impl Default for ConfiguredToolPolicy {
     fn default() -> Self {
-        Self::for_new_stream_json_provider()
+        Self::Explicit(ToolPolicy::ProviderDefault)
     }
 }
 
@@ -128,10 +124,7 @@ mod tests {
     fn stream_json_legacy_vector_does_not_become_allowlist() {
         let tools = vec![AgentTool::new("Bash"), AgentTool::new("Write")];
         let policy = ConfiguredToolPolicy::LegacyAllowedTools(tools);
-        assert_eq!(
-            policy.effective_for_stream_json(),
-            ToolPolicy::ProviderDefault
-        );
+        assert_eq!(policy.effective(), ToolPolicy::ProviderDefault);
     }
 
     #[test]

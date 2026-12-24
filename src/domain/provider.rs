@@ -25,24 +25,10 @@ pub struct ProviderDefaultBehavior {
 pub const CODEX_FALLBACK_CONTEXT_WINDOW: u64 = 272_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StreamJsonDialectId {
-    Agy,
-}
-
-impl StreamJsonDialectId {
-    #[cfg(any(test, feature = "test-support"))]
-    pub const fn provider_id(self) -> &'static str {
-        match self {
-            Self::Agy => "antigravity",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderExecutionAdapter {
     Claude,
     Codex,
-    StreamJsonCli(StreamJsonDialectId),
+    AgyAcp,
 }
 
 impl ProviderExecutionAdapter {
@@ -50,7 +36,7 @@ impl ProviderExecutionAdapter {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
-            Self::StreamJsonCli(_) => "stream_json_cli",
+            Self::AgyAcp => "agy_acp",
         }
     }
 
@@ -59,7 +45,7 @@ impl ProviderExecutionAdapter {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
-            Self::StreamJsonCli(dialect) => dialect.provider_id(),
+            Self::AgyAcp => "antigravity",
         }
     }
 
@@ -77,7 +63,7 @@ impl ProviderExecutionAdapter {
                 supports_resume: true,
                 supports_tool_stream: true,
             },
-            Self::StreamJsonCli(StreamJsonDialectId::Agy) => ProviderCapabilities {
+            Self::AgyAcp => ProviderCapabilities {
                 binary_name: "agy",
                 supports_structured_output: false,
                 supports_resume: true,
@@ -91,7 +77,7 @@ impl ProviderExecutionAdapter {
 pub enum ProviderCompactionAdapter {
     ClaudeEnvironment,
     CodexCli,
-    StreamJsonDisabled(StreamJsonDialectId),
+    AgyDisabled,
 }
 
 impl ProviderCompactionAdapter {
@@ -100,7 +86,7 @@ impl ProviderCompactionAdapter {
         match self {
             Self::ClaudeEnvironment => "claude",
             Self::CodexCli => "codex",
-            Self::StreamJsonDisabled(dialect) => dialect.provider_id(),
+            Self::AgyDisabled => "antigravity",
         }
     }
 }
@@ -109,7 +95,7 @@ impl ProviderCompactionAdapter {
 pub enum ProviderReadinessAdapter {
     Claude,
     Codex,
-    GenericBanner(StreamJsonDialectId),
+    AgyBanner,
 }
 
 impl ProviderReadinessAdapter {
@@ -118,7 +104,7 @@ impl ProviderReadinessAdapter {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
-            Self::GenericBanner(dialect) => dialect.provider_id(),
+            Self::AgyBanner => "antigravity",
         }
     }
 }

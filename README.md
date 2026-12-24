@@ -240,7 +240,7 @@ Claude Code and Codex can run as interactive terminal sessions (`providers.<prov
 - **Terminal input in Discord** — Supported TUI paths relay input typed in the terminal and its output to the bound channel. [#8128](https://github.com/itismyfield/AgentDesk/issues/8128) tracks the remaining differences between hosts.
 - **Output relay** — The `tui_o` relay (`src/services/tui_o/`) writes session output to the channel. Its optional `tui_o:` config section covers writer channels, tool cards, turn mode, and an alert channel.
 - **After a `dcserver` restart** — AgentDesk can reattach to a surviving Herdr pane only when the recorded endpoint, pane binding and process identity match. A headless turn has no live pane to reattach to. Where the provider supports resume, a new CLI process can continue the conversation using its saved provider session ID.
-- **Antigravity** — `agy` channels run through the stream-JSON CLI path (`src/services/stream_json_cli/`). An ACP-based path (`agy_acp:`) exists and is off by default.
+- **Antigravity** — Antigravity conversations require a registered ACP channel and enabled `agy_acp:`. Unregistered channels cannot fall back to a separate CLI launch.
 
 ### Routines
 Routines are JavaScript files that register with `agentdesk.routines.register({...})` and run in an embedded QuickJS runtime. Each `tick(ctx)` decides whether to skip, finish, or queue one prompt for ordinary Discord intake.

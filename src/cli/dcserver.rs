@@ -651,7 +651,7 @@ pub fn handle_dcserver(
         std::process::exit(1)
     });
     #[cfg(unix)]
-    let replay_restart = startup::initialize_agy_ownership(&singleton);
+    let replay_restart = singleton.recovery_root();
     #[cfg(not(unix))]
     let replay_restart = None;
 

@@ -7,7 +7,7 @@
 
 ## 설계 델타
 
-조각 1의 `AgyForeground::from_claim`은 실제 Discord 메시지, `Foreground`, inflight 저장 성공과 일치하는 nonce를 요구한다. headless 생산자는 `agy_foreground: None`을 전달한다. `AgySpool::reserve`는 숫자 메시지 ID를 create-once 디렉터리 이름으로 쓰고 `open`에 `discord_foreground`를 기록한다. agy HTTP의 직접 시작과 큐 등록은 서로 다른 합성 ID를 만들 수 있으므로 숫자만 넘기면 같은 GUID의 재입장을 차단할 수 없다. 좌표는 `provider_dispatch/stream_json_turn.rs,68,94,125`, `headless_turn.rs:1004,1133`, `store/agy_spool.rs:20,82,93,107`, `health/turn_deliver.rs:330,338,478`이다.
+조각 1의 `AgyForeground::from_claim`은 실제 Discord 메시지, `Foreground`, inflight 저장 성공과 일치하는 nonce를 요구한다. headless 생산자는 `agy_foreground: None`을 전달한다. `AgySpool::reserve`는 숫자 메시지 ID를 create-once 디렉터리 이름으로 쓰고 `open`에 `discord_foreground`를 기록한다. agy HTTP의 직접 시작과 큐 등록은 서로 다른 합성 ID를 만들 수 있으므로 숫자만 넘기면 같은 GUID의 재입장을 차단할 수 없다. 좌표는 [stream_json_turn](https://github.com/itismyfield/AgentDesk/blob/91151eb3b84048e1c4263f9ec13b2fc328c9ea15/src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs),68,94,125, `headless_turn.rs:1004,1133`, `store/agy_spool.rs:20,82,93,107`, `health/turn_deliver.rs:330,338,478`이다.
 
 승인된 두 계약이다.
 
@@ -64,7 +64,7 @@ AgentDesk의 HTTP 경계부터 재입장까지는 고정 소스에서 확인했�
 
 watcher는 `PERSON_DISCORD`에 매핑되지 않은 발신자의 `409 imessage_deliver_required`를 받으면 start 재시도를 종료하고, 원본 GUID로 추적하는 사용자 가시 실패 알림을 내구 큐에 맡긴다. 알림 인수에 실패하면 작업을 보류하며 `gave_up`으로 종결하지 않는다. 이 watcher 분기 적용과 수용 확인은 활성화 조건이다.
 
-idle agy의 deliver는 현재 start 분기에서 새 턴을 연다. busy 상태는 주입 가능한 TUI에서 pane으로 입력을 보내며, busy agy는 내구 큐에서 다음 턴을 기다린다. main `d97f7b9d655e4b0c8d83bb89e192968a5ea0f504`의 `src/services/discord/health/turn_deliver/inject.rs:406–410`은 Claude/Codex만 주입 대상으로 인정하며 `src/services/stream_json_cli/runner.rs:73`은 agy 실행에 stdin을 연결하지 않는다.
+idle agy의 deliver는 현재 start 분기에서 새 턴을 연다. busy 상태는 주입 가능한 TUI에서 pane으로 입력을 보내며, busy agy는 내구 큐에서 다음 턴을 기다린다. main `d97f7b9d655e4b0c8d83bb89e192968a5ea0f504`의 `src/services/discord/health/turn_deliver/inject.rs:406–410`은 Claude/Codex만 주입 대상으로 인정하며 [runner L73](https://github.com/itismyfield/AgentDesk/blob/91151eb3b84048e1c4263f9ec13b2fc328c9ea15/src/services/stream_json_cli/runner.rs#L73)은 agy 실행에 stdin을 연결하지 않는다.
 
 조각 4의 활성화 확인은 비서 watcher의 직접 start/409→deliver, 등록 답장→실제 destination, queue drain, 재시작에 걸친 원본 귀속을 포함한다. 2xx나 입력 echo만 확인한 입력은 소비 집계에서 제외한다. 기존 row의 삭제·일괄 변경이나 reply 만료·송신 권한 확대는 배선 범위 밖이다.
 

@@ -91,7 +91,6 @@ pub use adk_runtime::services::session_backend;
 pub use adk_runtime::services::session_forwarding;
 pub use adk_runtime::services::session_host;
 pub use adk_runtime::services::settings;
-pub use adk_runtime::services::stream_json_cli;
 pub use adk_runtime::services::termination_audit;
 pub use adk_runtime::services::tmux_common;
 

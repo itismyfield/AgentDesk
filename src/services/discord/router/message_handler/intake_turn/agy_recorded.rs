@@ -19,8 +19,8 @@ use crate::services::discord::outbound::o_writer_io::{
 use crate::services::discord::replay_policy::permit::EffectTarget;
 use crate::services::discord::router::intake_dispatch::replay_admission::ReplayStart;
 use crate::services::discord::{HERDR_OWNER_PORT, session_transition::UnplacedLease};
+use crate::services::provider::{ConfiguredToolPolicy, ProviderTurnRequest};
 use crate::services::provider_cli::ProviderExecutionContext;
-use crate::services::stream_json_cli::{ConfiguredToolPolicy, ProviderTurnRequest};
 use crate::services::tui_o::{
     cutover,
     ownership::{self, OwnershipGate},
@@ -324,19 +324,22 @@ impl Candidate {
         );
         let request = tokio::task::spawn_blocking(move || {
             crate::services::platform::with_provider_execution_context(context, || {
-                ProviderTurnRequest::for_discord_turn(
+                let auth_overlay = crate::services::discord::org_schema::spawn_auth_overlay(
                     ProviderKind::Antigravity,
-                    prompt,
-                    system,
-                    tools,
-                    model,
-                    cwd.into(),
-                    None,
-                    false,
-                    Duration::from_secs(300),
-                    Some(cancel),
                     Some(channel),
                 )
+                .map_err(|error| format!("provider auth profile resolution failed: {error}"))?;
+                Ok::<_, String>(ProviderTurnRequest {
+                    provider: ProviderKind::Antigravity,
+                    prompt,
+                    system_prompt: system,
+                    tool_policy: tools,
+                    model,
+                    working_directory: cwd.into(),
+                    timeout: Duration::from_secs(300),
+                    cancel: Some(cancel),
+                    auth_overlay,
+                })
             })
         })
         .await
@@ -2571,20 +2574,21 @@ mod tests {
             std::path::Path::new("/bin/false"),
         )
         .unwrap();
-        let request = ProviderTurnRequest::for_discord_turn(
-            ProviderKind::Antigravity,
-            state.user_text.clone(),
-            None,
-            ConfiguredToolPolicy::from_legacy_allowed_tools(&[]),
-            None,
-            root.into(),
-            None,
-            false,
-            Duration::from_secs(1),
-            Some(cancel.clone()),
-            Some(channel.get()),
-        )
-        .unwrap();
+        let request = crate::services::provider::ProviderTurnRequest {
+            provider: ProviderKind::Antigravity,
+            prompt: state.user_text.clone(),
+            system_prompt: None,
+            model: None,
+            working_directory: root.into(),
+            tool_policy: ConfiguredToolPolicy::default(),
+            timeout: Duration::from_secs(1),
+            cancel: Some(cancel.clone()),
+            auth_overlay: crate::services::discord::org_schema::spawn_auth_overlay(
+                ProviderKind::Antigravity,
+                Some(channel.get()),
+            )
+            .unwrap(),
+        };
         let handoff = Handoff {
             candidate: Candidate {
                 restart: RestartHold::new(&shared),

@@ -383,7 +383,7 @@ async fn drive(
             request.prompt,
             system,
             applied,
-            crate::services::stream_json_cli::dialects::agy::compose_envelope,
+            protocol::compose_envelope,
         );
         let message = rpc::request(prompt_id, "session/prompt", params);
         let mut action = output::prompt_action(request.key);
@@ -2411,9 +2411,7 @@ done
                 .await
                 .unwrap();
                 let expected = if envelope {
-                    crate::services::stream_json_cli::dialects::agy::compose_envelope(
-                        system, prompt,
-                    )
+                    protocol::compose_envelope(system, prompt)
                 } else {
                     prompt.to_owned()
                 };

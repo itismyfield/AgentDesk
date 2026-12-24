@@ -142,7 +142,6 @@ pub mod services {
     pub mod session_host;
     pub mod session_identity_metadata;
     pub mod settings;
-    pub mod stream_json_cli;
     pub mod terminal_status_formatting;
     #[allow(dead_code)]
     pub mod termination_audit;

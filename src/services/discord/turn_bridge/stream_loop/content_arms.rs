@@ -465,7 +465,7 @@ pub(super) async fn handle_stream_content_message(
                             // A protected attempt is judged before provider recovery, presentation or reset; a held body stays.
                             let ordinary = crate::services::discord::replay_policy::error_is_ordinary(shared_owned.pg_pool.as_ref(), ctx.cancel_token, inflight_state, is_stale_resume).await;
                             recovery_retry = recovery_retry || (ordinary && !budget && !done && super::provider_recovery::on_error(&shared_owned, &provider, channel_id, expected_identity, inflight_state, super::provider_recovery::FailedAttempt { any_tool_used: any_tool_used || !active_background_child_session_ids.is_empty(), partial_response: &full_response, message: &message, stderr: &stderr }));
-                            let session_reset_required = ordinary && ((budget && !recover_budget) || stream_error_requires_terminal_session_reset(&message, &stderr));
+                            let session_reset_required = ordinary && budget && !recover_budget;
                             let (presentation, classification) = resolve_tui_error(&provider, &message, recorded_limit, &stderr, || {
                                 inflight_state.tui_terminal_error.as_ref()?;
                                 if let Some(generation) = inflight_state.tui_terminal_generation_mtime_ns {

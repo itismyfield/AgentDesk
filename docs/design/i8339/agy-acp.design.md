@@ -25,7 +25,7 @@
 
 | 쟁점 | 확정한 동작 | 구현 근거 |
 |---|---|---|
-| 범위·경로 판정 | 12-17 `acp-scope-0600`에 따라 antigravity 채널에 접수된 대화는 사람·봇·루틴 모두 ACP다. `DISPATCH:`와 온보딩·E2E 독립 호출만 제외한다. 스위치 OFF나 writer 부재는 채널을 `--print`로 돌릴 사유가 아니다. | `src/services/agy_acp/plan.rs:47`, `src/services/agy_acp/plan.rs:51`, `src/services/turn_host.rs:205` |
+| 범위·경로 판정 | 등록된 antigravity 채널의 사람·봇·루틴 대화는 ACP다. 스위치 OFF, writer 부재, 독립 DISPATCH와 단발 요청은 `--print`로 대체하지 않는다. | `src/services/agy_acp/plan.rs:47`, `src/services/agy_acp/plan.rs:42`, `src/services/turn_host.rs:205` |
 | 입구 변환·출력 게시 | 중계 기록의 세션 갱신을 본문·생각·도구 등으로 구분한다. 생각 카드는 최종 답과 분리한다. O가 기록한 출력과 게시 영수증을 `agy-delivery` 원장으로 관리하고 Discord 전송과 이력 확인을 담당한다. | `src/services/agy_acp/wire.rs:142`, `src/services/agy_acp/relay/recorded_output.rs:181`, `src/services/tui_o/writer/agy_delivery/live.rs:323`, `src/services/tui_o/writer/agy_delivery/live.rs:485`, `src/services/discord/outbound/o_writer_io/agy.rs:94` |
 | 방식·프로세스 수명 | Unix에서 herdr pane의 중계가 별도 프로세스 그룹으로 `agy acp`를 띄운다. 서버와 수명을 분리하고 실행 식별자와 로그를 검증해 재부착한다. 비 Unix 채널은 지원하지 않는다. | `src/services/session_host/create.rs:148`, `src/services/agy_acp/relay/launch.rs:365`, `src/services/agy_acp/relay/launch.rs:212`, `src/services/turn_host.rs:200` |
 | 재시작 생존·부팅 소유권 | 부팅 때 journal이 맡은 입력을 먼저 조사한다. 미완료 기록은 소유권을 확인해 복구하고 열린 prompt는 중계에 다시 붙어 읽는다. 새 입력 허용과 복구를 구분한다. | `src/services/discord/runtime_bootstrap/native_input.rs:60`, `src/services/tui_o/writer/agy_delivery/boot_recovery.rs:146`, `src/services/agy_acp/relay/recorded_turn.rs:566` |
@@ -103,9 +103,9 @@ r2c-2 §4의 조각 표를 따른다. 줄 수는 r2c-2의 구현 전 추정(제�
 | 턴 밖 출력 | `src/services/tui_o/writer/agy_delivery/autonomous.rs:91`, `src/services/tui_o/store/agy_delivery.rs:25` | 중계의 자율 출력을 별도 키로 추적한다. 새 사용자 입력을 만들지 않는다. |
 | 모델 선택 | `src/services/discord/commands/model_picker.rs:97`, `src/services/discord/model_catalog.rs:184`, `src/services/agy_acp/relay/recorded_turn.rs:360` | 명령으로 지정한 모델을 세션 준비 단계에서 적용한다. |
 | 제어·도구 요청 | `src/services/discord/commands/tool_call.rs:190`, `src/services/session_forwarding/acp_cancel.rs:184`, `src/services/discord/commands/control/clear_teardown.rs:228` | 대상 확인·취소·clear는 기존 실행에 작용한다. |
-| DISPATCH 전용 분기 | `src/services/agy_acp/plan.rs:51`, `src/services/turn_host.rs:205`, `src/services/discord/router/message_handler/provider_dispatch.rs:407`, `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:12`, `src/services/stream_json_cli/dialects/agy.rs:48` | 채널 키 없는 별도 호출에서 StreamJson과 `--print`를 쓸 수 있다. |
+| 독립 호출 | `src/services/agy_acp/plan.rs:42`, `src/services/turn_host.rs:205`, `src/services/discord/router/message_handler/provider_dispatch.rs:401`, `src/services/provider_exec.rs:84` | 채널 키 없는 DISPATCH와 단발 요청은 ACP에 합류하거나 별도 프로세스를 띄우지 않는다. |
 
-**제거된 경로.** 채널용 `agy --print` 실행, 직접 ACP 실행기, `AgySpool` 기록·재생과 shadow 승계는 삭제됐다. `src/services/tui_o/store/agy_spool.rs:4`와 `src/services/tui_o/store/agy_spool.rs:45`에는 ImessageSource와 AgyTarget 타입만 남았다. `src/services/agy_acp/child.rs:23`은 transcript 프로필을 구한다. 일반 채널에 writer가 없을 때 거부하는 경계는 `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn/admission_tests.rs:7`에서 검증한다.
+**제거된 경로.** 채널·독립 호출의 `agy --print` 실행, 직접 ACP 실행기, `AgySpool` 기록·재생과 shadow 승계는 삭제됐다. `src/services/tui_o/store/agy_spool.rs:4`와 `src/services/tui_o/store/agy_spool.rs:45`에는 ImessageSource와 AgyTarget 타입만 남았다. `src/services/agy_acp/child.rs:23`은 transcript 프로필을 구한다. 일반 채널에 writer가 없을 때 거부하는 경계는 `agy_admission_tests`에서 검증한다.
 
 ### 4.2 입력 출처 분류표
 
@@ -133,7 +133,7 @@ r2c-2 §4의 조각 표를 따른다. 줄 수는 r2c-2의 구현 전 추정(제�
 | endpoint·writer 부재 | 채널 실행을 보류하거나 거부한다. `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:94` | endpoint 없는 채널과 DISPATCH의 host 판정을 비교한다. |
 | CLI 링크 | 해석된 실행 경로가 없으면 준비에 실패한다. `src/services/agy_acp/mod.rs:111` | 유효한 링크와 끊긴 링크에서 시작 결과를 비교한다. |
 | 프로세스 수명 | 살아 있는 중계는 재부착하고 종료가 확인되면 남은 기록을 정산한다. `src/services/agy_acp/relay/recorded_turn.rs:586` | 서버만 재시작한 경우와 중계까지 종료된 경우에 원본별 전송·게시 횟수를 확인한다. |
-| 대상 밖 턴 | 독립 호출은 채널 ACP 합류를 시도하지 않는다. `src/services/agy_acp/plan.rs:74` | 같은 provider의 일반 대화와 DISPATCH, 온보딩·시험 독립 호출을 구분한다. |
+| 대상 밖 턴 | 독립 호출은 채널 ACP 합류를 시도하지 않는다. `src/services/agy_acp/plan.rs:38` | 같은 provider의 일반 대화와 DISPATCH, 온보딩·시험 독립 호출을 구분한다. |
 
 ## 5. 상태 차트 규칙(r2c-2 §7)
 
@@ -159,7 +159,7 @@ Boot + NonCompleteJournal → ReopenAtStage
 
 | 진입 경로 | 호출 좌표와 역할 |
 |---|---|
-| 정상 채널 실행 | `src/services/discord/router/message_handler/intake_turn.rs`에서 Discord 입력의 agy 실행 문맥을 만들고, `src/services/discord/router/message_handler/provider_dispatch.rs:503`이 `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs`의 `execute`로 넘긴다. ACP 분기는 `src/services/agy_acp/mod.rs:78`로 간다. |
+| 정상 채널 실행 | `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:184`에서 등록된 ACP 경로를 고른다. `src/services/tui_o/writer/agy_delivery/producer.rs:563`에서 기록된 배치로 실행한다. |
 | iMessage·HTTP 입력 | `src/server/routes/agents_turn_deliver.rs:259`의 선택을 거쳐 `src/services/discord/router/message_handler/headless_turn/replay_start.rs:72`에서 문맥을 만든다. 큐를 지난 입력은 `src/services/discord/router/intake_dispatch/queued.rs:311`에서 `src/services/imsg_reply/agy_input.rs:169`의 내구 바인딩을 확인한다. |
 | 저널 최초 실행과 재개 | `src/services/tui_o/writer/agy_delivery/mod.rs:98`의 `open`과 `:109`의 `recover`가 같은 `Journal::open`(`src/services/tui_o/store/agy_delivery.rs:108`)을 사용하고 `mod.rs:147`의 `advance`에서 저장 단계부터 진행한다. 현 호출은 시험에 한정된다. |
 | 큐 wake 진입 | `AgyProjection::wake_queue`가 `src/services/discord/queue_io/waiting_inputs.rs:83`으로 큐를 읽고 지연 요청을 넣는다. 기존 immediate 요청은 `src/services/discord/queue_io/backstop.rs:236`, 큐 등록·writer-ready 요청은 `src/services/discord/queue_io.rs:408,430`, 부팅 조정·turn completion은 `src/services/discord/queue_io/backstop.rs:635,657`로 진입한다. 지연 요청은 `backstop.rs`의 예약·작업을 지나 owner wake 또는 `queue_io.rs:488`의 유휴 kickoff에 닿는다. |
@@ -217,7 +217,7 @@ r2c-2 §6의 RED·GREEN 표가 정본이다. 시험 이름과 위치는 다음�
 |---|---|
 | 범위 | provider가 antigravity로 정해지는 **모든** Discord 채널을 대상으로 한다. 그 채널의 스레드와 antigravity 봇 DM도 포함한다(2절). 채널 이름이나 ID 목록은 두지 않는다. |
 | 경로 판정 | 다음을 모두 만족하면 ACP 경로로 간다. ① 전역 스위치 `agy_acp.enabled` 켜짐 ② 턴 provider = Antigravity ③ 사람이 쓴 입력(Discord 사람 작성 또는 인증된 iMessage) ④ dispatch가 아님. 그 밖의 입력은 지금 경로(`agy --print`)로 간다. 스위치는 전체 하나이고 기본은 꺼짐이다. 조각 2 운영 확인 뒤 켠다. |
-| 입구 | 분기점은 `stream_json_turn::execute_request`(`src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs`) 한 곳이다. ACP 이벤트는 기존 `StreamMessage`와 `AgySpool` 기록으로 바꾼다. 그 아래(turn_bridge, agy writer, 스풀, 외부 입력, shadow)는 그대로 둔다. |
+| 입구 | 분기점은 `stream_json_turn::execute_request`([stream_json_turn](https://github.com/itismyfield/AgentDesk/blob/5021d25794/src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs)) 한 곳이다. ACP 이벤트는 기존 `StreamMessage`와 `AgySpool` 기록으로 바꾼다. 그 아래(turn_bridge, agy writer, 스풀, 외부 입력, shadow)는 그대로 둔다. |
 | 프로세스 수명 | **채널 상주**(destination당 `agy acp` 자식 하나). 재부착은 `session/resume`으로 하고 기록을 재전송하지 않는다. `session/load`는 대체 경로로만 쓰며, 이때 응답 전 갱신은 버린다. AgentDesk가 재시작하면 Windows는 dcserver job이 자식 트리를 닫고, Unix는 부팅이 옛 자식 그룹을 정리한다(5.2-12). 그 뒤 다음 입력이 새 자식을 띄워 resume한다. |
 | 실행 중 입력 | **steering이 ACP 경로의 기본 동작이다**(6절). steer prompt 오류는 종류와 상관없이 그 입력을 큐로 돌리지 않는다(범위 축소 B-noreturn, 코디 결정 i8339-scope-1123). 입력은 턴의 구성원으로 남고, 재전송하지 않으며, 턴의 게시 하나가 안내 한 줄과 함께 덮는다(6.4). 턴의 prompt가 열려 있는 동안 들어온 사람 입력은 그 턴에 `session/prompt`로 보내 턴에 합친다. 턴의 답 게시 하나가 그 입력까지 덮는다. steering을 끄는 방법은 전역 스위치뿐이다. |
 | 취소 | `!stop`은 `session/cancel`을 보내고 `stopReason:"cancelled"`를 기다린다. 15초 안에 오지 않으면 그 **자식만** 종료한다. Unix는 자식 전용 process group 신호, Windows는 `taskkill /PID … /T /F` 트리 종료이고, 둘 다 기존 `process.rs` 함수를 그대로 부른다. AgentDesk와 다른 destination은 건드리지 않는다(5.2-13 표). |
@@ -289,7 +289,7 @@ r2c-2 §6의 RED·GREEN 표가 정본이다. 시험 이름과 위치는 다음�
 | 4 | `…/provider_dispatch/stream_json_turn.rs:51-122` | Discord·iMessage 원본 자격 | 보강(사람 작성 플래그) |
 | 5 | `…/provider_dispatch/stream_json_turn.rs:181-194,196-211` | 스풀 예약, `-p` 실행 | **분기**(`acp_selected` → `agy_acp::run_turn`) |
 | 6 | `…/provider_dispatch.rs:305-317,531-533` | iMessage 턴 경로 고정, StreamJsonCli 분기 | 유지 |
-| 7 | `src/services/stream_json_cli/dialects/agy.rs:18-122`, `runner.rs:59-240`, `codec.rs:115-360` | `-p` argv, spawn, 취소, 코덱 | 유지(지금 경로) |
+| 7 | [agy L18-122](https://github.com/itismyfield/AgentDesk/blob/5021d25794/src/services/stream_json_cli/dialects/agy.rs#L18), [runner L59-240](https://github.com/itismyfield/AgentDesk/blob/5021d25794/src/services/stream_json_cli/runner.rs#L59), [codec L115-360](https://github.com/itismyfield/AgentDesk/blob/5021d25794/src/services/stream_json_cli/codec.rs#L115) | `-p` argv, spawn, 취소, 코덱 | 유지(지금 경로) |
 | 8 | `src/services/stream_json_cli/runner/agy_recording.rs` (삭제됨, #8339), `src/services/tui_o/store/agy_spool.rs`의 `AgySpool` | 스풀 기록 규약 | 삭제했다. ACP 출력은 `agy-delivery` journal에 쓰고, `agy_spool.rs`에는 `ImessageSource`와 `AgyTarget`만 남는다 |
 | 9 | `src/services/tui_o/store/agy_spool/replay.rs` (삭제됨, #8339), `src/services/tui_o/writer/host/agy_host.rs` (삭제됨, #8339), `src/services/tui_o/writer/agy_delivery/mod.rs:87,98`, `src/services/discord/outbound/o_writer_io/agy.rs:20-93`, `src/services/tui_o/channel_policy/agy.rs:40-66` | 스풀 재생, writer, 전달 | 스풀 재생은 삭제했다. writer와 전달은 유지 |
 | 10 | `src/services/discord/runtime_bootstrap/queued_recovery/agy_shadow.rs` (삭제됨, #8339), `…/runtime_bootstrap/o_writer_host.rs:549` | 부팅 shadow, writer host | 부팅 shadow는 삭제했다. writer host는 유지 |
@@ -303,7 +303,7 @@ r2c-2 §6의 RED·GREEN 표가 정본이다. 시험 이름과 위치는 다음�
 | 18 | `src/services/discord/commands/model_picker.rs` (`cmd_model`), `src/services/discord/model_catalog.rs` (`model_hint`) | 모델 | **보강**(세션 `configOptions`) |
 | 19 | `src/services/discord/turn_bridge/stream_loop/content_arms.rs:339-357`, `…/turn_bridge/response_delivery.rs:116-127`, `src/services/discord/inflight/store.rs:497`, `…/turn_bridge/stream_tick/runtime.rs:222` | #8160 | 유지(9절) |
 | 20 | `src/db/turns.rs:246-285`(`consumed_origin_ids`) | 한 턴이 여러 원본을 소비한 영수증 | 유지. steering 입력의 원본을 여기 더한다 |
-| 21 | `src/services/routines/agent_executor/launch.rs:6-72`, `src/services/provider_exec.rs:102-121`, `src/config/test_instance/agy_cell.rs:42-124`, `scripts/e2e/agy_cell/E-65.yaml` | 루틴, 단순 실행, E2E 셀 | 유지(12절) |
+| 21 | `src/services/routines/agent_executor/launch.rs:6-72`, [provider_exec L102-121](https://github.com/itismyfield/AgentDesk/blob/5021d25794/src/services/provider_exec.rs#L102), `src/config/test_instance/agy_cell.rs:42-124`, `scripts/e2e/agy_cell/E-65.yaml` | 루틴, 단순 실행, E2E 셀 | 유지(12절) |
 | 22 | `src/services/discord/turn_stop/interrupt_policy.rs (T3 이전 32행),67`, `src/services/provider/registry.rs` (`resolve_kind_runtime_path`), `src/services/provider_auth_profile.rs:212,308` | 인터럽트 계획, 바이너리, 인증 overlay | 유지. ACP 자식도 같은 overlay를 쓴다 |
 
 ### 4. 입구 변환 경계
@@ -324,9 +324,9 @@ ACP 어댑터(`agy_acp::turn`)는 기존 runner와 같은 두 출구로만 내�
 | `usage_update` | `StatusUpdate`(알려진 필드) | 없음 | [U2] |
 | `session/request_permission` | 없음 | 없음 | 정책으로 답한다(10절) |
 | `fs/*`·`terminal/*` 요청 | 없음 | 없음 | capability를 false로 알리고, 요청이 오면 -32601로 답한다 |
-| 턴의 **마지막** 열린 prompt 응답 `end_turn` | `Done{누적 글}` | `done` | 누적 글이 비면 실패다(`codec.rs:429`와 같은 규칙) |
+| 턴의 **마지막** 열린 prompt 응답 `end_turn` | `Done{누적 글}` | `done` | 누적 글이 비면 실패다([codec L429](https://github.com/itismyfield/AgentDesk/blob/5021d25794/src/services/stream_json_cli/codec.rs#L429)와 같은 규칙) |
 | steering된 앞 prompt의 `end_turn` | 없음(턴 계속) | 없음 | 6.2절 |
-| 턴 토큰이 취소된 턴의 종료(`cancelled` 응답, 강제 종료, 취소 기한 포함) | 없음(추가 terminal 메시지 0) | `fail(Cancelled)` | `-p` runner와 같다: 취소를 보면 메시지 없이 끝나고(`runner.rs:172-176,240-241`) 스풀만 `Cancelled`로 닫는다(`runner.rs:80-82`). 취소 표시와 정산은 turn_bridge의 기존 취소 경로가 맡는다(`stream_loop.rs:222-225`) |
+| 턴 토큰이 취소된 턴의 종료(`cancelled` 응답, 강제 종료, 취소 기한 포함) | 없음(추가 terminal 메시지 0) | `fail(Cancelled)` | `-p` runner와 같다: 취소를 보면 메시지 없이 끝나고([runner L172-176,240-241](https://github.com/itismyfield/AgentDesk/blob/5021d25794/src/services/stream_json_cli/runner.rs#L172)) 스풀만 `Cancelled`로 닫는다([runner L80-82](https://github.com/itismyfield/AgentDesk/blob/5021d25794/src/services/stream_json_cli/runner.rs#L80)). 취소 표시와 정산은 turn_bridge의 기존 취소 경로가 맡는다(`stream_loop.rs:222-225`) |
 | 토큰 취소 없이 agy가 스스로 낸 `cancelled` | `Error` | `fail(Cancelled)` | 그대로 |
 | `max_tokens`·`max_turn_requests` | 글이 있으면 `Done`과 잘림 안내, 없으면 `Error` | `done`/`fail` | [U3] |
 | `refusal` | `Error` | `fail` | T3 `AntigravityTurnOutcome.ts:143-158`(쿼터) |
@@ -349,7 +349,7 @@ ACP 어댑터(`agy_acp::turn`)는 기존 runner와 같은 두 출구로만 내�
 #### 4.4 바뀌는 파일과 그대로 두는 파일
 
 - **새 파일:** `src/services/agy_acp/{mod,rpc,wire,child,turn,store,attach,steer,permission,outcome}.rs`, `src/services/discord/router/intake_gate/busy_inject/acp_steer.rs`, `src/services/discord/turn_bridge/receipt_origins.rs`
-- **바뀌는 파일:** `stream_json_turn.rs`(분기, 플래그), `intake_turn.rs`(인자 하나), `src/config` 한 곳(`agy_acp.enabled`, 기한), `src/services/mod.rs`(mod 한 줄), `intake_gate/busy_inject.rs`(ACP 호출 한 곳), `control.rs`, `retry_state.rs`, `host_recovery_guard.rs`, `model_picker.rs`, `model_catalog.rs`, `recovery_engine/restore_inflight.rs`(호출 한 줄), `turn_bridge/turn_analytics.rs`(영수증 병합 호출), `turn_bridge/mod.rs`(mod 한 줄)
+- **바뀌는 파일:** [stream_json_turn](https://github.com/itismyfield/AgentDesk/blob/5021d25794/src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs)(분기, 플래그), `intake_turn.rs`(인자 하나), `src/config` 한 곳(`agy_acp.enabled`, 기한), `src/services/mod.rs`(mod 한 줄), `intake_gate/busy_inject.rs`(ACP 호출 한 곳), `control.rs`, `retry_state.rs`, `host_recovery_guard.rs`, `model_picker.rs`, `model_catalog.rs`, `recovery_engine/restore_inflight.rs`(호출 한 줄), `turn_bridge/turn_analytics.rs`(영수증 병합 호출), `turn_bridge/mod.rs`(mod 한 줄)
 - **가시성만 바꾸는 giant 파일:** `src/services/process.rs`(`from_persisted`의 `cfg(test)` 제거, `unix_process_presence`를 `pub(crate)`로)
 - **그대로:** 3절의 유지 행 전부. `intake_gate.rs`(1,414줄)는 손대지 않는다.
 
@@ -371,7 +371,7 @@ ACP 어댑터(`agy_acp::turn`)는 기존 runner와 같은 두 출구로만 내�
 
 #### 5.2 상주 규칙
 
-1. destination마다 actor 하나가 자식 하나와 세션 하나를 소유한다. 자식은 기존 `configure_child_process_group`(`src/services/process.rs:84-97`, Unix는 `process_group(0)`, Windows는 `CREATE_NEW_PROCESS_GROUP`)으로 띄운다. 지금 stream-json runner가 이미 이 방식이다(`src/services/stream_json_cli/runner.rs:104-106`). 종료는 새로 만들지 않고 기존 플랫폼 분기를 그대로 쓴다. Unix는 자식 PGID에만 신호를 보내고, Windows는 자식 PID 기준 `taskkill /PID <pid> /T /F`로 그 트리만 끝낸다(`process.rs:579-583`). 진입점별 호출은 13의 표다. AgentDesk 자신이나 다른 destination의 자식에는 닿지 않는다. `--process-per-session`은 쓰지 않는다.
+1. destination마다 actor 하나가 자식 하나와 세션 하나를 소유한다. 자식은 기존 `configure_child_process_group`(`src/services/process.rs:84-97`, Unix는 `process_group(0)`, Windows는 `CREATE_NEW_PROCESS_GROUP`)으로 띄운다. 지금 stream-json runner가 이미 이 방식이다([runner L104-106](https://github.com/itismyfield/AgentDesk/blob/5021d25794/src/services/stream_json_cli/runner.rs#L104)). 종료는 새로 만들지 않고 기존 플랫폼 분기를 그대로 쓴다. Unix는 자식 PGID에만 신호를 보내고, Windows는 자식 PID 기준 `taskkill /PID <pid> /T /F`로 그 트리만 끝낸다(`process.rs:579-583`). 진입점별 호출은 13의 표다. AgentDesk 자신이나 다른 destination의 자식에는 닿지 않는다. `--process-per-session`은 쓰지 않는다.
    - `agy_acp::child`는 자식을 `std::process::Child`로 띄우고 기존 `StreamChild`(`src/services/process/stream_child.rs:13-149`)에 맡긴다. 전용 blocking 스레드 하나가 `StreamChild::wait`(`:137-148`)를 돈다. stdin·stdout은 runner처럼 reader·writer 스레드와 채널로 actor에 잇는다.
    - `StreamChild`에는 **자식 전용** `CancelToken::new()`(`src/services/provider.rs:269`)를 넘긴다. 턴의 CancelToken은 넘기지 않는다. 그 토큰을 취소하면 `wait`가 `terminate`를 부른다. 상주 자식은 턴보다 오래 살기 때문이다.
    - 자식을 거두기 전까지 Unix PID는 재사용되지 않는다. 그래서 종료 시점의 identity 확인도 기존 함수에 맡긴다.
@@ -416,7 +416,7 @@ ACP 어댑터(`agy_acp::turn`)는 기존 runner와 같은 두 출구로만 내�
 
 #### 5.3 시스템 프롬프트와 저장소 분리
 
-- 시스템 프롬프트: `_meta.antigravity.systemPrompt.append`를 지원한다고 알려 오면 new/resume 때 한 번 보낸다(T3 `AntigravityAcpSupport.ts:86-104`). 그렇지 않으면 세션의 첫 prompt와, 해시가 바뀐 뒤 첫 prompt에만 기존 봉투(`dialects/agy.rs:124-127`)를 붙인다. steering prompt에는 붙이지 않는다 [U7].
+- 시스템 프롬프트: `_meta.antigravity.systemPrompt.append`를 지원한다고 알려 오면 new/resume 때 한 번 보낸다(T3 `AntigravityAcpSupport.ts:86-104`). 그렇지 않으면 세션의 첫 prompt와, 해시가 바뀐 뒤 첫 prompt에만 기존 봉투([옛 봉투 L124–127](https://github.com/itismyfield/AgentDesk/blob/5021d25794/src/services/stream_json_cli/dialects/agy.rs#L124))를 붙인다. steering prompt에는 붙이지 않는다 [U7].
 - app-data-dir: 기본값은 분리(`antigravity-acp`)다. 전환 뒤 첫 턴은 새 세션이며, 맥락 손실 안내를 붙인다. 공유했을 때 기존 `-p` 대화를 resume할 수 있는지는 조각 2 운영 확인으로 정한다 [U6].
 
 ### 6. 실행 중 입력과 ACP steering
@@ -599,7 +599,7 @@ T3 기준 의미는 다음과 같다(`adapter.ts:566-571`). agy는 실행 중 �
 > **[상태]** 대체됨 → 4.2절. 루틴·봇이 보낸 채널 대화도 ACP다. 독립 호출만 제외한다.
 
 - 파이프라인 리뷰는 더 이상 agy를 쓰지 않는다. 프로필 질문 루틴은 Gemini API 키 모드로 옮겼다. consumer 로그인으로 도는 자동 agy는 없다(코디 델타 11-23).
-- 코드 경로(루틴 `agent_executor/launch.rs`, `provider_exec.rs:102`, dispatch, 봇 입력, 위임 작업 입력)는 바꾸지 않는다. ACP 자격이 없으므로 지금 경로를 지나간다.
+- 코드 경로(루틴 `agent_executor/launch.rs`, [provider_exec L102](https://github.com/itismyfield/AgentDesk/blob/5021d25794/src/services/provider_exec.rs#L102), dispatch, 봇 입력, 위임 작업 입력)는 바꾸지 않는다. ACP 자격이 없으므로 지금 경로를 지나간다.
 - 남은 시스템 입력이 antigravity 채널로 들어오면 그 채널의 인증으로 `-p`가 돈다(위임 handoff, dispatch, 봇 입력). 이것을 consumer 로그인에서 막을지는 후속 **F1**로 둔다. F1 후보는 두 가지다. 하나는 antigravity 대상 시스템 입력을 거절하고 안내하는 것, 다른 하나는 API 키 프로필로 돌리는 것이다.
 - #8297의 헤드리스 셀(O3~O5)은 보류 중이다. agy E2E는 ACP 경로를 기준으로 다시 정한다. ① 시험 instance에서 가짜 ACP 에이전트(스크립트 stdio)로 짧은 답, 긴 답, steering, `!stop`, 재시작 뒤 이어 말하기를 시험한다. ② 실제 agy 확인은 사람이 시험 채널에서 한다. 봇 입력으로 실제 agy를 모는 셀은 만들지 않는다.
 
@@ -667,7 +667,7 @@ T3 Code(MIT, `c89ca0a2f2c1d996d9b461568860991febaca04f`)는 읽기만 했다. �
 
 | 조각 | 범위 | 소유 파일(prod) | 추정 | 수용 시험 | 운영 확인 |
 |---|---|---|---|---|---|
-| 1. 판정과 ACP 핵심(dormant) | `agy_acp.enabled`(기본 꺼짐), `acp_selected`, 사람 출처 판정(8절, [U8]), JSON-RPC 전송, wire 타입, actor(spawn, initialize, new, prompt, cancel, EOF, 기한, incarnation fence), **`StreamChild` 기반 자식 수명과 `child.json`, 플랫폼별 종료, Unix 부팅 전 옛 그룹 정리**(5.2-1, 5.2-12, 5.2-13), 4.1절 매핑, 스풀 기록 | `agy_acp/{mod,rpc,wire,child,turn}.rs`, `stream_json_turn.rs`, `intake_turn.rs`(인자), `src/config` 한 곳, `services/mod.rs`, `process.rs`(가시성 2줄) | 10파일 / +1,050 | ① **자동 경로 불변:** 스위치가 꺼져 있으면 어떤 agy 턴도 ACP 준비를 부르지 않는다. 켜져 있어도 루틴, `provider_exec`, dispatch, 봇 작성(E2E Test-Announce), 원본 claim이 없는 HTTP 헤드리스, 위임 작업 입력은 `execute_streaming`/`execute_recorded`로 간다. 이것을 생산 진입점 `execute_request`에서 단언한다. ② 가짜 에이전트 fixture로 짧은 답, 긴 답, 빈 답, cancelled, EOF, 기한, 옛 incarnation 응답을 넣어 메시지열과 스풀을 확인한다. ③ 긴 답에서 `-p`와 ACP가 같은 메시지열을 낸다. ④ 공용 세션 칸이 그대로다(최초 입력·clear 직후의 None 포함, [U4]). ⑤ **그룹 격리:** 두 destination에 가짜 에이전트(손자 프로세스 하나씩)를 띄우고 한쪽에 hard stop을 하면, 그 자식과 손자만 죽고 시험 부모 프로세스와 다른 destination은 산다. 자식 전용 그룹을 끈 변이에서는 이 시험이 실패한다. 같은 시험의 `cfg(windows)` 판은 `taskkill /T /F` 경로로 손자까지 죽는지 본다(ci-nightly `full_windows`, windows-latest). ⑥ **Unix 부팅 정리:** `child.json`이 맞는 살아 있는 그룹만 정리하고, pid만 같고 시작 시각이 다르면 건드리지 않는다. 리더는 죽고 손자만 남은 그룹(리더 PID 없음, 그룹 `Live`)은 정리한 뒤 spawn한다. probe 오류는 보류와 실패 안내 1회로 끝나고 spawn하지 않는다. Windows 부팅은 기록만 지우고 신호를 보내지 않는다. | 없음 |
+| 1. 판정과 ACP 핵심(dormant) | `agy_acp.enabled`(기본 꺼짐), `acp_selected`, 사람 출처 판정(8절, [U8]), JSON-RPC 전송, wire 타입, actor(spawn, initialize, new, prompt, cancel, EOF, 기한, incarnation fence), **`StreamChild` 기반 자식 수명과 `child.json`, 플랫폼별 종료, Unix 부팅 전 옛 그룹 정리**(5.2-1, 5.2-12, 5.2-13), 4.1절 매핑, 스풀 기록 | `agy_acp/{mod,rpc,wire,child,turn}.rs`, [stream_json_turn](https://github.com/itismyfield/AgentDesk/blob/5021d25794/src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs), `intake_turn.rs`(인자), `src/config` 한 곳, `services/mod.rs`, `process.rs`(가시성 2줄) | 10파일 / +1,050 | ① **자동 경로 불변:** 스위치가 꺼져 있으면 어떤 agy 턴도 ACP 준비를 부르지 않는다. 켜져 있어도 루틴, `provider_exec`, dispatch, 봇 작성(E2E Test-Announce), 원본 claim이 없는 HTTP 헤드리스, 위임 작업 입력은 `execute_streaming`/`execute_recorded`로 간다. 이것을 생산 진입점 `execute_request`에서 단언한다. ② 가짜 에이전트 fixture로 짧은 답, 긴 답, 빈 답, cancelled, EOF, 기한, 옛 incarnation 응답을 넣어 메시지열과 스풀을 확인한다. ③ 긴 답에서 `-p`와 ACP가 같은 메시지열을 낸다. ④ 공용 세션 칸이 그대로다(최초 입력·clear 직후의 None 포함, [U4]). ⑤ **그룹 격리:** 두 destination에 가짜 에이전트(손자 프로세스 하나씩)를 띄우고 한쪽에 hard stop을 하면, 그 자식과 손자만 죽고 시험 부모 프로세스와 다른 destination은 산다. 자식 전용 그룹을 끈 변이에서는 이 시험이 실패한다. 같은 시험의 `cfg(windows)` 판은 `taskkill /T /F` 경로로 손자까지 죽는지 본다(ci-nightly `full_windows`, windows-latest). ⑥ **Unix 부팅 정리:** `child.json`이 맞는 살아 있는 그룹만 정리하고, pid만 같고 시작 시각이 다르면 건드리지 않는다. 리더는 죽고 손자만 남은 그룹(리더 PID 없음, 그룹 `Live`)은 정리한 뒤 spawn한다. probe 오류는 보류와 실패 안내 1회로 끝나고 spawn하지 않는다. Windows 부팅은 기록만 지우고 신호를 보내지 않는다. | 없음 |
 | 2a. 세션 수명 | `session.json`, resume/load/거절, 부팅 orphan 실패, clear·리셋·호스트 복구, 모델, 유휴 만료 | `agy_acp/{store,attach}.rs`, `control.rs`, `retry_state.rs`, `host_recovery_guard.rs`, `model_picker.rs`, `model_catalog.rs`, `recovery_engine/restore_inflight.rs` | 8파일 / +700 | LoadLeak, RerunSent, ClearKeeps를 각각 RED 재현에서 GREEN으로 만든다. 거절 resume은 new와 안내 1회, 목록 밖 모델은 실패 1회다. PG 시험은 `pg_throwaway.sh`로 돌린다. | 시험 채널에서 짧은 답, 긴 답, `!stop`, `/clear`, dcserver 재시작 뒤 이어 말하기를 1회씩 확인한다. [U1][U12]를 닫는다. |
 | 2b. steering | **busy 입력 → steering**(`acp_steer::offer`, 사람 작성 확인), prompt 전 원본의 inflight write-ahead(6.2-3), steer 오류의 안내 문구(6.4, 6.4.1) | `agy_acp/steer.rs`, `agy_acp/mod.rs`(mod 한 줄), `agy_acp/turn.rs`(안내 줄), `intake_gate/busy_inject/acp_steer.rs`, `busy_inject.rs`(mod 한 줄과 호출 한 곳), `turn_bridge/receipt_origins.rs`, `turn_bridge/turn_analytics.rs`(호출 몇 줄), `turn_bridge/mod.rs`(mod 한 줄) | 8파일 / +450 | SteerEarlyClose, SteerAfterClose, SteerErrorSilent, SteerErrorRequeue, ReceiptFromMemory를 각각 RED에서 GREEN으로 만든다. **원본 영수증(6.2-3a):** 가짜 ACP 에이전트로 B의 write-ahead 저장 직후 stream tick을 막고 `!stop` → 디스크 영수증 `consumed_origin_ids`에 A·B 모두. 같은 지점에서 `/clear`도, 재시작도(부팅 영수증에 A·B). 디스크 읽기 실패를 넣으면 영수증 미기록·행 표시 유지·다음 admission에서 A·B 기록. 디스크 행이 다른 턴이면 그 원본을 합치지 않음. 병합 호출을 지운 뮤턴트는 `!stop`·`/clear` 시험이 B 누락으로 RED. steering 입력은 게시 0개 추가, ➕와 `consumed_origin_ids`, 재시작 뒤 catch-up 재실행 0. steer 오류(두 종류 각각)는 재전송 0, 큐 반환 0, 종류에 맞는 안내 1줄. steering 중 `/clear`를 하고 steer 오류를 늦게 넣으면 큐 반환 0, B를 덮는 게시는 T의 취소 게시 정확히 1. 같은 상황에서 clear 직후 재시작해도 재전송·재큐잉 0. write-ahead 저장이 실패하면 prompt 0, `NotSent` → 큐 1. 봇 작성 입력은 steering하지 않는다. | 시험 채널에서 **실행 중 입력(steer)**과 steer 오류를 프로토콜 로그로 확인한다. [U13]의 wire 순서와 거절 빈도를 기록한다. [U6][U7]을 닫은 뒤 `agy_acp.enabled`를 켠다. 오류 코드 분류 확정은 스위치 전 필수가 아니다. |
 | 3. 상호작용과 진단 | `interaction_*` 중계, 업스트림 오류 판정, `thought_level`, 진단(destination별 자식, incarnation, 턴 밖 출력 수, steer 수, 거절 수, 결과 불명 수) | `agy_acp/{permission,outcome}.rs`, `agy_acp/turn.rs`, 진단 route 한 곳, `model_picker.rs` | 5파일 / +350 | `interaction_*` 기한 뒤 거절, 취소 때 `cancelled` 응답, 오류 step fixture | 시험 채널에서 선택지 질문 1회 |

@@ -299,10 +299,6 @@ runtime:
   rate_limit_warning_pct: 80
   rate_limit_danger_pct: 95
   rate_limit_stale_sec: 600
-  # Antigravity silence before the first non-empty stdout line.
-  # Unset or zero retains the 60s default. This example explicitly allows
-  # 300s for a slow model to emit its first line.
-  stream_json_startup_output_timeout_secs: 300
   session_context_recent_pairs: null
   followup_prompt_ready_timeout_secs: null
   queue_owner_pre_key_hold_enabled: null

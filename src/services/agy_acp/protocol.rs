@@ -18,6 +18,11 @@ pub const RESOURCE_NOT_FOUND: i64 = super::rpc::RESOURCE_NOT_FOUND;
 pub const METHOD_NOT_FOUND: i64 = super::rpc::METHOD_NOT_FOUND;
 pub const INVALID_PARAMS: i64 = -32602;
 
+pub fn compose_envelope(system: &str, user: &str) -> String {
+    let system_len = system.len();
+    format!("SYSTEM_LEN={system_len}\nSYSTEM:\n{system}\nEND_SYSTEM\nUSER:\n{user}\nEND_USER\n")
+}
+
 /// What an error response says about the request; any error response means agy did not run it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorClass {

@@ -128,7 +128,6 @@ seconds with content comparison, independently of native filesystem notification
 | `runtime.rate_limit_danger_pct` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> rateLimitDangerPct |
 | `runtime.rate_limit_stale_sec` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> rateLimitStaleSec |
 | `runtime.session_context_recent_pairs` | live | `src/services/discord/prompt_builder/channel_recent_context.rs` configured_recent_pairs (current()) |
-| `runtime.stream_json_startup_output_timeout_secs` | live | `src/services/stream_json_cli/runner.rs` configured_startup_output_timeout_secs (current()) |
 | `runtime.followup_prompt_ready_timeout_secs` | live | `src/services/claude_tui/input.rs` followup_prompt_ready_timeout (current()) |
 | `runtime.queue_owner_pre_key_hold_enabled` | live | `src/services/claude_tui/owner_input.rs` pre_key_hold_enabled (snapshot per entry) |
 | `runtime.tui_hook_buffer_ttl_secs` | restart | `src/services/claude_tui/hook_registry.rs` GLOBAL (LazyLock; current_registry_durations on first access) |

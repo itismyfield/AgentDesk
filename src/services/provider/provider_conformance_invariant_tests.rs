@@ -62,10 +62,10 @@ fn provider_exec_registry_conformance_invariant() {
                 );
                 assert!(!provider.compact_cli_config(80, 100_000).is_empty());
             }
-            ProviderCompactionAdapter::StreamJsonDisabled(_) => {
+            ProviderCompactionAdapter::AgyDisabled => {
                 assert!(matches!(
                     execution_adapter,
-                    crate::domain::provider::ProviderExecutionAdapter::StreamJsonCli(_)
+                    crate::domain::provider::ProviderExecutionAdapter::AgyAcp
                 ));
                 assert!(provider.compact_cli_config(80, 100_000).is_empty());
             }
@@ -185,7 +185,7 @@ fn provider_exec_registry_conformance_invariant() {
         .find(|entry| entry.id == "antigravity")
         .unwrap();
     assert_eq!(agy.binary_name, "agy");
-    assert_eq!(agy.execution_surface, "stream_json_cli");
+    assert_eq!(agy.execution_surface, "agy_acp");
     assert_eq!(agy.system_prompt_transport, "envelope");
     assert!(agy.supports_resume);
     assert!(!agy.supports_tool_stream);

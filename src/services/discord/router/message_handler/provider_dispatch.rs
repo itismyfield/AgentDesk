@@ -29,7 +29,6 @@ pub(in crate::services::discord) use owner_input::{
     owner_drive as owner_drive_for_test, start_idle as start_idle_for_test, wake_drive_for_test,
 };
 pub(super) mod replay_scope;
-mod stream_json_turn;
 
 /// No input owner runs a turn off unix.
 #[cfg(not(unix))]
@@ -312,10 +311,7 @@ pub(super) fn cold_dispatch_is_current(
 
 fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), String> {
     #[cfg(any(test, feature = "test-support"))]
-    if matches!(
-        turn.host,
-        TurnHost::Herdr(_) | TurnHost::NonTerminal | TurnHost::StreamJson
-    ) {
+    if matches!(turn.host, TurnHost::Herdr(_) | TurnHost::NonTerminal) {
         count_dispatch(&COUNTED_DISPATCHES, turn.channel_id)?;
         {
             let mut probe = INPUT_PROMPT_PROBE.lock().unwrap();
@@ -335,16 +331,13 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
         }
     }
     match turn.host {
-        TurnHost::StreamJson if *turn.provider != ProviderKind::Antigravity => {
-            return Err("stream-json provider mismatch".into());
-        }
         TurnHost::NonTerminal if *turn.provider == ProviderKind::Antigravity => {
             return Err(HerdrRefusal::ProviderUnsupported {
                 provider: turn.provider.as_str().into(),
             }
             .to_string());
         }
-        TurnHost::NonTerminal | TurnHost::StreamJson => {}
+        TurnHost::NonTerminal => {}
         TurnHost::Refused(refusal) => return Err(refusal.to_string()),
         // A Herdr turn never falls back to another driver.
         TurnHost::Herdr(plan) => return herdr_turn(&turn, plan, sender),
@@ -403,9 +396,10 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
                 compact_token_limit: turn.compact_token_limit,
             })
         }
-        Some(ProviderExecutionAdapter::StreamJsonCli(dialect)) => {
-            stream_json_turn::execute(dialect, &turn, sender)
+        Some(ProviderExecutionAdapter::AgyAcp) => Err(HerdrRefusal::ProviderUnsupported {
+            provider: turn.provider.as_str().into(),
         }
+        .to_string()),
         None => {
             let _ = sender.send(StreamMessage::Error {
                 message: format!("Provider '{}' is not installed", turn.provider.as_str()),
@@ -844,3 +838,64 @@ mod codex_herdr_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::router::message_handler) mod input_result;
+
+#[cfg(test)]
+mod agy_admission_tests {
+    use crate::services::provider::ProviderKind;
+    use crate::services::turn_host::{ExecutionMode, HerdrRefusal, TurnHost, for_key};
+
+    const CHANNEL: u64 = 41;
+
+    #[tokio::test]
+    async fn agy_channel_without_a_recorded_writer_refuses_instead_of_printing() {
+        let _hosts = crate::config::session_hosts::force_for_test(Some("home"), &[]);
+        let agy = ProviderKind::Antigravity;
+        let host = for_key(None, &agy, CHANNEL, None, true, ExecutionMode::NonTerminal).await;
+        assert!(
+            matches!(host, TurnHost::Refused(HerdrRefusal::ProviderUnsupported { provider }) if provider == agy.as_str())
+        );
+        let dispatch = for_key(None, &agy, CHANNEL, None, false, ExecutionMode::NonTerminal).await;
+        assert!(
+            matches!(dispatch, TurnHost::Refused(HerdrRefusal::ProviderUnsupported { provider }) if provider == agy.as_str())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn independent_dispatch_and_imessage_refuse_without_emitting_output() {
+        use super::{ReplayStart, StreamingTurn, drive, execute};
+        let child = {
+            let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+            crate::services::discord::admin_host_guard::tests::api_child(concat!(
+                module_path!(),
+                "::independent_dispatch_and_imessage_refuse_without_emitting_output"
+            ))
+        };
+        if !child {
+            return;
+        }
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let mut turn = StreamingTurn::test_fixture(
+            None,
+            &ProviderKind::Antigravity,
+            &TurnHost::NonTerminal,
+            CHANNEL,
+            None,
+            "hello",
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let refusal = HerdrRefusal::ProviderUnsupported {
+            provider: turn.provider.as_str().into(),
+        };
+        assert_eq!(
+            drive(turn.clone(), tx.clone()).unwrap_err(),
+            refusal.to_string()
+        );
+        turn.agy_imessage = true;
+        assert_eq!(
+            execute(turn, ReplayStart::legacy(), tx, None).unwrap_err(),
+            "agy iMessage turn cannot use another execution path"
+        );
+        assert!(rx.try_iter().next().is_none());
+    }
+}
