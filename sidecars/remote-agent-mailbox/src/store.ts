@@ -59,7 +59,6 @@ export class Store {
       const { owner, client } = cfg.grok
       this.principals.set('grokbot', this.hash('principal', cfg.issuer, cfg.resource, owner, 'grokbot', client))
     }
-    if (cfg.pickle) this.principals.set('pickle', this.hash('principal', 'pickle', cfg.pickle.home))
     this.db
       .exec(`PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS identity (check_key TEXT NOT NULL);
@@ -127,9 +126,6 @@ export class Store {
     const b = this.one<Box>('SELECT * FROM boxes WHERE id=?', rid)
     return b && this.principals.get(b.service) === b.owner ? b : undefined
   }
-  wake(rid: string) {
-    return this.one<Job>("SELECT * FROM jobs WHERE rid=? AND kind='wake'", rid)!
-  }
   private routineDigest() {
     const { grok } = this.cfg
     return this.hash('routine', grok!.key)
@@ -194,7 +190,6 @@ export class Store {
     kind: 'progress' | 'final',
     text: string,
     now: number,
-    leading: string[] = [],
   ): Job | number {
     const b = this.box(principal, rid)
     if (!b) return 404
@@ -208,7 +203,6 @@ export class Store {
     if (kind === 'final') {
       this.run('UPDATE boxes SET final=?,body=NULL WHERE id=?', sig, rid)
       this.run('UPDATE jobs SET result=410,body=NULL WHERE rid=? AND result=0', rid)
-      for (const part of leading) this.queue(rid, 'progress', part, now)
     }
     return this.queue(rid, kind, text, now)
   }
