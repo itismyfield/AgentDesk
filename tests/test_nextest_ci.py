@@ -249,6 +249,7 @@ class SweepReuse(Fixture):
                  "Non-lib tests", "Lint runner", "CI required", "fake_e2e / Fake Discord and Herdr", "Script checks runner",
                  *(f"Script checks runner ({shard})" for shard in ("guards", "contracts", "windows"))]
         self.jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in names]
+        self.history = {}
         self.audit_job = self.jobs[2]
         self.audit_job["steps"] = [
             {"name": "Audit worker results", "conclusion": "success"},
@@ -287,8 +288,6 @@ class SweepReuse(Fixture):
         github = {
             f"actions/artifacts?name={name}&per_page=30": {"artifacts": [artifact]},
             "actions/runs/7": self.run,
-            f"actions/runs/7/attempts/{self.run['run_attempt']}/jobs?per_page=100": {
-                "total_count": len(self.jobs), "jobs": self.jobs},
             f"git/commits/{SHA}": {"sha": SHA, "tree": {"sha": self.TREE},
                                   "parents": [{"sha": self.BASE}, {"sha": self.HEAD}]},
             f"git/commits/{self.BASE}": {"sha": self.BASE, "tree": {"sha": self.base_tree}},
@@ -296,6 +295,14 @@ class SweepReuse(Fixture):
             f"compare/{self.BASE}...{self.HEAD}?per_page=1": {"merge_base_commit": {"sha": self.BASE}},
             f"commits/{self.LANDED}/pulls?per_page=100": [self.pr],
         }
+        for attempt in range(1, self.run["run_attempt"] + 1):
+            jobs = self.jobs if attempt == self.run["run_attempt"] else self.history.get(attempt, [])
+            clock = f"2026-12-23T{attempt:02d}:"
+            rows = [{"run_id": 7, "run_attempt": attempt, "head_sha": self.HEAD, "runner_id": 17,
+                     "created_at": clock + "00:00Z", "started_at": clock + "00:01Z",
+                     "completed_at": clock + "00:50Z", **job} for job in jobs]
+            github[f"actions/runs/7/attempts/{attempt}/jobs?per_page=100"] = {
+                "total_count": len(rows), "jobs": rows}
         local = {
             ("rev-list", "--parents", "-n1", "HEAD"): f"{SHA} {self.NEW_BASE} {self.HEAD}",
             ("rev-parse", "HEAD^{tree}", f"{self.NEW_BASE}^{{tree}}", f"{self.HEAD}^{{tree}}"):
@@ -351,6 +358,57 @@ class SweepReuse(Fixture):
             with self.subTest(mode=mode):
                 self.assertEqual(self.invoke(mode), "", self.out.getvalue())
 
+    def failed_only_rerun(self):
+        self.prepare_sweep()
+        self.run["run_attempt"] = 2
+        rerun = {"fake_e2e / Fake Discord and Herdr", "CI required"}
+        self.history[1] = [{**job, "conclusion": "failure" if job["name"] in rerun else "success"}
+                           for job in self.jobs]
+        for job in self.jobs:
+            if job["name"] not in rerun:
+                job.update(started_at="2026-12-23T01:00:01Z", completed_at="2026-12-23T01:00:50Z")
+
+    def test_pr_and_main_reuse_workers_carried_across_failed_jobs_rerun(self):
+        self.failed_only_rerun()
+        self.assertEqual(self.invoke("pr"), "mode=full\n", self.out.getvalue())
+        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+
+    def test_mixed_worker_rerun_needs_the_last_execution_of_each_worker(self):
+        self.failed_only_rerun()
+        worker = "Rust tests (worker 0)"
+        self.jobs = [j for j in self.jobs if j["name"] in ("CI required", "fake_e2e / Fake Discord and Herdr", worker)]
+        job = next(j for j in self.jobs if j["name"] == worker)
+        del job["started_at"], job["completed_at"]
+        self.history[1] = [{**j, "conclusion": "failure"} if j["name"] == worker else j for j in self.history[1]]
+        self.assertEqual(self.invoke("pr"), "", self.out.getvalue())
+        self.assertIn("worker evidence came from another attempt", self.out.getvalue())
+        path = self.dir / "nextest-results/worker-0/worker.json"
+        meta = json.loads(path.read_text())
+        for patch in ({"run_attempt": "0"}, {"run_attempt": "3"}, {"run_attempt": 2},
+                      {"run_attempt": "2", "run_id": "8"}, {"run_attempt": None}):
+            with self.subTest(patch=patch):
+                path.write_text(json.dumps({**meta, **patch}))
+                self.assertEqual(self.invoke("main"), "", self.out.getvalue())
+        path.write_text(json.dumps({**meta, "run_attempt": "2"}))
+        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+
+    def test_failed_duplicate_foreign_or_untraceable_job_is_not_reused(self):
+        self.failed_only_rerun()
+        worker = "Rust tests (worker 1)"
+        job = next(j for j in self.jobs if j["name"] == worker)
+        prior = next(j for j in self.history[1] if j["name"] == worker)
+        for target, patch in ((job, {"conclusion": "failure"}), (job, {"status": "in_progress"}),
+                              (prior, {"conclusion": "failure"}), (prior, {"run_id": 8}),
+                              (prior, {"run_attempt": 2}), (prior, {"head_sha": self.BASE}),
+                              (job, {"completed_at": "not-a-date"}), (job, {"runner_id": 18}),
+                              (job, {"started_at": "2026-12-23T01:00:02Z"}),
+                              (prior, {"created_at": "2026-12-23T01:00:20Z"})):
+            with self.subTest(patch=patch), mock.patch.dict(target, patch):
+                self.assertEqual(self.invoke("pr"), "", self.out.getvalue())
+        for previous in ([j for j in self.history[1] if j is not prior], [*self.history[1], prior]):
+            with mock.patch.dict(self.history, {1: previous}):
+                self.assertEqual(self.invoke("pr"), "", self.out.getvalue())
+
     def test_main_reuses_complete_pr_rerun(self):
         self.run["run_attempt"] = 2
         self.prepare_sweep()
@@ -374,8 +432,7 @@ class SweepReuse(Fixture):
         self.assertIn("worker evidence came from another attempt", self.out.getvalue())
 
     def test_reuse_rejects_a_run_that_was_rerun_during_verification(self):
-        self.run["run_attempt"] = 2
-        self.prepare_sweep()
+        self.failed_only_rerun()
         for mode, reused in (("pr", "mode=full\n"), ("main", "matched=true\n")):
             with self.subTest(mode=mode):
                 self.assertEqual(self.invoke(mode, rerun_during_verification=True), "", self.out.getvalue())
