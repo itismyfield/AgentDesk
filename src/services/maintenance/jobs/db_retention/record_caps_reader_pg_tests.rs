@@ -35,7 +35,7 @@ async fn db_retention_keeps_rows_the_resume_and_recovery_readers_use() {
     )
     .await;
 
-    let live = db_retention_job(&pool, false).await.expect("live pass");
+    let live = db_retention_job(&pool).await.expect("live pass");
     assert_eq!(
         live.get("agent_recovery_checkpoint_events", "delete")
             .map(|t| t.rows_affected),
