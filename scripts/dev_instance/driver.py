@@ -18,7 +18,7 @@ from . import discord_rest
 from .agy_acp_evidence import delivery_terminal, pending, steering_prefix, turn_state
 from .turn_evidence import admission_witness, transcript_request
 from .driver_admission import IdentityRefused, admit
-from .files import InstanceError, safe_absolute, _open_parent
+from .files import InstanceError, safe_absolute, save_attempt_text, _open_parent
 from .identity import request_json
 from .manifest import child_environment, read_json
 from .profile import AGY_ACP_PROFILE, home_move, home_cycle, snowflake
@@ -83,16 +83,6 @@ def preserve_instance_log(manifest, provider='claude'):
     relative = f'outputs/{provider}-instance-startup-{uuid.uuid4().hex}.log'
     save_attempt_text(root, relative, content)
     return {'status': 'SAVED', 'path': relative, 'source_bytes': len(data), 'limit_bytes': limit, 'redacted': True}
-
-
-def save_attempt_text(root, relative, content):
-    parent, name = _open_parent(root, relative, private=True)
-    try:
-        descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
-        with os.fdopen(descriptor, 'w') as output:
-            output.write(content)
-    finally:
-        os.close(parent)
 
 
 def intake_evidence(manifest, inputs):
@@ -633,7 +623,7 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
                 summary.update(channel_id=target, herdr_launch_log=None)
             else:
                 summary['transmission_attempts'] = 1
-                target = client.create_thread(parent, 'adk-test-'+instance_id)
+                target = client.create_thread(parent)
                 summary.update(thread_id=target, transmissions=1)
             marker = 'ADK_INSTANCE_'+uuid.uuid4().hex
             prompt = f'Reply with exactly: {marker}'

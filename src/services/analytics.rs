@@ -26,7 +26,7 @@ pub struct AuditLogView {
     pub summary: String,
     pub created_at: i64,
     pub card_title: Option<String>,
-    pub card_issue_number: Option<i32>,
+    pub card_issue_number: Option<i64>,
     pub card_issue_url: Option<String>,
     pub card_assigned_agent_id: Option<String>,
     #[cfg_attr(feature = "dashboard-ts", ts(optional))]
@@ -146,10 +146,7 @@ pub async fn audit_logs_pg(
             let action = text("action").unwrap_or_else(|| "updated".to_string());
             let actor = text("actor").unwrap_or_default();
             let card_title = text("card_title");
-            let card_issue_number = row
-                .try_get::<Option<i32>, _>("card_issue_number")
-                .ok()
-                .flatten();
+            let card_issue_number: Option<i64> = row.try_get("card_issue_number")?;
             let summary = build_audit_summary(
                 &entity_type,
                 &entity_id,
@@ -167,7 +164,7 @@ pub async fn audit_logs_pg(
                 .then(|| row.try_get("route_detail").ok())
                 .flatten()
                 .and_then(routing_audit::decision_trace);
-            AuditLogView {
+            Ok(AuditLogView {
                 id: row.try_get::<i64, _>("id").unwrap_or(0).to_string(),
                 actor,
                 action,
@@ -180,9 +177,9 @@ pub async fn audit_logs_pg(
                 card_issue_url: text("card_issue_url"),
                 card_assigned_agent_id: text("card_assigned_agent_id"),
                 decision_trace,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_, sqlx::Error>>()?;
 
     Ok(response)
 }
@@ -192,7 +189,7 @@ fn build_audit_summary(
     entity_id: &str,
     action: &str,
     card_title: Option<&str>,
-    card_issue_number: Option<i32>,
+    card_issue_number: Option<i64>,
 ) -> String {
     if entity_type == "kanban_card" {
         if let Some(title) = card_title {

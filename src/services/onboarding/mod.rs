@@ -481,8 +481,6 @@ fn status_config() -> Result<OnboardingConnectionStatus, String> {
     ))
 }
 
-/// GET /api/onboarding/draft
-/// Returns the in-progress onboarding draft, distinct from completed setup summary.
 pub async fn draft_get<R>(
     state: &AppState<R>,
 ) -> AppResult<(StatusCode, Json<OnboardingDraftResponse>)> {
@@ -520,8 +518,6 @@ pub async fn draft_get<R>(
     ))
 }
 
-/// PUT /api/onboarding/draft
-/// Persists the in-progress onboarding draft required to resume across browsers.
 pub async fn draft_put(
     body: OnboardingDraft,
 ) -> AppResult<(StatusCode, Json<OnboardingDraftSavedResponse>)> {
@@ -548,8 +544,6 @@ pub async fn draft_put(
     ))
 }
 
-/// DELETE /api/onboarding/draft
-/// Explicitly removes the in-progress onboarding draft.
 pub async fn draft_delete() -> AppResult<(StatusCode, Json<OnboardingDraftDeletedResponse>)> {
     let root = crate::config::runtime_root()
         .ok_or_else(|| AppError::internal("cannot determine runtime root"))?;
@@ -565,8 +559,6 @@ pub async fn draft_delete() -> AppResult<(StatusCode, Json<OnboardingDraftDelete
         }),
     ))
 }
-
-// Discord token / channel discovery handlers moved to `channel` submodule.
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct CompleteBody {
@@ -594,8 +586,6 @@ pub struct ChannelMapping {
     pub role_id: String,
     pub description: Option<String>,
     pub system_prompt: Option<String>,
-    /// Category label from onboarding.default_categories, or a raw Discord ID.
-    /// Omitted categories preserve uncategorized creation and name-based reuse.
     pub category: Option<String>,
 }
 
@@ -1612,7 +1602,6 @@ async fn persist_onboarding_pg(
         .await
         .map_err(|error| format!("failed to start postgres onboarding transaction: {error}"))?;
 
-    // Bot tokens live in the runtime config and credential files, never in kv_meta.
     sqlx::query("DELETE FROM kv_meta WHERE key = ANY($1)")
         .bind(&ONBOARDING_PLAINTEXT_TOKEN_KEYS[..])
         .execute(&mut *tx)
@@ -1690,10 +1679,6 @@ pub async fn complete<R>(
     (status, Json(response))
 }
 
-/// Shared error context threaded into every phase helper so that an early
-/// return can rebuild the exact same `completion_response` the monolithic
-/// implementation produced. Holds the request-derived metadata that is
-/// constant once the request has been validated.
 struct CompleteErrorContext<'a> {
     provider: &'a str,
     rerun_policy: OnboardingRerunPolicy,
@@ -1712,9 +1697,6 @@ impl<'a> CompleteErrorContext<'a> {
     }
 }
 
-/// Records `error` on the completion state, best-effort persists it, and returns
-/// the matching INTERNAL_SERVER_ERROR response. Mirrors the repeated
-/// "set last_error + save + respond" tail used throughout the persistence phase.
 fn fail_and_persist_completion_state(
     ctx: &CompleteErrorContext<'_>,
     root: &Path,
@@ -1731,10 +1713,6 @@ fn fail_and_persist_completion_state(
     )
 }
 
-/// Validates the request payload and parses the request-derived metadata.
-/// Returns the rerun policy, whether it was explicitly supplied, and the
-/// channel fingerprint, or a ready-to-return BAD_REQUEST response. Pure: no
-/// filesystem or network side effects.
 fn validate_complete_request(
     body: &CompleteBody,
     provider: &str,
@@ -1787,8 +1765,6 @@ fn validate_complete_request(
     Ok((rerun_policy, explicit_rerun_policy, request_fingerprint))
 }
 
-/// Resolves the runtime root and ensures the runtime layout exists. Returns the
-/// root path or a ready-to-return INTERNAL_SERVER_ERROR response.
 fn prepare_complete_runtime_root(ctx: &CompleteErrorContext<'_>) -> Result<PathBuf, CompleteReply> {
     let Some(root) = crate::config::runtime_root() else {
         return Err(ctx.error(
@@ -1809,9 +1785,6 @@ fn prepare_complete_runtime_root(ctx: &CompleteErrorContext<'_>) -> Result<PathB
     Ok(root)
 }
 
-/// Loads any existing completion state and guards against a partial apply that
-/// targets a different channel plan. Returns the loaded state or a
-/// ready-to-return error response.
 fn load_existing_completion_for_request(
     ctx: &CompleteErrorContext<'_>,
     root: &Path,
@@ -1843,9 +1816,6 @@ fn load_existing_completion_for_request(
     Ok(existing_completion_state)
 }
 
-/// Resolves every requested channel mapping (reusing checkpoints where possible)
-/// and validates that the resolved channels are unique. Returns the resolved
-/// channels or a ready-to-return BAD_REQUEST response.
 async fn resolve_complete_channels(
     ctx: &CompleteErrorContext<'_>,
     body: &CompleteBody,
@@ -2177,8 +2147,6 @@ mod input_validation_tests {
 mod canonical_status_tests {
     mod migration_value_pg_tests;
 }
-
-// Provider check + AI prompt generation handlers moved to `provider` submodule.
 
 #[cfg(test)]
 mod role_map_retirement_tests {
