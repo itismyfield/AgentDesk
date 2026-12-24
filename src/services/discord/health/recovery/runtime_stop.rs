@@ -11,8 +11,6 @@ fn runtime_stop_wait_timeout() -> std::time::Duration {
     std::time::Duration::from_secs(3)
 }
 
-/// A turn stop on `shared`'s channel, carried out on `stop`, the turn judged before any write;
-/// its fallback finishes that turn only. `approved` is the force-kill verdict's session.
 pub(super) async fn stop_judged_channel_runtime(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -20,7 +18,6 @@ pub(super) async fn stop_judged_channel_runtime(
     stop: discord::turn_stop::ChannelJudgement,
     reason: &str,
     cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
-    _approved: Option<Option<&str>>,
 ) -> RuntimeTurnStopResult {
     // A turn that could not be read is kept as a refused host's is.
     let Ok(stop) = stop else {

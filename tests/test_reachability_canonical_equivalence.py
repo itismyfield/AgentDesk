@@ -143,6 +143,24 @@ class SyntheticRootTests(unittest.TestCase):
             )
             self.assertProblem(_run(root), "grew a consumer")
 
+    def test_removed_divergence_path_is_not_allowed_for_an_outside_consumer(self):
+        with TemporaryDirectory() as tmp:
+            root = _mirror_repo(tmp)
+            (root / INTRUDER_REL).write_text(
+                "fn observe() { let _ = super::reachability::divergence::Unknown; }\n",
+                encoding="utf-8",
+            )
+            self.assertProblem(_run(root), "grew a consumer")
+
+    def test_removed_divergence_path_is_not_allowed_for_a_judgment_consumer(self):
+        with TemporaryDirectory() as tmp:
+            root = _mirror_repo(tmp)
+            (root / JUDGMENT_CONSUMER_REL).write_text(
+                "fn observe() { let _ = super::reachability::divergence::Unknown; }\n",
+                encoding="utf-8",
+            )
+            self.assertProblem(_run(root), "paths for this file")
+
     def test_a_stale_consumer_allowance_is_reported(self):
         """The allowance and the read it allows must move together, exactly
         as the module declaration and its allowance must: an allowed file
@@ -283,11 +301,11 @@ class SyntheticRootTests(unittest.TestCase):
             self.assertEqual(_run(root), [])
 
     def test_a_judgment_consumer_reading_the_ledger_is_reported(self):
-        """T4-B6 unlocks two paths; the ledger is not one of them.
+        """T4-B6 unlocks four paths; the ledger is not one of them.
 
         A consumer that reads the ledger is rebuilding the classification
         outside `composite`, which is exactly the judgment-authority sprawl the
-        path list exists to refuse."""
+        four-path list exists to refuse."""
         with TemporaryDirectory() as tmp:
             root = _mirror_repo(tmp)
             (root / JUDGMENT_CONSUMER_REL).write_text(
@@ -302,8 +320,8 @@ class SyntheticRootTests(unittest.TestCase):
     def test_a_judgment_consumer_may_import_and_read_the_verdict(self):
         """The allowance itself, next to its three refusals.
 
-        A plain private `use` plus a fully-qualified `verdict`
-        read is exactly the shape T4-B6 landed in `health/snapshot.rs`; if
+        A plain private `use` plus fully-qualified `verdict` and `composite`
+        reads is exactly the shape T4-B6 landed in `health/snapshot.rs`; if
         this scans dirty, the gate is refusing the slice it was amended to
         admit."""
         with TemporaryDirectory() as tmp:
@@ -314,8 +332,7 @@ class SyntheticRootTests(unittest.TestCase):
                 "\n"
                 "#[cfg(unix)]\n"
                 "fn compose() -> ReachabilityVerdict {\n"
-                "    let _ = super::reachability::verdict"
-                "::ReachabilityVerdict::Reachable;\n"
+                "    let _ = super::reachability::composite::observe_relay_verdict;\n"
                 "    ReachabilityVerdict::Unknown\n"
                 "}\n",
                 encoding="utf-8",

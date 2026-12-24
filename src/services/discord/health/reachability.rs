@@ -4,6 +4,8 @@
 //! * [`composite`] — sole authority over the in-band verdict's polarity, gated
 //!   by `RelayVerdictSource`.
 //! * [`verdict`] — `ReachabilityVerdict` type set; no composition, no threshold.
+//! * [`discovery`] — registry transcript resolution, fail-closed to
+//!   `Unknown{TranscriptUnresolved}`.
 //!
 //! I15: no destructive action (cancel/kill/force-clean) — convention only,
 //! not a sealed capability.

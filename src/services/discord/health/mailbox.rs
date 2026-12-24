@@ -34,8 +34,6 @@ pub(super) struct MailboxHealthSnapshot {
     pub(super) active_user_message_id: Option<u64>,
     pub(super) agent_turn_status: &'static str,
     pub(super) watcher_attached: bool,
-    pub(super) tmux_present: bool,
-    pub(super) process_present: bool,
     /// #5071 T4-B6 (4987 §4.4): the composed relay verdict for this channel.
     /// Published in both `RelayVerdictSource` modes; its
     /// `governs_health_polarity` field says whether it also decided anything.
@@ -49,8 +47,6 @@ pub(super) struct MailboxHealthSnapshot {
     /// observation-only field has no business within their reach.
     pub(super) frontier_provenance: FrontierProvenanceReport,
     pub(super) relay_stall_state: RelayStallState,
-    #[serde(default, skip_serializing_if = "super::TailObservation::is_unmeasured")]
-    pub(super) tail_observation: super::TailObservation,
     pub(super) relay_health: RelayHealthSnapshot,
 }
 
@@ -104,7 +100,7 @@ pub async fn purge_idle_channel_mailbox_registry_entry(
             Some(provider) => registry.all_shared_for_provider(&provider).await,
             None => Vec::new(),
         },
-        None => registry.all_registered_shared().await,
+        None => registry.provider_runtimes().await,
     };
     if runtimes.is_empty() {
         return MailboxRegistryPurgeResult {

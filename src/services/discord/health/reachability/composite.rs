@@ -202,7 +202,6 @@ fn unknown_reason_str(reason: ReachabilityUnknownReason) -> &'static str {
 
 fn transport_evidence_str(evidence: TransportUnknownEvidence) -> &'static str {
     match evidence {
-        TransportUnknownEvidence::UnreleasedDeliveryLease => "unreleased_delivery_lease",
         TransportUnknownEvidence::RestartBoundaryCrossed => "restart_boundary_crossed",
         TransportUnknownEvidence::PlaceholderPresent => "placeholder_present",
     }

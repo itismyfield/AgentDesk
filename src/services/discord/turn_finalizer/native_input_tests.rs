@@ -1543,7 +1543,9 @@ mod native_redesign_red {
             .v2_request(move |slot| slot.as_mut().unwrap().hold_not_sent(&old_key, proof))
             .await
             .unwrap();
+        assert!(!shared.relay_settlement_clear(ChannelId::new(b)));
         old.lock().await.ack_no_first_key(&not_sent).await.unwrap();
+        assert!(shared.relay_settlement_clear(ChannelId::new(b)));
         assert!(old.lock().await.settlement().input_not_sent(b + 1));
         drop(old);
 
@@ -1620,7 +1622,9 @@ mod native_redesign_red {
                 .await
                 .unwrap();
             assert!(after.source_route(&physical).is_none());
+            assert!(after.settlement().native_retry_pending());
         }
+        assert!(!shared.relay_settlement_clear(ChannelId::new(b)));
         drop(shared);
         shared = r3_boot(&root, &singleton, &pool, 3);
         {
@@ -1648,6 +1652,7 @@ mod native_redesign_red {
                 AttemptPhase::Abandoned { .. }
             ));
         }
+        assert!(shared.relay_settlement_clear(ChannelId::new(b)));
         let (right, right_key) =
             r3_reserve(&shared, b, "absorbed-attempt", &successor, false, false).await;
         r3_owners(&shared)

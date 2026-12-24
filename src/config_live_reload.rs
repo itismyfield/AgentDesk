@@ -83,6 +83,10 @@ pub fn current() -> Option<Arc<Config>> {
     })
 }
 
+pub(crate) fn thinking_translate_endpoint() -> Option<String> {
+    current()?.agy_acp.thinking_translate_endpoint.clone()
+}
+
 pub(crate) fn followup_prompt_ready_timeout(default: Duration) -> Duration {
     current()
         .and_then(|cfg| cfg.runtime.followup_prompt_ready_timeout_secs)

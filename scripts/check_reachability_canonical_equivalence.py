@@ -17,12 +17,7 @@ TREE_DIR = "src/services/discord/health/reachability"
 DECLARATION_ONLY_TREE_REFERENCES = {
     "src/services/discord/health.rs",
 }
-# #5071 T4-B6 (4987 S3): the slice that lands judgment authority. These files
-# may spell the composition and verdict paths, and they may
-# name those paths in a `use` item, because a tree type appearing as a struct
-# FIELD has no fully-qualified spelling that survives `cargo fmt`.
-#
-# Two laundering shapes are
+# The two laundering shapes the T4-B4 rule was written against are still
 # refused: an `as` rename and a `pub use` re-export both republish a tree item
 # under a name `names_tree` cannot recognise, so a sibling could then read the
 # tree while this gate reports no consumer. A plain private `use` launders
@@ -33,24 +28,14 @@ DECLARATION_ONLY_TREE_REFERENCES = {
 # `judgment_read_problems` now refuses it: a plain `use` here, then a `pub type
 # Alias = ImportedTreeItem;` or a `pub use` of that imported name, and the
 # sibling reads the tree without either file spelling `reachability` at the
-# second step. Everything that is not a
+# second step. The T4-B4 note above still holds for everything that is not a
 # `use` or `type` item — a public fn signature, a public struct field, a trait
-# associated type — stays invisible to this lexical gate. Those need a reviewer,
-# not this scan.
+# associated type — where a tree type stays invisible to this lexical gate
+# (4987 §-1.5's lint-not-type-proof downgrade). Those need a reviewer, not this
+# scan.
 #
 #   * `health/snapshot.rs` — composes and publishes the verdict per channel and
 #     applies the `RelayVerdictSource` polarity switch.
-#   * `health/snapshot/relay_probe.rs` — the operand-assembly half of the file
-#     above, and nothing else. #5942 r4 split it out because `health/snapshot.rs`
-#     is a registered giant (keep; zero-growth pin); the
-#     four items that moved (`RelayVerdictProbeOperands`,
-#     `relay_verdict_probe_operands`, `reachability_ledger_operand_exists`,
-#     `detail_executor_witness`) are the same code with the same callers, so
-#     this is one reviewed file becoming two, not a new reader of the tree. It
-#     is listed HERE rather than reading the ledger through its parent's private
-#     `use`, which would have kept the allowance set unchanged at the cost of
-#     making the file invisible to this scan — the outcome the tier exists to
-#     prevent.
 #   * `health/mailbox.rs` — carries the published report as a detail field.
 JUDGMENT_TREE_CONSUMERS = {
     "src/services/discord/health/snapshot.rs",
@@ -106,12 +91,9 @@ TREE_REFERENCE_RE = re.compile(r"\breachability\s*::|\bmod\s+reachability\b")
 # character.
 TREE_NAME_RE = re.compile(r"\breachability\b")
 MODULE_DECLARATION_RE = re.compile(r"\bmod\s+reachability\b")
-# The submodules #5071 T4-B6 unlocks. `ledger` and
-# `discovery` are absent on purpose: a judgment consumer reads the composed
-# product through `composite`, and reaching for the ledger or the resolution
-# ladder directly would rebuild the classification outside the one module that
-# owns it.
-JUDGMENT_REFERENCE_RE = re.compile(r"reachability\s*::\s*(?:composite|verdict)\s*::")
+JUDGMENT_REFERENCE_RE = re.compile(
+    r"reachability\s*::\s*(?:composite|verdict)\s*::"
+)
 # `use ... as name;` renames a segment; `pub use ...` re-exports it. Both are the
 # laundering the consumer scan cannot follow, so both stay refused even for a
 # judgment consumer.
@@ -319,7 +301,7 @@ def imported_item_source_names(use_item: str) -> set[str]:
 def judgment_read_problems(rel: str, cleaned: str) -> list[str]:
     """Hold a #5071 T4-B6 judgment consumer to unlaundered tree reads.
 
-    Three obligations. First, a `use` item naming the tree may not
+    First, a `use` item naming the tree may not
     rename (`as`) or re-export (`pub use`) it: those are the two spellings that
     put a tree item behind a name `names_tree` cannot see, which is what would
     let a sibling read the tree while this gate reports no consumer. Second,
@@ -410,8 +392,8 @@ def judgment_read_problems(rel: str, cleaned: str) -> list[str]:
         if JUDGMENT_REFERENCE_RE.match(cleaned, match.start()) is None:
             line = cleaned.count("\n", 0, match.start()) + 1
             problems.append(
-                f"{rel}:{line}: #5071 T4-B6 unlocks the `composite` and "
-                "`verdict` paths for this file. Any "
+                f"{rel}:{line}: #5071 T4-B6 unlocks the `composite` and `verdict` "
+                "paths for this file. Any "
                 "other tree path — the ledger and the resolution ladder above "
                 "all — belongs to the composition module, not to its consumers"
             )
@@ -523,17 +505,17 @@ def check_no_judgment_authority(repo_root: Path) -> list[str]:
         problems.append(
             "the reachability tree grew a consumer: "
             + ", ".join(unexpected)
-            + ". Every reader joins the allowance deliberately, in its own "
-            "reviewed slice: T4-B6 opened the composed verdict to the files "
-            "named here"
+            + ". Every reader joins its own allowance deliberately, in its own "
+            "reviewed slice: T4-B6 opened the composed verdict to the files named "
+            "here"
         )
     missing = sorted(every_allowance - consumers)
     if missing:
         problems.append(
             "the expected wiring is gone: "
             + ", ".join(missing)
-            + ". If an expected declaration or judgment "
-            "consumer was removed, remove its allowance here in the same change"
+            + ". If an expected declaration or judgment consumer was removed, "
+            "remove its allowance here in the same change"
         )
     problems += snapshot_boundary_problems(repo_root)
     problems += destructive_consumer_problems(repo_root)

@@ -137,7 +137,8 @@ async fn load_bound_session_ids_pg(
 ) -> Result<std::collections::HashSet<String>, String> {
     let rows = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(format!(
         "SELECT DISTINCT bound.id FROM sessions,
-         LATERAL (VALUES (claude_session_id), (raw_provider_session_id)) AS bound(id)
+         LATERAL (VALUES (claude_session_id), (raw_provider_session_id),
+             (CASE WHEN $1::FLOAT8 IS NOT NULL THEN hosted_execution->>'execution_nonce' END)) AS bound(id)
          WHERE bound.id IS NOT NULL AND BTRIM(bound.id) <> ''
          AND ($1::FLOAT8 IS NULL OR {TRANSCRIPT_RETAINED})",
     )))

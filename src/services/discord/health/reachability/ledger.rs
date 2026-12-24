@@ -74,8 +74,8 @@ pub(in crate::services::discord) struct LedgerCounters {
     #[serde(default)]
     pub total_obligations: u64,
     /// Obligations retired by each typed reason.
-    #[serde(default)]
-    pub retired_receipt_covered: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retired_receipt_covered: Option<u64>,
     #[serde(default)]
     pub retired_classified_drop: u64,
     #[serde(default)]

@@ -113,7 +113,6 @@ async fn snapshot_pending_queue_state_for_shared(
     Some(PendingQueueSnapshot {
         queue_depth,
         disk_present,
-        disk_path,
         message_ids,
     })
 }
@@ -162,15 +161,10 @@ pub async fn schedule_pending_queue_drain_after_cancel(
     } else {
         snapshot.queue_depth
     };
-    if post_depth == 0 {
-        return PostCancelDrainOutcome {
-            scheduled: false,
-            queue_depth_after: Some(0),
-        };
+    if post_depth != 0 {
+        discord::schedule_deferred_idle_queue_kickoff(shared.clone(), provider, channel_id, reason);
     }
-    discord::schedule_deferred_idle_queue_kickoff(shared.clone(), provider, channel_id, reason);
     PostCancelDrainOutcome {
-        scheduled: true,
         queue_depth_after: Some(post_depth),
     }
 }

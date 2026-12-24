@@ -65,6 +65,7 @@ pub(super) async fn run<F>(
             };
             let report = kernel::cleanup(
                 &home,
+                &runtime_root,
                 SystemTime::now(),
                 || shutdown.load(Ordering::Acquire),
                 lookup,
@@ -112,7 +113,7 @@ async fn protection(
         let mut evidence = local_path_protection(ids.clone(), paths.iter().cloned())?;
         evidence
             .ids
-            .extend(local_agy_conversation_ids(runtime_root, group_gone).ok()?);
+            .extend(local_agy_conversation_ids(runtime_root, group_gone, &mut evidence.busy).ok()?);
         Some(evidence)
     };
     let codex = tokio::time::timeout(DB_WAIT, codex).await.ok().flatten();
@@ -122,8 +123,9 @@ async fn protection(
 fn local_agy_conversation_ids(
     root: &std::path::Path,
     group_gone: GroupGone,
+    busy: &mut std::collections::HashSet<u64>,
 ) -> std::io::Result<std::collections::HashSet<Uuid>> {
-    adk_runtime::services::agy_acp::retention::protected_conversation_ids(root, group_gone)
+    adk_runtime::services::agy_acp::retention::protected_conversation_ids(busy, root, group_gone)
 }
 
 fn local_path_protection(
@@ -132,7 +134,7 @@ fn local_path_protection(
 ) -> Option<TranscriptProtection> {
     let mut evidence = TranscriptProtection {
         ids,
-        paths: Default::default(),
+        ..Default::default()
     };
     for path in paths {
         if !path.is_absolute() {
@@ -184,6 +186,209 @@ fn foreign_windows_rollout_id(path: &str) -> Option<Uuid> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use adk_runtime::services::agy_acp::relay::{Header, Relay, launch};
+
+    fn relay_fixture_home() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let root = home.join("rt");
+        std::fs::create_dir_all(root.join("ar")).unwrap();
+        (temp, home, root)
+    }
+
+    fn prepared_relay(root: &std::path::Path, channel: u64) -> (PathBuf, Header, PathBuf) {
+        use std::fs;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
+        let nonce = Uuid::new_v4();
+        let header = Header::new(channel, nonce, "fixture".into());
+        let base = root.join("ar").join(nonce.simple().to_string());
+        fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+        let spec = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(base.join("spec.json"))
+            .unwrap();
+        serde_json::to_writer(
+            spec,
+            &serde_json::json!({
+                "header":header,"dir":base.join("relay"),"program":"/usr/bin/true",
+                "args":[],"cwd":root,"env":[],"unset_env":[]
+            }),
+        )
+        .unwrap();
+        (base, header, scratch_file(root, channel, "scratch"))
+    }
+
+    fn scratch_file(root: &std::path::Path, channel: u64, name: &str) -> PathBuf {
+        let tmp = root.join(format!("agy_acp/{channel}/tmp"));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let scratch = tmp.join(name);
+        std::fs::write(&scratch, b"old").unwrap();
+        scratch
+    }
+
+    fn survivors(paths: impl IntoIterator<Item = (&'static str, PathBuf)>) -> Vec<&'static str> {
+        paths
+            .into_iter()
+            .filter_map(|(name, path)| path.exists().then_some(name))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn expires_only_old_finished_relays_and_idle_channel_tmp() {
+        use std::fs;
+
+        let (_temp, home, root) = relay_fixture_home();
+        let prepare = |channel| prepared_relay(&root, channel);
+        let (closed, _, old) = prepare(41);
+        let (active, header, busy) = prepare(42);
+        let (unknown, _, ambiguous) = prepare(43);
+        let (recent, _, fresh) = prepare(44);
+        let (bound, _, pinned) = prepare(45);
+        let (pending, _, unposted) = prepare(46);
+        let (running, _, used) = prepare(47);
+        use adk_runtime::services::tui_o::store::agy_spool::{AgyReservation, AgySpool};
+        let _spool = AgySpool::reserve(
+            &root,
+            AgyReservation {
+                destination: 46,
+                logical_channel: 46,
+                message: 100_000_000_000_000_000,
+                nonce: Uuid::new_v4(),
+                session_key: "agy:46",
+                writer_generation: std::num::NonZeroU64::MIN,
+                resume: Some(Uuid::new_v4()),
+            },
+        )
+        .unwrap();
+        let pid = std::process::id();
+        fs::write(
+            root.join("agy_acp/47/child.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "pid":pid,"pgid":pid,"conversation":Uuid::new_v4()
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let _listener = Relay::create(&active.join("relay"), header).unwrap();
+        for base in [&closed, &recent, &bound, &pending, &running] {
+            launch::serve(&base.join("spec.json")).await.unwrap();
+        }
+        let leftover = scratch_file(&root, 44, "leftover");
+        let orphan = scratch_file(&root, 48, "orphan");
+        let now = SystemTime::now() + Duration::from_secs(31 * 86_400);
+        let sibling = old.with_file_name("recent");
+        fs::write(&sibling, b"new").unwrap();
+        for path in [&recent, &fresh, &sibling] {
+            fs::File::open(path).unwrap().set_modified(now).unwrap();
+        }
+        kernel::cleanup(
+            &home,
+            &root,
+            now,
+            || false,
+            || {
+                let mut held =
+                    local_path_protection(Default::default(), [bound.join("relay/relay.log")])
+                        .unwrap();
+                held.ids.extend(
+                    local_agy_conversation_ids(
+                        &root,
+                        crate::services::process::recorded_group_gone,
+                        &mut held.busy,
+                    )
+                    .unwrap(),
+                );
+                (None, Some(held))
+            },
+        );
+        for kept in [
+            active, busy, unknown, ambiguous, recent, fresh, sibling, bound, pinned, pending,
+            unposted, running, used,
+        ] {
+            assert!(kept.exists(), "lost {}", kept.display());
+        }
+        assert_eq!(
+            survivors([
+                ("sealed relay", closed),
+                ("scratch beside it", old),
+                ("scratch of a recently sealed relay", leftover),
+                ("scratch of a channel whose relay is gone", orphan),
+            ]),
+            [""; 0]
+        );
+    }
+
+    #[tokio::test]
+    async fn relays_named_by_a_session_or_an_open_delivery_outlive_the_age_limit_pg() {
+        let _runtime = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (_temp, home, root) = relay_fixture_home();
+        let relays = [51, 52, 53, 54, 55].map(|channel| prepared_relay(&root, channel));
+        for (base, _, _) in &relays {
+            launch::serve(&base.join("spec.json")).await.unwrap();
+        }
+        for (index, state, days) in [(0, "bound", 60), (1, "retired", 2), (2, "retired", 60)] {
+            let header = &relays[index].1;
+            sqlx::query(
+                "INSERT INTO sessions (session_key, provider, status, last_heartbeat, created_at, hosted_execution)
+                 VALUES ($1, 'antigravity', 'idle', NOW() - make_interval(days => $2), NOW() - make_interval(days => 90), $3)",
+            )
+            .bind(format!("relay-retention-{index}"))
+            .bind(days)
+            .bind(serde_json::json!({
+                "schema":1,"state":state,"execution_nonce":header.execution_nonce.simple().to_string()
+            }))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        for (index, ended) in [(3, None), (4, Some("Cleared"))] {
+            let header = &relays[index].1;
+            let journals = root.join(format!("o_store/{}/agy-delivery", header.destination));
+            std::fs::create_dir_all(&journals).unwrap();
+            std::fs::write(
+                journals.join("100000000000000001.json"),
+                serde_json::json!({
+                    "version":5,"key":{
+                        "destination":header.destination,"id":100_000_000_000_000_001_u64,
+                        "nonce":Uuid::new_v4()
+                    },
+                    "revision":1,"fingerprint":vec![0_u8; 32],"last_seq":0,"receipts":[],
+                    "footer":null,"attempt":null,"ended":ended,
+                    "live":{"execution_nonce":header.execution_nonce,"origin":null,"cards":[]}
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let evidence = protection(
+            &pool,
+            &root,
+            Some("local"),
+            super::super::protected_transcript_ids(Arc::new(pool.clone()), DB_WAIT),
+            crate::services::process::recorded_group_gone,
+        )
+        .await;
+        let now = SystemTime::now() + Duration::from_secs(31 * 86_400);
+        kernel::cleanup(&home, &root, now, || false, || evidence);
+        let [bound, resumable, expired, undelivered, delivered] = relays.map(|(base, _, _)| base);
+        assert_eq!(
+            survivors([
+                ("bound", bound),
+                ("resumable", resumable),
+                ("expired", expired),
+                ("undelivered", undelivered),
+                ("delivered", delivered),
+            ]),
+            ["bound", "resumable", "undelivered"]
+        );
+        pool.close().await;
+        db.drop().await;
+    }
 
     #[tokio::test(start_paused = true)]
     async fn due_at_boot_and_at_each_day() {
@@ -205,6 +410,7 @@ mod tests {
             local_agy_conversation_ids(
                 runtime.path(),
                 crate::services::process::recorded_group_gone,
+                &mut Default::default(),
             )
         };
         assert!(protected().is_err());
@@ -285,6 +491,7 @@ mod tests {
         fs::write(&bound_path, b"").unwrap();
         std::os::unix::fs::symlink(&bound_path, &source).unwrap();
         let report = kernel::cleanup(
+            &home,
             &home,
             now,
             || false,
@@ -418,7 +625,7 @@ mod tests {
         .await;
         let held = &evidence.0.as_ref().unwrap().ids;
         assert!(held.contains(&recent_closed));
-        let report = kernel::cleanup(&home, now, || false, || evidence);
+        let report = kernel::cleanup(&home, runtime.path(), now, || false, || evidence);
         assert!(
             !archive(stale).exists(),
             "expired idle row still protects its archive"
@@ -515,7 +722,7 @@ mod tests {
         .await;
         assert!(snapshot.0.is_some());
         assert!(snapshot.1.as_ref().unwrap().ids.contains(&active));
-        let report = kernel::cleanup(&home_path, now, || false, || snapshot);
+        let report = kernel::cleanup(&home_path, runtime.path(), now, || false, || snapshot);
         assert_eq!(
             (report.codex_deleted_files, report.agy_deleted_dirs),
             (1, 1)

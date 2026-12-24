@@ -44,6 +44,10 @@ pub async fn bounded<T>(read: impl Future<Output = Result<T, String>>) -> Result
         .unwrap_or_else(late)
 }
 
+pub(super) async fn same_post<P: DiscordPort>(port: &P, channel: u64, id: u64, body: &str) -> bool {
+    matches!(bounded(port.message(channel,id)).await, Ok(Some(m)) if m.id == id && m.author_id == port.bot_id() && echo_text(&m.content) == echo_text(body))
+}
+
 /// Reads known messages by id in order until `proves` takes one: a 404 or a message that proves
 /// nothing tries the next, a failed or late read stops. `Ok(None)` means none proved anything.
 pub(crate) async fn first_proof<M, T, R>(
