@@ -147,8 +147,8 @@ impl<B: BindingEvents> Sources<B> {
         };
         match link.boundary {
             Boundary::Pending { .. } => {}
-            Boundary::Owed { from } => {
-                if record.start >= from {
+            Boundary::Owed { .. } => {
+                if link.boundary.owes(record.start) {
                     let derived = match self.masked(link, record) {
                         Ok(false) => derive(),
                         Ok(true) => return,

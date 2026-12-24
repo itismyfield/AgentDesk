@@ -43,11 +43,7 @@ fn render(note: &TaskNotification, update_count: u64, completion: bool) -> Strin
     if let Some(result) = note.result.as_deref().filter(|s| !s.is_empty()) {
         // Each fresh render decodes one harness escape layer before producing the preview.
         let result = decode_entities_once(result);
-        let prefix = match (update_count, completion) {
-            (0 | 1, _) => "",
-            (_, true) => "최신: ",
-            _ => "Latest: ",
-        };
+        let prefix = if update_count > 1 { "최신: " } else { "" };
         let body = render_result_preview(&result, prefix);
         if !body.is_empty() {
             lines.push(String::new());

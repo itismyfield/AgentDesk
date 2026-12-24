@@ -81,7 +81,7 @@ impl SubagentSource {
     }
 
     fn outcome(mut self, mut fallback: &'static str) -> Option<&'static str> {
-        use super::subagent_events::{Event, read_events};
+        use super::subagent_events::{Event, read_events, terminal_status};
         let mut offset = self.offset;
         let mut pending = None;
         loop {
@@ -101,6 +101,7 @@ impl SubagentSource {
                     agent,
                     notice_uuid,
                     success,
+                    stopped,
                     waiting,
                     ..
                 } = event
@@ -112,7 +113,7 @@ impl SubagentSource {
                         pending = Some(SUBAGENT_WAITING);
                         continue;
                     }
-                    return Some(if success { "완료" } else { "실패" });
+                    return Some(terminal_status(success, stopped));
                 }
             }
             if batch.modified.is_some() || batch.next == batch.start {
@@ -506,13 +507,13 @@ async fn reclaim_subagent_card(
     let start = if boxed.is_some() { "\n-# " } else { "**" };
     let text = boxed.or(raw["content"].as_str()).unwrap_or_default();
     let label = |status| format!("{start}백그라운드 서브에이전트 · {status}");
-    let mut states = ["진행 중", SUBAGENT_WAITING, "완료", "실패"].into_iter();
+    let mut states = ["진행 중", SUBAGENT_WAITING, "완료", "실패", "멈춤"].into_iter();
     let Some((status, (header, detail))) =
         states.find_map(|s| Some((s, text.split_once(&label(s))?)))
     else {
         return true;
     };
-    let terminal = matches!(status, "완료" | "실패");
+    let terminal = matches!(status, "완료" | "실패" | "멈춤");
     let fallback = if terminal { status } else { "알 수 없음" };
     let target = match source {
         Some(source) => match tokio::task::spawn_blocking(move || source.outcome(fallback)).await {
@@ -527,7 +528,7 @@ async fn reclaim_subagent_card(
     }
     let detail = match target {
         SUBAGENT_WAITING | "알 수 없음" if terminal && boxed.is_some() => String::new(),
-        "실패" => detail.replacen(" · Done ", " · ", 1),
+        "실패" | "멈춤" => detail.replacen(" · Done ", " · ", 1),
         _ => detail.to_owned(),
     };
     let text = format!("{header}{}{detail}", label(target));
