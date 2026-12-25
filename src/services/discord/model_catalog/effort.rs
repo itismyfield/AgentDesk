@@ -1,4 +1,3 @@
-//! Exact-model effort metadata from the account the next Codex launch uses.
 use std::path::Path;
 
 use serde::Deserialize;
@@ -39,6 +38,25 @@ pub(in crate::services::discord) fn codex_supported_efforts(
     )
     .ok_or_else(|| "Codex 모델별 effort metadata를 읽지 못했습니다.".to_string())?;
     from_cache(&raw, model)
+}
+
+pub(in crate::services::discord) fn agy_supported_efforts(
+    model: Option<&str>,
+    channel: u64,
+) -> Result<Vec<String>, String> {
+    let opened_by = model.is_none().then_some(channel);
+    let options = crate::config::runtime_root()
+        .and_then(|root| super::last_model_options(&root, opened_by))
+        .ok_or("agy가 알려 온 모델 목록이 아직 없습니다. 대화를 한 번 한 뒤 다시 골라 주세요.")?;
+    let offered = options.efforts(model);
+    if offered.is_empty() {
+        return Err("현재 채널 agy 모델에는 고를 수 있는 effort 단계가 없습니다.".into());
+    }
+    Ok(LEVELS
+        .into_iter()
+        .filter(|level| offered.contains(level))
+        .map(str::to_string)
+        .collect())
 }
 
 fn exact_model(model: Option<&str>) -> Result<&str, String> {

@@ -85,9 +85,6 @@ pub(in crate::services::discord) async fn channel_effort_level(
     provider: &ProviderKind,
     model: Option<&str>,
 ) -> Option<String> {
-    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
-        return None;
-    }
     let ChannelLaunchSettings {
         channel,
         saved_effort,
@@ -115,11 +112,19 @@ pub(in crate::services::discord) async fn channel_effort_level(
     })
 }
 
-fn hostless(provider: &ProviderKind) -> String {
-    format!(
+async fn host_refusal(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: serenity::ChannelId,
+) -> Option<String> {
+    let hosted = matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
+    if !hosted || session_endpoint(shared, provider, channel).await.is_some() {
+        return None;
+    }
+    Some(format!(
         "/effort는 세션 호스트가 있는 {} TUI 채널에서만 저장할 수 있습니다.",
         provider.display_name()
-    )
+    ))
 }
 
 /// Reads what `/effort` takes on this channel, the one answer behind its suggestions and its
@@ -136,15 +141,13 @@ async fn read_entry_capability<T: Send + 'static>(
     }
     let model = resolve_model_for_turn(shared, channel, provider).await;
     let (_, cwd) = session_facts(shared, channel).await;
-    let endpoint = session_endpoint(shared, provider, channel).await;
+    let refusal = host_refusal(shared, provider, channel).await;
 
     let provider = provider.clone();
     tokio::task::spawn_blocking(move || {
-        let known = matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
-        let capability = if known && endpoint.is_none() {
-            refused(hostless(&provider))
-        } else {
-            for_model(&provider, model.as_deref(), channel, cwd.as_deref())
+        let capability = match refusal {
+            Some(reason) => refused(reason),
+            None => for_model(&provider, model.as_deref(), channel, cwd.as_deref()),
         };
         read(&capability)
     })
@@ -194,9 +197,8 @@ pub(in crate::services::discord) async fn update_channel_effort(
     level: &str,
 ) -> io::Result<bool> {
     shared.check_settings_owner(provider, channel).await?;
-    let known = matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
-    if !known || session_endpoint(shared, provider, channel).await.is_none() {
-        return Err(io::Error::other(hostless(provider)));
+    if let Some(reason) = host_refusal(shared, provider, channel).await {
+        return Err(io::Error::other(reason));
     }
     if !EFFORT_LEVELS.contains(&level) {
         return Err(io::Error::other(format!(
