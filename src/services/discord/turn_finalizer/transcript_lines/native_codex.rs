@@ -53,9 +53,10 @@ pub(super) fn process_native_codex_messages(
                 state.last_session_id = Some(session_id);
                 continue;
             }
-            StreamMessage::Text { content } => serde_json::json!({
-                "type": "content_block_delta", "delta": {"text": content}
-            }),
+            StreamMessage::Text { content } => {
+                tools.record_assistant_text(content.trim(), None);
+                serde_json::json!({"type": "content_block_delta", "delta": {"text": content}})
+            }
             StreamMessage::ToolUse {
                 name,
                 input,
