@@ -435,7 +435,6 @@ async fn agents_read_omits_retired_departments_pg() {
         "discord_channel_alt",
         "discord_channel_cc",
         "sprite_number",
-        "alias",
         "personality",
         "current_task_id",
         "current_thread_channel_id",

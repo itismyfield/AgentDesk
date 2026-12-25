@@ -5,15 +5,14 @@ use std::time::{Instant, SystemTime};
 
 mod preview;
 
-use preview::preview;
 #[cfg(any(test, feature = "test-support"))]
 pub use preview::{PreviewDelay, delay_previews_for_tests};
+use preview::{codex_preview, preview};
 
 use super::PreviousSessionCandidate;
 use crate::services::claude_tui::transcript_tail::{
     claude_project_dir_candidates_for_cwd, default_claude_home,
 };
-use crate::services::session_selector_validity::Probe;
 use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -133,26 +132,8 @@ fn validate_codex_target(
     now: SystemTime,
 ) -> Result<(), CodexTargetFailure> {
     use crate::services::codex_tui::session::prove_codex_rollout_by_session_id;
-    let path =
-        prove_codex_rollout_by_session_id(Some(id), Some(cwd), sessions).map_err(|reason| {
-            let proof = (reason["missing"] == "rollout_for_session_id")
-                .then(|| {
-                    Probe::in_home(
-                        "codex",
-                        PathBuf::from(cwd),
-                        id.to_owned(),
-                        sessions.and_then(Path::parent).map(Path::to_path_buf),
-                        prove_codex_rollout_by_session_id,
-                    )?
-                    .expired(now)
-                })
-                .flatten();
-            if proof.is_some() {
-                CodexTargetFailure::Expired
-            } else {
-                CodexTargetFailure::TranscriptMissing
-            }
-        })?;
+    let path = prove_codex_rollout_by_session_id(Some(id), Some(cwd), sessions)
+        .map_err(|_| CodexTargetFailure::TranscriptMissing)?;
     match transcript_evidence::inspect(&path, now) {
         Ok(Some((_, _, false))) => Ok(()),
         Ok(Some(_)) => Err(CodexTargetFailure::Expired),
@@ -241,32 +222,67 @@ pub async fn provider_choices(
                         continue;
                     };
                     let Some(id) = meta.id else { continue };
-                    if Some(id.as_str()) == current.as_deref()
-                        || live.contains(&id)
-                        || !id.contains(&partial)
-                        || seen.contains(&id)
-                        || validate_codex_target(&id, &cwd, Some(&root), now).is_err()
-                    {
+                    if Some(id.as_str()) == current.as_deref() || live.contains(&id) {
                         continue;
                     }
-                    seen.insert(id.clone());
-                    items.push((entry.modified, id));
+                    items.push((entry.modified, id, entry.path, entry.len, root.clone()));
                 }
             }
             items.sort_unstable_by(|a, b| b.cmp(a));
-            items
-                .into_iter()
-                .take(25)
-                .map(|(_, id)| ResumeChoice {
-                    label: id.clone(),
+            let partial = partial.to_lowercase();
+            let mut result = Vec::new();
+            for (modified, id, path, len, root) in
+                before_deadline(items.into_iter(), Some(deadline))
+            {
+                let title = codex_preview(&path, modified, len).title;
+                let label = choice_label(title, &id, modified, &cwd);
+                if seen.contains(&id)
+                    || !label.to_lowercase().contains(&partial) && !id.contains(&partial)
+                    || validate_codex_target(&id, &cwd, Some(&root), now).is_err()
+                {
+                    continue;
+                }
+                seen.insert(id.clone());
+                result.push(ResumeChoice {
+                    label,
                     session_id: id,
-                })
-                .collect()
+                });
+            }
+            result
         }),
         _ => return Vec::new(),
     }
     .await
     .unwrap_or_default()
+}
+
+fn choice_label(title: String, session_id: &str, modified: SystemTime, cwd: &str) -> String {
+    let worktree = Path::new(cwd)
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let age = SystemTime::now()
+        .duration_since(modified)
+        .unwrap_or_default()
+        .as_secs();
+    let relative = if age < 60 {
+        "방금".to_string()
+    } else if age < 3600 {
+        format!("{}분 전", age / 60)
+    } else if age < 86400 {
+        format!("{}시간 전", age / 3600)
+    } else {
+        format!("{}일 전", age / 86400)
+    };
+    let title = if title.is_empty() {
+        session_id.chars().take(8).collect()
+    } else {
+        title
+    };
+    format!(
+        "{title} · {relative} · {}",
+        worktree.chars().take(35).collect::<String>()
+    )
 }
 
 pub fn choices(
@@ -359,31 +375,11 @@ pub fn choices(
         if !preview.tui {
             continue;
         }
-        let worktree = Path::new(&candidate.cwd)
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy();
-        let age = SystemTime::now()
-            .duration_since(modified)
-            .unwrap_or_default()
-            .as_secs();
-        let relative = if age < 60 {
-            "방금".to_string()
-        } else if age < 3600 {
-            format!("{}분 전", age / 60)
-        } else if age < 86400 {
-            format!("{}시간 전", age / 3600)
-        } else {
-            format!("{}일 전", age / 86400)
-        };
-        let title = if preview.title.is_empty() {
-            candidate.session_id.chars().take(8).collect()
-        } else {
-            preview.title
-        };
-        let mut label = format!(
-            "{title} · {relative} · {}",
-            worktree.chars().take(35).collect::<String>()
+        let mut label = choice_label(
+            preview.title,
+            &candidate.session_id,
+            modified,
+            &candidate.cwd,
         );
         if let Some(name) = home_name {
             label.push_str(&format!(

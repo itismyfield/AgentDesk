@@ -71,7 +71,6 @@ const ADA: Agent = {
   id: "agent-ada",
   name: "Ada",
   name_ko: "아다",
-  alias: "ada",
   cli_provider: "claude",
   avatar_emoji: "🤖",
   personality: null,

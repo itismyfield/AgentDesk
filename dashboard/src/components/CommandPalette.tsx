@@ -254,10 +254,10 @@ export default function CommandPalette({
         recommended: false,
         commands: realAgents.map((agent) => ({
           id: agent.id,
-          label: agent.alias || localeName(isKo ? "ko" : "en", agent),
+          label: localeName(isKo ? "ko" : "en", agent),
           hint: searchTerms(agent.cli_provider, agent.status).join(" · ") || undefined,
           icon: <AgentPersona agent={agent} size={24} />,
-          keywords: searchTerms(agent.id, agent.name, agent.name_ko, agent.alias, agent.avatar_emoji, agent.cli_provider, agent.status),
+          keywords: searchTerms(agent.id, agent.name, agent.name_ko, agent.avatar_emoji, agent.cli_provider, agent.status),
           onSelect: pick(() => onSelectAgent(agent)),
         })),
       },

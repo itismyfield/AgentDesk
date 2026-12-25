@@ -154,19 +154,13 @@ pub async fn enqueue_on_tx(
 }
 
 impl EffectGuard {
-    pub async fn run<T>(mut self, request: impl Future<Output = T>) -> Result<T, String> {
+    pub async fn run<T>(self, request: impl Future<Output = T>) -> Result<T, String> {
         if self.0.is_none() {
             return Ok(request.await);
         }
-        let result = tokio::time::timeout(std::time::Duration::from_secs(60), request)
+        tokio::time::timeout(std::time::Duration::from_secs(60), request)
             .await
-            .map_err(|e| e.to_string())?;
-        if let Some(tx) = self.0.take()
-            && let Err(error) = tx.rollback().await
-        {
-            tracing::warn!(%error,"output ACK retained after guard release failed");
-        }
-        Ok(result)
+            .map_err(|e| e.to_string())
     }
 }
 

@@ -105,6 +105,22 @@ impl WatcherToolState {
         );
     }
 
+    fn record_assistant_text(&mut self, text: &str, model: Option<&str>) {
+        SessionTranscriptEvent::append(
+            &mut self.transcript_events,
+            SessionTranscriptEvent {
+                content: text.to_string(),
+                model: model.map(str::to_owned),
+                status: Some("success".to_string()),
+                ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Assistant)
+            },
+        );
+        if self.any_tool_used {
+            self.has_post_tool_text = true;
+        }
+        self.clear_current_tool_line();
+    }
+
     fn mark_thinking(&mut self) {
         if self.current_tool_line.as_deref() != Some(REDACTED_THINKING_STATUS_LINE) {
             self.set_current_tool_line(Some(REDACTED_THINKING_STATUS_LINE.to_string()));
@@ -247,19 +263,10 @@ fn scan_watcher_lines_for_turn(
                                             }
                                             full_response.push_str(text);
                                             outcome.assistant_text_seen = true;
-                                            SessionTranscriptEvent::append(
-                                                &mut tool_state.transcript_events,
-                                                SessionTranscriptEvent {
-                                                    content: text.to_string(),
-                                                    model: message["model"].as_str().map(str::to_owned),
-                                                    status: Some("success".to_string()),
-                                                    ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Assistant)
-                                                },
+                                            tool_state.record_assistant_text(
+                                                text,
+                                                message["model"].as_str(),
                                             );
-                                            if tool_state.any_tool_used {
-                                                tool_state.has_post_tool_text = true;
-                                            }
-                                            tool_state.clear_current_tool_line();
                                         }
                                     } else if block_type == Some("tool_use") {
                                         tool_state.record_tool_use(&val, block);
