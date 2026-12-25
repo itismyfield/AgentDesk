@@ -151,10 +151,11 @@ async fn read_entry_capability<T: Send + 'static>(
     let model = resolve_model_for_turn(shared, channel, provider).await;
     let (_, cwd) = session_facts(shared, channel).await;
     let herdr = herdr_now(shared, provider, channel).await;
+    let takes = takes_effort(provider, channel, herdr);
 
     let provider = provider.clone();
     tokio::task::spawn_blocking(move || {
-        let capability = if takes_effort(&provider, channel, herdr) {
+        let capability = if takes {
             for_model(&provider, model.as_deref(), channel, cwd.as_deref())
         } else if herdr {
             refused("Herdr /effort는 live Claude TUI pane에서만 지원합니다.".into())
