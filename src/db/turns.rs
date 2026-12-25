@@ -185,6 +185,98 @@ async fn upsert_turn_owned_pg(pool: &PgPool, entry: &PersistTurnOwned) -> Result
     Ok(())
 }
 
+pub async fn agent_at_start(
+    pool: Option<&PgPool>,
+    session_key: Option<&str>,
+    provider: &str,
+    binding: Option<&str>,
+) -> Option<String> {
+    if let (Some(pool), Some(key)) = (pool, session_key) {
+        match sqlx::query_as::<_, (Option<String>, Option<String>)>(
+            "SELECT provider, agent_id FROM sessions WHERE session_key = $1",
+        )
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        {
+            Ok(Some((stored, _))) if stored.as_deref() != Some(provider) => return None,
+            Ok(Some((_, Some(agent)))) => return Some(agent),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, "turn agent snapshot unavailable");
+                return None;
+            }
+        }
+    }
+    normalized_opt(binding)
+}
+
+pub fn completed_duration_ms(
+    started_at: &str,
+    closed_at: chrono::DateTime<chrono::Utc>,
+) -> Option<i64> {
+    let started = parse_timestamp(started_at).ok()?;
+    (closed_at >= started).then(|| (closed_at - started).num_milliseconds())
+}
+
+pub async fn complete_native_metadata(
+    pool: &PgPool,
+    entry: &PersistTurnOwned,
+    outcome: TerminalOutcome,
+) -> Result<Option<Option<String>>> {
+    let session_id = normalized_opt(entry.session_id.as_deref())
+        .ok_or_else(|| anyhow!("native metadata requires a provider session"))?;
+    let provider = normalized_opt(entry.provider.as_deref())
+        .ok_or_else(|| anyhow!("native metadata requires a provider"))?;
+    let started = parse_timestamp(
+        entry
+            .started_at
+            .as_deref()
+            .ok_or_else(|| anyhow!("native metadata requires a start"))?,
+    )?;
+    let finished = normalized_opt(entry.finished_at.as_deref())
+        .map(|value| parse_timestamp(&value))
+        .transpose()?
+        .filter(|closed| *closed >= started);
+    let duration = finished.map(|closed| (closed - started).num_milliseconds());
+    Ok(sqlx::query_scalar::<_, Option<String>>(
+        "UPDATE turns SET
+            session_id = $6,
+            agent_id = COALESCE(agent_id, $7),
+            thread_title = COALESCE(thread_title, $8),
+            finished_at = COALESCE($9, finished_at),
+            duration_ms = COALESCE($10, duration_ms),
+            input_tokens = CASE WHEN input_tokens = 0 THEN $11 ELSE input_tokens END,
+            cache_create_tokens = CASE WHEN cache_create_tokens = 0 THEN $12 ELSE cache_create_tokens END,
+            cache_read_tokens = CASE WHEN cache_read_tokens = 0 THEN $13 ELSE cache_read_tokens END,
+            output_tokens = CASE WHEN output_tokens = 0 THEN $14 ELSE output_tokens END
+         WHERE turn_id = $1 AND channel_id = $2 AND provider = $3
+           AND session_key IS NOT DISTINCT FROM $4
+           AND thread_id IS NOT DISTINCT FROM $5
+           AND started_at = $15 AND terminal_outcome = $16
+           AND terminal_confirmed_at IS NOT NULL AND session_id IS NULL
+         RETURNING agent_id",
+    )
+    .bind(entry.turn_id.trim())
+    .bind(entry.channel_id.trim())
+    .bind(provider)
+    .bind(normalized_opt(entry.session_key.as_deref()))
+    .bind(normalized_opt(entry.thread_id.as_deref()))
+    .bind(session_id)
+    .bind(normalized_opt(entry.agent_id.as_deref()))
+    .bind(normalized_opt(entry.thread_title.as_deref()))
+    .bind(finished)
+    .bind(duration)
+    .bind(u64_to_i64(entry.token_usage.input_tokens))
+    .bind(u64_to_i64(entry.token_usage.cache_create_tokens))
+    .bind(u64_to_i64(entry.token_usage.cache_read_tokens))
+    .bind(u64_to_i64(entry.token_usage.output_tokens))
+    .bind(started)
+    .bind(outcome.as_str())
+    .fetch_optional(pool)
+    .await?)
+}
+
 enum_labels!(
     /// How an execution actually ended; a hand-off or retry that keeps the execution is not one.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

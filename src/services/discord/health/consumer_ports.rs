@@ -122,11 +122,18 @@ impl UnownedIdleRuntime for UnownedIdle {
                 return false;
             }
         }
+        for shared in &self.runtimes {
+            if crate::services::discord::settlement_holds_turn_or_unreadable(shared, self.channel)
+                .await
+            {
+                return false;
+            }
+        }
         self.same_runtimes().await
-            && self.runtimes.iter().all(|shared| {
-                shared.mailbox_peek(self.channel).is_none()
-                    && !shared.turn_start_times.contains_key(&self.channel)
-            })
+            && self
+                .runtimes
+                .iter()
+                .all(|shared| shared.mailbox_peek(self.channel).is_none())
             && !(self.provider == ProviderKind::Antigravity
                 && crate::services::tui_o::writer::agy_delivery::custody_open(self.channel.get()))
     }
