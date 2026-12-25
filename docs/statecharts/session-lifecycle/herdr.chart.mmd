@@ -80,3 +80,17 @@ stateDiagram-v2
   class s11 blue
   class s11 mayBreak
   class s11 bugPath
+  state "Captured turn settlement (#9054)" as capturedSettlement {
+    cs0: Execution retired, hold released
+    cs1: Exact token removed
+    cs2: Release recorded, active decremented, queue eligible
+    cs3: No release, captured token already absent from same mailbox
+    cs4: Indeterminate, native ownership or unverified mailbox
+    [*] --> cs0
+    cs0 --> cs1: exact mailbox claim
+    cs0 --> cs3: readback proves already released
+    cs0 --> cs4: native or unconfirmed
+    cs1 --> cs1: waiting caller disconnects, settlement task continues
+    cs1 --> cs2: publish once
+    cs2 --> cs0: duplicate with same captured token
+  }

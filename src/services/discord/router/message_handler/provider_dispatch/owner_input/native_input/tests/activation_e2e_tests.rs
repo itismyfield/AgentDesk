@@ -625,6 +625,10 @@ async fn isolated(kind: &str) {
             .unwrap();
     }
     let (key, actor) = prepare_actor(&shared, channel, first).await;
+    use crate::services::discord::herdr_terminate::{capture_turn, settle_captured};
+    let captured = capture_turn(&shared, &ProviderKind::Claude, channel)
+        .await
+        .unwrap();
     let producer = primary(&shared, key, actor.clone()).await;
     let input = input_leaf(
         server.host(),
@@ -841,15 +845,7 @@ async fn isolated(kind: &str) {
             .await
             .unwrap();
         let (new_key, new_actor) = prepare_actor(&shared, channel, third).await;
-        shared
-            .turn_finalizer
-            .submit_host_terminated(
-                key,
-                ProviderKind::Claude,
-                Arc::downgrade(&actor),
-                shared.clone(),
-            )
-            .await;
+        let _ = settle_captured(&shared, &ProviderKind::Claude, captured).await;
         assert!(Arc::ptr_eq(
             mailbox.snapshot().await.cancel_token.as_ref().unwrap(),
             &new_actor

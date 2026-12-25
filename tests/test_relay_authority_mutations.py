@@ -48,11 +48,15 @@ JUDGE_FILES = {
     "lease-held": "src/services/discord/health/relay_state/lease.rs",
     "late-release": "src/services/discord/health/relay_state/lease.rs",
     "uncertain-post": "src/services/tui_o/writer/actor_tests.rs",
-    "foreign-claim": "src/services/discord/turn_finalizer/episode.rs",
+    "foreign-claim": "src/services/discord/herdr_terminate_tests.rs",
 }
 # The gate's own wiring: editing either can change what the step proves. ci-pr.yml
 # itself is judged by the digest step, which compares only the relay jobs' resolved YAML.
 WIRING_FILES = ("scripts/run_relay_authority_mutations.sh", WIRING_SCRIPT)
+CLAIM_BRIDGE_FILES = (
+    "src/services/discord/turn_finalizer.rs",
+    "src/services/discord/turn_finalizer/finalize.rs",
+)
 # A judge's fixtures reach it through `use super::*` (its own parent module) or
 # `use super::<mod>::` (a sibling module); either can empty a judgment while
 # JUDGE_FILES and MUTATION_FILES both stay untouched, so the filter has to
@@ -82,6 +86,10 @@ def judge_fixture_owners() -> frozenset[str]:
             if segment == "super":  # `use super::super::` leaves the subtree.
                 continue
             owner = _module_file(parent if segment == "*" else parent / segment)
+            if segment == "*" and judge.endswith("_tests.rs"):
+                mounted = Path(judge.removesuffix("_tests.rs") + ".rs")
+                if (REPO_ROOT / mounted).is_file() and f'#[path = "{Path(judge).name}"]' in (REPO_ROOT / mounted).read_text(encoding="utf-8"):
+                    owner = mounted.as_posix()
             if owner is not None:
                 owners.add(owner)
     return frozenset(owners)
@@ -898,19 +906,24 @@ class MutationPathFilterContractTests(unittest.TestCase):
         self.assertEqual(self.declared, tuple(p.as_posix() for p in MUTATION_FILES))
 
     def test_filter_is_exactly_the_mutated_judging_and_wiring_files(self) -> None:
+        manifest = json.loads((REPO_ROOT / CONTRACT_MANIFEST).read_text(encoding="utf-8"))
+        self.assertTrue(set(CLAIM_BRIDGE_FILES).issubset(
+            {row["path"] for row in manifest["authority_surface"]}
+        ))
         self.assertEqual(
             set(self.patterns),
             set(self.declared)
             | set(JUDGE_FILES.values())
             | judge_fixture_owners()
-            | set(WIRING_FILES),
+            | set(WIRING_FILES)
+            | set(CLAIM_BRIDGE_FILES),
         )
         self.assertEqual(len(self.patterns), len(set(self.patterns)))
         self.assertNotIn(PR_WORKFLOW.as_posix(), self.patterns)
 
     def test_the_fixture_owners_are_read_off_the_judges_not_restated(self) -> None:
         owners = judge_fixture_owners()
-        self.assertIn("src/services/discord/turn_finalizer.rs", owners)
+        self.assertIn("src/services/discord/herdr_terminate.rs", owners)
         self.assertTrue(owners.issubset(set(self.patterns)), sorted(owners))
 
     def test_the_judges_this_fixture_copies_are_the_manifest_judges(self) -> None:

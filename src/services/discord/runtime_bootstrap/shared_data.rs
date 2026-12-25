@@ -115,7 +115,6 @@ pub(super) fn run_bot_build_shared_data(
             gateway_lease_diagnostics: Default::default(),
             gateway_handback_health: Arc::default(),
         },
-        turn_finalizer: crate::services::discord::turn_finalizer::TurnFinalizer::spawn(),
         dispatch: DispatchRoutingState {
             intake_dedup: dashmap::DashMap::new(),
         },
