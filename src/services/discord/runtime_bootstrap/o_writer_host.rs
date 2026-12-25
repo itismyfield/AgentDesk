@@ -437,7 +437,7 @@ mod pane_confirmation {
     }
 }
 
-fn shadow_of(provider: &ProviderKind) -> Option<ShadowProvider> {
+pub(in crate::services::discord) fn shadow_of(provider: &ProviderKind) -> Option<ShadowProvider> {
     match provider.as_str() {
         "claude" => Some(ShadowProvider::Claude),
         "codex" => Some(ShadowProvider::Codex),

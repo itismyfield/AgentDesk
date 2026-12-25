@@ -3286,6 +3286,147 @@ pub(in crate::services::discord) async fn steered_pair(
     }
 }
 
+pub(in crate::services::discord) struct RunningTurn {
+    owner: EffectOwner,
+    id: AttemptId,
+    transcript: File,
+    capture: SupplyCapture,
+}
+
+impl RunningTurn {
+    pub(in crate::services::discord) async fn start(
+        shared: &Arc<SharedData>,
+        root: &Path,
+        channel: u64,
+        target: Value,
+    ) -> Self {
+        let run = b2b_context(channel, channel + 1);
+        let path = root.join("runtime/running.json");
+        let context = Some(run.stored());
+        let (f, id, owner) = effect_fixture_with_context(
+            shared,
+            &path,
+            channel,
+            run.user_msg_id,
+            true,
+            target,
+            context,
+        )
+        .await;
+        b2b_active(&f, shared).await;
+        let transcript = primary_rows(&f, false);
+        let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+        native_poll(&mut capture, shared).await;
+        assert!(!owned_receipts(&owner, &id).await.is_empty());
+        Self {
+            owner,
+            id,
+            transcript,
+            capture,
+        }
+    }
+
+    pub(in crate::services::discord) async fn end(mut self, shared: &Arc<SharedData>) {
+        writeln!(self.transcript, "{CLOSE}").unwrap();
+        native_poll(&mut self.capture, shared).await;
+        retired(&self.owner, &self.id, ResultKind::Executed).await;
+    }
+}
+
+#[tokio::test]
+async fn a_switch_tells_a_joined_input_only_when_its_turn_ended_without_an_answer_pg() {
+    for codex in [false, true] {
+        for answered in [true, false] {
+            switch_after_the_turn_ended(codex, answered).await;
+        }
+    }
+}
+
+async fn switch_after_the_turn_ended(codex: bool, answered: bool) {
+    use crate::services::discord::turn_finalizer::active_supply::settle_restart;
+    let case = format!("codex={codex} answered={answered}");
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 940_000_000_017_583;
+    let authority = (!codex)
+        .then(|| adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap());
+    let (shared, f, primary, owner) = if let Some(authority) = &authority {
+        let shared = r3_boot(&root, authority, &pool, 1);
+        let (f, id, owner) = registered_primary(&shared, &root, channel, "dlg:7583:ended").await;
+        (shared, f, id, owner)
+    } else {
+        codex_primary(&pool, &root, channel).await
+    };
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    b2b_active(&f, &shared).await;
+    let mut source = f.ticket.source.clone().unwrap();
+    if codex {
+        let (_, prompted) = codex_rollout(&f);
+        let file = File::options().write(true).open(&source.transcript);
+        file.unwrap().set_len(prompted).unwrap();
+    } else {
+        primary_rows(&f, false);
+    }
+    let mut file = File::options()
+        .append(true)
+        .open(&source.transcript)
+        .unwrap();
+    source.offset = file.metadata().unwrap().len();
+    let joined = channel + 2;
+    let (id, key) = reserve_receipt(&shared, channel, joined, &source, "earlier", false).await;
+    r3_keyed(&shared, channel, &id, &key).await;
+    busy_rows(&mut file, codex, 2, "earlier");
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &shared).await;
+    assert!(!owned_receipts(&owner, &id).await.is_empty(), "{case}");
+
+    let last = match (codex, answered) {
+        (false, true) => serde_json::from_str(CLOSE).unwrap(),
+        (false, false) => user("interrupt", "[Request interrupted by user]"),
+        (true, true) => {
+            for row in codex_reply("one", "the joined answer", "final_answer") {
+                writeln!(file, "{row}").unwrap();
+            }
+            codex_event("task_complete", "one")
+        }
+        (true, false) => codex_event("turn_aborted", "one"),
+    };
+    writeln!(file, "{last}").unwrap();
+    let told = std::sync::Mutex::new(Vec::<u64>::new());
+    let reply = |message: u64| {
+        told.lock().unwrap().push(message);
+        std::future::ready(Ok::<(), String>(()))
+    };
+    let nonce = source.target["execution_nonce"].as_str().unwrap();
+    for _ in 0..2 {
+        settle_restart(&shared, ChannelId::new(channel), nonce, &reply)
+            .await
+            .unwrap();
+    }
+    let expected = if answered { vec![] } else { vec![joined] };
+    assert_eq!(told.into_inner().unwrap(), expected, "{case}");
+    if answered {
+        retired(&owner, &id, ResultKind::Executed).await;
+        native_poll(&mut capture, &shared).await;
+        retired(&owner, &primary, ResultKind::Executed).await;
+        reactions_drained(&owner).await;
+        let ops = shared.turn_view_reconciler.ops();
+        for message in [channel + 1, joined] {
+            assert!(
+                ops.iter()
+                    .any(|op| op.add && op.emoji == '✅' && op.target.message_id.get() == message),
+                "{case} {message}"
+            );
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
 async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
     use super::native_redesign_red::r3_reserve_at;
     use crate::services::discord::queue_io::input_owner::restart_seed::{
