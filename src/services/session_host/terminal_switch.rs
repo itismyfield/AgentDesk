@@ -9,7 +9,7 @@ use tokio::time::{Instant, sleep};
 
 use super::registry::{CoreExecution, core_host, hosted_kinds};
 use super::thread_host::{
-    PolicyHost, begin_switch, install_choices, note_live, parent_policy, switching,
+    PolicyHost, begin_switch, install_choices, note_live, parent_policy, switch_resume, switching,
 };
 use super::thread_launch::host_of;
 use super::{HostKind, HostResumeObservation};
@@ -65,6 +65,22 @@ async fn live_sessions(
         }
     }
     Ok(live)
+}
+
+pub async fn forget_conversation(pool: &PgPool, channel: u64) -> Result<(), String> {
+    let Some(host) = switching(channel).filter(|_| switch_resume(channel).is_some()) else {
+        return Ok(());
+    };
+    let moved = TerminalMove {
+        host: host.as_str().into(),
+        resume: None,
+    };
+    begin_terminal_move(pool, channel, &moved).await?;
+    if switching(channel) != Some(host) {
+        return end_terminal_move(pool, channel, None).await;
+    }
+    begin_switch(channel, host, None);
+    Ok(())
 }
 
 pub struct Switch {

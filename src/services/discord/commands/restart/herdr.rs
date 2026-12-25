@@ -296,7 +296,11 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         }
         None => None,
     };
-    let mut seed = Seed::of(&mailbox, &operation).await;
+    let switching = switch.is_some();
+    let mut seed = match switching {
+        true => Err("a terminal switch needs no greeting".into()),
+        false => Seed::of(&mailbox, &operation).await,
+    };
     let owned = expected
         .as_ref()
         .filter(|expected| expected.captured_dispatch);
@@ -323,7 +327,6 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         }
     };
     let moved = match (&switch, &target) {
-        (Some(_), _) if absent.is_some() => Err("no greeting carries the conversation".into()),
         (Some(_), Some(target)) => {
             let (record, id) = (target.record.clone(), operation.seed_identity().1);
             tokio::task::spawn_blocking(move || moved_conversation(&record, id))
@@ -399,6 +402,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
             }
             (Applied::Cleared.response().into(), None)
         }
+        Ok(applied) if switching => (applied.response().into(), None),
         Ok(applied) => {
             let greeting = match (status, absent) {
                 (Some(status), _) => greeting(status),
