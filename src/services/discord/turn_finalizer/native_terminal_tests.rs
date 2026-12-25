@@ -858,8 +858,7 @@ impl crate::services::codex::herdr_turn::CodexHerdrPorts for NextCodexLaunch {
 
     fn effort_resume(
         &self,
-    ) -> Result<Option<crate::domain::host_observation::EffortResume>, String>
-    {
+    ) -> Result<Option<crate::domain::host_observation::EffortResume>, String> {
         Ok(self.0.clone())
     }
 }
