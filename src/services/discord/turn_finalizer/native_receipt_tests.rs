@@ -202,7 +202,14 @@ async fn a_restored_queued_command_remains_pending_until_its_turn_ends_pg() {
     let shared = r3_boot(&root, &authority, &pool, 2);
     let owner = active_owner(&shared, f.ticket.channel_id).await;
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
-    assert!(owner.lock().await.has_pending_recovery());
+    {
+        let store = owner.lock().await;
+        assert_eq!(store.settlement().epoch(), 2);
+        assert!(matches!(
+            store.settlement().attempt(&id).unwrap().phase,
+            AttemptPhase::Keyed { .. }
+        ));
+    }
 
     native_poll(&mut capture, &shared).await;
     assert!(matches!(
@@ -210,7 +217,6 @@ async fn a_restored_queued_command_remains_pending_until_its_turn_ends_pg() {
         AttemptPhase::Keyed { .. }
     ));
     assert!(owned_receipts(&owner, &id).await.is_empty());
-    assert!(owner.lock().await.has_pending_recovery());
 
     writeln!(
         transcript,
@@ -225,12 +231,10 @@ async fn a_restored_queued_command_remains_pending_until_its_turn_ends_pg() {
         owner.lock().await.settlement().attempt(&id).unwrap().phase,
         AttemptPhase::Receipted { .. }
     ));
-    assert!(owner.lock().await.has_pending_recovery());
 
     writeln!(transcript, "{CLOSE}").unwrap();
     native_poll(&mut capture, &shared).await;
     retired(&owner, &id, ResultKind::Executed).await;
-    assert!(!owner.lock().await.has_pending_recovery());
     pool.close().await;
     db.drop().await;
 }
@@ -783,7 +787,7 @@ async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
         let shared = r3_boot(&root, &authority, &pool, generation);
         let owner = active_owner(&shared, channel).await;
         assert_eq!(owner.lock().await.settlement().epoch(), generation);
-        assert!(owner.lock().await.has_pending_recovery());
+        assert_receipt_debt(&owner, &id, turn, origin).await;
         let mut capture = SupplyCapture::new(&f, &root.join(format!("writer-{generation}")), true);
         native_poll(&mut capture, &shared).await;
         if down {
@@ -791,7 +795,6 @@ async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
             assert!(receipts(&pool, turn).await.is_empty());
         } else {
             retired(&owner, &id, ResultKind::Executed).await;
-            assert!(!owner.lock().await.has_pending_recovery());
         }
         stop_shared(shared).await;
     }
@@ -1271,7 +1274,16 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
         .await
         .unwrap();
     owner.lock().await.ack_no_first_key(&sibling).await.unwrap();
-    assert!(owner.lock().await.settlement().input_not_sent(CHANNEL + 2));
+    assert!(matches!(
+        owner
+            .lock()
+            .await
+            .settlement()
+            .attempt(&sibling)
+            .unwrap()
+            .phase,
+        AttemptPhase::NotSent { .. }
+    ));
 
     let (older, old_key) =
         reserve_receipt(&shared, CHANNEL, CHANNEL + 1, &source, FRAME, false).await;
@@ -1325,7 +1337,6 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
             .phase,
         AttemptPhase::Receipted { .. }
     ));
-    assert!(!owner.lock().await.has_pending_recovery());
     let original = serde_json::from_value(json!({
         "author_id":7, "message_id":message+1, "channel_id":CHANNEL,
         "queued_generation":2, "source_message_ids":[message+1], "text":ORIGINAL
@@ -1452,7 +1463,16 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
             .filter(|op| op.add && op.emoji == '✅' && op.target.message_id.get() == id)
             .count()
     };
-    assert!(owner.lock().await.settlement().input_not_sent(CHANNEL + 2));
+    assert!(matches!(
+        owner
+            .lock()
+            .await
+            .settlement()
+            .attempt(&sibling)
+            .unwrap()
+            .phase,
+        AttemptPhase::NotSent { .. }
+    ));
     assert_eq!(checks(&shared, message), usize::from(!refused));
     assert_eq!(checks(&shared, CHANNEL + 1), 0);
     let event = events.try_recv().unwrap();

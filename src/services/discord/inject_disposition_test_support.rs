@@ -109,17 +109,6 @@ pub fn calls(message: u64) -> Vec<&'static str> {
     mine.map(|(call, _)| *call).collect()
 }
 
-/// `message`'s raw claim entry, unpruned: `in_progress`, `dead_lease` or `thread_intake`.
-pub fn source_entry(provider: &ProviderKind, message: u64) -> Option<&'static str> {
-    let tables = lock_table(TABLE.get()?);
-    let source = tables.get(provider.as_str())?.sources.get(&message)?;
-    Some(match source {
-        Source::InProgress { lease } if lease.strong_count() > 0 => "in_progress",
-        Source::InProgress { .. } => "dead_lease",
-        Source::ThreadIntake { .. } => "thread_intake",
-    })
-}
-
 /// Order slots held for `message`.
 pub fn order_slots(provider: &ProviderKind, message: u64) -> usize {
     let Some(table) = TABLE.get() else {
@@ -130,12 +119,4 @@ pub fn order_slots(provider: &ProviderKind, message: u64) -> usize {
         return 0;
     };
     table.order.iter().filter(|slot| slot.0 == message).count()
-}
-
-/// A claim whose owner vanished without its guard's cleanup, as a leaked guard would leave it.
-pub fn plant_dead_lease(provider: &ProviderKind, message: u64) {
-    let lease = Arc::downgrade(&Arc::new(SourceLease));
-    let mut tables = lock_table(TABLE.get_or_init(Default::default));
-    let table = tables.entry(provider.as_str().to_string()).or_default();
-    table.sources.insert(message, Source::InProgress { lease });
 }

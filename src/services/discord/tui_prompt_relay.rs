@@ -71,8 +71,6 @@ mod source_tick;
 #[cfg(unix)]
 use self::claude_idle_runtime::claude_tui_rehydrate_start_offset;
 #[cfg(unix)]
-pub(super) use self::claude_idle_runtime::resolve_known_tmux_channel_id;
-#[cfg(unix)]
 pub(super) use self::claude_idle_runtime::resolve_rehydrated_claude_tmux_channel_id;
 #[cfg(unix)]
 pub(super) use self::claude_idle_runtime::spawn_claude_idle_transcript_relay;
