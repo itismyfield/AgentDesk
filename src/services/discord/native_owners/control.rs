@@ -13,7 +13,7 @@ use serde_json::json;
 pub(in crate::services::discord) enum Authority {
     Ordinary,
     AlreadyRequested,
-    Settled,
+    Settled(Arc<ChannelOwner>, AttemptId),
     Claimed(Box<Claim>),
 }
 
@@ -144,7 +144,7 @@ pub(in crate::services::discord) async fn begin<C>(
         .collect();
     let id = match matches.as_slice() {
         [] => return Ok(Authority::Ordinary),
-        [(_, false)] => return Ok(Authority::Settled),
+        [(id, false)] => return Ok(Authority::Settled(store.clone(), id.clone())),
         [(id, true)] => id.clone(),
         _ => return Err("native control current attempt ambiguous".into()),
     };
