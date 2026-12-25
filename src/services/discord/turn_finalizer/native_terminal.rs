@@ -69,7 +69,6 @@ pub(crate) fn unanswered(source: Option<Source>, hash: &str) -> Option<bool> {
     Some(!output)
 }
 
-/// The opened file's stamp, only while the source path still names that same file.
 pub(in crate::services::discord::turn_finalizer) fn stamp(
     source: &Source,
     file: &std::fs::File,
