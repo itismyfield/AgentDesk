@@ -10,7 +10,10 @@ fn final_boot_boundary_rejects_retired_before_installing_mirrors() {
         .unwrap_or_else(|e| e.into_inner());
     let _reset = ResetHosting;
     provider_hosting::install_provider_hosting_config(&fixture(Some("tui"), false, "claude"));
-    let before = provider_hosting::resolve_provider_session_selection(&ProviderKind::Claude);
+    let before = provider_hosting::resolve_provider_session_selection_with_capability(
+        &ProviderKind::Claude,
+        true,
+    );
     let config = fixture(Some("claude_e"), false, "claude");
     let error = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -22,7 +25,10 @@ fn final_boot_boundary_rejects_retired_before_installing_mirrors() {
         .unwrap_err();
     assert!(format!("{error:#}").contains(REMOVED), "{error:#}");
     assert_eq!(
-        provider_hosting::resolve_provider_session_selection(&ProviderKind::Claude),
+        provider_hosting::resolve_provider_session_selection_with_capability(
+            &ProviderKind::Claude,
+            true
+        ),
         before
     );
 }
