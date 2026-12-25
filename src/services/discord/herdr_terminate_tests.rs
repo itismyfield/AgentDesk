@@ -522,6 +522,25 @@ async fn idle_cleanup_requires_the_same_expired_rowless_turn() {
     ));
 }
 
+#[tokio::test]
+async fn settling_a_turn_of_a_purged_channel_leaves_no_mailbox_behind() {
+    use crate::services::turn_orchestrator::registry_purge::MailboxPurgeOutcome;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = super::super::make_shared_data_for_tests();
+    let channel = ChannelId::new(10_184_003);
+    let provider = ProviderKind::Claude;
+    let token = start_rowless(&shared, channel, 51, Some("purged")).await;
+    let turn = capture_turn(&shared, &provider, channel).await.unwrap();
+    assert!(turn.is_some());
+    test_turn::finish_naturally(&shared, channel, 51, "purged", &token).await;
+    assert_eq!(
+        shared.mailboxes.remove_idle_entry(channel).await,
+        MailboxPurgeOutcome::Removed
+    );
+    let _ = settle_captured(&shared, &provider, turn).await;
+    assert!(shared.mailbox_peek(channel).is_none());
+}
+
 async fn retire_after_a_concurrent_write(
     write: impl AsyncFnOnce(&PgPool, &HostedObservation, &HostedExecution),
 ) -> (Result<(), TerminationResult>, HostedRecord, HostedExecution) {
