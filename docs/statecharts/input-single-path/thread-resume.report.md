@@ -40,7 +40,7 @@
 | `RLaunch` → `RFresh` | `message_handler/intake_turn.rs` `Selection::resume` → `unverified_thread_resume.rs:65-76` → `previous_provider_session.rs:55-89` | 교체할 native ID를 버리기 전에 기록한다. 검증된 resume과 살아 있는 pane은 대체하지 않는다. |
 | 공유 세션 자동 retry | `turn_bridge/retry_state/replay.rs:26`, `terminal_outcome_delivery/recovery_retry.rs:64` → `retry_state.rs:184-235` → `previous_provider_session.rs:24-53` | 호스트가 허용한 공유 세션만 초기화 전에 기록한다. 격리 루틴, ExactRetry, Hold는 이 경계를 만들지 않는다. |
 | `RRestart`, `RShowFailure` | `src/db/session_transcripts/channel_clear_boundary.rs:35-45,48-95,99-139` | 세대가 같고 이후 채널 문맥용 transcript가 없으면 재접속 뒤에도 JSONB가 pending이다. 증거 전용 행은 소비하지 않는다. |
-| 첫 프롬프트 | `intake_turn.rs:889`, `headless_turn.rs:703` → `prompt_builder/channel_recent_context.rs:57-110` → `turn_context.rs:19-33`, `input_payload.rs:13-20` | 일반 fresh는 최근 쌍과 참조, retry는 참조만 싣는다. `prompt_builder/manifest.rs:117-140`에서 경로와 ID가 미리보기에 들어가지 않는다. |
+| 첫 프롬프트 | `intake_turn.rs`의 `TurnStart::prepare` → `prompt_builder/channel_recent_context.rs:57-110` → `turn_context.rs:19-33`, `input_payload.rs:13-20` | 일반 fresh는 최근 쌍과 참조, retry는 참조만 싣는다. `prompt_builder/manifest.rs:117-140`에서 경로와 ID가 미리보기에 들어가지 않는다. |
 | `RAnswer` | `turn_finalizer/native_completion.rs:347-365` → `src/db/session_transcripts.rs:344-395` | 메시지 시작 시각은 경계 생성보다 이르므로 resume 실패는 실제 clear 시각을 앞당기거나 갱신하지 않는다. 새 ID의 첫 문맥 행이 커밋되면 조회에서 pending이 사라진다. |
 | `RClear`, `RRoutineNext` | `commands/control/clear_teardown.rs:45-49`, `src/db/session_transcripts/channel_clear_boundary.rs:35-45,73-86` | 새 clear 경계가 대체하거나 다음 채널 문맥 기록이 소비한다. 실물 clear의 시각 차단은 유지한다. |
 

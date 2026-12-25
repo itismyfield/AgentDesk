@@ -13,7 +13,7 @@ The following production coordinates refer to the fixed F5 source above:
 | Branch | Production path | Model |
 |---|---|---|
 | Ordinary Discord owner, idle mailbox, busy native pane | [the intake turn busy branch at that time, L1720–L1771](https://github.com/itismyfield/AgentDesk/blob/b8af0ace7000a024570ef1791211138a3fcc1b9e/src/services/discord/router/message_handler/intake_turn.rs#L1720-L1771) calls `owner.into_busy_pane` and returns before inflight create/admit | `DriveIdleBusyPane` keeps `row # "carried"` and preserves `fvars`, including a marked row |
-| Headless start, including an owner front with preserved admission context | `owner_input.rs:464-470` selects `start_owner_headless`; `headless_turn.rs:916-919` creates/adopts before provider execution; `foreign_row.rs:43-47` settles a marked row and retries create | `DriveStartBusy` uses `RowClear`, writes `row' = "none"`, and preserves `ep`, `leak`, `outside`, `observer` |
+| Headless start, including an owner front with preserved admission context | `owner_input.rs:464-470` selects `start_owner_headless`; `TurnStart::launch` in `intake_turn.rs` creates/adopts before provider execution; `foreign_row.rs:43-47` settles a marked row and retries create | `DriveStartBusy` uses `RowClear`, writes `row' = "none"`, and preserves `ep`, `leak`, `outside`, `observer` |
 | Ordinary idle start | F5's create/settle/retry admission | `DriveIdle` updates `row` and explicitly preserves `observer` alongside the other F6 variables |
 
 `row = "none"` after admission means the *previous blocking row* is gone. The newly admitted

@@ -85,7 +85,7 @@ E01–E22를 모두 다시 읽었다. 행 삭제는 0이며 아래 표 밖 E01�
 | 바뀐 행 | 설계 1 좌표 → main 좌표 | 의미 |
 |---|---|---|
 | E06 | `intake_gate.rs:728,736,743,752` → `733,741,748,757` | restore→bootstrap 순서 유지 |
-| E11/E16 | `headless_turn.rs:926,1067` → `932,1073` | routine presentation 초기화 추가, 외부 시작 차단159는 그대로 |
+| E11/E16 | `headless_turn.rs` (당시 926·1067행 → 932·1073행) | routine presentation 초기화 추가, 외부 시작 차단159는 그대로 |
 | E12 | `provider_dispatch/owner_input.rs:533,579` → `561,607` | common BusyOperation·owned probe 소비 |
 | E13 | 기존 좌표 동일 | 새 Idle delegation·Busy observation·same-front wake를 N01–N06으로 추가 |
 | E14 | `restore_inflight.rs:677,722,949` → `684,729,956` | routine_no_visible 분류 추가. 외부 입력을 routine으로 바꾸지 않음 |
