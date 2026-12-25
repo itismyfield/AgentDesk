@@ -17,7 +17,7 @@ Tracking issue: [#1090](https://github.com/itismyfield/AgentDesk/issues/1090)
 | macOS (Apple Silicon / Intel) | `brew install sccache` |
 | Linux (Ubuntu / Debian) | `cargo install sccache --locked` (or `apt install sccache` on newer releases) |
 | Windows | `cargo install sccache --locked` |
-| GitHub Actions | Already wired via `mozilla-actions/sccache-action@v0.0.9` (see `.github/workflows/ci-*.yml`) |
+| GitHub Actions | Already wired via `mozilla-actions/sccache-action@v0.0.11` (see `.github/workflows/ci-*.yml`) |
 
 Verify after install:
 
@@ -124,10 +124,10 @@ If sccache is not installed, both release scripts continue with
 
 `RUSTC_WRAPPER: sccache` is set at the workflow `env:` level in `ci-main.yml`,
 `ci-pr.yml`, and `ci-nightly.yml` for Linux/Windows jobs. Each Rust build job adds a
-`Setup sccache` step. `ci-pr.yml`, the `rust_build` jobs it shares with
-`ci-main.yml`/`ci-nightly.yml`, and `ci-windows-cache-warm.yml` install it through
-the local composite action (§2.3.1); the other main/nightly jobs still call
-`mozilla-actions/sccache-action@v0.0.10` directly:
+`Setup sccache` step. `ci-pr.yml`, `ci-main.yml`, `ci-windows-cache-warm.yml`, and
+several `ci-nightly.yml` jobs install it through the local composite action
+(§2.3.1); the other nightly jobs still call
+`mozilla-actions/sccache-action@v0.0.11` directly:
 
 ```yaml
 - name: Setup sccache
@@ -156,7 +156,7 @@ All macOS CI jobs use GitHub-hosted runners and explicitly clear both
 The workflow-wide `RUSTC_WRAPPER: sccache` turns a failed sccache download (a GitHub
 release 503/504, or the latest-release API lookup failing) into a failed rustc call in
 every job. `.github/actions/sccache-or-nothing/action.yml` runs
-`mozilla-actions/sccache-action@v0.0.10` with `continue-on-error: true`; when that step's
+`mozilla-actions/sccache-action@v0.0.11` with `continue-on-error: true`; when that step's
 outcome is not `success`, it writes empty `RUSTC_WRAPPER` and `SCCACHE_GHA_ENABLED` to
 `GITHUB_ENV` (the macOS pattern above) and emits a
 `::warning title=sccache unavailable::` annotation. The job then builds uncached and stays
@@ -234,8 +234,8 @@ harness assignment/clearing sites:
 | `.github/workflows/ci-main.yml` | Local sccache, size `10G`, idle timeout `0`. |
 | `.github/workflows/ci-nightly.yml` | Same size and timeout with GHA in `READ_WRITE` mode. |
 | `.github/workflows/ci-pr.yml` | Same size and timeout. Native Windows enables GHA in `READ_ONLY` mode on PRs and `READ_WRITE` otherwise. |
-| `.github/workflows/ci-pr.yml:511-512`, `.github/workflows/ci-pr.yml:580-581` | Hosted macOS jobs write empty `RUSTC_WRAPPER` and `SCCACHE_GHA_ENABLED` to `$GITHUB_ENV`. |
-| `.github/workflows/ci-nightly.yml:120-121` | Hosted macOS job writes the same empty pair to `$GITHUB_ENV`. |
+| `.github/workflows/ci-pr.yml:580-581` | Hosted macOS jobs set empty `RUSTC_WRAPPER` and `SCCACHE_GHA_ENABLED`. |
+| `.github/workflows/ci-nightly.yml:192-193`, `:901-902` | Hosted macOS jobs set the same empty pair. |
 | `scripts/run_relay_authority_mutations.sh:204` | Mutation build command unsets `RUSTC_WRAPPER` with `env -u`. |
 
 Search hits in `tests/` and the dry observer's fixture environment

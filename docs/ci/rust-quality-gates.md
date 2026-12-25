@@ -86,18 +86,16 @@ Rust 1.94.1 toolchain and separate suppression ratchets are unchanged. B3
 (`lint-strict` required CI) remains deferred.
 
 The dead-code suppression ratchet freezes the observed per-file counts in
-`src/**/*.rs`, including tests: 389 suppression bodies across 179 files.
+`src/**/*.rs`, including tests: 49 suppression bodies across 35 files.
 It catches `allow`/`expect`, conditional attributes and broader `unused`/
 `warnings` groups using the existing Rust lexical scanner. New paths and
-per-file increases fail. Inner attributes have a separately measured 34-body
+per-file increases fail. Inner attributes have a separately measured 11-body
 baseline, so replacing an outer suppression with an inner one cannot broaden
-its scope under an unchanged total. Decreases require lowering the matching
-allocation; admission rejects baseline increases against the committed base.
+its scope under an unchanged total. Admission rejects baseline increases against the committed base.
 This is not permission to add more suppression or proof that dead code was
 removed. Relocations to a new path require a separately reviewed admission
 change that removes the old allocation; the default gate rejects new allocations.
-No automatic baseline
-rewrite is exposed. The baseline is suppression debt, not B2 warning debt.
+The baseline is suppression debt, not B2 warning debt.
 
 `unwrap`, `expect`, and `panic` lint gates are intentionally deferred. The
 current tree has many uses in tests, fixtures, and some existing runtime paths,
@@ -121,7 +119,7 @@ See [known-flaky-retry.md](known-flaky-retry.md).
 The PR-only `base_compare` job compares the plan with the comparison base in
 parallel with the workers. `CI required` needs it as part of N.
 
-The `lint` job runs fmt, clippy, and the policy JS tests. CI Main and CI PR
+The `lint` job runs fmt and clippy. CI Main and CI PR
 run `--bins --test '*'` and the `ClaudeBinary` compile-fail doctests in
 `fake_e2e`. Nightly Windows uses `scripts/ci/nextest-native.sh` to
 compare, plan, preflight, record and audit the non-PG lib tests selected by

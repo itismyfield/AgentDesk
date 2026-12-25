@@ -2607,7 +2607,7 @@
     "description": "Patch live overrides for editable whitelisted config keys. YAML-backed keys are re-seeded on restart.",
     "example": {
       "request": {
-        "requested_timeout_min": 5
+        "context_compact_percent_codex": 90
       },
       "response": {
         "ok": true,
