@@ -24,22 +24,20 @@ fn claim_blocked_notice_slot(key: (String, u64), now: Instant) -> bool {
     true
 }
 
-fn resend_guidance(
+fn runs_later(
     submission: &IntakeSubmission,
     reason: &IntakeBlockedReason,
     cause: Option<&str>,
-) -> &'static str {
-    let queued_later = submission.origin == super::IntakeOrigin::LiveMessage
+) -> bool {
+    !super::queue_discards(reason)
+        && submission.origin == super::IntakeOrigin::LiveMessage
         && submission.attachments.is_empty()
         && submission.preloaded_uploads.is_empty()
-        && cause != Some("local_input_excluded");
-    match (super::queue_discards(reason), queued_later) {
-        (true, _) => "",
-        (false, true) => {
-            " 조건이 풀리면 서버가 자동으로 실행하니 다시 보내지 않으셔도 됩니다. clear로 이 입력을 지웠을 때만 다시 보내 주세요."
-        }
-        (false, false) => " 확인한 뒤 다시 보내 주세요.",
-    }
+        && cause != Some("local_input_excluded")
+        && !super::intake_route::startup_failed(
+            submission.provider.as_str(),
+            submission.request.channel_id.get(),
+        )
 }
 
 pub(super) async fn notify_blocked_intake(
@@ -120,10 +118,28 @@ pub(super) async fn notify_blocked_intake(
     if !claim_blocked_notice_slot((provider.to_owned(), channel.get()), Instant::now()) {
         return;
     }
-    let content = format!(
-        "⛔ {detail} 잘못된 노드에 새 세션을 만들지 않도록 turn을 시작하지 않았습니다. {recovery}{}",
-        resend_guidance(submission, reason, cause)
-    );
+    let (content, reason_class, notice_kind) = if runs_later(submission, reason, cause) {
+        (
+            format!(
+                "⏳ 입력을 보관했고 준비되면 실행합니다. 다시 보내지 않으셔도 됩니다. {detail} {recovery} clear로 이 입력을 지웠을 때만 다시 보내 주세요."
+            ),
+            "transient",
+            "held",
+        )
+    } else {
+        let resend = if super::queue_discards(reason) {
+            ""
+        } else {
+            " 확인한 뒤 다시 보내 주세요."
+        };
+        (
+            format!(
+                "⛔ {detail} 잘못된 노드에 새 세션을 만들지 않도록 turn을 시작하지 않았습니다. {recovery}{resend}"
+            ),
+            "permanent",
+            "blocked",
+        )
+    };
     match crate::services::discord::http::send_channel_message(
         deps.http.as_ref(),
         channel,
@@ -137,8 +153,8 @@ pub(super) async fn notify_blocked_intake(
             input_id = submission.request.user_msg_id.get(),
             notice_id = message.id.get(),
             reason = cause.unwrap_or(code),
-            reason_class = "permanent",
-            notice_kind = "blocked",
+            reason_class,
+            notice_kind,
             "intake_notice_posted"
         ),
         Err(error) => {

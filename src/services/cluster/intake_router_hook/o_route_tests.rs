@@ -67,7 +67,13 @@ async fn an_o_channel_is_placed_only_on_its_ready_gateway_pg() {
 
     let ready = test_probe::answer_with(|_| true);
     let refused = route(IntakeRoutingMode::Enforce, O).await;
-    assert!(blocked(&refused).contains(RUNNER), "{refused:?}");
+    assert_eq!(
+        refused,
+        IntakeRouterDecision::Blocked {
+            reason: IntakeBlockedReason::Transient(TransientIntake::ExecutionRead)
+        },
+        "an off-gateway placement waits for the gateway instead of being refused"
+    );
     assert_eq!(
         outbox_rows(&pool, O).await,
         0,
