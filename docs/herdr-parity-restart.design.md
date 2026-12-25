@@ -386,7 +386,6 @@ seed가 적재된 요청에서는 seed 원본과 그 admission context가 **유�
   기존 typed 시작 실패(retained + 알림)로 종결한다. 큐 항목이라 다시 쓸 때 지워지지 않는다. 사람 입력은 영향이 없다.
   시작 실패 사유를 새 `StartFailureKind` variant로 만들지 않는다(`v2_types.rs:200`). 기존 kind + 사유 문자열을 쓴다.
 - **기존 intent와의 공존**: `effort_restart`가 미결이면 seed를 넣지 않고 재시작한다(3.6). restart는 그 intent를 건드리지 않는다.
-  `unfinished_handoff`(Claude handoff journal)는 기존대로 owner가 먼저 끝낸다.
 - 옛 V1/V2·`runtime_kind` 없는 inflight 복원은 기존 정책 그대로다. unknown/newer 형식을 내려 읽거나 큐 파일을 지우지 않는다.
 
 진행성은 scheduler가 owner drive와 알림 작업을 계속 돌리고 I/O가 답하거나 deadline으로 분류되는 조건 아래 보장한다.

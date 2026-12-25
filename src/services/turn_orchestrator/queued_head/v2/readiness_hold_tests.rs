@@ -104,30 +104,34 @@ fn queued_head_refusal_preserves_claim() {
         "NotSent(\"effort_continuation_barrier\")"
     );
     current.snapshot.effort_restart = None;
-    current.snapshot.unfinished_handoff = Some(ClaudeHandoffJournal {
-        id: "handoff".into(),
-        logical: "o".into(),
-        session_key: "session".into(),
-        original: sources::identity(&front.1),
-        pin: None,
-        ended: false,
-        failures: 0,
-        notice_acked: false,
-        retry_after_ms: 0,
-        spender: None,
-    });
-    let refusal = current
-        .reserve_typed(attempt(), payload(followers.clone()))
-        .unwrap_err();
-    assert!(matches!(refusal, BeforeEffect::HandoffNotReady));
-    assert_eq!(String::from(refusal), "NotSent(\"handoff_not_ready\")");
-    current.snapshot.unfinished_handoff = None;
     assert_eq!(current.json().unwrap(), snapshot);
     assert!(
         current
             .reserve_claimed((&front, number), attempt(), payload(followers))
             .is_ok()
     );
+}
+
+#[test]
+fn a_stored_file_with_the_dropped_handoff_key_loads_and_starts_its_input() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let dir = queue_dir();
+    let current = owner(&dir, &[(6, 7)]);
+    let mut stored: serde_json::Value = serde_json::from_str(&current.json().unwrap()).unwrap();
+    stored["unfinished_handoff"] = json!({
+        "id": "handoff", "logical": "o", "session_key": "session",
+        "original": sources::identity(&current.snapshot.items[0]),
+        "pin": null, "ended": false, "failures": 0, "notice_acked": false,
+    });
+    drop(current);
+    std::fs::write(dir.path().join("q.json"), stored.to_string()).unwrap();
+
+    let mut restored = owner(&dir, &[]);
+    assert_eq!(restored.snapshot.items.len(), 1);
+    let front = claim(&mut restored);
+    reserve(&mut restored, &front).unwrap();
+    let saved = std::fs::read_to_string(dir.path().join("q.json")).unwrap();
+    assert!(!saved.contains("unfinished_handoff"));
 }
 
 #[test]
