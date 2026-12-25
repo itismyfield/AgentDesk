@@ -131,11 +131,6 @@ class InstanceDeclarationTests(unittest.TestCase):
             with self.subTest(name=name, preferred=preferred), self.assertRaises(InstanceError):
                 validate_profile(value)
 
-    def test_shared_profiles_that_still_carry_the_retired_capacity_switch_load(self):
-        selected = profile()
-        selected["features"]["capacity_aware"] = True
-        self.assertEqual(validate_profile(selected), validate_profile(profile()))
-
     def test_routines_are_optional_and_confined_to_the_instance(self):
         from scripts.dev_instance.config import build_config
 
@@ -803,7 +798,8 @@ allowed_bot_ids: [900003]
             lambda p: p.update(root=str(self.home / "outside")),
             lambda p: p.update(database={"url": "postgresql://prod@127.0.0.1:15432/agentdesk"}),
             lambda p: p.update(env_file=str(self.home / "launchd.env")),
-            lambda p: p["features"].update(capacity_aware={"token": SENTINEL}),
+            lambda p: p["features"].update(capacity_aware=True),
+            lambda p: p["features"].update(routines={"token": SENTINEL}),
             lambda p: p["features"]["env"].update({"ADK_*": "1"}),
             lambda p: p["features"]["env"].update({"DISCORD_TOKEN": SENTINEL}),
             lambda p: p["features"]["env"].update(ADK_TURN_PRESENCE_TAIL=SENTINEL),

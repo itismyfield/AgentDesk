@@ -102,8 +102,6 @@ fn herdr_owner(
     }
 }
 
-/// A token's Herdr state is taken once, by its own owner: another owner's prepare gets none
-/// and changes nothing.
 #[test]
 fn a_herdr_stop_state_is_prepared_again_only_by_its_owner() {
     let logical = format!("AgentDesk-codex-prepare-owner-{}", std::process::id());
@@ -121,8 +119,6 @@ fn a_herdr_stop_state_is_prepared_again_only_by_its_owner() {
     assert_eq!(token.tmux_session_name().as_deref(), Some(logical.as_str()));
 }
 
-/// Under the Herdr slot a stop before a prepare publishes and the prepare takes nothing; after
-/// one it leaves the token to its intent path; without settlement it is the existing cancel.
 #[cfg(unix)]
 #[test]
 fn a_stop_and_a_herdr_prepare_are_ordered_by_the_slot() {
@@ -171,8 +167,6 @@ fn a_stop_and_a_herdr_prepare_are_ordered_by_the_slot() {
     assert!(unsettled.cancelled.load(Ordering::SeqCst));
 }
 
-/// With settlement a prepare racing into a stop's judgement-to-publish window waits on the
-/// slot, then sees the cancel and installs nothing; without settlement the stop takes no slot.
 #[cfg(unix)]
 #[test]
 fn p2b_decide_holds_slot_lock_until_publish() {
@@ -274,8 +268,6 @@ fn p2b_decide_holds_slot_lock_until_publish() {
     assert!(unsettled.cancelled.load(Ordering::SeqCst));
 }
 
-/// With settlement the stop still holds the slot after its publish: the published cancel and
-/// the held slot are seen together, with no racing thread.
 #[cfg(unix)]
 #[test]
 fn p2b_decide_publishes_before_releasing_the_slot() {
