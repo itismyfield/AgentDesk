@@ -1125,6 +1125,7 @@ fn record_agy_models(channel: u64, opening: &str, families: &[&str], ids: &[&str
             let reply = raw(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             append(
                 Record::Inbound {
+                    tool_images: Value::Null,
                     terminal_at: None,
                     raw: reply,
                 },
