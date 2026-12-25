@@ -248,6 +248,37 @@ def engine() -> None:
     result.write_text('{"status": "ok"}', encoding="utf-8")
 
 
+def seat_contract(root: pathlib.Path, lane: list, call, follow) -> None:
+    import subprocess
+    import uuid
+
+    (root / "seat.sh").write_text('echo "$*" > "${0%/*}/seat-asked"\n. "${0%/*}/seat-plan"\n', encoding="utf-8")
+    seat = ["--seat-cmd", f"/bin/sh '{root / 'seat.sh'}' seat {{provider}} {{role}} {{host}}"]
+    lane += seat
+    book, launches, run = root / "snapshot.json", root / "launches", str(uuid.uuid4())
+    before, launched = json.loads(book.read_text(encoding="utf-8")), launches.read_text(encoding="utf-8")
+    full = "mac 레인 자리가 없습니다: 6/6"
+    for plan, reason in ((f"echo '{full}' >&2; exit 1", full), ("sleep 60", "no answer"), ("exit 3", "exited 3")):
+        (root / "seat-plan").write_text(plan, encoding="utf-8")
+        refused = call(run, "run")
+        assert refused["status"] == "pending" and refused["started"] is False, refused
+        capacity = json.loads(book.read_text(encoding="utf-8"))["capacity"]
+        assert capacity["available"] is False and reason in capacity["reason"], capacity
+        assert launches.read_text(encoding="utf-8") == launched, plan
+    (root / "seat-plan").write_text("exit 0", encoding="utf-8")
+    seated = follow(run, "limit")
+    assert seated["status"] == "ok" and launches.read_text(encoding="utf-8") != launched, seated
+    after = json.loads(book.read_text(encoding="utf-8"))
+    capacity = after.pop("capacity")
+    assert capacity["available"] is True and capacity["observed_at"] > before["observed_at"], capacity
+    assert after == before, "the seat supplier changed the account observation"
+    assert (root / "seat-asked").read_text(encoding="utf-8") == "seat claude review mac\n"
+    book.unlink()
+    codex = [HERE / "worker.py", *lane[4:], "--codex-bin", root / "engine.sh", "snapshot"]
+    viewed = subprocess.run(codex, input='{"host": "mac", "provider": "codex"}', capture_output=True, text=True, check=True)
+    assert json.loads(viewed.stdout)["available"] is True, viewed
+
+
 def adapter_contract() -> None:
     import subprocess
     import tempfile
@@ -333,6 +364,7 @@ def adapter_contract() -> None:
         asked = settled(killed, "ask", ask)
         assert asked["status"] == "ok" and asked["ask_id"] == ask["ask_id"], asked
         assert asked["handle"]["session"] == crashed["handle"]["session"], asked
+        seat_contract(root, lane, call, follow)
     print(3)
 
 
@@ -341,6 +373,7 @@ def main() -> None:
         import lane_host_adapter
 
         lane_host_adapter.physical_host = lambda: "mac"
+        lane_host_adapter.SEAT_S = 2
         del sys.argv[1]
         sys.exit(lane_host_adapter.main())
     if sys.argv[1:2] == ["engine"]:
