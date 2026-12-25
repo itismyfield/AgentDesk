@@ -101,6 +101,18 @@ impl Transport for GatewayPort {
         {
             return Post::NotSent("agy output scope or payload hash changed".into());
         }
+        if let Some((filename, bytes)) = &piece.attachment {
+            let outcome = self
+                .post_unit_attachment(
+                    channel,
+                    piece.payload.clone(),
+                    piece.output_origin.clone(),
+                    bytes.clone(),
+                    filename.clone(),
+                )
+                .await;
+            return post_result(outcome, "attachment");
+        }
         let port = Self {
             agy_correlation: Some(Correlation::from(piece)),
             preview_source: (!piece.source.is_empty()).then(|| {
@@ -704,6 +716,7 @@ mod tests {
             source: 0..payload.len(),
             payload: payload.into(),
             payload_hash: hash(payload),
+            attachment: None,
             nonce: "agy:echo".into(),
             output_origin: None,
         };

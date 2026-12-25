@@ -981,7 +981,8 @@ async fn refuse(
     let reason = IntakeBlockedReason::RoutingDependencyFailed {
         detail: detail.clone(),
     };
-    super::notify_blocked_intake(deps, submission, &reason, None).await;
+    let notice = super::BlockedNotice::Refused(None);
+    super::notify_blocked_intake(deps, submission, &reason, notice).await;
     Err(detail.into())
 }
 

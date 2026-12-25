@@ -1,6 +1,6 @@
 import { ArrowDown, ChevronRight } from "lucide-react";
 import { Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ConversationChannel, ConversationPage, ConversationTurn } from "../../api/agentActivity";
+import type { ConversationChannel, ConversationPage, ConversationTurn, LiveTurn } from "../../api/agentActivity";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
@@ -11,7 +11,7 @@ import AgentPersona from "../AgentPersona";
 import { DiscordText } from "../common/DiscordText";
 import { Cap, StatusDot, cn } from "../common/KitPrimitives";
 import { SectionEmpty, SectionErrorRetry, SectionLoading } from "./AgentInfoCardSections";
-import { channelTitle, sessionsActivity, threadParentName, useAgentConversation, workingSessions } from "./agentConversationModel";
+import { channelTitle, threadParentName, useAgentConversation, workingSessions } from "./agentConversationModel";
 import { useAgentDetailShared, useAgentSessions, useDiscordChannels, type AgentDetailShared } from "./useAgentDetailData";
 
 type Tr = (ko: string, en: string) => string;
@@ -29,6 +29,8 @@ const dayText = (ms: number, isKo: boolean) =>
   new Date(ms).toLocaleDateString(isKo ? "ko-KR" : "en-US", { month: "long", day: "numeric", weekday: "long" });
 const timeText = (ms: number, isKo: boolean) =>
   new Date(ms).toLocaleTimeString(isKo ? "ko-KR" : "en-US", { hour: "numeric", minute: "2-digit" });
+type DisplayTurn = ConversationTurn | LiveTurn;
+const running = (turn: DisplayTurn): turn is LiveTurn => "status" in turn && turn.status === "running";
 const endedAt = (turn: ConversationTurn) => Date.parse(turn.created_at);
 const startedAt = (turn: ConversationTurn) => endedAt(turn) - (turn.duration_ms ?? 0);
 
@@ -55,7 +57,7 @@ function RequestBubble({ text, at, isKo, tr }: { text: string; at: number; isKo:
   );
 }
 
-function ToolGroup({ agentId, turn, isKo, tr }: { agentId: string; turn: ConversationTurn; isKo: boolean; tr: Tr }) {
+function ToolGroup({ agentId, turn, isKo, tr }: { agentId: string; turn: DisplayTurn; isKo: boolean; tr: Tr }) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const { tools = 0, errors = 0 } = turn.event_summary ?? {};
@@ -81,7 +83,7 @@ function ToolGroup({ agentId, turn, isKo, tr }: { agentId: string; turn: Convers
       {open ? (
         <div id={id} className="mt-1 min-w-0 border-l border-(--line-soft) pl-3">
           <Suspense fallback={<SectionLoading label={tr("도구 기록을 불러오는 중이에요.", "Loading tool calls…")} />}>
-            <AgentConversationTools agentId={agentId} turnId={turn.turn_id} tr={tr} />
+            <AgentConversationTools agentId={agentId} turnId={turn.turn_id} live={running(turn) ? turn : undefined} tr={tr} />
           </Suspense>
         </div>
       ) : null}
@@ -92,7 +94,7 @@ function ToolGroup({ agentId, turn, isKo, tr }: { agentId: string; turn: Convers
 const Turn = memo(function Turn({ agent, name, turn, place, isKo, tr }: {
   agent: Agent;
   name: string;
-  turn: ConversationTurn;
+  turn: DisplayTurn;
   place: string | null;
   isKo: boolean;
   tr: Tr;
@@ -100,18 +102,19 @@ const Turn = memo(function Turn({ agent, name, turn, place, isKo, tr }: {
   const request = turn.user_message.trim();
   const answer = turn.assistant_message.trim();
   return (
-    <article data-turn={turn.id} aria-label={tr(`${timeText(startedAt(turn), isKo)} 대화`, `Conversation at ${timeText(startedAt(turn), isKo)}`)} className="flex min-w-0 flex-col gap-5">
+    <article data-turn={turn.turn_id} aria-label={tr(`${timeText(startedAt(turn), isKo)} 대화`, `Conversation at ${timeText(startedAt(turn), isKo)}`)} className="flex min-w-0 flex-col gap-5">
       {request ? <RequestBubble text={request} at={startedAt(turn)} isKo={isKo} tr={tr} /> : null}
       <div className="flex min-w-0 flex-col gap-1.5">
         <div className="flex min-w-0 items-center gap-2 text-[13px] leading-5">
-          <span aria-hidden className="flex shrink-0"><AgentPersona agent={agent} size={20} /></span>
+          <span aria-hidden className="flex shrink-0"><AgentPersona agent={agent} size={20} state={running(turn) ? "working" : undefined} animated={running(turn)} /></span>
           <strong className="min-w-0 truncate font-medium">{name}</strong>
           <Cap className="min-w-0 truncate tabular-nums">{[place, timeText(endedAt(turn), isKo)].filter(Boolean).join(" · ")}</Cap>
         </div>
+        {running(turn) ? <Cap>{tr("작업 중", "Working")}</Cap> : null}
         <ToolGroup agentId={agent.id} turn={turn} isKo={isKo} tr={tr} />
         {answer
           ? <DiscordText className="min-w-0 text-[13.5px] leading-[1.65]">{answer}</DiscordText>
-          : <SectionEmpty>{tr("남긴 답변이 없어요.", "No answer was left.")}</SectionEmpty>}
+          : running(turn) ? null : <SectionEmpty>{tr("남긴 답변이 없어요.", "No answer was left.")}</SectionEmpty>}
       </div>
     </article>
   );
@@ -120,7 +123,7 @@ const Turn = memo(function Turn({ agent, name, turn, place, isKo, tr }: {
 function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olderFailed, loadOlder, isKo, tr }: {
   agent: Agent;
   name: string;
-  turns: ConversationTurn[];
+  turns: DisplayTurn[];
   places: Map<string, string> | null;
   working: DispatchedSession[];
   hasOlder: boolean;
@@ -134,16 +137,16 @@ function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olde
   const top = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const anchor = useRef<{ id: string; top: number } | null>(null);
-  const newest = turns.at(-1)?.id ?? null;
-  const [leftAt, setLeftAt] = useState<number | null>(null);
-  const arrived = leftAt === null ? 0 : Math.max(0, turns.length - 1 - turns.findIndex((turn) => turn.id === leftAt));
+  const newest = turns.at(-1)?.turn_id ?? null;
+  const [leftAt, setLeftAt] = useState<string | null>(null);
+  const arrived = leftAt === null ? 0 : Math.max(0, turns.length - 1 - turns.findIndex((turn) => turn.turn_id === leftAt));
 
   useLayoutEffect(() => {
     const node = scroller.current;
     if (!node) return;
     if (pinned.current) node.scrollTop = node.scrollHeight;
     else if (anchor.current) {
-      const kept = node.querySelector<HTMLElement>(`[data-turn="${anchor.current.id}"]`);
+      const kept = node.querySelector<HTMLElement>(`[data-turn="${CSS.escape(anchor.current.id)}"]`);
       if (kept) node.scrollTop += kept.offsetTop - anchor.current.top;
     }
     const first = node.querySelector<HTMLElement>("[data-turn]");
@@ -206,7 +209,7 @@ function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olde
             const previous = turns[index - 1];
             const newDay = !previous || dayKey(startedAt(previous)) !== dayKey(at);
             return (
-              <Fragment key={turn.id}>
+              <Fragment key={turn.turn_id}>
                 {newDay ? <Cap role="separator" className="block text-center">{dayText(at, isKo)}</Cap> : null}
                 <Turn agent={agent} name={name} turn={turn} place={places?.get(turn.channel_id ?? "") ?? null} isKo={isKo} tr={tr} />
               </Fragment>
@@ -218,10 +221,8 @@ function Log({ agent, name, turns, places, working, hasOlder, loadingOlder, olde
                 <li key={session.id} className="flex min-w-0 items-center gap-2 text-[13px] leading-5 text-(--fg-dim)">
                   <span aria-hidden className="flex shrink-0"><AgentPersona agent={agent} state="working" size={20} animated /></span>
                   <span className="shrink-0">{tr("작업 중", "Working")}</span>
-                  {session.session_info ? <Cap className="min-w-0 truncate">{session.session_info.split("\n")[0]}</Cap> : null}
                 </li>
               ))}
-              <li><Cap>{tr("답변은 끝나면 여기에 나와요.", "The answer appears here when it finishes.")}</Cap></li>
             </ul>
           ) : null}
         </div>
@@ -252,9 +253,10 @@ function ChannelConversation({ agent, name, channelId, channels, places, session
   isKo: boolean;
   tr: Tr;
 }) {
-  const { turns, failed, retry, ...older } = useAgentConversation(agent.id, channelId, sessions && sessionsActivity(sessions), onPage);
+  const { turns, failed, retry, unavailable, ...older } = useAgentConversation(agent.id, channelId, onPage);
   const channel = channels.find((entry) => entry.channel_id === channelId) ?? null;
-  const working = workingSessions(sessions ?? [], channel);
+  const working = unavailable ? workingSessions(sessions ?? [], channel).filter((session) =>
+    !turns?.some((turn) => running(turn) && turn.session_key === session.session_key)) : [];
   const problem = failed ? (
     <SectionErrorRetry
       message={turns ? tr("새 대화를 확인하지 못했어요.", "Could not check for new turns.") : tr("대화를 불러오지 못했어요.", "Could not load the conversation.")}
@@ -336,7 +338,7 @@ export default function AgentConversation({ agent, shared, locale, isKo, tr }: {
         ) : null}
       </div>
       <ChannelConversation
-        key={channelId ?? ALL}
+        key={`${agent.id}:${channelId ?? ALL}`}
         agent={agent}
         name={name}
         channelId={channelId}

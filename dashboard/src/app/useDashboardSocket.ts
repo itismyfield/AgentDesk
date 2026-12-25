@@ -184,6 +184,7 @@ export function useDashboardSocket(onEvent?: (event: WSEvent) => void) {
       };
 
       ws.onopen = () => {
+        if (wsRetryRef.current > 0) window.dispatchEvent(new Event("pcd-ws-reconnected"));
         wsRetryRef.current = 0;
         setWsConnected(true);
       };

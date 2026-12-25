@@ -55,7 +55,7 @@ pub(super) fn sweep_tmp(dir: &Path) -> io::Result<()> {
         let path = entry?.path();
         let name = path.file_name().and_then(|name| name.to_str());
         if name.is_some_and(|name| name.ends_with(TMP_SUFFIX)) && path.is_file() {
-            unlink_synced(&path, false)?;
+            unlink_synced(&path, true)?;
         }
     }
     Ok(())
@@ -73,10 +73,11 @@ pub(crate) fn unlink_synced(path: &Path, allow_missing: bool) -> io::Result<()> 
 /// Publishes `bytes` at `path` once; the link fails if it exists, and a crash leaves it absent or whole.
 pub(super) fn create_once(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = tmp_path(path);
-    write_synced(&tmp, bytes, |tmp| File::create_new(tmp))?;
-    fs::hard_link(&tmp, path)?;
-    fsync_parent_dir(path)?;
-    fs::remove_file(&tmp)
+    let published = write_synced(&tmp, bytes, |tmp| File::create_new(tmp))
+        .and_then(|()| fs::hard_link(&tmp, path))
+        .and_then(|()| fsync_parent_dir(path));
+    let removed = fs::remove_file(&tmp);
+    published.and(removed)
 }
 
 pub(super) fn ensure_schema_one_floor(root: &Path, name: &str, label: &str) -> io::Result<()> {

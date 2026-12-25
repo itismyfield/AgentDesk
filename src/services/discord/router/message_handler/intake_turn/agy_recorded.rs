@@ -464,7 +464,7 @@ impl Start {
                     state.channel_id,
                 );
             }
-            return Err(HeadlessTurnStartError::Conflict(error.to_string()));
+            return Err(error.into());
         }
         super::intake_turn::replay_start::defer_unsettled_setup(
             http, shared, state, cancel, elapsed, error,

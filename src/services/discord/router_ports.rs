@@ -35,6 +35,21 @@ pub type PromoteBlockedFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + '
 pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 #[cfg(unix)]
+type AgyCompact = for<'a> fn(
+    &'a serenity::Context,
+    &'a Arc<SharedData>,
+    &'a str,
+    ChannelId,
+    &'a serenity::User,
+) -> PortFuture<
+    'a,
+    Result<
+        crate::services::turn_orchestrator::HeadlessTurnStartOutcome,
+        crate::services::turn_orchestrator::HeadlessTurnStartError,
+    >,
+>;
+
+#[cfg(unix)]
 type AttachRestartedHerdrSource = for<'a> fn(
     &'a sqlx::PgPool,
     &'a HostedObservation,
@@ -69,6 +84,8 @@ pub enum QueuedRun {
 
 #[derive(Clone, Copy)]
 pub struct RouterPorts {
+    #[cfg(unix)]
+    pub agy_compact: AgyCompact,
     /// Wakes the channel's owner drive.
     #[cfg(unix)]
     pub owner_wake: fn(&Arc<SharedData>, ChannelId),

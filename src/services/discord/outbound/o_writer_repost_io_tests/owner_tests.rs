@@ -40,6 +40,7 @@ async fn agy_post_checks_current_db_owner_pg() {
     let payload = "answer";
     let nonce = "agy:0123456789abcdef01234";
     let mut piece = Piece {
+        attachment: None,
         source: 0..payload.len(),
         payload: payload.into(),
         nonce: nonce.into(),
