@@ -107,7 +107,10 @@ pub(crate) fn anchor_of(ticket: &Ticket) -> Option<u64> {
 pub(crate) enum Reply {
     /// Native analysis has not covered the piece yet.
     Wait,
-    Unbound(&'static str),
+    Unbound {
+        cause: &'static str,
+        turn: usize,
+    },
     /// `record` is set while `binding` is not yet durable; `marks` are joined inputs not yet marked;
     /// `inputs` are the run's anchors placed at or before the piece, earliest first.
     To {
@@ -125,6 +128,16 @@ struct View {
     runs: Vec<RunAnchor>,
     /// The analysed coverage and registrations the runs were computed from.
     key: Option<(u64, String)>,
+}
+
+impl View {
+    fn turn(&self, at: u64) -> usize {
+        let started = self.runs.partition_point(|run| run.start <= at);
+        let inside = self.runs[..started]
+            .last()
+            .is_some_and(|run| run.end.is_none_or(|end| at < end));
+        started - usize::from(inside)
+    }
 }
 
 #[derive(Default)]
@@ -223,23 +236,30 @@ impl Anchors {
     pub(crate) fn resolve(&self, coord: &Coord) -> Reply {
         let state = self.state();
         let Some(view) = state.views.get(&coord.source) else {
-            return Reply::Unbound("source_unseen");
+            return Reply::Unbound {
+                cause: "source_unseen",
+                turn: 0,
+            };
+        };
+        let at = coord.range.start;
+        let unbound = |cause| Reply::Unbound {
+            cause,
+            turn: view.turn(at),
         };
         if view.settled < coord.range.end {
             return if view.advanced_at.elapsed() < STALE {
                 Reply::Wait
             } else {
-                Reply::Unbound("analysis_behind")
+                unbound("analysis_behind")
             };
         }
-        let at = coord.range.start;
         let Some(run) = view
             .runs
             .iter()
             .rev()
             .find(|run| run.start <= at && run.end.is_none_or(|end| at < end))
         else {
-            return Reply::Unbound("run_unmatched");
+            return unbound("run_unmatched");
         };
         let pin = state.pins.get(&(coord.source.clone(), run.start));
         let marked = pin.map_or(&[][..], |pin| pin.joined.as_slice());
@@ -255,7 +275,7 @@ impl Anchors {
             .or(run.opener)
             .or(run.joined.first().map(|(j, _)| *j));
         let Some(anchor) = anchor else {
-            return Reply::Unbound("run_without_input");
+            return unbound("run_without_input");
         };
         // An anchor the analysis does not place as joined stands at the run start.
         let placed = |a: u64| run.joined.iter().find(|(j, _)| *j == a).map(|(_, p)| *p);
