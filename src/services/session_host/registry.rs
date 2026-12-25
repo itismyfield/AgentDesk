@@ -97,13 +97,8 @@ pub fn core_engine_usability(_cores: &[ChannelEndpoint]) -> Vec<(HostKind, CoreE
             let list = host.list?;
             let core = _cores.iter().find(|core| core.host == host.kind);
             let socket = core.map(|core| core.socket_path.as_path());
-            #[cfg(any(test, feature = "test-support"))]
-            let at = crate::config::runtime_root()
-                .unwrap_or_default()
-                .join(host.kind.label());
-            #[cfg(not(any(test, feature = "test-support")))]
-            let at = PathBuf::new();
-            let binary = core_binary(host.kind.label(), &at);
+            let root = crate::config::runtime_root().unwrap_or_default();
+            let binary = core_binary(host.kind.label(), &root.join(host.kind.label()));
             Some((
                 host.kind,
                 probe_engine(
