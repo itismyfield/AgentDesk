@@ -1124,6 +1124,9 @@ mod tests {
                     store = receipt_only => drop(store),
                 }
                 cut.push(recorded(&turn).await);
+                if outcome == done {
+                    *projection.0.last_turn_at.lock().unwrap() = None;
+                }
                 let reactions = owner.reactions.lock().await;
                 let stalled = hold("LOCK TABLE kv_meta IN ACCESS EXCLUSIVE MODE").await;
                 if id == retired {
