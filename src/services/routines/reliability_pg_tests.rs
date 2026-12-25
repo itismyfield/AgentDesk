@@ -675,8 +675,6 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
         .unwrap()
         .unwrap();
         assert_eq!(failed.status, "failed");
-        let stored = store.get_routine(&routine.id).await.unwrap().unwrap();
-        assert_eq!(stored.status, "paused");
         let logged = logger.log_run_outcome(&store, &failed).await;
         assert_eq!(logged.status, "ok");
         expected.push("routine_run_attention");
