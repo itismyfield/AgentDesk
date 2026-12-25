@@ -43,6 +43,12 @@ pub(in crate::services::discord) fn same_model_override(
     }
 }
 
+fn model_grade<'a>(provider: &ProviderKind, model: Option<&'a str>) -> Option<&'a str> {
+    model
+        .filter(|_| *provider == ProviderKind::Antigravity)
+        .and_then(crate::services::agy_acp::effort_suffix)
+}
+
 fn session_reset_required_for_model_change(
     provider: &ProviderKind,
     current_override: Option<&str>,
@@ -147,6 +153,7 @@ pub(in crate::services::discord) struct ChannelLaunchSettings {
     model: EffectiveModelSnapshot,
     saved_effort: Option<String>,
     yaml_effort: Option<String>,
+    model_outranks_effort: bool,
 }
 
 impl ChannelLaunchSettings {
@@ -199,9 +206,8 @@ async fn launch_settings(
     let role_model = binding.and_then(|role| role.model.clone());
     let yaml_effort = binding.and_then(|role| role.reasoning_effort.clone());
     let parent = inherited_settings_parent(channel).map(|(parent, _)| parent);
-    let (override_model, inherited_model, saved_effort) = if ignores_saved_settings(channel, parent)
-    {
-        (None, None, None)
+    let saved = if ignores_saved_settings(channel, parent) {
+        Default::default()
     } else {
         let settings = shared.settings.read().await;
         let models = &shared.overrides.model_overrides;
@@ -211,13 +217,17 @@ async fn launch_settings(
         (
             model(channel),
             parent.and_then(model),
-            level(channel).or_else(|| parent.and_then(level)),
+            level(channel),
+            parent.and_then(level),
         )
     };
+    let (override_model, inherited_model, own_effort, inherited_effort) = saved;
     let resolve = |saved: Option<&str>| resolve_effective_model(saved, role_model.as_deref());
     let (effective, source) = resolve(override_model.as_deref().or(inherited_model.as_deref()));
     let (default_model, default_source) = resolve(inherited_model.as_deref());
 
+    let model_outranks_effort = own_effort.is_none()
+        && (override_model.is_some() || inherited_model.is_some() && inherited_effort.is_none());
     let model = EffectiveModelSnapshot {
         override_model,
         effective,
@@ -227,8 +237,9 @@ async fn launch_settings(
     };
     ChannelLaunchSettings {
         model,
-        saved_effort,
+        saved_effort: own_effort.or(inherited_effort),
         yaml_effort,
+        model_outranks_effort,
         channel,
     }
 }

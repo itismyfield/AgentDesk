@@ -179,7 +179,7 @@ fn config_write(session: &str, id: &str, value: &str) -> Value {
     json!({"sessionId": session, "configId": id, "value": value})
 }
 
-fn effort_suffix(model: &str) -> Option<&str> {
+pub fn effort_suffix(model: &str) -> Option<&str> {
     let (_, level) = model.rsplit_once('-')?;
     matches!(level, "low" | "medium" | "high" | "xhigh" | "max").then_some(level)
 }

@@ -84,8 +84,12 @@ pub(in crate::services::discord) async fn channel_effort_level(
         channel,
         saved_effort,
         yaml_effort,
+        model_outranks_effort,
         ..
     } = settings;
+    if model_outranks_effort && model_grade(provider, model).is_some() {
+        return None;
+    }
     let mut levels = [saved_effort, yaml_effort]
         .into_iter()
         .flatten()
