@@ -21,7 +21,7 @@ pub(super) fn acked(ledger: &LedgerState, derived: &Derived) -> bool {
             let latest = ledger.latest_piece(&piece.unit_key, piece.index);
             let posted =
                 latest.is_some_and(|(_, p)| matches!(p.outcome, Some(PieceOutcome::Posted(_))));
-            posted || ledger.excluded(&piece.unit_key).is_some()
+            posted || ledger.settled_exclusion(&piece.unit_key, piece.index)
         }
         Derived::Excluded { unit_key, .. } => ledger.excluded(unit_key).is_some(),
         Derived::Blocked { .. } | Derived::SkipResumeChrome { .. } => false,
