@@ -413,7 +413,9 @@ pub(in crate::services::discord) async fn attach_restarted_herdr_source(
                 return HerdrSourceAttach::AwaitingClear;
             }
             dedupe::withhold_herdr_execution_under_source_authority(authority, nonce);
-            return if awaiting_clear {
+            return if awaiting_clear
+                || (codex && dedupe::restore_pending_codex_herdr_source(authority, channel, nonce))
+            {
                 HerdrSourceAttach::NotPublished
             } else {
                 HerdrSourceAttach::NoBaseline

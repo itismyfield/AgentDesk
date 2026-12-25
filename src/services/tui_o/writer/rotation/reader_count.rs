@@ -117,12 +117,11 @@ impl<B: BindingEvents> Sources<B> {
         let Some((checkpoint, (raw, named))) = self.checkpoint.zip(logged) else {
             return;
         };
-        if self.provider == ShadowProvider::Claude
-            && self
-                .rotation
-                .successors
-                .values()
-                .any(|next| next.replaced_by.is_none())
+        if self
+            .rotation
+            .successors
+            .values()
+            .any(|next| next.replaced_by.is_none())
             && raw.last().is_some_and(|row| row.seq >= checkpoint)
             && raw.iter().zip(1..).all(|(row, seq)| {
                 row.seq == seq && row.channel_id == self.channel && row.provider == self.provider

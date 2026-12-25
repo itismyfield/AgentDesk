@@ -450,6 +450,11 @@ async fn exercise_protected_thread_restart(
     .expect("the protected new answer must not wait for closed Legacy receipts");
     assert_eq!(f.init(), [(source, 0), (next, 0)]);
     assert_eq!(f.body_posts(), ["only C", "only D"]);
+    assert!(
+        !f.io.alarms.0.lock().unwrap().iter().any(
+            |(id, alarm)| *id == channel && matches!(alarm, WriterAlarm::TooManyReaders { .. })
+        )
+    );
     assert_eq!(
         peek_o_owns_tui_output_for_channel(channel, Some(ClaudeTui)),
         Ok(true)
