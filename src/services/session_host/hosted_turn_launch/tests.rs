@@ -64,6 +64,13 @@ pub const NODE: &str = "test-node";
 const PROMPT: &str = "첫 질문 @/tmp/a.txt";
 const CORES: [HostKind; 2] = [HostKind::HerdrCore, HostKind::Rex];
 
+#[derive(Clone, Copy, Debug)]
+enum TranscriptStart {
+    Missing,
+    Empty,
+    Init,
+}
+
 pub struct Rig {
     pub channel: u64,
     parent: Option<(u64, ForcedRelation)>,
@@ -72,7 +79,7 @@ pub struct Rig {
     owner: HostedOwner,
     cores: [FakeCore; 2],
     home: PathBuf,
-    opens_early: bool,
+    opened: TranscriptStart,
     model: Option<&'static str>,
     effort: Option<&'static str>,
     fast: Option<bool>,
@@ -154,7 +161,7 @@ impl Rig {
             owner,
             cores,
             home,
-            opens_early: false,
+            opened: TranscriptStart::Missing,
             model: None,
             effort: None,
             fast: None,
@@ -383,7 +390,7 @@ struct Program {
     channel: u64,
     root: PathBuf,
     home: PathBuf,
-    opens_early: bool,
+    opened: TranscriptStart,
     hooks: broadcast::Sender<HookEvent>,
 }
 
@@ -394,7 +401,7 @@ impl Program {
             channel: rig.channel,
             root: rig.root.path().to_owned(),
             home: rig.home.clone(),
-            opens_early: rig.opens_early,
+            opened: rig.opened,
             hooks: rig.hooks.clone(),
         }
     }
@@ -418,8 +425,13 @@ impl Program {
             session.conversation.clone_from(&id);
             session.resumes = ["claude", "--resume"];
             let path = claude_transcript_path(&self.home, &id, Some(&self.home)).unwrap();
-            if self.opens_early {
-                append(&path, &[json!({"type": "system", "subtype": "init"})]);
+            match self.opened {
+                TranscriptStart::Missing => {}
+                TranscriptStart::Empty => append(&path, &[]),
+                TranscriptStart::Init => {
+                    let init = json!({"type": "system", "subtype": "init", "sessionId": id});
+                    append(&path, &[init]);
+                }
             }
             let payload = json!({"source": context.launch_mode.replace("fresh", "startup"),
                 "session_id": id, "transcript_path": path});
@@ -824,17 +836,20 @@ async fn an_interrupt_ends_a_session_as_it_ends_its_provider() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_first_prompt_its_session_lost_goes_to_the_next_session_once() {
+    use TranscriptStart::{Empty, Init, Missing};
+
     let (claude, codex) = (ProviderKind::Claude, ProviderKind::Codex);
     let parent = Some(7_583_110);
-    for (kind, provider, channel, parent, early) in [
-        (HostKind::HerdrCore, &claude, 7_583_111, None, false),
-        (HostKind::Rex, &codex, 7_583_112, None, false),
-        (HostKind::Rex, &claude, 7_583_113, None, true),
-        (HostKind::HerdrCore, &claude, 7_583_114, parent, true),
+    for (kind, provider, channel, parent, opened) in [
+        (HostKind::HerdrCore, &claude, 7_583_111, None, Missing),
+        (HostKind::Rex, &codex, 7_583_112, None, Missing),
+        (HostKind::Rex, &claude, 7_583_113, None, Init),
+        (HostKind::HerdrCore, &claude, 7_583_114, parent, Init),
+        (HostKind::HerdrCore, &claude, 7_583_115, parent, Empty),
     ] {
-        let case = format!("{provider:?} under {parent:?}, transcript first: {early}");
+        let case = format!("{provider:?} under {parent:?}, transcript first: {opened:?}");
         let mut rig = Rig::open(kind, provider.clone(), channel, parent).await;
-        rig.opens_early = early;
+        rig.opened = opened;
         rig.swallows();
         assert!(rig.turn().is_err(), "{case}: nothing was delivered");
         assert_eq!(rig.record().state, HostedState::Retired, "{case}");
@@ -842,7 +857,15 @@ async fn a_first_prompt_its_session_lost_goes_to_the_next_session_once() {
         assert_eq!(rig.turn(), Ok(()), "{case}");
         assert_eq!(rig.record().state, HostedState::Bound, "{case}");
         let world = rig.core(kind).world();
-        assert_eq!(taken(&world), [(false, 1), (true, 1)], "{case}");
+        for live in [false, true] {
+            let prompts: Vec<_> = world
+                .sessions
+                .iter()
+                .filter(|session| session.live == live)
+                .flat_map(|session| &session.typed)
+                .collect();
+            assert_eq!(prompts, [&rig.typed()], "{case}, live={live}");
+        }
     }
 }
 

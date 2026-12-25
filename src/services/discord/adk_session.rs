@@ -202,7 +202,7 @@ pub use super::session_status_hook::{
 
 #[path = "adk_session_selector.rs"]
 mod selector;
-pub use selector::{clear_provider_session_id, finish_provider_reset, save_provider_session_id};
+pub use selector::{clear_provider_session_id, finish_provider_reset};
 
 /// Fetch the stored executable provider session selector from DB for a given session_key.
 /// Prefer the server-resolved `session_id` field: it may distrust a stale
