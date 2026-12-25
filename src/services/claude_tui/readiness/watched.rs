@@ -178,5 +178,5 @@ impl Watched {
 /// What of ours is still open on a source. No entry after a look's own observation is nothing.
 pub(super) fn open_cause(entry: Option<&super::Entry>) -> Option<WaitCause> {
     let entry = entry?;
-    entry.pending.is_some().then_some(WaitCause::Pending)
+    (entry.pending.is_some() || entry.compact.is_some()).then_some(WaitCause::Pending)
 }

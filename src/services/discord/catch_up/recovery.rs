@@ -7,9 +7,10 @@ pub(super) struct History<'a> {
 }
 
 #[derive(Default)]
-pub(super) struct Checkpoint {
+pub(super) struct Scan {
     pub(super) scan_checkpoint: Option<u64>,
     pub(super) recovery_after: Option<u64>,
+    pub(super) unanswered: Option<Unanswered>,
     pub(super) frontier: SettledFrontier,
     pub(super) retry_exhausted: bool,
     pub(super) stats: CatchUpScanStats,
@@ -17,25 +18,10 @@ pub(super) struct Checkpoint {
     pub(super) ttl_retired: bool,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Unanswered {
-    pub(super) frontier: Phase2Frontier,
     pub(super) checkpoint: Option<u64>,
     pub(super) read_through: Option<u64>,
-    pub(super) checkpoint_start: Option<u64>,
-    pub(super) retry_after: Option<u64>,
-    pub(super) stats: Phase2RecoveryStats,
-}
-
-impl Unanswered {
-    fn settle(&mut self, mid: u64) {
-        self.frontier.recovered(mid);
-        self.checkpoint = advance_phase2_checkpoint(self.checkpoint, mid);
-    }
-}
-
-pub(super) enum Phase<'a> {
-    Checkpoint(&'a mut Checkpoint),
-    Unanswered(&'a mut Unanswered),
 }
 
 #[derive(PartialEq, Eq)]
@@ -46,7 +32,15 @@ enum Block {
     Deferred,
 }
 
-impl Phase<'_> {
+impl Scan {
+    fn name(&self) -> &'static str {
+        if self.unanswered.is_some() {
+            "phase2"
+        } else {
+            "phase1"
+        }
+    }
+
     fn defer<A: CatchUpDiscordApi + ?Sized>(
         &mut self,
         context: &SweepContext<'_, A>,
@@ -55,54 +49,39 @@ impl Phase<'_> {
         history: &History<'_>,
         reason: Block,
     ) {
-        let (cursor, prior, phase) = match self {
-            Self::Checkpoint(p) => {
-                let cursor = if reason == Block::Command {
-                    defer_unrecognized_command(&mut p.frontier, p.scan_checkpoint, mid)
-                } else {
-                    p.frontier.seal(mid);
-                    p.frontier.retry_after(p.scan_checkpoint, mid)
-                };
-                (cursor, history.consumed_retry, "phase1")
-            }
-            Self::Unanswered(p) => {
-                p.frontier.seal(mid);
-                let cursor = p.frontier.retry_cursor(p.checkpoint);
-                let mut prior = history.consumed_retry;
-                if reason == Block::Utility && p.read_through.is_none_or(|read| mid > read) {
-                    let retry = CatchUpRetryState {
-                        phase2_range: Some((mid, history.scanned[0].id.get())),
-                        ..CatchUpRetryState::new_at(cursor, context.scan_instant)
-                    };
-                    prior = Some(retry_state::merge_catch_up_retry_state(prior, retry));
-                }
-                (cursor, prior, "phase2")
-            }
+        let phase = self.name();
+        let cursor = if reason == Block::Command {
+            defer_unrecognized_command(&mut self.frontier, self.scan_checkpoint, mid)
+        } else {
+            self.frontier.seal(mid);
+            self.frontier.retry_after(self.scan_checkpoint, mid)
         };
+        let mut prior = history.consumed_retry;
+        if reason == Block::Utility
+            && self
+                .unanswered
+                .is_some_and(|scan| scan.read_through.is_none_or(|read| mid > read))
+        {
+            let retry = CatchUpRetryState {
+                phase2_range: Some((mid, history.scanned[0].id.get())),
+                ..CatchUpRetryState::new_at(cursor, context.scan_instant)
+            };
+            prior = Some(retry_state::merge_catch_up_retry_state(prior, retry));
+        }
         let CatchUpDeps { shared, clock, .. } = context.deps;
-        let next = if reason == Block::Capacity {
+        if reason == Block::Capacity {
             let next =
                 arm_catch_up_retry_preserving_prior(shared, channel_id, cursor, prior, clock);
             tracing::info!(target: "agentdesk::services::discord::catch_up", phase, channel_id = channel_id.get(), message_id = mid, retry_after = next, "catch-up: queue cap reached");
-            Some(next)
-        } else {
-            let next = rearm_catch_up_retry_after_defer(shared, channel_id, cursor, prior, clock);
-            if reason == Block::Utility {
-                tracing::warn!(target: "agentdesk::services::discord::catch_up", phase, channel_id = channel_id.get(), message_id = mid, retry_after = next, "catch-up: utility bot identity unavailable; preserving checkpoint before ambiguous message");
-            }
-            next
-        };
-        match self {
-            Self::Checkpoint(p) => p.retry_exhausted |= next.is_none(),
-            Self::Unanswered(p) => {
-                p.retry_after = next;
-                p.stats.deferred += 1;
-            }
+            return;
         }
+        let next = rearm_catch_up_retry_after_defer(shared, channel_id, cursor, prior, clock);
+        if reason == Block::Utility {
+            tracing::warn!(target: "agentdesk::services::discord::catch_up", phase, channel_id = channel_id.get(), message_id = mid, retry_after = next, "catch-up: utility bot identity unavailable; preserving checkpoint before ambiguous message");
+        }
+        self.retry_exhausted |= next.is_none();
     }
-}
 
-impl Checkpoint {
     async fn expire<A: CatchUpDiscordApi + ?Sized>(
         &mut self,
         context: &SweepContext<'_, A>,
@@ -198,7 +177,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
     bots: &SweepBotIds,
     history: History<'_>,
     messages: impl Iterator<Item = &'m serenity::Message> + Clone,
-    mut phase: Phase<'_>,
+    pass: &mut Scan,
 ) -> Option<CatchUpRetryState> {
     let CatchUpDeps {
         api,
@@ -206,10 +185,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
         provider,
         ..
     } = context.deps;
-    let name = match &phase {
-        Phase::Checkpoint(_) => "phase1",
-        Phase::Unanswered(_) => "phase2",
-    };
+    let name = pass.name();
     let mailbox = mailbox_snapshot(shared, channel_id).await;
     let (mut arms, mut known) = recovery_known_arms_and_ids(&mailbox);
     super::super::queue_io::held_sources::merge_v2_held_sources(
@@ -224,17 +200,17 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
     scan.merge_dispatched(&mut arms, &mut known);
     injected.log_hits(name, channel_id, messages.clone().map(|m| m.id.get()));
     let consumed = consumed_commands::read(provider, channel_id);
-    let retry = match &mut phase {
-        Phase::Checkpoint(_) => history.consumed_retry,
-        Phase::Unanswered(p) => {
-            let prior = catch_up_retry_prior(shared, channel_id, history.consumed_retry);
-            if let Some(hold) = prior.filter(|s| s.is_exhausted_hold()) {
-                p.checkpoint = Some(hold.checkpoint);
-            }
-            p.checkpoint_start = p.checkpoint;
-            prior
+    let retry = if let Some(unanswered) = &mut pass.unanswered {
+        let prior = catch_up_retry_prior(shared, channel_id, history.consumed_retry);
+        if let Some(hold) = prior.filter(|s| s.is_exhausted_hold()) {
+            unanswered.checkpoint = Some(hold.checkpoint);
+            pass.scan_checkpoint = unanswered.checkpoint;
         }
+        prior
+    } else {
+        history.consumed_retry
     };
+    let unanswered = pass.unanswered;
     let current_bot = context.current_bot_user_id;
     let noticed = classification::noticed_messages(history.scanned, current_bot);
     let owned = adk_runtime::services::remote_agent_mailbox::historical_messages(
@@ -250,30 +226,21 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
     let hold_expired = retry.is_some_and(|s| s.hold_expired_at(context.scan_instant));
     for msg in messages {
         let mid = msg.id.get();
-        if let Phase::Unanswered(p) = &mut phase
+        if unanswered.is_some()
             && scan_progress::read(provider, channel_id).is_some_and(|after| mid <= after)
         {
-            p.stats.skipped += 1;
             continue;
         }
         match &owned {
             Ok(ids) if ids.contains(&mid) => {
-                match &mut phase {
-                    Phase::Checkpoint(p) => {
-                        p.stats.record(CatchUpClassification::Duplicate);
-                        p.frontier.settle(mid);
-                    }
-                    Phase::Unanswered(p) => {
-                        p.stats.duplicate += 1;
-                        p.settle(mid);
-                    }
-                }
+                pass.stats.record(CatchUpClassification::Duplicate);
+                pass.frontier.settle(mid);
                 continue;
             }
             Ok(_) => {}
             Err(error) => {
                 tracing::warn!(target: "agentdesk::services::discord::catch_up", phase = name, channel_id = channel_id.get(), message_id = mid, %error, "remote mailbox custody lookup deferred");
-                phase.defer(context, channel_id, mid, &history, Block::Deferred);
+                pass.defer(context, channel_id, mid, &history, Block::Deferred);
                 break;
             }
         }
@@ -292,24 +259,16 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                 SelfAuthored => CatchUpClassification::SelfAuthored,
                 HumanMention { .. } | RegisteredSlash => CatchUpClassification::NotAllowed,
             };
-            match &mut phase {
-                Phase::Checkpoint(p) => {
-                    p.frontier.record_skipped(mid, outcome, None);
-                    p.stats.record(outcome);
-                }
-                Phase::Unanswered(p) => {
-                    if outcome == CatchUpClassification::NotAllowed {
-                        p.settle(mid);
-                    }
-                    p.stats.skipped += 1;
-                }
+            if unanswered.is_none() || outcome == CatchUpClassification::NotAllowed {
+                pass.frontier.settle(mid);
             }
+            pass.stats.record(outcome);
             continue;
         }
         let age_reference =
             tenure_gate::credited_reference(shared, reference, *msg.id.created_at());
-        let (age_secs, max_age_secs, notify_if_unrecorded) = match &mut phase {
-            Phase::Checkpoint(p) => {
+        let (age_secs, max_age_secs, notify_if_unrecorded) = match unanswered {
+            None => {
                 let author = msg.author.id.get();
                 let human = !msg.author.bot
                     && msg.webhook_id.is_none()
@@ -317,7 +276,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                     && bots.command.user_id() != Some(author)
                     && bots.notify.user_id() != Some(author);
                 let held = (human || provider == &ProviderKind::Antigravity)
-                    && p.recovery_after.is_some_and(|after| mid > after);
+                    && pass.recovery_after.is_some_and(|after| mid > after);
                 let limit = if held {
                     phase1_sweep::RECOVERY_WINDOW
                 } else if retry
@@ -338,21 +297,22 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                     held && human,
                 )
             }
-            Phase::Unanswered(p) => {
-                let age = match phase2_pre_gate(msg, &known, p.checkpoint, age_reference) {
-                    Phase2PreGate::Skip => {
-                        p.stats.skipped += 1;
-                        continue;
-                    }
+            Some(Unanswered { checkpoint, .. }) => {
+                let age = match phase2_pre_gate(msg, &known, checkpoint, age_reference) {
+                    Phase2PreGate::Skip => continue,
                     Phase2PreGate::Duplicate => {
-                        p.stats.duplicate += 1;
-                        p.checkpoint = p.frontier.after_membership_skip(p.checkpoint, &arms, mid);
+                        let duplicate = CatchUpClassification::Duplicate;
+                        pass.stats.record(duplicate);
+                        if checkpoint.is_none_or(|saved| mid > saved) {
+                            pass.frontier
+                                .record_skipped(mid, duplicate, arms.get(&mid).copied());
+                        }
                         continue;
                     }
                     Phase2PreGate::TooOld { age_secs } if !history.delivered.contains(&mid) => {
-                        p.stats.skipped += 1;
                         log_catch_up_phase2_age_out(channel_id, msg.id, age_secs);
                         if !hold_expired {
+                            pass.stats.record(CatchUpClassification::TooOld);
                             continue;
                         }
                         age_secs
@@ -390,76 +350,68 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             discord_io::author_authorized(shared, msg.author.id.get()).await,
         );
         let CatchUpClassificationDecision::Determinate(mut outcome) = decision else {
-            phase.defer(context, channel_id, mid, &history, Block::Utility);
+            pass.defer(context, channel_id, mid, &history, Block::Utility);
             break;
         };
         let intervention = catch_up_intervention_text(text);
         let command = consumed.evidence(&intervention, msg.id, history.scanned, current_bot);
         if command == TextCommandEvidence::Consumed
             && (outcome == CatchUpClassification::Recover
-                || (matches!(phase, Phase::Checkpoint(_))
-                    && outcome == CatchUpClassification::TooOld))
+                || (unanswered.is_none() && outcome == CatchUpClassification::TooOld))
         {
             outcome = CatchUpClassification::Settled;
         } else if outcome == CatchUpClassification::Recover
             && command == TextCommandEvidence::ReplierUnknown
         {
-            phase.defer(context, channel_id, mid, &history, Block::Command);
+            pass.defer(context, channel_id, mid, &history, Block::Command);
             break;
         }
         if outcome != CatchUpClassification::Recover {
-            match &mut phase {
-                Phase::Checkpoint(p) => {
-                    if outcome == CatchUpClassification::TooOld
-                        && !p
-                            .expire(
-                                context,
-                                msg,
-                                channel_id,
-                                (age_secs, max_age_secs),
-                                notify_if_unrecorded
-                                    && command != TextCommandEvidence::ReplierUnknown,
-                                retry,
-                            )
+            let too_old = outcome == CatchUpClassification::TooOld;
+            if unanswered.is_some() {
+                pass.stats.record(outcome);
+                if too_old {
+                    if pass.frontier.can_settle(mid)
+                        && record_exhausted_hold_expiry(api, shared, retry, msg)
                             .await
+                            .is_some()
                     {
-                        break;
+                        pass.frontier.settle(mid);
+                    } else {
+                        pass.frontier.seal(mid);
                     }
-                    p.frontier
-                        .record_skipped(mid, outcome, arms.get(&mid).copied());
-                    p.stats.record(outcome);
-                    if p.ttl_retired {
-                        break;
-                    }
+                    break;
                 }
-                Phase::Unanswered(p) => {
-                    if outcome == CatchUpClassification::TooOld {
-                        if p.frontier.can_durably_settle(mid)
-                            && record_exhausted_hold_expiry(api, shared, retry, msg)
-                                .await
-                                .is_some()
-                        {
-                            p.settle(mid);
-                        } else {
-                            p.frontier.seal(mid);
-                        }
-                        break;
-                    }
-                    if (outcome == CatchUpClassification::NotAllowed
-                        && deferred_human_rejection != classification::DeferredHumanRejection::None)
-                        || (outcome == CatchUpClassification::Settled
-                            && history.delivered.contains(&mid))
-                    {
-                        p.settle(mid);
-                    }
-                    p.stats.skipped += 1;
+                if (outcome == CatchUpClassification::NotAllowed
+                    && deferred_human_rejection != classification::DeferredHumanRejection::None)
+                    || (outcome == CatchUpClassification::Settled
+                        && history.delivered.contains(&mid))
+                {
+                    pass.frontier.settle(mid);
                 }
+                continue;
+            }
+            if too_old
+                && !pass
+                    .expire(
+                        context,
+                        msg,
+                        channel_id,
+                        (age_secs, max_age_secs),
+                        notify_if_unrecorded && command != TextCommandEvidence::ReplierUnknown,
+                        retry,
+                    )
+                    .await
+            {
+                break;
+            }
+            pass.frontier
+                .record_skipped(mid, outcome, arms.get(&mid).copied());
+            pass.stats.record(outcome);
+            if pass.ttl_retired {
+                break;
             }
             continue;
-        }
-        if let Phase::Unanswered(p) = &mut phase {
-            p.stats.eligible += 1;
-            debug_assert!(should_phase2_recover_message(mid, p.checkpoint, &known));
         }
         let enqueue = o_threads::enqueue_recovered_message(
             context,
@@ -473,7 +425,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
         let commit = classify_phase2_enqueue_commit(&enqueue);
         let safe_commit = match commit {
             Phase2EnqueueCommit::Capacity => {
-                phase.defer(context, channel_id, mid, &history, Block::Capacity);
+                pass.defer(context, channel_id, mid, &history, Block::Capacity);
                 break;
             }
             Phase2EnqueueCommit::Deferred => false,
@@ -491,38 +443,21 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
         };
         if !safe_commit {
             log_catch_up_enqueue_not_accepted(name, channel_id, msg.id, &enqueue);
-            phase.defer(context, channel_id, mid, &history, Block::Deferred);
+            pass.defer(context, channel_id, mid, &history, Block::Deferred);
             break;
         }
-        match &mut phase {
-            Phase::Checkpoint(p) => {
-                if commit == Phase2EnqueueCommit::Accepted {
-                    p.stats.record(CatchUpClassification::Recover);
-                    api.cleanup_recovered_catch_up_hourglass(shared, msg);
-                    p.frontier.settle(mid);
-                } else {
-                    p.stats.record(CatchUpClassification::Duplicate);
-                    if commit == Phase2EnqueueCommit::LastItemDedup {
-                        p.frontier.settle(mid);
-                    } else {
-                        p.frontier.record_duplicate_commit(mid, commit);
-                    }
-                }
+        if commit == Phase2EnqueueCommit::Accepted {
+            pass.stats.record(CatchUpClassification::Recover);
+            if unanswered.is_none() {
+                api.cleanup_recovered_catch_up_hourglass(shared, msg);
             }
-            Phase::Unanswered(p) => {
-                known.insert(mid);
-                if commit == Phase2EnqueueCommit::Accepted {
-                    p.stats.enqueued += 1;
-                    p.settle(mid);
-                } else {
-                    p.stats.duplicate += 1;
-                    p.checkpoint = if commit == Phase2EnqueueCommit::LastItemDedup {
-                        advance_phase2_checkpoint(p.checkpoint, mid)
-                    } else {
-                        p.frontier.after_duplicate_commit(commit, p.checkpoint, mid)
-                    };
-                }
-            }
+        } else {
+            pass.stats.record(CatchUpClassification::Duplicate);
+        }
+        if commit == Phase2EnqueueCommit::LastItemDedup {
+            pass.frontier.settle(mid);
+        } else {
+            pass.frontier.record_duplicate_commit(mid, commit);
         }
     }
     retry

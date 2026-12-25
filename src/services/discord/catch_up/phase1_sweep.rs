@@ -165,7 +165,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         phase1_read_through.insert(channel_id, newest.id.get());
     }
 
-    let mut progress = recovery::Checkpoint {
+    let mut progress = recovery::Scan {
         scan_checkpoint,
         recovery_after,
         stats: CatchUpScanStats {
@@ -185,10 +185,10 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
             consumed_retry: retry_state,
         },
         messages.iter(),
-        recovery::Phase::Checkpoint(&mut progress),
+        &mut progress,
     )
     .await;
-    let recovery::Checkpoint {
+    let recovery::Scan {
         frontier,
         retry_exhausted,
         stats,
