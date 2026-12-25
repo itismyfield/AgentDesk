@@ -99,8 +99,7 @@ struct Dialog {
 impl Dialog {
     fn path(session: &str) -> Option<PathBuf> {
         let name = blake3::hash(session.as_bytes()).to_hex();
-        let root = crate::config::runtime_root()?;
-        Some(root.join(format!("runtime/claude_dialogs/{name}.json")))
+        resume_record::runtime_file("claude_dialogs", &name)
     }
     fn persist(&self, session: &str) -> std::io::Result<()> {
         let path = Self::path(session).ok_or(std::io::ErrorKind::NotFound)?;
