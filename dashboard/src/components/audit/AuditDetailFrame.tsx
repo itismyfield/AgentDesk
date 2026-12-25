@@ -222,7 +222,7 @@ export function AuditSummaryCard({ detail, label, meta, fetching, onRefresh, act
     />
   );
   const providerSwitch = providers.length > 1 ? (
-    <div className="w-48" data-testid="audit-provider">
+    <div className={providers.length > 2 ? "w-72" : "w-48"} data-testid="audit-provider">
       <SegmentedControl<AuditProvider>
         variant="tray"
         size="sm"

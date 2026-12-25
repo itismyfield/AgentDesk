@@ -678,6 +678,92 @@ async fn a_card_edit_waits_for_an_open_post_and_ends_with_an_unsent_one() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_command_that_fails_after_its_script_marks_the_posted_card() {
+    use crate::services::tui_o::store::ledger::tool_cards::CardEntry;
+    use std::time::Duration;
+    use tokio::time::{Instant, advance};
+
+    let (harness, _path, _bindings) = live_card_fixture(8_800_014);
+    let mut writer = harness.writer();
+    let mut deriver = UnitDeriver::new(harness.channel_id, ShadowProvider::Codex).with_tool_cards(
+        pieces::ToolCardInputs {
+            known: Default::default(),
+            recorded_cards: Default::default(),
+            switch: Arc::new(|| true),
+        },
+    );
+    let at = chrono::Utc::now();
+    let derive = |deriver: &mut UnitDeriver, kind: &str, payload: serde_json::Value| {
+        let line = native(serde_json::json!({
+            "type": kind, "timestamp": at.to_rfc3339(), "payload": payload,
+        }));
+        let end = line.len() as u64;
+        deriver.derive(&CapturedRecord {
+            start: 0,
+            end,
+            line,
+        })
+    };
+    derive(
+        &mut deriver,
+        "event_msg",
+        serde_json::json!({"type": "task_started", "turn_id": "turn-1"}),
+    );
+    let called = derive(
+        &mut deriver,
+        "response_item",
+        serde_json::json!({
+            "type": "custom_tool_call", "id": "native-exec", "call_id": "script", "name": "exec",
+            "input": "await tools.exec_command({cmd: \"cargo check\"});",
+        }),
+    );
+    derive(
+        &mut deriver,
+        "response_item",
+        serde_json::json!({
+            "type": "custom_tool_call_output", "call_id": "script",
+            "output": [{"type": "input_text", "text": "Script completed\nOutput:"}],
+        }),
+    );
+    let cards = deriver.cards.as_mut().unwrap();
+    advance(Duration::from_secs(2)).await;
+    let closed = cards.expire(Instant::now());
+    let rows = cards.closed.pop().expect("closed card");
+    for work in &called {
+        assert_eq!(writer.deliver(work).await, Step::Done);
+    }
+    writer.record(CardEntry::Closed { rows }.into()).unwrap();
+    for work in &closed {
+        assert_eq!(writer.deliver(work).await, Step::Done);
+    }
+    let posts = harness.port.posts();
+    assert_eq!(posts.len(), 1);
+    let waiting = posts[0].strip_suffix('·').expect("no failure yet");
+
+    derive(
+        &mut deriver,
+        "event_msg",
+        serde_json::json!({
+            "type": "item_completed", "turn_id": "turn-1",
+            "started_at_ms": at.timestamp_millis(),
+            "item": {"type": "CommandExecution", "id": "exec-a", "exit_code": 1},
+        }),
+    );
+    let cards = deriver.cards.as_mut().unwrap();
+    advance(Duration::from_secs(2)).await;
+    let due = cards.edits.due(Instant::now());
+    assert_eq!(due.len(), 1, "a late failure must edit the posted card");
+    assert!(writer.edit_card(&due[0], cards.edits.edit(&due[0])).await);
+    cards.edits.ack(&due[0]);
+    assert_eq!(cards.projection_debt(), 0);
+    let edits = harness.port.edits.lock().unwrap().clone();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].1, format!("{waiting}✗"));
+    drop(writer);
+    assert_eq!(harness.channel().ledger().violation(), None);
+}
+
 async fn short_turn_posts_and_edits(
     channel: u64,
     result_before_body: bool,

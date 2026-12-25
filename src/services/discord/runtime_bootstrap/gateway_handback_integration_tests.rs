@@ -822,7 +822,7 @@ async fn handback_health_omits_disabled_failed_and_stale_standby_observations_pg
         .unwrap()
         .as_mut()
         .unwrap()
-        .0 = Instant::now() - Duration::from_secs(60);
+        .0 -= Duration::from_secs(60);
     assert_eq!(
         handback_health(&registry).await.len(),
         1,
@@ -862,7 +862,7 @@ async fn handback_health_omits_disabled_failed_and_stale_standby_observations_pg
         .unwrap()
         .as_mut()
         .unwrap()
-        .0 = Instant::now() - Duration::from_secs(120);
+        .0 = Instant::now();
     assert!(
         handback_health(&registry).await.is_empty(),
         "stopped standby polling cannot expose a stale reason"

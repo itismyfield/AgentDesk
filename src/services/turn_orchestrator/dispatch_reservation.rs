@@ -52,7 +52,8 @@ pub(super) fn set_pending_user_dispatch(
     // is queued; the reservation must preserve that same union or the catch-up
     // scan re-recovers an absorbed id and runs its content a second time.
     state.pending_user_dispatch_source_ids = source_message_ids.to_vec();
-    state.pending_user_dispatch_since = Some(Instant::now());
+    state.pending_user_dispatch_orphaned_at =
+        Some(Instant::now() + PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER);
     state.pending_user_dispatch_yield_count = 0;
     state.pending_user_dispatch_lease = Some(Arc::clone(&lease));
     // Only reached after this head's marker was written, so the marker file is this actor's own.
@@ -77,7 +78,7 @@ fn marker_trusted(state: &ChannelMailboxState, persistence: &QueuePersistenceCon
 pub(super) fn clear_pending_user_dispatch(state: &mut ChannelMailboxState) -> Option<MessageId> {
     let cleared = state.pending_user_dispatch.take();
     state.pending_user_dispatch_source_ids.clear();
-    state.pending_user_dispatch_since = None;
+    state.pending_user_dispatch_orphaned_at = None;
     state.pending_user_dispatch_yield_count = 0;
     state.pending_user_dispatch_lease = None;
     cleared
@@ -128,7 +129,10 @@ pub(super) fn record_valve_cleared_pending_dispatch(
     state: &mut ChannelMailboxState,
     message_id: MessageId,
 ) {
-    state.recently_valve_cleared_dispatch = Some((message_id, Instant::now()));
+    state.recently_valve_cleared_dispatch = Some((
+        message_id,
+        Instant::now() + VALVE_CLEARED_DISPATCH_MARKER_GRACE,
+    ));
 }
 
 pub(super) fn clear_recently_valve_cleared_dispatch_if_matches(
@@ -146,8 +150,8 @@ pub(super) fn clear_recently_valve_cleared_dispatch_if_matches(
 fn marker_recently_valve_cleared(state: &ChannelMailboxState, marker_id: MessageId) -> bool {
     state
         .recently_valve_cleared_dispatch
-        .is_some_and(|(cleared_id, cleared_at)| {
-            cleared_id == marker_id && cleared_at.elapsed() < VALVE_CLEARED_DISPATCH_MARKER_GRACE
+        .is_some_and(|(cleared_id, grace_ends_at)| {
+            cleared_id == marker_id && Instant::now() < grace_ends_at
         })
 }
 
@@ -258,19 +262,14 @@ pub(super) fn clear_stale_pending_dispatch_reservation(
     channel_id: ChannelId,
 ) -> Option<MessageId> {
     let reserved_id = state.pending_user_dispatch?;
-    let Some(stored_lease) = state.pending_user_dispatch_lease.as_ref() else {
-        return None;
-    };
-    let reservation_age = state
-        .pending_user_dispatch_since
-        .map(|since| since.elapsed())
-        .unwrap_or_default();
-    if state.cancel_token.is_some()
-        || Arc::strong_count(stored_lease) > 1
-        || reservation_age < PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER
-    {
+    if !pending_dispatch_lease_is_orphaned(state) {
         return None;
     }
+    let reservation_age = PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER
+        + state
+            .pending_user_dispatch_orphaned_at
+            .map(|at| at.elapsed())
+            .unwrap_or_default();
     clear_pending_user_dispatch(state);
     tracing::warn!(
         channel_id = channel_id.get(),
@@ -285,14 +284,12 @@ pub(super) fn pending_dispatch_lease_is_orphaned(state: &ChannelMailboxState) ->
     let Some(stored_lease) = state.pending_user_dispatch_lease.as_ref() else {
         return false;
     };
-    let reservation_age = state
-        .pending_user_dispatch_since
-        .map(|since| since.elapsed())
-        .unwrap_or_default();
     state.pending_user_dispatch.is_some()
         && state.cancel_token.is_none()
         && Arc::strong_count(stored_lease) == 1
-        && reservation_age >= PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER
+        && state
+            .pending_user_dispatch_orphaned_at
+            .is_some_and(|at| Instant::now() >= at)
 }
 
 fn intervention_dedup_ids(item: &Intervention) -> Vec<MessageId> {

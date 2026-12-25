@@ -223,6 +223,13 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         sqlx::query(moved).execute(&pool).await.unwrap();
     }
 
+    sqlx::query(
+        "UPDATE turns SET terminal_confirmed_at = terminal_confirmed_at - INTERVAL '10 minutes'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
     assert_eq!(publish_result_cards(&pool, None).await.unwrap(), 6);
     let refused = [not_its_worker.clone(), stray, unrecorded, caller_id.clone()];
     assert_eq!(withheld().await, refused);
@@ -248,7 +255,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         ("✅ 완료", "Final: 42", &done),
         ("⏹ 중단됨", "<#7340901>", &stopped),
         ("❌ 실패", "<#7340902>", &failed),
-        ("∅ 빈 응답", "<#7340901>", &queued_before),
+        ("∅ 빈 응답", "실행 기록 없음", &queued_before),
         (
             "⚠️ 부분 결과 · ⛔ 막힘",
             "Draft ready\n다음 조치: Approve the draft",
@@ -452,7 +459,7 @@ async fn delegation_reserved_origins_do_not_block_result_cards_pg() {
         &pool,
         "discord:7340901:minted",
         &[&carried],
-        TerminalOutcome::Completed,
+        TerminalOutcome::Cancelled,
     )
     .await;
 
@@ -808,7 +815,7 @@ async fn a_thread_worker_is_reused_and_cannot_delegate_pg() {
         session_key: None,
         started_at: None,
         consumed_origin_ids: &origins,
-        outcome: TerminalOutcome::Completed,
+        outcome: TerminalOutcome::Cancelled,
         confirmed_at: chrono::Utc::now(),
     };
     record_turn_receipt(&pool, &ended).await.unwrap();
@@ -912,6 +919,69 @@ async fn a_requester_that_cannot_be_woken_still_gets_the_result_and_the_check_pg
         assert!(cards[0].1.contains("Final: 42"), "{}", cards[0].1);
     }
     assert_eq!(refusing.wakes.lock().unwrap().len(), 2);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg() {
+    use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    seed_agent(&pool, "requester", Some("7000001"), None).await;
+    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    let secretary = Some(ReportBy::Secretary);
+    let terms = DelegationTerms::from_request(true, "requester", secretary, None, None);
+    let origin = delegated(&pool, &terms.unwrap()).await;
+    let origins = [origin.clone()];
+    let receipt = TurnReceipt {
+        turn_id: "discord:7340901:401",
+        channel_id: "7340901",
+        agent_id: Some("worker-a"),
+        provider: "claude",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &origins,
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: chrono::Utc::now(),
+    };
+    record_turn_receipt(&pool, &receipt).await.unwrap();
+    let waker = FakeWaker {
+        refuses: true,
+        ..Default::default()
+    };
+
+    let early = publish_result_cards(&pool, Some(&waker)).await.unwrap();
+    let early_cards = staged(&pool, &origin, "delegation.result").await;
+    assert_eq!((early, early_cards), (0, Vec::new()));
+    assert!(waker.wakes.lock().unwrap().is_empty());
+
+    let events = json!([
+        {"kind": "assistant", "status": "success", "content": "progress"},
+        {"kind": "tool_use", "tool_name": "Read"},
+        {"kind": "assistant", "status": "success", "content": "Final: 42"},
+    ]);
+    sqlx::query(
+        "INSERT INTO session_transcripts (turn_id, channel_id, provider, events_json)
+         VALUES ('discord:7340901:401', '7340901', 'claude', $1)",
+    )
+    .bind(events)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for expected in [1, 0] {
+        let published = publish_result_cards(&pool, Some(&waker)).await.unwrap();
+        assert_eq!(published, expected);
+    }
+    let cards = staged(&pool, &origin, "delegation.result").await;
+    let [(_, card)] = cards.as_slice() else {
+        panic!("{cards:?}");
+    };
+    assert!(
+        card.contains("✅ 완료") && card.contains("Final: 42"),
+        "{card}"
+    );
+    assert_eq!(waker.wakes.lock().unwrap().len(), 1);
     pool.close().await;
     db.drop().await;
 }
