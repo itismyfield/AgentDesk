@@ -267,7 +267,7 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
     brief["verdicts"] = json!(verdicts(case, run));
     brief["submit"] = stage.map_or(Value::Null, |stage| form(case, stage, run));
     brief["submit_other"] = json!([
-        {"status": "pending", "check_after_s": 3600, "reason": "아직 판정할 때가 아닌 이유"},
+        {"status": "pending", "check_after_s": 600, "reason": "아직 판정할 때가 아닌 이유"},
         {"status": "needs_decision", "question": "사람에게 물을 것",
          "options": [{"key": "a", "label": "첫째", "detail": "첫째를 고르면 일어나는 일"},
             {"key": "b", "label": "둘째", "detail": "둘째를 고르면 일어나는 일"}]},

@@ -299,6 +299,7 @@ pub async fn attach_routine(
         }
         None => RoutineRequester::default(),
     };
+    validate_source_message(body.source_message_url.as_deref(), &requester)?;
     let mut lifecycle = RoutineLifecycle {
         requester,
         check_state: None,
@@ -350,6 +351,7 @@ pub async fn attach_routine(
                 discord_thread_id: body.discord_thread_id,
                 timeout_secs: None,
                 post_prompt: body.post_prompt.flatten(),
+                source_message_url: body.source_message_url,
             },
             execution.as_ref(),
             DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT,
@@ -373,6 +375,23 @@ pub async fn attach_routine(
     Ok((StatusCode::CREATED, headers, Json(body)))
 }
 
+fn validate_source_message(url: Option<&str>, requester: &RoutineRequester) -> AppResult<()> {
+    if let Some(url) = url {
+        let channel = crate::services::routines::store::source_message_channel(url)
+            .map_err(|error| unprocessable(error.to_string()))?;
+        if requester
+            .channel_id
+            .as_deref()
+            .is_some_and(|id| id != channel)
+        {
+            return Err(unprocessable(
+                "source_message_url must match the requester channel".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub async fn patch_routine(
     State(state): State<AppState>,
     Path(routine_id): Path<String>,
@@ -384,6 +403,14 @@ pub async fn patch_routine(
     }
     if let Some(Some(schedule)) = body.schedule.as_ref() {
         validate_schedule_request(Some(schedule))?;
+    }
+    if let Some(Some(url)) = &body.source_message_url {
+        let requester = store
+            .requester(&routine_id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| missing("", &routine_id))?;
+        validate_source_message(Some(url), &requester)?;
     }
     let agent_id = match body.agent_id.as_ref() {
         Some(None) => return Err(unprocessable("agent_id cannot be cleared".into())),

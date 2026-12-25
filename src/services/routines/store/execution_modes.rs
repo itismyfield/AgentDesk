@@ -30,7 +30,8 @@ impl RoutineStore {
     ) -> Result<()> {
         let row: ClaimDefinitionRow = sqlx::query_as(
             "SELECT id, execution_mode, runner, execution_strategy, script_ref,
-                    headless_failure_notice_limit, agent_id, discord_thread_id, post_prompt, wake_on_check, one_shot, expires_at
+                    headless_failure_notice_limit, agent_id, discord_thread_id, post_prompt, source_message_url,
+                    wake_on_check, one_shot, expires_at
              FROM routines WHERE id = $1",
         )
         .bind(routine_id)
@@ -93,7 +94,7 @@ impl RoutineStore {
     pub async fn run_delivery_spec(
         &self,
         run_id: &str,
-    ) -> Result<(Option<RoutineExecutionMode>, bool)> {
+    ) -> Result<(Option<RoutineExecutionMode>, bool, Option<String>)> {
         let spec = self.run_spec(run_id).await?;
         let mode = match &spec["execution_mode"] {
             Value::Null => None,
@@ -108,7 +109,19 @@ impl RoutineStore {
             Value::Bool(value) => value,
             _ => return Err(anyhow!("routine run {run_id} has an invalid post_prompt")),
         };
-        Ok((mode, post_prompt))
+        let source_message_url = match &spec["source_message_url"] {
+            Value::Null => None,
+            Value::String(url) => {
+                super::source_message_channel(url)?;
+                Some(url.clone())
+            }
+            _ => {
+                return Err(anyhow!(
+                    "routine run {run_id} has an invalid source_message_url"
+                ));
+            }
+        };
+        Ok((mode, post_prompt, source_message_url))
     }
 
     pub(in crate::services::routines) async fn check_state(&self, id: &str) -> Result<Value> {

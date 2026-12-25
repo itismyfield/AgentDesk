@@ -255,6 +255,22 @@ def _check_codex_runtime(login):
         raise InstanceError("Codex native executable is unavailable")
 
 
+def _role_fixture(manifest):
+    source = manifest["profile"]["features"].get("claude_agent", {}).get("role_file")
+    if source is None:
+        return None
+    git = ["git", "--no-replace-objects", "-C", manifest["worktree"]]
+    options = {"env": {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, "stderr": subprocess.DEVNULL}
+    try:
+        entry = subprocess.check_output([*git, "ls-tree", "-l", manifest["head"], "--", source], **options)
+        mode, kind, oid, size, name = entry.split()
+        if mode != b"100644" or kind != b"blob" or name != source.encode() or not 0 < int(size) <= 65536:
+            raise ValueError()
+        return subprocess.check_output([*git, "cat-file", "blob", oid], **options).decode("utf-8")
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        raise InstanceError("role file must be a committed regular UTF-8 fixture of at most 64 KiB") from None
+
+
 def _initialize_files(root, manifest, profile, instance_id, claude_login, codex_login):
     if codex_login is not None:
         relative = provider_home(root, "codex").relative_to(root) / "auth.json"
@@ -269,10 +285,12 @@ def _initialize_files(root, manifest, profile, instance_id, claude_login, codex_
     for relative in HOST_DIRS:
         (root / relative).mkdir(mode=0o700)
     write_private_text(root, HERDR_HOME / HERDR_CONFIG_FILE, HERDR_CONFIG)
+    role = _role_fixture(manifest)
     for provider in PROVIDERS:
         if not (root / "home/workspaces" / provider).exists():
             (root / "home/workspaces" / provider).mkdir(mode=0o700)
-        write_private_text(root, f"config/agents/{provider}.md", "Isolated test agent.\n")
+        write_private_text(root, f"config/agents/{provider}.md",
+                           role if provider == "claude" and role is not None else "Isolated test agent.\n")
     config = build_config(root, profile, manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
     if config["routines"]["enabled"]:
         write_private_text(root, "routines/routine-input-probe.js",
@@ -339,6 +357,9 @@ def validate(base, instance_id, ambient, require_credentials=False, check_ports=
             declared = build_config(root, manifest["profile"], manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
             if not same_json(config, declared):
                 raise InstanceError("explicit config differs from its declaration")
+            role = _role_fixture(manifest)
+            if role is not None and read_regular_text(root / "config/agents/claude.md", private=True) != role:
+                raise InstanceError("isolated role file differs from its declaration")
             if not same_json(read_yaml(root / "config/org.yaml"), build_org(root, manifest["profile"], manifest.get("claude_login"))):
                 raise InstanceError("org catalog differs from its declaration")
         if require_credentials:

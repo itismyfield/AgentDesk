@@ -266,6 +266,7 @@ mod tests {
             status: None,
             execution_strategy: "fresh".into(),
             post_prompt: None,
+            source_message_url: None,
             schedule: Some("@every 60s".into()),
             next_due_at: Some(Utc::now() - chrono::Duration::minutes(1)),
             checkpoint: None,
