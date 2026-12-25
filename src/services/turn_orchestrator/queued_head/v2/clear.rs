@@ -279,7 +279,6 @@ impl Owner {
         next.items.truncate(kept);
         next.head_injection = head;
         next.retained_inputs.clear();
-        next.unfinished_handoff = None;
         effort_continue::close_dropped(&mut next, effort_continue::Dropped::All);
         // A clear starts the next session fresh; an unsubmitted continuation is `close_dropped`'s.
         if let Some(intent) = next.effort_restart.as_mut()
@@ -546,7 +545,6 @@ impl Owner {
             next.admission_binds.retain(|bind| {
                 !matches!(bind.at, BindAt::Opaque) || !bind.receipt.ends_with(&format!(":{body}"))
             });
-            next.handoff_input_left(&sources::identity(&left));
             gone.push(left);
         }
         for item in &gone {
@@ -559,7 +557,6 @@ impl Owner {
                 next.closed.refuse_replay(&item, at);
             }
         }
-        next.handoff_fronts_left();
         next.native_clear = Some((request, digest));
         self.commit(next)?;
         self.revoke_front();

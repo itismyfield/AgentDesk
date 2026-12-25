@@ -365,10 +365,7 @@ impl Owner {
             notice_satisfied &=
                 next.settle_automatic_readiness_refusal(index, original, &reason, now);
         }
-        for item in &unit {
-            next.items.remove(0);
-            next.handoff_input_left(&sources::identity(item));
-        }
+        next.items.drain(..unit.len());
         next.cancel_refused_continuation(&unit);
         next.closed.refuse(RefusedInput {
             input: RefusalKey {
@@ -468,9 +465,6 @@ impl Owner {
         next.retain_unattempted(unit.len());
         let dropped = super::effort_continue::Dropped::Only(&unit);
         super::effort_continue::close_dropped(&mut next, dropped);
-        for item in &unit {
-            next.handoff_input_left(&sources::identity(item));
-        }
         self.commit(next)?;
         self.revoke_front();
         self.granted = None;

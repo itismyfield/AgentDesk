@@ -61,7 +61,7 @@ retire가 되면 같은 판독이 Ready를 내고, start는 claim한 뒤 새 실
 | H2 | owner_input.rs:197-220, 1078-1092 | writer boot held → bootstrap_probe watch + hold | 재시작 경로(4절) |
 | H3 | owner_input.rs:1107-1113 | canary bootstrap → BOOTSTRAP_WAITS hold | 재시작 경로 |
 | H4 | owner_input/preclaim_wait.rs:27-40 (start_idle:961) | root recovery 보류 → retry wait(due 있음) | 모델 밖(due로 깨움) |
-| H5 | claude_handoff.rs:85-95, 344-358 | handoff journal `retry_after` → `hold_front` + schedule | 모델 밖(schedule이 :470-478에서 깨움) |
+| H5 | claude_handoff.rs (삭제된 장부) | handoff journal `retry_after` → `hold_front` + schedule | 모델 밖(schedule이 :470-478에서 깨움) |
 | H6 | turn_orchestrator/queued_head/v2.rs:554-561 | `hold_front`: 원장에 held 표시 | 모든 hold의 공통 기록 |
 | H7 | held_watch.rs:99-160 | watch 루프, `verdict`(:60-66) | WatchLook |
 

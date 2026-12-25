@@ -123,8 +123,6 @@ pub use queue_enqueue::enqueue_intervention;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use queued_head::BindingIntent;
 #[cfg(unix)]
-pub use queued_head::HandoffHeld;
-#[cfg(unix)]
 pub use queued_head::PreKeyPin;
 pub use queued_head::QueueIdentity;
 #[cfg(unix)]

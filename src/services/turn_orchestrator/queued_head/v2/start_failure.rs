@@ -52,13 +52,7 @@ impl RetainedInput {
 }
 
 impl Owner {
-    pub(super) fn retry_member(&self, front: &PendingQueueItem, member: &PendingQueueItem) -> bool {
-        if self
-            .handoff()
-            .is_some_and(|journal| journal.retry_after_ms > 0)
-        {
-            return false;
-        }
+    pub(super) fn retry_member(front: &PendingQueueItem, member: &PendingQueueItem) -> bool {
         front.entry.start_failures == 0 || member.entry.start_failures > 0
     }
     #[cfg(unix)]
@@ -85,16 +79,11 @@ impl Owner {
         {
             return Err("start failure members changed".into());
         }
-        // The journal's count joins only when this front is the one that spent it.
-        let spent = self.handoff().map_or(0, |journal| {
-            let spent = journal.spent(&sources::identity(&front.1));
-            spent.saturating_add(1).min(u8::MAX as u32) as u8
-        });
         let mut next = self.snapshot.clone();
         let mut retain = kind != StartFailureKind::Opaque;
         for item in &mut next.items[..members.len()] {
             let count = &mut item.entry.start_failures;
-            *count = count.saturating_add(1).max(spent);
+            *count = count.saturating_add(1);
             retain |= *count >= 2;
         }
         if retain {
@@ -117,7 +106,6 @@ impl Owner {
                 ));
             }
             next.retain_unattempted(members.len());
-            next.handoff_fronts_left();
             // A continuation refused before any key is retained, not retried: its barrier closes.
             let dropped = super::effort_continue::Dropped::Only(members);
             super::effort_continue::close_dropped(&mut next, dropped);
