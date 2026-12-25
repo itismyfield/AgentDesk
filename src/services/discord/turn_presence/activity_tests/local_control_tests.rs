@@ -162,32 +162,28 @@ fn manual_compact_rows() -> [serde_json::Value; 7] {
     ]
 }
 
-fn native_open(probe: &Probe) -> Option<Option<String>> {
-    let watch = lock(&probe.watch);
-    let Outcome::Source { facts, .. } = &watch.outcome else {
-        panic!("expected a complete source reader");
-    };
-    facts.open_window().map(|(_, id)| id)
-}
-
 #[test]
-fn completed_manual_compact_has_no_open_presence_window() {
+fn completed_manual_compact_reads_idle_as_local_only() {
     let root = tempfile::tempdir().unwrap();
     let rows = manual_compact_rows();
     let (probe, path) = claude(&root.path().join("incremental"), &[prompt("old"), end()]);
     assert_eq!(probe.settle(), (Activity::Idle, "closed"));
-    for row in &rows {
+    for (index, row) in rows.iter().enumerate() {
         write(&path, std::slice::from_ref(row));
-        probe.settle();
+        let activity = probe.settle();
+        if index == 4 {
+            assert_eq!(activity, (Activity::Busy, "open"));
+        } else if index >= 5 {
+            assert_eq!(activity, (Activity::Idle, "local_only"));
+        }
     }
-    assert_eq!(probe.settle(), (Activity::Idle, "closed"));
-    assert_eq!(native_open(&probe), None);
     probe.age(STALE_OPEN_AFTER + Duration::from_secs(1));
-    assert_eq!(probe.ask_presence(), (Activity::Idle, "closed"));
+    assert_eq!(probe.ask_presence(), (Activity::Idle, "local_only"));
 
     let (probe, _) = claude(&root.path().join("rebuilt"), &rows);
-    assert_eq!(probe.settle(), (Activity::Idle, "closed"));
-    assert_eq!(native_open(&probe), None);
+    assert_eq!(probe.settle(), (Activity::Idle, "local_only"));
+    probe.age(STALE_OPEN_AFTER + Duration::from_secs(1));
+    assert_eq!(probe.ask_presence(), (Activity::Idle, "local_only"));
 }
 
 #[test]
@@ -205,20 +201,68 @@ fn auto_compact_keeps_the_original_active_presence_window() {
         ],
     );
     assert_eq!(probe.settle(), (Activity::Busy, "open"));
-    assert_eq!(native_open(&probe), Some(Some("active".into())));
     write(&path, &manual_compact_rows());
     assert_eq!(probe.settle(), (Activity::Busy, "open"));
-    assert_eq!(native_open(&probe), Some(Some("active".into())));
 }
 
 #[test]
-fn real_input_after_manual_compact_opens_its_own_presence_window() {
+fn real_input_after_manual_compact_restores_busy_presence() {
     let root = tempfile::tempdir().unwrap();
     let (probe, path) = claude(root.path(), &manual_compact_rows());
-    assert_eq!(probe.settle(), (Activity::Idle, "closed"));
+    assert_eq!(probe.settle(), (Activity::Idle, "local_only"));
     write(&path, &[prompt("real-next")]);
     assert_eq!(probe.settle(), (Activity::Busy, "open"));
-    assert_eq!(native_open(&probe), Some(Some("real-next".into())));
+    write(&path, &[user("model".into(), "/model".into(), false)]);
+    assert_eq!(probe.settle(), (Activity::Busy, "open"));
     write(&path, &[end()]);
     assert_eq!(probe.settle(), (Activity::Idle, "closed"));
+
+    let (probe, path) = claude(&root.path().join("assistant"), &manual_compact_rows());
+    assert_eq!(probe.settle(), (Activity::Idle, "local_only"));
+    write(
+        &path,
+        &[json!({"type":"assistant","uuid":"answer","apiBlockIndex":0,
+        "message":{"id":"answer","role":"assistant","content":[{"type":"text","text":"Working"}]}})],
+    );
+    assert_eq!(probe.settle(), (Activity::Busy, "open"));
+}
+
+#[test]
+fn actual_manual_compact_fixture_reads_local_only_unless_a_real_turn_is_open() {
+    let transcript =
+        include_str!("../../../../../tests/fixtures/claude_compact/local-command-2.1.322.jsonl");
+    for active in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("parent.jsonl");
+        let prefix = if active {
+            format!("{}\n", prompt("active"))
+        } else {
+            String::new()
+        };
+        std::fs::write(&path, [prefix.as_str(), transcript].concat()).unwrap();
+        let provider = ShadowProvider::Claude;
+        let source = source_id_for("parent", &path).unwrap();
+        let probe = Probe::new(provider, vec![bound(1, SESSION, &source, provider)]);
+        assert_eq!(
+            probe.settle(),
+            if active {
+                (Activity::Busy, "open")
+            } else {
+                (Activity::Idle, "local_only")
+            }
+        );
+        if !active {
+            probe.age(STALE_OPEN_AFTER + Duration::from_secs(1));
+            assert_eq!(probe.ask_presence(), (Activity::Idle, "local_only"));
+        }
+    }
+}
+
+#[test]
+fn command_without_compact_completion_is_not_local_only() {
+    let root = tempfile::tempdir().unwrap();
+    let (probe, _) = claude(&root.path().join("command"), &manual_compact_rows()[..5]);
+    assert_eq!(probe.settle(), (Activity::Busy, "open"));
+    let (probe, _) = claude(&root.path().join("stdout"), &manual_compact_rows()[5..6]);
+    assert_eq!(probe.settle(), (Activity::Idle, "local_only"));
 }
