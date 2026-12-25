@@ -64,8 +64,8 @@ pub(super) async fn owner_takes(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> bool {
-    use crate::services::discord::queue_io::input_owner::{ingress, origin::InputOrigin};
-    ingress::execution(provider, channel.get()).owner_takes(InputOrigin::HttpStart)
+    use crate::services::discord::queue_io::input_owner::{ingress, origin::Execution};
+    ingress::execution(provider, channel.get()) == Execution::LocalTui
         && matches!(ingress::adopt(shared, provider, channel).await, Ok(true))
 }
 

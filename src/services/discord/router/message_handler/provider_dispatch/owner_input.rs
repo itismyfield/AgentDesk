@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 mod native_input;
 use native_input::submit;
 
+mod acp_input;
 mod busy_source;
 mod busy_turn;
 pub(super) mod held_effects;
@@ -227,12 +228,20 @@ pub(in crate::services::discord) fn owner_drive(
                 _ => Ok(()),
             };
             let handed = |front| {
-                decision_drain::hand_front(pool.as_ref(), &mailbox, kept.as_ref(), front, |front| {
-                    idle(front)
-                })
+                let hand = |front| async {
+                    #[cfg(unix)]
+                    if provider == ProviderKind::Antigravity
+                        && let Some(shared) = shared
+                    {
+                        acp_input::wait_for_turn(shared, &mailbox, channel, &front).await?;
+                    }
+                    idle(front).await
+                };
+                decision_drain::hand_front(pool.as_ref(), &mailbox, kept.as_ref(), front, hand)
             };
             let result = match handoff {
                 Err(error) => Err(error),
+                Ok(_) if provider == ProviderKind::Antigravity => handed(front).await,
                 Ok(_) => match mailbox.has_active_turn().await {
                     Ok(active) => {
                         let running = if active {
@@ -921,6 +930,13 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
             return Err(Failure::dead_bound_recovery(&reason));
         }
     };
+    let input = match acp_input::imessage_claim(&shared, channel, &front.1).await {
+        Ok(input) => input,
+        Err(error) => {
+            hold_start(&mailbox, channel, &front).await;
+            return Err(error);
+        }
+    };
     let (held, holder) = (front.clone(), mailbox.clone());
     let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
     let claim =
@@ -964,11 +980,13 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     let owner_name = crate::services::discord::queue_dispatch::kickoff::queued_owner_name;
     let name = owner_name(deps.http, intervention.author_id).await;
     let at = (shared.provider.clone(), channel);
+    let with_claim = crate::services::imsg_reply::agy_input::with_claim;
     let started = match (&kept, deps.ctx_for_chained_dispatch) {
         (Some(context), Some(ctx)) => {
             let start = super::super::headless_turn::start_owner_headless;
             let at = (ctx, &shared, deps.token);
-            let started = start(at, channel, (&intervention.text, context), owner).await;
+            let start = start(at, channel, (&intervention.text, context), owner);
+            let started = with_claim(input, start).await;
             started
                 .map(drop)
                 .map_err(|error| Failure::from(error.to_string()))

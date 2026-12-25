@@ -95,6 +95,7 @@ class Fixture(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="continuous-release-")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(self.root)}))
         for name in ("deploy.lock", "transcript.jsonl"):
             (self.root / name).write_text("")
         # The release binary answers `herdr status` from a file the test controls.

@@ -45,6 +45,8 @@ pub enum Cause {
     DecisionStoreUnavailable,
     FrameMismatch,
     LaunchNotOwned,
+    TurnRunning,
+    AcpSetup,
     Other,
 }
 
@@ -122,6 +124,7 @@ impl From<&RetryCause> for Cause {
             RetryCause::OwnLaunchTimeout { .. } => Self::OwnLaunchTimeout,
             RetryCause::RootRecoveryHeld => Self::RootRecoveryHeld,
             RetryCause::IdleUnobserved => Self::IdleUnobserved,
+            RetryCause::AcpSetup => Self::AcpSetup,
         }
     }
 }
