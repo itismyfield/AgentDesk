@@ -1,4 +1,4 @@
-//! Phase-1 settlement frontier. A later settled id must not carry the durable
+//! Settlement frontier of either scan. A later settled id must not carry the durable
 //! checkpoint or a retry cursor past an earlier message the scan left open.
 
 use super::super::recovery_known_ids::RecoveryKnownIdArm;
@@ -13,9 +13,19 @@ pub(super) struct SettledFrontier {
 }
 
 impl SettledFrontier {
-    /// The scan is oldest-first, so once sealed nothing later is contiguous.
+    pub(super) fn behind(barrier: Option<u64>) -> Self {
+        Self {
+            newest_settled: None,
+            first_blocked_id: barrier,
+        }
+    }
+
+    pub(super) fn can_settle(&self, message_id: u64) -> bool {
+        safe_durable_candidate(Some(message_id), self.first_blocked_id).is_some()
+    }
+
     pub(super) fn settle(&mut self, message_id: u64) {
-        if self.first_blocked_id.is_none() {
+        if self.can_settle(message_id) {
             self.newest_settled = Some(
                 self.newest_settled
                     .map_or(message_id, |n| n.max(message_id)),
