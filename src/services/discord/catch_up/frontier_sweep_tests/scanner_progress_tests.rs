@@ -389,27 +389,13 @@ async fn i10742_guild_and_forum_lists_wait_for_a_discord_request_slot_pg() {
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
+fn live_request(input: &serenity::Message) -> discord::router::IntakeRequest {
     use crate::services::cluster::intake_turn::{IntakePromptOrigin, TurnKind};
-    use crate::services::discord::router::{self, boot_probe};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::services::discord::router;
 
-    let fx = Fixture::new().await;
-    let channel = ChannelId::new(7_651_400);
-    let (old, input) = (id(1, 700), human(channel, id(2, 30)));
-    fx.seed_checkpoint(channel, old);
-    let (http, server, posts) = recording_agy_thread(7_651_401, channel).await;
-    let deps = router::IntakeDeps {
-        http: &http,
-        cache: None,
-        ctx_for_chained_dispatch: None,
-        shared: &fx.shared,
-        token: "fixture",
-    };
-    let request = router::IntakeRequest {
+    router::IntakeRequest {
         intake_outbox_id: None,
-        channel_id: channel,
+        channel_id: input.channel_id,
         user_msg_id: input.id,
         source_message_ids: Vec::new(),
         busy_followup_retry_user_msg_id: input.id,
@@ -426,7 +412,28 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
         turn_kind: TurnKind::Foreground,
         prompt_origin: IntakePromptOrigin::DiscordHuman,
         preserve_on_cancel: false,
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
+    use crate::services::discord::router::{self, boot_probe};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let fx = Fixture::new().await;
+    let channel = ChannelId::new(7_651_400);
+    let (old, input) = (id(1, 700), human(channel, id(2, 30)));
+    fx.seed_checkpoint(channel, old);
+    let (http, server, posts) = recording_agy_thread(7_651_401, channel).await;
+    let deps = router::IntakeDeps {
+        http: &http,
+        cache: None,
+        ctx_for_chained_dispatch: None,
+        shared: &fx.shared,
+        token: "fixture",
     };
+    let request = live_request(&input);
     let _blocked = fx.root.set_value("ADK_INTAKE_ROUTING_MODE", "enforce");
     boot_probe::dispatch_boot_live_for_tests(&deps, request, || {})
         .await
@@ -484,6 +491,130 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
         take().await.intervention.is_none(),
         "it is queued only once"
     );
+}
+
+#[cfg(unix)]
+async fn adopt_and_unbind(pool: &sqlx::PgPool, thread: ChannelId) {
+    use crate::db::dispatched_sessions::hosted_execution::external::{
+        AdoptRow, adopt_external_pg, load_external_by_thread_pg,
+    };
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::services::cluster::intake_router_hook::owner_record::plan::retire_external;
+
+    let raw = thread.to_string();
+    let nonce = format!("{thread:0>32}");
+    let root = crate::config::runtime_root().unwrap();
+    let sid = uuid::Uuid::new_v4().to_string();
+    let transcript = root.join(format!("{sid}.jsonl"));
+    std::fs::write(&transcript, "{}\n").unwrap();
+    let mut owner = test_support::owner(&raw);
+    owner.runtime_root = root.display().to_string();
+    owner.logical_key = format!("AgentDesk-claude-ops-t{raw}");
+    let bound = test_support::record(&owner, &nonce, HostedState::Bound);
+    let mut record = test_support::externally_owned(&bound, &transcript, &sid);
+    record.location.as_mut().unwrap().pane_id = format!("pane-{raw}");
+    let row = AdoptRow {
+        session_key: &format!("claude/hash/test-node:{raw}"),
+        agent_id: None,
+        cwd: "/work",
+        record: &record,
+    };
+    adopt_external_pg(pool, row, async { Ok(()) })
+        .await
+        .unwrap()
+        .unwrap();
+    let adopted = load_external_by_thread_pg(pool, &raw)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        retire_external(pool, &adopted, &nonce, "unbound").await,
+        Ok(true)
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::cluster::attachment_transfer::uploads::{
+        AttachmentMessageIdentity, StagedBundle, Upload,
+    };
+    use crate::services::discord::router::{self, boot_probe};
+
+    let mut fx = Fixture::new().await;
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    fx.shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    {
+        let mut settings = fx.shared.settings.write().await;
+        settings.owner_user_id = Some(OWNER_ID);
+        settings.allow_all_users = true;
+    }
+    let _enforce = fx.root.set_value("ADK_INTAKE_ROUTING_MODE", "enforce");
+    let [unbound, unrecorded, attachment] = [1, 2, 3].map(|n| ChannelId::new(8_620_100 + n));
+    adopt_and_unbind(&pool, unbound).await;
+    adopt_and_unbind(&pool, unrecorded).await;
+    let unwritable = completed_turn_ledger::ledger_path(&fx.provider, unrecorded.get()).unwrap();
+    std::fs::create_dir_all(unwritable).unwrap();
+
+    let (http, server, posts) = recording_agy_thread(8_620_100, unbound).await;
+    let deps = router::IntakeDeps {
+        http: &http,
+        cache: None,
+        ctx_for_chained_dispatch: None,
+        shared: &fx.shared,
+        token: "fixture",
+    };
+    let (old, told_unrecorded) = (id(1, 700), id(4, 30));
+    let mut api = StrictApi::new(&fx.shared);
+    for (channel, message, refusal) in [
+        (unbound, id(2, 40), "외부 세션은 해제됐습니다"),
+        (unbound, id(3, 30), "외부 세션은 해제됐습니다"),
+        (unrecorded, told_unrecorded, "외부 세션은 해제됐습니다"),
+        (
+            attachment,
+            id(5, 30),
+            "첨부파일을 완전하게 준비할 수 없습니다",
+        ),
+    ] {
+        fx.seed_checkpoint(channel, old);
+        let input = human(channel, message);
+        let missing = Upload::Staged(StagedBundle {
+            staged_attachment: AttachmentMessageIdentity {
+                provider: "claude".into(),
+                channel_id: channel.to_string(),
+                user_msg_id: message.to_string(),
+            },
+            source_count: 1,
+            digest: [0; 32],
+        });
+        let uploads = Vec::from_iter((channel == attachment).then_some(missing));
+        posts.lock().unwrap().clear();
+        boot_probe::dispatch_boot_payload_for_tests(&deps, live_request(&input), uploads, || {})
+            .await
+            .unwrap();
+        let notices = posts.lock().unwrap().clone();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(
+            notices[0].starts_with("⛔") && notices[0].contains(refusal),
+            "{notices:?}"
+        );
+        api = api.with_history(channel, vec![input]);
+    }
+    posts.lock().unwrap().clear();
+
+    fx.sweep(&api).await;
+
+    server.abort();
+    assert_eq!(
+        accepted(&api),
+        [told_unrecorded.get()],
+        "only the refusal the ledger could not record is recovered"
+    );
+    assert!(posts.lock().unwrap().is_empty());
+    pool.close().await;
+    db.drop().await;
 }
 
 fn gateway(
