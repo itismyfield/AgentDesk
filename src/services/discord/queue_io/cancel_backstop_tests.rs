@@ -6,7 +6,6 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::queue_io::{
     mailbox_cancel_all_waiting, mailbox_cancel_queued_primary_message,
-    mailbox_try_start_turn_kinded_with_feedback,
 };
 use crate::services::discord::{SharedData, queue_persistence_context};
 use crate::services::provider::ProviderKind;
@@ -929,23 +928,24 @@ mod waiting_input_cancel {
         let (rig, lease) = reserved_rig(7_849_844, Some(pool.clone())).await;
         let marker = dispatch_marker_path(&rig);
         assert!(marker.is_file());
-        drop(lease);
         let mailbox = rig.shared.mailbox(rig.channel);
-        mailbox
-            .age_inbound_waits_for_test(Duration::from_secs(60))
-            .await;
-        for id in 1..=5 {
-            let attempt = mailbox_try_start_turn_kinded_with_feedback(
-                &rig.shared,
-                rig.channel,
-                Arc::new(CancelToken::new()),
+        let persistence =
+            queue_persistence_context(&rig.shared, &ProviderKind::Claude, rig.channel);
+        let claim = || {
+            mailbox.try_start_turn_kinded_with_persistence(
+                rig.token.clone(),
                 UserId::new(7),
-                MessageId::new(id),
-                ActiveTurnKind::Background,
+                MessageId::new(ACTIVE),
+                ActiveTurnKind::UserOrAgent,
+                TurnAdmissionOrder::BehindQueue,
+                persistence.clone(),
             )
+        };
+        assert!(!claim().await.started, "the reserved input goes first");
+        mailbox
+            .age_inbound_waits_for_test(Duration::from_secs(4 * 60))
             .await;
-            assert!(!attempt);
-        }
+        assert!(claim().await.started, "a stalled reservation yields");
         assert!(mailbox.snapshot().await.pending_user_dispatch.is_none());
         assert!(marker.is_file());
         let (status, body) = rig.post(&pool, "{}").await;
@@ -953,6 +953,8 @@ mod waiting_input_cancel {
         assert_eq!(removed_ids(&body), [RESERVED]);
         assert!(!marker.exists());
         assert_eq!(rig.discarded_rows(&pool).await, [RESERVED]);
+        rig.assert_turn_runs().await;
+        drop(lease);
         pool.close().await;
         db.drop().await;
     }

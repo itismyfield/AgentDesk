@@ -1684,6 +1684,7 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                     .unwrap();
                 let channel = serenity::ChannelId::new(f.channel);
                 let message = serenity::MessageId::new(f.message);
+                let (old_probe, old_handoffs) = install_root_recovery_drive_probe(channel);
                 queue_io::input_owner::ingress::ADOPTS
                     .scope(true, async {
                         assert_eq!(
@@ -1699,9 +1700,13 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                     })
                     .await;
                 assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
+                let mut handed_off = false;
                 poll_within(
                     async || {
-                        (!queue_io::input_owner::drive::running_for_test(f.channel))
+                        handed_off |= old_handoffs.try_iter().any(|event| {
+                            matches!(event, RootRecoveryDriveEvent::Handoff(id, Err(_)) if id == f.message)
+                        });
+                        (handed_off && !queue_io::input_owner::drive::running_for_test(f.channel))
                             .then_some(())
                             .ok_or_else(|| "old owner drive still live".into())
                     },
@@ -1710,6 +1715,7 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                 )
                 .await
                 .unwrap();
+                drop(old_probe);
                 let stopped =
                     router::abort_transient_watch_for_test(&f.shared, channel, message).unwrap();
                 poll_within(

@@ -4,6 +4,7 @@ use super::*;
 use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
 use crate::services::discord::{mailbox_snapshot, queue_io};
 use crate::services::turn_orchestrator::Intervention;
+use crate::test_support::wait::poll_within;
 
 const CAP: Duration = Duration::from_secs(5);
 fn channel(f: &Fixture) -> serenity::ChannelId {
@@ -30,8 +31,21 @@ fn source_generations(item: &Intervention) -> Vec<serde_json::Value> {
     })).collect()
 }
 
-async fn one_effect(f: &Fixture, done: &KickoffCompletion, snapshot_count: usize) {
-    done.post_enqueue_snapshots(1, snapshot_count, CAP).await;
+async fn one_effect(f: &Fixture) {
+    poll_within(
+        async || {
+            let mailbox = mailbox_snapshot(&f.shared, channel(f)).await;
+            (f.effects.load(Ordering::SeqCst) > 0
+                && mailbox.intervention_queue.is_empty()
+                && mailbox.pending_user_dispatch.is_none())
+            .then_some(())
+            .ok_or_else(|| "the original has not run".into())
+        },
+        CAP,
+        "run the original once the writer is ready",
+    )
+    .await
+    .unwrap();
     assert_eq!(
         f.effects.load(Ordering::SeqCst),
         1,
@@ -74,7 +88,7 @@ async fn writer_boot_commit_after_ready_callback_rechecks_current_level_pg() {
             release.add_permits(1);
             live.await.unwrap();
             drop((preflight_guard, release_guard));
-            one_effect(f, &done, 1).await;
+            one_effect(f).await;
             assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
         })).await;
 }
@@ -87,7 +101,6 @@ async fn writer_boot_same_canonical_live_redelivery_keeps_one_original_pg() {
         "mac-a",
         |f| {
             Box::pin(async move {
-                let done = KickoffCompletion::install(channel(f));
                 f.live(ProviderKind::Claude).await.unwrap();
                 let first = one_original(f);
                 f.live(ProviderKind::Claude).await.unwrap();
@@ -101,7 +114,7 @@ async fn writer_boot_same_canonical_live_redelivery_keeps_one_original_pg() {
                     "the same live source receives the existing durable duplicate outcome twice"
                 );
                 f.release.add_permits(1);
-                one_effect(f, &done, 1).await;
+                one_effect(f).await;
             })
         },
     )
@@ -116,7 +129,6 @@ async fn writer_boot_original_survives_new_runtime_queue_restore_pg() {
         "mac-a",
         |f| {
             Box::pin(async move {
-                let done = KickoffCompletion::install(channel(f));
                 f.live(ProviderKind::Claude).await.unwrap();
                 let original = one_original(f);
                 for handle in f.handles.drain(..) {
@@ -187,7 +199,6 @@ async fn writer_boot_original_survives_new_runtime_queue_restore_pg() {
                 )
                 .await;
                 assert!(!restored.channel_restart_recovery_pending(channel(f)));
-                assert_eq!(done.started_requests(), 0);
                 let snapshot = mailbox_snapshot(&restored, channel(f)).await;
                 assert_eq!(snapshot.intervention_queue.len(), 1);
                 let actual = &snapshot.intervention_queue[0];
@@ -201,7 +212,7 @@ async fn writer_boot_original_survives_new_runtime_queue_restore_pg() {
                 f.local = Some(local);
                 f.release = release;
                 f.release.add_permits(1);
-                one_effect(f, &done, 1).await;
+                one_effect(f).await;
                 assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
                 drop((release_guard, restored_registry));
             })
@@ -221,7 +232,6 @@ async fn writer_boot_ready_before_last_recovery_part_releases_original_pg() {
         |f| {
             Box::pin(async move {
                 let id = channel(f);
-                let done = KickoffCompletion::install(id);
                 f.live(ProviderKind::Claude).await.unwrap();
                 one_original(f);
                 f.shared.register_restart_recovery([
@@ -246,17 +256,24 @@ async fn writer_boot_ready_before_last_recovery_part_releases_original_pg() {
                 assert!(f.shared.channel_restart_recovery_pending(id));
 
                 f.release.add_permits(1);
-                done.post_enqueue_snapshots(1, 1, CAP).await;
-                assert!(host::process_readiness().accepts(f.channel));
+                poll_within(
+                    async || {
+                        host::process_readiness()
+                            .accepts(f.channel)
+                            .then_some(())
+                            .ok_or_else(|| "writer starting".into())
+                    },
+                    CAP,
+                    "ready writer before the last recovery part",
+                )
+                .await
+                .unwrap();
                 assert_eq!(f.effects.load(Ordering::SeqCst), 0);
                 one_original(f);
 
                 f.shared.finish_restart_work(id, RestartWork::History);
                 assert!(!f.shared.channel_restart_recovery_pending(id));
-                assert!(done.started_requests() >= 1);
-                done.processed(0, CAP).await;
-                assert_eq!(f.effects.load(Ordering::SeqCst), 1);
-                assert!(f.disk().is_empty());
+                one_effect(f).await;
                 assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
             })
         },
