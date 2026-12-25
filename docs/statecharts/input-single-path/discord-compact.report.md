@@ -70,7 +70,7 @@ statechart InputPath.tla --config InputPathReadyCompactCompletion.cfg --out "$(m
 | --- | --- |
 | Discord `/compact`, 채널 및 스레드 | `src/services/discord/commands/tui_passthrough/compact.rs:77-97` → 각 호스트의 공용 `submit`. |
 | Claude 기존 실행의 입력, Herdr 및 HerdrCore/Rex | `src/services/claude/herdr_turn/first_input.rs:347-375,418`, `src/services/session_host/hosted_turn_launch.rs:519-546` → 동일한 소스 예약과 후속 관측. |
-| Core 실행의 모델·ultra 변경에 따른 퇴역 | `src/services/session_host/hosted_turn_launch.rs:254-282` → `src/services/session_host/hosted_run.rs:372`의 준비 판정, 현재 저장 행 확인 후 다시 판정. |
-| Claude live effort/fast 설정 | `src/services/session_host/hosted_run.rs:240-313`의 기존 동일 준비 판정을 유지한다. fast를 끌 때 지금 모델이 채널 모델과 다르면 명령을 보내지 않고 `/restart`와 같은 경로로 다시 띄운다. |
+| Core 실행의 모델·ultra 변경에 따른 퇴역 | `src/services/session_host/hosted_turn_launch.rs:254-282` → `src/services/session_host/hosted_run.rs:375`의 준비 판정, 현재 저장 행 확인 후 다시 판정. |
+| Claude live effort/fast 설정 | `src/services/session_host/hosted_run.rs:240-310`의 기존 동일 준비 판정을 유지한다. fast를 끌 때 지금 모델이 채널 모델과 다르면 명령을 보내지 않고 `/restart`와 같은 경로로 다시 띄우고, 옛 실행이 끝난 것을 확인한 뒤에만 끔으로 저장한다. |
 
 성공한 compact 출력은 `tests/fixtures/claude_compact/local-command-2.1.322.jsonl:4-5`와 `tests/fixtures/claude_compact/local-command-2.1.333.jsonl:5-6`에 있다. 취소 후 종료 증거 없이 기록이 끝나는 실제 transcript는 확인하지 못했다. 종료 추측으로 경계를 풀지 않는다. Core의 합성 회귀 시험과 해당 TLC 설정은 착지 검증 대상으로 남긴다.

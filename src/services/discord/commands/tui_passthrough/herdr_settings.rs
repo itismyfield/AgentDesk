@@ -275,6 +275,9 @@ impl<'a> Command<'a> {
         })
         .await
         .map_err(|e| e.to_string())??;
+        if applied.relaunch.is_some() {
+            return Ok(applied);
+        }
         let mut settings = shared.settings.write().await;
         let mut candidate = settings.clone();
         save(applied.setting, &mut candidate);
@@ -317,9 +320,8 @@ impl<'a> Command<'a> {
                 mirror.remove(&store);
             }
         });
-        let applied = applied
-            .await
-            .map_err(|e| with_next_step(format!("적용 미확인: {e}")))?;
+        let unconfirmed = |e: String| with_next_step(format!("적용 미확인: {e}"));
+        let applied = applied.await.map_err(unconfirmed)?;
         Ok((enabled, applied))
     }
 }

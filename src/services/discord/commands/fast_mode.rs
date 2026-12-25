@@ -8,8 +8,6 @@ use super::config::{
     fallback_channel_name_for_feature_toggle, resolve_model_for_turn, session_toggle_reset_line,
     update_channel_fast_mode,
 };
-#[cfg(unix)]
-use super::restart::herdr::run as restart_hosted;
 
 fn build_fast_enabled_notice(provider: &ProviderKind, reset_pending: bool) -> String {
     format!(
@@ -129,15 +127,18 @@ pub(in crate::services::discord) async fn fast_save_notice(
             let (enabled, applied) = applied.map_err(std::io::Error::other)?;
             #[cfg(unix)]
             if let Some(model) = applied.relaunch {
-                let mut notice = format!(
-                    "fast mode를 `false`로 저장했습니다. `{model}` 모델로 돌아가려고 세션을 다시 띄웁니다.\n"
-                );
-                let (shared, provider) = (shared.clone(), effective_provider.clone());
+                let (mut notice, provider) = (String::new(), effective_provider);
                 let id = uuid::Uuid::new_v4().to_string();
                 let (by, warn) = ((&*id, "/fast", "/fast"), async || Ok(()));
-                let say = async |said: String| Ok(notice += &said);
-                let ran = restart_hosted(shared, provider, channel_id, by, None, warn, say);
-                ran.await.map_err(std::io::Error::other)?;
+                let (runtime, say) = (shared.clone(), async |said| Ok(notice = said));
+                let run = super::restart::herdr::run;
+                let ran = run(runtime, provider.clone(), channel_id, by, None, warn, say).await;
+                ran.map_err(std::io::Error::other)?;
+                if herdr_settings::dormant(shared, channel_id).await {
+                    let save = update_channel_fast_mode;
+                    save(shared, token, store, provider, false, channel_id).await?;
+                    notice = format!("fast mode를 껐습니다. 새 세션 모델: `{model}`.\n{notice}");
+                }
                 return Ok(notice);
             }
             let note = applied.note;

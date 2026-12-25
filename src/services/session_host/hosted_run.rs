@@ -248,15 +248,14 @@ pub fn apply_setting<G>(
         let _transition = acquire_idle().ok_or(BUSY)?;
         composer_lock::try_with_composer_mutation_lock(logical, || {
             let before = record(request.provider_session, 0.0).unwrap_or_default();
-            let was = before["model"]["id"].clone();
+            let was = before["model"]["id"].as_str().unwrap_or("").to_owned();
             let mut relaunch = None;
             let (setting, command) = match request.setting {
                 LiveSetting::Effort(level) => (request.setting, Some(format!("/effort {level}"))),
                 LiveSetting::Fast(desired) => {
                     let fast = before["fast_mode"].as_bool().ok_or("fast_mode 없는 기록")?;
                     let next = desired.unwrap_or(!fast);
-                    let id = was.as_str().unwrap_or_default();
-                    let own = request.channel_model.filter(|own| !own.starts_with(id));
+                    let own = request.channel_model.filter(|own| !own.starts_with(&was));
                     relaunch = own.filter(|_| fast && !next).map(str::to_owned);
                     let command = (next != fast && relaunch.is_none())
                         .then(|| format!("/fast {}", if next { "on" } else { "off" }));
@@ -304,7 +303,7 @@ pub fn apply_setting<G>(
         tracing::warn!(%error, logical, "shared Claude settings not restored");
         applied.note = " 이 컴퓨터의 Claude 기본값은 되돌리지 못했습니다.".into();
     }
-    if was.as_str().is_some_and(|was| was != model) {
+    if was != model && !was.is_empty() && !model.is_empty() {
         applied.note += &format!(" 모델이 바뀌었습니다: `{model}`.");
     }
     Ok(applied)
@@ -312,14 +311,16 @@ pub fn apply_setting<G>(
 
 fn shared_settings(nonce: &str) -> Result<(Value, PathBuf), String> {
     let root = execution_context("claude", nonce)?.provider_root;
-    let file = root.map(|root| root.with_file_name("settings.json"));
-    let file = file.ok_or("Claude 홈 없음")?;
+    let file = (root.ok_or("Claude 홈 없음")?).with_file_name("settings.json");
     Ok((read_json(&file)?, file))
 }
 
 fn restore((old, file): (Value, PathBuf), at: &[&str], set: Option<Value>) -> Result<(), String> {
     let cell = |cells: &Value| at.iter().try_fold(cells, |at, key| at.get(key)).cloned();
     let mut old = cell(&old);
+    if old == set {
+        return Ok(());
+    }
     let Ok(mut now) = wait(Duration::from_secs(1), || {
         let now = read_json(&file)?;
         let own = cell(&now) == set;
@@ -341,7 +342,10 @@ fn restore((old, file): (Value, PathBuf), at: &[&str], set: Option<Value>) -> Re
 }
 
 fn read_json(file: &Path) -> Result<Value, String> {
-    let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
+    let bytes = match std::fs::read(file) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => b"{}".to_vec(),
+        read => read.map_err(|error| error.to_string())?,
+    };
     serde_json::from_slice(&bytes).map_err(|error| error.to_string())
 }
 
