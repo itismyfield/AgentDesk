@@ -469,7 +469,7 @@ async fn record_running_turn(case: &Case, shared: &SharedData, turn_nonce: &str)
             "attempt": {"nonce": "running", "provider": case.provider.as_str(),
                 "source": {"kind": "pre_source"},
                 "target": {"host": "herdr", "owner": case.record.owner.logical_key,
-                    "root": case.record.owner.runtime_root,
+                    "root": case.record.location.as_ref().unwrap().socket_addr,
                     "execution_nonce": case.record.execution_nonce}},
         },
         "owning_episode": {"user_message_id": 7, "turn_nonce": turn_nonce, "generation": 1},
@@ -556,9 +556,15 @@ fn stop_restarted_turns(surfaces: &[&str]) {
                     .execute(&pool)
                     .await
                     .unwrap();
-                if surface == "unreadable" {
-                    sqlx::query("UPDATE sessions SET hosted_execution = hosted_execution || '{\"future\":true}'::jsonb WHERE channel_id = $1")
+                let stored_field = match surface {
+                    "agent" => Some(json!({"ownership": "managed"})),
+                    "unreadable" => Some(json!({"future": true})),
+                    _ => None,
+                };
+                if let Some(field) = stored_field {
+                    sqlx::query("UPDATE sessions SET hosted_execution = hosted_execution || $2 WHERE channel_id = $1")
                         .bind(&channel)
+                        .bind(field)
                         .execute(&pool)
                         .await
                         .unwrap();
