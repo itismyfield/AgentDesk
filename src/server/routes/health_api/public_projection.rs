@@ -1,15 +1,8 @@
-//! What the UNAUTHENTICATED `/api/health` body is allowed to carry.
-//!
-//! `super::public_health_json` is an explicit allowlist; the disclosure decisions it
-//! delegates (provider-id redaction and relay abstentions) live here.
-
 use serde_json::Value;
 
 use super::dashboard_response::{PublicE2eCells, PublicHealthSummary, PublicTestInstance};
 use crate::services::discord::health::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
 
-/// Applied TUI gateway restriction per provider as `<id>:<runtime_role>:<complete|incomplete>:<n>`,
-/// the role evidence readiness needs; a report of this node's state, not a copy of the config.
 fn tui_output_gateway_channels(json: &Value) -> Vec<String> {
     let supported = crate::services::provider::supported_provider_ids();
     let providers = json.get("providers").and_then(serde_json::Value::as_array);
@@ -30,11 +23,6 @@ fn tui_output_gateway_channels(json: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Expose the fixed native boot refusal code for supported providers and discard error details.
-/// Parse probe suffixes from the right because operator-controlled names may contain `:`.
-///
-/// Keep exact supported IDs, known probe reasons, and their optional numeric counts.
-/// Unknown or malformed reasons fall back to `provider:unsupported`.
 fn sanitize_provider_reason(rest: &str, supported: &[&str]) -> String {
     if let Some((name, reason)) = rest.split_once(':')
         && supported.contains(&name)
@@ -45,7 +33,6 @@ fn sanitize_provider_reason(rest: &str, supported: &[&str]) -> String {
     }
 
     let segments: Vec<&str> = rest.split(':').collect();
-    // Counted reason: `<name...> : <keyword> : <digits>`.
     if segments.len() >= 3 {
         let count = segments[segments.len() - 1];
         let keyword = segments[segments.len() - 2];
@@ -58,7 +45,6 @@ fn sanitize_provider_reason(rest: &str, supported: &[&str]) -> String {
             return sanitized_provider_reason(&name, &reason, supported);
         }
     }
-    // Bare reason: `<name...> : <keyword>`.
     if segments.len() >= 2 {
         let keyword = segments[segments.len() - 1];
         if PROVIDER_BARE_REASONS.contains(&keyword) {
@@ -66,7 +52,6 @@ fn sanitize_provider_reason(rest: &str, supported: &[&str]) -> String {
             return sanitized_provider_reason(&name, keyword, supported);
         }
     }
-    // Unknown / malformed shape: drop everything after `provider:` (fail closed).
     "provider:unsupported".to_string()
 }
 
@@ -78,10 +63,6 @@ fn sanitized_provider_reason(name: &str, reason: &str, supported: &[&str]) -> St
     }
 }
 
-/// Redact operator-chosen provider ids (legacy `Unsupported(_)` values, which can be
-/// hostnames) from `degraded_reasons` before they reach the unauthenticated body.
-/// `/api/health/detail` keeps them verbatim. The rewrite is 1:1, so
-/// `degraded <=> non-empty` still holds.
 fn sanitize_public_degraded_reasons(reasons: Value) -> Vec<Value> {
     let Value::Array(items) = reasons else {
         return Vec::new();

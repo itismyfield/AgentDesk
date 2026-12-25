@@ -1,4 +1,3 @@
-//! Resolve launch effort without changing the process environment.
 fn select(
     channel: Option<&str>,
     environment: Option<&str>,

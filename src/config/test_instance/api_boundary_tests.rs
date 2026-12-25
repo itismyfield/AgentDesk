@@ -47,7 +47,6 @@ fn pin_listener(root: &Path) -> TcpListener {
         }
         std::fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
     }
-    // Only this isolated child observes the declaration and its environment.
     unsafe {
         std::env::set_var("AGENTDESK_API_URL", endpoint);
     }
@@ -55,7 +54,6 @@ fn pin_listener(root: &Path) -> TcpListener {
 }
 
 fn receive(stream: &mut TcpStream) -> String {
-    // Accepted sockets can inherit the listener's nonblocking mode on macOS.
     stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))

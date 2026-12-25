@@ -6,7 +6,6 @@ use serde::de::{self, DeserializeOwned, Visitor};
 use super::*;
 use crate::config::{Config, RoutinesConfig};
 
-/// Captures the serde field names a derived `Deserialize` asks for, without values.
 struct FieldProbe<'a>(&'a mut Option<&'static [&'static str]>);
 
 impl<'de> de::Deserializer<'de> for FieldProbe<'_> {
@@ -33,7 +32,6 @@ impl<'de> de::Deserializer<'de> for FieldProbe<'_> {
     }
 }
 
-/// Field names of `T`, without camelCase aliases of a snake_case field.
 fn fields_of<T: DeserializeOwned>() -> Vec<&'static str> {
     let mut fields = None;
     let _ = T::deserialize(FieldProbe(&mut fields));
@@ -133,10 +131,8 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
     ]
 }
 
-/// serde lists aliases among field names; camelCase ones are dropped in `fields_of`.
 const ALIASES: &[&str] = &["agents.*.channels.*.channel_name"];
 
-/// The struct registry introspects `path` itself or something below it.
 fn expanded(prefixes: &BTreeSet<&str>, path: &str) -> bool {
     prefixes
         .iter()
@@ -149,7 +145,6 @@ fn is_ancestor(ancestor: &str, path: &str) -> bool {
         && path.as_bytes()[ancestor.len()] == b'.'
 }
 
-/// Every struct path registered here is a subtree; its own fields must each be classified.
 #[test]
 fn every_config_field_is_classified_exactly_once() {
     let structs = struct_registry();
@@ -203,7 +198,6 @@ fn every_config_field_is_classified_exactly_once() {
     assert!(problems.is_empty(), "{problems:#?}");
 }
 
-/// The committed `docs/config-reload-classes.md`.
 fn render_markdown() -> String {
     let mut out = String::from(
         "# Config Reload Classes\n\n\

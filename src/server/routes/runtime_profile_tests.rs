@@ -107,7 +107,6 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
                 "{profile:?}: {method} {path}"
             );
         }
-        // A valid administrator credential cannot mount disabled worker routes.
         for (method, path) in [
             ("PUT", "/settings"),
             ("PATCH", "/settings/config"),

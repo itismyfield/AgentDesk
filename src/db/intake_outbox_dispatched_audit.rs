@@ -1,5 +1,3 @@
-//! Read-only inventory of `intake_outbox` rows in `dispatched`.
-
 use super::intake_outbox_force_fail::force_fail_provider_ready;
 use super::intake_outbox_status::IntakeOutboxStatus;
 use chrono::{DateTime, Utc};
@@ -30,10 +28,6 @@ pub struct DispatchedAuditRow {
     pub provider_nonempty: bool,
 }
 
-/// Lists every dispatched row without an explicit multi-statement transaction,
-/// row lock, or advisory lock. Each SELECT runs in an implicit transaction and
-/// takes an ACCESS SHARE relation lock; it is compatible with DML but can delay
-/// ACCESS EXCLUSIVE DDL for the duration of the query.
 pub async fn list_dispatched_audit(pool: &PgPool) -> Result<Vec<DispatchedAuditRow>, sqlx::Error> {
     let rows: Vec<DispatchedAuditProjection> = sqlx::query_as(
         "SELECT id, channel_id, user_msg_id, attempt_no, parent_outbox_id,

@@ -1,5 +1,3 @@
-//! Local receipts for model-owned MCP writes, spanning Pre/Post hook processes.
-//! No fragment content is retained and no remote memory is read or mutated.
 use std::{
     fs,
     io::{Read, Write},
@@ -21,8 +19,6 @@ struct ReceiptStore<'a> {
     identity: &'a str,
 }
 
-/// Only confirmed remember/reflect duplicates are write gates. Store mutations
-/// always pass and invalidate old receipts, including on uncertain outcomes.
 pub(super) fn observe(
     provider: &str,
     event: &str,
@@ -44,9 +40,6 @@ pub(super) fn observe(
         tracing::warn!("Memento writer receipt directory unavailable; allowing managed MCP write");
         return None;
     };
-    // The model's managed MCP can use a different server/tenant from the
-    // backend adapter. Unknown provider-global config must not false-dedup
-    // a genuine fact against another server's receipts.
     let (endpoint, identity) = crate::services::mcp_config::managed_memento_hook_identity()?;
     let dir = root.join("state/memento-writer");
     observe_at(
@@ -149,8 +142,6 @@ fn observe_at(
     let result = process(store, provider, pre, session, payload);
     match result {
         Ok(reason) => reason.map(|reason| deny(provider, reason)),
-        // Local observation failure does not establish a duplicate. Preserve
-        // normal writes instead of making disk/payload problems a tool ban.
         Err(error) => {
             tracing::warn!(%error, "Memento writer receipt observation failed; allowing MCP write");
             None
@@ -162,8 +153,6 @@ fn deny(provider: &str, reason: &str) -> String {
     if provider == AGY {
         return json!({"decision": "deny", "reason": reason}).to_string();
     }
-    // Claude and Codex (verified against rust-v0.155.1 output_parser.rs)
-    // accept this contract with a nonempty permissionDecisionReason.
     json!({"hookSpecificOutput": {"hookEventName":"PreToolUse", "permissionDecision":"deny", "permissionDecisionReason":reason}}).to_string()
 }
 
@@ -189,8 +178,6 @@ fn process(
             format!("{:x}", Sha256::digest(call.as_bytes()))
         });
     if is_mutation(payload) {
-        // Pre invalidates already confirmed writes; Post invalidates writes
-        // confirmed while the mutation was in flight. Neither event denies.
         let phase = if pre { "pre" } else { "post" };
         let applied = owner
             .filter(|_| provider == AGY)
@@ -226,8 +213,6 @@ fn process(
             .and_then(Value::as_str)
             .is_none_or(|id| id.trim().is_empty())
     {
-        // Provider session is only fingerprint metadata; never rewrite the
-        // dispatched MCP arguments. Equal facts in distinct sessions are new.
         args["sessionId"] = json!(["agentdesk-provider-session", provider, session]);
     }
     let mut key = writer_fingerprint(dir, endpoint, identity, &args)?;
@@ -241,10 +226,6 @@ fn process(
         if provider == AGY && pending.exists() {
             return Ok(None);
         }
-        // A PreToolUse callback does not prove dispatch: a later permission
-        // decision or cancellation may prevent it. Only confirmed writes may
-        // block the next invocation. Per-invocation observations preserve Post
-        // correlation without permanently suppressing a genuinely new fact.
         if read_receipt(&confirmed)
             .ok()
             .is_some_and(|owner| valid_owner(&owner))
@@ -265,8 +246,6 @@ fn process(
             Err(error) => Err(error.to_string()),
         }
     } else {
-        // PostToolUse cannot claim another call's result, including an unrelated
-        // tool/session or a blocked duplicate with a different invocation ID.
         if read_receipt(&pending).ok().as_deref() != Some(key.as_str()) {
             return Ok(None);
         }
@@ -274,9 +253,6 @@ fn process(
             .get("tool_response")
             .or_else(|| payload.get("toolResponse"));
         if response.is_some_and(|response| successful_result(response, 0)) {
-            // Publish only a complete, synced confirmation. A previously torn
-            // receipt must be repairable by a later correlated successful call.
-            // Concurrent successful owners can safely replace one another.
             publish_receipt(dir, &confirmed, &owner)?;
         }
         Ok(None)
@@ -326,8 +302,6 @@ fn read_receipt(path: &Path) -> std::io::Result<String> {
     Ok(result)
 }
 
-/// On Unix, flushes the directory holding `entry` and that directory's parent;
-/// elsewhere nothing is flushed.
 fn sync_receipt_directory(entry: &Path) -> Result<(), String> {
     #[cfg(unix)]
     for child in std::iter::once(entry).chain(entry.parent()) {
@@ -351,7 +325,6 @@ fn successful_result(value: &Value, depth: u8) -> bool {
             if let Some(result) = map.get("result") {
                 return successful_result(result, depth + 1);
             }
-            // A JSON-RPC request/response ID is not a stored fragment ID.
             if map.contains_key("jsonrpc") {
                 return false;
             }
@@ -449,8 +422,6 @@ mod tests {
                 )
                 .is_some()
             );
-            // Mutation events need neither parsable args nor a success response:
-            // they are never denied, and uncertainty must invalidate receipts.
             let mutation = json!({"tool_name":tool});
             assert!(run(dir.path(), "PreToolUse", &mutation).is_none());
             let mut during = payload("during-mutation", "Family meal is at 18:00.");
@@ -458,7 +429,6 @@ mod tests {
             during["tool_response"] = json!({"success":true});
             run(dir.path(), "PostToolUse", &during);
             assert!(run(dir.path(), "PostToolUse", &mutation).is_none());
-            // A delayed old completion cannot make a newer generation stale.
             run(dir.path(), "PostToolUse", &first);
             assert!(
                 run(

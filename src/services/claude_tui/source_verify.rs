@@ -1,7 +1,3 @@
-//! Decides whether a Claude hook, restore or registration names a transcript the pane may bind to.
-//! Payload path, session id, opened-file identity and first record decide; mtime never does.
-//! A session the pane left comes back only on a hook published after every transition the log knows.
-
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -21,23 +17,18 @@ pub(crate) use renumber::boot_time_for_tests;
 use renumber::renumbered;
 pub(crate) use renumber::{before_boot, renumbered_file};
 
-/// Longest first line read to learn whose transcript a file is.
 const FIRST_RECORD_LIMIT: u64 = 1 << 20;
 
-/// Parent-session facts of one Claude hook payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ClaudeHookSource {
     pub event: String,
     pub session_id: String,
     pub transcript_path: PathBuf,
-    /// SessionStart `source`: startup, resume, clear, compact or fork.
     pub start_source: Option<String>,
-    /// When the sender queued the hook; `None` for a hook without relay headers.
     pub published_at: Option<DateTime<Utc>>,
 }
 
 impl ClaudeHookSource {
-    /// Reads parent fields only, so a subagent's `agent_transcript_path` never names the pane source.
     #[cfg(all(test, unix))]
     pub(crate) fn from_payload(payload: &Value) -> Option<Self> {
         let field = |key: &str| payload.get(key).and_then(Value::as_str);
@@ -50,7 +41,6 @@ impl ClaudeHookSource {
         })
     }
 
-    /// `transcript_path` is the payload's path, already spelled under the pane's projects root.
     pub(crate) fn from_signal(
         session_id: &str,
         hook: &HookSignal,
@@ -70,46 +60,37 @@ impl ClaudeHookSource {
             && self.start_source.as_deref() == Some("resume")
     }
 
-    /// A resume or a prompt: the hooks that may bring the pane back to a session it left.
     fn may_return(&self) -> bool {
         let prompt = HookEventKind::from_path(&self.event) == HookEventKind::UserPromptSubmit;
         self.is_explicit_resume() || prompt
     }
 }
 
-/// A pane's Claude sessions in its current execution, as the binding log's records moved it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SourceHistory {
     pub current: Option<Visit>,
     pub awaiting: Option<Visit>,
     pub left: BTreeMap<String, Left>,
-    /// No unreadable line, seq gap, overflow or record without a nonce touched this execution.
     pub complete: bool,
 }
 
-/// `since`: publish time of the hook that moved the pane here, if a hook did; `seen`: the record's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Visit {
     pub session: String,
     pub pin: Option<SourceId>,
-    /// Commit time of the record that pinned `pin`.
     pub pinned_at: Option<DateTime<Utc>>,
     pub since: Option<DateTime<Utc>>,
     pub seen: DateTime<Utc>,
 }
 
-/// A session the pane moved on from: its pin then, and the time of the record that moved it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Left {
     pub pin: Option<SourceId>,
-    /// Commit time of the record that pinned `pin`.
     pub pinned_at: Option<DateTime<Utc>>,
     pub left_at: DateTime<Utc>,
 }
 
 impl SourceHistory {
-    /// Times a hook must be published after to prove a return to `left`: leaving it, and the
-    /// moves to the current and waiting sessions.
     fn bounds(&self, left: &Left) -> Vec<DateTime<Utc>> {
         let visits = [&self.current, &self.awaiting].into_iter().flatten();
         let visits = visits.map(|visit| visit.since.unwrap_or(visit.seen));
@@ -117,17 +98,14 @@ impl SourceHistory {
     }
 }
 
-/// A transcript a hook's check verified for the pane.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ClaudeSource {
     pub session_id: String,
     pub path: PathBuf,
-    /// None until a hook verified the file; the launch binding exists before it.
     pub file: Option<SourceFileIdentity>,
 }
 
 impl ClaudeSource {
-    /// The log identity of a verified source; `None` without a Unix file identity.
     pub(crate) fn source_id(&self) -> Option<SourceId> {
         match self.file? {
             #[cfg(unix)]
@@ -142,13 +120,10 @@ impl ClaudeSource {
     }
 }
 
-/// First line of an opened transcript.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FirstRecord {
-    /// Empty file, or its first line is still being written.
     NotWritten,
     Session(String),
-    /// A complete first line that names no session.
     Unnamed,
 }
 
@@ -164,7 +139,6 @@ impl FirstRecord {
     }
 }
 
-/// What opening the payload's `transcript_path` found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpenedTranscript {
     Missing,
@@ -174,7 +148,6 @@ pub enum OpenedTranscript {
     },
 }
 
-/// Opens `path` once and reads its (dev, ino) and first record from that same descriptor.
 pub fn observe_transcript(path: &Path) -> io::Result<OpenedTranscript> {
     let file = match File::open(path) {
         Ok(file) => file,
@@ -186,8 +159,6 @@ pub fn observe_transcript(path: &Path) -> io::Result<OpenedTranscript> {
     observe_open_transcript(&file)
 }
 
-/// Reads the identity and first record from an already open transcript at offset zero.
-/// This advances the descriptor's offset.
 pub fn observe_open_transcript(file: &File) -> io::Result<OpenedTranscript> {
     let identity = SourceFileIdentity::from_open_file(file);
     let mut line = Vec::new();
@@ -201,41 +172,24 @@ pub fn observe_open_transcript(file: &File) -> io::Result<OpenedTranscript> {
     })
 }
 
-/// One look at a source's transcript: a check's descriptor, a stat, or an identity already checked.
 pub enum Observation<'a> {
-    /// `observe_transcript`: identity and first record read from one descriptor.
     Opened(Result<&'a OpenedTranscript, &'a io::Error>),
-    /// Only the (dev, ino) a stat of the path found; the first record is not read.
     Stat(io::Result<(u64, u64)>),
-    /// An identity a check verified from its own first record.
     Checked(&'a SourceId),
 }
 
-/// What an observation proves once the pane's pin judges it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PinJudgment {
-    /// The pinned file itself, or an unpinned source's first verification: bind this identity.
     Verified(SourceId),
-    /// A stat of a source no pin holds: logged as the stat finds it, not verified.
     Unpinned,
-    /// No pin and no verified transcript yet: a durable Pending, never acknowledged as bound.
     Pending,
-    /// The pinned file could not be read: binding and cursor stay, nothing succeeds, judged again.
     Recheck,
-    /// The pinned file was replaced, rewritten or removed: the pin stays and nothing binds over it.
     Anomaly,
-    /// A stat found the pinned inode on a device renumbered since an earlier boot; only its first
-    /// record can prove it is the pinned file.
     Renumbered,
-    /// A complete first record naming another session, or none.
     Foreign,
-    /// Its own first record but no file identity to pin.
     Unidentified,
 }
 
-/// The one rule every hook, restore and registration of a Claude source goes through: a pin on
-/// `session`'s `path` admits only its own file, and without one only a verified first record binds.
-/// `pinned_at` is when the pin was committed; a reboot may renumber only an earlier boot's pin.
 pub fn judge_pin(
     pin: Option<&SourceId>,
     pinned_at: Option<DateTime<Utc>>,
@@ -250,7 +204,6 @@ pub fn judge_pin(
     let pinned_file = pin.map(|pin| (pin.dev, pin.ino));
     let renumbered = |file| pin.is_some_and(|pin| renumbered(pin, pinned_at, file));
     let (file, first) = match seen {
-        // A checked identity was proven by its own first record.
         Observation::Checked(source) => {
             let checked = (source.dev, source.ino);
             return match pinned_file {
@@ -285,7 +238,6 @@ pub fn judge_pin(
     let own = matches!(first, FirstRecord::Session(id) if id == session);
     let renumbered_own = own;
     match (pin, identity) {
-        // A file rewritten or truncated in place keeps its inode, so its first record decides too.
         (Some(pin), Some(file)) if own && pinned_file == Some(file) => Verified(pin.clone()),
         (Some(pin), Some(file)) if renumbered_own && renumbered(file) => {
             Verified(renumber::under_new_device(pin, file))
@@ -305,43 +257,27 @@ pub fn judge_pin(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SourceVerdict {
-    /// The hook is about the bound source; same path, (dev, ino) and first record.
     Current,
-    /// The bound session's file is now verified; record this identity for it.
     Confirm(ClaudeSource),
-    /// A newly verified source takes over from the bound one.
     Rotate(ClaudeSource),
-    /// Path and id agree, but the file or its first record does not exist yet, or it is unreadable.
     Pending,
-    /// The bound source's pinned file could not be read; the pane keeps its binding meanwhile.
     Recheck,
-    /// A resume or prompt naming a session the pane left, with no publish time, complete history or
-    /// known binding to prove it came after the pane's last transition: nothing is bound.
     PendingConflict,
     Rejected(SourceRejection),
-    /// The bound source's file was replaced or removed; stop instead of rebinding.
     Anomaly,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceRejection {
     InvalidSessionId,
-    /// The path is not `<projects root>/<project>/<session_id>.jsonl`.
     NotTopLevelTranscript,
-    /// The file's first record names another session, or none.
     FirstRecordMismatch,
     IdentityUnavailable,
-    /// The session is one the pane already left.
     Regression,
-    /// A start Claude may run after it moved on, so it cannot show it is newer than a hooked move;
-    /// a later hook of its session adopts it.
     UnprovenStart,
-    /// The transcript records a headless SDK entrypoint, or its entrypoint could not be read.
     NotTuiTranscript,
 }
 
-/// Judges one hook against the bound session, its pin and the pane's history: a left session needs
-/// a proven return, and a hook published before a transition the pane made is refused.
 pub(crate) fn verify_claude_source(
     hook: &ClaudeHookSource,
     projects_root: &Path,
@@ -357,7 +293,6 @@ pub(crate) fn verify_claude_source(
     let seen = Observation::Opened(opened);
     let (session, published) = (hook.session_id.as_str(), hook.published_at);
     if session == bound {
-        // The bound session named at another path is not the file its pin holds.
         if pin.is_some_and(|pin| pin.path != hook.transcript_path) {
             return Anomaly;
         }
@@ -386,22 +321,18 @@ pub(crate) fn verify_claude_source(
     if !awaited && stale {
         return Rejected(SourceRejection::Regression);
     }
-    // A start Claude may run after it moved on cannot prove it is newer than a hooked move.
-    // An in-session resume holds Claude's next input until its hooks end, so its start is a move.
     let start = HookEventKind::from_path(&hook.event) == HookEventKind::SessionStart;
     let background = start && matches!(hook.start_source.as_deref(), Some("startup" | "clear"));
     match judged((None, None), hook, seen, false) {
         SourceVerdict::Rotate(_)
             if !awaited && background && published.is_some() && !since.is_empty() =>
         {
-            // Refused, not Pending: a Pending would be resolved by its own retry once awaited.
             Rejected(SourceRejection::UnprovenStart)
         }
         verdict => verdict,
     }
 }
 
-/// What `pin`, the bound session's or the one a left session had, makes of the hook's file.
 fn judged(
     (pin, pinned_at): (Option<&SourceId>, Option<DateTime<Utc>>),
     hook: &ClaudeHookSource,
@@ -437,7 +368,6 @@ fn judged(
             }
         }
         PinJudgment::Pending | PinJudgment::Unpinned => Pending,
-        // An opened file is judged by its first record, so a stat-only renumber never comes here.
         PinJudgment::Recheck | PinJudgment::Renumbered => Recheck,
         PinJudgment::Anomaly => Anomaly,
         PinJudgment::Foreign => Rejected(SourceRejection::FirstRecordMismatch),
@@ -445,7 +375,6 @@ fn judged(
     }
 }
 
-/// The checks that need no file: a valid session id and a top-level transcript path.
 pub(crate) fn precheck(hook: &ClaudeHookSource, projects_root: &Path) -> Option<SourceRejection> {
     if uuid::Uuid::parse_str(&hook.session_id).is_err() {
         return Some(SourceRejection::InvalidSessionId);
@@ -456,8 +385,6 @@ pub(crate) fn precheck(hook: &ClaudeHookSource, projects_root: &Path) -> Option<
     None
 }
 
-/// Spells `payload` under `root` when only the spelling differs (a symlinked or `/private` root);
-/// any other path is returned as is and fails the top-level check.
 pub(crate) fn normalize_payload_path(root: &Path, payload: &Path) -> PathBuf {
     if payload.starts_with(root) {
         return payload.to_path_buf();
@@ -517,7 +444,6 @@ mod tests {
         ClaudeHookSource::from_payload(&payload).unwrap()
     }
 
-    /// Judges `hook` with the last source bound and the earlier ones left, at no known time.
     fn verify(
         hook: &ClaudeHookSource,
         root: &Path,
@@ -549,7 +475,6 @@ mod tests {
         verify_claude_source(hook, root, opened, bound, (pin.as_ref(), None), &history)
     }
 
-    /// Opens the payload's file and applies the verdict to the history as the binding would.
     fn feed(
         root: &Path,
         history: &mut Vec<ClaudeSource>,
@@ -603,7 +528,6 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        // The first complete line of each captured run's own transcript, as the CLI wrote it.
         let shapes = Path::new(crate::runtime_layout::REPO_ROOT)
             .join("tests/fixtures/hook_payload/claude-2.1.283.transcript-first-records.jsonl");
         let first_records: std::collections::HashMap<String, String> =
@@ -619,7 +543,6 @@ mod tests {
         let (mut replayed, mut synthetic) = (HashSet::new(), HashSet::new());
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("projects");
-        // Captured paths are <claude home>/projects/<project>/<file>; replay them under a temp home.
         let rebase = |captured: &Value| {
             let path = Path::new(captured.as_str().unwrap());
             home.path()
@@ -656,7 +579,6 @@ mod tests {
                 let path = rebase(&payload["transcript_path"]);
                 let session = payload["session_id"].as_str().unwrap().to_string();
                 if event["transcript_exists_at_hook"] == true && !path.exists() {
-                    // Only a session whose transcript was not captured gets a synthetic first line.
                     let captured = first_records.get(&session);
                     match captured {
                         Some(_) => replayed.insert(session.clone()),
@@ -673,7 +595,6 @@ mod tests {
             if run != tui {
                 continue;
             }
-            // The pre-clear SessionEnd delivered late does not take the pane back.
             let (_, late) = hooks
                 .iter()
                 .find(|(event, _)| event["payload"]["reason"] == "clear")
@@ -682,7 +603,6 @@ mod tests {
                 feed(&root, &mut history, late),
                 SourceVerdict::Rejected(SourceRejection::Regression)
             );
-            // A subagent file carries the parent session id but never stands in for the parent.
             let (stop, parsed) = hooks
                 .iter()
                 .find(|(event, _)| event["event"] == "SubagentStop")
@@ -697,8 +617,6 @@ mod tests {
             );
             assert_eq!(history.last().unwrap().path, parsed.transcript_path);
         }
-        // Every run's transcript is replayed from its capture; only the TUI's /clear target, whose
-        // file was never captured, is synthetic, so a lost capture fails here instead of passing.
         let runs = fixture["runs"].as_array().unwrap();
         let tui_events = runs.iter().find(|run| run["name"] == tui).unwrap()["events"].clone();
         let clear_target = tui_events.as_array().unwrap().iter().find(|event| {
@@ -733,7 +651,6 @@ mod tests {
         );
         let end = hook("SessionEnd", A, &transcript(root, A), None);
         assert_eq!(feed(root, &mut history, &end), rejected);
-        // An explicit resume back to B looks the same as a late B start, so it waits for more evidence.
         for event in ["SessionStart", "session_start"] {
             let resume = if event == "session_start" {
                 let signal = HookSignal::from_payload(event, &json!({"source": "resume"}));
@@ -772,7 +689,6 @@ mod tests {
             feed(root, &mut history, &late),
             SourceVerdict::Rejected(SourceRejection::Regression)
         );
-        // A fresh, newer file under the payload's name whose first record is another session's.
         let foreign = transcript(root, D);
         write(&foreign, &first_row(A));
         touch(&foreign);
@@ -820,7 +736,6 @@ mod tests {
         let path = transcript(root, B);
         let start = hook("SessionStart", B, &path, Some("clear"));
         assert_eq!(feed(root, &mut history, &start), SourceVerdict::Pending);
-        // Claude has created the file but not finished its first record.
         let row = first_row(B);
         write(&path, row.trim_end());
         let submit = hook("UserPromptSubmit", B, &path, None);

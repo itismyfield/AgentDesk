@@ -1,4 +1,3 @@
-//! `server` surface settings that live outside the giant `config.rs`.
 use serde::{Deserialize, Serialize};
 
 use super::{PeerFilterMode, compiled_defaults};
@@ -8,22 +7,11 @@ use super::{PeerFilterMode, compiled_defaults};
 pub struct ServerConfig {
     pub port: u16,
     pub host: String,
-    // Issue #2047 Finding 6 — never echo the bearer token via Serialize or Debug.
-    // The struct is reachable through many tracing call sites and JSON dumps, so
-    // the secret is stripped on the wire and replaced with `<redacted>` in Debug.
     #[serde(skip_serializing)]
     pub auth_token: Option<String>,
-    /// Issue #3870 — opt-in escape hatch for binding the unauthenticated
-    /// control-plane to a non-loopback interface. When `host` is non-loopback
-    /// (e.g. `0.0.0.0`) and `auth_token` is unset, startup force-binds to
-    /// loopback unless this is `true`. Operators who genuinely want LAN
-    /// exposure without a token must set this explicitly (and accept the risk);
-    /// the recommended path is to set `auth_token` instead.
     pub allow_insecure_nonloopback_bind: bool,
-    /// Socket-peer source filter for every HTTP route (see `web_surface::peer_filter`).
     #[serde(skip_serializing_if = "super::agent_channels::is_default")]
     pub peer_filter: PeerFilterMode,
-    /// Host/Origin/body-type guard for browser-borne requests (see `web_surface::browser_guard`).
     #[serde(skip_serializing_if = "super::agent_channels::is_default")]
     pub browser_guard: BrowserGuardMode,
 }
@@ -43,27 +31,20 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
-    /// Loopback address from `defaults.json` (e.g. "127.0.0.1").
-    /// Used for self-referencing HTTP requests.
     pub fn loopback() -> String {
         compiled_defaults::load().loopback
     }
 
-    /// Build a base URL for self-referencing API calls: `http://{loopback}:{port}`.
     pub fn local_base_url(&self) -> String {
         ["http://", &Self::loopback(), ":", &self.port.to_string()].concat()
     }
 }
 
 enum_labels!(
-    /// `server.browser_guard`: what happens to a request that fails the Host
-    /// allowlist, the cross-site rule, or the JSON body type rule.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum BrowserGuardMode {
-        /// Serve it unchanged and log one WARN line.
         Log => "log",
-        /// Reject it (403, or 415 for the body type rule).
         #[default]
         Enforce => "enforce",
     }

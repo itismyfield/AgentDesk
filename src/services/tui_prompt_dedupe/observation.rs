@@ -19,10 +19,6 @@ pub(super) fn observe_inner(
     let mut candidates = Vec::new();
     for prompt in prompts {
         let prompt = prompt.trim();
-        // #3527: skip AgentDesk's own `[User: … (ID: …)]` Discord-relay lines so a
-        // re-observation (after the discord-originated ledger entry was consumed)
-        // never publishes a spurious SSH-direct turn. Treated like other synthetic
-        // prompts → candidates stay empty → `PromptObservation::Ignored`.
         if prompt.is_empty() || is_synthetic_tui_user_prompt_for_provider(&provider, prompt) {
             continue;
         }
@@ -41,12 +37,10 @@ pub(super) fn observe_inner(
     if provider.is_empty() || tmux_session_name.is_empty() || candidates.is_empty() {
         return PromptObservation::Ignored;
     }
-    // An injected input is settled once, by the first observation that names its native turn.
     let claim = claim_injected_steer(&provider, tmux_session_name, &candidates, native_turn);
     match claim {
         Some(Claim::Deferred) => return PromptObservation::InjectedDeferred,
         Some(Claim::Joined { first }) => {
-            // Every observer's entry id is kept, so a rescan after the ledger expires stays quiet.
             if let Some(entry_id) = entry_id {
                 record_relayed_entry_id(&provider, tmux_session_name, entry_id);
             }
@@ -62,9 +56,6 @@ pub(super) fn observe_inner(
         Some(Claim::HandedBefore) => return PromptObservation::SuppressedRecentDuplicate,
         Some(Claim::Handed) | None => {}
     }
-    // #4567: structured task lifecycle records are status events, not positive
-    // user-input provenance. Publish them for the task-card/status observer, but
-    // deliberately bypass entry-id, pending, recent, lease, and SSH markers.
     if candidates
         .iter()
         .any(|prompt| is_start_anchored_task_notification_prompt(prompt))
@@ -89,15 +80,6 @@ pub(super) fn observe_inner(
         let _ = OBSERVED_PROMPTS.send(event);
         return PromptObservation::PublishedTaskNotification;
     }
-    // #3540 (root cause): suppress by STABLE entry identity BEFORE any pending /
-    // recent / lease bookkeeping or synthetic-turn mint. If this JSONL entry
-    // `uuid` was already relayed for this `(provider, tmux)` pair it is a
-    // re-encounter from a watermark reset / jsonl head rotation, NOT a new
-    // submission — return early so the scanner never mints a phantom synthetic
-    // inflight. This check inspects ONLY the relayed-entry ledger; it never
-    // reads inflight / EOF / current_msg_id, so it cannot mis-handle a slow
-    // genuine turn. A genuinely new prompt has a fresh uuid (absent from the
-    // ledger) and is never suppressed here.
     if let Some(entry_id) = entry_id {
         if relayed_entry_id_already_seen(&provider, tmux_session_name, entry_id) {
             return PromptObservation::SuppressedReplayedEntry;

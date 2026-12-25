@@ -1,5 +1,3 @@
-//! A restart's immutable native read boundary, shared by launch, hooks and restored input.
-
 #[cfg(unix)]
 use std::fs::File;
 #[cfg(unix)]
@@ -55,7 +53,6 @@ impl ResumeStart {
         Self::capture(operation, channel, source, store)
     }
 
-    /// Capture only after the caller confirmed the old execution ended; O must have captured EOF.
     pub(crate) fn capture(
         operation: String,
         channel: u64,

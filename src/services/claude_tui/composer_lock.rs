@@ -1,15 +1,7 @@
-//! Per-pane Claude TUI input locks.
-//!
-//! A session-turn lock serializes full hosted turns, while the composer lock
-//! protects only the short snapshot → key mutation → confirmation interval.
-
 #[cfg(unix)]
 static COMPOSER_MUTATION_LOCKS: crate::services::tui_input::locks::KeyedMutexTable =
     crate::services::tui_input::locks::KeyedMutexTable::new();
 
-/// Run one narrow composer mutation atomically with other mutations for the
-/// same pane. Readiness waits deliberately stay outside this helper so a normal
-/// follow-up cannot block a busy-turn `/compact` for its whole wait interval.
 #[cfg(unix)]
 pub fn with_composer_mutation_lock<R>(tmux_session_name: &str, f: impl FnOnce() -> R) -> R {
     COMPOSER_MUTATION_LOCKS.with_lock(tmux_session_name, f)
@@ -19,7 +11,6 @@ pub fn with_composer_mutation_lock<R>(_tmux_session_name: &str, f: impl FnOnce()
     f()
 }
 
-/// Try the existing composer fence; contention or poison leaves the callback unrun.
 #[cfg(unix)]
 pub fn try_with_composer_mutation_lock<R>(
     tmux_session_name: &str,

@@ -123,7 +123,6 @@ fn campaign_checkpoint_keeps_unchanged_node_time_and_resume_context() {
     );
 }
 
-/// Writers that predate the flag must not switch a campaign's automatic handoff off.
 #[test]
 fn campaign_checkpoint_keeps_auto_queue_when_a_writer_omits_it() {
     let mut opted_in = input();
@@ -186,8 +185,6 @@ async fn postgres_campaign_concurrent_cas_and_reconnect_preserve_canonical_histo
         Err(CampaignError::Validation(_))
     ));
     pool.close().await;
-    // A fresh pool represents a fresh server/session: recovery is a normal DB
-    // read, with no file replay or process-local source of truth.
     let restarted = fixture.connect_and_migrate().await;
     let restored = get(&restarted, "continuity").await.expect("restore");
     assert_eq!(
@@ -201,7 +198,6 @@ async fn postgres_campaign_concurrent_cas_and_reconnect_preserve_canonical_histo
     );
     assert_eq!(revisions[0].nodes[0].input.group, winning_group);
     assert_eq!(revisions[1].nodes[0].input.group.as_deref(), Some("구현"));
-    // An explicit blank clears the optional label without altering history.
     let mut cleared_input = input();
     cleared_input.nodes[0].group = Some(" \t ".into());
     let cleared = replace(&restarted, "continuity", 2, cleared_input)
@@ -378,8 +374,6 @@ fn campaign_checkpoint_normalizes_optional_groups_without_inference() {
     assert!(legacy.nodes.iter().all(|node| node.group.is_none()));
     let mut first = checkpoint("legacy".into(), legacy, None);
     assert!(serde_json::to_value(&first).unwrap()["nodes"][0]["group"].is_null());
-    // Old stored documents have no group key; deserializing them must retain
-    // every other field and expose an unclassified node, never infer a label.
     let mut document = serde_json::to_value(&first).unwrap();
     for node in document["nodes"].as_array_mut().unwrap() {
         node.as_object_mut().unwrap().remove("group");
@@ -416,8 +410,6 @@ async fn postgres_campaign_revision_history_stays_bounded_by_retention_pg() {
             .await
             .expect("replace");
     }
-    // Counted straight from the table: `history` caps its own read, so it would
-    // look bounded even if nothing were pruned.
     let stored: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM campaign_revisions WHERE campaign_id = $1")
             .bind("bounded")
@@ -425,8 +417,6 @@ async fn postgres_campaign_revision_history_stays_bounded_by_retention_pg() {
             .await
             .expect("stored revision count");
     assert_eq!(stored, REVISION_RETENTION);
-    // Pinned to the literal: the assertions above are expressed in terms of the
-    // constant, so raising it would otherwise reintroduce unbounded growth green.
     assert_eq!(REVISION_RETENTION, 10);
     let retained = history(&pool, "bounded").await.expect("history");
     assert_eq!(retained.len(), usize::try_from(REVISION_RETENTION).unwrap());
@@ -435,7 +425,6 @@ async fn postgres_campaign_revision_history_stays_bounded_by_retention_pg() {
     assert_eq!(retained.first().expect("newest").revision, newest);
     assert_eq!(retained.last().expect("oldest kept").revision, oldest_kept);
 
-    // Pruning must never reach the live checkpoint itself.
     assert_eq!(get(&pool, "bounded").await.expect("live").revision, newest);
     pool.close().await;
     fixture.drop().await;
@@ -455,8 +444,6 @@ async fn postgres_campaign_revision_prune_keeps_newest_by_rank_across_gaps_pg() 
             .expect("replace");
     }
 
-    // Leave only the top two, then refill with sparse low revisions. Numbering is
-    // now far from contiguous, which is the case an offset-from-MAX prune gets wrong.
     sqlx::query("DELETE FROM campaign_revisions WHERE campaign_id = $1 AND revision < $2")
         .bind("gapped")
         .bind(live - 1)
@@ -509,7 +496,6 @@ fn legacy_node_documents_load_without_glance_fields_and_keep_their_time() {
     let mut first = checkpoint("glance".into(), input(), None);
     let old = Utc::now() - chrono::Duration::days(1);
     first.nodes[1].updated_at = old;
-    // Documents stored before summary/benefit existed carry neither key.
     let mut document = serde_json::to_value(&first).unwrap();
     for node in document["nodes"].as_array_mut().unwrap() {
         let node = node.as_object_mut().unwrap();
@@ -528,7 +514,6 @@ fn legacy_node_documents_load_without_glance_fields_and_keep_their_time() {
         serialized["nodes"][1]["summary"].is_null() && serialized["nodes"][1]["benefit"].is_null()
     );
 
-    // An old writer resubmitting unchanged content keeps the node time; adding a gist is a change.
     let unchanged = checkpoint("glance".into(), input(), Some(&restored));
     assert_eq!(unchanged.nodes[1].updated_at, old);
     let mut next = input();

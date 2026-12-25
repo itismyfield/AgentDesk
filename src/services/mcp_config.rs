@@ -152,8 +152,6 @@ fn load_runtime_mcp_servers() -> BTreeMap<String, ResolvedMcpServer> {
         .unwrap_or_default()
 }
 
-/// Identity of the actual managed provider MCP, which can differ from the
-/// backend memory adapter endpoint. Do not merge unknown/global MCP tenants.
 pub(crate) fn managed_memento_hook_identity() -> Option<(String, String)> {
     let server = load_runtime_mcp_servers().remove(MEMENTO_SERVER_NAME)?;
     memento_hook_identity(server, |name| std::env::var(name).ok())
@@ -165,7 +163,6 @@ fn memento_hook_identity(
 ) -> Option<(String, String)> {
     let identity = match server.bearer_token_env_var {
         Some(name) => lookup(&name).filter(|value| !value.trim().is_empty())?,
-        // Provider-managed OAuth identities cannot be inferred from the URL.
         None => return None,
     };
     Some((server.url, identity))

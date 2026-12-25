@@ -1,6 +1,3 @@
-//! The execution plan chosen once at the adapter boundary. It reads and writes nothing; every
-//! consumer of a turn (the stream driver, the turn host, the host create) receives this value.
-
 use uuid::Uuid;
 
 use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
@@ -12,26 +9,20 @@ use crate::services::session_host::ServerWitness;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Driver {
     Disabled,
-    /// The resident `agy acp` client.
     Acp,
 }
 
-/// The `recorded_stdio` capability: a host pane runs the relay that owns the provider's pipes.
-/// Every field is fixed before launch; a create that names anything else is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedStdio {
     pub logical_channel: u64,
     pub endpoint: HerdrLaunchEndpoint,
-    /// The destination's canonical owner and its identity kind.
     pub owner: HostedOwner,
     pub identity: SessionIdentityKind,
     pub execution_nonce: Uuid,
-    /// The host server the plan was read from; only it may receive the create.
     pub witness: ServerWitness,
 }
 
 impl RecordedStdio {
-    /// The nonce as Herdr names executions.
     pub fn nonce(&self) -> String {
         self.execution_nonce.simple().to_string()
     }

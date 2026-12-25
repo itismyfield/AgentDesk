@@ -38,14 +38,6 @@ pub(super) fn is_canonical_category(category: &str) -> bool {
     CANONICAL_CATEGORIES.contains(&category)
 }
 
-// ---------------------------------------------------------------------------
-// #1063 — 8-group hierarchical docs taxonomy.
-//
-// The hierarchy is:
-//   GET /api/docs                     -> { groups: [{name, description, categories: [names]}] }
-//   GET /api/docs/{group}             -> { group, categories: [{name, description, endpoint_count, canonical_path}] }
-//   GET /api/docs/{group}/{category}  -> { group, category, endpoints: [full endpoint docs] }
-
 pub(crate) const GROUP_NAMES: [&str; 7] = [
     "runtime",
     "agents",
@@ -56,27 +48,19 @@ pub(crate) const GROUP_NAMES: [&str; 7] = [
     "internal",
 ];
 
-/// Maps a fine-grained endpoint category (the value stored on
-/// `EndpointDoc.subcategory` when present, otherwise `EndpointDoc.category`)
-/// to its owning top-level group.
 pub(crate) fn category_to_group(category: &str) -> &'static str {
     match category {
         "dispatches" | "dispatched-sessions" | "sessions" => "runtime",
-        // agents — agents, agent-setup, roles
         "agents" => "agents",
-        // integrations — discord, github, provider, mcp
         "discord" | "github" | "personal" => "integrations",
         "campaigns" | "projects" | "queue" | "routines" => "automation",
-        // config — settings, onboarding, knowledge, source-of-truth, skills, memory
         "settings" | "onboarding" | "skills" | "memory" => "config",
         "analytics" | "cluster" | "stats" | "health" | "auth" => "observability",
-        // internal — debug, testing, internal endpoints, docs discovery
         "internal" | "docs" => "internal",
         _ => "internal",
     }
 }
 
-/// Short human-readable description for one of the top-level groups.
 pub(crate) fn group_description(group: &str) -> &'static str {
     match group {
         "runtime" => "Turns, sessions, and server lifecycle surfaces.",
@@ -94,8 +78,6 @@ pub(crate) fn group_description(group: &str) -> &'static str {
     }
 }
 
-/// Returns the effective fine-grained category for an endpoint (subcategory if
-/// present, otherwise canonical category).
 pub(crate) fn effective_category(endpoint: &EndpointDoc) -> &str {
     endpoint
         .subcategory
@@ -121,8 +103,6 @@ pub(crate) fn endpoints_for_category<'a>(
     }
 }
 
-/// For a given top-level group, return the list of distinct fine-grained
-/// categories under it plus their endpoint counts, in a deterministic order.
 pub(crate) fn categories_for_group<'a>(
     endpoints: &'a [EndpointDoc],
     group: &str,

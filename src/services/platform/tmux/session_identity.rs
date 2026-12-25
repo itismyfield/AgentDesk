@@ -1,5 +1,3 @@
-//! The final ownership check before tmux input or termination.
-
 use super::*;
 use crate::domain::session_identity::managed::{IDENTITY_ENV, ManagedIdentity};
 

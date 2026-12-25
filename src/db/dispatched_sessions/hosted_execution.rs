@@ -1,5 +1,3 @@
-//! Session-lifetime hosted execution record in `sessions.hosted_execution`; writes CAS the
-//! exact value last read. Ordinary cleanup deletes a row only through [`CleanupRow::record_deletable`].
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::HashMap;
@@ -50,14 +48,12 @@ pub fn idle_cleanup_minutes_sql() -> String {
     format!("CASE WHEN {ROUTINE_THREAD_PROVENANCE} THEN 60 ELSE $1::text::numeric END")
 }
 
-/// One row's record as read; the raw value is the CAS expectation for the next write.
 #[derive(Debug, Clone)]
 pub struct HostedObservation {
     session_id: i64,
     session_key: Option<String>,
     raw: Option<Value>,
     pub record: HostedRecord,
-    /// The row's `status` from the same read; equality sees only [`Self::legacy_disconnected`].
     status: Option<String>,
 }
 
@@ -79,7 +75,6 @@ impl HostedObservation {
         self.session_key.as_deref()
     }
 
-    /// A pre-hosting row whose session was last reported disconnected.
     pub fn legacy_disconnected(&self) -> bool {
         self.record == HostedRecord::Legacy && self.status.as_deref() == Some("disconnected")
     }
@@ -126,7 +121,6 @@ impl HostedObservation {
         .await
     }
 
-    /// Test seam: an observation as a row read would produce it, CAS value included.
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(session_id: i64, raw: Option<Value>) -> Self {
         let record = HostedRecord::decode(raw.as_ref());
@@ -142,9 +136,7 @@ impl HostedObservation {
 
 #[derive(Debug, Clone, Copy)]
 pub enum HostedLookupKey<'a> {
-    /// Full primary or alias session key.
     SessionKey(&'a str),
-    /// The same row and owner already resolved by the session output route.
     OutputRow {
         id: i64,
         session_key: &'a str,
@@ -160,12 +152,10 @@ pub enum HostedLookupKey<'a> {
 pub enum HostedLookup {
     Found(HostedObservation),
     Missing,
-    /// Incomplete key or database failure; never a legacy answer.
     Unknown(String),
     Conflict(SessionIdentityConflictKind),
 }
 
-/// Resolve exactly one sessions row by full key or exact canonical tuple, then read its record.
 pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -> HostedLookup {
     let resolved = match key {
         HostedLookupKey::OutputRow {
@@ -348,7 +338,6 @@ impl HostedLookup {
     }
 }
 
-/// The record states of a live execution.
 pub const LIVE: &[&str] = &["pending", "bound"];
 
 pub async fn list_local_rows_pg(
@@ -375,7 +364,6 @@ pub async fn list_local_rows_pg(
     listed.map_err(|error| format!("decode hosted rows: {error}"))
 }
 
-/// Every Pending row owned by `node` whose launch recorded no pane yet.
 pub async fn list_local_unplaced_pending_pg(
     pool: &PgPool,
     node: &str,
@@ -421,7 +409,6 @@ pub async fn lock_idle_workspace_channel(
     Ok((records, busy))
 }
 
-/// A listed row's record; one naming another owner than its row reads as Unknown.
 fn observe_listed(row: &PgRow) -> Result<HostedObservation, sqlx::Error> {
     let identity: [Option<String>; 4] = [
         row.try_get("provider")?,
@@ -461,7 +448,6 @@ fn owner_matches_row(owner: &HostedOwner, identity: &[Option<String>; 4]) -> boo
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostedCasOutcome {
     Written,
-    /// The row, its canonical identity or its record changed since the observation.
     Stale,
 }
 
@@ -471,14 +457,12 @@ pub enum HostedTransitionError {
     NotAllowed(Option<HostedState>),
     NonceMismatch,
     OwnerMismatch,
-    /// Stored location or expected execution differs from the value offered.
     ExpectedOverwrite,
     ExternalOwned,
     Incomplete,
     Database(String),
 }
 
-/// Install a new incarnation's Pending record over a legacy row or a retired older nonce.
 pub async fn install_pending_pg(
     pool: &PgPool,
     observed: &HostedObservation,
@@ -488,7 +472,6 @@ pub async fn install_pending_pg(
     compare_and_set_pg(pool, observed, &next, None).await
 }
 
-/// Fill the pane location the create call answered with, only for the same Pending nonce.
 pub(crate) async fn record_pane_location_pg(
     pool: &PgPool,
     observed: &HostedObservation,
@@ -500,7 +483,6 @@ pub(crate) async fn record_pane_location_pg(
     compare_and_set_pg(pool, observed, &next, None).await
 }
 
-/// Fill the pane location and launch evidence once, only for the same Pending nonce.
 pub async fn record_launch_evidence_pg(
     pool: &PgPool,
     observed: &HostedObservation,
@@ -519,7 +501,6 @@ pub async fn record_launch_evidence_pg(
     compare_and_set_pg(pool, observed, &next, None).await
 }
 
-/// Pending with complete launch evidence becomes Bound for the same nonce.
 pub async fn bind_pg(
     pool: &PgPool,
     observed: &HostedObservation,
@@ -587,7 +568,6 @@ pub async fn bind_published_source_pg(
     Ok(HostedCasOutcome::Written)
 }
 
-/// Retire the confirmed-ended execution of this nonce; any other nonce is refused.
 pub async fn retire_pg<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     observed: &HostedObservation,
@@ -715,15 +695,12 @@ fn plan_state_change(
     Ok(next)
 }
 
-/// Single-statement CAS on row id, canonical identity and the observed value's jsonb text,
-/// so a numerically equal respelling the decoder reads differently counts as a change.
 async fn compare_and_set_pg<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     observed: &HostedObservation,
     next: &HostedExecution,
     ended_dispatch: Option<Option<&str>>,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
-    // A write that would decode as Unknown would strand the row, so it never lands.
     if !next.is_consistent() {
         return Err(HostedTransitionError::Incomplete);
     }
@@ -762,19 +739,16 @@ async fn compare_and_set_pg<'e>(
     })
 }
 
-/// One sessions row as ordinary cleanup reads it before deleting it.
 #[derive(Debug, PartialEq)]
 pub struct CleanupRow {
     pub id: i64,
     pub session_key: Option<String>,
-    /// provider, identity_kind, discord_token_hash, channel_id as read.
     identity: [Option<String>; 4],
     raw: Option<Value>,
     aliases: Vec<String>,
 }
 
 impl CleanupRow {
-    /// Reads the columns every cleanup SELECT returns, `aliases` being the row's alias keys.
     pub(crate) fn read(row: &PgRow) -> Result<Self, sqlx::Error> {
         Ok(Self {
             id: row.try_get("id")?,
@@ -815,7 +789,6 @@ impl CleanupRow {
             .map(String::as_str)
     }
 
-    /// Binds `$2..$7` of a DELETE that re-checks the record, identity and key read here.
     pub(crate) fn bind_recheck<'q>(
         &self,
         query: Query<'q, Postgres, PgArguments>,
@@ -831,7 +804,6 @@ impl CleanupRow {
     }
 }
 
-/// Reads one row as cleanup judges it; alias keys are ordered so two reads compare equal.
 pub async fn load_cleanup_row_pg<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     session_id: i64,
@@ -874,7 +846,6 @@ pub async fn load_idle_cleanup_rows_pg(
         .collect()
 }
 
-/// Resolve an explicit delete locator without taking its mutation lock.
 pub async fn load_session_delete_candidate_pg(
     pool: &PgPool,
     session_key: &str,
@@ -892,7 +863,6 @@ pub fn changed_after_check(session_id: i64) -> String {
     format!("session {session_id} changed after its hosted execution check; retry the delete")
 }
 
-/// Takes the delete's row lock and drops it at once: the wait for any holder ends here.
 pub async fn wait_out_row_lock_pg(pool: &PgPool, session_key: &str) -> Result<(), String> {
     let mut tx = pool
         .begin()
@@ -909,7 +879,6 @@ pub async fn wait_out_row_lock_pg(pool: &PgPool, session_key: &str) -> Result<()
         .map_err(|error| format!("end session delete lock wait: {error}"))
 }
 
-/// Deletes a row the caller has locked only if it still reads exactly as judged.
 pub(crate) async fn delete_locked_session_pg(
     tx: &mut Transaction<'_, Postgres>,
     session_id: i64,

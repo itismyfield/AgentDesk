@@ -1,23 +1,15 @@
 use super::*;
 use crate::services::agent_protocol::claude_record::LocalCommand;
 
-/// Widened re-scan ceiling for when the default 64KB tail lacks a terminator
-/// (#3030); bounds the one-time widen so hot call sites never read a multi-MB file.
 const TURN_STATE_MAX_TAIL_BYTES: u64 = 1024 * 1024;
 
-/// Strict, relay-offset-independent "is the last turn fully over?" probe used
-/// by `jsonl_ready_for_input`'s `offset_behind` path — without it, a written
-/// terminator followed by trailing housekeeping reads as Busy forever
-/// (#2790, #3030); see [`scan_strict_terminator`] for the walk-back.
 pub fn jsonl_strict_terminator_idle(provider: &ProviderKind, path: &Path) -> bool {
     let Ok(window) = read_recent_jsonl_window(path, TURN_STATE_TAIL_BYTES) else {
-        // A read error cannot prove the turn has ended → conservative Busy.
         return false;
     };
     match scan_strict_terminator(provider, &window) {
         StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => return true,
         StrictTerminatorScan::Busy => return false,
-        // Inconclusive over the whole file stays Busy; otherwise widen once (#3030).
         StrictTerminatorScan::Inconclusive | StrictTerminatorScan::ClassifierNeedsPrompt => {
             if window.window_covers_file {
                 return false;
@@ -30,7 +22,6 @@ pub fn jsonl_strict_terminator_idle(provider: &ProviderKind, path: &Path) -> boo
     };
     match scan_strict_terminator(provider, &wide) {
         StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => true,
-        // Still no terminator at the 1MB ceiling: stay Busy, not idle-by-default.
         StrictTerminatorScan::Busy
         | StrictTerminatorScan::Inconclusive
         | StrictTerminatorScan::ClassifierNeedsPrompt => false,
@@ -39,18 +30,13 @@ pub fn jsonl_strict_terminator_idle(provider: &ProviderKind, path: &Path) -> boo
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StrictTerminatorScan {
-    /// A definitive terminator proves the turn is over → Ready.
     Idle,
     ClassifierStopped,
     ClassifierNeedsPrompt,
-    /// A definitive in-flight signal proves the turn is not over → Busy.
     Busy,
-    /// Only housekeeping/unknown envelopes; caller decides whether to widen or stay Busy.
     Inconclusive,
 }
 
-/// Reverse-scan for the most recent definitive turn-state envelope. Never
-/// reports `Idle` on plausible in-flight evidence — false-idle is worse (#3030).
 fn scan_strict_terminator(
     provider: &ProviderKind,
     window: &JsonlTailWindow,
@@ -67,10 +53,6 @@ fn scan_strict_terminator(
         let json = match serde_json::from_str::<Value>(trimmed) {
             Ok(json) => json,
             Err(_) => {
-                // A torn trailing write shouldn't pin Busy forever: skip at most
-                // ONE such line, only when it's the last non-empty line, looks
-                // truncated, and its `type` is a *known* housekeeping marker —
-                // not positively proven housekeeping stays Busy (#3030).
                 if allow_torn_trailing_skip
                     && rev_index == 0
                     && is_torn_trailing_fragment(trimmed)
@@ -79,11 +61,9 @@ fn scan_strict_terminator(
                     allow_torn_trailing_skip = false;
                     continue;
                 }
-                // Any other partial or a second unparseable line can't prove the turn ended.
                 return StrictTerminatorScan::Busy;
             }
         };
-        // A complete line consumes the budget: a later unparseable line is genuine corruption.
         allow_torn_trailing_skip = false;
         let claude = (*provider == ProviderKind::Claude).then(|| ClaudeRecord::new(&json));
         if let Some(row) = claude {
@@ -114,7 +94,6 @@ fn scan_strict_terminator(
             _ => None,
         };
         match classified {
-            // Lenient: any Idle-class envelope proves at-rest.
             Some(TuiTurnState::Idle) if skipped_local => {
                 return StrictTerminatorScan::ClassifierStopped;
             }
@@ -165,11 +144,6 @@ fn claude_classifier_ends_turn(row: ClaudeRecord<'_>, earlier: &[String]) -> Opt
     None
 }
 
-/// Is this envelope the AUTHORITATIVE per-provider TURN-END terminator
-/// (#3016 S3)? Narrower than the "Idle-class" the lenient scan trusts: Codex
-/// ONLY `turn.completed` (excludes a mid-turn `agent_message`); Claude ONLY
-/// `result` and `system{turn_duration | stop_hook_summary}`. `false` means
-/// "Idle-class but not a boundary → keep scanning back".
 pub fn envelope_is_turn_end_terminator(provider: &ProviderKind, json: &Value) -> bool {
     match provider {
         ProviderKind::Claude => ClaudeRecord::new(json).turn_end(),
@@ -178,33 +152,24 @@ pub fn envelope_is_turn_end_terminator(provider: &ProviderKind, json: &Value) ->
     }
 }
 
-/// Cheap "was this a torn write?" check: starts as an object but doesn't end in `}`.
 pub(super) fn is_torn_trailing_fragment(trimmed: &str) -> bool {
     let bytes = trimmed.as_bytes();
     bytes.first() == Some(&b'{') && bytes.last() != Some(&b'}')
 }
 
-/// A torn trailing partial is safe to skip only when its top-level `type`
-/// affirmatively classifies as a known mode/permission marker; reuses the
-/// standard observer's field-fragment parser to recognize it pre-flush.
 fn partial_is_skippable_housekeeping(provider: &ProviderKind, trimmed: &str) -> bool {
     if !trimmed.trim_start().starts_with('{') {
         return false;
     }
     let Some(type_value) = top_level_string_field_fragment(trimmed, "type") else {
-        // Unrecoverable `type` could be the start of a new active envelope: do not skip.
         return false;
     };
     match provider {
         ProviderKind::Claude => is_interactive_mode_housekeeping_type(&type_value),
-        // Codex has no equivalent skippable family; stay conservative.
         _ => false,
     }
 }
 
-/// Heuristic shape match for `/model` / `/compact` housekeeping, never a
-/// turn-state signal. Used only by the torn-write skip above; deliberately
-/// narrow so it never matches a real turn-state envelope.
 pub(super) fn is_interactive_mode_housekeeping_type(type_str: &str) -> bool {
     type_str == "mode"
         || type_str.ends_with("-mode")

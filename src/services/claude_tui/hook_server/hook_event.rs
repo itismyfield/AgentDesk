@@ -41,7 +41,6 @@ impl Default for HookEvent {
     }
 }
 
-/// Preserve the sender's context after ingress; routing and current markers cannot replace it.
 pub(super) fn original_context(headers: &axum::http::HeaderMap) -> Option<BindingContext> {
     let envelope = decode_binding_header(headers.get(BINDING_HEADER)?.to_str().ok()?).ok()?;
     match envelope.context {

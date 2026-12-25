@@ -36,15 +36,11 @@ pub fn extract_codex_rollout_user_prompt_with_entry_id(
     Some((prompt, entry_id))
 }
 
-/// Codex records a `!cmd` run as a user message whose every item is the shell's; typed text
-/// with the same body names `user.text` (or nothing, on older writers) and stays an input.
 fn is_codex_shell_command_record(payload: &Value) -> bool {
     codex_content_item_kinds(payload)
         .is_some_and(|mut kinds| kinds.all(|kind| kind == Some("shell.user_command")))
 }
 
-/// Codex writes its AGENTS.md instructions and environment as a user message before the prompt.
-/// Named item kinds decide; a writer that names none is known by the exact text shape.
 pub(crate) fn is_codex_context_record(payload: &Value) -> bool {
     const CONTEXT: [&str; 2] = ["agents_md.instructions", "environments.environment_context"];
     let text = extract_message_content_text(payload).unwrap_or_default();
@@ -75,8 +71,6 @@ fn extract_codex_rollout_entry_id(json: &Value, payload: &Value) -> Option<Strin
         .map(str::to_string)
 }
 
-/// A scheduled-task fire's own row marks, which the hook and the writer both read. `turnOrigin`
-/// belongs to the whole turn, so a typed input and a compact summary of that turn carry it too.
 pub fn carries_scheduled_fire_marks(json: &Value) -> bool {
     !is_claude_compact_summary(json) && has_scheduled_fire_marks(json)
 }
@@ -89,24 +83,6 @@ fn has_scheduled_fire_marks(json: &Value) -> bool {
         )
 }
 
-/// Claude Code stamps every transcript `user` entry with a content-stable
-/// top-level `uuid` (measured: ~18k user uuids across ~3.8k transcript files
-/// with ZERO cross-file collisions — it is a genuine per-entry identity, not a
-/// timestamp derivative). The relay-watermark reset path (`/relay-scan`
-/// self-loop + jsonl head rotation) re-presents an already-relayed prompt at a
-/// shifted byte offset; the rotation is a `truncate_jsonl_head_safe` rename
-/// (head clipped, surviving bytes preserved verbatim), so the SAME logical
-/// prompt keeps its uuid even though its offset moved. The idle-transcript
-/// scanner threads this uuid into the dedupe layer so an already-relayed entry
-/// is suppressed by IDENTITY (see [`observe_prompt_candidates_by_tmux`]) without
-/// ever inspecting inflight / EOF / current_msg_id — sidestepping the
-/// observationally-indistinguishable phantom-vs-slow-live-turn problem entirely.
-///
-/// Defensive extraction: the uuid is read from the top-level object (where
-/// Claude Code places it for `user` entries) with a `message.uuid` fallback for
-/// forward/backward tolerance. A missing uuid yields `None`, in which case the
-/// scanner falls back to the existing content-keyed 30s recent-observed dedup —
-/// no regression, just the same window as before #3540.
 pub fn extract_claude_transcript_user_prompt_with_entry_id(
     json: &Value,
 ) -> Option<(String, Option<String>)> {
@@ -140,7 +116,6 @@ pub(crate) fn may_be_claude_queued_command(raw: &[u8]) -> bool {
     raw.windows(token.len()).any(|window| window == token)
 }
 
-/// A native input the writer can announce. Idle scanning still uses the user-only extractor.
 pub(crate) fn extract_claude_writer_input_with_entry_id(json: &Value) -> Option<ClaudeWriterInput> {
     let row = ClaudeRecord::new(json);
     match row.kind {
@@ -176,7 +151,6 @@ fn claude_queued_command_input(json: &Value) -> Option<ClaudeWriterInput> {
     let prompt = reject_synthetic_claude_user_prompt(extract_content_text(&command["prompt"])?)?;
     Some(ClaudeWriterInput {
         prompt,
-        // The queue's command UUID names the input. The attachment UUID names its receipt row.
         uuid: Some(uuid.into()),
         command_row_uuid: Some(row.into()),
         scheduled: false,
@@ -216,11 +190,6 @@ fn claude_absorbed_input(json: &Value) -> Option<ClaudeWriterInput> {
     })
 }
 
-/// #3540: pull the stable entry identity for a Claude transcript `user` entry.
-/// Prefers the top-level `uuid` (where Claude Code writes it), falls back to a
-/// `message.uuid` if a future format ever moves it. Returns a normalized,
-/// non-empty `String` or `None` (the scanner treats `None` as "no stable
-/// identity available — use the content-keyed fallback").
 fn extract_claude_transcript_entry_id(json: &Value, message: &Value) -> Option<String> {
     json.get("uuid")
         .and_then(Value::as_str)
@@ -242,7 +211,6 @@ pub(crate) fn is_discord_relayed_user_prompt(prompt: &str) -> bool {
         .strip_suffix(')')
         .and_then(|who| who.rsplit_once(" (ID: "))
         .is_some_and(|(name, digits)| {
-            // `author_name` turns every bracket and brace into a parenthesis.
             let idle_name = !name.is_empty() && !name.contains(['[', '{', '}']);
             idle_name && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
         })
@@ -334,18 +302,11 @@ pub(in crate::services) fn starts_with_xmlish_tag(text: &str, tag: &str) -> bool
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptObservation {
     PublishedSshDirect,
-    /// A structured `<task-notification>` was published for status/card
-    /// rendering without creating external-input ownership or a response tail.
     PublishedTaskNotification,
     SuppressedRecentDuplicate,
-    /// A Codex input named the native turn an earlier input already opened: it steers that turn.
     JoinedNativeTurn,
-    /// Identity match with an already-relayed prompt: its row uuid (30min) or a
-    /// hook-recorded `prompt_id` with the same text (4h). Never tails a response.
     SuppressedReplayedEntry,
-    /// An input AgentDesk injected joined a turn whose owner answers it; nothing is published.
     InjectedSteer,
-    /// An injected input seen without its native turn; an observer naming the turn settles it.
     InjectedDeferred,
     Ignored,
 }
@@ -359,8 +320,6 @@ pub fn resolve_tmux_session_name(provider: &str, provider_session_id: &str) -> O
         .map(|entry| entry.value.clone())
 }
 
-/// Whether `native_turn` is the turn the latest published Codex input opened.
-/// The relay of `prompt` ended with no owner: its own unowned slot goes, a newer one stays.
 pub fn withdraw_unowned_native_turn(prompt: &ObservedTuiPrompt) {
     let observed_by = prompt.ssh_direct_observation_generation;
     let Some(turn) = prompt.native_turn_id.as_deref() else {
@@ -390,9 +349,6 @@ pub(super) fn take_or_record_recent_observed_prompt(
     state.take_or_record_recent(provider, tmux_session_name, prompt)
 }
 
-/// #3540: `true` iff `entry_id` is in the already-relayed ledger for this
-/// `(provider, tmux)` pair (and not yet purged). Read-only — recording happens
-/// separately in [`record_relayed_entry_id`] at the actual relay point.
 pub(super) fn relayed_entry_id_already_seen(
     provider: &str,
     tmux_session_name: &str,
@@ -406,15 +362,12 @@ pub(super) fn relayed_entry_id_already_seen(
         .is_some_and(|queue| queue.iter().any(|seen| seen.value == entry_id))
 }
 
-/// Records `entry_id` at the relay point or when a `prompt_id` match joins its row
-/// to a relayed prompt. Idempotent, ring-capped, purged after `PROMPT_ANCHOR_TTL`.
 pub(super) fn record_relayed_entry_id(provider: &str, tmux_session_name: &str, entry_id: &str) {
     let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
     state.purge_expired();
     state.record_relayed_entry(provider, tmux_session_name, entry_id);
 }
 
-/// The ledger steps an observation decides under one STATE lock.
 impl TuiPromptDedupeState {
     pub(super) fn native_turn_open(&self, provider: &str, tmux: &str, native_turn: &str) -> bool {
         self.native_turn_by_tmux
@@ -478,7 +431,6 @@ impl TuiPromptDedupeState {
     }
 }
 
-/// One observation's inputs to [`decide_observation`].
 pub(super) struct Observation<'a> {
     pub(super) provider: &'a str,
     pub(super) tmux: &'a str,
@@ -494,8 +446,6 @@ pub(super) enum Decision {
     Own { observation: u64 },
 }
 
-/// The join, hold, duplicate and owning decisions and every ledger claim they make
-/// happen under one STATE lock, so the Relay slot is visible only for an input that publishes.
 pub(super) fn decide_observation(
     state: &mut TuiPromptDedupeState,
     observation: &Observation<'_>,
@@ -509,8 +459,6 @@ pub(super) fn decide_observation(
         local_only,
     } = *observation;
     if !local_only {
-        // A steering input joins before any lease is recorded, so the running turn's ownership
-        // stays; only its text is shown, by the same duplicate rules as an input that opens a turn.
         if let Some(turn) = native_turn.filter(|turn| state.native_turn_open(provider, tmux, turn))
         {
             let repeated = state.take_or_record_recent(provider, tmux, &candidates[0]);
@@ -526,8 +474,6 @@ pub(super) fn decide_observation(
                 return Decision::SuppressedRecent;
             }
         }
-        // A direct input is a real relay here; a local-only note's id waits for its
-        // delivery in `tui_prompt_relay`.
         if let Some(entry_id) = entry_id {
             state.record_relayed_entry(provider, tmux, entry_id);
         }
@@ -559,12 +505,10 @@ fn record_local_only_entry_id(prompt: &ObservedTuiPrompt) {
     record_relayed_entry_id(&prompt.provider, &prompt.tmux_session_name, entry_id);
 }
 
-/// Mark a local-only entry as replayed after its Discord session note was accepted.
 pub fn record_local_only_entry_id_after_note_delivery(prompt: &ObservedTuiPrompt) {
     record_local_only_entry_id(prompt);
 }
 
-/// Seal a local-only transcript half collapsed into an already-rendered note.
 pub fn seal_deduped_local_only_entry_id(prompt: &ObservedTuiPrompt) {
     record_local_only_entry_id(prompt);
 }

@@ -28,8 +28,6 @@ fn resolve_claude_binary() -> Result<ClaudeResolution, String> {
     crate::services::claude_command::ClaudeBinary::resolve()
 }
 
-/// Execute a simple Claude CLI call with `--print` flag (no tools, text-only response).
-/// This is a blocking function — call from tokio::task::spawn_blocking.
 pub fn execute_command_simple_cancellable(
     prompt: &str,
     cancel_token_arc: Option<std::sync::Arc<CancelToken>>,
@@ -79,12 +77,6 @@ pub fn execute_command_simple_cancellable(
 }
 
 fn configure_execute_command_simple(command: &mut Command, args: &[String]) {
-    // Binary resolution (PATH) and the gateway launch env are applied
-    // by-construction by `ClaudeCommandBuilder::for_simple`; this helper only
-    // adds the non-gateway launch config.
-    // #2250: put Claude in its own process group so the simple-cancel
-    // watcher can terminate any wrapper / grandchild via
-    // `kill_pid_tree(child_pid)`. Without this, descendants survive cancel.
     crate::services::process::configure_child_process_group(command);
     command
         .args(args)
@@ -93,11 +85,6 @@ fn configure_execute_command_simple(command: &mut Command, args: &[String]) {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // Compact-window overlay (#4591): this legacy/simple entrypoint does not
-    // receive the authoritative compact policy inputs, so it must never inherit
-    // an absolute window from dcserver or a parent Claude process. (The gateway
-    // env is applied by-construction at the `ClaudeCommandBuilder::for_simple`
-    // call site, so it is not re-applied here.)
     apply_auto_compact_window_to_command(command, None);
 }
 
@@ -121,9 +108,6 @@ mod simple_launch_env_tests {
     fn simple_command_env() -> std::collections::HashMap<String, Option<String>> {
         let resolution = claude_resolution();
         let binary = crate::services::claude_command::ClaudeBinary::from_fixture_path("claude");
-        // Route through the chokepoint exactly as the production simple `-p`
-        // spawn site does, then let `configure_execute_command_simple` add the
-        // site-specific config.
         let mut builder = ClaudeCommandBuilder::for_simple(&binary, &resolution);
         configure_execute_command_simple(builder.command_mut(), &[]);
         builder
@@ -139,9 +123,6 @@ mod simple_launch_env_tests {
             .collect()
     }
 
-    /// The legacy/simple `-p` spawn site receives no compact policy inputs, so
-    /// it must clear any absolute window inherited from dcserver or a parent
-    /// Claude process rather than silently reusing it.
     #[test]
     fn simple_command_clears_an_inherited_absolute_compact_window() {
         let envs = simple_command_env();

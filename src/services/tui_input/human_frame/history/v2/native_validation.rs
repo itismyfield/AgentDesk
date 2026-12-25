@@ -1,4 +1,3 @@
-//! Native registration identity and transcript validation.
 use super::*;
 
 impl Source {

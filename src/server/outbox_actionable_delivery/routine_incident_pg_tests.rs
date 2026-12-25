@@ -1,5 +1,3 @@
-//! The routine failure incident row through the real outbox drain against PostgreSQL: posting
-//! before the post, ack on a real message id, and no repost once the post may have been sent.
 use std::sync::{Arc, Mutex};
 
 use chrono::{Duration, Utc};
@@ -59,8 +57,6 @@ async fn input(pool: &PgPool, name: &str) -> i64 {
     row
 }
 
-/// One drain whose incident sends answer `(status, body)`; returns the transport state each
-/// incident send saw in PostgreSQL. `lose_lease` moves the claim so the ack cannot be stored.
 async fn drain(pool: &PgPool, status: &str, body: &str, lose_lease: bool) -> Vec<Option<String>> {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let reply = (status.to_string(), body.to_string());
@@ -95,7 +91,6 @@ async fn drain(pool: &PgPool, status: &str, body: &str, lose_lease: bool) -> Vec
     seen.lock().unwrap().clone()
 }
 
-/// `(status, transport_state, transport_message_id)`.
 async fn state(pool: &PgPool, id: i64) -> (String, Option<String>, Option<String>) {
     sqlx::query_as(
         "SELECT status, transport_state, transport_message_id FROM message_outbox WHERE id = $1",
@@ -153,7 +148,6 @@ async fn a_post_that_may_have_been_sent_closes_unconfirmed_and_keeps_its_fence_p
         posting()
     );
     assert_eq!(state(&pool, row).await, held("unknown"));
-    // 200 without a real message id is not an ack.
     let skipped = incident(&pool, "skipped").await;
     let skip = r#"{"ok":true,"message_id":"","delivery":"skipped"}"#;
     assert_eq!(drain(&pool, "200 OK", skip, false).await, posting());
@@ -192,7 +186,6 @@ async fn a_post_that_may_have_been_sent_closes_unconfirmed_and_keeps_its_fence_p
     .unwrap();
     assert_eq!(again, row);
 
-    // An ack that cannot be stored leaves `posting`; the abandoned sweep closes it as unknown.
     let lost = incident(&pool, "lost-ack").await;
     let ack = r#"{"ok":true,"message_id":"1700"}"#;
     assert_eq!(drain(&pool, "200 OK", ack, true).await, posting());
@@ -205,7 +198,6 @@ async fn a_post_that_may_have_been_sent_closes_unconfirmed_and_keeps_its_fence_p
         1
     );
     assert_eq!(state(&pool, lost).await, held("unknown"));
-    // Only the worker holding the lease may still confirm it; any other claim cannot.
     let (claim_owner, claimed_at): (String, chrono::DateTime<Utc>) =
         sqlx::query_as("SELECT claim_owner, claimed_at FROM message_outbox WHERE id = $1")
             .bind(lost)
@@ -280,7 +272,6 @@ async fn claim(pool: &PgPool, id: i64) -> (String, chrono::DateTime<Utc>) {
 async fn a_lost_lease_never_posts_and_only_an_aged_posting_row_is_swept_pg() {
     let (db, pool) = setup().await;
     let row = incident(&pool, "lease").await;
-    // Another worker reclaimed the row; the first worker still holds its old lease.
     sqlx::query(
         "UPDATE message_outbox SET status = 'processing', claim_owner = 'other', claimed_at = NOW()
          WHERE id = $1",
@@ -313,7 +304,6 @@ async fn a_lost_lease_never_posts_and_only_an_aged_posting_row_is_swept_pg() {
     assert_eq!(*sends.lock().unwrap(), 0);
     assert_eq!(state(&pool, row).await, ("processing".into(), None, None));
 
-    // The live lease posts; the sweep leaves a post that is still within its window.
     let lease = routine_incident::Lease {
         id: row,
         claim_owner: "other",
@@ -345,7 +335,6 @@ async fn a_lost_lease_never_posts_and_only_an_aged_posting_row_is_swept_pg() {
 async fn a_refused_incident_fails_and_frees_its_key_for_the_next_one_pg() {
     let (db, pool) = setup().await;
     let row = incident(&pool, "refused").await;
-    // An unresolvable target is refused before any post: the same row retries, then fails.
     assert_eq!(
         drain(&pool, "404 Not Found", "unknown target", false).await,
         posting()
@@ -364,7 +353,6 @@ async fn a_refused_incident_fails_and_frees_its_key_for_the_next_one_pg() {
         .execute(&pool)
         .await
         .unwrap();
-    // A permission refusal fails on its first attempt and reaches the operator as a terminal failure.
     let _events = crate::services::observability::async_test_runtime_lock();
     assert_eq!(
         drain(&pool, "403 Forbidden", "not in role map", false).await,

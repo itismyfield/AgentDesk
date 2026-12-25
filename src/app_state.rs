@@ -1,19 +1,9 @@
-//! Shared application state (`AppState`) passed to all HTTP route handlers.
-//!
-//! Lives at the crate root — below both `server` and `services` in the
-//! dependency graph — so service-layer handler helpers that operate on the
-//! shared state can reference `crate::app_state::AppState` without reaching up
-//! into `crate::server` (#3037 service→server backflow removal). The struct is
-//! generic over its runtime registry; `crate::server::routes::AppState` names it
-//! with the registry the server carries.
-
 use std::sync::Arc;
 
 use axum::http::StatusCode;
 
 use crate::error::{AppError, AppResult, ErrorCode};
 
-/// Shared application state passed to all route handlers; `R` is the runtime health registry.
 pub struct AppState<R> {
     pub pg_pool: Option<sqlx::PgPool>,
     pub config: Arc<crate::config::Config>,

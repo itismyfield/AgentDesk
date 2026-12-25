@@ -1,6 +1,3 @@
-//! Claude continuation adoption requested by a hook, plus a per-pane queue of adoptions not yet
-//! persisted or still waiting for their transcript, so recovery does not wait for another hook.
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
 
@@ -39,7 +36,6 @@ fn observation_pane(command: &str, envelope: Option<&HookBindingEnvelope>) -> St
         .unwrap_or_default()
 }
 
-// Legacy observations have no execution evidence; only captured executions are fenced.
 fn execution_current(tmux: &str, nonce: Option<&str>) -> Result<(), NotDurableReason> {
     let Some(nonce) = nonce else {
         return Ok(());
@@ -51,7 +47,6 @@ fn execution_current(tmux: &str, nonce: Option<&str>) -> Result<(), NotDurableRe
     }
 }
 
-/// What the hook that asked for an adoption may be told, judged by its own binding evidence only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdoptionHttp {
     Durable(DurableKind),
@@ -74,12 +69,10 @@ pub enum NotDurableReason {
     ExecutionUnreadable,
 }
 
-/// Whether the pane's queue moves on to its next entry in this poll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum QueueStep {
     Pop,
     Hold,
-    /// A recorded Pending at the front gives way only to a later entry that settles durably.
     Yield,
 }
 
@@ -96,13 +89,10 @@ struct DeferredAdoption {
     hook: HookSignal,
     execution_nonce: Option<String>,
     pending_record: Option<(u64, u64)>,
-    /// The entry's binding event is in the log; it only waits for its rotation or its transcript.
     recorded: bool,
-    /// Recorded as a Pending whose transcript is not verified yet.
     pending: bool,
 }
 
-// Deferred sources of a pane, oldest first; only repeat hooks of one source share an entry.
 static DEFERRED: LazyLock<Mutex<HashMap<String, VecDeque<DeferredAdoption>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -113,7 +103,6 @@ fn deferred() -> std::sync::MutexGuard<'static, HashMap<String, VecDeque<Deferre
 fn queue_behind(tmux_session_name: &str, request: &DeferredAdoption) {
     let mut queues = deferred();
     let queue = queues.entry(tmux_session_name.to_owned()).or_default();
-    // Only the same durable record can promote legacy evidence to its restored execution.
     if let Some(key) = request.pending_record
         && let Some(queued) = queue.iter_mut().find(|q| {
             q.pending_record == Some(key)
@@ -135,7 +124,6 @@ fn queue_behind(tmux_session_name: &str, request: &DeferredAdoption) {
                 || request.pending_record.is_none()
                 || q.pending_record == request.pending_record)
     }) {
-        // A repeat hook keeps the first SessionStart, the only one that names the transition.
         Some(queued) if queued.hook.event != "session_start" => {
             if request.hook.event == "session_start" {
                 queued.hook = request.hook.clone();
@@ -202,7 +190,6 @@ pub(crate) fn adopt_from_enveloped_hook(
         pending: false,
     };
     let tmux = observation_pane(command_session_id, envelope);
-    // Adoption and artifact cutover share the pane authority so a retry cannot rewrite them late.
     with_tmux_source_authority(&tmux, |_| {
         if !captured_pane_matches(&tmux, envelope) {
             return AdoptionHttp::NotDurable(NotDurableReason::ExecutionChanged);
@@ -210,15 +197,12 @@ pub(crate) fn adopt_from_enveloped_hook(
         if let Err(reason) = execution_current(&tmux, request.execution_nonce.as_deref()) {
             return AdoptionHttp::NotDurable(reason);
         }
-        // A stale queue entry cannot lend its recorded ACK to a new execution's hook.
         while front(&tmux).is_some_and(|entry| {
             execution_current(&tmux, entry.execution_nonce.as_deref())
                 == Err(NotDurableReason::ExecutionChanged)
         }) {
             pop_front(&tmux);
         }
-        // A hook naming another session replaces a recorded Pending still waiting for its transcript,
-        // once the new session's own evidence is durable.
         if !claude_rotation_blocks_adoption(&tmux)
             && front(&tmux).is_some_and(|f| f.pending && f.payload_session_id != payload_session_id)
         {
@@ -239,8 +223,6 @@ pub(crate) fn adopt_from_enveloped_hook(
         let settles_now = own_is_front && !claude_rotation_blocks_adoption(&tmux);
         match own_recorded {
             true => {
-                // Settling now only saves the poll's delay, but an adoption this hook could not
-                // persist or was refused is still its answer.
                 let settled = front(&tmux).filter(|_| settles_now);
                 match settled.map(|own| settle(&tmux, &own, true).http) {
                     Some(http @ (AdoptionHttp::NotDurable(_) | AdoptionHttp::Skipped(_))) => http,
@@ -256,7 +238,6 @@ pub(crate) fn adopt_from_enveloped_hook(
     })
 }
 
-/// Checks the launch session's source under pane authority; a reclaim drops its queued Pending.
 pub(crate) fn observe_launch_hook(
     session_id: &str,
     hook: &HookSignal,
@@ -270,7 +251,6 @@ pub(crate) fn observe_launch_hook(
         }
         let nonce = captured_nonce(envelope);
         execution_current(&tmux, nonce.as_deref())?;
-        // A termination that chose this execution takes no start of it any more.
         if nonce
             .as_deref()
             .is_some_and(session_host::execution_closing)
@@ -298,7 +278,6 @@ pub(crate) fn observe_launch_hook(
     })
 }
 
-/// `(recorded, at front)` of the queued entry of `payload_session_id`, if the pane queues one.
 fn own_entry(tmux: &str, request: &DeferredAdoption) -> Option<(bool, bool)> {
     let queues = deferred();
     let queue = queues.get(tmux)?;
@@ -327,7 +306,6 @@ fn settle(tmux: &str, request: &DeferredAdoption, queued: bool) -> SettleOutcome
     let provider = "claude";
     let command_session_id = request.command_session_id.as_str();
     let payload_session_id = request.payload_session_id.as_str();
-    // A queued entry whose command session now names another pane cannot settle on its own pane.
     if queued
         && resolve_tmux_session_name(provider, command_session_id.trim()).as_deref() != Some(tmux)
     {
@@ -346,8 +324,6 @@ fn settle(tmux: &str, request: &DeferredAdoption, queued: bool) -> SettleOutcome
         refresh,
     ) {
         Ok(((adopted, skip), left)) => {
-            // An adopted source stays queued until its rotation settles and a recorded Pending until
-            // its transcript is verified, so later hooks wait behind it; a later queued session replaces it.
             let pending = adopted.is_none() && skip.is_none();
             let pending_record = pending
                 .then(|| crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(tmux))
@@ -360,10 +336,7 @@ fn settle(tmux: &str, request: &DeferredAdoption, queued: bool) -> SettleOutcome
                     )
                     .map(|seq| (channel, seq))
                 });
-            // An entry whose pane lost its channel mapping keeps its place until the next pass restores it.
             let no_channel = skip == Some(AdoptSkip::ChannelNotRestored);
-            // An unreadable log or pinned file, or a withheld Herdr pane, decided nothing, so the entry
-            // keeps its place and marks.
             let transient = matches!(
                 skip,
                 Some(
@@ -419,8 +392,6 @@ fn settle(tmux: &str, request: &DeferredAdoption, queued: bool) -> SettleOutcome
                 );
                 return SettleOutcome { http, queue };
             };
-            // The account follows the pane only from the session this hook moved it off; a hook that
-            // moved nothing carries it nowhere, whatever another launch left in the artifacts.
             let advanced = left.map_or(Ok(()), |from| {
                 let advance = crate::services::tmux_common::advance_claude_session_auth;
                 advance(&tmux_session_name, &from, payload_session_id)
@@ -432,8 +403,6 @@ fn settle(tmux: &str, request: &DeferredAdoption, queued: bool) -> SettleOutcome
                 )
             });
             match persisted {
-                // Only the in-memory binding moved here; the rotation ledger carries the rest,
-                // so the message must not read as end-to-end delivery.
                 Ok(true) => tracing::warn!(
                     provider,
                     command_session_id,
@@ -483,12 +452,10 @@ fn settle(tmux: &str, request: &DeferredAdoption, queued: bool) -> SettleOutcome
     }
 }
 
-/// Re-runs each pane's deferred adoptions in hook order with their original evidence.
 pub fn retry_deferred_claude_adoptions() {
     let panes: Vec<String> = deferred().keys().cloned().collect();
     for tmux in panes {
         with_tmux_source_authority(&tmux, |_| {
-            // B→C waits until A→B settles, or until a watcherless pane's selector followed B.
             while !claude_rotation_blocks_adoption(&tmux)
                 && let Some(request) = front(&tmux)
             {
@@ -503,8 +470,6 @@ pub fn retry_deferred_claude_adoptions() {
     }
 }
 
-/// Settles the entry behind a yielding front Pending; the Pending leaves the queue only when that
-/// entry settled durably, so a refused successor cannot take its recovery. `true` to poll on.
 fn replaced_by_next(tmux: &str) -> bool {
     let Some(yielded) = take_front(tmux) else {
         return false;
@@ -518,7 +483,6 @@ fn replaced_by_next(tmux: &str) -> bool {
         return true;
     }
     restore_front(tmux, yielded);
-    // A refused successor already left the queue, so the Pending yields to the one after it.
     settled.queue == QueueStep::Pop
 }
 

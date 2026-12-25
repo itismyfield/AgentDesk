@@ -88,7 +88,6 @@ pub fn sync(config: &Config) -> Result<(), String> {
             continue;
         };
         let previous = state.managed_allow.remove(&name).unwrap_or_default();
-        // Retain existing order, and never claim a matching rule the user already owned.
         allow.retain(|rule| {
             !rule
                 .as_str()
@@ -106,7 +105,6 @@ pub fn sync(config: &Config) -> Result<(), String> {
         }
     }
     state.managed_servers = desired.keys().cloned().collect();
-    // Preserve old and new ownership until both target files have been published.
     pending_state
         .managed_servers
         .extend(state.managed_servers.iter().cloned());

@@ -32,8 +32,6 @@ pub struct PersistSessionTranscript<'a> {
     pub assistant_message: &'a str,
     pub events: &'a [SessionTranscriptEvent],
     pub duration_ms: Option<i64>,
-    /// Unix timestamp (milliseconds) used to fence interactive turns against `/clear`.
-    /// `None` preserves persistence for callers that do not represent user turns.
     pub turn_started_at_millis: Option<i64>,
 }
 
@@ -47,10 +45,6 @@ pub fn discord_message_started_at_millis(message_id: Option<MessageId>) -> Optio
     message_id.map(|message_id| message_id.created_at().timestamp_millis())
 }
 
-/// #5707 phase 1 of a boundary write: open the transaction, take no lock yet.
-/// The transaction's `NOW()` — the value that becomes `cleared_at` — is already
-/// frozen here, which is why it can be earlier than a transcript this clear
-/// ends up covering.
 async fn begin_channel_clear_boundary_tx(pool: &PgPool) -> Result<Transaction<'_, Postgres>> {
     pool.begin()
         .await
@@ -75,13 +69,10 @@ struct PreparedSessionTranscript {
     assistant_message: String,
     events_json: String,
     duration_ms: Option<i64>,
-    /// False for a turn kept as evidence only, outside its channel's conversation context.
     channel_context: bool,
     record_ids: Vec<String>,
 }
 
-/// Fixed first observation bound to its exact channel; -1 permanently means failure.
-/// A fence captured for one channel must never authorize another channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelClearFence {
     channel_id: String,
@@ -132,8 +123,6 @@ async fn capture_channel_clear_fence(pool: Option<&PgPool>, channel_id: &str) ->
     }
 }
 
-/// DM / thread-creation fallback may have no thread, but exact channel ownership
-/// is always required; accepting NULL does not authorize a different channel.
 pub async fn routine_attempt_owns_turn_pg(
     pool: Option<&PgPool>,
     turn_id: &str,
@@ -319,8 +308,6 @@ async fn record_ticketless_usage(
     Ok(())
 }
 
-/// `channel_context` false stores the turn as completion evidence that its channel's
-/// recent-context and snapshot reads never return; a stored exclusion is never lifted.
 pub async fn persist_turn_db_in_context(
     pg_pool: Option<&PgPool>,
     entry: PersistSessionTranscript<'_>,
@@ -361,7 +348,6 @@ async fn persist_transcript(
         return Err(anyhow!("native transcript revision scope mismatch"));
     }
 
-    // Required proof never falls back to the legacy timestamp/fail-open path.
     if let TranscriptWriter::Ordinary(Some(captured)) = &writer {
         let Some(channel_id) = prepared.channel_id.as_deref() else {
             tracing::warn!(channel_id = %captured.channel_id, reason = "missing_channel", "transcript fence rejected");
@@ -683,8 +669,6 @@ pub struct MementoFeedbackTurnStat {
     pub covered_recall_count: i64,
 }
 
-/// Upsert a turn's memento feedback stats keyed by `turn_id`. Returns `Err`
-/// when no PG pool is available (the caller gates on `pg_pool.is_some()`).
 pub async fn record_memento_feedback_turn_stats(
     pg_pool: Option<&PgPool>,
     stat: &MementoFeedbackTurnStat,
@@ -1179,7 +1163,6 @@ mod tests {
     }
 }
 
-// Test-only PostgreSQL setup and assertions intentionally fail fast.
 #[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::expect_used)]
 pub mod clear_fence_pg_tests {
@@ -1339,7 +1322,6 @@ pub mod clear_fence_pg_tests {
     }
 
     #[cfg(test)]
-    /// `(clear_generation, cleared_through_id)` for a channel's boundary row.
     async fn boundary_markers(pool: &PgPool, channel_id: &str) -> (i64, i64) {
         sqlx::query_as::<_, (i64, i64)>(
             "SELECT clear_generation, cleared_through_id
@@ -1460,12 +1442,6 @@ pub mod clear_fence_pg_tests {
         db.drop().await;
     }
 
-    /// #5707 (F3): the reversal `created_at > cleared_at` cannot see.
-    ///
-    /// The clear freezes its `NOW()` first, a transcript commits on another
-    /// connection, and only then does the clear take the channel lock. The
-    /// first assertion pins that the timestamp axis alone would expose the row;
-    /// the second pins that the frontier marker covers it anyway.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn clear_that_locks_after_an_earlier_begin_still_hides_the_committed_pair_pg() {
         let (db, pool) = create_pool().await;
@@ -1483,8 +1459,6 @@ pub mod clear_fence_pg_tests {
             .await
             .expect("read the clear transaction timestamp"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
 
-        // Barrier: a turn that started after the seeded boundary commits while
-        // the clear is parked between its two phases.
         let stored = persist_turn_db(
             Some(&pool),
             entry(
@@ -1527,7 +1501,6 @@ pub mod clear_fence_pg_tests {
         db.drop().await;
     }
 
-    /// #5707 (F6): both markers move on every boundary write.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn boundary_markers_advance_on_every_clear_pg() {
         let (db, pool) = create_pool().await;
@@ -1592,7 +1565,6 @@ pub mod clear_fence_pg_tests {
         retired_boundary_pg_tests::advance_legacy_boundary(clear_tx, channel_id).await?;
         let (_, covered_id) = boundary_markers(&pool, channel_id).await;
         assert!(covered_id > 0);
-        // B resumes the production lock + INSERT path only after C commits.
         lock_channel_transcript_clear_fence(&mut writer_b, channel_id).await?;
         let mut b = entry("limit-B", channel_id, b_started.timestamp_millis());
         b.user_message = "B must survive";

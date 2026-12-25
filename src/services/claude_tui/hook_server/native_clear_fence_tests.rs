@@ -1,7 +1,6 @@
 use super::*;
 use crate::services::session_host;
 
-// Each fence test uses a scratch runtime root and only writes its fixture marker.
 #[cfg(test)]
 fn fence_envelope(
     tmux: &str,

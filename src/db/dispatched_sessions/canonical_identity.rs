@@ -52,7 +52,6 @@ const DISCORD_CHANNEL_KIND: &str = "discord_channel";
 const SCHEDULED_SNAPSHOT_KIND: &str = "scheduled_snapshot";
 const ADVISORY_LOCK_NAMESPACE: i32 = 4913;
 
-/// Test seam: the advisory-lock namespace the identity fence takes.
 #[cfg(any(test, feature = "test-support"))]
 pub const fn advisory_lock_namespace_for_test() -> i32 {
     ADVISORY_LOCK_NAMESPACE
@@ -253,9 +252,6 @@ pub async fn resolve_session_key_pg(
     resolve_session_key_with_identity_pg(pool, session_key, None, None).await
 }
 
-/// Resolve and lock an exact primary-or-alias locator inside the caller's
-/// mutation transaction. Returning the durable row id keeps the subsequent
-/// write pinned even if the primary locator changes after resolution.
 pub(crate) async fn resolve_session_id_for_mutation_pg(
     tx: &mut Transaction<'_, Postgres>,
     session_key: &str,
@@ -273,10 +269,6 @@ pub async fn upsert_legacy_hook_session_pg(
     upsert_hook_session_pg(pool, params, None, None).await
 }
 
-/// Resolve a runtime locator in compatibility order: exact current key, exact
-/// alias, then the supplied ordinary Discord identity. All evidence must
-/// converge on one durable row; precedence never permits conflicting evidence
-/// to select a destructive target.
 pub async fn resolve_session_key_with_identity_pg(
     pool: &PgPool,
     session_key: &str,
@@ -288,15 +280,12 @@ pub async fn resolve_session_key_with_identity_pg(
         .map(|row| row.map(|(_, key)| key))
 }
 
-/// Converge exact locators and the canonical tuple through locked operational
-/// promotion; a disconnected owner on another terminal yields to a lone operational row.
 pub async fn resolve_session_row_pg(
     pool: &PgPool,
     session_key: Option<&str>,
     provider: Option<&str>,
     identity: Option<CanonicalSessionIdentity<'_>>,
 ) -> Result<Option<(i64, String)>, HookSessionUpsertError> {
-    // Keep transactional resolver futures off callers' stacks.
     Box::pin(async move {
         if provider.is_none()
             || identity.is_none_or(|identity| identity.kind != SessionIdentityKind::DiscordChannel)
@@ -310,7 +299,6 @@ pub async fn resolve_session_row_pg(
                 .map_err(canonical_candidate_error)?
                 .is_none()
         {
-            // Reads without a promotion candidate must not block native row writers.
             let target =
                 read_resolved_row(&mut *tx, session_key, Some(provider), Some(identity)).await?;
             tx.commit().await.map_err(database_error)?;
@@ -516,7 +504,6 @@ async fn load_canonical_for_update(
                 "canonical and legacy rows lack a disconnected handoff to another terminal",
             ));
         }
-        // Release the old tuple before claiming it; both rows stay locked until commit.
         sqlx::query(
             "UPDATE sessions SET identity_kind = NULL, discord_token_hash = NULL WHERE id = $1",
         )

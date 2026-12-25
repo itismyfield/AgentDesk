@@ -1,6 +1,3 @@
-//! The requester's capabilities on this host: one 256-bit secret per asked request, kept in a
-//! private directory under the runtime root. A capability is never printed.
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -9,7 +6,6 @@ use sha2::{Digest, Sha256};
 
 use crate::services::discord::decisions::requester::well_formed;
 
-/// What one capability belongs to: the asking agent, its target channel id and the ask's key.
 pub(super) struct Scope {
     agent: String,
     channel: String,
@@ -17,7 +13,6 @@ pub(super) struct Scope {
 }
 
 impl Scope {
-    /// The scope an ask body names; its idempotency key is the ref when none is given.
     pub(super) fn of(body: &Value) -> Result<Self, String> {
         fn text(value: &Value) -> Option<&str> {
             value
@@ -30,7 +25,6 @@ impl Scope {
             value.map(str::to_string).ok_or_else(missing)
         }
         let key = text(&body["idempotency_key"]).or_else(|| text(&body["ref"]));
-        // The server reads the channel as a number, so one channel is one scope however spelled.
         let channel = match text(&body["target"]["channel_id"]) {
             Some(channel) => (channel.parse::<u64>())
                 .map_err(|_| "decision ask: target.channel_id must be a numeric channel id")?
@@ -45,7 +39,6 @@ impl Scope {
         })
     }
 
-    /// The file of this scope: hashed names, so no part of the body becomes a path.
     fn path(&self, root: &Path) -> PathBuf {
         let name = |parts: &[&str]| hex::encode(Sha256::digest(parts.join("\0").as_bytes()));
         root.join("decision-owner")
@@ -54,8 +47,6 @@ impl Scope {
     }
 }
 
-/// The capability of `scope`: the cached one when this ask was prepared before, otherwise a new
-/// one that is on disk, readable by this user only, before it is returned.
 pub(super) fn prepare(root: &Path, scope: &Scope) -> Result<String, String> {
     let fresh = hex::encode(rand::random::<[u8; 32]>());
     install(&scope.path(root), &fresh)
@@ -66,7 +57,6 @@ fn by_request(root: &Path, request_id: uuid::Uuid) -> PathBuf {
     root.join("decision-owner").join("requests").join(name)
 }
 
-/// Links the request the server answered to the capability it was asked under.
 pub(super) fn remember(
     root: &Path,
     (request_id, request_ref): (uuid::Uuid, &str),
@@ -109,7 +99,6 @@ pub(super) fn named(root: &Path, request: &str) -> Result<uuid::Uuid, String> {
     }
 }
 
-/// The capability this host asked `request_id` under; without one the request is not ours.
 pub(super) fn of_request(root: &Path, request_id: uuid::Uuid) -> Result<String, String> {
     let unknown = |_| "decision get: this host did not ask that request".to_string();
     let saved = std::fs::read_to_string(by_request(root, request_id)).map_err(unknown)?;
@@ -123,8 +112,6 @@ fn checked(saved: &str) -> Result<String, String> {
     }
 }
 
-/// Puts `capability` at `path` in a private directory unless a file is already there, and
-/// answers the capability the file holds. The file appears complete or not at all.
 fn install(path: &Path, capability: &str) -> Result<String, String> {
     let failed =
         |what: &str, error: std::io::Error| format!("decision owner cache: {what}: {error}");
@@ -133,8 +120,6 @@ fn install(path: &Path, capability: &str) -> Result<String, String> {
     for private_dir in [dir.parent().unwrap_or(dir), dir] {
         private(private_dir, 0o700).map_err(|error| failed("protect", error))?;
     }
-    // Written and synced under a name of its own, then installed without replacing: a file
-    // another asker installed first stays, and this draft is dropped.
     let mut draft =
         tempfile::NamedTempFile::new_in(dir).map_err(|error| failed("create", error))?;
     let written = draft
@@ -151,7 +136,6 @@ fn install(path: &Path, capability: &str) -> Result<String, String> {
     }
 }
 
-/// Restricts `path` to this user where the platform has modes.
 fn private(path: &Path, mode: u32) -> std::io::Result<()> {
     #[cfg(unix)]
     {

@@ -1,5 +1,3 @@
-//! Node-local execution, health, hooks and session control shared by all profiles.
-//! Configuration and orchestration administration is composed separately.
 use super::super::{
     ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver, calendar,
     channel_clear_api, cluster, decision_api, decision_inbox, decisions, dispatched_sessions,
@@ -284,7 +282,6 @@ fn user_session_routes() -> Router<DashboardState> {
         .route_layer(from_fn(seated))
 }
 
-/// Herdr hosting exists only on unix; elsewhere `/herdr/terminate` answers 404.
 fn herdr_routes() -> ApiRouter {
     let routes = Router::new();
     #[cfg(unix)]

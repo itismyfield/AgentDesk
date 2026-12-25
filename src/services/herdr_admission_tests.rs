@@ -1,6 +1,5 @@
 use super::*;
 
-// A seen stop file latches; resolved env opt-out stops even when the file is absent.
 #[test]
 fn herdr_admission_stop_file_latches_until_restart_and_any_env_value_but_on_stops() {
     let root = tempfile::tempdir().unwrap();
@@ -56,8 +55,6 @@ fn herdr_admission_stop_file_latches_until_restart_and_any_env_value_but_on_stop
     }
 }
 
-// A stop file that cannot be checked stops only that call. ENOTDIR is how unix reports a file
-// standing where the herdr directory goes; Windows reports it as NotFound.
 #[cfg(unix)]
 #[test]
 fn herdr_admission_failed_stop_file_check_stops_only_that_call() {

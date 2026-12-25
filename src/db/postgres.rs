@@ -39,31 +39,8 @@ const STARTUP_INITIALIZATION_LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(1
 const STARTUP_INITIALIZATION_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 const STARTUP_INITIALIZATION_LOCK_LOG_INTERVAL: Duration = Duration::from_secs(5);
 
-/// #3651: minimum interval between "yielding under pool pressure" log lines in
-/// a single background loop. The predicate is stateless, so each loop holds its
-/// own `Instant` and consults this to avoid log spam during sustained pressure.
 pub const BACKPRESSURE_LOG_THROTTLE: Duration = Duration::from_secs(30);
 
-/// #3651: backpressure predicate for background chore loops.
-///
-/// Returns `true` when the live in-flight connection count has reached the
-/// background budget (`max_connections - foreground_reserve`), meaning a
-/// background DB operation right now would risk dipping into the slots reserved
-/// for foreground turn ingestion. Background loops call this immediately before
-/// their DB work and, when it returns `true`, yield the current tick (skip +
-/// retry next tick / via adaptive backoff) so foreground acquire() is very
-/// likely to find headroom. Best-effort, **not** a hard guarantee: this is an
-/// advisory momentary snapshot, not a semaphore-backed reservation, and it
-/// gates only the highest-frequency background chore loops. Under churn several
-/// background loops may pass the check and transiently dip into the reserved
-/// band; that self-heals on the next tick once in_flight falls below the
-/// budget. Foreground-visible delivery paths (e.g. the message outbox drain)
-/// must NOT call this — they are never backpressured.
-///
-/// `size()`/`num_idle()` are momentary sqlx counter snapshots and may be
-/// slightly inconsistent under churn; a one-connection error at the `>=`
-/// boundary is harmless because a false-positive yield self-heals on the next
-/// tick once `in_flight < budget` again.
 pub fn background_should_yield(pool: &PgPool) -> bool {
     let snapshot = pressure_snapshot(pool);
     let yielding = snapshot.should_yield();
@@ -73,11 +50,6 @@ pub fn background_should_yield(pool: &PgPool) -> bool {
     yielding
 }
 
-/// #3651: clamp a configured `foreground_reserve` so the background budget
-/// (`pool_max - reserve`) is always at least 1. A reserve `>= pool_max` (e.g.
-/// the default 6 against a small `pool_max: 4`) would leave a zero budget and
-/// make every background tick yield forever — a backward-compat regression for
-/// pre-existing small-pool configs. Pure / unit-testable.
 fn clamp_foreground_reserve(requested: u32, pool_max: u32) -> u32 {
     requested.min(pool_max.max(1).saturating_sub(1))
 }
@@ -94,7 +66,6 @@ struct PoolConnectSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PgConnectFailureKind {
     PoolTimedOut,
-    /// The database carries migrations newer than this binary embeds; retrying cannot help.
     SchemaAhead,
     Other,
 }
@@ -231,7 +202,6 @@ fn pool_options(settings: PoolConnectSettings) -> PgPoolOptions {
         .idle_timeout(settings.idle_timeout)
         .max_lifetime(settings.max_lifetime)
         .test_before_acquire(settings.test_before_acquire)
-        // Emitted only when a subscriber enables it: the intake timing layer, under an intake trace.
         .acquire_time_level(log::LevelFilter::Debug);
     with_return_cleanup(options, RETURN_CLEANUP_BUDGET)
 }
@@ -289,28 +259,11 @@ pub async fn connect(config: &Config) -> Result<Option<PgPool>, String> {
     let pool =
         connect_with_settings(config, runtime_pool_settings(config), "connect postgres").await?;
     if pool.is_some() {
-        // #3651: install the foreground reservation for the runtime pool. Only
-        // the runtime pool participates in background backpressure; the startup
-        // warmup pool (`connect_for_startup`) deliberately leaves the reserve at
-        // 0 so boot-time background work is never throttled before the runtime
-        // pool exists.
-        //
-        // Clamp the reserve so the background budget (`max - reserve`) is always
-        // >= 1. A configured `foreground_reserve >= pool_max` (e.g. the default
-        // 6 with a small `pool_max: 4`) would otherwise make the budget 0 and
-        // yield every background tick forever — a regression for pre-existing
-        // small-pool configs. We keep at least one background slot.
         install_foreground_reserve(config);
     }
     Ok(pool)
 }
 
-/// Build the eager pool used by dcserver migration and startup initialization.
-///
-/// The connection established here is retained and used for real bootstrap DB
-/// work. Its 10-second acquire deadline tolerates slow TCP/TLS/auth handshakes;
-/// the separate long-lived runtime pool is built only after initialization and
-/// retains the normal 10-second acquire timeout.
 pub async fn connect_for_bootstrap(config: &Config) -> Result<Option<PgPool>, PgConnectFailure> {
     connect_with_settings_typed(
         config,
@@ -320,8 +273,6 @@ pub async fn connect_for_bootstrap(config: &Config) -> Result<Option<PgPool>, Pg
     .await
 }
 
-/// Activate the eager long-lived runtime pool after bootstrap initialization.
-/// This stays typed so `PoolTimedOut` classification reaches bootstrap logs.
 pub async fn connect_runtime_after_bootstrap(
     config: &Config,
 ) -> Result<Option<PgPool>, PgConnectFailure> {
@@ -542,13 +493,6 @@ pub async fn applied_migration_checksum_mismatch_details(
     .await
     .map_err(|error| format!("query _sqlx_migrations checksums: {error}"))?;
 
-    // sqlx Migrator yields both ReversibleUp and ReversibleDown entries for the
-    // same version. The applied checksum stored in `_sqlx_migrations` is the Up
-    // checksum (sqlx::run_direct skips Down migrations when applying), so the
-    // expected map must mirror that — collecting all entries collapses Up/Down
-    // for the same version and a Down checksum can shadow the Up, producing a
-    // false-positive drift signal. Mirror sqlx's own `is_down_migration()`
-    // filter from `Migrator::run_direct`.
     let resolved_checksums = POSTGRES_MIGRATOR
         .iter()
         .filter(|migration| !migration.migration_type.is_down_migration())
@@ -604,10 +548,6 @@ fn database_url_override() -> Option<String> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-/// Read the shared PG fixture base; required PG lanes must not silently turn
-/// a missing base into a soft-skip. Every fixture that creates a database must
-/// use this authority; callers that can skip return `None`, while required
-/// lanes still get the hard failure below when `AGENTDESK_REQUIRE_PG=1`.
 pub fn postgres_test_database_url_base() -> Option<String> {
     let override_value = FIXTURE_BASE_OVERRIDE.with(|slot| slot.borrow().clone());
     let base = override_value.unwrap_or_else(|| {
@@ -655,47 +595,19 @@ thread_local! {
     static FIXTURE_BASE_OVERRIDE: std::cell::RefCell<Option<Option<String>>> =
         const { std::cell::RefCell::new(None) };
 
-    /// How many `PostgresTestLifecycleGuard`s this thread currently holds.
-    ///
-    /// The harness has exactly two process-global test mutexes that a `_pg`
-    /// test routinely wants at the same time: `config::shared_test_env_lock`
-    /// (E) and `POSTGRES_TEST_LIFECYCLE_LOCK` (P). **The canonical hierarchy is
-    /// `E -> P`** — the majority of `_pg` tests already take the env lock first
-    /// and only then build their database. A test that reverses it closes an
-    /// ABBA cycle with any concurrently in-flight `E -> P` test, and because
-    /// both are `std::sync::Mutex` the process parks in `__psynch_mutexwait`
-    /// forever with no timeout, no deadlock detection, and no frame naming
-    /// either offender. That is how a full `cargo test --lib` run stopped dead
-    /// at test 4176 with fourteen threads stranded.
-    ///
-    /// This counter is the P half of the tripwire that replaces that silence:
-    /// `config::shared_test_env_lock` reads it and panics — naming the test
-    /// thread — the moment a P holder reaches for E. See
-    /// `test_lifecycle_lock_held` /
-    /// `assert_test_lifecycle_lock_not_held_before_env_lock` below.
     static PG_LIFECYCLE_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Whether this thread currently holds `POSTGRES_TEST_LIFECYCLE_LOCK` (P).
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_lifecycle_lock_held() -> bool {
     PG_LIFECYCLE_HELD.with(|depth| depth.get() > 0)
 }
 
-/// Panic if this thread is about to take E while already holding P.
-///
-/// Called from `config::shared_test_env_lock`, so it covers both the canonical
-/// `test_env_lock::acquire_shared_test_env_lock` path and the direct
-/// `shared_test_env_lock().lock()` sites. It fires *before* the blocking
-/// `lock()`, which is what converts a silent, unattributable hang into a red
-/// test that names itself.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn assert_test_lifecycle_lock_not_held_before_env_lock() {
     if !test_lifecycle_lock_held() {
         return;
     }
-    // libtest names each test thread after the test it runs, so this is the
-    // offending test's own name in every normal `cargo test` invocation.
     let offender = std::thread::current()
         .name()
         .unwrap_or("<unnamed test thread>")
@@ -799,9 +711,6 @@ pub struct PostgresTestLifecycleGuard {
     _guard: std::sync::MutexGuard<'static, ()>,
 }
 
-/// Keeps `PG_LIFECYCLE_HELD` in step with real ownership so the E-after-P
-/// tripwire cannot go stale. The counter is decremented here and the inner
-/// `MutexGuard` releases P immediately afterwards, both on this thread.
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for PostgresTestLifecycleGuard {
     fn drop(&mut self) {
@@ -847,11 +756,6 @@ where
 }
 
 #[cfg(any(test, feature = "test-support"))]
-/// Escalate failed shared PostgreSQL test-helper results in PG-backed CI lanes.
-/// Direct SQLx connections are outside this funnel and remain hard-fail-only.
-/// The six public shared-helper entrypoints call this exactly once at their
-/// final `Result` boundary; inner operations stay return-based so cleanup can
-/// finish before a required-lane panic.
 fn require_pg_guard<T>(result: Result<T, String>) -> Result<T, String> {
     match result {
         Ok(value) => Ok(value),
@@ -924,9 +828,6 @@ pub async fn connect_test_pool_with_max_connections(
 
 #[cfg(any(test, feature = "test-support"))]
 pub async fn connect_test_pool(database_url: &str, label: &str) -> Result<PgPool, String> {
-    // Test helpers frequently create many isolated pools in parallel on CI.
-    // Keep the default test pool lean so PG-backed route tests do not exhaust
-    // the shared runner database just by setting up fixtures.
     require_pg_guard(
         connect_test_pool_with_max_connections_inner(
             database_url,
@@ -1005,9 +906,6 @@ async fn drop_owned_test_database_with_options(
             "{label} unsafe postgres test database name {database_name}"
         ));
     }
-    // Every caller is inside the setup-lock critical section (directly or via
-    // the wrapper), so this take/restore reservation window is serialized with
-    // all test-database create/drop helpers.
     let Some(ownership) = take_test_database_ownership(database_options, database_name) else {
         tracing::debug!(
             label,
@@ -1066,13 +964,6 @@ async fn best_effort_drop_owned_test_database_for_database_options(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-/// Migration setup does not hold `POSTGRES_TEST_SETUP_LOCK`; acquire it here
-/// before the owned DROP. The create close-failure path calls the unlocked
-/// helper while it already holds that lock, and public `drop_test_database`
-/// does too; neither path may re-enter this wrapper.
-// SAFETY (await_holding_lock): `lock_test_setup()` is a test-only
-// serialization mutex; only this PostgreSQL test-helper family contends for it,
-// so holding it across the cleanup await cannot block live application code.
 #[allow(clippy::await_holding_lock)]
 async fn best_effort_drop_owned_test_database_with_setup_lock(
     database_options: PgConnectOptions,
@@ -1083,8 +974,6 @@ async fn best_effort_drop_owned_test_database_with_setup_lock(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-/// Close a failed migration pool and best-effort drop only a database whose
-/// successful CREATE left an ownership token in this test process.
 async fn best_effort_cleanup_after_migration_failure(
     pool: PgPool,
     database_options: PgConnectOptions,
@@ -1194,8 +1083,6 @@ async fn connect_test_pool_and_migrate_config_inner(
 }
 
 #[cfg(test)]
-/// `database.enabled = false` intentionally returns `Ok(None)` before any
-/// PostgreSQL connection attempt, even when `AGENTDESK_REQUIRE_PG=1`.
 pub(crate) async fn connect_test_pool_and_migrate_config(
     config: &Config,
     label: &str,
@@ -1204,9 +1091,6 @@ pub(crate) async fn connect_test_pool_and_migrate_config(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-/// The primitive intentionally does not acquire `POSTGRES_TEST_SETUP_LOCK`:
-/// create's close-failure path calls it while that lock is held. Callers
-/// outside that critical section must use the setup-lock wrapper above.
 async fn drop_test_database_with_options(
     admin_options: PgConnectOptions,
     database_name: &str,
@@ -1280,9 +1164,6 @@ async fn drop_test_database_with_options(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-// SAFETY (await_holding_lock): same serialization rationale as
-// `create_test_database` — `lock_test_setup()` is held across the teardown
-// awaits to keep concurrent PG test DB drops from racing. Test-only.
 #[allow(clippy::await_holding_lock)]
 pub async fn drop_test_database(
     admin_url: &str,
@@ -1291,8 +1172,6 @@ pub async fn drop_test_database(
 ) -> Result<(), String> {
     let _guard = lock_test_setup();
     let admin_options = parse_test_postgres_options(admin_url, &format!("{label} admin"))?;
-    // The token's admin URL remains authoritative inside the owned helper:
-    // callers cannot redirect cleanup to a database they did not create.
     drop_owned_test_database_with_options(&admin_options, database_name, label).await
 }
 

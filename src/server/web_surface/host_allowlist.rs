@@ -1,7 +1,3 @@
-//! Hosts this server answers to, built without operator input: loopback, this
-//! machine's names and interface IPs, configured cluster origins, and the
-//! Tailscale MagicDNS name when the `tailscale` CLI can report it.
-
 use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, RwLock};
@@ -12,7 +8,6 @@ use crate::config::Config;
 const IP_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const TAILSCALE_REQUERY_INTERVAL: Duration = Duration::from_secs(60);
 const TAILSCALE_TIMEOUT: Duration = Duration::from_secs(3);
-// launchd and systemd PATHs often miss the CLI, so the usual install paths follow.
 const TAILSCALE_CLI: &[&str] = &[
     "tailscale",
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
@@ -23,7 +18,6 @@ const TAILSCALE_CLI: &[&str] = &[
 
 pub(crate) struct HostAllowlist {
     names: RwLock<HashSet<String>>,
-    // First label of `<label>.<tailnet>.ts.net` when the CLI cannot be queried.
     ts_net_label: Option<String>,
     configured_ips: HashSet<IpAddr>,
     local_ips: RwLock<HashSet<IpAddr>>,
@@ -81,7 +75,6 @@ impl HostAllowlist {
         })
     }
 
-    /// `host` is a Host header value or URI authority (`name[:port]`, `[v6][:port]`).
     pub(crate) fn host_allowed(self: &Arc<Self>, host: &str) -> bool {
         let Some((name, _)) = split_authority(host) else {
             return false;
@@ -97,8 +90,6 @@ impl HostAllowlist {
             .is_some_and(|(name, _)| name.ends_with(".ts.net") && self.names_contains(&name))
     }
 
-    /// Same origin as the validated Host, or an exact allowlisted origin host. The
-    /// `*.ts.net` fallback is not used here: it only guards Host against rebinding.
     pub(crate) fn origin_allowed(self: &Arc<Self>, origin: &str, host: Option<&str>) -> bool {
         let Ok(url) = url::Url::parse(origin) else {
             return false;
@@ -158,7 +149,6 @@ impl HostAllowlist {
         if ip.is_loopback() || self.configured_ips.contains(&ip) || self.has_local_ip(ip) {
             return true;
         }
-        // An address can appear after boot (VPN, DHCP); re-read interfaces on a miss.
         let refresh = self.discover
             && self.ips_refresh_due.lock().is_ok_and(|mut at| {
                 let now = Instant::now();
@@ -181,7 +171,6 @@ impl HostAllowlist {
             .unwrap_or(false)
     }
 
-    /// Best effort and rate limited; a later request sees the learned name.
     fn query_tailscale(self: &Arc<Self>) {
         if !self.discover {
             return;
@@ -378,7 +367,6 @@ pub(crate) fn configured_hosts(config: &Config) -> (Vec<String>, HashSet<IpAddr>
     (names, ips)
 }
 
-/// `(name, port)` with the name lowercased and any trailing dot removed.
 fn split_authority(value: &str) -> Option<(String, Option<u16>)> {
     let authority: axum::http::uri::Authority = value.trim().parse().ok()?;
     if authority.as_str().contains('@') {
@@ -420,7 +408,6 @@ fn normalize_name(name: &str) -> String {
     name.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
-// Tailscale derives the default machine name this way from the OS hostname.
 fn magicdns_label(label: &str) -> String {
     label
         .chars()

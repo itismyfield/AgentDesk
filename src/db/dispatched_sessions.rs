@@ -78,12 +78,6 @@ pub async fn load_session_rebind_context_pg(
     ))
 }
 
-/// #4790 `/resume` auto-select guard: every provider session id that is
-/// *currently bound* to some channel's session row. The auto-select path must
-/// never adopt a transcript that another live channel is actively using —
-/// doing so would repoint two channels at one session id and thrash their
-/// bindings (the #2843 live-binding hazard). A rotated/superseded prior session
-/// is not in this set (its row was overwritten), so it stays selectable.
 pub async fn load_live_bound_session_ids_pg(
     pool: &PgPool,
 ) -> Result<std::collections::HashSet<String>, String> {
@@ -271,8 +265,6 @@ pub mod selector_cleanup_tests {
         .expect("upsert selector session"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
     }
 
-    // Session-authority tests backed by PostgreSQL; native non-PG runs leave them out because
-    // their bodies reach a PG fixture.
     #[cfg(test)]
     mod session_authority_pg_tests {
         use super::super::{
@@ -765,7 +757,6 @@ pub async fn load_agent_status_payload_pg(
     }))
 }
 
-/// `None` when the row is absent or the timestamp cannot be decoded.
 pub async fn session_last_seen_unix_nanos_pg(pool: &PgPool, session_key: &str) -> Option<i64> {
     let resolved_session_key = resolve_session_locator_pg(pool, session_key, "last-seen session")
         .await
@@ -828,18 +819,9 @@ pub struct HookSessionUpsert<'a> {
     pub status: &'a str,
     pub session_info: Option<&'a str>,
     pub model: Option<&'a str>,
-    /// `None` means "metadata-only hook (e.g. provider session id save) —
-    /// do not touch `sessions.tokens` or `sessions.tokens_updated_at`".
-    /// `Some` means "authoritative turn-end snapshot — overwrite both".
-    /// Avoids the prior `i64` design where `0` meant both "no data" and
-    /// "really zero" and silently zeroed out real values.
     pub tokens: Option<i64>,
     pub cwd: Option<&'a str>,
     pub thread_channel_id: Option<&'a str>,
-    /// #3207 (part 2) P0: the unique Discord channel the turn runs in (thread id
-    /// for threads, channel id for ordinary channels). Persisted so worktree
-    /// reuse can require an exact channel match and never cross two channels
-    /// whose names collide onto the same `session_key`.
     pub channel_id: Option<&'a str>,
     pub claude_session_id: Option<&'a str>,
     pub raw_provider_session_id: Option<&'a str>,
@@ -852,15 +834,6 @@ pub struct DeleteSessionResult {
     pub deleted: u64,
 }
 
-/// Upsert a hook session row.
-///
-/// #2045 Finding 7 (P2): the helper now returns whether the row was inserted
-/// (`Ok(true)`) or already existed (`Ok(false)`). The previous design relied
-/// on a separate `session_exists_pg` SELECT in the caller to decide between
-/// `dispatched_session_new` and `dispatched_session_update` WS broadcasts,
-/// which races with concurrent hook calls on the same `session_key`. The new
-/// signature decides inside the same INSERT statement via `xmax = 0` so the
-/// caller can emit the correct WS event even under cluster hand-off.
 pub async fn upsert_hook_session_pg(
     pool: &PgPool,
     params: HookSessionUpsert<'_>,
@@ -871,7 +844,6 @@ pub async fn upsert_hook_session_pg(
         .map_err(|error| format!("upsert postgres session: {error:?}"))
 }
 
-/// Applies an explicit delete after the service judged markers outside the row lock.
 pub async fn apply_session_delete_pg(
     pool: &PgPool,
     session_key: &str,
@@ -974,8 +946,6 @@ pub async fn mark_raw_provider_transcript_growth_if_observed_pg(
     .map_err(|error| format!("{error}"))
 }
 
-/// Clears a stale selector from Legacy rows only; a hosted row or a Herdr-configured
-/// channel's row keeps its selectors and transcript watermark.
 pub async fn clear_stale_session_id_pg(pool: &PgPool, session_id: &str) -> Result<u64, String> {
     sqlx::query(
         "UPDATE sessions

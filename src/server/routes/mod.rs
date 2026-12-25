@@ -33,6 +33,9 @@ pub(super) mod etag;
 mod execution_requirements;
 pub mod github;
 pub mod health_api;
+#[cfg(unix)]
+#[cfg(unix)]
+mod herdr_terminate;
 mod imessage_input_notice;
 #[cfg(all(test, unix))]
 mod imessage_input_notice_tests;
@@ -63,10 +66,6 @@ pub mod stats;
 mod telemetry_latency;
 mod user_session;
 mod users;
-// Herdr hosting exists only on unix; elsewhere the route is absent.
-#[cfg(unix)]
-#[cfg(unix)]
-mod herdr_terminate;
 
 use axum::{
     RequestPartsExt, Router,
@@ -82,12 +81,6 @@ use crate::services::discord::health::HealthRegistry;
 use crate::utils::loopback_url::is_loopback_host;
 use adk_runtime::services::transcript_view::LiveTranscriptView;
 
-/// Shared application state passed to all route handlers.
-///
-/// Defined in `crate::app_state` (a crate-root module below both `server` and
-/// `services`) and bound here to the server's runtime registry, so every route
-/// shares one concrete state while service-layer handlers reference it without
-/// a service→server backflow (#3037).
 pub type AppState = crate::app_state::AppState<HealthRegistry>;
 
 impl agents::LiveTurns for HealthRegistry {
@@ -105,24 +98,10 @@ pub(crate) type ApiRouter = Router<AppState>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindSecurityDecision {
-    /// Bind to the requested host unchanged — it is either loopback, a token is
-    /// configured, or the operator explicitly opted into insecure LAN exposure.
     BindRequested,
-    /// Requested host is non-loopback AND no auth token is configured AND the
-    /// operator did not opt in: downgrade the bind to loopback so the
-    /// unauthenticated control-plane stays off the LAN. The server still boots
-    /// and serves locally — this is graceful degradation, not a hard stop.
     ForcedLoopback { requested_host: String },
 }
 
-/// Resolves the host the HTTP control-plane should actually bind to, applying
-/// the #3870 fail-closed guard. Returns `(effective_host, decision)`.
-///
-/// Force-loopback fires only for the precise dangerous combination
-/// `non-loopback host + auth_token unset + no opt-in`. Loopback hosts, any
-/// configured `auth_token`, or `allow_insecure_nonloopback_bind = true` all
-/// bind the requested host unchanged. Pure + side-effect free so the startup
-/// path can log/act on the decision and tests can assert it directly.
 pub fn resolve_secure_bind_host(config: &crate::config::Config) -> (String, BindSecurityDecision) {
     let token_set = config
         .server
@@ -151,12 +130,6 @@ pub fn resolve_secure_bind_host(config: &crate::config::Config) -> (String, Bind
 
 #[cfg(test)]
 mod bind_security_tests {
-    //! #3870 — startup must fail closed (force-loopback) for the precise
-    //! combination of a non-loopback bind host with no `server.auth_token`,
-    //! and must NOT downgrade loopback hosts or hosts that have a token (or an
-    //! explicit insecure opt-in). Acceptance criterion: the guard fires for
-    //! `(non-loopback host, auth_token = None)` and does NOT fire for loopback
-    //! or for `non-loopback + token-set`.
     use super::*;
 
     fn config_with(host: &str, token: Option<&str>, allow_insecure: bool) -> crate::config::Config {
@@ -170,7 +143,6 @@ mod bind_security_tests {
 
     #[test]
     fn nonloopback_without_token_is_forced_to_loopback() {
-        // The dangerous combination — the guard MUST fire.
         for host in ["0.0.0.0", "::", "192.168.1.10"] {
             let config = config_with(host, None, false);
             let (effective, decision) = resolve_secure_bind_host(&config);
@@ -190,8 +162,6 @@ mod bind_security_tests {
 
     #[test]
     fn empty_token_string_counts_as_unset_and_forces_loopback() {
-        // `auth_token: ""`/whitespace must NOT count as configured (mirrors the
-        // audit's empty-string handling) — still the dangerous combination.
         let config = config_with("0.0.0.0", Some("   "), false);
         let (effective, decision) = resolve_secure_bind_host(&config);
         assert_eq!(
@@ -205,10 +175,6 @@ mod bind_security_tests {
 
     #[test]
     fn loopback_notation_edges_are_not_force_downgraded() {
-        // Codex review (#3870): non-`is_loopback()` loopback notations must not
-        // over-fire the guard onto an already-loopback config (no token set).
-        // `localhost.` (trailing-dot FQDN) and IPv4-mapped IPv6 loopback both
-        // resolve to loopback and must bind unchanged.
         for host in [
             "localhost.",
             "LocalHost.",
@@ -228,7 +194,6 @@ mod bind_security_tests {
 
     #[test]
     fn nonloopback_with_token_binds_requested_host() {
-        // A configured token closes the fail-open, so LAN exposure is allowed.
         let config = config_with("0.0.0.0", Some("s3cret"), false);
         let (effective, decision) = resolve_secure_bind_host(&config);
         assert_eq!(decision, BindSecurityDecision::BindRequested);
@@ -240,7 +205,6 @@ mod bind_security_tests {
 
     #[test]
     fn explicit_insecure_optin_binds_requested_host() {
-        // Escape hatch: operator knowingly exposes a token-less control-plane.
         let config = config_with("0.0.0.0", None, true);
         let (effective, decision) = resolve_secure_bind_host(&config);
         assert_eq!(decision, BindSecurityDecision::BindRequested);
@@ -327,7 +291,6 @@ pub(super) fn public_api_domain(router: ApiRouter) -> ApiRouter {
 
 pub(super) fn protected_api_domain(router: ApiRouter, state: AppState) -> ApiRouter {
     router
-        // Authentication must not wrap the fallback of merged routers.
         .route_layer(axum::middleware::from_fn_with_state(
             state,
             auth::auth_middleware,

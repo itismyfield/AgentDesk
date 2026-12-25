@@ -173,9 +173,6 @@ pub async fn enqueue_lifecycle_notification_before(
     content: &str,
     deadline: Option<std::time::Instant>,
 ) -> bool {
-    // PG outbox rows are authoritative whenever a pool is configured. The
-    // release worker drains PG only in that mode, so writing a "fallback"
-    // lifecycle row to SQLite would create an undeliverable ghost message.
     let Some(pool) = pg_pool else {
         return false;
     };
@@ -279,10 +276,6 @@ pub async fn enqueue_outbox_pg_returning_id(
     enqueue_outbox_pg_returning_id_with_ttl(pool, message, LIFECYCLE_NOTIFY_DEDUPE_TTL_SECS).await
 }
 
-/// Variant of [`enqueue_outbox_pg_returning_id`] that lets the caller pick the
-/// dedupe TTL (in seconds). Use when the default 5-minute window is too short
-/// for the firing cadence (e.g. periodic GitHub sync alerts that fire every
-/// 20 minutes and should not spam the channel every cycle).
 pub async fn enqueue_outbox_pg_returning_id_with_ttl(
     pool: &PgPool,
     message: OutboxMessage<'_>,
@@ -293,7 +286,6 @@ pub async fn enqueue_outbox_pg_returning_id_with_ttl(
         .map(fold_outbox_outcome_to_legacy_id)
 }
 
-/// Enqueue an event whose dedupe identity must survive indefinitely.
 pub async fn enqueue_outbox_pg_returning_id_with_persistent_dedupe(
     pool: &PgPool,
     message: OutboxMessage<'_>,
@@ -305,11 +297,6 @@ pub async fn enqueue_outbox_pg_returning_id_with_persistent_dedupe(
     Ok(id)
 }
 
-/// Transaction-scoped variant of the persistent handoff helper.
-///
-/// Callers use this when the outbox reservation and their own state transition
-/// must commit atomically. Keeping the same dedupe identity as the pool helper
-/// makes crash recovery and competing workers converge on one durable row.
 pub async fn enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     message: OutboxMessage<'_>,
@@ -521,8 +508,6 @@ pub async fn enqueue_outbox_pg_with_ttl_origin(
     }
 }
 
-/// Validated deduplicating insert for callers that must atomically commit an
-/// outbox obligation with another PostgreSQL state transition.
 pub async fn enqueue_outbox_pg_on_tx_with_ttl(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     message: OutboxMessage<'_>,
@@ -601,7 +586,6 @@ async fn enqueue_outbox_pg_on_tx_with_ttl_origin(
     Ok(id)
 }
 
-/// Variant of [`enqueue_outbox_pg`] that lets the caller pick the dedupe TTL.
 pub async fn enqueue_outbox_pg_with_ttl(
     pool: &PgPool,
     message: OutboxMessage<'_>,
@@ -614,7 +598,6 @@ pub async fn enqueue_outbox_pg_with_ttl(
     )
 }
 
-/// Prune terminal outbox history and expired worker-invisible staging rows.
 pub async fn gc_stale_outbox_rows(pool: &PgPool) -> Result<(u64, u64, u64), sqlx::Error> {
     let held = sqlx::query(
         "DELETE FROM message_outbox
@@ -625,7 +608,6 @@ pub async fn gc_stale_outbox_rows(pool: &PgPool) -> Result<(u64, u64, u64), sqlx
     .execute(pool)
     .await?
     .rows_affected();
-    // A routing notice row stays the historical identity of its owner generation.
     let failed = "DELETE FROM message_outbox m
           WHERE m.status IN ('failed', 'cancelled')
             AND m.created_at < NOW() - INTERVAL '7 days'
@@ -653,9 +635,6 @@ pub async fn enqueue_outbox_pg(
         .is_some())
 }
 
-// PG outbox rows are authoritative for the release runtime. Without a PG pool,
-// callers should choose a visible direct-send fallback instead of staging an
-// undrained legacy row.
 pub async fn enqueue_outbox_best_effort(
     pg_pool: Option<&PgPool>,
     message: OutboxMessage<'_>,
@@ -675,7 +654,6 @@ pub async fn enqueue_outbox_best_effort(
     })
 }
 
-/// Validated no-dedupe insert for callers already holding a PostgreSQL transaction.
 pub async fn enqueue_outbox_pg_on_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     message: OutboxMessage<'_>,

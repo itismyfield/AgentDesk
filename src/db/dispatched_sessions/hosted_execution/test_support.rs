@@ -1,5 +1,3 @@
-//! Hosted execution rows the upper-crate tests build and compare against.
-
 use serde_json::{Value, json};
 
 use super::*;

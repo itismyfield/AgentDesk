@@ -1,4 +1,3 @@
-//! Trust only the exact managed cwd for this invocation, without persisting user config.
 use std::path::Path;
 
 pub(super) fn override_for(root: &Path, cwd: &Path) -> Option<String> {
@@ -17,7 +16,6 @@ pub(super) fn override_for(root: &Path, cwd: &Path) -> Option<String> {
                 && cwd.starts_with(tree)
                 && tree.canonicalize().is_ok_and(|resolved| resolved == *tree)
         })?;
-    // An inherited repository outside the managed tree must not acquire trust through its child.
     if cwd
         .ancestors()
         .find(|dir| dir.join(".git").exists())
@@ -25,7 +23,6 @@ pub(super) fn override_for(root: &Path, cwd: &Path) -> Option<String> {
     {
         return None;
     }
-    // The JSON-quoted key also needs DEL escaped for TOML.
     let key = serde_json::to_string(cwd.to_str()?)
         .ok()?
         .replace('\u{7f}', "\\u007f");

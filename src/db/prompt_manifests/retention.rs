@@ -7,20 +7,11 @@ use sqlx::PgPool;
 
 use crate::config::PromptManifestRetentionConfig;
 
-/// Process-wide retention config snapshot used at write time. Set by bootstrap
-/// (`crate::bootstrap`) to mirror `Config::prompt_manifest_retention`.
-/// `save_prompt_manifest_pg` reads this and applies per-layer byte caps so
-/// every persistence call site benefits without threading the config through
-/// every caller. When unset (e.g. tests), no global cap is applied — but
-/// caller-supplied `from_content_with_retention` still works.
 static PROMPT_MANIFEST_RETENTION_CONFIG: OnceLock<PromptManifestRetentionConfig> = OnceLock::new();
 
 pub const PROMPT_MANIFEST_RETENTION_CONFIG_APPLIED_AT: &str = "boot";
 pub const PROMPT_MANIFEST_RETENTION_CONFIG_SOURCE: &str = "agentdesk.yaml boot snapshot";
 
-/// Install the process-wide retention config snapshot. Called once from
-/// `crate::bootstrap` after `Config` is parsed. Subsequent calls are ignored
-/// (the OnceLock is set-once); restart is required to change retention bounds.
 pub fn install_retention_config(config: PromptManifestRetentionConfig) {
     let _ = PROMPT_MANIFEST_RETENTION_CONFIG.set(config);
 }
@@ -29,15 +20,12 @@ pub(super) fn current_retention_config() -> Option<&'static PromptManifestRetent
     PROMPT_MANIFEST_RETENTION_CONFIG.get()
 }
 
-/// Outcome of a single retention pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptManifestRetentionReport {
     pub dry_run: bool,
-    /// Rows whose `full_content` was set to NULL (or would be, in dry-run).
     pub trimmed_full_content: i64,
     #[serde(default)]
     pub deleted_manifests: i64,
-    /// Cutoff used for trimming.
     pub horizon_at: Option<DateTime<Utc>>,
 }
 

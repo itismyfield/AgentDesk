@@ -1,5 +1,3 @@
-//! Resolves an earlier input's hold under the composer lock, right before the next first key.
-//! Only an exact transcript record after the stored offset proves delivery.
 use super::hold_record::{self, Held, HoldRecord, SendOutcome};
 use crate::services::agent_protocol::claude_record::ClaudeRecord;
 use crate::services::claude_tui::busy_inject::{Screen, question_answer};
@@ -19,7 +17,6 @@ pub(crate) trait Ports {
     fn notice(&self, hold_id: &str) -> Result<i64, String>;
 }
 
-/// The execution gate, its pane and the retention notice available to a resolver pass.
 pub(crate) struct LivePorts<'a> {
     pub(crate) target: &'a crate::services::session_host::HerdrTarget,
     pub(crate) notice: Option<&'a super::first_input::Notice>,
@@ -42,18 +39,14 @@ pub(crate) enum Disposition {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Verdict {
-    /// No hold is left; `Some` names how this pass released one.
     Clear(Option<Disposition>),
     Kept,
 }
 
 #[derive(Default)]
 struct Memory {
-    /// Reservations touched writes left, by hold; only this process can settle them.
     entrusted: HashMap<String, Reservation>,
-    /// Unlinked holds whose directory sync failed, by execution.
     unsynced: HashMap<String, ()>,
-    /// Long in-flight holds already logged by this process, by hold ID.
     warned_in_flight: HashSet<String>,
 }
 static MEMORY: LazyLock<Mutex<Memory>> = LazyLock::new(Mutex::default);
@@ -84,12 +77,10 @@ fn receipt_elapsed(record: &HoldRecord) -> bool {
     since(record.outcome_at.as_ref().unwrap_or(&record.recorded_at)) >= RECEIPT
 }
 
-/// One pass over execution `nonce`'s hold; the caller holds the composer lock.
 pub(crate) fn resolve(logical: &str, nonce: &str, ports: &dyn Ports) -> Result<Verdict, String> {
     judge(logical, nonce, ports, &mut None)
 }
 
-/// [`resolve`], leaving in `seen` the evidence the pass decided on for the held front's watch.
 pub(crate) fn judge(
     logical: &str,
     nonce: &str,
@@ -146,7 +137,6 @@ pub(crate) fn judge_with(
     release(record, Disposition::Undelivered)
 }
 
-/// Logs a long in-flight hold once per process.
 fn warn_in_flight(record: &HoldRecord) {
     if let Some(age) = long_in_flight_age(record)
         && memory().warned_in_flight.insert(record.hold_id.clone())
@@ -161,7 +151,6 @@ fn warn_in_flight(record: &HoldRecord) {
     }
 }
 
-/// Every hold on disk is checked for the in-flight warning, with no input needed to run a pass.
 pub(crate) fn warn_long_in_flight() {
     let Ok(holds) = super::input_holds() else {
         return;
@@ -173,8 +162,6 @@ pub(crate) fn warn_long_in_flight() {
     }
 }
 
-/// A scanned record may be released before its warning; under the composer lock the hold is read
-/// again, so a pass that warns and releases in between leaves nothing to warn twice.
 fn warn_scanned(scanned: &HoldRecord) {
     if long_in_flight_age(scanned).is_none() {
         return;
@@ -189,7 +176,6 @@ fn warn_scanned(scanned: &HoldRecord) {
     });
 }
 
-/// Intent, enqueue under the hold's key, then the durable row record.
 fn secure_notice(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, String> {
     if record.notice_enqueued_at.is_some() {
         return Ok(true);
@@ -207,10 +193,8 @@ fn secure_notice(record: &mut HoldRecord, ports: &dyn Ports) -> Result<bool, Str
     Ok(true)
 }
 
-/// The release unit: settle this input's own reservation, then unlink durably.
 fn release(record: HoldRecord, disposition: Disposition) -> Result<Verdict, String> {
     let entrusted = memory().entrusted.remove(&record.hold_id);
-    // A delivered turn's terminal settles its reservation; any other release settles it here.
     if let Some(reservation) = entrusted.filter(|_| disposition != Disposition::Delivered) {
         reservation.not_sent();
     }
@@ -292,7 +276,6 @@ fn input_bodies(json: &serde_json::Value) -> impl Iterator<Item = &str> {
         .chain(texts.filter_map(|block| block.get("text")?.as_str()))
 }
 
-/// Evidence that can change the next resolver pass.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Basis {
     transcript: Option<u64>,
@@ -323,7 +306,6 @@ fn long_in_flight_age(record: &HoldRecord) -> Option<Duration> {
     (age >= IN_FLIGHT_WARN_AFTER).then_some(age)
 }
 
-/// Recheck when transcript evidence or a deadline changes, or when a retry comes due.
 pub(crate) fn watch(
     nonce: String,
     seen: Option<Basis>,
@@ -345,7 +327,6 @@ pub(crate) fn watch(
     })
 }
 
-/// After a busy injection's receipt, one pass over the hold of the execution it wrote to.
 pub(crate) fn after_busy(logical: &str, nonce: &str, ports: &dyn Ports) {
     if !matches!(hold_record::read(nonce), Ok(Some(_))) {
         return;

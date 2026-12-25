@@ -15,7 +15,6 @@ const LOCAL_COMMAND: &str = r#"{"type":"user","uuid":"u4","message":{"role":"use
 const PERMISSION_MODE: &str =
     r#"{"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":"s1"}"#;
 const TORN_PERMISSION_MODE: &str = r#"{"type":"permission-mode","permissionMode":"bypassPer"#;
-/// The bundle Claude appended after the probe's tool call, `permission-mode` the only marker.
 const META: [&str; 5] = [
     r#"{"type":"last-prompt","lastPrompt":"run the 90 second sleep probe","sessionId":"s1"}"#,
     r#"{"type":"ai-title","aiTitle":"Sleep probe","sessionId":"s1"}"#,
@@ -41,8 +40,6 @@ fn read(file: &tempfile::NamedTempFile) -> (TuiTurnState, Option<TuiReadyState>)
     (observe_claude_jsonl_turn_state(file.path()), ready)
 }
 
-// A tool call still running reads as Streaming and busy through the session records Claude
-// appends after it, wherever the marker sits and even when it is torn.
 #[test]
 fn a_running_tool_reads_as_streaming_past_trailing_session_metadata() {
     let cases: [(&str, &[&[&str]]); 5] = [
@@ -75,8 +72,6 @@ fn a_running_tool_reads_as_streaming_past_trailing_session_metadata() {
     }
 }
 
-// A marker cannot revive an old terminal or hide active work. A completed reply followed only by
-// known metadata is Idle; strict turn-finalization readers still require their own terminator.
 #[test]
 fn session_metadata_never_uncovers_an_idle_or_submitted_turn() {
     let cases: [(&str, &[&[&str]], TuiTurnState, bool); 12] = [
@@ -183,7 +178,6 @@ fn session_metadata_never_uncovers_an_idle_or_submitted_turn() {
     );
 }
 
-// Data-flow records and an away recap trail a finished reply; a scheduled task after it is work.
 #[test]
 fn a_finished_reply_stays_idle_past_its_recap_but_not_past_a_scheduled_task() {
     let data_flow = r#"{"type":"data-flow-records","records":[{"response_id":"r1"}],"v":1}"#;
@@ -265,7 +259,6 @@ fn a_resumed_stop_must_be_quiet_and_still_close_the_current_session() {
     }
 }
 
-// A busy writer reads a prompt or tool result past the markers as running; no other record is.
 #[test]
 fn a_busy_writer_reads_only_an_owed_reply_past_session_metadata() {
     let compact = r#"{"type":"user","isCompactSummary":true,"message":{"content":"continued"}}"#;
@@ -290,7 +283,6 @@ fn read_both(records: &[&str]) -> (TuiTurnState, TuiTurnState) {
     (observe(file.path()), observe_running(file.path()))
 }
 
-// A large record never hides the turn behind it, up to 4 MiB back.
 #[test]
 fn a_tail_no_record_decides_is_read_further_back() {
     let large = TOOL_RESULT.replace("done", &"x".repeat(40_000));
@@ -340,7 +332,6 @@ fn a_completed_reply_survives_metadata_across_the_deciding_window() {
     assert_eq!(observe(file.path()), TuiTurnState::Idle);
 }
 
-// A marker, an open compaction or a torn record stays the answer, and so does a 4 MiB cut.
 #[test]
 fn a_decided_or_unreachable_tail_stays_unknown() {
     let huge = TOOL_RESULT.replace("done", &"x".repeat(4 << 20));
@@ -371,7 +362,6 @@ fn a_decided_or_unreachable_tail_stays_unknown() {
     }
 }
 
-// Claude writes its markers again after a large record; only a busy writer reads past them.
 #[test]
 fn a_busy_writer_reads_past_the_markers_to_the_turn_behind_a_large_record() {
     use TuiTurnState::{Idle, Streaming, Unknown, UserSubmitted};
@@ -397,7 +387,6 @@ fn a_busy_writer_reads_past_the_markers_to_the_turn_behind_a_large_record() {
     }
 }
 
-// The line before the 64 KiB window is not UTF-8, so any wider read fails and answers Unknown.
 #[test]
 fn a_decisive_record_in_the_first_window_is_answered_from_those_bytes() {
     for (record, expected) in [

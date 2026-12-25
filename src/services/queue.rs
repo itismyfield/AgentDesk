@@ -33,8 +33,6 @@ pub use cancel_effects::set_pre_purge_hook_for_test;
 pub use cancel_effects::set_pre_purge_probe_for_test;
 pub use cancel_effects::settle_v2_drops;
 
-/// What a queue cancel drives: the lifecycle stop, the queue effects and, on unix, the Herdr
-/// terminate.
 #[cfg(unix)]
 pub trait CancelRegistry:
     TurnStopPort + QueueCancelPort + crate::services::turn_orchestrator::HttpTerminate
@@ -128,8 +126,6 @@ impl QueueService {
         Self { pg_pool }
     }
 
-    /// Cancels `channel_id`'s turn: `force` hard-kills it or, with terminate on, retires its Herdr
-    /// execution; otherwise session and queue stay, and a live Herdr turn takes `/stop`.
     pub async fn cancel_turn<R: CancelRegistry>(
         &self,
         health_registry: Option<&Arc<R>>,
@@ -309,7 +305,6 @@ impl QueueService {
                 return Err(conflict("no matching Herdr holder turn")
                     .with_context("session_key", session_key.as_deref()));
             }
-            // Capture identifies discarded sources for durable reporting; it does not restore them.
             let queue_capture =
                 crate::services::turn_cancel_queue_guard::capture_queue_before_cancel(&target)
                     .await;
@@ -336,7 +331,6 @@ impl QueueService {
                 )
                 .await
             };
-            // A refused kill changed nothing: no cancel event, dispatch or session update follows.
             if lifecycle.host_guard_kept() {
                 return Err(ServiceError::conflict(lifecycle.refusal_reason())
                     .with_context("channel_id", channel_id)
@@ -428,7 +422,6 @@ impl QueueService {
                 },
             )
             .await;
-            // Publish only measurements after the final queue mutation attempt.
             let queued_remaining = if force {
                 loss.queue_depth_after
                     .or(queue_purge.as_ref().and_then(|c| c.queue_len_after))
@@ -471,22 +464,13 @@ impl QueueService {
                 "queued_remaining": queued_remaining,
                 "queued_before": lifecycle.queue_depth_before,
                 "queue_purged": queue_purged_count,
-                // Why the owner kept a forced purge's queue; `queued_remaining` counts what it kept.
                 "queue_purge_refused_reason": queue_purge_refused_reason,
                 "queue_preserved": lifecycle.queue_preserved,
                 "queue_disk_present_before": lifecycle.queue_disk_present_before,
                 "queue_disk_present_after": lifecycle.queue_disk_present_after,
                 "inflight_cleared": lifecycle.inflight_cleared,
-                // #5176: the honest cancel-success field. `turn_status: cancelled`
-                // only stamps the turn record; this says whether the channel mailbox
-                // actually let go of its foreground slot. `false` means the channel
-                // is still blocked no matter what `turn_status` says.
                 "mailbox_foreground_free": lifecycle.mailbox_foreground_free,
-                // #5176: which user instructions the cancel destroyed, by primary
-                // Discord message id. Empty is the contract; non-empty is a bug
-                // report the operator can act on.
                 "queue_dropped_message_ids": lifecycle.queue_dropped_message_ids,
-                // True proves no removal; recorded removals remain unknown, and any unrecorded loss is false.
                 "queue_dead_lettered_message_ids": loss.dead_lettered_message_ids,
                 "queue_unpreserved_message_ids": loss.unpreserved_message_ids,
                 "queue_loss_recorded": loss.loss_recorded(),

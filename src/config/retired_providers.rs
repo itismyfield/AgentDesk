@@ -1,5 +1,3 @@
-//! Config entries that still name a removed provider. They load unchanged but never run.
-
 use super::{AgentChannelConfig, Config};
 use crate::domain::provider::retired_provider_id;
 
@@ -12,7 +10,6 @@ fn named_provider(key: &str, channel: &AgentChannelConfig) -> String {
     provider.trim().to_ascii_lowercase()
 }
 
-/// A binding runs as its own `provider`, else as its slot key, when that names a catalog provider.
 pub fn binding_runs(key: &str, channel: &AgentChannelConfig) -> bool {
     let provider = named_provider(key, channel);
     let catalog = crate::domain::provider::provider_catalog();
@@ -21,7 +18,6 @@ pub fn binding_runs(key: &str, channel: &AgentChannelConfig) -> bool {
         .any(|entry| entry.matches_id_or_alias(&provider))
 }
 
-/// Whether config binds `channel` only through bindings that do not run.
 pub fn channel_binding_stopped(config: &Config, channel: u64) -> bool {
     let bound = config.agents.iter().flat_map(|agent| agent.channels.iter());
     let mut bound = bound
@@ -30,7 +26,6 @@ pub fn channel_binding_stopped(config: &Config, channel: u64) -> bool {
     bound.peek().is_some() && bound.all(|(key, binding)| !binding_runs(key, binding))
 }
 
-/// Config paths naming a retired provider, sorted so the warning text is stable.
 pub fn retired_provider_refs(config: &Config) -> Vec<String> {
     let mut refs: Vec<String> = config
         .providers
@@ -82,7 +77,6 @@ pub fn retired_provider_refs(config: &Config) -> Vec<String> {
     refs
 }
 
-/// Boot calls this once: a single warning lists every retired reference instead of failing boot.
 pub fn warn_retired_provider_refs(config: &Config) {
     let refs = retired_provider_refs(config);
     if !refs.is_empty() {

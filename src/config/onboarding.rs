@@ -2,34 +2,15 @@ use super::DiscordConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Onboarding wizard / agent-factory rules. Externalizes the values that used
-/// to be hardcoded inside the `project-agentfactory` Discord prompt: the
-/// active Discord guild ID, the named category IDs new channels can be
-/// dropped into, and the channel-name suffix → CLI provider map used by
-/// dashboard / Discord wizard auto-detection. (#1110, Epic #912 Phase P6)
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct OnboardingConfig {
-    /// Override for `discord.guild_id` when onboarding tooling needs to
-    /// target a different guild than the runtime bots. Most setups leave
-    /// this empty and reuse `discord.guild_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guild_id: Option<String>,
-    /// Named Discord category IDs that the onboarding wizard / factory
-    /// agent picks from when creating new channels. Keys are operator-
-    /// defined labels (e.g. `dev`, `cookingheart`, `notify`). The value
-    /// is the raw Discord category (channel) ID.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub default_categories: std::collections::BTreeMap<String, String>,
-    /// Channel-name suffix → CLI provider id. Suffixes match the trailing
-    /// portion of a channel name (exact match, leading `-` optional in keys).
-    /// Entries overlay the registry defaults and reserved retired suffixes.
-    /// Set a value to null to remove that suffix from routing.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub provider_suffix_map: std::collections::BTreeMap<String, Option<String>>,
-    /// Default provider id when nothing else (channel suffix, agent_id)
-    /// gives a hint. When unset, falls back to the registry's
-    /// `default_channel_provider` (currently `claude`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_provider: Option<String>,
 }
@@ -39,7 +20,6 @@ impl OnboardingConfig {
         *self == Self::default()
     }
 
-    /// Derive the built-in suffix table from the provider registry itself.
     pub fn provider_suffix_default_map() -> BTreeMap<String, String> {
         crate::services::provider::provider_registry()
             .iter()
@@ -51,11 +31,8 @@ impl OnboardingConfig {
             .collect()
     }
 
-    /// Merge additions, replacements and explicit removals over defaults.
-    /// Retired values remain unavailable routes. Unknown values are ignored.
     pub fn merged_provider_suffix_map(&self) -> BTreeMap<String, String> {
         let mut entries = Self::provider_suffix_default_map();
-        // Reserve legacy names so they cannot silently route to the default.
         entries.extend(
             [("-qw", "qwen"), ("-gx", "grok"), ("-oc", "opencode")]
                 .map(|(suffix, provider)| (suffix.to_string(), provider.to_string())),
@@ -81,8 +58,6 @@ impl OnboardingConfig {
         entries
     }
 
-    /// Resolve the longest matching suffix from the merged map.
-    /// Channel names retain the registry's exact, case-sensitive matching.
     pub fn provider_from_channel_suffix(&self, channel_name: &str) -> Option<String> {
         self.merged_provider_suffix_map()
             .into_iter()
@@ -110,7 +85,6 @@ impl OnboardingConfig {
         }
     }
 
-    /// Resolve a category label or raw Discord category ID.
     pub fn resolve_category(&self, label_or_id: &str) -> Option<String> {
         let trimmed = label_or_id.trim();
         let raw_id = trimmed.chars().all(|c| c.is_ascii_digit());
@@ -121,8 +95,6 @@ impl OnboardingConfig {
             .map(str::to_string)
     }
 
-    /// Effective guild ID: prefer the onboarding override, fall back to
-    /// `DiscordConfig::guild_id`.
     pub fn effective_guild_id<'a>(&'a self, discord: &'a DiscordConfig) -> Option<&'a str> {
         self.guild_id
             .as_deref()
@@ -131,7 +103,6 @@ impl OnboardingConfig {
     }
 }
 
-/// Normalize suffix keys; empty strings stay empty for validation.
 fn normalize_suffix_key(raw: &str) -> String {
     let trimmed = raw.trim().trim_start_matches('-').to_ascii_lowercase();
     if trimmed.is_empty() {

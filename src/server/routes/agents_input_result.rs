@@ -1,6 +1,3 @@
-//! `GET /api/agents/{id}/input-result?origin_id=`: the execution an accepted input reached and,
-//! once committed, how it ended. Unknown is 404; a failed read is 503, never 404.
-
 use axum::{
     Json,
     extract::{Path, Query, State, rejection::JsonRejection},
@@ -26,7 +23,6 @@ pub struct InputResultQuery {
     origin_id: Option<String>,
 }
 
-/// The caller extractor answers before any lookup, exactly as on the human-input route.
 pub async fn input_result(
     _caller: HumanInputCaller,
     State(state): State<AppState>,
@@ -90,7 +86,6 @@ pub async fn remote_request(
     exchange(state.pg_pool_ref(), &state.config.remote_agents, &id, body).await
 }
 
-/// The Discord-message turn id when the execution is named by one, else null.
 fn message_turn_id(execution_id: &str) -> Option<&str> {
     let mut parts = execution_id.split(':');
     let numeric = |part: Option<&str>| part.is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit()));
@@ -108,7 +103,6 @@ async fn result_body(
     result: InputResult,
 ) -> Result<Value, String> {
     let (channel_id, execution_id, terminal) = match result {
-        // Admitted and waiting: no execution has taken the input yet.
         InputResult::Accepted { channel_id } => {
             return Ok(json!({
                 "ok": true, "contract": CONTRACT, "origin_id": origin_id, "agent_id": agent_id,

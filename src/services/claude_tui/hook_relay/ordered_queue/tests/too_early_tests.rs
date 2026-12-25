@@ -1,18 +1,12 @@
-//! A queue head the receiver keeps answering 425 is resent by the real worker on a growing delay,
-//! while a caller waiting on the same queue still gets its reply inside its window.
-
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use super::*;
 
-/// `(ordinal, attempt from 1, time since the ordinal's first send)` decides the status.
 type Rule = Arc<dyn Fn(u64, usize, Duration) -> u16 + Send + Sync>;
 
-/// `(ordinal, arrival)` of every request the receiver read.
 type Sends = Arc<Mutex<Vec<(u64, Instant)>>>;
 
-/// A receiver answering each request as `rule` says, and the real worker loop on one queue.
 struct Relay {
     endpoint: String,
     sends: Sends,
@@ -42,7 +36,6 @@ impl Relay {
         }
     }
 
-    /// Queues a hook nobody waits on and returns its queue.
     fn enqueue(&self, session: &str, ordinal: u64) -> PathBuf {
         self.enqueue_payload(session, json!({ "ordinal": ordinal }))
     }
@@ -59,7 +52,6 @@ impl Relay {
         enqueued.unwrap().0
     }
 
-    /// Runs the production worker on `queue` until the relay drops.
     fn work(&mut self, queue: PathBuf) {
         let stop = self.stop.clone();
         self.threads.push(std::thread::spawn(move || {
@@ -73,7 +65,6 @@ impl Relay {
         }));
     }
 
-    /// Arrival times of `ordinal`'s sends, once `count` of them arrived.
     fn sends_of(&self, ordinal: u64, count: usize) -> Vec<Instant> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {

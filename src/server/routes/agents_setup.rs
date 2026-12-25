@@ -204,7 +204,6 @@ const STEPS: &[StepSpec] = &[
     ),
 ];
 
-/// POST /api/agents/setup
 pub(super) async fn setup_agent(
     State(state): State<AppState>,
     Json(body): Json<AgentSetupBody>,
@@ -548,7 +547,6 @@ impl StepSpec {
         report.created.extend(records.iter().cloned());
         Ok(Some(Rollback {
             action,
-            // Undo the binding before the config record for the shared write.
             records: records.into_iter().rev().collect(),
         }))
     }
@@ -606,7 +604,6 @@ fn apply_skills(
             PlannedStatus::Planned => {
                 upsert_skill_manifest_mapping(&mut manifest, skill, ctx)?;
                 let record = spec.record(ctx, target, "created", spec.created);
-                // Report each mapping as it is staged, before writing the manifest.
                 report.created.push(record.clone());
                 records.push(record);
             }

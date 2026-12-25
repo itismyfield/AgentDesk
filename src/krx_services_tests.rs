@@ -1,6 +1,3 @@
-//! KRX services tests that call root-crate items, declared here so they leave the KRX crate.
-//! Each file stays in place; every `mod` keeps the `cfg(test)` chain of its original declaration.
-
 #[path = "services/cluster/intake_router_hook/o_input/fallback_route_tests.rs"]
 mod cluster_fallback_route;
 #[path = "services/cluster/intake_worker/o_route_tests.rs"]
@@ -16,9 +13,6 @@ pub(crate) mod intake_worker_executor_tests;
 #[path = "services/session_forwarding/probe/tests.rs"]
 mod session_forwarding_probe;
 
-/// A hook relay worker handoff is served before argument parsing with the codex absence reader
-/// already installed: each worker's own error returns.
-/// Each handoff runs in a child of this test, so the env change never reaches the test process.
 #[test]
 fn run_from_args_serves_a_hook_relay_worker_handoff_before_parsing_arguments() {
     use crate::services::claude_tui::hook_relay::{
@@ -46,7 +40,6 @@ fn run_from_args_serves_a_hook_relay_worker_handoff_before_parsing_arguments() {
         assert!(error.starts_with(parse_error), "{worker}: {error}");
         return;
     }
-    // A regression that reaches the server path must not find the real runtime root or config.
     let root = tempfile::tempdir().unwrap();
     for (worker, _) in WORKERS {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
@@ -55,7 +48,6 @@ fn run_from_args_serves_a_hook_relay_worker_handoff_before_parsing_arguments() {
             .env(CELL, worker)
             .env("AGENTDESK_ROOT_DIR", root.path())
             .env("AGENTDESK_CONFIG", root.path().join("agentdesk.yaml"));
-        // Only this worker's env is set, so the error names the branch `run_from_args` took.
         for (other, _) in WORKERS {
             child.env_remove(other);
         }
@@ -68,8 +60,6 @@ fn run_from_args_serves_a_hook_relay_worker_handoff_before_parsing_arguments() {
     }
 }
 
-/// The relay pane command starts the relay through this binary's entry; a dropped client leaves
-/// the relay and agy running. This test's child process is the pane.
 #[cfg(unix)]
 #[test]
 fn a_relay_pane_command_starts_the_relay_through_run_from_args() {
@@ -118,7 +108,6 @@ fn a_relay_pane_command_starts_the_relay_through_run_from_args() {
     let relay = RelayLaunch::prepare(&relays, plan, &provider, "cfg".into(), &entry).unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
-        // The pane types the command; libtest's arguments select the child's entry branch.
         let pane = tokio::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(format!("{} --exact {TEST} --nocapture", relay.command()))

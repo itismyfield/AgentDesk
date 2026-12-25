@@ -1,7 +1,3 @@
-//! The Claude source check a hook's continuation candidate passes before the pane follows it.
-//! The candidate is the payload's own transcript; its first record, entrypoint and file identity
-//! decide, and the pane's binding log history decides whether a session it left may come back.
-
 use crate::services::session_host::TmuxSourceAuthority;
 use std::io;
 use std::path::Path;
@@ -15,35 +11,24 @@ use crate::services::tui_prompt_dedupe::binding_context::{
 };
 use binding_events::{BindingCause, Committed, SourceId};
 
-/// What a registration writes to the binding event log before it publishes the binding.
 #[derive(Clone, Debug)]
 pub enum Record {
-    /// The file on disk decides between Source and Pending.
     Stat,
-    /// A source the Claude check verified; recorded as this identity if the path still names it.
     Verified(SourceId),
-    /// A restored exact path whose transcript is not verified yet: published, nothing logged.
     AwaitFirst,
-    /// A logged source the path must still name; anything else publishes nothing.
     Exact(SourceId),
     RestoreLogged(SourceId),
 }
 
-/// What a registration's record left in the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Persisted {
-    /// The log names the published source: a stat's record or the verified identity.
     Logged,
-    /// Nothing verified was logged; the pane waits on its exact path and the next pass checks again.
     AwaitingExact,
-    /// The pinned file was replaced or is gone: nothing was logged or published.
     Anomaly,
-    /// The pinned file could not be looked at: nothing was logged or published, judged again later.
     Recheck,
 }
 
 impl Persisted {
-    /// Whether the registration may publish its binding.
     pub fn published(self) -> bool {
         matches!(self, Self::Logged | Self::AwaitingExact)
     }
@@ -67,7 +52,6 @@ impl Record {
             Self::Verified(source) if binding_events::codex::source_file_matches(source) => {
                 binding_events::record_verified(proposal, source).map(persisted)
             }
-            // A file replaced since the check is judged against the pin, or left for the next check.
             Self::Verified(_) => binding_events::judge_moved(proposal).map(persisted),
             Self::AwaitFirst => Ok(Persisted::AwaitingExact),
             Self::Exact(source) if binding_events::codex::source_file_matches(source) => {
@@ -88,7 +72,6 @@ impl Record {
         }
     }
 
-    /// What publishing without a log leaves: only a stat has nothing further to wait for.
     pub(crate) fn unlogged(&self) -> Persisted {
         match self {
             Self::Stat => Persisted::Logged,
@@ -98,20 +81,14 @@ impl Record {
     }
 }
 
-/// What the check decided for a candidate.
 enum Checked {
-    /// The bound source itself, its pinned file read again; its pin when it has one.
     Bound(Option<SourceId>),
-    /// A verified source: the bound one on its first check, a corrected path, or a new session.
     Verified(SourceId),
-    /// Named correctly but without a verified transcript yet; it waits as a Pending.
     Waiting,
-    /// The bound source's pinned file could not be read; the hook is refused until it can be.
     Recheck,
     Refused(AdoptSkip, &'static str),
 }
 
-/// A hook's continuation candidate on one pane; `hook` names the payload path spelled under `root`.
 pub(super) struct Candidate<'a> {
     pub proposal: Option<Proposal<'a>>,
     pub tmux_session: &'a str,
@@ -124,7 +101,6 @@ pub(super) struct Candidate<'a> {
 }
 
 impl Candidate<'_> {
-    /// Pins a launch's stat only after the opened transcript proves that exact registered file.
     fn promote_registered(&self) -> io::Result<()> {
         let Some(proposal) = self.proposal.as_ref() else {
             return Ok(());
@@ -163,8 +139,6 @@ impl Candidate<'_> {
         Ok(())
     }
 
-    /// Checks the candidate and logs the outcome; `true` when the binding may follow it.
-    /// `skip` and `failure` are set as `adopt_continuation` documents.
     pub(super) fn judge(
         &self,
         failure: &mut Option<BindingPersistError>,
@@ -198,7 +172,6 @@ impl Candidate<'_> {
             }
             Ok(logged) => logged,
         };
-        // The candidate stays Pending in the log until it is verified; that record is the hook's ACK.
         let wait = |failure: &mut Option<BindingPersistError>| {
             *failure = proposal
                 .map(binding_events::record_pending)
@@ -259,8 +232,6 @@ impl Candidate<'_> {
         *skip = unlogged;
         #[cfg(test)]
         after_check();
-        // The path must still name the file the check read; a replaced one waits for the next check,
-        // the bound source too, which keeps its binding and cursor meanwhile.
         #[cfg(unix)]
         let waiting = proposal
             .is_some_and(|p| binding_events::pending_seq(p.channel_id, tmux, payload).is_some());
@@ -284,7 +255,6 @@ impl Candidate<'_> {
                 *failure = Some(persist_error(error));
                 false
             }
-            // The log's pin refused the identity: the pane stays on its pinned file.
             Some(Ok(Committed::Anomaly)) => {
                 *skip = Some(AdoptSkip::SourceAnomaly);
                 false
@@ -311,7 +281,6 @@ impl Candidate<'_> {
                 }
                 #[cfg(not(unix))]
                 let _ = committed;
-                // A re-pin after the pin is what reclaims, so only the gate above can supersede.
                 if let (true, Some(p)) = (reclaimable, proposal) {
                     self.log_reclaim(p, &source);
                 }
@@ -321,8 +290,6 @@ impl Candidate<'_> {
         }
     }
 
-    /// Logs the bound source again only while the prompt outlived the pane's waiting Pending; a
-    /// failure leaves that Pending waiting as before.
     fn log_reclaim(&self, proposal: &Proposal, source: &SourceId) -> bool {
         match binding_events::record_reclaim(proposal, source) {
             Ok(appended) => appended,
@@ -333,8 +300,6 @@ impl Candidate<'_> {
         }
     }
 
-    /// Supersedes the pane's waiting Pending when this prompt of the bound session outlived it,
-    /// pinning that source first if it has no pin; the binding is not touched.
     pub(super) fn reclaim(&self) -> bool {
         let (Some(proposal), Ok((checked, true))) = (self.proposal.as_ref(), self.check()) else {
             return false;
@@ -351,7 +316,6 @@ impl Candidate<'_> {
         }
     }
 
-    /// A prompt on a complete history whose waiting Pending names another session may reclaim.
     fn reclaimable(&self, history: &SourceHistory) -> bool {
         use crate::services::claude_tui::hook_server::HookEventKind;
         let prompt = HookEventKind::from_path(&self.hook.event) == HookEventKind::UserPromptSubmit;
@@ -361,9 +325,6 @@ impl Candidate<'_> {
         prompt && complete && waiting
     }
 
-    /// Judges the candidate against the pane's bound source and the history its log holds for this
-    /// execution, and whether it may reclaim; `Err` when the log cannot be loaded. A pane without a
-    /// channel has no history.
     fn check(&self) -> io::Result<(Checked, bool)> {
         self.check_path(false)
     }
@@ -424,7 +385,6 @@ impl Candidate<'_> {
         let reclaimable = self.reclaimable(&history);
         let checked = match verdict {
             SourceVerdict::Current => Checked::Bound(pin),
-            // A headless `claude -p` session sharing the project dir is never the pane's source.
             SourceVerdict::Confirm(source) | SourceVerdict::Rotate(source)
                 if !may_be_tui_transcript(&source.path) =>
             {
@@ -448,8 +408,6 @@ impl Candidate<'_> {
     }
 }
 
-/// Verifies the launch source on its own hook; a prompt may also reclaim a Pending it outlived.
-/// The binding, cursor and hook routing stay as they are.
 pub fn reclaim_with_current_prompt(
     authority: &TmuxSourceAuthority<'_>,
     session_id: &str,
@@ -537,7 +495,6 @@ pub(crate) fn observe_current_claude_hook_with(
         opened: &opened,
     };
     candidate.promote_registered()?;
-    // A refresh starts from a verified source; registration supplies the first pin.
     let source = if refresh
         && binding_events::pinned_source(channel_id, &tmux)?
             .is_some_and(|pin| pin.session_id == session_id && pin.path == output)
@@ -616,7 +573,6 @@ fn refused(rejection: SourceRejection) -> Checked {
     Checked::Refused(AdoptSkip::SourceRejected(rejection), reason)
 }
 
-/// The TUI candidate rule: an interactive entrypoint or none recorded yet; SDK or unreadable fail.
 fn may_be_tui_transcript(path: &Path) -> bool {
     use crate::services::claude_tui::transcript_tail::{
         ClaudeTranscriptEntrypoint, claude_transcript_entrypoint,
@@ -638,7 +594,6 @@ pub(super) mod exports {
 
     #[cfg(test)]
     thread_local! {
-        /// Runs once between a check, a hook's or a restore's, and the record it leads to.
         pub(crate) static AFTER_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     }
 

@@ -80,7 +80,6 @@ mod tests {
         ];
         let boot = test_override::force_channels(&channels);
         let mut body = json!({});
-        // Both the ready and unready answers must come through the existing admission guard.
         let probe = intake_route::test_probe::answer_with(|channel| channel == 805601);
         attach(&mut body, true, None);
         drop((probe, boot));

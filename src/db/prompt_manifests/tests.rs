@@ -369,7 +369,6 @@ async fn prompt_manifest_save_applies_write_time_cap_via_global_pg() {
     let test_db = PromptManifestPgDatabase::create().await;
     let pool = test_db.migrate().await;
 
-    // Install a tight global cap so the next save trips it.
     super::install_retention_config(crate::config::PromptManifestRetentionConfig {
         enabled: true,
         full_content_days: 30,
@@ -427,7 +426,6 @@ async fn prompt_manifest_apply_retention_trims_old_full_content_pg() {
     let test_db = PromptManifestPgDatabase::create().await;
     let pool = test_db.migrate().await;
 
-    // Seed a manifest with full content, then back-date it past the horizon.
     let manifest = PromptManifestBuilder::new("turn-retention", "1498750000025000000")
         .content_layer(
             "system",
@@ -443,7 +441,6 @@ async fn prompt_manifest_apply_retention_trims_old_full_content_pg() {
         .await
         .expect("save manifest");
 
-    // Back-date by 60 days.
     sqlx::query("UPDATE prompt_manifests SET created_at = NOW() - INTERVAL '60 days'")
         .execute(&pool)
         .await
@@ -460,7 +457,6 @@ async fn prompt_manifest_apply_retention_trims_old_full_content_pg() {
         .expect("apply retention policy");
     assert_eq!(report.trimmed_full_content, 1);
 
-    // Verify hash is preserved, full_content is NULL, is_truncated set.
     let row = sqlx::query(
         "SELECT full_content, is_truncated, content_sha256 \
          FROM prompt_manifest_layers LIMIT 1",
@@ -475,7 +471,6 @@ async fn prompt_manifest_apply_retention_trims_old_full_content_pg() {
     assert!(is_truncated, "is_truncated must be TRUE");
     assert_eq!(content_sha256, super::sha256_hex("old-system-content"));
 
-    // Stats should report at least one layer + zero remaining full_content rows.
     let stats = super::manifest_storage_stats(&pool, &cfg)
         .await
         .expect("stats");

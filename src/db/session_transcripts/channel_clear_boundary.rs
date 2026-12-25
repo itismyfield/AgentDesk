@@ -47,8 +47,6 @@ mod model {
 }
 pub use model::{PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind};
 
-// Only the first clear can safely use context written before the generation tag existed.
-// A legacy writer can otherwise leave context behind while advancing the durable fence.
 macro_rules! pending_context {
     () => {
         "(boundary.recent_context->'clear_generation' = to_jsonb(boundary.clear_generation)
@@ -162,8 +160,6 @@ async fn persist_context_boundary_tx(
     Ok(())
 }
 
-/// Read the boundary and pairs in one snapshot. Until a new channel transcript lands,
-/// the fresh prompt may use the pairs that were already committed when the clear ran.
 pub async fn fetch_recent_channel_prompt_context(
     pool: &PgPool,
     channel_id: &str,

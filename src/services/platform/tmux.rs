@@ -1,22 +1,8 @@
-//! Tmux command abstraction layer.
-//!
-//! All tmux binary invocations MUST go through this module.
-//! Callers in async contexts should use `tokio::task::spawn_blocking`.
-
 use super::binary_resolver;
 use crate::services::process::{configure_child_process_group, wait_with_output_timeout};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
-/// Format session name as an exact-match target (prefix with `=`, suffix with
-/// `:` so the target also resolves in pane-context commands).
-///
-/// `=name` alone matches any object with that exact name, but `send-keys` and
-/// `display-message` require a target that resolves to a pane. Without the
-/// trailing colon, `tmux send-keys -t =SESSION C-c` errors with "can't find
-/// pane" and `display-message -t =SESSION '#{pane_pid}'` returns empty —
-/// so an exact session target also needs its default window/pane.
-/// `=SESSION:` provides both for every tmux command used here.
 fn exact_target(session_name: &str) -> String {
     format!("={session_name}:")
 }
@@ -27,7 +13,6 @@ fn is_blank_session_name(session_name: &str) -> bool {
 
 fn tmux_command() -> std::io::Result<Command> {
     let mut cmd = binary_resolver::runtime_command("tmux")?;
-    // -u forces UTF-8 mode so non-ASCII session names are not masked in output.
     crate::config::test_instance::configure_tmux_command(&mut cmd)?;
     cmd.arg("-u");
     Ok(cmd)
@@ -124,7 +109,6 @@ pub fn kill_session(session_name: &str, reason: &str) -> bool {
     false
 }
 
-/// Set a tmux session option. Errors are silently ignored (fire-and-forget).
 pub fn set_option(session_name: &str, key: &str, value: &str) {
     let _ = tmux_output(["set-option", "-t", &exact_target(session_name), key, value]);
 }
@@ -195,9 +179,6 @@ mod timeout_tests {
         let path = dir.join("tmux");
         let mut file = std::fs::File::create(&path).expect("fake tmux");
         writeln!(file, "#!/bin/sh").expect("shebang");
-        // tmux_command prepends global option flags (currently -u for UTF-8
-        // mode) before the subcommand; drop them so stub bodies can keep
-        // matching the subcommand positionally via $1.
         writeln!(file, "while [ \"${{1#-}}\" != \"$1\" ]; do shift; done")
             .expect("flag skip preamble");
         writeln!(file, "{body}").expect("body");

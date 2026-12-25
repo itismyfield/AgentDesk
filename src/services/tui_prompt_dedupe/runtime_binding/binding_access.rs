@@ -1,5 +1,3 @@
-//! Runtime projections are checked after releasing the cache lock.
-
 use super::*;
 use crate::services::session_host::{
     TmuxSourceAuthority, current_tmux_owner_marker, with_tmux_source_authority,
@@ -22,7 +20,6 @@ pub(super) fn same_runtime_source(
     }
 }
 
-/// Raw diagnostic state; `Present` also passed a read-only source permission check.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuntimeObservation {
     Missing,
@@ -31,7 +28,6 @@ pub enum RuntimeObservation {
     Present(TuiRuntimeBinding),
 }
 
-/// Observes without TTL purge, refresh, publication or reacquiring the caller's source authority.
 pub fn runtime_observation_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
 ) -> RuntimeObservation {
@@ -138,7 +134,6 @@ pub fn runtime_bindings_for_kind(
         .collect()
 }
 
-/// Removes the mirror only if its binding and channel still match the caller's snapshot.
 #[cfg(unix)]
 pub fn evict_tmux_mirror_if_current_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,

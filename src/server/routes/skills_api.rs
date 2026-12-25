@@ -233,7 +233,6 @@ async fn load_skill_metadata_pg(pool: &PgPool) -> AppResult<HashMap<String, Skil
     Ok(metadata)
 }
 
-/// GET /api/skills/catalog
 #[derive(Debug, Default, Deserialize)]
 pub struct SkillCatalogQuery {
     include_stale: Option<bool>,
@@ -380,9 +379,6 @@ pub async fn catalog(
         .await
         .map_err(|error| AppError::database(format!("skill sync failed: {error}")))?;
     let include_stale = params.include_stale.unwrap_or(false);
-    // Dashboard catalog requests should stay cheap. Use the canonical
-    // skill_usage table instead of reparsing large transcript JSON on every
-    // page load.
     let (metadata_result, usage_result) = tokio::join!(
         load_skill_metadata_pg(pool),
         collect_skill_usage_summary_pg(pool, None, UsageScope::Overall),
@@ -413,7 +409,6 @@ pub struct RankingQuery {
     include_stale: Option<bool>,
 }
 
-/// GET /api/skills/ranking?window=7d&limit=20
 pub async fn ranking(
     State(state): State<AppState>,
     Query(params): Query<RankingQuery>,
@@ -426,9 +421,6 @@ pub async fn ranking(
     let window = params.window.as_deref().unwrap_or("7d");
     let limit = params.limit.unwrap_or(20);
     let include_stale = params.include_stale.unwrap_or(false);
-    // Metadata + direct usage summaries don't depend on each other. Keep the
-    // dashboard path on SQL aggregates so 30d/90d views don't parse transcript
-    // blobs synchronously in the request handler.
     let days = ranking_days(window);
     let (metadata_result, usage_result, by_agent_usage_result) = tokio::join!(
         load_skill_metadata_pg(pool),

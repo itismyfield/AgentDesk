@@ -1,7 +1,6 @@
 use super::*;
 
 impl TurnLifecycleStopResult {
-    /// A kept stop leaves further cleanup and state changes to the current owner.
     pub fn host_guard_kept(&self) -> bool {
         matches!(
             self.lifecycle_path,

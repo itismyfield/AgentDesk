@@ -35,7 +35,6 @@ pub struct SessionTranscriptEvent {
     pub span_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_span_id: Option<String>,
-    /// Milliseconds since the opener of the provider run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

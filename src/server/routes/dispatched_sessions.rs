@@ -14,7 +14,6 @@ pub use crate::services::dispatched_sessions::{
     ListDispatchedSessionsQuery, SessionOutputQuery,
 };
 
-/// GET /api/dispatched-sessions
 pub async fn list_dispatched_sessions(
     State(state): State<AppState>,
     Query(params): Query<ListDispatchedSessionsQuery>,
@@ -82,7 +81,6 @@ pub async fn cleanup_idle_session(
     service::cleanup_idle_session(state, headers, session_key, body).await
 }
 
-/// POST /api/dispatched-sessions/clear-session-id
 pub async fn clear_session_id_by_key(
     State(state): State<AppState>,
     Json(body): Json<serde_json::Value>,
@@ -120,7 +118,6 @@ pub async fn clear_session_id_by_key(
     ))
 }
 
-/// POST /api/sessions/{session_key}/force-kill
 pub async fn force_kill_session(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -185,7 +182,6 @@ pub async fn reconcile_stale_turn(
     })))
 }
 
-/// POST /api/sessions/{session_key}/resume-previous
 pub async fn resume_previous_session(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -208,9 +204,6 @@ pub async fn resume_previous_session(
     .await
 }
 
-// Unix-gated: the witness installs a fake `tmux` on PATH, which needs
-// `PermissionsExt::set_mode`. Same gate as `platform::tmux::timeout_tests`,
-// which stubs the probe the same way.
 #[cfg(all(test, unix))]
 #[path = "dispatched_sessions_tests.rs"]
 mod tests;

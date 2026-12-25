@@ -96,7 +96,6 @@ fn b2a_native_bound_health_child() {
     assert_eq!(config.server.host, "127.0.0.1");
     assert_eq!(config.database.host, "127.0.0.1");
     assert!(config.database.enabled);
-    // 파일의 선언은 그대로 두고 child 메모리의 외부 연동과 leader worker만 끈다.
     config.cluster.enabled = true;
     config.cluster.role = crate::config::ClusterRole::Runner;
     config.cluster.runtime_profile = crate::config::RuntimeProfile::Runner;

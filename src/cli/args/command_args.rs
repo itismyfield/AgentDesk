@@ -1,6 +1,3 @@
-//! Flags of `Commands` variants, kept in `Args` structs so clap builds each set in its own function.
-//! Inlined, they share one debug stack frame that outgrows the 1 MiB Windows main-thread stack.
-
 use clap::Args;
 
 use super::{AgentHandoffChannelKindArg, DoctorProfileArg, ReportProvider};

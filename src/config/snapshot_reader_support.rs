@@ -1,5 +1,3 @@
-//! Fresh-process config snapshot fixture the upper-crate snapshot reader tests share.
-
 use super::*;
 
 pub fn isolated(body: impl FnOnce()) {
@@ -46,7 +44,6 @@ impl Fixture {
         let root_env = crate::config::set_agentdesk_root_for_test(root.path());
         let path = root.path().join("config/agentdesk.yaml");
         std::env::set_current_dir(root.path()).unwrap();
-        // Each fixture runs in a fresh single-test child, before its runtime starts.
         unsafe {
             std::env::set_var("AGENTDESK_CONFIG", &path);
             std::env::remove_var("DATABASE_URL");

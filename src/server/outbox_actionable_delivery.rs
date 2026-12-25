@@ -1,13 +1,3 @@
-//! Delivery policy for actionable operational outbox alerts (#4449).
-//!
-//! The durable row keeps its existing channel target and dedupe identity.  An
-//! announce-bot post is the primary delivery so the configured operations
-//! channel receives the notice through its resident role. Non-turn provenance
-//! keeps the notice out of intervention intake. If that bot cannot deliver,
-//! retry once with the notify bot so the human-visible alert survives an
-//! announce credential/runtime failure. Informational rows never enter this
-//! fallback path.
-
 use sqlx::PgPool;
 
 use super::PendingMessageOutboxRow;
@@ -303,7 +293,6 @@ pub(super) fn failure_action(
     } else {
         let action = super::message_outbox_failure_action(row.retry_count);
         match action {
-            // A failed routing POST must resume while its stored nonce still deduplicates.
             super::MessageOutboxFailureAction::Retry { retry_count, .. }
                 if row.source
                         == crate::services::cluster::intake_router_hook::owner_record::event::SOURCE =>

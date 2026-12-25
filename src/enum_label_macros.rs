@@ -1,5 +1,3 @@
-// Each owning crate loads this macro in its own scope. Callers supply the
-// method signature to preserve visibility, constness, and the receiver.
 macro_rules! enum_labels {
     (
         $(#[$enum_attr:meta])*

@@ -1,5 +1,3 @@
-//! Narrow PostgreSQL-only `intake-outbox` operator commands.
-
 const NULL_TSV_FIELD: &str = "\\N";
 
 fn escape_tsv_field(value: &str) -> String {
@@ -60,8 +58,6 @@ pub(crate) async fn cmd_dispatched_audit() -> Result<(), String> {
     Ok(())
 }
 
-/// Settles an open handoff without `force_fail_and_retry_as_new`, whose child
-/// insert could redeliver an already delivered turn.
 pub(crate) async fn cmd_settle(
     id: i64,
     reason: &str,

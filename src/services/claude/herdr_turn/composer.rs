@@ -16,7 +16,6 @@ thread_local! {
     pub static READY_WAIT_FOR_TESTS: std::cell::Cell<Option<Duration>> =
         const { std::cell::Cell::new(None) };
 }
-/// The first input's readiness budget.
 fn composer_ready_wait() -> Duration {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(budget) = READY_WAIT_FOR_TESTS.with(std::cell::Cell::get) {
@@ -30,7 +29,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// The reservation this thread's last `when_idle` left with a touched composer, if any.
 pub(crate) fn take_touched() -> Option<readiness::Reservation> {
     TOUCHED.with(|slot| slot.borrow_mut().take())
 }
@@ -167,7 +165,6 @@ fn submit_reserved(
     match &result {
         InputRun::Applied => reservation.sent(),
         InputRun::Refused(_) | InputRun::Cancelled { confirmed: 0 } => reservation.not_sent(),
-        // A touched composer keeps its reservation for the hold that resolves it.
         _ => TOUCHED.with(|slot| *slot.borrow_mut() = Some(reservation)),
     }
     result

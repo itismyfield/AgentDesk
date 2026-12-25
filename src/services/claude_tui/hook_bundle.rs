@@ -107,7 +107,6 @@ pub fn codex_hook_config_overrides(config: &HookBundleConfig) -> Vec<String> {
     ]
 }
 
-/// The hook bundle alone, as the fixtures that need no launch setting write it.
 #[cfg(test)]
 pub fn write_claude_hook_settings(path: &Path, config: &HookBundleConfig) -> Result<(), String> {
     write_claude_launch_settings(path, config, None, None, None)
@@ -134,17 +133,6 @@ fn codex_hook_command_session_id(config: &HookBundleConfig) -> &str {
     }
 }
 
-/// Returns the matcher group list for a given Codex hook event.
-///
-/// Codex CLI 0.130 deserializes the matcher field as a regex (the binary's
-/// internally-tagged enum `HookHandlerConfig` declares the matcher as `regex`).
-/// That means `"startup|resume|clear"` would match the three SessionStart
-/// triggers via regex alternation. To future-proof against any silent
-/// transition to literal matching (which would silently disable SessionStart
-/// hooks on Codex CLI upgrade — see issue #2210), AgentDesk emits one
-/// matcher group per literal trigger for SessionStart. Each literal value is
-/// also a valid regex matching only itself, so the contract works under
-/// either interpretation.
 fn codex_event_matchers(event: &str) -> Vec<Option<&'static str>> {
     match event {
         "SessionStart" => vec![Some("startup"), Some("resume"), Some("clear")],
@@ -221,9 +209,6 @@ mod tests {
             assert!(settings.contains(&format!("{event}=[")), "missing {event}");
         }
         assert!(settings.starts_with("hooks={"));
-        // Issue #2210 item 3: SessionStart MUST emit one matcher group per
-        // literal trigger so the contract works whether Codex CLI matches as
-        // regex or literal. The legacy regex alternation form is removed.
         assert!(
             settings.contains("matcher = \"startup\""),
             "expected literal startup matcher: {settings}"
@@ -272,7 +257,6 @@ mod tests {
             }
         };
 
-        // Step 2: confirm the binary actually exists and responds.
         let version_output = std::process::Command::new(&codex_path)
             .arg("--version")
             .output();
@@ -294,7 +278,6 @@ mod tests {
             .trim()
             .to_string();
 
-        // Step 3: render the full override exactly as production does.
         let config = HookBundleConfig {
             endpoint: "http://127.0.0.1:0".to_string(),
             provider: "codex".to_string(),
@@ -307,25 +290,6 @@ mod tests {
             "production renderer must emit at least the feature flag + hook override"
         );
 
-        // Step 4: try a parser-accepting subcommand. The exact subcommand
-        // surface varies across Codex CLI versions; we probe a small set of
-        // safe non-interactive flags and accept the first one Codex
-        // recognises. If none of them are accepted, surface a clear
-        // diagnostic so the operator can pin a different subcommand for
-        // this Codex CLI version.
-        //
-        // For each probe we pass every override via `-c <toml>` (Codex's
-        // standard config-override flag) so the parser actually loads our
-        // bundle. A parse failure at this step is the regression we are
-        // testing for.
-        // Codex review HIGH on PR #2457: top-level `--help` exits 0 without
-        // loading the config, so the previous probe set ([config show,
-        // --help, config list]) was a false positive on codex-cli >= 0.130
-        // where `config show`/`config list` are unsupported. Put
-        // `exec --help` first — exec is the actual hook-evaluating entry
-        // point, so an invalid `[hooks]` block makes exec fail-fast even
-        // with `--help`. The remaining subcommands are kept as fallbacks
-        // for older Codex CLIs that still support them.
         let probe_subcommands: &[&[&str]] = &[
             &["exec", "--help"],
             &["config", "show"],
@@ -342,8 +306,6 @@ mod tests {
             for arg in *subcommand {
                 cmd.arg(arg);
             }
-            // Force a temp CODEX_HOME so the test never touches the real
-            // user config directory.
             let temp_home = tempfile::tempdir().expect("temp codex home");
             cmd.env("CODEX_HOME", temp_home.path());
             let output = cmd.output();

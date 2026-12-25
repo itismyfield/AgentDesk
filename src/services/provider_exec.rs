@@ -1,15 +1,3 @@
-//! One-shot provider dispatch (#1100 boundary doc).
-//!
-//! This module is the single execution dispatch point for short-lived,
-//! prompt-in / text-out provider invocations (`execute_simple_with_timeout`).
-//! It deliberately does NOT own:
-//! - JSONL stream parsing — also in `session_backend`
-//!   (`parse_stream_message`, `process_stream_line`, …).
-//!
-//! See `docs/config-domains.md` for the domain boundaries this dispatch
-//! consumes (runtime-config), and `docs/source-of-truth.md` for canonical
-//! provider/session config write paths.
-
 use std::sync::Arc;
 use std::time::Duration;
 

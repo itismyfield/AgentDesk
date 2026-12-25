@@ -23,7 +23,6 @@ pub(crate) fn before_restore(key: &str) {
     }
 }
 
-/// Observe the point immediately before the root guard restores and unlocks its environment.
 pub fn on_before_restore(callback: impl FnOnce() + 'static) -> impl Drop {
     on_before_restore_of("AGENTDESK_ROOT_DIR", callback)
 }

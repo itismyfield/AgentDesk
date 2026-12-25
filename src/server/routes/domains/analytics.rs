@@ -8,8 +8,6 @@ use super::super::{
     ApiRouter, AppState, analytics, protected_api_domain, receipt, telemetry_latency,
 };
 
-// Category: analytics
-
 pub(crate) fn router(state: AppState) -> ApiRouter {
     if !state.config.cluster.runtime_profile.modules().admin_api {
         return Router::new();

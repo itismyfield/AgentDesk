@@ -593,7 +593,6 @@ pub(super) fn run_decision_http_contract() {
             });
         return;
     }
-    // Each case gets its own installed gate, just as on server startup.
     for mode in ["configured", "missing_key"] {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .env(PROBE, mode)
