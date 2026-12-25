@@ -272,6 +272,9 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
          "options": [{"key": "a", "label": "첫째", "detail": "첫째를 고르면 일어나는 일"},
             {"key": "b", "label": "둘째", "detail": "둘째를 고르면 일어나는 일"}]},
     ]);
+    brief["submit_risk_tier"] = json!(
+        "분류된 작업이면 결과 JSON 최상위에 risk_tier를 risk-low나 risk-mid로 적고, 미분류면 뺍니다."
+    );
     if run.kind == Kind::Triage {
         let watched = case
             .runs
