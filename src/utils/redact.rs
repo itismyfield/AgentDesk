@@ -953,6 +953,24 @@ curl --cookie 'session='adjacent-four https://four.test"#,
             redacted.contains("PRIVATE_KEY=***"),
             "key/sep lost: {redacted}"
         );
+        let mut values = vec![
+            serde_json::json!({"api_key": 5, "password": "fixture-secret"}),
+            serde_json::json!({"secret": {"value": "fixture-secret"}}),
+            serde_json::json!({"tokens": ["x", "fixture-secret"]}),
+            serde_json::json!([
+                "\"postgres://u:one@h/d\"",
+                "postgres://u:fixture-secret@h/d"
+            ]),
+        ];
+        values.extend(["\"x\"", "\t", "\x1b[0m", "foo'"].map(
+            |end| serde_json::json!({"a": format!("api_key: {end}"), "password": "fixture-secret"}),
+        ));
+        let leaked: Vec<_> = values
+            .iter()
+            .map(|value| redact_known_secrets(&value.to_string()))
+            .filter(|shown| shown.contains("fixture-secret"))
+            .collect();
+        assert!(leaked.is_empty(), "{leaked:#?}");
         for (input, expected) in [
             (
                 r#"{"a":"api_key: x\npassword: y","b":"token: z"}"#,

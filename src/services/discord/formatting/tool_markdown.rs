@@ -428,6 +428,11 @@ mod assignment_redaction_tests {
             serde_json::json!({"content": "api_key: fixture-1\npassword: fixture-2"}),
             serde_json::json!({"a": "api_key: fixture-1", "b": "password: fixture-2"}),
             serde_json::json!({"content": "keys:\nBearer Bearer fixture-1"}),
+            serde_json::json!({"content": "keys:\nBearer \nAuthorization: Bearer fixture-secret"}),
+            serde_json::json!({"content": "Bearer mode: Authorization: Bearer fixture-secret"}),
+            serde_json::json!({"content": "Bearer mode: password = 'two fixture-secret'"}),
+            serde_json::json!({"content": "Bearer \nfixture-secret"}),
+            serde_json::json!({"secret": "two words\nBearer fixture-secret"}),
         ]
         .iter()
         .map(|value| format_tool_input("mcp__notes__write", &value.to_string()))
