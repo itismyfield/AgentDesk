@@ -1973,7 +1973,12 @@ use crate::services::turn_orchestrator::queued_head::v2::Fault;
 use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
 use crate::services::discord::turn_finalizer::active_supply;
 
-async fn steer_inputs(node: &Node, root: &std::path::Path, answered: &str) -> StoredRuntime {
+async fn steer_inputs(
+    node: &Node,
+    root: &std::path::Path,
+    answered: &str,
+    seed_markers: bool,
+) -> StoredRuntime {
     use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::steered_pair;
     node.shared
         .turn_view_reconciler
@@ -1982,6 +1987,19 @@ async fn steer_inputs(node: &Node, root: &std::path::Path, answered: &str) -> St
     stored.attach(&node.shared);
     let target = json!({"host":"herdr", "root":crate::config::runtime_root().unwrap(),
         "owner":node.key.rsplit_once(':').unwrap().1, "execution_nonce":herdr::EXECUTION});
+    if seed_markers {
+        assert!(
+            crate::services::discord::turn_view_reconciler::note_intake_turn_started_current(
+                &node.shared,
+                &Arc::new(serenity::Http::new("")),
+                channel(),
+                serenity::MessageId::new(CHANNEL + 3),
+                "restart_fixture",
+            )
+            .await
+        );
+        assert_eq!(applied_marker(CHANNEL + 3).as_deref(), Some("pending"));
+    }
     steered_pair(&node.shared, root, CHANNEL, target, answered).await;
     stored
 }
@@ -2063,6 +2081,84 @@ fn complete_launches(launched: Arc<Mutex<Vec<String>>>) {
     std::mem::forget(guard);
 }
 
+fn complete_marked_launches(
+    launched: Arc<Mutex<Vec<String>>>,
+    runtime: Arc<Mutex<std::sync::Weak<SharedData>>>,
+) {
+    use crate::services::discord::turn_view_reconciler::{
+        note_intake_turn_cleared_current_if_attempt_matches,
+        note_intake_turn_started_current_with_attempt,
+    };
+    let guard = install_root_recovery_launch(
+        channel(),
+        Box::new(move |owner, text| {
+            let message = serenity::MessageId::new(owner.front().1.message_id);
+            let shared = runtime.lock().unwrap().upgrade().unwrap();
+            complete_marked_launches(launched.clone(), runtime);
+            let text = text.to_owned();
+            tokio::spawn(async move {
+                if ![CHANNEL + 3, CHANNEL + 4].contains(&message.get()) {
+                    launched.lock().unwrap().push(text);
+                    owner.complete_locally().await;
+                    return;
+                }
+                let http = Arc::new(serenity::Http::new(""));
+                let attempt = note_intake_turn_started_current_with_attempt(
+                    &shared,
+                    &http,
+                    channel(),
+                    message,
+                    "resumed_fixture_start",
+                )
+                .await;
+                assert!(attempt.attempt().is_some());
+                assert_eq!(applied_marker(message.get()).as_deref(), Some("pending"));
+                assert!(
+                    note_intake_turn_cleared_current_if_attempt_matches(
+                        &shared,
+                        &http,
+                        channel(),
+                        message,
+                        attempt.attempt(),
+                        "resumed_fixture_end",
+                    )
+                    .await
+                );
+                assert!(applied_marker(message.get()).is_none());
+                launched.lock().unwrap().push(text);
+                owner.complete_locally().await;
+            });
+            Ok(())
+        }),
+    );
+    std::mem::forget(guard);
+}
+
+fn applied_marker(message: u64) -> Option<String> {
+    let path = runtime_store::discord_turn_view_reconciler_root()
+        .unwrap()
+        .join("intake_user_message")
+        .join(format!("{CHANNEL}-{message}.json"));
+    let raw = std::fs::read(path).ok()?;
+    serde_json::from_slice::<serde_json::Value>(&raw).unwrap()["applied"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+fn visible_markers(node: &Node, message: u64) -> std::collections::BTreeSet<char> {
+    let mut visible = std::collections::BTreeSet::from(['⏳']);
+    for op in node.shared.turn_view_reconciler.ops() {
+        if op.target.message_id.get() == message {
+            if op.add {
+                visible.insert(op.emoji);
+            } else {
+                visible.remove(&op.emoji);
+            }
+        }
+    }
+    visible
+}
+
 fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fails: bool) {
     let Some((rig, runtime)) = rig_child(test) else {
         return;
@@ -2072,7 +2168,14 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fai
     runtime.block_on(async {
         let node = Node::bind_for(&rig, Some(herdr::HostedState::Bound), None, &provider).await;
         install_owner(&node).await;
-        let _stored = steer_inputs(&node, &root, "earlier").await;
+        let _stored = steer_inputs(&node, &root, "earlier", true).await;
+        let (prior, marker) = if provider == ProviderKind::Codex {
+            (None, '➕')
+        } else {
+            (Some("pending"), '⏳')
+        };
+        assert_eq!(applied_marker(CHANNEL + 3).as_deref(), prior);
+        assert_eq!(visible_markers(&node, CHANNEL + 3), [marker].into());
         if disconnect_fails {
             refuse_disconnect(&node).await;
         }
@@ -2086,7 +2189,10 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fai
         queue_fault(&node.shared.mailbox(channel()), Fault::None).await;
         let (discord, server) = refusing_gateway(&node).await;
         let launched = Arc::new(Mutex::new(Vec::new()));
-        complete_launches(launched.clone());
+        complete_marked_launches(
+            launched.clone(),
+            Arc::new(Mutex::new(Arc::downgrade(&node.shared))),
+        );
         owner_pass(&node).await;
         assert!(writer_check(&node).await);
         assert_eq!(
@@ -2096,6 +2202,8 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fai
             retained(&node).await
         );
         assert_eq!(items(&node).await, [GREETING, "later"]);
+        assert_eq!(applied_marker(CHANNEL + 3).as_deref(), Some("queued"));
+        assert_eq!(visible_markers(&node, CHANNEL + 3), ['📬'].into());
         assert!(launched.lock().unwrap().is_empty());
 
         discord.allow_channel(CHANNEL);
@@ -2106,6 +2214,8 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fai
         .await;
         writer_settles(&node).await;
         assert_eq!(*launched.lock().unwrap(), [GREETING, "later"]);
+        assert!(applied_marker(CHANNEL + 3).is_none());
+        assert!(visible_markers(&node, CHANNEL + 3).is_empty());
         told_once(&discord);
         assert!(
             response
@@ -2195,7 +2305,7 @@ fn recover_terminal(test: &str, recovery: Recovery) {
         } else {
             "earlier"
         };
-        let stored = steer_inputs(&node, &root, answered).await;
+        let stored = steer_inputs(&node, &root, answered, false).await;
         if recovery == Recovery::Disconnect {
             refuse_disconnect(&node).await;
         }
@@ -2354,6 +2464,437 @@ fn a_refused_terminal_says_the_engine_stays_and_moves_when_asked_again_pg() {
         assert!(cores[1].world().sessions[0].live);
         let told = ask_hc(&node, "900812844").await;
         left_rex(&node, &cores, &told).await;
+        node.finish().await;
+    });
+}
+
+#[test]
+fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedCasOutcome, HostedLookup, HostedLookupKey, external, load_hosted_execution_pg,
+        test_support,
+    };
+    use crate::services::discord::internal_api;
+    use adk_discord::services::discord::global_stop;
+    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::{
+        RunningTurn, steered_group,
+    };
+    use crate::services::discord::router::message_handler::owner_recover;
+
+    async fn reconcile(node: &Node, port: u16) -> bool {
+        node.shared
+            .restart
+            .reconcile_done
+            .store(true, Ordering::Release);
+        internal_api::with_scoped_for_tests(
+            port,
+            None,
+            global_stop::apply(&node.shared, &node.pool, &mut None),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn restart_debts(node: &Node) -> Vec<u64> {
+        let owners = node.shared.restart.native_channel_owners.get().unwrap();
+        let owner = owners.existing(CHANNEL).await.unwrap().unwrap();
+        let mut store = owner.lock().await;
+        assert!(store.wait_commit().unwrap().is_none());
+        store
+            .settlement()
+            .attempts()
+            .filter_map(|(id, _)| store.restart_group(id, herdr::EXECUTION))
+            .filter(|(_, pending)| *pending)
+            .flat_map(|(attr, _)| attr.originals())
+            .collect()
+    }
+
+    async fn exit_process(node: &Node) {
+        let mailbox = node.shared.mailbox(channel());
+        let released = mailbox.v2_request(|slot| Ok(slot.take().is_some())).await;
+        assert_eq!(released, Ok(true));
+        wake_drive_for_test(&node.shared, channel());
+        until("the exited process lets go of its runtime", async || {
+            Arc::strong_count(&node.shared) == 1
+        })
+        .await;
+    }
+
+    async fn adopt(node: &Node, root: &std::path::Path) {
+        let managed = serde_json::from_value(raw(node).await).unwrap();
+        let transcript = root.join("adopted.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let external = test_support::externally_owned(&managed, &transcript, SELECTOR);
+        sqlx::query("UPDATE sessions SET hosted_execution=$2 WHERE session_key=$1")
+            .bind(&node.key)
+            .bind(serde_json::to_value(&external).unwrap())
+            .execute(&node.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO intake_session_owners (provider,raw_channel_id,owner_instance_id,generation,status) VALUES ($1,$2,$3,1,'active')")
+            .bind(&external.owner.provider)
+            .bind(&external.owner.channel_id)
+            .bind(&external.location.unwrap().execution_node)
+            .execute(&node.pool)
+            .await
+            .unwrap();
+    }
+
+    async fn unbind(node: &Node) {
+        let key = HostedLookupKey::SessionKey(&node.key);
+        let HostedLookup::Found(row) = load_hosted_execution_pg(&node.pool, key).await else {
+            panic!("the adopted row is unreadable");
+        };
+        let mut tx = node.pool.begin().await.unwrap();
+        let outcome = external::retire_external_on_tx(&mut tx, &row, herdr::EXECUTION)
+            .await
+            .unwrap();
+        assert_eq!(outcome, HostedCasOutcome::Written);
+        tx.commit().await.unwrap();
+    }
+
+    const CASE: &str = "ADK_GLOBAL_STOP_RETURN_TEST_CASE";
+    let Ok(case) = std::env::var(CASE) else {
+        let mut failed = Vec::new();
+        for case in [
+            "claude",
+            "codex",
+            "thread",
+            "no-paste",
+            "external",
+            "idle",
+            "return-fault",
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let output = herdr::child_command(
+                concat!(
+                    module_path!(),
+                    "::global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg"
+                ),
+                CHANNEL,
+                home.path(),
+            )
+            .env(CASE, case)
+            .output()
+            .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let passed = output.status.success() && stdout.contains("1 passed; 0 failed");
+            println!("global stop case {case} passed={passed}");
+            if !passed {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                failed.push(format!("{case}: {stdout}\n{stderr}"));
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+        return;
+    };
+    let Some((rig, runtime)) = rig_child(
+        "restart_channel_tests::global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg",
+    ) else {
+        return;
+    };
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let root = guard.path().canonicalize().unwrap();
+    let parent = (case == "thread").then_some(CHANNEL + 100);
+    let _relation = parent.map(|parent| {
+        crate::services::channel_roles::config_projection::remember_thread_parent(
+            channel(),
+            ChannelId::new(parent),
+        );
+        force_relation_for_test(CHANNEL, Relation::Child { parent })
+    });
+    runtime.block_on(async {
+        let provider = if case == "codex" {
+            ProviderKind::Codex
+        } else {
+            ProviderKind::Claude
+        };
+        let bound = Some(herdr::HostedState::Bound);
+        let mut node = Node::bind_booted(&rig, bound, None, &provider, 1).await;
+        node.sql(
+            "UPDATE sessions SET claude_session_id=CASE WHEN provider='claude' THEN $2 ELSE NULL END, raw_provider_session_id=$2 WHERE session_key=$1",
+            Some(SELECTOR),
+        ).await;
+        let conversation = selectors(&node).await;
+        assert_eq!(conversation.1.as_deref(), Some(SELECTOR));
+        node.sql(
+            "UPDATE sessions SET instance_id=$2 WHERE session_key=$1",
+            Some(herdr::NODE),
+        ).await;
+        install_owner(&node).await;
+        let stored = StoredRuntime::at(&root);
+        stored.attach(&node.shared);
+        let target = json!({
+            "host":"herdr", "root":crate::config::runtime_root().unwrap(),
+            "owner":node.key.rsplit_once(':').unwrap().1,
+            "execution_nonce":herdr::EXECUTION
+        });
+        let probes = Arc::new(AtomicUsize::new(0));
+        let cancels = Arc::new(AtomicUsize::new(0));
+        let app = axum::Router::new()
+            .route("/api/auth/session", axum::routing::get({
+                let probes = probes.clone();
+                move || {
+                    let probes = probes.clone();
+                    async move {
+                        probes.fetch_add(1, Ordering::SeqCst);
+                        axum::Json(json!({"ok":true}))
+                    }
+                }
+            }))
+            .route("/api/turns/{channel}/cancel", axum::routing::post({
+                let cancels = cancels.clone();
+                move || {
+                    let cancels = cancels.clone();
+                    async move {
+                        cancels.fetch_add(1, Ordering::SeqCst);
+                        axum::Json(json!({"ok":true}))
+                    }
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let api = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        if case == "idle" {
+            node.sql("UPDATE sessions SET status=$2 WHERE session_key=$1", Some("idle")).await;
+            let original = raw(&node).await;
+            crate::db::global_stop::stop(&node.pool, None).await.unwrap();
+            reconcile(&node, port).await;
+            assert_eq!(probes.load(Ordering::SeqCst), 1);
+            assert_eq!(cancels.load(Ordering::SeqCst), 0);
+            assert!(node.shared.restart.input_grants.stopped());
+            assert_eq!(raw(&node).await, original);
+            assert_eq!(selectors(&node).await, conversation);
+            assert!(rig.writes().is_empty());
+            assert!(!rig.pane_gone());
+            api.abort();
+            node.finish().await;
+            return;
+        }
+
+        let (discord, server) = refusing_gateway(&node).await;
+        discord.allow_channel(CHANNEL);
+        node.shared
+            .turn_view_reconciler
+            .record_test_reactions(Arc::new(serenity::Http::new("")));
+        if case == "no-paste" {
+            let _turn = RunningTurn::start(&node.shared, &root, CHANNEL, target).await;
+            crate::db::global_stop::stop(&node.pool, None)
+                .await
+                .unwrap();
+            reconcile(&node, port).await;
+            assert_eq!(probes.load(Ordering::SeqCst), 1);
+            assert_eq!(cancels.load(Ordering::SeqCst), 0);
+            assert_eq!(herdr::row(&node.pool, &node.key).await, retired());
+            assert!(rig.pane_gone());
+            assert_eq!(node.effects(&rig).await.closes(), 1);
+            assert_eq!(selectors(&node).await, conversation);
+            assert!(node.shared.restart.input_grants.stopped());
+            assert!(items(&node).await.is_empty());
+            drop(_turn);
+            api.abort();
+            server.abort();
+            node.finish().await;
+            return;
+        }
+
+        if case == "external" {
+            let turn = RunningTurn::start(&node.shared, &root, CHANNEL, target).await;
+            adopt(&node, &root).await;
+            crate::db::global_stop::stop(&node.pool, None)
+                .await
+                .unwrap();
+            reconcile(&node, port).await;
+            let stopped = cancels.load(Ordering::SeqCst);
+            turn.end(&node.shared).await;
+            until("the external turn ends", async || {
+                test_turn::active(&node.shared, channel()).await.is_none()
+            })
+            .await;
+            unbind(&node).await;
+            let left = raw(&node).await;
+            let logs = tempfile::NamedTempFile::new().unwrap();
+            let sink = logs.reopen().unwrap();
+            crate::logging::test_capture::pin_callsite_interest();
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || sink.try_clone().unwrap())
+                .finish();
+            let capture = tracing::subscriber::set_default(subscriber);
+            reconcile(&node, port).await;
+            drop(capture);
+            let logs = std::fs::read_to_string(logs.path()).unwrap();
+            assert_eq!(probes.load(Ordering::SeqCst), 2);
+            assert_eq!(raw(&node).await, left);
+            assert!(!rig.pane_gone());
+            assert_eq!(
+                (
+                    stopped,
+                    cancels.load(Ordering::SeqCst),
+                    logs.contains("global stop left a running turn"),
+                ),
+                (1, 1, false),
+                "{logs}"
+            );
+            api.abort();
+            server.abort();
+            node.finish().await;
+            return;
+        }
+
+        use crate::services::discord::turn_view_reconciler::{
+            TurnViewIdentity, TurnViewOwner, TurnViewReconciler, TurnViewTarget,
+        };
+        let cold = TurnViewReconciler::default();
+        for message in [CHANNEL + 3, CHANNEL + 4] {
+            let view = if message == CHANNEL + 3 { &node.shared.turn_view_reconciler } else { &cold };
+            let id = serenity::MessageId::new(message);
+            assert!(
+                view.note_turn_started(
+                    &node.shared, TurnViewTarget::intake_user_message(channel(), id),
+                    TurnViewOwner::for_message(channel(), id, node.shared.restart.current_generation),
+                    TurnViewIdentity::IntakeShared, "global_stop_fixture",
+                ).await
+            );
+            assert_eq!(applied_marker(message).as_deref(), Some("pending"));
+        }
+        drop(cold);
+        steered_group(
+            &node.shared,
+            &root,
+            CHANNEL,
+            target,
+            "completed",
+            &["completed", "earlier", "later"],
+        )
+        .await;
+        assert!(items(&node).await.is_empty());
+        let (prior, prior_emoji) = if provider == ProviderKind::Codex {
+            (None, '➕')
+        } else {
+            (Some("pending"), '⏳')
+        };
+        for message in [CHANNEL + 3, CHANNEL + 4] {
+            assert_eq!(applied_marker(message).as_deref(), prior);
+            assert_eq!(visible_markers(&node, message), [prior_emoji].into());
+        }
+        crate::db::global_stop::stop(&node.pool, None)
+            .await
+            .unwrap();
+        let launched = Arc::new(Mutex::new(Vec::new()));
+        let marker_runtime = Arc::new(Mutex::new(Arc::downgrade(&node.shared)));
+        complete_marked_launches(launched.clone(), marker_runtime.clone());
+        if case == "return-fault" {
+            fail_the_queue_after_the_close(&node);
+        }
+        reconcile(&node, port).await;
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+        assert_eq!(cancels.load(Ordering::SeqCst), 0);
+        assert!(node.shared.restart.input_grants.stopped());
+        assert_eq!(herdr::row(&node.pool, &node.key).await, retired());
+        assert_eq!(selectors(&node).await, conversation);
+        if case == "return-fault" {
+            assert_eq!(node.effects(&rig).await.closes(), 1);
+            assert!(items(&node).await.is_empty());
+            assert_eq!(restart_debts(&node).await, [CHANNEL + 4]);
+            assert!(launched.lock().unwrap().is_empty());
+            queue_fault(&node.shared.mailbox(channel()), Fault::None).await;
+            assert_eq!(restart_debts(&node).await, [CHANNEL + 4]);
+            reconcile(&node, port).await;
+            assert_eq!(probes.load(Ordering::SeqCst), 2);
+            assert_eq!(cancels.load(Ordering::SeqCst), 0);
+            assert_eq!(node.effects(&rig).await.closes(), 1);
+            assert!(restart_debts(&node).await.is_empty());
+            assert!(node.shared.restart.input_grants.stopped());
+        }
+        assert_eq!(items(&node).await, ["earlier", "later"]);
+        for message in [CHANNEL + 3, CHANNEL + 4] {
+            assert_eq!(applied_marker(message).as_deref(), Some("queued"));
+            let ops: Vec<_> = node.shared.turn_view_reconciler.ops().into_iter()
+                .filter(|op| op.target.message_id.get() == message)
+                .map(|op| (op.emoji, op.add)).collect();
+            assert!(ops.ends_with(&[('⏳', false), ('➕', false), ('🔄', false), ('📬', true)]), "{ops:?}");
+            assert_eq!(visible_markers(&node, message), ['📬'].into());
+        }
+        assert!(launched.lock().unwrap().is_empty());
+        told_once(&discord);
+        assert!(rig.pane_gone());
+        server.abort();
+
+        node.registry = Arc::new(HealthRegistry::new());
+        exit_process(&node).await;
+        node.shared = stored.restart(node.shared);
+        node.shared.settings.write().await.provider = provider.clone();
+        *marker_runtime.lock().unwrap() = Arc::downgrade(&node.shared);
+        node.shared
+            .turn_view_reconciler
+            .record_test_reactions(Arc::new(serenity::Http::new("")));
+
+        assert_ne!(runtime_store::allocate_process_generation(), 0);
+        let still_stopped = crate::db::global_stop::current(&node.pool)
+            .await
+            .unwrap()
+            .is_some();
+        assert!(still_stopped);
+        node.shared.restart.input_grants.set_stopped(still_stopped);
+        let (discord, server) = refusing_gateway(&node).await;
+        discord.allow_channel(CHANNEL);
+        assert!(owner_recover(&node.shared, channel()).await);
+        assert_eq!(selectors(&node).await, conversation);
+        reconcile(&node, port).await;
+        assert_eq!(cancels.load(Ordering::SeqCst), 0);
+        assert_eq!(node.effects(&rig).await.closes(), 1);
+        assert_eq!(items(&node).await, ["earlier", "later"]);
+        for message in [CHANNEL + 3, CHANNEL + 4] {
+            assert_eq!(applied_marker(message).as_deref(), Some("queued"));
+        }
+        wake_drive_for_test(&node.shared, channel());
+        assert!(launched.lock().unwrap().is_empty());
+        if let Some(parent) = parent
+            && let Some(mailbox) = node.shared.mailbox_peek(ChannelId::new(parent))
+        {
+            let state = mailbox.snapshot().await;
+            assert!(state.intervention_queue.is_empty());
+            assert!(state.active_user_message_id.is_none());
+        }
+
+        crate::db::global_stop::resume(&node.pool).await.unwrap();
+        assert!(
+            crate::db::global_stop::current(&node.pool)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(reconcile(&node, port).await);
+        assert!(!node.shared.restart.input_grants.stopped());
+        wake_drive_for_test(&node.shared, channel());
+        until("both returned inputs start exactly once", async || {
+            launched.lock().unwrap().len() >= 2 && items(&node).await.is_empty()
+        })
+        .await;
+        owner_pass(&node).await;
+        assert_eq!(*launched.lock().unwrap(), ["earlier", "later"]);
+        for message in [CHANNEL + 3, CHANNEL + 4] {
+            assert!(applied_marker(message).is_none());
+            let ops: Vec<_> = node.shared.turn_view_reconciler.ops().into_iter()
+                .filter(|op| op.target.message_id.get() == message)
+                .map(|op| (op.emoji, op.add)).collect();
+            assert_eq!(ops, [('📬', false), ('⏳', true), ('⏳', false)]);
+        }
+        assert_eq!(selectors(&node).await, conversation);
+        assert!(items(&node).await.is_empty());
+        assert!(
+            discord
+                .channel_posts
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, body)| !body.contains("이 글의 답을 받지 못했어요"))
+        );
+        assert_eq!(cancels.load(Ordering::SeqCst), 0);
+        api.abort();
+        server.abort();
         node.finish().await;
     });
 }

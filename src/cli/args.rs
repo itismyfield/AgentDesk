@@ -70,7 +70,7 @@ pub(crate) enum Commands {
     #[command(about = "Force-kill a session through the loopback Full server")]
     ForceKill(ForceKillArgs),
     #[command(
-        about = "Interrupt running turns and hold queues, routines, watches and projects on every node"
+        about = "Interrupt running turns and hold queues, routines, watches and projects on every node. Busy Claude and Codex sessions and their running commands end; conversations can continue after resuming."
     )]
     GlobalStop(GlobalStopArgs),
     /// intake_outbox operator tools (Phase 5 of intake-node-routing)
