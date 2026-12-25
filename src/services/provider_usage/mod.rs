@@ -63,6 +63,22 @@ mod tests {
                 "{buckets} danger={danger} now={now}"
             );
         }
+        let week = |used: i64, left: Value| json!([{"name": "7d", "limit": 100, "used": used, "reset": left}]);
+        for (buckets, stops) in [
+            (week(94, json!(90_000)), false),
+            (week(95, json!(90_000)), true),
+            (week(95, Value::Null), true),
+            (week(99, json!(1_100 + 10_800)), false),
+            (week(99, json!(1_100 + 10_801)), true),
+            (
+                json!([{"name": "5h", "limit": 100, "used": 99, "reset": 90_000}]),
+                false,
+            ),
+        ] {
+            let WorkLine { pct, free_sec } = WORK_LINE;
+            let stopped = row("codex", buckets.clone()).at_work_line(pct, free_sec, 600, 1_100);
+            assert_eq!(stopped, stops, "{buckets}");
+        }
         let unsupported = json!({"provider": "opencode", "fetched_at": 1_000, "unsupported": true,
             "buckets": [used(100, 5_000)]});
         let unsupported = snapshot_from_provider_payload(&unsupported).unwrap().1;
