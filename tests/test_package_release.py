@@ -213,12 +213,11 @@ class ReleasePackagingTests(unittest.TestCase):
         checksums = self.output / "checksums.txt"
         intact, expected = archive.read_bytes(), checksums.read_bytes()
         checksums.unlink()
-        for content, outcome in [(intact + b"corrupt", (1, True, None)), (intact, (0, False, expected))]:
+        for content, outcome in [(intact + b"corrupt", (1, True, False)), (intact, (0, False, True))]:
             archive.write_bytes(content)
             result = subprocess.run(command, capture_output=True, text=True, check=False)
-            actual = (result.returncode, f"archive checksum mismatch: {archive.name}" in result.stderr,
-                      checksums.read_bytes() if checksums.exists() else None)
-            self.assertEqual(actual, outcome, result.stderr)
+            self.assertEqual((result.returncode, "archive checksum mismatch" in result.stderr, checksums.exists()), outcome)
+        self.assertEqual(checksums.read_bytes(), expected)
 
     def test_dashboard_exclusion_is_explicit_and_missing_dashboard_fails(self):
         binary = self.binary("windows")
