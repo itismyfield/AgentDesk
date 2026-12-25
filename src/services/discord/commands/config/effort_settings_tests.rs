@@ -243,6 +243,7 @@ fn e2e_codex_launch_uses_yaml_instead_of_persisted_model_and_effort() {
                 )
                 .await
                 .unwrap()
+                .is_some()
             );
             assert!(
                 update_channel_effort(shared, TOKEN, channel, &provider, "ultra")
@@ -294,6 +295,7 @@ fn codex_effort_persists_and_restores_on_its_channel() {
                 )
                 .await
                 .unwrap()
+                .is_some()
             );
             assert_eq!(
                 resolve_model_for_turn(shared, channel, &provider)
@@ -368,10 +370,12 @@ fn herdr_claude_offers_and_saves_ultra_for_a_supported_model() {
                 .get_mut(&channel)
                 .unwrap()
                 .current_path = Some(home.display().to_string());
-            shared
-                .overrides
-                .model_overrides
-                .insert(channel, "claude-opus-4-8".into());
+            let choose =
+                |model| update_channel_model_override(shared, TOKEN, channel, &provider, model);
+            choose(Some("claude-opus-4-8".into()))
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(
                 effort_entry_choices(shared, &provider, channel, "u").await,
                 ["ultra"]
@@ -391,10 +395,16 @@ fn herdr_claude_offers_and_saves_ultra_for_a_supported_model() {
             );
 
             std::fs::write(command.path().join("answer"), answer(true, false, false)).unwrap();
-            shared
-                .overrides
-                .model_overrides
-                .insert(channel, "claude-sonnet-4-6".into());
+            assert!(choose(Some("claude-sonnet-4-6".into())).await.is_err());
+            assert!(choose(None).await.unwrap().unwrap().effort_reset);
+            assert_eq!(
+                channel_model_and_effort(shared, &provider, channel).await,
+                (None, None)
+            );
+            choose(Some("claude-sonnet-4-6".into()))
+                .await
+                .unwrap()
+                .unwrap();
             assert!(
                 effort_entry_choices(shared, &provider, channel, "u")
                     .await
@@ -463,7 +473,7 @@ fn ultra_saved_model_change_rejects_unsupported_model() {
                 )
                 .await;
                 if supported {
-                    assert!(result.unwrap(), "{level} on {model}");
+                    assert!(result.unwrap().is_some(), "{level} on {model}");
                     assert!(
                         shared
                             .overrides
@@ -717,14 +727,16 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
                     .is_err()
             );
 
-            let models = &shared.overrides.model_overrides;
-            let save_effort = async |channel: serenity::ChannelId, level: &str| {
-                let mut settings = shared.settings.write().await;
-                let levels = &mut settings.channel_effort_levels;
-                levels.insert(channel.to_string(), level.into());
-            };
-            models.insert(parent, ASTRA.into());
-            save_effort(parent, "ultra").await;
+            {
+                let _parent = on_herdr(parent);
+                update_channel_model_override(shared, TOKEN, parent, &provider, Some(ASTRA.into()))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                update_channel_effort(shared, TOKEN, parent, &provider, "ultra")
+                    .await
+                    .unwrap();
+            }
             assert_eq!(launched().await, (ASTRA.into(), "ultra".into()));
             let picker = effective_model_snapshot(shared, thread).await;
             assert_eq!(picker.override_model, None);
@@ -734,14 +746,23 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
                 Ok("ultra")
             );
 
-            models.insert(thread, SOL.into());
-            save_effort(thread, "high").await;
+            update_channel_model_override(shared, TOKEN, thread, &provider, Some(SOL.into()))
+                .await
+                .unwrap()
+                .unwrap();
+            update_channel_effort(shared, TOKEN, thread, &provider, "high")
+                .await
+                .unwrap();
             assert_eq!(launched().await, (SOL.into(), "high".into()));
-
-            models.remove(&thread);
-            let mut settings = shared.settings.write().await;
-            settings.channel_effort_levels.remove(&thread.to_string());
-            drop(settings);
+            update_channel_effort(shared, TOKEN, thread, &provider, "기본값")
+                .await
+                .unwrap();
+            assert_eq!(launched().await, (SOL.into(), "ultra".into()));
+            update_channel_model_override(shared, TOKEN, thread, &provider, None)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(launched().await, (ASTRA.into(), "ultra".into()));
             let path = crate::config::resolved_config_path();
             let yaml = std::fs::read_to_string(&path).unwrap();
             let stopped = yaml.replace("model:", "thread_inherit: false, model:");
@@ -752,5 +773,137 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
                 channel_model_and_effort(shared, &provider, unbound).await
             );
         })
+    });
+}
+
+#[test]
+fn default_settings_round_trip_without_a_session() {
+    for (provider, chosen) in [
+        (ProviderKind::Codex, ASTRA),
+        (ProviderKind::Claude, "claude-opus-4-8"),
+        (ProviderKind::Antigravity, "gemini-pro"),
+    ] {
+        fixture(|shared, channel, home| {
+            let _herdr = on_herdr(channel);
+            std::fs::write(home.join("config.toml"), "model_reasoning_effort = 'low'").unwrap();
+            runtime().block_on(async {
+                shared
+                    .settings
+                    .read()
+                    .await
+                    .try_save_bot_settings(TOKEN)
+                    .unwrap();
+                let file = || {
+                    std::fs::read(
+                        crate::services::discord::runtime_store::bot_settings_path().unwrap(),
+                    )
+                    .unwrap()
+                };
+                let initial = file();
+                let launch = || channel_model_and_effort(shared, &provider, channel);
+                let before = launch().await;
+                let model =
+                    |next| update_channel_model_override(shared, TOKEN, channel, &provider, next);
+                let effort = async |value: &str| {
+                    let level = validate_effort_entry(shared, &provider, channel, value)
+                        .await
+                        .unwrap();
+                    assert!(
+                        update_channel_effort(shared, TOKEN, channel, &provider, level)
+                            .await
+                            .unwrap()
+                    );
+                };
+                effort("high").await;
+                assert_eq!(launch().await, (None, Some("high".into())));
+                model(Some(chosen.into())).await.unwrap().unwrap();
+                assert_eq!(launch().await, (Some(chosen.into()), Some("high".into())));
+                assert!(!model(None).await.unwrap().unwrap().effort_reset);
+                assert_eq!(launch().await, (None, Some("high".into())));
+                model(Some(chosen.into())).await.unwrap().unwrap();
+                if provider == ProviderKind::Claude {
+                    let notice = super::super::tui_passthrough::effort_save_notice(
+                        shared,
+                        TOKEN,
+                        channel,
+                        &provider,
+                        "기본값",
+                    )
+                    .await;
+                    assert!(notice.contains("다음 세션부터"), "{notice}");
+                } else {
+                    effort("기본값").await;
+                }
+                assert_eq!(launch().await, (Some(chosen.into()), None));
+                assert!(!model(None).await.unwrap().unwrap().effort_reset);
+                assert_eq!(launch().await, before);
+                assert_eq!(file(), initial);
+            });
+        });
+    }
+}
+
+#[test]
+fn default_settings_codex_uses_launch_home_on_reset() {
+    fixture(|shared, channel, home| {
+        let _herdr = on_herdr(channel);
+        runtime().block_on(async {
+            let provider = ProviderKind::Codex;
+            let model =
+                |next| update_channel_model_override(shared, TOKEN, channel, &provider, next);
+            let config = |slug| {
+                std::fs::write(home.join("config.toml"), format!("model = '{slug}'")).unwrap()
+            };
+            config(ASTRA);
+            model(Some(SOL.into())).await.unwrap().unwrap();
+            update_channel_effort(shared, TOKEN, channel, &provider, "ultra")
+                .await
+                .unwrap();
+            assert!(!model(None).await.unwrap().unwrap().effort_reset);
+            assert_eq!(
+                channel_model_and_effort(shared, &provider, channel).await,
+                (None, Some("ultra".into()))
+            );
+            assert_eq!(
+                effort_entry_choices(shared, &provider, channel, "u").await,
+                ["ultra"]
+            );
+            model(Some(SOL.into())).await.unwrap().unwrap();
+            config(LUNA);
+            let notice =
+                crate::services::discord::model_picker_interaction::persist_model_picker_notice(
+                    shared,
+                    TOKEN,
+                    channel,
+                    &provider,
+                    Some(None),
+                )
+                .await
+                .unwrap();
+            assert!(notice.contains("effort도 기본값"), "{notice}");
+            let saved = crate::services::discord::settings::load_bot_settings(TOKEN);
+            assert!(
+                !saved
+                    .channel_model_overrides
+                    .contains_key(&channel.to_string())
+            );
+            assert!(
+                !saved
+                    .channel_effort_levels
+                    .contains_key(&channel.to_string())
+            );
+            assert!(
+                validate_effort_entry(shared, &provider, channel, "ultra")
+                    .await
+                    .is_err()
+            );
+            update_channel_effort(shared, TOKEN, channel, &provider, "high")
+                .await
+                .unwrap();
+            assert_eq!(
+                channel_model_and_effort(shared, &provider, channel).await,
+                (None, Some("high".into()))
+            );
+        });
     });
 }
