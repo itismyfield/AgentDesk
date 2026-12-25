@@ -33,7 +33,7 @@ impl Capability {
             Err("현재 Claude 모델/워크플로에서 ultra를 지원하지 않아 변경하지 않았습니다. 모델은 그대로 유지됩니다.".into())
         } else {
             Err(format!(
-                "현재 채널 모델은 effort `{level}`를 지원하지 않습니다. 모델은 그대로 유지됩니다."
+                "현재 채널 모델이 지원하지 않는 effort입니다: `{level}`. 모델은 그대로 유지됩니다."
             ))
         }
     }

@@ -42,7 +42,7 @@ const UNSAVED: &str =
     "터미널 엔진을 바꾸지 않았습니다. 전환 기록을 저장하지 못해 현재 세션을 그대로 둡니다.";
 const REFUSED: &str = "세션을 재시작하지 않았습니다. 현재 세션을 안전하게 확인할 수 없습니다.";
 
-pub(super) async fn run<Warn, WarnFut, Say, SayFut>(
+pub(in crate::services::discord::commands) async fn run<Warn, WarnFut, Say, SayFut>(
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel: ChannelId,
