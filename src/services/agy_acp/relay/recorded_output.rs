@@ -402,6 +402,8 @@ impl PromptReader {
                             prompt.key = next;
                             prompt.followup = true;
                             prompt.steered.clear();
+                            prompt.context_lost = false;
+                            prompt.recovery_pairs = 0;
                             fold.session.turn.reset(fold.session.selected_model());
                         }
                     } else if prompt.followup

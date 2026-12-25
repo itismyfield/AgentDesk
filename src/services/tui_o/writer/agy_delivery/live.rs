@@ -545,7 +545,7 @@ impl<'a> LiveReplay<'a> {
                     dialect.label()
                 )
             });
-            let restored = (done && prompt.recovery_pairs > 0)
+            let restored = (prompt.recovery_pairs > 0 && (done || !prompt.context_lost))
                 .then(|| recovery::notice(prompt.recovery_pairs));
             for (mark, notice) in ["\n-# ", " "]
                 .into_iter()
