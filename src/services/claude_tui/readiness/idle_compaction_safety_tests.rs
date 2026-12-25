@@ -60,3 +60,35 @@ fn manual_compact_cannot_supply_a_missing_turn_end_or_consume_a_pending_input() 
         assert!(!r.ready(), "pending {pending}");
     }
 }
+
+#[test]
+fn a_local_command_keeps_the_turn_state_it_found_and_a_prompt_command_opens_a_turn() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let user = |meta: bool, content: &str| json!({"type":"user","isMeta":meta,"promptId":"command","message":{"role":"user","content":content}});
+    let caveat = user(
+        true,
+        "<local-command-caveat>Run directly.</local-command-caveat>",
+    );
+    let command = user(false, "<command-name>/effort</command-name>");
+    let output = user(false, "<local-command-stdout>Set</local-command-stdout>");
+    let prompt = user(true, "Work through the skill.");
+    let tool = json!({"type":"assistant","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"tool","name":"Bash","input":{}}]}});
+    for (open, rows, ready) in [
+        (None, vec![&caveat, &command, &output], true),
+        (None, vec![&caveat, &command], false),
+        (None, vec![&caveat, &command, &prompt], false),
+        (None, vec![&caveat, &command, &output, &prompt], false),
+        (Some(tool), vec![&caveat, &command, &output], false),
+    ] {
+        let r = Rig::new();
+        match open {
+            Some(tool) => r.append(tool),
+            None => {
+                r.assistant("done");
+                r.terminal();
+            }
+        }
+        rows.iter().for_each(|row| r.append((*row).clone()));
+        assert_eq!(r.ready(), ready, "{rows:?}");
+    }
+}
