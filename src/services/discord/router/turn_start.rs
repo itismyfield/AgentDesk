@@ -238,6 +238,7 @@ pub(super) async fn emit_planned_session_strategy(
     if selection.0.is_none()
         && let Some(pairs) = selection.2
     {
+        crate::services::provider::session_prompt::plan_recent_pairs(token, pairs);
         crate::services::turn_summary_line::recovery::publish(
             provider.as_str(),
             channel_id.get(),

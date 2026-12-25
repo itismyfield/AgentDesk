@@ -1,7 +1,7 @@
 #[path = "recorded_output.rs"]
 mod recorded;
 pub(super) use recorded::{
-    AUTONOMOUS_STOP, PermissionFrames, PromptReader, context_loss_intent, system_intent, timer_key,
+    AUTONOMOUS_STOP, PermissionFrames, PromptReader, session_start_intent, system_intent, timer_key,
 };
 pub use recorded::{
     RecordedPrompt, RecordedTerminal, prompt_action, prompt_intent, recorded_prompt,
