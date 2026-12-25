@@ -1030,12 +1030,13 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
         .await;
     let injected = serenity::MessageId::new(parent.get() + 6);
     let inject_gate = super::busy_inject::test_support::open_gate(parent.get());
-    let injection = crate::services::discord::inject_disposition::claim_source(
+    crate::services::discord::inject_disposition::note_terminal(
         &provider,
-        injected,
+        parent,
+        Some(injected),
+        crate::services::discord::inject_disposition::InjectionOutcome::Observed,
         Instant::now(),
-    )
-    .unwrap();
+    );
     for original in [active, merged, injected] {
         entries.insert(format!("mid:{original}"), (first, false));
         assert_eq!(
@@ -1063,7 +1064,6 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
             Arrival::Duplicate,
         );
     }
-    drop(injection);
     drop(inject_gate);
     shared.mailboxes.remove_fixture_for_test(parent);
     drop(root);

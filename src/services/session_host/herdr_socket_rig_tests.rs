@@ -3,14 +3,16 @@
 #![cfg(unix)]
 
 use std::collections::{HashMap, VecDeque};
+use std::fs::{File, FileTimes};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
+use std::os::fd::FromRawFd;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -162,6 +164,35 @@ impl ProcessOs for Seen {
     fn exec_path(&self, pid: u32) -> Option<String> {
         self.0.exec_path(pid)
     }
+}
+
+pub fn idle_terminal(accessed: SystemTime, modified: SystemTime) -> (File, File, String) {
+    let (mut master, mut slave) = (-1, -1);
+    let mut name = [0; 256];
+    // SAFETY: openpty writes the descriptors and a terminal name into live buffers.
+    let rc = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            name.as_mut_ptr(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(rc, 0);
+    // SAFETY: the successful openpty supplied new descriptors and a NUL-terminated name.
+    let (master, slave, tty) = unsafe {
+        (
+            File::from_raw_fd(master),
+            File::from_raw_fd(slave),
+            std::ffi::CStr::from_ptr(name.as_ptr()),
+        )
+    };
+    let times = FileTimes::new()
+        .set_accessed(accessed)
+        .set_modified(modified);
+    slave.set_times(times).unwrap();
+    (master, slave, tty.to_str().unwrap().to_owned())
 }
 
 pub struct HerdrRig {

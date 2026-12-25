@@ -11,7 +11,7 @@
   {"file": "src/config.rs", "item": "mod snapshot_reader_tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/config/runtime_validation.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/config/test_instance.rs", "item": "mod tests", "reason": "test_module", "cfg": ["all(test, unix)"]},
-  {"file": "src/config/test_instance/agy_cell.rs", "item": "mod tests", "reason": "test_module", "cfg": ["all(test, unix)"]},
+  {"file": "src/config/test_instance/slots.rs", "item": "mod tests", "reason": "test_module", "cfg": ["all(test, unix)"]},
   {"file": "src/db/dispatched_sessions.rs", "item": "mod selector_cleanup_tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/db/dispatched_sessions/hosted_execution.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/db/intake_outbox.rs", "item": "mod owner_fence_pg_tests", "reason": "test_module", "cfg": ["test"]},
@@ -54,7 +54,7 @@
   {"file": "src/services/tui_prompt_dedupe/hosted_source.rs", "item": "mod tests", "reason": "test_module", "cfg": ["all(test, unix)"]},
   {"file": "src/services/turn_summary_line.rs", "item": "mod tests", "reason": "test_module", "via": "re-export", "cfg": ["test"]},
   {"file": "src/services/claude/herdr_turn/first_input.rs", "item": "mod regression_tests", "reason": "manual_b", "cfg": ["test"], "why": "needs session_host::herdr_socket_rig_tests (pane_probe::tests) and readiness::tests::pre_source"},
-  {"file": "src/config/test_instance.rs", "item": "mod login_test_support", "reason": "manual_b", "cfg": ["all(test, unix)"], "why": "AGY path: needs agy_cell tests / host_scope_tests generators"},
+  {"file": "src/config/test_instance.rs", "item": "mod login_test_support", "reason": "manual_b", "cfg": ["all(test, unix)"], "why": "needs slots tests / host_scope_tests generators"},
   {"file": "src/services/tui_o/writer/input_facts/native.rs", "item": "use test_support::fold", "reason": "manual_b", "cfg": ["all(test, unix)"], "why": "fold() lives in native/tests.rs, a #[test] module"},
   {"file": "src/services/tui_prompt_dedupe.rs", "item": "fn run_serial_test", "reason": "manual_b", "cfg": ["test"], "why": "TEST_LOCK's #[cfg(test)] is separated from the static by `//` comment lines, so no tool attaches that gate; move the comment above the attribute by hand"}
  ]

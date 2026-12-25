@@ -29,7 +29,7 @@ from tui_relay import assertions  # noqa: E402
 
 DEFAULT_CONFIG = Path.home() / ".adk" / "release" / "config" / "agentdesk.yaml"
 DEFAULT_SCENARIOS = Path("tests/e2e/tui_relay/scenarios")
-DEFAULT_CELLS = cell_driver.SUPPORTED_CELLS
+DEFAULT_CELLS = tuple(cell for cell in cell_driver.SUPPORTED_CELLS if cell_driver.cell_runtime(cell) == "herdr")
 
 
 def parse_args() -> argparse.Namespace:

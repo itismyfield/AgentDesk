@@ -280,16 +280,19 @@ class CellHelpers(unittest.TestCase):
     def test_supported_cells_cover_provider_runtime_matrix(self):
         self.assertEqual(
             set(driver.SUPPORTED_CELLS),
-            {"claude-herdr", "codex-herdr"},
+            {"claude-herdr", "codex-herdr", "antigravity-acp"},
         )
 
     def test_cell_provider(self):
         self.assertEqual(driver.cell_provider("claude-herdr"), "claude")
         self.assertEqual(driver.cell_provider("codex-herdr"), "codex")
+        self.assertEqual(driver.cell_provider("antigravity-acp"), "antigravity")
+        self.assertEqual(driver.cell_default_agent("antigravity-acp"), "adk-agy-e2e")
 
     def test_cell_runtime(self):
         self.assertEqual(driver.cell_runtime("claude-herdr"), "herdr")
         self.assertEqual(driver.cell_runtime("codex-herdr"), "herdr")
+        self.assertEqual(driver.cell_runtime("antigravity-acp"), "acp")
 
     def test_session_name_uses_cell_workspace(self):
         self.assertEqual(
@@ -389,7 +392,8 @@ class ScenarioFilter(unittest.TestCase):
                                 check=True, env={**os.environ, "AGENTDESK_BIN": "/usr/bin/false",
                                                  "CATEGORY_NAME": "fixture"})
         resources = [json.loads(line) for line in result.stdout.splitlines()]
-        expected = {driver.cell_default_agent(cell) for cell in driver.SUPPORTED_CELLS}
+        expected = {driver.cell_default_agent(cell) for cell in driver.SUPPORTED_CELLS
+                    if driver.cell_runtime(cell) == "herdr"}
         self.assertEqual(resources[0]["kind"], "category")
         self.assertEqual(resources[0]["name"], "fixture")
         self.assertEqual(len(resources), len(expected) + 1)
@@ -408,7 +412,7 @@ class ScenarioFilter(unittest.TestCase):
                 self.assertLessEqual(set(scenario["cells"]), set(driver.SUPPORTED_CELLS))
 
     def test_e18_is_unskipped_and_uses_provider_hold_fixture(self):
-        for cell in driver.SUPPORTED_CELLS:
+        for cell in ("claude-herdr", "codex-herdr"):
             scenarios = driver.load_scenarios(self.scenarios_dir, cell=cell)
             e18 = next(s for s in scenarios if s.get("id") == "E-18")
             self.assertNotIn("skip_reason", e18)

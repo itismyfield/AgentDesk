@@ -28,7 +28,7 @@
 | `src/services/discord/health/reachability/ledger.rs` (T3 이전 296행) | 기존 관측 함수 호출(`transact_ledger_at` 한 곳으로 통합); 이번 consumer 전환 없음 |
 | `src/services/discord/health/recovery/leak_recovery_ledger.rs:267` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/health/stall_liveness/redrive_grace.rs:228` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/discord/inject_disposition.rs:395` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
+| `src/services/discord/inject_disposition.rs:266` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/inject_disposition/dispatched.rs:94` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/model_catalog/claude.rs:175` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/outbound/completed_turn_ledger.rs:347` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |

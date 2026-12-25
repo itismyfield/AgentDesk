@@ -63,12 +63,7 @@ pub fn capture<R>(run: impl FnOnce() -> R) -> (R, Option<InputRun>) {
     let (result, scope) = scoped(owner, run);
     (result, scope.result)
 }
-pub fn capture_preparation(
-    run: impl FnOnce() -> Result<(), SubmissionError>,
-) -> Result<(), SubmissionError> {
-    capture_preparation_value(run)
-}
-pub(crate) fn capture_preparation_value<T>(
+pub fn capture_preparation_value<T>(
     run: impl FnOnce() -> Result<T, SubmissionError>,
 ) -> Result<T, SubmissionError> {
     let owner = OWNER.with(|slot| slot.borrow().as_ref().and_then(|scope| scope.owner.clone()));

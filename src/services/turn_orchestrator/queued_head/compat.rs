@@ -229,12 +229,3 @@ pub(crate) fn ownerless(provider: &ProviderKind) -> bool {
 pub(crate) fn ownerless_v2_writable(provider: &ProviderKind, v2: &SnapshotV2) -> bool {
     ownerless(provider) && v2.head_injection.is_none()
 }
-
-pub fn require_legacy_write(path: &Path) -> Result<(), String> {
-    match read(path)? {
-        Some(SnapshotRead::ReadOnlyV2(_)) => {
-            Err(format!("{} is a read-only V2 queue", path.display()))
-        }
-        _ => Ok(()),
-    }
-}

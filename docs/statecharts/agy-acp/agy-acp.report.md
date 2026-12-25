@@ -315,7 +315,7 @@ design and the recorded relay's separate entry points.
 | Person stop, teardown or force stop | `src/services/discord/commands/text_commands/native_stop.rs:11` or `src/services/discord/health/recovery/runtime_stop.rs:67` → cancel-token check at `src/services/agy_acp/turn.rs:43` → turn-scoped control at `src/services/agy_acp/actor.rs:174`. |
 | Actor handle shutdown | `src/services/agy_acp/actor.rs:68` sends shutdown and `:142` exits the receive loop. |
 | Recorded Herdr endpoint and forwarded HTTP cancel | `src/services/herdr_launch.rs:503` and `src/services/session_host/create.rs:219` admit the recorded execution. `src/services/agy_acp/relay/launch.rs:176` reattaches by header. The HTTP path above checks the same execution before sending cancel. |
-| Automated review, routine and E2E | The foreground ACP gate `acp_eligible` in `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs` limits that path to human inputs. The existing print and routine branches are in `execute_request`. E-66 profile selection is at `scripts/e2e/agy_cell/scenario.py:205`. |
+| Automated review, routine and E2E | The foreground ACP gate `acp_eligible` in `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs` limits that path to human inputs. The existing print and routine branches are in `execute_request`. E-66 runs on the production test channel from `scripts/e2e/continuous/agy_driver.py`. |
 
 Rust coverage lives in `src/services/agy_acp/lifecycle_tests.rs`.
 `a_silent_acp_child_can_answer_its_open_prompt` (①, ⑤) holds the fixture reply for 3 s,

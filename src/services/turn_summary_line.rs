@@ -5,9 +5,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Asia::Seoul;
 
 mod provider_error_presentation;
-pub(crate) use provider_error_presentation::{
-    claude_quota_reset, codex_terminal_notice, failure_notice, reset_notice,
-};
+pub(crate) use provider_error_presentation::{codex_terminal_notice, failure_notice, reset_notice};
 pub mod quota;
 pub mod recovery;
 
