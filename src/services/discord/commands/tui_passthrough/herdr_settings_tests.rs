@@ -61,6 +61,7 @@ struct Fixture {
     bound: HostedExecution,
     db: crate::db::test_postgres_db::TestPostgresDb,
     source_root: tempfile::TempDir,
+    claude_home: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -84,7 +85,8 @@ impl Fixture {
         )
         .unwrap();
         let nonce = uuid::Uuid::new_v4().simple().to_string();
-        let source_root = tempfile::tempdir().unwrap();
+        let claude_home = tempfile::tempdir().unwrap();
+        let source_root = tempfile::tempdir_in(claude_home.path()).unwrap();
         use crate::services::tui_prompt_dedupe::binding_context::{
             BindingContext, PreparedIncarnation,
         };
@@ -158,6 +160,7 @@ impl Fixture {
             bound,
             db,
             source_root,
+            claude_home,
         }
     }
 
@@ -1245,6 +1248,88 @@ fn settings_follow_a_finished_setting_command_without_a_turn_or_a_new_status_lin
                 .filter(|sent| sent.starts_with('/'))
                 .collect();
             assert_eq!(commands, ["/effort medium", "/fast on", "/fast off"]);
+            fx.finish().await;
+        })
+    });
+}
+
+#[test]
+fn live_settings_leave_the_shared_claude_settings_file_as_it_was_pg() {
+    with_fast_rig(|rig, rt| {
+        rt.block_on(async {
+            let fx = Fixture::new(rig).await;
+            let file = fx.claude_home.path().join("settings.json");
+            let shared =
+                || -> Value { serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap() };
+            let record = fx.record.clone();
+            std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+            let status = |level: &str, fast: bool| {
+                json!({"session_id":native(),"written_at":now(),
+                    "effort":{"level":level},"fast_mode":fast})
+                .to_string()
+            };
+            let channel = ChannelId::new(CHANNEL);
+            for before in [
+                json!({"theme":"dark"}),
+                json!({"theme":"dark","fastMode":true,"effortLevel":"low",
+                    "modelSettings":{"claude-opus-5-6":{"effortLevel":"low"}}}),
+            ] {
+                std::fs::write(&file, before.to_string()).unwrap();
+                std::fs::write(&record, status("medium", false)).unwrap();
+                let (cli_file, cli_record) = (file.clone(), record.clone());
+                let mut command = String::new();
+                rig.on_send(move |params| {
+                    if let Some(text) = params["text"].as_str() {
+                        command = text
+                            .trim_start_matches("\x1b[200~")
+                            .trim_end_matches("\x1b[201~")
+                            .to_owned();
+                    }
+                    if params["keys"] != json!(["enter"]) {
+                        return;
+                    }
+                    let mut settings: Value =
+                        serde_json::from_slice(&std::fs::read(&cli_file).unwrap()).unwrap();
+                    settings["theme"] = json!("light");
+                    match command.as_str() {
+                        "/effort high" => {
+                            settings["modelSettings"]["claude-opus-5-6"]["effortLevel"] =
+                                json!("high")
+                        }
+                        "/fast on" => settings["fastMode"] = json!(true),
+                        _ => drop(settings.as_object_mut().unwrap().remove("fastMode")),
+                    }
+                    std::fs::write(&cli_record, status("high", command == "/fast on")).unwrap();
+                    let file = cli_file.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(20));
+                        let written = file.with_extension("cli");
+                        std::fs::write(&written, settings.to_string()).unwrap();
+                        std::fs::rename(written, file).unwrap();
+                    });
+                });
+                let mut expected = before.clone();
+                expected["theme"] = json!("light");
+                let effort = fx.command().await;
+                assert!(
+                    effort.contains("effort 설정을 적용했습니다: `high`"),
+                    "{effort}"
+                );
+                assert_eq!(shared(), expected, "effort");
+                for enabled in [true, false] {
+                    let notice = super::super::fast_mode::fast_save_notice(
+                        &fx.shared,
+                        "test-token",
+                        channel,
+                        &ProviderKind::Claude,
+                        async { channel },
+                    )
+                    .await
+                    .unwrap_or_else(|error| error.to_string());
+                    assert_eq!(notice, format!("fast mode를 `{enabled}`로 적용했습니다."));
+                    assert_eq!(shared(), expected, "fast {enabled}");
+                }
+            }
             fx.finish().await;
         })
     });

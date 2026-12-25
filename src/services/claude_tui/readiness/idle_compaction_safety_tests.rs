@@ -69,6 +69,10 @@ fn a_local_command_keeps_the_turn_state_it_found_and_a_prompt_command_opens_a_tu
         true,
         "<local-command-caveat>Run directly.</local-command-caveat>",
     );
+    let quoted = user(
+        false,
+        "<local-command-caveat>Run directly.</local-command-caveat>",
+    );
     let command = user(false, "<command-name>/effort</command-name>");
     let output = user(false, "<local-command-stdout>Set</local-command-stdout>");
     let prompt = user(true, "Work through the skill.");
@@ -78,6 +82,7 @@ fn a_local_command_keeps_the_turn_state_it_found_and_a_prompt_command_opens_a_tu
         (None, vec![&caveat, &command], false),
         (None, vec![&caveat, &command, &prompt], false),
         (None, vec![&caveat, &command, &output, &prompt], false),
+        (None, vec![&quoted, &command, &output], false),
         (Some(tool), vec![&caveat, &command, &output], false),
     ] {
         let r = Rig::new();
