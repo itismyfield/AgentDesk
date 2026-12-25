@@ -685,6 +685,40 @@ async fn a_stop_committed_before_tool_start_never_starts_the_claimed_command_pg(
 }
 
 #[tokio::test]
+async fn a_tool_lost_in_a_restart_lets_the_project_stop_and_asks_before_it_runs_again_pg() {
+    let world = World::open().await;
+    let mut server = world.serve(SOON);
+    for mode in ["finish", "immediate"] {
+        let (path, land) = (format!("/projects/{mode}"), format!("land-{mode}"));
+        let hold = format!("{land}.hold");
+        world.flag(&hold);
+        world.project(mode, headless()).await;
+        world.add(mode, mode, "초안").await;
+        world.called(&land, 1).await;
+        drop(server);
+        let stop = json!({"mode": mode, "reason": "점검"});
+        world.site.done("POST", &format!("{path}/stop"), stop).await;
+        world.lift(&hold);
+        server = world.serve(SOON);
+        let stopped = |project: &Value| project["control"] == "stopped";
+        world.until(&path, "project", stopped).await;
+        world.called(&land, 1).await;
+
+        let resume = json!({"reason": "끝"});
+        world
+            .site
+            .done("POST", &format!("{path}/resume"), resume)
+            .await;
+        let question = world.question(mode, mode).await;
+        world.called(&land, 1).await;
+        world.decide(&question, Some("retry")).await;
+        world.status(mode, mode, "done").await;
+        world.called(&land, 2).await;
+    }
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn an_immediate_stop_ends_turns_and_lanes_and_closes_their_sessions_pg() {
     let mut world = World::open().await;
     let server = world.serve(SOON);
