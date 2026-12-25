@@ -702,6 +702,25 @@ pub async fn ask_person(
     Ok(())
 }
 
+pub async fn answer(
+    conn: &mut PgConnection,
+    workspaces: &Workspaces,
+    uid: Uuid,
+    (question, choice): (&str, &str),
+    actor: &str,
+) -> Result<bool> {
+    let mut open = open(conn, uid, true, workspaces).await?;
+    let asks = |run: &&Run| {
+        let ask = run.input.ask.as_ref();
+        run.open() && ask.is_some_and(|ask| ask.question == question)
+    };
+    let Some(id) = open.case.runs.iter().find(asks).map(|run| run.id) else {
+        return Ok(false);
+    };
+    let choose = |open: &mut Open| Ok(open.case.choose(id, choice, None)?);
+    Ok(change_open(conn, &mut open, actor, choose).await?.0)
+}
+
 pub(super) async fn busy(conn: &mut PgConnection, project: &str) -> Result<Vec<Uuid>> {
     let rows = sqlx::query_scalar(
         "SELECT uid FROM project_items i WHERE project_id = $1 AND EXISTS (

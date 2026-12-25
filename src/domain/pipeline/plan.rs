@@ -60,6 +60,7 @@ pub(super) struct Step {
     pub kind: Kind,
     pub ask: Option<Ask>,
     pub target: Option<Uuid>,
+    pub digest: Option<String>,
     pub people: bool,
 }
 
@@ -370,7 +371,9 @@ impl Case {
         let asks = |run: &Run| run.kind == Kind::Ask || run.ended(Outcome::NeedsDecision);
         let asked = history.iter().rev().find(|run| asks(run));
         if let Some(asked) = asked.filter(|run| !run.ended(Outcome::Granted)) {
-            return self.pace(place, &history, Kind::Ask, asked.input.ask.clone(), plan);
+            let step = self.pace(place, &history, Kind::Ask, asked.input.ask.clone(), plan);
+            let digest = Some(asked.input_digest.clone());
+            return step.map(|step| Step { digest, ..step });
         }
         let last = history.iter().rev().find(|run| run.worked());
         if judging && last.is_some_and(|run| run.ended(Outcome::Rejected)) {
@@ -435,6 +438,7 @@ impl Case {
             kind,
             ask,
             target,
+            digest: None,
             people: streak > RETRY_MINUTES.len(),
         })
     }
@@ -469,7 +473,8 @@ impl Case {
             step.ask.get_or_insert_with(|| triage_ask(stage));
         }
         let input = slot.input.clone().unwrap_or_default();
-        let mut run = self.reserve((&stage.id, key), step, &slot.digest, input, executor);
+        let digest = step.digest.take().unwrap_or_else(|| slot.digest.clone());
+        let mut run = self.reserve((&stage.id, key), step, &digest, input, executor);
         run.owner = desk.owner;
         Ok(run)
     }

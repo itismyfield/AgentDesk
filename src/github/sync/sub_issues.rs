@@ -469,10 +469,14 @@ async fn follow(
                 restart(conn, workspaces, project, &item, child, own).await?;
                 continue;
             }
-            ItemStatus::NeedsDecision
-                if open && own && item.closes_issue && item.spec.acceptance.is_empty() =>
-            {
-                restart(conn, workspaces, project, &item, child, own).await?;
+            ItemStatus::NeedsDecision if open && own && item.closes_issue => {
+                adopt(conn, workspaces, &item, child).await?;
+                let go = (UNLISTED, "go");
+                if !unlisted(&item, child, own)
+                    && runs::answer(conn, workspaces, item.uid, go, ACTOR).await?
+                {
+                    control::repin(&mut *conn, workspaces, at, None, ACTOR, REOPENED).await?;
+                }
                 continue;
             }
             ItemStatus::Cancelled if open && stopped == Some(&json!(CLOSED)) => {
@@ -578,6 +582,11 @@ async fn returned(conn: &mut PgConnection, item: &Item, child: &Child) -> Result
     }))
 }
 
+fn unlisted(item: &Item, child: &Child, own: bool) -> bool {
+    let listed = child.acceptance().filter(|_| own);
+    listed.as_ref().unwrap_or(&item.spec.acceptance).is_empty()
+}
+
 async fn restart(
     conn: &mut PgConnection,
     workspaces: &Workspaces,
@@ -586,20 +595,16 @@ async fn restart(
     child: &Child,
     own: bool,
 ) -> Result<()> {
-    let redo = returned(conn, item, child).await?;
-    let done = item.status == ItemStatus::Done;
-    if own && (redo.is_some() || !done) {
-        adopt(conn, workspaces, item, child).await?;
-    }
-    let Some(redo) = redo else {
+    let Some(redo) = returned(conn, item, child).await? else {
         return Ok(());
     };
+    if own {
+        adopt(conn, workspaces, item, child).await?;
+    }
     let at = (&*item.project_id, &*item.id);
-    let listed = child.acceptance().filter(|_| own);
-    if !listed.as_ref().unwrap_or(&item.spec.acceptance).is_empty() {
-        let redo = done.then_some(&redo);
-        control::repin(conn, workspaces, at, redo, ACTOR, REOPENED).await?;
-    } else if done && project.live() {
+    if !unlisted(item, child, own) {
+        control::repin(conn, workspaces, at, Some(&redo), ACTOR, REOPENED).await?;
+    } else if project.live() {
         control::act(&mut *conn, workspaces, at, &redo, ACTOR).await?;
         runs::ask_person(conn, workspaces, item.uid, UNLISTED.to_owned(), ACTOR).await?;
     }

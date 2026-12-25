@@ -351,7 +351,15 @@ pub async fn hold(
             ));
         }
     }
-    let change = json!({"from": held, "to": wanted, "asked": asked});
+    if let Some(question) = asked {
+        ask_person(&mut tx, workspaces, uid, question, actor).await?;
+        tx.commit().await?;
+        return Err(invalid(
+            "waiting_condition_required",
+            "풀릴 조건이 없어 적지 않고 사람에게 물었습니다.",
+        ));
+    }
+    let change = json!({"from": held, "to": wanted});
     let condition = wanted
         .as_ref()
         .and_then(|hold| hold.condition.as_ref())
@@ -376,13 +384,5 @@ pub async fn hold(
         run: None,
     };
     record(&mut tx, at, "item_waiting", actor, change).await?;
-    let Some(question) = asked else {
-        return Ok(tx.commit().await?);
-    };
-    ask_person(&mut tx, workspaces, uid, question, actor).await?;
-    tx.commit().await?;
-    Err(invalid(
-        "waiting_condition_required",
-        "풀릴 조건이 없어 적지 않고 사람에게 물었습니다.",
-    ))
+    Ok(tx.commit().await?)
 }
