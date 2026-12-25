@@ -157,6 +157,8 @@ async fn routine_source_message_is_pinned_for_channel_and_thread_input_pg() {
         })
     };
     for bad in [
+        "http://discord.com/channels/1234/6551001/17",
+        "https://discord.com/channels/1234/6551001/17 run this",
         "https://discord.com.example/channels/1234/6551001/17",
         "https://discord.com/channels/1234/6551001/17\nnext",
         "https://discord.com/channels/1234/6551001/18446744073709551616",
@@ -204,13 +206,6 @@ async fn routine_source_message_is_pinned_for_channel_and_thread_input_pg() {
         patch(json!({"source_message_url":null}), 200).await;
         listed(Value::Null).await;
         let legacy = store.claim_run_now(id).await.unwrap().unwrap();
-        sqlx::query(
-            "UPDATE routine_runs SET run_spec = run_spec - 'source_message_url' WHERE id = $1",
-        )
-        .bind(&legacy.run_id)
-        .execute(&pool)
-        .await
-        .unwrap();
         assert_source_handoff(&store, legacy, dir, thread, None).await;
     }
     pool.close().await;

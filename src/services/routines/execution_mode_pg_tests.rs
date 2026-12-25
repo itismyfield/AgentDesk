@@ -890,8 +890,12 @@ pub(crate) async fn assert_source_handoff(
     thread: bool,
     source: Option<&str>,
 ) {
-    let (_, full, pinned) = store.run_delivery_spec(&run.run_id).await.unwrap();
-    assert_eq!((full, pinned.as_deref()), (thread, source));
+    let spec = run_spec(store.pool(), &run.run_id).await;
+    assert_eq!(spec["post_prompt"], thread);
+    assert_eq!(
+        spec.get("source_message_url").cloned(),
+        source.map(Value::from)
+    );
     let body = "  점검 본문\n다음 줄  ";
     let expected = source.map_or_else(|| body.to_string(), |url| format!("{url}\n{body}"));
     let (loader, script_ref) = input_script(dir, body);
@@ -913,10 +917,10 @@ pub(crate) async fn assert_source_handoff(
     let channel = if thread { FIRST_THREAD } else { PARENT };
     let posts = posted_bodies(&mock, channel);
     assert_eq!(posts.len(), 1);
-    assert_eq!(posts[0].contains("점검 본문"), full);
+    assert_eq!(posts[0].contains("점검 본문"), thread);
     assert_eq!(
         posts[0].matches("https://discord.com/channels/").count(),
-        usize::from(full && source.is_some())
+        usize::from(thread && source.is_some())
     );
     if thread {
         assert!(posted_bodies(&mock, PARENT).is_empty());
