@@ -612,6 +612,9 @@ impl Owner {
                 return Err("restart original conflicts with queue".into());
             }
             self.commit(next)?;
+            if at == 0 {
+                self.revoke_front();
+            }
             self.project_slots();
         } else if let Some(head) = self
             .snapshot
