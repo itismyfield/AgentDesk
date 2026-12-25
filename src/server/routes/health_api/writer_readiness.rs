@@ -292,7 +292,7 @@ mod tests {
                     assert_eq!(
                         rows[0],
                         json!({"provider": "claude", "channel_id": claude.to_string(),
-                            "accepts": true, "hold_reason": null, "notice_pending_count": 0,
+                            "adoption_reason": null, "accepts": true, "hold_reason": null, "notice_pending_count": 0,
                             "notice_pending_oldest_age_secs": null}),
                         "{case}"
                     );
