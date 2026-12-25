@@ -5,6 +5,7 @@ use reqwest::header::HeaderValue;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
+use crate::api_caller_observability::{AuthStrength, RequestPrincipal, unverified_actor};
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCode};
 
 pub mod acp_cancel;
@@ -24,30 +25,43 @@ use trusted_target::{TrustedForwardTarget, TrustedTargetError};
 const FORWARDED_BY_HEADER: &str = "x-agentdesk-forwarded-by";
 const SESSION_OWNER_HEADER: &str = "x-agentdesk-session-owner";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AuditCaller(bool);
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AuditCaller {
+    verified: bool,
+    claimed: Option<String>,
+}
 
 impl AuditCaller {
     const HEADER: &'static str = "x-agentdesk-origin-server-admin";
 
     pub fn from_request(verified: bool, headers: &HeaderMap) -> Self {
-        Self(
+        Self::direct(
             verified
                 && (!is_forwarded_request(headers)
                     || headers.get(Self::HEADER).is_some_and(|v| v == "1")),
+            headers,
         )
     }
 
-    pub fn forward(self, request: RequestBuilder) -> RequestBuilder {
-        request.header(Self::HEADER, if self.0 { "1" } else { "0" })
+    pub fn direct(verified: bool, headers: &HeaderMap) -> Self {
+        let claimed = RequestPrincipal::from_headers(headers, AuthStrength::None).claimed_caller();
+        Self { verified, claimed }
     }
 
-    pub fn actor(self, detail: &mut Value) -> &'static str {
-        if self.0 {
-            "api:server-admin"
+    pub fn forward(&self, request: RequestBuilder) -> RequestBuilder {
+        let request = request.header(Self::HEADER, if self.verified { "1" } else { "0" });
+        match &self.claimed {
+            Some(claimed) => request.header("x-agent-id", claimed),
+            None => request,
+        }
+    }
+
+    pub fn actor(&self, detail: &mut Value) -> String {
+        if self.verified {
+            "api:server-admin".into()
         } else {
             detail["auth_strength"] = json!("none");
-            "api:unauthenticated"
+            unverified_actor(self.claimed.as_deref())
         }
     }
 }
@@ -336,7 +350,7 @@ pub async fn forward_force_kill(
     target: &TrustedForwardTarget,
     session_key: &str,
     reason: &str,
-    caller: AuditCaller,
+    caller: &AuditCaller,
 ) -> (StatusCode, Json<Value>) {
     let endpoint = format!(
         "/api/sessions/{}/force-kill",
@@ -1130,7 +1144,7 @@ mod tests {
         let key = "host:AgentDesk-claude-a";
         match operation {
             "force-kill" => {
-                super::forward_force_kill(state, target, key, "test", Default::default()).await
+                super::forward_force_kill(state, target, key, "test", &Default::default()).await
             }
             "idle-cleanup" => super::forward_idle_cleanup(state, target, key, "test", None).await,
             "resume-previous" => {

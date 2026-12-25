@@ -233,7 +233,7 @@ async fn run_now_audits_each_accepted_claim_and_its_verified_actor_pg() {
             "api:server-admin"
         } else {
             detail["auth_strength"] = json!("none");
-            "api:unauthenticated"
+            "api:unverified:unverified-claim"
         };
         let rows: Vec<(String, String, String, Value)> = sqlx::query_as("SELECT entity_type, entity_id, actor, detail FROM audit_logs WHERE action='run_now' ORDER BY id").fetch_all(&pool).await.unwrap();
         assert_eq!(rows.len(), index + 1);
