@@ -1,7 +1,13 @@
-use super::super::task_notification_delivery::{CardEnsureError, TaskCardEvent};
+use super::super::task_notification_delivery::{
+    CARD_RETENTION_DAYS, CardEnsureError, TaskCardEvent,
+};
 use super::super::task_supervisor;
 use super::super::turn_finalizer::transcript_lines::BackgroundCommandTail;
 use super::*;
+use crate::services::tui_o::shadow::{SourceId, capture};
+use crate::services::tui_prompt_dedupe::{
+    TuiRuntimeBinding, binding_context, binding_events::codex::bound_sources,
+};
 use std::collections::{HashMap, VecDeque};
 use tokio::time::Instant;
 
@@ -11,7 +17,7 @@ const CARD_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 #[derive(Default)]
 struct SessionCards {
     rollout: PathBuf,
-    tail: BackgroundCommandTail,
+    tail: Option<BackgroundCommandTail>,
     pending: VecDeque<TaskCardEvent>,
     retry_at: Option<Instant>,
 }
@@ -40,38 +46,49 @@ impl BackgroundCards {
                 continue;
             };
             let session = self.sessions.entry(name.clone()).or_default();
-            let rollout = PathBuf::from(binding.output_path);
+            let rollout = Path::new(&binding.output_path);
             if session.rollout != rollout {
-                session.rollout = rollout;
-                session.tail = BackgroundCommandTail::default();
+                session.rollout = rollout.to_path_buf();
+                session.tail = None;
             }
-            session.read(&name, channel, self.completed_since_ms).await;
+            session
+                .read(&name, channel, binding, self.completed_since_ms)
+                .await;
             session.post(shared, channel).await;
         }
     }
 }
 
 impl SessionCards {
-    async fn read(&mut self, name: &str, channel: ChannelId, completed_since_ms: i64) {
-        let (mut tail, rollout) = (std::mem::take(&mut self.tail), self.rollout.clone());
+    async fn read(
+        &mut self,
+        name: &str,
+        channel: ChannelId,
+        binding: TuiRuntimeBinding,
+        completed_since_ms: i64,
+    ) {
+        let (tail, session) = (self.tail.take(), name.to_owned());
         let read = tokio::task::spawn_blocking(move || {
-            let found = tail.read_new(&rollout, completed_since_ms);
-            (tail, found)
+            let tail = match tail {
+                Some(tail) => tail,
+                None => open_tail(&session, &binding, completed_since_ms)?,
+            };
+            tail.read_new(Path::new(&binding.output_path))
+                .map_err(|error| error.to_string())
         });
-        let Ok((tail, found)) = read.await else {
-            return;
-        };
-        self.tail = tail;
-        match found {
-            Ok(found) => self.pending.extend(found.iter().map(|done| {
-                TaskCardEvent::from_task_prompt_with_source_event_id(
-                    channel.get(),
-                    ProviderKind::Codex.as_str(),
-                    name,
-                    &done.notification,
-                    Some(&done.item_id),
-                )
-            })),
+        match read.await.unwrap_or_else(|error| Err(error.to_string())) {
+            Ok((tail, found)) => {
+                self.tail = Some(tail);
+                self.pending.extend(found.iter().map(|done| {
+                    TaskCardEvent::from_task_prompt_with_source_event_id(
+                        channel.get(),
+                        ProviderKind::Codex.as_str(),
+                        name,
+                        &done.notification,
+                        Some(&done.item_id),
+                    )
+                }));
+            }
             Err(error) => {
                 tracing::debug!(%channel, %error, "Codex background completion read deferred");
             }
@@ -99,6 +116,42 @@ impl SessionCards {
             }
             self.pending.pop_front();
         }
+    }
+}
+
+fn open_tail(
+    name: &str,
+    binding: &TuiRuntimeBinding,
+    completed_since_ms: i64,
+) -> Result<BackgroundCommandTail, String> {
+    let binding_context::SpawnNonceMarker::Known(nonce) =
+        binding_context::observe_spawn_nonce_marker(name)
+    else {
+        return Err("Codex execution is unknown".into());
+    };
+    let context = binding_context::execution_context("codex", &nonce)?;
+    let path = PathBuf::from(&binding.output_path);
+    let meta = capture::stat::path(&path).map_err(|error| error.to_string())?;
+    let (dev, ino) = capture::file_identity(&meta);
+    let source = SourceId {
+        session_id: binding.session_id.clone().unwrap_or_default(),
+        path,
+        dev,
+        ino,
+    };
+    let bound = bound_sources(&context).map_err(|error| error.to_string())?;
+    let recorded_since = chrono::Utc::now() - chrono::TimeDelta::days(CARD_RETENTION_DAYS);
+    let since = completed_since_ms.max(recorded_since.timestamp_millis());
+    match bound.iter().position(|(held, _)| *held == source) {
+        Some(later @ 1..) => {
+            let bound_at = bound[later].1.timestamp_millis();
+            Ok(BackgroundCommandTail::new(0, since.max(bound_at)))
+        }
+        None if !bound.is_empty() => Err("Codex source is not bound to its execution".into()),
+        _ => Ok(BackgroundCommandTail::new(
+            binding_context::herdr_resume::start_offset(&context, &source)?,
+            since,
+        )),
     }
 }
 

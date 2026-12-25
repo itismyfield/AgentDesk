@@ -411,28 +411,15 @@ fn observe_codex_hook_under_source_authority(
         && herdr_execution_is(&context.tmux_session, &context.execution_nonce)
     {
         #[cfg(unix)]
-        let history =
-            match binding_events::binding_events_since(context.channel_id.unwrap_or_default(), 0) {
-                Ok(history) => history,
-                Err(error) => {
-                    tracing::error!(%error, payload_session, "Codex resume history unavailable");
-                    return IngressOutcome::NotDurable(NotDurableReason::Append);
-                }
-            };
+        let bound = match binding_events::codex::bound_sources(context) {
+            Ok(bound) => bound,
+            Err(error) => {
+                tracing::error!(%error, payload_session, "Codex resume history unavailable");
+                return IngressOutcome::NotDurable(NotDurableReason::Append);
+            }
+        };
         #[cfg(unix)]
-        let first_source = history.iter().find_map(|event| {
-            if event.provider != "codex"
-                || event.tmux_session != context.tmux_session
-                || event.execution_nonce.as_deref() != Some(context.execution_nonce.as_str())
-            {
-                return None;
-            }
-            match &event.new {
-                binding_events::BindingTarget::Source(source)
-                | binding_events::BindingTarget::Resolved { source, .. } => Some(source),
-                _ => None,
-            }
-        });
+        let first_source = bound.first().map(|(source, _)| source);
         #[cfg(unix)]
         let offset = (|| {
             use crate::services::cluster::stream_relay::SourceFileIdentity;

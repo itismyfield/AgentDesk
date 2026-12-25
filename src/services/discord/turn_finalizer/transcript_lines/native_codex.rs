@@ -1,9 +1,8 @@
 use super::*;
-use crate::domain::tool_summary::safe_tool_summary;
+use crate::domain::tool_summary::{safe_section, safe_tool_summary};
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::discord::subagent_events::read_complete_lines;
 use crate::services::provider_stream::codex_error_result;
-use crate::utils::redact::redact_known_secrets;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -15,38 +14,42 @@ pub struct BackgroundCompletion {
     pub notification: String,
 }
 
-#[derive(Default)]
 pub struct BackgroundCommandTail {
     offset: u64,
+    post_from: u64,
+    completed_since_ms: i64,
     closed_turns: HashSet<String>,
 }
 
 impl BackgroundCommandTail {
+    pub fn new(post_from: u64, completed_since_ms: i64) -> Self {
+        Self {
+            offset: 0,
+            post_from,
+            completed_since_ms,
+            closed_turns: HashSet::new(),
+        }
+    }
+
     pub fn read_new(
-        &mut self,
+        mut self,
         rollout: &Path,
-        completed_since_ms: i64,
-    ) -> std::io::Result<Vec<BackgroundCompletion>> {
+    ) -> std::io::Result<(Self, Vec<BackgroundCompletion>)> {
         let file = std::fs::File::open(rollout)?;
         let len = file.metadata()?.len();
         if len < self.offset {
-            *self = Self::default();
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
         }
         let mut found = Vec::new();
-        if len == self.offset {
-            return Ok(found);
+        if len > self.offset {
+            self.offset = read_complete_lines(file, self.offset, u64::MAX, |at, line| {
+                found.extend(self.observe(at, line));
+            })?;
         }
-        let read = read_complete_lines(file, self.offset, u64::MAX, |_, line| {
-            found.extend(self.observe(line, completed_since_ms));
-        });
-        if read.is_err() {
-            *self = Self::default();
-        }
-        self.offset = read?;
-        Ok(found)
+        Ok((self, found))
     }
 
-    fn observe(&mut self, line: &str, completed_since_ms: i64) -> Option<BackgroundCompletion> {
+    fn observe(&mut self, at: u64, line: &str) -> Option<BackgroundCompletion> {
         if !line.contains("task_complete") && !line.contains("CommandExecution") {
             return None;
         }
@@ -58,8 +61,10 @@ impl BackgroundCommandTail {
                 self.closed_turns.insert(turn.to_owned());
                 None
             }
-            ("event_msg", "item_completed") if self.closed_turns.contains(turn) => {
-                background_completion(payload, completed_since_ms)
+            ("event_msg", "item_completed")
+                if at >= self.post_from && self.closed_turns.contains(turn) =>
+            {
+                background_completion(payload, self.completed_since_ms)
             }
             _ => None,
         }
@@ -93,7 +98,8 @@ fn background_completion(
             code.map_or_else(|| "없음".to_owned(), |code| code.to_string()),
         ),
     };
-    let output = redact_known_secrets(item["aggregated_output"].as_str().unwrap_or_default());
+    let output = safe_section(item["aggregated_output"].as_str().unwrap_or_default());
+    let output = output.unwrap_or_default();
     let lines: Vec<&str> = output
         .lines()
         .filter(|line| !line.trim().is_empty())
