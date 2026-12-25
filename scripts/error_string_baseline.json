@@ -27,9 +27,6 @@
   "src/services/discord/catch_up/phase2_sweep.rs": {
     "contains": 2
   },
-  "src/services/discord/placeholder_controller.rs": {
-    "contains": 7
-  },
   "src/services/git/repo_resolver.rs": {
     "starts_with": 1
   },

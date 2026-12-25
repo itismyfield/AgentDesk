@@ -3,7 +3,7 @@ use std::sync::Arc;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
-use super::delivery::{deliver_outbound, first_raw_message_id};
+use super::delivery::{deliver_outbound, delivery_raw_message_id};
 use super::message::{DiscordOutboundMessage, OutboundReferenceContext};
 use super::policy::DiscordOutboundPolicy;
 use super::shared_outbound_deduper;
@@ -87,20 +87,10 @@ fn referenced_lifecycle_notice_nonce(
     ])
 }
 
-fn delivery_message_id(result: DeliveryResult) -> Result<Option<MessageId>, String> {
-    let messages = match result {
-        DeliveryResult::Sent { messages, .. }
-        | DeliveryResult::Fallback { messages, .. }
-        | DeliveryResult::Duplicate {
-            existing_messages: messages,
-            ..
-        } => messages,
-        DeliveryResult::Skip { .. } => return Ok(None),
-        DeliveryResult::TransientFailure { reason }
-        | DeliveryResult::PermanentFailure { reason }
-        | DeliveryResult::ConfirmedMissing { reason } => return Err(reason),
-    };
-    first_raw_message_id(&messages)
+pub(in crate::services::discord) fn delivery_message_id(
+    result: DeliveryResult,
+) -> Result<Option<MessageId>, String> {
+    delivery_raw_message_id(result)?
         .as_deref()
         .map(parse_message_id)
         .transpose()

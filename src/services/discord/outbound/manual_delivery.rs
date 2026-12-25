@@ -17,7 +17,7 @@ use crate::services::discord::http::{
     classify_discord_post_error, dispatch_channel_message_with_policy,
 };
 use crate::services::discord::outbound::delivery::{
-    deliver_outbound as deliver_v3_outbound, first_raw_message_id,
+    deliver_outbound as deliver_v3_outbound, delivery_raw_message_id, first_raw_message_id,
 };
 use crate::services::discord::outbound::message::DiscordOutboundMessage;
 use crate::services::discord::outbound::policy::DiscordOutboundPolicy;
@@ -346,20 +346,9 @@ pub(super) async fn post_with_stored_nonce<C: DiscordOutboundClient>(
     )
     .with_create_nonce(nonce);
     let dedup = crate::services::discord::outbound::shared_outbound_deduper();
-    match deliver_v3_outbound(client, dedup, message).await {
-        DeliveryResult::Sent { messages, .. } | DeliveryResult::Fallback { messages, .. } => {
-            first_raw_message_id(&messages)
-        }
-        DeliveryResult::Duplicate {
-            existing_messages, ..
-        } => first_raw_message_id(&existing_messages),
-        DeliveryResult::Skip { reason }
-        | DeliveryResult::TransientFailure { reason }
-        | DeliveryResult::PermanentFailure { reason }
-        | DeliveryResult::ConfirmedMissing { reason } => return Err(reason),
-    }
-    .filter(|id| !id.trim().is_empty())
-    .ok_or_else(|| "Discord accepted the notice without a message receipt".to_string())
+    delivery_raw_message_id(deliver_v3_outbound(client, dedup, message).await)?
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| "Discord accepted the notice without a message receipt".to_string())
 }
 
 async fn deliver_manual_v3_text<C: DiscordOutboundClient>(

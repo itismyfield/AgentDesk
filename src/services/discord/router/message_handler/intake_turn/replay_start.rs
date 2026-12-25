@@ -141,18 +141,17 @@ pub(in crate::services::discord::router::message_handler) async fn defer_unsettl
     elapsed: std::time::Duration,
     error: SetupError,
 ) -> Result<IntakeExecution, Error> {
-    use crate::services::discord::gateway::{DiscordGateway, TurnGateway};
+    use crate::services::discord::gateway::send_outbound_message_with_nonce_classified;
     use crate::services::discord::placeholder_controller::edit_message_with_retry;
-    let gateway = DiscordGateway::new(http.clone(), shared.clone());
     let notify = |destination, existing, text: String| async move {
+        let (http, shared) = (http.clone(), shared.clone());
         if let Some(message) = existing {
-            edit_message_with_retry(&gateway, destination, message, &text)
+            edit_message_with_retry(http, shared, destination, message, &text)
                 .await
                 .map(|()| message)
         } else {
-            let id = state.busy_followup_retry_user_msg_id;
-            gateway
-                .send_notice_with_nonce(destination, &text, &format!("agy-{id}"))
+            let nonce = format!("agy-{}", state.busy_followup_retry_user_msg_id);
+            send_outbound_message_with_nonce_classified(http, shared, destination, &text, &nonce)
                 .await
                 .map_err(|_| "agy preservation notice failed".to_string())
         }
