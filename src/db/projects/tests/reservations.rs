@@ -475,3 +475,213 @@ async fn a_run_taken_just_before_its_withdrawal_goes_on_pg() {
     assert_eq!((run.state, run.outcome), (State::Consumed, None));
     lab.close().await;
 }
+
+async fn hold_for_owner_device(lab: &Lab, id: &str) -> Uuid {
+    let item = lab.add("code", id, &[]).await.unwrap();
+    let hold = serde_json::from_value(json!({
+        "reason": "blocked", "text": "소유자 기기 연결", "condition": {"kind": "owner_device"}
+    }))
+    .unwrap();
+    control::hold(
+        &lab.pool,
+        &lab.workspaces,
+        ("code", id),
+        item.revision,
+        Some(hold),
+        ME,
+    )
+    .await
+    .unwrap();
+    item.uid
+}
+
+async fn connect_device(lab: &Lab, member: Option<&str>, presser: u64, session_hash: &str) {
+    use crate::db::user_sessions as device;
+    const OWNER: u64 = 81;
+    let browser = device::Secret::generate();
+    let button = device::Secret::generate();
+    let device::Opened::Created(pair) = device::open_pairing(
+        &lab.pool,
+        OWNER,
+        member,
+        None,
+        &browser.hash,
+        "fixture browser",
+    )
+    .await
+    .unwrap() else {
+        panic!("fixture pairing was not opened");
+    };
+    let claimed = device::claim_dm(&lab.pool, OWNER, &button.hash)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.pairing_id, pair.pairing_id);
+    assert_eq!(
+        device::may_press(&lab.pool, &button.hash, OWNER, presser)
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    assert!(matches!(
+        device::press(&lab.pool, &button.hash, presser, true)
+            .await
+            .unwrap(),
+        device::Press::Decided
+    ));
+    let device::Redemption::Issued(user) = device::redeem(
+        &lab.pool,
+        (pair.pairing_id, &browser.hash),
+        OWNER,
+        (session_hash, false),
+    )
+    .await
+    .unwrap() else {
+        panic!("approved fixture pairing was not redeemed");
+    };
+    assert_eq!(user.role, if member.is_none() { "owner" } else { "member" });
+}
+
+#[tokio::test]
+async fn owner_device_redemption_wakes_the_planner_and_releases_the_hold_once_pg() {
+    use crate::db::user_sessions as device;
+    use std::time::Duration;
+    let lab = Lab::new().await;
+    lab.project("code", "checked").await;
+    let uid = hold_for_owner_device(&lab, "waiting").await;
+    assert!(
+        runs::live(&lab.pool, &lab.workspaces)
+            .await
+            .unwrap()
+            .iter()
+            .any(|open| open.item.uid == uid)
+    );
+    assert!(lab.plan(uid).await.1.is_empty());
+    assert!(
+        lab.view("code", "waiting")
+            .await
+            .item
+            .hold_condition
+            .is_some()
+    );
+    let hash = device::hash("fixture-owner-device");
+    let mut listener = sqlx::postgres::PgListener::connect_with(&lab.pool)
+        .await
+        .unwrap();
+    listener.listen("adk_project_engine").await.unwrap();
+    tokio::join!(
+        async {
+            connect_device(&lab, None, 81, &hash).await;
+            sqlx::query("SELECT pg_notify('adk_project_engine', 'fixture-boundary')")
+                .execute(&lab.pool)
+                .await
+                .unwrap();
+        },
+        async {
+            let notice = tokio::time::timeout(Duration::from_secs(6), listener.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(notice.payload(), "");
+            assert_eq!(
+                device::session(&lab.pool, &hash)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .role,
+                "owner"
+            );
+            let end = tokio::time::timeout(Duration::from_secs(6), listener.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(end.payload(), "fixture-boundary", "one wake per redemption");
+        }
+    );
+    drop(listener);
+    let (_, reserved) = lab.plan(uid).await;
+    assert_eq!(reserved.len(), 1);
+    assert_eq!(reserved[0].stage_id, "make");
+    assert!(
+        lab.view("code", "waiting")
+            .await
+            .item
+            .hold_condition
+            .is_none()
+    );
+    assert!(lab.plan(uid).await.1.is_empty());
+    let released: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM project_events WHERE item_uid=$1 AND kind='item_waiting'
+         AND payload->'to'='null'::jsonb",
+    )
+    .bind(uid)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(released, 1);
+    let already = hold_for_owner_device(&lab, "already-connected").await;
+    assert_eq!(lab.plan(already).await.1.len(), 1);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn owner_device_hold_ignores_member_expired_and_revoked_sessions_pg() {
+    use crate::db::{dashboard_users, user_sessions as device};
+    let lab = Lab::new().await;
+    lab.project("code", "checked").await;
+    let uid = hold_for_owner_device(&lab, "waiting").await;
+    let member = dashboard_users::add_member(&lab.pool, "fixture member", "#123456", 82)
+        .await
+        .unwrap()
+        .unwrap();
+    let member_hash = device::hash("fixture-member-device");
+    connect_device(&lab, Some(&member.id), 82, &member_hash).await;
+    assert_eq!(
+        device::session(&lab.pool, &member_hash)
+            .await
+            .unwrap()
+            .unwrap()
+            .role,
+        "member"
+    );
+    assert!(lab.plan(uid).await.1.is_empty());
+    let expired = device::hash("fixture-expired-device");
+    connect_device(&lab, None, 81, &expired).await;
+    sqlx::query(
+        "UPDATE user_sessions SET expires_at = NOW() - INTERVAL '1 second' WHERE token_hash=$1",
+    )
+    .bind(&expired)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    assert!(
+        device::session(&lab.pool, &expired)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(lab.plan(uid).await.1.is_empty());
+    let revoked = device::hash("fixture-revoked-device");
+    connect_device(&lab, None, 81, &revoked).await;
+    device::revoke(&lab.pool, &revoked).await.unwrap();
+    assert!(
+        device::session(&lab.pool, &revoked)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(lab.plan(uid).await.1.is_empty());
+    assert!(lab.runs(uid).await.is_empty());
+    assert!(
+        lab.view("code", "waiting")
+            .await
+            .item
+            .hold_condition
+            .is_some()
+    );
+    assert!(
+        serde_json::from_value::<waiting::Condition>(json!({"kind":"owner_device","id":1}))
+            .is_err()
+    );
+    lab.close().await;
+}

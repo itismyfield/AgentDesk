@@ -12,6 +12,7 @@ use super::invalid;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Condition {
     After { at: DateTime<Utc> },
+    OwnerDevice {},
     ItemReleased { uid: Uuid },
     Deployment { run_id: Uuid },
     Decision { request_id: Uuid, option: String },
@@ -38,6 +39,10 @@ pub(super) async fn progress(
     condition: &Condition,
 ) -> Result<Progress> {
     let result: Option<String> = match condition {
+        Condition::OwnerDevice {} => {
+            let ready = crate::db::user_sessions::owner_device_connected(conn).await?;
+            return Ok(if ready { Progress::Satisfied } else { Progress::Pending });
+        }
         Condition::After { at } => {
             sqlx::query_scalar("SELECT CASE WHEN clock_timestamp() >= $1 THEN 'ready' ELSE 'pending' END")
                 .bind(at).fetch_optional(&mut *conn).await?
