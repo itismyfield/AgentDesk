@@ -162,7 +162,7 @@ fn job_table(retention: crate::config::PromptManifestRetentionConfig) -> Vec<Mai
             0,
             WorkerLocal,
             |pool| async move {
-                super::rate_limit_profiles::publish_shared_codex_quotas(&pool)
+                crate::services::turn_summary_line::quota::publish_shared_profile_quotas(&pool)
                     .await
                     .map_err(Into::into)
             },

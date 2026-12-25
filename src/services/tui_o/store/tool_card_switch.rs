@@ -4,13 +4,15 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 use chrono::{DateTime, Utc};
+use poise::serenity_prelude::ChannelId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use super::durable;
+use crate::services::channel_roles::config_projection::inherited_settings_parent;
 
 const DIR_NAME: &str = "o_tool_card_switch";
 const MAX_BYTES: u64 = 4 << 10;
@@ -78,6 +80,26 @@ fn sender(root: &Path, channel: u64, kind: ToolCardSwitch) -> watch::Sender<Valu
         .clone()
 }
 
+fn subscribe(root: &Path, channel: u64, kind: ToolCardSwitch) -> watch::Receiver<Value> {
+    let preference = sender(root, channel, kind);
+    let unreadable = preference.borrow().is_err();
+    if unreadable {
+        let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+        let still_unreadable = preference.borrow().is_err();
+        if still_unreadable {
+            let _ = preference.send_replace(read(&path(root, channel, kind)));
+        }
+    }
+    preference.subscribe()
+}
+
+fn inherited_from(channel: u64, own: &Value) -> Option<u64> {
+    if !matches!(own, Ok(None)) {
+        return None;
+    }
+    inherited_settings_parent(ChannelId::new(channel)).map(|(parent, _)| parent.get())
+}
+
 pub fn effective(global: bool, value: &Value) -> bool {
     global
         && value
@@ -93,7 +115,11 @@ pub enum ToolCardSwitch {
 
 impl ToolCardSwitch {
     pub fn status(self, root: &Path, channel: u64) -> Value {
-        sender(root, channel, self).borrow().clone()
+        let own = sender(root, channel, self).borrow().clone();
+        match inherited_from(channel, &own) {
+            Some(parent) => sender(root, parent, self).borrow().clone(),
+            None => own,
+        }
     }
 
     pub fn global_enabled(self) -> bool {
@@ -108,7 +134,6 @@ impl ToolCardSwitch {
         Self::Tool.for_channel(channel)
     }
 
-    /// Only constructing a reader performs file I/O; each decision reads live config and watch.
     pub(crate) fn for_channel(self, channel: u64) -> Arc<dyn Fn() -> bool + Send + Sync> {
         let Some(root) = crate::config::runtime_root() else {
             tracing::warn!(
@@ -126,18 +151,20 @@ impl ToolCardSwitch {
         channel: u64,
         global: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Arc<dyn Fn() -> bool + Send + Sync> {
-        let preference = sender(root, channel, self);
-        let unreadable = preference.borrow().is_err();
-        if unreadable {
-            // Serialize recovery with writes so a reread cannot replace a newer toggle.
-            let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
-            let still_unreadable = preference.borrow().is_err();
-            if still_unreadable {
-                let _ = preference.send_replace(read(&path(root, channel, self)));
-            }
-        }
-        let value = preference.subscribe();
-        Arc::new(move || effective(global(), &value.borrow()))
+        let value = subscribe(root, channel, self);
+        let inherited = OnceLock::new();
+        let root = root.to_path_buf();
+        Arc::new(move || {
+            let own = value.borrow().clone();
+            let shown = match inherited_from(channel, &own) {
+                Some(parent) => inherited
+                    .get_or_init(|| subscribe(&root, parent, self))
+                    .borrow()
+                    .clone(),
+                None => own,
+            };
+            effective(global(), &shown)
+        })
     }
 
     pub fn set(
