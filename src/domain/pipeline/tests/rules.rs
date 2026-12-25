@@ -1330,18 +1330,21 @@ fn only_the_owner_reserves_a_stage() {
     assert!(case.runs[0].ended(Outcome::NotStarted));
 }
 
+fn ask_dead_hold(flow: &mut Flow) -> Uuid {
+    let question = "선행이 취소됐습니다".to_owned();
+    let id = flow.case.ask_next(question).unwrap();
+    let asked = flow.case.runs.iter_mut().find(|run| run.id == id).unwrap();
+    asked.evidence["waiting_condition"] = json!(true);
+    flow.plan();
+    id
+}
+
 #[test]
 fn a_dead_hold_question_does_not_outlive_its_stage() {
     for cancelled in [false, true] {
         let mut flow = Flow::new("code", 0);
-        let id = flow
-            .case
-            .ask_next("선행이 취소됐습니다".to_owned())
-            .unwrap();
-        let asked = flow.case.runs.iter_mut().find(|run| run.id == id).unwrap();
-        assert_eq!(asked.stage_id, "design");
-        asked.evidence["waiting_condition"] = json!(true);
-        flow.plan();
+        let id = ask_dead_hold(&mut flow);
+        assert_eq!(flow.only("design"), id);
         if cancelled {
             flow.case.halt(false);
         }
@@ -1359,12 +1362,7 @@ fn a_dead_hold_question_asked_again_still_stops_parallel_work() {
         "id": "extra", "name": "별도 작업", "outputs": {"extra": "file"},
         "run": {"agent": "designer", "brief": "따로 한다."}}));
     let mut flow = Flow::of(source, FLOWS[0].1, 0);
-    let id = flow
-        .case
-        .ask_next("선행이 취소됐습니다".to_owned())
-        .unwrap();
-    let asked = flow.case.runs.iter_mut().find(|run| run.id == id).unwrap();
-    asked.evidence["waiting_condition"] = json!(true);
+    ask_dead_hold(&mut flow);
     flow.case.halt(false);
     for _ in 0..2 {
         flow.plan();
@@ -1372,4 +1370,26 @@ fn a_dead_hold_question_asked_again_still_stops_parallel_work() {
     }
     flow.choose("design", "go");
     flow.only("extra");
+}
+
+#[test]
+fn a_later_answer_in_the_same_place_ends_a_cancelled_dead_hold() {
+    let mut flow = Flow::new("code", 0);
+    ask_dead_hold(&mut flow);
+    flow.case.halt(false);
+    flow.case.ask_next("이대로 할까요?".to_owned()).unwrap();
+    flow.choose("design", "go");
+    assert_eq!(flow.run(flow.only("design")).kind, Kind::Work);
+}
+
+#[test]
+fn a_cancelled_dead_hold_leaves_an_appealed_stage_to_its_appeal() {
+    let mut flow = until(accepted_clip(), "compose_check");
+    flow.miss("compose_check", "clip", &["s01"]);
+    flow.case.halt(false);
+    let id = ask_dead_hold(&mut flow);
+    assert_eq!(flow.only("compose_check"), id);
+    flow.case.halt(false);
+    flow.plan();
+    assert_eq!(flow.run(flow.only("compose")).kind, Kind::Limit);
 }
