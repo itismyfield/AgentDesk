@@ -142,6 +142,24 @@ pub fn known_thread_parent(thread: ChannelId) -> Option<u64> {
     CHANNEL_IDENTITIES.get(&thread.get())?.parent
 }
 
+pub fn inherited_settings_parent(channel: ChannelId) -> Option<(ChannelId, Option<String>)> {
+    let parent = known_thread_parent(channel).or_else(|| match relation(channel.get()) {
+        Relation::Child { parent } => Some(parent),
+        _ => None,
+    })?;
+    let name = CHANNEL_IDENTITIES
+        .get(&parent)
+        .and_then(|identity| identity.name.clone());
+    let parent = ChannelId::new(parent);
+    crate::config::snapshot()
+        .or_else(|| crate::config::runtime_config_optional().map(std::sync::Arc::new))
+        .is_none_or(|config| {
+            find_channel_binding(&config, parent, name.as_deref())
+                .is_none_or(|(_, _, channel)| channel.thread_inherit)
+        })
+        .then_some((parent, name))
+}
+
 pub fn remember_channel_identity(channel: &GuildChannel) {
     if let Some(parent) = VerifiedSurface::checked_parent(channel) {
         remember_thread_parent(channel.id, ChannelId::new(parent));

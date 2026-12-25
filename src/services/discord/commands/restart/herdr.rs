@@ -787,15 +787,11 @@ async fn resume_channel_labels(
     shared: &SharedData,
     channel: ChannelId,
 ) -> Result<(Option<String>, Option<ResumeParent>, bool), HostedResumeError> {
-    use crate::services::discord::session_runtime::{
-        known_thread_parent, resolve_thread_parent_and_record,
-    };
+    use crate::services::discord::session_runtime::resolve_thread_parent_and_record;
     use crate::services::session_host::surface_policy::VerifiedSurface;
     use poise::serenity_prelude::{Channel, ChannelType};
 
-    let parent = known_thread_parent(channel)
-        .map(ChannelId::new)
-        .or_else(|| super::super::config::provider_settings::feature_settings_parent(channel));
+    let parent = super::super::config::provider_settings::feature_settings_parent(channel);
     let (channel_name, parent) = {
         let data = shared.core.lock().await;
         let name = |id| {
