@@ -4,7 +4,7 @@ use axum::{
 };
 
 use super::super::{
-    ApiRouter, AppState, docs, e2e_control, health_api, prompt_manifest_retention,
+    ApiRouter, AppState, docs, e2e_continuous, e2e_control, health_api, prompt_manifest_retention,
     protected_api_domain, public_api_domain, routines, skills_api,
 };
 
@@ -24,6 +24,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/prompt-manifest/retention",
                 get(prompt_manifest_retention::get_retention_status),
             )
+            .route("/e2e/continuous/latest", get(e2e_continuous::latest))
             .route(
                 "/routines",
                 get(routines::list_routines).post(routines::attach_routine),
