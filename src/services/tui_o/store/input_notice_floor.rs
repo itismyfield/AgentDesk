@@ -4,6 +4,7 @@
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::PoisonError;
 
 use super::durable;
 
@@ -25,6 +26,11 @@ pub(super) fn before_scheduled_append(store_root: &Path) -> io::Result<()> {
 
 fn raise(store_root: &Path, file_name: &str) -> io::Result<()> {
     durable::ensure_dir(store_root)?;
+    let _sealing = super::not_found(&store_root.join(file_name)).then(|| {
+        super::SEALING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    });
     durable::ensure_schema_one_floor(store_root, file_name, file_name)
 }
 
