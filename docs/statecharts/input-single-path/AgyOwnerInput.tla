@@ -2,7 +2,7 @@
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Messages, Legacy, Budget, Crashes,
-          AdoptOverBacklog, SettleBeforeSend, IgnoreJournal, ChargeWait, SteerPastFront
+          AdoptOverBacklog, SettleBeforeSend, IgnoreJournal, ChargeWait, SteerPastFront, Waits
 
 VARIABLES arrived, v1, v2, owner, inflight, journal, accepted, turn, charged, failed, parked, crashes
 
@@ -61,9 +61,20 @@ Send ==
   /\ ~SettleBeforeSend
   /\ v2 # <<>>
   /\ Head(v2) \notin journal \/ IgnoreJournal
+  /\ turn = 0 \/ Head(v2) \notin Waits
   /\ Accept(Head(v2))
   /\ charged' = 0
   /\ UNCHANGED <<arrived, v1, v2, owner, inflight, failed, parked, crashes>>
+
+PreferJoiner ==
+  /\ turn # 0
+  /\ v2 # <<>>
+  /\ Head(v2) \in Waits \ journal
+  /\ \E i \in 2..Len(v2) :
+       /\ v2[i] \notin Waits
+       /\ \A j \in 1..(i - 1) : v2[j] \in Waits
+       /\ v2' = <<v2[i]>> \o SubSeq(v2, 1, i - 1) \o SubSeq(v2, i + 1, Len(v2))
+  /\ UNCHANGED <<arrived, v1, owner, inflight, journal, accepted, turn, charged, failed, parked, crashes>>
 
 Settle ==
   /\ v2 # <<>>
@@ -125,7 +136,7 @@ Crash ==
   /\ UNCHANGED <<arrived, v1, v2, journal, accepted, charged, failed, parked>>
 
 Next ==
-  \/ Arrive \/ ArriveSteer \/ DrainV1 \/ Send \/ Settle \/ TakeFirst \/ SendTaken
+  \/ Arrive \/ ArriveSteer \/ DrainV1 \/ Send \/ PreferJoiner \/ Settle \/ TakeFirst \/ SendTaken
   \/ PrepareFails \/ WaitForPrevious \/ EndTurn \/ Crash
 
 Bounded == Len(accepted) <= Messages + 1
@@ -139,7 +150,8 @@ Spec ==
 AcceptedOnce ==
   \A i, j \in 1..Len(accepted) : i # j => accepted[i] # accepted[j]
 AcceptedInOrder ==
-  \A i, j \in 1..Len(accepted) : i < j => accepted[i] <= accepted[j]
+  \A i, j \in 1..Len(accepted) :
+    (i < j /\ accepted[i] > accepted[j]) => (accepted[j] \in Waits /\ accepted[i] \notin Waits)
 NothingLost ==
   \A m \in 1..arrived : m \in Items(v1) \cup Items(v2) \cup journal \cup parked \cup {inflight}
 LegacyDrainsBeforeOwner == owner => v1 = <<>>

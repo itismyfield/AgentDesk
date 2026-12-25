@@ -41,7 +41,12 @@ impl Owner {
     pub fn retry_waiting(&self, front: &Front) -> bool {
         let wait = self.snapshot.retry_wait();
         wait.is_some_and(|wait| {
-            wait.armed && wait.cause != RetryCause::IdleUnobserved && holds(wait, front)
+            wait.armed
+                && !matches!(
+                    wait.cause,
+                    RetryCause::IdleUnobserved | RetryCause::AcpSetup
+                )
+                && holds(wait, front)
         })
     }
 

@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::cluster::attachment_transfer::uploads::Upload;
 use crate::services::tui_o::writer::agy_delivery::{
     Evidence, LiveTransport, Piece, Post, Transport,
 };
@@ -9,37 +8,14 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-fn message(channel: u64, text: &str, attachments: usize) -> serenity::Message {
+pub(in crate::services::discord::router) fn message(channel: u64, text: &str) -> serenity::Message {
     let mut message = serenity::Message::default();
     message.id = MessageId::new(channel + 100);
     message.channel_id = ChannelId::new(channel);
     message.author.id = serenity::UserId::new(200);
     message.author.name = "lane-user".into();
     message.content = text.into();
-    message.attachments = (0..attachments)
-        .map(|n| {
-            serde_json::from_value(json!({
-                "id": (channel + 1000 + n as u64).to_string(),
-                "filename": format!("file-{n}.txt"), "size": 3,
-                "url": "https://invalid.example/fixture", "proxy_url": ""
-            }))
-            .unwrap()
-        })
-        .collect();
     message
-}
-
-fn live<'a>(message: &'a serenity::Message, uploads: &'a [Upload]) -> LiveText<'a> {
-    LiveText {
-        channel_id: message.channel_id,
-        message,
-        verified_human_origin: false,
-        text: &message.content,
-        reply_context: None,
-        has_reply_boundary: false,
-        uploads,
-        merge_consecutive: false,
-    }
 }
 
 #[derive(Clone, Default)]
@@ -141,35 +117,4 @@ pub(in crate::services::discord::router) fn acp_child(
         .kill_on_drop(true)
         .spawn()
         .unwrap()
-}
-
-pub(in crate::services::discord::router) async fn steer_bot(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-    id: u64,
-) -> Box<serenity::Message> {
-    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-    let mock = discord_mock::DiscordMockState::new();
-    mock.allow_guild_channel(channel.get(), "agy-fixture");
-    let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
-    let ctx = discord_mock::serenity_context(proxy, gateway).await;
-    let mut bot = Box::new(message(channel.get(), "bot update", 0));
-    bot.id = MessageId::new(id);
-    bot.author.bot = true;
-    let input = live(&bot, &[]);
-    let data = Data {
-        shared: shared.clone(),
-        token: String::new(),
-        provider: ProviderKind::Antigravity,
-    };
-    for _ in 0..2 {
-        assert!(offered(&ctx, &data, &input).await);
-    }
-    let snapshot = shared.mailbox(channel).snapshot().await;
-    assert!(snapshot.intervention_queue.is_empty());
-    assert!(mock.written_texts().is_empty());
-    settle(&ctx, &data, &input, BusyOffer::Held).await;
-    assert!(mock.written_texts().iter().any(|text| text == "❓ 보낸 글이 전달됐는지 확인하지 못했습니다. 중복이면 무시하세요."));
-    server.abort();
-    bot
 }

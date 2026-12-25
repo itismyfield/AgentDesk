@@ -235,12 +235,7 @@ impl DeliveryPorts for LivePorts {
         Box::pin(async move {
             let agy = ADMITTED_DELIVERY.try_with(Clone::clone).ok();
             let (provider, channel) = (&self.request.provider, self.request.channel_id.get());
-            let reservation = router::reserve_headless_turn();
-            let reservation = if agy.is_some() || agy_turn_recorded(provider, channel) {
-                reservation
-            } else {
-                reservation.behind_queue()
-            };
+            let reservation = router::reserve_headless_turn().behind_queue();
             let reservation = if agy.is_some() || self.owner_takes().await {
                 reservation.for_input(
                     self.request.channel_id,

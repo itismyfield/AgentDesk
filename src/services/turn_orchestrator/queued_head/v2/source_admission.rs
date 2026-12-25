@@ -863,7 +863,7 @@ impl super::super::super::ChannelMailboxHandle {
         history: bool,
     ) -> Result<(Admitted, PendingQueueItem, bool), AdmitError> {
         let ticket = Ticket::new(&ticket).map_err(AdmitError::NotCommitted)?;
-        self.v2_turn(move |slot, v1_holds| {
+        self.v2_turn(move |slot, v1| {
             let Some(owner) = slot.as_mut() else {
                 return Ok(Err(AdmitError::NotCommitted("V2 not adopted".into())));
             };
@@ -883,7 +883,7 @@ impl super::super::super::ChannelMailboxHandle {
             let admitted = Custody::new(&chosen).advance_ticket(&ticket, owner, history);
             Ok(admitted.map(|admitted| {
                 let opened = admitted == Admitted::Queued
-                    && !v1_holds
+                    && !v1.waiting
                     && owner.snapshot.head_injection.is_none()
                     && matches!(owner.snapshot.items.as_slice(), [head] if head.message_id == chosen.message_id);
                 (admitted, chosen, opened)

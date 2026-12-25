@@ -5,3 +5,4 @@ input-single-path/AgyOwnerInputMutChargeWait.cfg	AgyOwnerInput	OnlyFailuresSpend
 input-single-path/AgyOwnerInputMutIgnoreJournal.cfg	AgyOwnerInput	AcceptedOnce	-
 input-single-path/AgyOwnerInputMutSettleFirst.cfg	AgyOwnerInput	NothingLost	-
 input-single-path/AgyOwnerInputSteerBefore.cfg	AgyOwnerInput	AcceptedInOrder	-
+input-single-path/AgyOwnerInputWaiting.cfg	AgyOwnerInput	-	-

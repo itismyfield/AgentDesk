@@ -433,7 +433,7 @@ async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
                     assert_eq!(adopted, Ok(false));
                 })
                 .await;
-            assert!(!ingress::takes_start(&ProviderKind::Antigravity, channel));
+            assert!(ingress::takes_start(&ProviderKind::Antigravity, channel));
             app.clone().oneshot(request).await.unwrap()
         })
         .await;

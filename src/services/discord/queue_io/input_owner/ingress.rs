@@ -231,6 +231,8 @@ impl Hold {
             | Cause::DecisionStoreUnavailable
             | Cause::FrameMismatch
             | Cause::LaunchNotOwned
+            | Cause::TurnRunning
+            | Cause::AcpSetup
             | Cause::Other => None,
         }
     }
@@ -436,14 +438,15 @@ pub async fn installed(handle: &ChannelMailboxHandle) -> Result<bool, String> {
     handle.v2_request(|owner| Ok(owner.is_some())).await
 }
 
-/// How this node runs the channel's turns: a Claude or Codex channel whose hosting resolves to
-/// the TUI is a local TUI target; any other runs its own path.
 pub fn execution(provider: &ProviderKind, channel: u64) -> super::origin::Execution {
     use crate::services::provider_hosting::{
         ProviderSessionDriver, resolve_provider_session_selection_with_channel as select,
     };
     match select(provider, true, Some(channel)).driver {
         ProviderSessionDriver::TuiHosting => super::origin::Execution::LocalTui,
+        ProviderSessionDriver::LegacyPrompt if *provider == ProviderKind::Antigravity => {
+            super::origin::Execution::Acp
+        }
         ProviderSessionDriver::LegacyPrompt => super::origin::Execution::NonTuiProvider,
     }
 }
@@ -454,7 +457,6 @@ pub fn takes_start(provider: &ProviderKind, channel: u64) -> bool {
     cfg!(unix) && adopts() && execution(provider, channel).owner_takes(InputOrigin::HttpStart)
 }
 
-/// Adopts a local TUI channel's queue file in one actor turn; whether an owner then holds it.
 pub async fn adopt(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -474,12 +476,20 @@ async fn adopt_on(
     channel: ChannelId,
     handle: &ChannelMailboxHandle,
 ) -> Result<bool, String> {
-    let local = execution(provider, channel.get()) == super::origin::Execution::LocalTui;
-    if cfg!(unix) && adopts() && local {
-        let persistence = shared.queue_persistence_context(provider);
-        handle.v2_ensure_channel(&persistence, channel).await?;
+    use super::origin::Execution::{Acp, LocalTui};
+    let execution = execution(provider, channel.get());
+    if !matches!(execution, LocalTui | Acp) {
+        return Ok(false);
     }
-    Ok(local && installed(handle).await?)
+    if cfg!(unix) && adopts() {
+        let persistence = shared.queue_persistence_context(provider);
+        if execution == Acp {
+            handle.v2_ensure_drained(&persistence, channel).await?;
+        } else {
+            handle.v2_ensure_channel(&persistence, channel).await?;
+        }
+    }
+    installed(handle).await
 }
 
 /// Whether the owner takes a start on this target; it reads only and never adopts or admits.

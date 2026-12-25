@@ -20,6 +20,7 @@ pub(super) fn check<'a>(
     provider: &'a ProviderKind,
     turn: &'a ExecutionContext,
     cancel_token: &'a Arc<CancelToken>,
+    owner: &'a mut Option<super::super::OwnerTurn>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Checked> + Send + 'a>> {
     Box::pin(async move {
         let Some(pool) = shared
@@ -39,7 +40,26 @@ pub(super) fn check<'a>(
         let release = QueueReleaseWatch::observe(shared, provider, ChannelId::new(turn.channel_id));
         match admission::legacy_start(pool, &input).await {
             Ok(()) => Ok(()),
-            Err(refused) => Err(stop(shared, provider, turn, cancel_token, refused, release).await),
+            Err(refused) => {
+                let owned = owner.take();
+                let consumed = matches!(refused, StartStop::Consumed);
+                let requeue = owned.is_none() && turn.intake_outbox_id.is_none();
+                let stopped = stop(
+                    shared,
+                    provider,
+                    turn,
+                    cancel_token,
+                    (refused, requeue),
+                    release,
+                )
+                .await;
+                match owned {
+                    Some(owner) if consumed => owner.hand_off().await,
+                    Some(owner) => owner.defer_before_submit("replay_start_deferred"),
+                    None => {}
+                }
+                Err(stopped)
+            }
         }
     })
 }
@@ -51,7 +71,7 @@ async fn stop(
     provider: &ProviderKind,
     turn: &ExecutionContext,
     cancel_token: &Arc<CancelToken>,
-    stop: StartStop,
+    (stop, requeue_allowed): (StartStop, bool),
     release: QueueReleaseWatch,
 ) -> Result<IntakeExecution, Error> {
     let (requeue, reason) = match &stop {
@@ -70,7 +90,7 @@ async fn stop(
     } else {
         IntakeExecution::ConsumedProtected
     };
-    let requeue_here = requeue && turn.intake_outbox_id.is_none();
+    let requeue_here = requeue && requeue_allowed;
     let requeued =
         defer_unstarted_turn(shared, provider, turn, cancel_token, requeue_here, reason).await;
     if requeued {
@@ -188,6 +208,57 @@ pub(in crate::services::discord::router::message_handler) async fn defer_unsettl
 }
 
 #[cfg(unix)]
+pub(in crate::services::discord::router::message_handler) async fn settle_owner_setup(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    state: &ExecutionContext,
+    cancel: &Arc<CancelToken>,
+    owner: super::super::OwnerTurn,
+    error: SetupError,
+) {
+    use crate::services::provider::CancelSource;
+    let channel = ChannelId::new(state.channel_id);
+    let hold = "agy_setup_unsettled";
+    let stopped = cancel.cancel_source_kind() == Some(CancelSource::ExplicitStop);
+    tracing::warn!(channel_id = channel.get(), %error, "agy setup unsettled; the owner keeps its input");
+    let release = QueueReleaseWatch::observe(shared, &shared.provider, channel);
+    crate::services::discord::mailbox_finish::release_unstarted_turn(shared, channel, cancel).await;
+    match error {
+        SetupError::AlreadySettled(settled) => {
+            owner.hand_off().await;
+            if settled == SettledInput::Cleared {
+                let send = crate::services::discord::http::send_channel_message;
+                if let Err(error) = send(http, channel, CLEARED_INPUT).await {
+                    tracing::warn!(channel_id = channel.get(), %error, "cleared input notice failed");
+                }
+            }
+            return;
+        }
+        _ if stopped => return owner.cancel_locally().await,
+        SetupError::PreviousTurnOpen => owner.wait_for_turn().await,
+        SetupError::TimerWoken => {
+            owner.wait_for_turn().await;
+            crate::services::discord::outbound::o_writer_io::agy::recovery::wake_timer(
+                http,
+                shared,
+                channel.get(),
+            );
+        }
+        SetupError::Failed(why) if why == TRANSITION_BUSY => {
+            owner.wait_for_turn().await;
+            kick_after_transition(shared, &shared.provider, channel, channel, hold);
+            return;
+        }
+        SetupError::Failed(why) => owner.retry_setup(&why).await,
+    }
+    release.arm(hold);
+}
+
+#[cfg(unix)]
+const CLEARED_INPUT: &str =
+    "⚠ 이 입력은 이전 실행이 결과 없이 정리돼 다시 실행하지 않았습니다. 필요하면 다시 보내 주세요.";
+
+#[cfg(unix)]
 pub(in crate::services::discord::router::message_handler) async fn hand_back_setup<
     F: std::future::Future<Output = Result<MessageId, String>>,
 >(
@@ -216,8 +287,7 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
             )
             .await;
             if *settled == SettledInput::Cleared {
-                let text = "⚠ 이 입력은 이전 실행이 결과 없이 정리돼 다시 실행하지 않았습니다. 필요하면 다시 보내 주세요.";
-                notify(ChannelId::new(channel), None, text.into()).await?;
+                notify(ChannelId::new(channel), None, CLEARED_INPUT.into()).await?;
             }
             return Ok(consumed);
         }

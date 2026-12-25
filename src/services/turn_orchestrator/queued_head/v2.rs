@@ -1,6 +1,7 @@
 //! The V2 input owner the mailbox actor holds for a channel's queue file.
 use super::v2_types::*;
 use super::{HeadPhase, PendingQueueItem, QueueIdentity};
+use crate::services::provider::ProviderKind;
 #[cfg(any(test, feature = "test-support"))]
 use sha2::Digest;
 use std::path::PathBuf;
@@ -106,6 +107,8 @@ fn is_front(a: &Front, b: &Front) -> bool {
 
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
+pub type JoinsTurn = fn(&PendingQueueItem, Option<&serde_json::Value>) -> bool;
+
 impl ChannelMailboxHandle {
     /// An absent context is Discord; a stored headless iMessage or Decision input is also a person's.
     pub fn person_input(context: Option<&serde_json::Value>) -> bool {
@@ -164,7 +167,7 @@ impl Owner {
         Ok(stored)
     }
 
-    fn person_at(&self, index: usize) -> bool {
+    fn chosen_at(&self, index: usize, joins: JoinsTurn) -> bool {
         let Some(digest) = self.snapshot.queued_digest(index) else {
             return false;
         };
@@ -177,19 +180,44 @@ impl Owner {
                 }
                 _ => None,
             });
-        contexts.all(ChannelMailboxHandle::person_input)
+        let item = &self.snapshot.items[index];
+        contexts.all(|context| joins(item, context))
     }
 
-    /// Moves the earliest person ahead of waiting machine starts, with every queued bind in one commit.
+    fn person_at(&self, index: usize) -> bool {
+        self.chosen_at(index, |_, context| {
+            ChannelMailboxHandle::person_input(context)
+        })
+    }
+
+    pub fn front_joins(&self, joins: JoinsTurn) -> bool {
+        self.chosen_at(0, joins)
+    }
+
+    pub fn is_for(&self, provider: &ProviderKind) -> bool {
+        self.snapshot
+            .namespace
+            .as_deref()
+            .and_then(|namespace| namespace.split_once('/'))
+            .is_some_and(|(name, _)| name == provider.as_str())
+    }
+
     pub fn prefer_person(&mut self, held: &Front) -> Result<bool, String> {
+        self.prefer(held, |_, context| {
+            ChannelMailboxHandle::person_input(context)
+        })
+    }
+
+    pub fn prefer(&mut self, held: &Front, joins: JoinsTurn) -> Result<bool, String> {
         if self.effort_blocks(None)
             || !self.front().is_some_and(|front| is_front(&front, held))
-            || self.person_at(0)
+            || self.chosen_at(0, joins)
             || self.seed_front()
         {
             return Ok(false);
         }
-        let Some(index) = (1..self.snapshot.items.len()).find(|index| self.person_at(*index))
+        let Some(index) =
+            (1..self.snapshot.items.len()).find(|index| self.chosen_at(*index, joins))
         else {
             return Ok(false);
         };

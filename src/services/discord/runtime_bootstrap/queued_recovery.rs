@@ -15,14 +15,7 @@ mod s2a_tests;
 mod held;
 
 #[cfg(unix)]
-fn owner_channels(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    mut files: Vec<ChannelId>,
-) -> Vec<ChannelId> {
-    if !crate::services::provider_hosting::provider_tui_hosting_driver_available(provider) {
-        return Vec::new();
-    }
+fn owner_channels(shared: &SharedData, mut files: Vec<ChannelId>) -> Vec<ChannelId> {
     if let Some(native) = shared.restart.native_channel_owners.get() {
         files.extend(native.recovery_channels().map(ChannelId::new));
     }
@@ -59,7 +52,7 @@ pub(in crate::services::discord) fn register_candidates(
         return;
     }
     #[cfg(unix)]
-    let expand = |files| owner_channels(shared, provider, files);
+    let expand = |files| owner_channels(shared, files);
     #[cfg(not(unix))]
     let expand = std::convert::identity;
     let mut candidates = disk_candidates(shared, provider, expand);
@@ -207,7 +200,7 @@ pub(super) async fn restore_queued_work(
     #[cfg(unix)]
     {
         let files = crate::services::turn_orchestrator::v2_channels(provider, &shared.token_hash);
-        let channels: std::collections::HashSet<_> = owner_channels(shared, provider, files)
+        let channels: std::collections::HashSet<_> = owner_channels(shared, files)
             .into_iter()
             .filter(|channel| shared.restart_work_in_scope(*channel, RestartWork::Owner))
             .collect();

@@ -1,6 +1,5 @@
 use super::*;
 use crate::db::replay_disposition::write::CanonicalInput;
-use crate::domain::agent_handoff::InterruptPolicy;
 use crate::domain::human_input::ExternalHold;
 use crate::services::discord::health::turn_deliver;
 use crate::services::discord::router::intake_dispatch::replay_admission::{
@@ -14,11 +13,21 @@ pub(super) struct Request<'a> {
     pub channel: ChannelId,
     pub text: &'a str,
     pub owner: UserId,
-    #[cfg(unix)]
-    pub owner_name: &'a str,
     pub source: Option<&'a str>,
     pub metadata: Option<&'a serde_json::Value>,
     pub reservation: HeadlessTurnReservation,
+}
+
+#[cfg(unix)]
+pub(in crate::services::discord::router::message_handler) fn steering_trigger(
+    context: &serde_json::Value,
+) -> Option<String> {
+    let mut metadata = Some(context["metadata"].clone());
+    if let Some(serde_json::Value::Object(fields)) = metadata.as_mut() {
+        fields.remove("human_input");
+    }
+    let metadata = metadata.filter(|value| value.as_object().is_none_or(|f| !f.is_empty()));
+    build_headless_trigger_context(context["source"].as_str(), metadata.as_ref())
 }
 
 impl Request<'_> {
@@ -31,73 +40,9 @@ impl Request<'_> {
         Ok(())
     }
 
-    fn steering_context(&self) -> Option<String> {
-        let mut metadata = self.metadata.cloned();
-        if let Some(serde_json::Value::Object(fields)) = metadata.as_mut() {
-            fields.remove("human_input");
-        }
-        let metadata = metadata.filter(|value| value.as_object().is_none_or(|f| !f.is_empty()));
-        build_headless_trigger_context(self.source, metadata.as_ref())
-    }
-
     pub(super) async fn offer_busy(
         &self,
     ) -> Result<Option<HeadlessTurnStartOutcome>, HeadlessTurnStartError> {
-        #[cfg(unix)]
-        if crate::services::discord::router::intake_gate::busy_inject::acp_steer::steerable(
-            self.shared,
-            self.channel.get(),
-        ) {
-            use super::super::input_payload::steering_frame;
-            use crate::services::agy_acp::recorded_steering::SteeringOffer;
-            use crate::services::discord::router::intake_gate::busy_inject::acp_steer;
-            use crate::services::routines::discord_port::RoutineTurnStartRequest;
-            self.check_delivery_options()?;
-            if self.source == Some(RoutineTurnStartRequest::SOURCE)
-                || InterruptPolicy::waits_for_turn(self.metadata)
-                || self.metadata.is_some_and(|metadata| {
-                    ["routine_id", "routine_run_id", "routine_run_mode"]
-                        .iter()
-                        .any(|key| metadata.get(*key).is_some())
-                })
-            {
-                return self.enqueue().await.map(Some);
-            }
-            let offered = acp_steer::offer_body(
-                self.shared,
-                self.channel.get(),
-                self.reservation.user_msg_id().get(),
-                self.text,
-                async {
-                    let body = render_input_chunks(
-                        &[],
-                        self.steering_context(),
-                        decision_drain::turn_input(self.text),
-                    );
-                    Some(steering_frame(
-                        "http_start",
-                        self.owner.get(),
-                        self.owner_name,
-                        &body,
-                    ))
-                },
-            )
-            .await;
-            match offered {
-                Some(SteeringOffer::Joined) => {
-                    return Ok(Some(HeadlessTurnStartOutcome::injected(
-                        self.reservation.turn_id(self.channel),
-                    )));
-                }
-                Some(SteeringOffer::Held) => {
-                    return Err(HeadlessTurnStartError::Internal(
-                        "ACP steering ownership unconfirmed".into(),
-                    ));
-                }
-                Some(SteeringOffer::Queue) => return self.enqueue().await.map(Some),
-                None => {}
-            }
-        }
         if turn_deliver::external_turn_hold(self.shared, self.provider, self.channel)
             .await
             .is_some()
@@ -175,11 +120,10 @@ impl Request<'_> {
         &self,
         refusal: Option<HerdrRefusal>,
         bypass_unsupported: bool,
-        #[cfg(unix)] local_channel: Option<ChannelId>,
+        #[cfg(unix)] logical: ChannelId,
     ) -> Option<HerdrRefusal> {
         #[cfg(unix)]
         if !bypass_unsupported
-            && let Some(logical) = local_channel
             && match &refusal {
                 None | Some(HerdrRefusal::ProviderUnsupported { .. }) => true,
                 Some(HerdrRefusal::HostedRowUnreadable { .. }) => false,
@@ -201,7 +145,6 @@ impl Request<'_> {
     #[cfg(unix)]
     pub(super) fn recorded_candidate(
         &self,
-        unowned: bool,
     ) -> Result<Option<super::super::agy_recorded::Candidate>, HeadlessTurnStartError> {
         #[cfg(any(test, feature = "test-support"))]
         if crate::services::imsg_reply::agy_input::SELECTED_WRITER
@@ -210,15 +153,11 @@ impl Request<'_> {
         {
             return Ok(None);
         }
-        let candidate = unowned
-            .then(|| {
-                super::super::agy_recorded::candidate(
-                    self.shared,
-                    self.provider,
-                    (self.channel, self.reservation.user_msg_id()),
-                )
-            })
-            .flatten();
+        let candidate = super::super::agy_recorded::candidate(
+            self.shared,
+            self.provider,
+            (self.channel, self.reservation.user_msg_id()),
+        );
         if candidate.is_none() && crate::services::imsg_reply::agy_input::claimed().is_some() {
             return Err(HeadlessTurnStartError::Conflict(
                 "agy recorded iMessage writer held".into(),
