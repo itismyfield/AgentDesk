@@ -928,7 +928,7 @@ async fn a_failed_agy_reaction_is_retried_and_a_deleted_message_is_not_pg() {
                 async || {
                     (requests(shared, message) > 0)
                         .then_some(())
-                        .ok_or("no request yet")
+                        .ok_or_else(|| "no request yet".to_owned())
                 },
                 WAIT_CAP,
                 "the answer marks its input",
