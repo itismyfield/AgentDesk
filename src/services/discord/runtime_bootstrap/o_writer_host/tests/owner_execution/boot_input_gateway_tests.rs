@@ -317,6 +317,56 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
     .await;
 }
 
+async fn ready_for_placement(f: &Fixture) {
+    let pool = f.shared.pg_pool.as_ref().unwrap();
+    let channel = f.channel.to_string();
+    let settled = sqlx::query(
+        "UPDATE intake_outbox SET status='done', completed_at=NOW()
+         WHERE channel_id=$1 AND routing_state='admitted'",
+    )
+    .bind(&channel)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(settled.rows_affected(), 1);
+    f.release.add_permits(1);
+    crate::test_support::wait::poll_within(
+        async || {
+            host::channel_accepts(f.channel)
+                .then_some(())
+                .ok_or_else(|| "writer still starting".into())
+        },
+        Duration::from_secs(5),
+        "the gateway writer is ready while placement points elsewhere",
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unavailable_configured_node_posts_refusal_on_first_gateway_input_pg() {
+    use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
+    scenario(
+        "boot_input_gateway_tests::unavailable_configured_node_posts_refusal_on_first_gateway_input_pg",
+        73_369_582,
+        "mac-a",
+        |f| Box::pin(async move {
+            prepare_gateway(f).await;
+            let _env = super::enforce_intake_routing_on("mac-a");
+            let pool = f.shared.pg_pool.as_ref().unwrap();
+            let identity = OwnerIdentity::new("claude", &f.channel.to_string());
+            crate::db::channel_home_preferences::write(
+                pool, &identity, 0, uuid::Uuid::new_v4(), Some("missing-worker"),
+            ).await.unwrap();
+            ready_for_placement(f).await;
+            deliver_gateway(f, &gateway_message(f)).await;
+            let posts = f.gateway_posts.written_texts();
+            assert!(posts.iter().any(|text| text.starts_with("⛔") && text.contains("missing-worker")), "{posts:?}");
+            assert_eq!(f.effects.load(Ordering::SeqCst), 0);
+        }),
+    ).await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn input_placed_off_the_gateway_waits_and_runs_once_when_it_returns_pg() {
     scenario(
@@ -329,12 +379,6 @@ async fn input_placed_off_the_gateway_waits_and_runs_once_when_it_returns_pg() {
                 let _env = super::enforce_intake_routing_on("mac-a");
                 let pool = f.shared.pg_pool.as_ref().unwrap();
                 let channel = f.channel.to_string();
-                let settled = sqlx::query(
-                    "UPDATE intake_outbox SET status='done', completed_at=NOW()
-                     WHERE channel_id=$1 AND routing_state='admitted'",
-                )
-                .bind(&channel).execute(pool).await.unwrap();
-                assert_eq!(settled.rows_affected(), 1);
                 sqlx::query(
                     "INSERT INTO worker_nodes (instance_id, status, role, effective_role,
                      labels, capabilities, last_heartbeat_at, started_at, updated_at)
@@ -348,19 +392,7 @@ async fn input_placed_off_the_gateway_waits_and_runs_once_when_it_returns_pg() {
                      VALUES ('claude:mac-b:restart', 'claude', $1, 'mac-b', 'idle', NOW())",
                 )
                 .bind(&channel).execute(pool).await.unwrap();
-                f.release.add_permits(1);
-                crate::test_support::wait::poll_within(
-                    async || {
-                        host::channel_accepts(f.channel)
-                            .then_some(())
-                            .ok_or_else(|| "writer still starting".into())
-                    },
-                    Duration::from_secs(5),
-                    "the gateway writer is ready while placement points elsewhere",
-                )
-                .await
-                .unwrap();
-
+                ready_for_placement(f).await;
                 let event = gateway_message(f);
                 deliver_gateway(f, &event).await;
                 let posts = f.gateway_posts.written_texts();

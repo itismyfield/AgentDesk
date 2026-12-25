@@ -57,6 +57,7 @@ struct Selection {
     renumbered: Option<events::SourceId>,
     replaced: Option<String>,
     missing: Option<events::SourceId>,
+    unbound: Option<events::SourceId>,
 }
 
 struct Approval {
@@ -166,6 +167,10 @@ fn resumed_session(
     if let Some(source) = &selected.missing {
         return Ok(lost(&source.session_id, Lost::Missing(&source.path)));
     }
+    if let Some(source) = &selected.unbound {
+        let path = previous_transcript_path(source, || operator_claude_root(overlay), None);
+        return Ok(Decision::lost(&source.session_id, path));
+    }
     let Some(session) = selected.session.as_deref() else {
         return Ok(selected
             .replaced
@@ -186,6 +191,9 @@ fn resumed_session(
         return Ok(lost(session, Lost::Missing(&missing)));
     };
     let Some(offset) = session_handoff::resume_offset(turn.channel_id, &source)? else {
+        if !conversed(&source.path) {
+            return Ok(Decision::default());
+        }
         announce_herdr(runtime, target, session, Lost::Unresumable);
         let pin = selected.target.as_ref().map(|target| &target.source);
         let path = previous_transcript_path(&source, || operator_claude_root(overlay), pin);
@@ -277,9 +285,7 @@ fn select_operator(
                 prior_end: "operator_retired",
                 reboot_handoff: false,
             }),
-            renumbered: None,
-            replaced: None,
-            missing: None,
+            ..Default::default()
         },
         Some(source),
     ))
@@ -664,29 +670,34 @@ fn select_session(
     });
     let (pin, history) =
         events::claude_history_at(channel, logical, nonce).map_err(|e| e.to_string())?;
-    let unprompted = |refused: &str| match prior.row {
-        Some(HostedRecord::Known(record))
-            if nonce.is_some_and(|nonce| prior.retired(nonce)) && never_spoke(record) =>
-        {
-            Ok(Selection {
-                binding: Some(latest.clone()),
-                ..Selection::default()
-            })
-        }
-        _ => Err(refused.to_string()),
+    let ended = nonce.filter(|nonce| prior.retired(nonce));
+    let start_over = |unverified: Option<&events::SourceId>| Selection {
+        binding: Some(latest.clone()),
+        replaced: unverified
+            .filter(|source| conversed(&source.path))
+            .map(|source| source.session_id.clone()),
+        ..Selection::default()
     };
-    if history.awaiting.is_some() {
-        if let (Some(nonce), Some((missing, _))) = (nonce, pin)
-            && prior.retired(nonce)
-            && missing_writer_admits(channel, logical, nonce)
-        {
+    if let Some(awaiting) = &history.awaiting {
+        let nonce = ended.ok_or("handoff native session is still Pending")?;
+        let missing = pin
+            .as_ref()
+            .map(|(source, _)| source.clone())
+            .filter(|_| missing_writer_admits(channel, logical, nonce));
+        let candidate = awaited_candidate(&records, logical, &awaiting.session);
+        let unbound = candidate
+            .filter(|_| missing.is_none())
+            .and_then(|event| awaited_transcript(event, &awaiting.session));
+        let own_pin = (history.current.as_ref()).is_some_and(|current| current.pin.is_some());
+        let cleared = candidate.is_none_or(|event| event.cause == events::BindingCause::Clear);
+        if missing.is_some() || unbound.is_some() || cleared || !own_pin {
             return Ok(Selection {
                 binding: Some(latest.clone()),
-                missing: Some(missing),
+                unbound,
+                missing,
                 ..Selection::default()
             });
         }
-        return unprompted("handoff native session is still Pending");
     }
     let needs_pin = pin.is_none();
     let pin = match pin {
@@ -703,7 +714,11 @@ fn select_session(
         _ => None,
     });
     let Some((source, pinned_at)) = found else {
-        return unprompted("handoff native session has no verified durable binding");
+        ended.ok_or("handoff native session has no verified durable binding")?;
+        return Ok(start_over(match &latest.new {
+            BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => Some(source),
+            _ => None,
+        }));
     };
     if legacy {
         use crate::services::tui_prompt_dedupe::binding_context::{
@@ -739,6 +754,9 @@ fn select_session(
         }
         Err(error) => return Err(error.to_string()),
     };
+    if legacy && ended.is_some() && verified_file(&source, pinned_at)?.is_none() {
+        return Ok(start_over(Some(&source)));
+    }
     let observed = file_identity(&metadata);
     let renumbered = match file_match(&source, observed) {
         FileMatch::Exact => None,
@@ -794,6 +812,42 @@ fn select_session(
         renumbered,
         ..Default::default()
     })
+}
+
+fn conversed(transcript: &Path) -> bool {
+    !matches!(prompt_recorded(transcript, 0), Ok(false))
+}
+
+fn awaited_candidate<'a>(
+    records: &'a [BindingEvent],
+    logical: &str,
+    session: &str,
+) -> Option<&'a BindingEvent> {
+    records.iter().rfind(|event| {
+        event.tmux_session == logical
+            && matches!(&event.new, BindingTarget::Pending { payload_session_id, .. }
+                if payload_session_id == session)
+    })
+}
+
+fn awaited_transcript(candidate: &BindingEvent, session: &str) -> Option<events::SourceId> {
+    use crate::services::claude_tui::source_verify::{
+        Observation, PinJudgment, judge_pin, observe_transcript,
+    };
+    let BindingTarget::Pending {
+        payload_transcript_path: Some(path),
+        ..
+    } = &candidate.new
+    else {
+        return None;
+    };
+    let path = Path::new(path);
+    let opened = observe_transcript(path);
+    let seen = Observation::Opened(opened.as_ref());
+    match judge_pin(None, None, session, path, seen) {
+        PinJudgment::Verified(source) if conversed(path) => Some(source),
+        _ => None,
+    }
 }
 
 /// What can prove that the execution which logged a binding has ended.
@@ -908,8 +962,12 @@ fn pin_retired_resume(
         &source.path,
         seen,
     );
-    let PinJudgment::Verified(verified) = judged else {
-        return Ok(None);
+    let verified = match judged {
+        PinJudgment::Verified(verified) => verified,
+        PinJudgment::Recheck => {
+            return Err("handoff transcript unreadable; retry verification".into());
+        }
+        _ => return Ok(None),
     };
     if !events::codex::source_file_matches(&verified) {
         return Ok(None);
@@ -1022,6 +1080,8 @@ mod tests {
         old: Option<PathBuf>,
         channel: u64,
         logical: &'static str,
+        cause: events::BindingCause,
+        nonce: &'static str,
         rows: Vec<serde_json::Value>,
     }
     impl Log {
@@ -1035,6 +1095,8 @@ mod tests {
                 old,
                 channel,
                 logical: "i8077-durable-native",
+                cause: events::BindingCause::Continuation,
+                nonce: "old-execution",
                 rows: vec![],
             }
         }
@@ -1056,10 +1118,10 @@ mod tests {
                 channel_id: self.channel,
                 provider: "claude".into(),
                 tmux_session: self.logical.into(),
-                execution_nonce: Some("old-execution".into()),
+                execution_nonce: Some(self.nonce.into()),
                 old: None,
                 new: target,
-                cause: events::BindingCause::Continuation,
+                cause: self.cause,
                 parent_hint: None,
                 evidence: events::BindingEvidence {
                     hook_event: Some("session_start".into()),
@@ -1645,6 +1707,38 @@ mod tests {
             super::super::super::fresh_notice::posted_for_tests(&session),
             1
         );
+    }
+
+    #[test]
+    fn an_unwritten_candidate_keeps_only_the_uncleared_session_its_own_execution_verified() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let owner = owner();
+        for (nonce, cause, resumes) in [
+            ("old-execution", events::BindingCause::Fork, true),
+            ("old-execution", events::BindingCause::Clear, false),
+            ("next-execution", events::BindingCause::Startup, false),
+        ] {
+            let retired = hosted_row(owner.clone(), nonce, HostedState::Retired);
+            let mut log = Log::new(9483001);
+            let pinned = uuid::Uuid::new_v4().to_string();
+            let source = log.source(&pinned);
+            log.push(events::BindingTarget::Source(source));
+            let candidate = uuid::Uuid::new_v4().to_string();
+            let path = log.source(&candidate).path;
+            std::fs::write(&path, b"").unwrap();
+            (log.nonce, log.cause) = (nonce, cause);
+            log.push(events::BindingTarget::Pending {
+                payload_session_id: candidate,
+                payload_transcript_path: Some(path.display().to_string()),
+            });
+            let mut prior = PriorExecution {
+                owner: &owner,
+                row: Some(&retired),
+            };
+            let selected = select_session(log.channel, log.logical, None, &mut prior).unwrap();
+            assert_eq!(selected.session, resumes.then_some(pinned), "{cause:?}");
+            assert_eq!(selected.binding.as_ref().map(|row| row.seq), Some(2));
+        }
     }
 
     #[test]
