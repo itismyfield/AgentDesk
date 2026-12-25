@@ -248,7 +248,8 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
                     let Some(pool) = pool else {
                         return std::future::pending().await;
                     };
-                    let relay = resident_setup_released(&pool, &token_hash, &held.to_string());
+                    let channel_id = held.to_string();
+                    let relay = resident_setup_released(&pool, &token_hash, &channel_id);
                     if let Err(error) = relay.await {
                         tracing::warn!(channel, %error, "agy relay hold unreadable; input is tried again");
                     }

@@ -18,20 +18,18 @@ impl BackstopSlot {
         Self::default()
     }
 
-    fn request(&self, immediate: bool, channel: ChannelId) {
+    fn request(&self, immediate: bool, _channel: ChannelId) {
         #[cfg(any(test, feature = "test-support"))]
         let _registration = {
             let mut acks = self.request_acks.lock().unwrap();
             acks.pending
                 .extend(cancel_backstop_test_support::deferred_request_started(
-                    channel,
+                    _channel,
                 ));
             acks
         };
         self.pending_request
             .store(true, std::sync::atomic::Ordering::Release);
-        #[cfg(not(any(test, feature = "test-support")))]
-        let _ = channel;
         if immediate {
             self.wake.notify_one();
         }
