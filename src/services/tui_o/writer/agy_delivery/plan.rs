@@ -32,6 +32,7 @@ pub(super) const STEERING_NOTICE: &str =
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Piece {
+    pub attachment: Option<(String, Vec<u8>)>,
     pub source: Range<usize>,
     pub payload: String,
     pub nonce: String,
@@ -279,6 +280,7 @@ impl Piece {
     ) -> Self {
         let key = format!("{:x}", key.finalize());
         Self {
+            attachment: None,
             source,
             payload_hash: hash(&payload),
             output_origin: origin.map(|origin| origin.seal(&payload)),
