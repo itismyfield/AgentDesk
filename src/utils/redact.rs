@@ -1,17 +1,24 @@
 use regex::Regex;
+use serde_json::Value;
 use std::sync::{LazyLock, RwLock};
 use url::Url;
 
+pub const ESCAPE_END: &str = r"(?-i:\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;]*m)";
+pub const BEARER: &str = r"Bearer\s+(?:\x1b\[[0-9;]*m\s*)*";
+const VALUE_GAP: &str = r"[ \t]*(?:\r?\n[ \t]*)?";
+const SECRET_KEY: &str =
+    r"[A-Z0-9_-]*(?:TOKEN|SECRET|PASSWORD|DATABASE_URL|API[_-]?KEY|PRIVATE[_-]?KEY)[A-Z0-9_-]*";
+const QUOTED: &str = r#""(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'"#;
 static AUTH_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)\b(authorization[ \t]*:[ \t]*(?:[a-z][a-z0-9._~+/-]*[ \t]+)?)(?:[^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*|(?:\r?\n[ \t]+[^\r\n]+)+)",
-    )
+    Regex::new(&format!(
+        r"(?i)((?:\b|{ESCAPE_END})authorization[ \t]*:[ \t]*(?:[a-z][a-z0-9._~+/-]*[ \t]+)?)(?:[^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*|(?:\r?\n[ \t]+[^\r\n]+)+)",
+    ))
     .unwrap()
 });
 static COOKIE_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?im)((?:^|[^"!#$%&'*+.^_`|~a-z0-9=\-\r\n])(?:set-cookie|cookie)[ \t]*:[ \t]*)(?:[^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*|(?:\r?\n[ \t]+[^\r\n]+)+)"#,
-    )
+    Regex::new(&format!(
+        r#"(?im)((?:^|{ESCAPE_END}|[^"!#$%&'*+.^_`|~a-z0-9=\-\r\n])(?:set-cookie|cookie)[ \t]*:[ \t]*)(?:[^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*|(?:\r?\n[ \t]+[^\r\n]+)+)"#,
+    ))
     .unwrap()
 });
 const HEADER_OPTION_PATTERN: &str =
@@ -84,21 +91,23 @@ static CURL_COOKIE_OPTION_RES: LazyLock<[Regex; 4]> = LazyLock::new(|| {
 });
 static SENSITIVE_HEADER_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r#"(?m)(?:^|[^!#$%&*+.^_`|~a-z0-9\-])(?:(?i:authorization|set-cookie|cookie)[ \t]*:|{}(?:\$?'|")?(?i:set-cookie|cookie)[ \t]*:)"#,
+        r#"(?m)(?:^|{ESCAPE_END}|[^!#$%&*+.^_`|~a-z0-9\-])(?:(?i:authorization|set-cookie|cookie)[ \t]*:|{}(?:\$?'|")?(?i:set-cookie|cookie)[ \t]*:)"#,
         HEADER_OPTION_PATTERN
     ))
     .unwrap()
 });
 static ASSIGNMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\b(['"]?[A-Z0-9_-]*(?:TOKEN|SECRET|PASSWORD|DATABASE_URL|API[_-]?KEY|PRIVATE[_-]?KEY)[A-Z0-9_-]*['"]?[ \t]*[:=][ \t]*)("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)"#)
+    Regex::new(&format!(r#"(?i)\b(?:['"]?{SECRET_KEY}[_-]ID['"]?[ \t]*[:=]|['"]?{SECRET_KEY}['"]?[ \t]*[:=][ \t]*\r?\n[ \t]*[-|#*>+]+(?:\s|$)|(['"]?{SECRET_KEY}['"]?[ \t]*[:=]{VALUE_GAP})(?:{QUOTED}|(?:{SECRET_KEY}['"]?[ \t]*[:=]{VALUE_GAP}(?:{QUOTED})?|{BEARER}|\S)+))"#))
         .unwrap()
 });
+static SECRET_KEY_NAME_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i){SECRET_KEY}$")).unwrap());
 static PRIVATE_KEY_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?is)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----")
         .unwrap()
 });
 static POSTGRES_DSN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"postgres(?:ql)?://[^\s]+").unwrap());
+    LazyLock::new(|| Regex::new(r"(postgres(?:ql)?://[^\s:/?#]*:)[^\s/?#]+@").unwrap());
 static KNOWN_SECRETS: LazyLock<RwLock<Vec<String>>> = LazyLock::new(|| RwLock::new(Vec::new()));
 
 const MIN_REGISTERED_SECRET_LEN: usize = 6;
@@ -278,120 +287,91 @@ fn is_cookie_header_name(name: &str) -> bool {
     name.eq_ignore_ascii_case("cookie") || name.eq_ignore_ascii_case("set-cookie")
 }
 
-pub fn serialize_json_with_redacted_cookie_headers(
-    value: &serde_json::Value,
+pub fn is_secret_key_name(name: &str) -> bool {
+    let name = name.trim();
+    SECRET_KEY_NAME_RE.is_match(name)
+        && !name.to_ascii_lowercase().replace('-', "_").ends_with("_id")
+}
+
+fn quoted_json(text: &str) -> String {
+    Value::from(text).to_string()
+}
+
+fn masked_cookie_json(value: &Value, marker: &str) -> String {
+    match value {
+        Value::Array(values) => {
+            let items: Vec<_> = values
+                .iter()
+                .map(|value| masked_cookie_json(value, marker))
+                .collect();
+            format!("[{}]", items.join(","))
+        }
+        _ => quoted_json(marker),
+    }
+}
+
+pub fn serialize_redacted_json(
+    value: &Value,
     marker: &str,
+    redact_text: fn(&str) -> String,
 ) -> String {
-    fn push_redacted_cookie_value(output: &mut String, value: &serde_json::Value, marker: &str) {
-        match value {
-            serde_json::Value::Array(values) => {
-                output.push('[');
-                for (index, value) in values.iter().enumerate() {
-                    if index > 0 {
-                        output.push(',');
-                    }
-                    push_redacted_cookie_value(output, value, marker);
-                }
-                output.push(']');
+    match value {
+        Value::String(text) => match serde_json::from_str::<Value>(text) {
+            Ok(inner @ (Value::Array(_) | Value::Object(_))) => {
+                quoted_json(&serialize_redacted_json(&inner, marker, redact_text))
             }
-            _ => output.push_str(
-                &serde_json::to_string(marker).expect("serializing a JSON marker cannot fail"),
-            ),
-        }
-    }
-
-    fn push_value(output: &mut String, value: &serde_json::Value, marker: &str) {
-        match value {
-            serde_json::Value::Null => output.push_str("null"),
-            serde_json::Value::Bool(value) => {
-                output.push_str(if *value { "true" } else { "false" })
-            }
-            serde_json::Value::Number(value) => output.push_str(&value.to_string()),
-            serde_json::Value::String(value) => {
-                let redacted = redact_cookie_headers(value, marker);
-                output.push_str(
-                    &serde_json::to_string(&redacted)
-                        .expect("serializing a JSON string cannot fail"),
-                );
-            }
-            serde_json::Value::Array(values) => {
-                output.push('[');
-                for (index, value) in values.iter().enumerate() {
-                    if index > 0 {
-                        output.push(',');
-                    }
-                    let follows_cookie_header_name = index
-                        .checked_sub(1)
-                        .and_then(|previous| values[previous].as_str())
-                        .is_some_and(is_cookie_header_name);
-                    if follows_cookie_header_name {
-                        push_redacted_cookie_value(output, value, marker);
+            _ => quoted_json(&redact_text(text)),
+        },
+        Value::Array(values) => {
+            let mut follows_cookie_name = false;
+            let items: Vec<_> = values
+                .iter()
+                .map(|value| {
+                    let item = if follows_cookie_name {
+                        masked_cookie_json(value, marker)
                     } else {
-                        push_value(output, value, marker);
-                    }
-                }
-                output.push(']');
-            }
-            serde_json::Value::Object(values) => {
-                output.push('{');
-                for (index, (key, value)) in values.iter().enumerate() {
-                    if index > 0 {
-                        output.push(',');
-                    }
-                    let redacted_key = redact_cookie_headers(key, marker);
-                    output.push_str(
-                        &serde_json::to_string(&redacted_key)
-                            .expect("serializing a JSON object key cannot fail"),
-                    );
-                    output.push(':');
-                    if is_cookie_header_name(key) {
-                        push_redacted_cookie_value(output, value, marker);
-                    } else {
-                        push_value(output, value, marker);
-                    }
-                }
-                output.push('}');
-            }
+                        serialize_redacted_json(value, marker, redact_text)
+                    };
+                    follows_cookie_name = value.as_str().is_some_and(is_cookie_header_name);
+                    item
+                })
+                .collect();
+            format!("[{}]", items.join(","))
         }
+        Value::Object(fields) => {
+            let items: Vec<_> = fields
+                .iter()
+                .map(|(key, value)| {
+                    let shown = if is_secret_key_name(key) {
+                        quoted_json(marker)
+                    } else if is_cookie_header_name(key) {
+                        masked_cookie_json(value, marker)
+                    } else {
+                        serialize_redacted_json(value, marker, redact_text)
+                    };
+                    format!("{}:{shown}", quoted_json(&redact_text(key)))
+                })
+                .collect();
+            format!("{{{}}}", items.join(","))
+        }
+        _ => value.to_string(),
     }
-
-    let mut output = String::new();
-    push_value(&mut output, value, marker);
-    output
 }
 
 pub fn redact_assignments(input: &str) -> String {
     ASSIGNMENT_RE
         .replace_all(input, |captures: &regex::Captures<'_>| {
-            let key_sep = captures.get(1).map(|m| m.as_str()).unwrap_or_default();
-            let key_name = key_sep
-                .trim_end()
-                .trim_end_matches([':', '='])
-                .trim_end()
-                .trim_matches('"')
-                .trim_matches('\'');
-            if key_name
-                .to_ascii_uppercase()
-                .replace('-', "_")
-                .ends_with("_ID")
-            {
-                captures
-                    .get(0)
-                    .map(|m| m.as_str())
-                    .unwrap_or_default()
-                    .to_string()
-            } else {
-                format!("{key_sep}***")
-            }
+            captures.get(1).map_or_else(
+                || captures[0].to_string(),
+                |key_sep| format!("{}***", key_sep.as_str()),
+            )
         })
         .into_owned()
 }
 
 pub fn redact_known_secrets(input: &str) -> String {
     let redacted = PRIVATE_KEY_BLOCK_RE.replace_all(input, "***");
-    let redacted = POSTGRES_DSN_RE.replace_all(&redacted, |captures: &regex::Captures<'_>| {
-        mask_dsn_password(captures.get(0).map(|m| m.as_str()).unwrap_or_default())
-    });
+    let redacted = POSTGRES_DSN_RE.replace_all(&redacted, "${1}***@");
     let redacted = redact_sensitive_headers(&redacted, "***");
     let mut redacted = redact_assignments(&redacted);
     let secrets = match KNOWN_SECRETS.read() {
@@ -421,7 +401,7 @@ mod tests {
     use super::{
         contains_sensitive_header_prefix, dsn_password, mask_dsn_password, redact_known_secrets,
         redact_sensitive_headers, register_known_secret, register_secret_or_dsn,
-        serialize_json_with_redacted_cookie_headers,
+        serialize_redacted_json,
     };
 
     fn redact_known_secret(input: &str) -> String {
@@ -519,6 +499,17 @@ mod tests {
             redacted,
             "Authorization: Bearer [REDACTED]\nCookie: [REDACTED]"
         );
+        for lead in [r"key\n", "\x1b[31m"] {
+            for header in ["Authorization: Bearer", "Cookie:"] {
+                assert_eq!(
+                    redact_sensitive_headers(
+                        &format!("{lead}{header} fixture-value"),
+                        "[REDACTED]"
+                    ),
+                    format!("{lead}{header} [REDACTED]")
+                );
+            }
+        }
     }
 
     #[test]
@@ -792,7 +783,7 @@ curl --cookie 'session='adjacent-four https://four.test"#,
             "safe": "X-Cookie: visible"
         });
 
-        let serialized = serialize_json_with_redacted_cookie_headers(&value, "***");
+        let serialized = serialize_redacted_json(&value, "***", redact_known_secrets);
         let reparsed: serde_json::Value = serde_json::from_str(&serialized).unwrap();
 
         assert!(serialized.contains("Cookie: ***"));
@@ -823,7 +814,7 @@ curl --cookie 'session='adjacent-four https://four.test"#,
             }
         });
 
-        let serialized = serialize_json_with_redacted_cookie_headers(&value, "***");
+        let serialized = serialize_redacted_json(&value, "***", redact_known_secrets);
         let reparsed: serde_json::Value = serde_json::from_str(&serialized).unwrap();
 
         assert_eq!(reparsed["headers"]["Cookie"], "***");
@@ -847,7 +838,7 @@ curl --cookie 'session='adjacent-four https://four.test"#,
             "argv_style": ["Cookie", "session=json-argv-four", "safe"]
         });
 
-        let serialized = serialize_json_with_redacted_cookie_headers(&value, "***");
+        let serialized = serialize_redacted_json(&value, "***", redact_known_secrets);
         let reparsed: serde_json::Value = serde_json::from_str(&serialized).unwrap();
 
         assert_eq!(reparsed["headers"][0], serde_json::json!(["Cookie", "***"]));
@@ -870,6 +861,7 @@ curl --cookie 'session='adjacent-four https://four.test"#,
     #[test]
     fn sensitive_header_prefix_detector_distinguishes_suffix_names() {
         assert!(contains_sensitive_header_prefix("Cookie: partial"));
+        assert!(contains_sensitive_header_prefix(r"key\nCookie: partial"));
         assert!(contains_sensitive_header_prefix("curl -H'Cookie: partial"));
         assert!(contains_sensitive_header_prefix("curl -sHCookie: partial"));
         assert!(contains_sensitive_header_prefix(
@@ -938,6 +930,53 @@ curl --cookie 'session='adjacent-four https://four.test"#,
             redacted.contains("PRIVATE_KEY=***"),
             "key/sep lost: {redacted}"
         );
+        let mut values = vec![
+            serde_json::json!({"api_key": 5, "password": "fixture-secret"}),
+            serde_json::json!({"secret": {"value": "fixture-secret"}}),
+            serde_json::json!({"tokens": ["x", "fixture-secret"]}),
+            serde_json::json!([
+                "\"postgres://u:one@h/d\"",
+                "postgres://u:fixture-secret@h/d"
+            ]),
+            serde_json::json!({"cmd": "psql \"postgres://u:fixture-secret@localhost:5432\""}),
+        ];
+        values.extend(["\"x\"", "\t", "\x1b[0m", "foo'"].map(
+            |end| serde_json::json!({"a": format!("api_key: {end}"), "password": "fixture-secret"}),
+        ));
+        let leaked: Vec<_> = values
+            .iter()
+            .map(|value| redact_known_secrets(&value.to_string()))
+            .filter(|shown| shown.contains("fixture-secret"))
+            .collect();
+        assert!(leaked.is_empty(), "{leaked:#?}");
+        for (input, expected) in [
+            (
+                r#"{"a":"api_key: x\npassword: y","b":"token: z"}"#,
+                r#"{"a":"api_key: ***"#,
+            ),
+            (
+                r#"["postgres://u:one@h/d","postgres://u:two@h/d\npostgres://u:six@h/d"]"#,
+                r#"["postgres://u:***@h/d","postgres://u:***@h/d\npostgres://u:***@h/d"]"#,
+            ),
+            (r#"PASSWORD=ab"cd"ef\gh\u002Bij"#, "PASSWORD=***"),
+            ("token: \x1b[31mone\x1b[0m", "token: ***"),
+            (
+                "postgres://agent@srv:fixture-secret@db.example/agentdesk",
+                "postgres://agent@srv:***@db.example/agentdesk",
+            ),
+            ("postgres://u@h:5432/d", "postgres://u@h:5432/d"),
+            (
+                "바뀐 max_tokens:\n\n| 항목 | 값 |",
+                "바뀐 max_tokens:\n\n| 항목 | 값 |",
+            ),
+            (
+                "GITHUB_TOKEN:\n- 이 값을 어디에 두나요?",
+                "GITHUB_TOKEN:\n- 이 값을 어디에 두나요?",
+            ),
+            ("password:\r\n  -fixture-1", "password:\r\n  ***"),
+        ] {
+            assert_eq!(redact_known_secrets(input), expected);
+        }
         let json = redact_known_secrets("{\"api_key\": \"abc\", \"id\": 7}");
         assert!(!json.contains("abc"), "json value leak: {json}");
         assert!(json.contains("\"id\": 7"), "delimiter corrupted: {json}");

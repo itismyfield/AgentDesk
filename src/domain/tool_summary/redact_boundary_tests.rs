@@ -29,6 +29,9 @@ fn known_token_prefixes_respect_word_boundary() {
             ("\"", "\""),
             ("token=", ""),
             ("auth:", ""),
+            (r"key\n", r"\n"),
+            (r"key\t", ""),
+            ("\x1b[31m", "\x1b[0m"),
         ] {
             let input = format!("{prefix}{token}{suffix}");
             let masked = redact_token_prefixes(&input);
