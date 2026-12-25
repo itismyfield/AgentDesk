@@ -79,7 +79,7 @@ pub(super) async fn record_metadata(
     if let Ok(mut last) = shared.last_turn_at.lock() {
         *last = Some(chrono::Local::now().to_rfc3339());
     }
-    crate::services::observability::emit_turn_finished_with_dispatch_kind(
+    crate::services::observability::emit_turn_finished(
         provider.as_str(),
         turn.channel_id,
         key,
@@ -87,7 +87,6 @@ pub(super) async fn record_metadata(
         "completed",
         duration,
         false,
-        None,
     );
     let agent_id = binding.as_ref().map(|role| role.role_id.clone());
     crate::services::observability::emit_agent_quality_event(AgentQualityEvent {
