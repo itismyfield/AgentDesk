@@ -281,6 +281,42 @@ async fn only_the_holder_of_a_run_settles_it_once_pg() {
 }
 
 #[tokio::test]
+async fn run_risk_tier_survives_settlement_pg() {
+    let lab = Lab::new().await;
+    lab.project("film", "video").await;
+    for tier in [Some("risk-low"), Some("risk-mid"), None] {
+        let item = tier.unwrap_or("legacy");
+        let uid = lab.add("film", item, &[]).await.unwrap().uid;
+        let run = lab.start(uid, "story", "").await;
+        let mut report = made(scenes());
+        if let Some(tier) = tier {
+            report["risk_tier"] = json!(tier);
+        } else {
+            let (pool, spaces) = (&lab.pool, &lab.workspaces);
+            let token = run.evidence["token"].as_str();
+            let mut invalid = report.clone();
+            for bad in [
+                json!("medium"),
+                json!(1),
+                json!(null),
+                json!({"risk-low": null}),
+            ] {
+                invalid["risk_tier"] = bad;
+                let refused = submit(pool, spaces, run.id, token, &invalid, ME)
+                    .await
+                    .unwrap_err();
+                assert_eq!(reason(&refused), "malformed");
+            }
+        }
+        assert!(lab.report(&run, report.clone()).await.0);
+        let stored = get(&lab.pool, run.id).await.unwrap();
+        assert_eq!(stored.outcome, Some(Outcome::Passed));
+        assert_eq!(stored.verdict.unwrap().report, report);
+    }
+    lab.close().await;
+}
+
+#[tokio::test]
 async fn a_server_batch_leaves_out_what_the_coordinator_holds_pg() {
     let lab = Lab::new().await;
     lab.project("code", "batched").await;
