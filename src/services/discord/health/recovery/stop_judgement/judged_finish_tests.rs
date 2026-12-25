@@ -69,9 +69,6 @@ impl Channel {
         assert!(start(&shared, channel, judged.clone(), UserId::new(7), user_msg).await);
         crate::services::discord::health::test_support::seed_runtime_session(&shared, channel)
             .await;
-        shared
-            .turn_start_times
-            .insert(channel, std::time::Instant::now());
         let queued = ChannelMailboxRegistry::queued_for_test(channel.get() + QUEUED);
         let persistence = discord::queue_persistence_context(&shared, &claude(), channel);
         shared
@@ -123,7 +120,6 @@ impl Channel {
         self.assert_runtime_kept(case).await;
     }
 
-    /// The provider session and turn start time a cleanup would clear are still there.
     pub(crate) async fn assert_runtime_kept(&self, case: &str) {
         let session = self
             .shared
@@ -139,8 +135,10 @@ impl Channel {
             Some("runtime-provider-session"),
             "{case}"
         );
-        let started = self.shared.turn_start_times.contains_key(&self.channel);
-        assert!(started, "{case}: the start time stays");
+        assert!(
+            self.shared.mailbox_peek(self.channel).is_some(),
+            "{case}: the mailbox stays"
+        );
     }
 
     fn target(&self) -> TurnLifecycleTarget {

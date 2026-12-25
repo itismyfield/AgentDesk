@@ -92,39 +92,6 @@ fn host_scope_rejects_foreign_receipt_socket_and_node() {
     }
 }
 
-#[cfg(unix)]
-#[test]
-fn standby_requires_the_receipted_acp_profile_and_unchanged_home_resources() {
-    let fixture = super::test_support::agy_fixture();
-    let root = &fixture.1;
-    let id = root.file_name().unwrap().to_str().unwrap();
-    let manifest = root.join("manifest.json");
-    let receipt = root.join("receipt.json");
-    let path = root.join("config/standby.yaml");
-    let home = root.join("config/agentdesk.yaml");
-    let features = json!({"preferred_node":"test-home"});
-    let mut original = read_json(&home).unwrap();
-    original["cluster"]["nodes"] = json!({});
-    original["cluster"]["enabled"] = json!(true);
-    write(&home, &original);
-    original["cluster"]["instance_id"] = json!(format!("{id}-standby"));
-    write(&path, &original);
-    assert!(load_instance_declaration(&manifest, root, &path).is_err());
-    let mut m = read_json(&manifest).unwrap();
-    let mut r = read_json(&receipt).unwrap();
-    m["profile"]["name"] = json!("agy-acp");
-    m["profile"]["features"] = features.clone();
-    r["features"] = features;
-    write(&manifest, &m);
-    write(&receipt, &r);
-    let result = load_instance_declaration(&manifest, root, &path).unwrap();
-    assert_eq!(result.node_id, format!("{id}-standby"));
-    assert_eq!(result.instance_id, id);
-    original["database"] = json!({"port":42});
-    write(&path, &original);
-    assert!(load_instance_declaration(&manifest, root, &path).is_err());
-}
-
 #[test]
 fn host_scope_rejects_linked_manifest_and_socket_ancestor() {
     use std::os::unix::fs::symlink;
@@ -154,7 +121,7 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
     };
     let mut config = super::super::Config::default();
     config.cluster.instance_id = Some(id.into());
-    assert!(validate_hosts(&config, id, id, &host).is_ok());
+    assert!(validate_hosts(&config, id, &host).is_ok());
     let endpoint = super::super::session_hosts::EndpointConfig {
         mode: super::super::session_hosts::EndpointMode::UserDefault,
         execution_node: id.into(),
@@ -172,11 +139,11 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
         .herdr
         .channels
         .insert("41".into(), host.endpoint_key.clone());
-    assert!(validate_hosts(&config, id, id, &host).is_ok());
+    assert!(validate_hosts(&config, id, &host).is_ok());
     config.session_hosts.herdr.default_endpoint = Some("release".into());
-    assert!(validate_hosts(&config, id, id, &host).is_err());
+    assert!(validate_hosts(&config, id, &host).is_err());
     config.session_hosts.herdr.default_endpoint = Some(host.endpoint_key.clone());
-    assert!(validate_hosts(&config, id, id, &host).is_ok());
+    assert!(validate_hosts(&config, id, &host).is_ok());
     for variant in [
         super::super::session_hosts::EndpointConfig {
             execution_node: "release".into(),
@@ -204,7 +171,7 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
             .herdr
             .endpoints
             .insert(host.endpoint_key.clone(), variant);
-        assert!(validate_hosts(&config, id, id, &host).is_err());
+        assert!(validate_hosts(&config, id, &host).is_err());
     }
     config.session_hosts.herdr.endpoints.clear();
     config
@@ -212,12 +179,12 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
         .herdr
         .endpoints
         .insert("release".into(), endpoint);
-    assert!(validate_hosts(&config, id, id, &host).is_err());
+    assert!(validate_hosts(&config, id, &host).is_err());
     config.session_hosts.herdr.endpoints.clear();
     config.session_hosts.herdr.channels.clear();
     config.session_hosts.herdr.default_endpoint = None;
     config.cluster.instance_id = Some(format!("test-{id}"));
-    assert!(validate_hosts(&config, id, id, &host).is_err());
+    assert!(validate_hosts(&config, id, &host).is_err());
 }
 
 #[test]
@@ -446,4 +413,125 @@ fn exercise_owner_receipt(instance: &'static TestInstance) {
         read_json(&instance.root.join("runtime/herdr-owner.json")).unwrap(),
         value
     );
+}
+
+#[test]
+fn test_slot_binds_only_its_dedicated_directory_and_admits_by_metadata() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_temp, root, home) = login_test_support::claude_login_fixture(false);
+    let slot = slots::directory(&home, "claude", 2);
+    let login = |mode: &str, dir: &std::path::Path| {
+        json!({"mode": mode, "account_slot": 2, "login_home": home, "config_dir": dir,
+               "cli": home.join(".local/bin/claude")})
+    };
+    let loads = |value: serde_json::Value| {
+        let mut manifest = read_json(&root.join("manifest.json")).unwrap();
+        manifest["claude_login"] = value.clone();
+        let path = root.join("config/org.yaml");
+        let mut org = read_json(&path).unwrap();
+        org["provider_auth_profiles"]["test-claude"]["home"] = value["config_dir"].clone();
+        std::fs::write(&path, org.to_string()).unwrap();
+        let config = read_json(&root.join("config/agentdesk.yaml")).unwrap();
+        environment::load_for_test(&root, &manifest, &config).is_ok()
+    };
+    let data = root.join("home/.adk/profiles/claude/test-claude");
+    assert!(loads(login(slots::MODE, &data)));
+    assert!(loads(login("default_active", &data)));
+    for operating in [
+        home.join(".claude"),
+        home.join(".claude-swap-backup"),
+        slot.clone(),
+        slots::directory(&home, "claude", 3),
+    ] {
+        assert!(!loads(login(slots::MODE, &operating)), "{operating:?}");
+    }
+    assert!(!loads(login("default_active", &slot)));
+
+    std::fs::create_dir_all(&slot).unwrap();
+    std::fs::set_permissions(&slot, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!slots::claude_logged_in(&slot));
+    let credentials = slot.join(".credentials.json");
+    std::fs::write(&credentials, "SYNTHETIC_SLOT_LOGIN").unwrap();
+    std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o200)).unwrap();
+    assert!(slots::claude_logged_in(&slot));
+    std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!slots::claude_logged_in(&slot));
+    codex_slot_declaration_rejects_mismatched_metadata_and_receipt();
+}
+
+#[cfg(test)]
+fn codex_slot_declaration_rejects_mismatched_metadata_and_receipt() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_temp, root, host) = login_test_support::claude_login_fixture(false);
+    let login_home = slots::directory(&host, "codex", 2);
+    let codex_home = root.join("home/.adk/profiles/codex/test-codex");
+    let cli = host.join(".local/bin/codex");
+    std::fs::write(&cli, "synthetic executable").unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for dir in [&login_home, &codex_home] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let auth = dir.join("auth.json");
+        std::fs::write(&auth, "synthetic").unwrap();
+        std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let manifest_path = root.join("manifest.json");
+    let receipt_path = root.join("receipt.json");
+    let config_path = root.join("config/agentdesk.yaml");
+    let mut manifest = read_json(&manifest_path).unwrap();
+    let mut receipt = read_json(&receipt_path).unwrap();
+    let login = json!({"mode":"test_slot","account_slot":2,
+        "login_home":login_home,"codex_home":codex_home,"cli":cli});
+    manifest["codex_login"] = login.clone();
+    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+    let load = || load_instance_declaration(&manifest_path, &root, &config_path);
+    assert!(load().is_err());
+    receipt["codex_login"] = login.clone();
+    std::fs::write(&receipt_path, receipt.to_string()).unwrap();
+    assert!(load().is_ok());
+    let release = ".codex/packages/standalone/releases/0.179.0/bin/codex";
+    for (path, valid) in [
+        (host.join(release), true),
+        (host.join("other").join(release), false),
+        (host.join(".codex/tmp/codex"), false),
+        (host.join(release).with_file_name("codex-wrapper"), false),
+        (
+            host.join(".codex/packages/standalone/releases/.cache/bin/codex"),
+            false,
+        ),
+    ] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::copy(&cli, &path).unwrap();
+        manifest["codex_login"]["cli"] = json!(path);
+        receipt["codex_login"]["cli"] = json!(path);
+        std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+        std::fs::write(&receipt_path, receipt.to_string()).unwrap();
+        assert_eq!(load().is_ok(), valid, "{path:?}");
+    }
+    manifest["codex_login"] = login.clone();
+    receipt["codex_login"] = login.clone();
+    for (field, value) in [
+        ("login_home", json!(host.join(".codex"))),
+        ("codex_home", json!(login_home)),
+        ("account_slot", json!(4)),
+    ] {
+        manifest["codex_login"][field] = value.clone();
+        receipt["codex_login"][field] = value;
+        std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+        std::fs::write(&receipt_path, receipt.to_string()).unwrap();
+        assert!(load().is_err(), "accepted {field}");
+        manifest["codex_login"] = login.clone();
+        receipt["codex_login"] = login.clone();
+    }
+    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+    std::fs::write(&receipt_path, receipt.to_string()).unwrap();
+
+    let copy = codex_home.join("auth.json");
+    let source = login_home.join("auth.json");
+    std::fs::remove_file(&copy).unwrap();
+    std::fs::hard_link(&source, &copy).unwrap();
+    assert!(load().is_err());
+    std::fs::remove_file(&copy).unwrap();
+    std::os::unix::fs::symlink(&source, &copy).unwrap();
+    assert!(load().is_err());
 }

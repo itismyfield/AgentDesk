@@ -192,18 +192,7 @@ impl ChannelMailboxHandle {
         intervention: Intervention,
         persistence: QueuePersistenceContext,
     ) -> EnqueueInterventionResult {
-        self.enqueue_observed(intervention, persistence, None).await
-    }
-
-    /// `observed` is the claim observation of the snapshot that classified the
-    /// intervention; `None` (live intake) skips the CAS.
-    pub async fn enqueue_observed(
-        &self,
-        intervention: Intervention,
-        persistence: QueuePersistenceContext,
-        observed: Option<ClaimObservation>,
-    ) -> EnqueueInterventionResult {
-        self.enqueue_ordered(intervention, persistence, observed, false)
+        self.enqueue_ordered(intervention, persistence, None, false)
             .await
     }
 
