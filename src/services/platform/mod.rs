@@ -6,6 +6,7 @@
 pub mod binary_resolver;
 mod dump_tool;
 pub mod network;
+pub(crate) mod private_file;
 mod session_host_label;
 pub use session_host_label::session_host_label;
 #[cfg(any(test, feature = "test-support"))]
