@@ -1,5 +1,3 @@
-//! Shared native-source evidence for fresh discovery and execution-end capture.
-
 use std::io::{BufRead, BufReader, Read};
 
 use serde_json::Value;
@@ -170,7 +168,6 @@ fn prompt_matches(source: &VerifiedCodexHookSource, expected: &str) -> Option<bo
         {
             continue;
         }
-        // Preserve the untrimmed input used by the immutable launch-context digest.
         let raw = match &record["payload"]["content"] {
             Value::String(text) => text.clone(),
             Value::Array(parts) => parts

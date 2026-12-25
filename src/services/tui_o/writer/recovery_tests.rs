@@ -565,13 +565,7 @@ async fn a_codex_configuration_update_is_skipped_and_the_answer_posts() {
     let (stop, task) = spawn_as(harness.writer(), ShadowProvider::Codex);
     polls(3).await;
     assert!(!task.is_finished(), "the actor keeps running");
-    assert_eq!(
-        harness.port.posts(),
-        [
-            "answer",
-            "응답 복구 중 이미 끝난 턴의 진행 표시 1건을 생략했습니다."
-        ]
-    );
+    assert_eq!(harness.port.posts(), ["answer", "-# ✅ 완료"]);
     assert_eq!(harness.alarms.taken(), []);
     halt(stop, task).await;
 }

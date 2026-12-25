@@ -3,22 +3,23 @@ use crate::services::tui_o::repost::identity::piece_of;
 use crate::services::tui_o::repost::io::probe::evidence::{FIRST_PASS_AFTER, SECOND_PASS_AFTER};
 use crate::services::tui_o::repost::o_piece_attempts::AttemptResult;
 use crate::services::tui_o::repost::o_piece_delivery::{
-    Receipt, ReceiptMethod, ReceiptOutcome, record_receipt,
+    Failure, Receipt, ReceiptMethod, ReceiptOutcome, record_receipt,
 };
 use crate::services::tui_o::repost::runner::ChannelTurn;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::ledger::confirmed_post;
-use crate::services::tui_o::writer::actor::Actor;
-use crate::services::tui_o::writer::binding::{BindingCause, BindingTarget};
+use crate::services::tui_o::writer::actor::{Actor, POLL_INTERVAL, run_projecting};
+use crate::services::tui_o::writer::binding::{BindingCause, BindingEvent, BindingTarget};
 use crate::services::tui_o::writer::pieces::UnitDeriver;
 use crate::services::tui_o::writer::rotation::Sources;
 use crate::services::tui_o::writer::test_support::transition::{started, transcript};
 use crate::services::tui_o::writer::test_support::{
-    FakeBindings, Reply, Writer, append, bound, ledger_path, row,
+    FakeBindings, Reply, Writer, append, append_restart_end, bound, ledger_path, row,
 };
 use std::collections::VecDeque;
 use std::fs;
 use std::time::Duration;
+use tokio::sync::watch;
 
 fn sidecar(harness: &Harness) -> std::path::PathBuf {
     harness._runtime.path().join("repost").join("7.jsonl")
@@ -334,9 +335,7 @@ async fn seven_day_cleanup_then_restart_reposts_missing_piece_once_from_ledger_p
 #[tokio::test]
 async fn idle_repost_shares_30s_refresh_discovers_remote_admission_and_wakes_on_signal_pg() {
     use crate::logging::pg_census::test_access as census;
-    use crate::services::tui_o::writer::actor::run_projecting;
     use crate::services::tui_o::writer::binding::ChannelBindingLog;
-    use tokio::sync::watch;
     use tracing::instrument::WithSubscriber;
 
     let db = TestPostgresDb::create().await;
@@ -468,4 +467,233 @@ async fn idle_repost_shares_30s_refresh_discovers_remote_admission_and_wakes_on_
     pool.close().await;
     migrated.close().await;
     db.drop().await;
+}
+
+fn downgrade_spool_to_v8(harness: &Harness) {
+    let dir = ledger_path(harness).with_file_name(crate::services::tui_o::store::SPOOL_DIR);
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "seg") {
+            continue;
+        }
+        let bytes = fs::read(&path).unwrap();
+        let split = bytes.iter().position(|byte| *byte == b'\n').unwrap();
+        let mut header: serde_json::Value = serde_json::from_slice(&bytes[..split]).unwrap();
+        header["identity_version"] = 8.into();
+        let mut rewritten = serde_json::to_vec(&header).unwrap();
+        rewritten.extend_from_slice(&bytes[split..]);
+        fs::write(path, rewritten).unwrap();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Thought {
+    Ended,
+    UnlabelledV8,
+    EndedInUncapturedTail,
+    ProcessDied,
+    SharesAnAnswersKey,
+    HandedOver,
+}
+
+async fn end_process_as_the_second_confirmation_falls_due(
+    harness: &Harness,
+    writer: Writer,
+    bindings: &Arc<FakeBindings>,
+    pool: &PgPool,
+    io: &Arc<Io>,
+    path: &std::path::Path,
+    binding: &BindingEvent,
+) {
+    let (stop, stopped) = watch::channel(false);
+    let (resumed, mut resumption) = watch::channel(false);
+    let actor = tokio::spawn(run_projecting(
+        writer,
+        ShadowProvider::Claude,
+        bindings.clone(),
+        stopped,
+        resumed,
+        watch::channel(None).0,
+    ));
+    resumption.wait_for(|resumed| *resumed).await.unwrap();
+    append_restart_end(harness, path, binding, None);
+    tokio::time::advance(SECOND_PASS_AFTER).await;
+    let started = std::time::Instant::now();
+    while io.wire() == 0
+        && load(pool, &key("thought:0"))
+            .await
+            .unwrap()
+            .unwrap()
+            .failure
+            != Some(Failure::Excluded)
+    {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert!(!actor.is_finished());
+        tokio::time::advance(POLL_INTERVAL).await;
+    }
+    stop.send_replace(true);
+    while !actor.is_finished() {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        tokio::time::advance(POLL_INTERVAL).await;
+    }
+    assert!(actor.await.unwrap().is_none());
+}
+
+async fn unconfirmed_thought_case(case: Thought) {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (harness, path, _, bindings) = started(b"");
+    harness.port.use_fast_settlement();
+    let io = Io::over(&harness.port);
+    let hooked = |harness: &Harness| {
+        let hook = default_hook(harness, pool.clone(), &io);
+        harness.writer().with_repost(Some(Box::new(hook)))
+    };
+    let resumed = || {
+        let mut writer = hooked(&harness);
+        let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone());
+        let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+        let mut owed = VecDeque::new();
+        sources
+            .resume(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
+        sources.follow(&mut writer).unwrap();
+        (writer, sources, deriver, owed)
+    };
+    let mut thinking = serde_json::to_vec(&serde_json::json!({
+        "type": "assistant", "uuid": "u-thinking", "apiBlockIndex": 0,
+        "message": {"id": "thought", "content": [{"type": "thinking", "thinking": "생각"}]},
+    }))
+    .unwrap();
+    thinking.push(b'\n');
+    let mut rows = vec![row("proof", "read permission")];
+    if case == Thought::ProcessDied {
+        let mut prompt = serde_json::to_vec(&serde_json::json!({
+            "type": "user", "uuid": "prompt", "message": {"role": "user", "content": "질문"},
+        }))
+        .unwrap();
+        prompt.push(b'\n');
+        rows.insert(0, prompt);
+    }
+    if case == Thought::SharesAnAnswersKey {
+        rows.push(row("thought", "-# 💭 생각\n생각"));
+    }
+    rows.extend([thinking, row("answer", "one answer")]);
+    if !matches!(case, Thought::EndedInUncapturedTail | Thought::ProcessDied) {
+        rows.push(TURN_END.to_vec());
+    }
+    let (mut writer, mut sources, mut deriver, mut owed) = resumed();
+    append(&path, &rows.concat());
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    if case == Thought::UnlabelledV8 {
+        drop((writer, sources, deriver));
+        downgrade_spool_to_v8(&harness);
+        (writer, sources, deriver, owed) = resumed();
+    }
+    let [proof, thought, answer]: [_; 3] = Vec::from(owed).try_into().unwrap();
+    assert_eq!(writer.deliver(&proof).await, Step::Done);
+    harness
+        .port
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::Unsent);
+    harness.port.unreadable.store(true, Ordering::SeqCst);
+    assert_eq!(writer.deliver(&thought).await, Step::Done);
+    harness.port.unreadable.store(false, Ordering::SeqCst);
+    assert_eq!(writer.deliver(&answer).await, Step::Done);
+    drop((writer, sources, deriver));
+
+    tokio::time::pause();
+    let clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let mut writer = hooked(&harness);
+    writer.repost_turn_for_test().await;
+    tokio::time::advance(FIRST_PASS_AFTER).await;
+    writer.repost_turn_for_test().await;
+    if case == Thought::EndedInUncapturedTail {
+        append(&path, TURN_END);
+    }
+    if case == Thought::ProcessDied {
+        let mut binding = bindings.events.lock().unwrap()[0].clone();
+        binding.execution_nonce = "e".repeat(32);
+        bindings.events.lock().unwrap()[0] = binding.clone();
+        end_process_as_the_second_confirmation_falls_due(
+            &harness, writer, &bindings, &pool, &io, &path, &binding,
+        )
+        .await;
+        writer = hooked(&harness);
+    } else {
+        tokio::time::advance(SECOND_PASS_AFTER).await;
+        writer.repost_turn_for_test().await;
+    }
+    assert!(load(&pool, &key("thought:0")).await.unwrap().is_some());
+    assert!(io.reads.load(Ordering::SeqCst) > 0);
+    let excluded = writer
+        .store()
+        .ledger()
+        .excluded(&unit("thought:0"))
+        .map(str::to_owned);
+    if case == Thought::SharesAnAnswersKey {
+        assert_eq!(excluded, None);
+        assert_eq!(io.wire(), 1, "an answer is posted again");
+    } else {
+        assert_eq!(io.wire(), 0, "an ended turn's thought is not posted again");
+        assert_eq!(excluded.as_deref(), Some("stale_backlog"));
+    }
+    drop(writer);
+    if case == Thought::HandedOver {
+        let successor = Harness::new();
+        successor.gate.acquired();
+        let mut writer = hooked(&successor);
+        assert_eq!(
+            writer.deliver(&piece("proof-b", "read permission")).await,
+            Step::Done
+        );
+        writer.repost_turn_for_test().await;
+        for pass in [FIRST_PASS_AFTER, SECOND_PASS_AFTER] {
+            tokio::time::advance(pass).await;
+            writer.repost_turn_for_test().await;
+        }
+        assert_eq!(io.wire(), 0, "the next holder does not post it either");
+    }
+    clock.abort();
+    tokio::time::resume();
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn restart_excludes_an_ended_turns_unconfirmed_thought_instead_of_reposting_it_pg() {
+    unconfirmed_thought_case(Thought::Ended).await;
+}
+
+#[tokio::test]
+async fn restart_excludes_unlabelled_v8_thought_pg() {
+    unconfirmed_thought_case(Thought::UnlabelledV8).await;
+}
+
+#[tokio::test]
+async fn restart_excludes_thought_ended_in_uncaptured_tail_pg() {
+    unconfirmed_thought_case(Thought::EndedInUncapturedTail).await;
+}
+
+#[tokio::test]
+async fn restart_excludes_thought_whose_process_died_before_capture_pg() {
+    unconfirmed_thought_case(Thought::ProcessDied).await;
+}
+
+#[tokio::test]
+async fn restart_preserves_answer_on_same_plan_thought_collision_pg() {
+    unconfirmed_thought_case(Thought::SharesAnAnswersKey).await;
+}
+
+#[tokio::test]
+async fn excluded_thought_stays_excluded_after_writer_handoff_pg() {
+    unconfirmed_thought_case(Thought::HandedOver).await;
 }
