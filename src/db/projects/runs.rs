@@ -12,7 +12,8 @@ use super::events::{Place, record};
 use super::items::{self, Item};
 use super::waiting::{self, Condition};
 use super::{
-    Control, Project, Workspaces, conflict, find, invalid, lock, missing, pipelines, share, write,
+    Control, Project, Workspaces, conflict, find, invalid, lock, missing, pipelines, sessions,
+    share, write,
 };
 use crate::config::WorkspaceConfig;
 use crate::domain::decision_options::AskOption;
@@ -21,6 +22,9 @@ use crate::domain::pipeline::{
     Stage, StageView, State, Tool,
 };
 use crate::utils::github_links::pull_request;
+
+mod active_seats;
+use active_seats::{Mate, limit_new_items};
 
 const TOKEN: &str = "token";
 pub const TOOL_HASH: &str = "tool_hash";
@@ -81,6 +85,8 @@ macro_rules! due {
     () => {
         "(r.state = 'reserved' OR r.state <> 'settled' AND r.check_after <= clock_timestamp())
          AND (r.resource_held OR p.control = 'running' AND r.control_epoch = p.control_epoch
+              OR p.control = 'stopping' AND r.node_id IS NOT NULL AND r.state <> 'reserved'
+                 AND r.executor->>'type' = 'tool' AND r.started_at IS NOT NULL AND r.handle IS NOT NULL
               OR r.node_id IS NOT NULL AND r.executor->>'lane' IS NOT NULL
                  AND r.evidence->'cancel' = 'true')"
     };
@@ -190,6 +196,10 @@ pub(super) async fn open(
 }
 
 impl Open {
+    pub fn workspace(&self) -> Option<&WorkspaceConfig> {
+        self.workspace.as_ref()
+    }
+
     pub fn view(mut self) -> ItemView {
         self.item.eval = None;
         ItemView {
@@ -199,6 +209,12 @@ impl Open {
             depends_on: self.needs,
             item: self.item,
         }
+    }
+
+    pub fn admits(&self, run: &Run) -> bool {
+        self.project.control == Control::Running
+            && self.project.control_epoch == run.control_epoch
+            && self.item.status != ItemStatus::Cancelled
     }
 
     fn startable(&self) -> bool {
@@ -711,15 +727,6 @@ pub(super) async fn busy(conn: &mut PgConnection, project: &str) -> Result<Vec<U
     Ok(rows.bind(project).fetch_all(conn).await?)
 }
 
-pub async fn sessions(conn: &mut PgConnection, project: &str) -> Result<Vec<String>> {
-    let rows = sqlx::query_scalar(
-        "SELECT DISTINCT s.session_key FROM project_items i JOIN stage_runs r ON r.item_uid = i.uid
-         JOIN sessions s ON r.evidence->>'thread_id' IN (s.thread_channel_id, s.channel_id)
-         WHERE i.project_id = $1 AND s.status NOT IN ('disconnected', 'aborted')",
-    );
-    Ok(rows.bind(project).fetch_all(conn).await?)
-}
-
 pub async fn name_models(pool: &PgPool) -> Result<()> {
     sqlx::query(
         "UPDATE stage_runs r SET evidence = jsonb_set(r.evidence, '{model}', said.model)
@@ -879,16 +886,9 @@ pub async fn home(by: impl PgExecutor<'_>, run: &Run) -> Result<(Value, String)>
     Ok(home.bind(run.pipeline_revision_id).fetch_one(by).await?)
 }
 
-#[derive(sqlx::FromRow)]
-struct Mate {
-    id: Uuid,
-    item_uid: Uuid,
-    project_id: String,
-}
-
 async fn mates(conn: &mut PgConnection, lead: Uuid, most: u32) -> Result<Vec<Mate>> {
     let mates = sqlx::query_as(concat!(
-        "SELECT r.id, r.item_uid, i.project_id
+        "SELECT r.id, r.item_uid, i.project_id, i.eval IS NOT NULL AS evaluation
          FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
          JOIN projects p ON p.id = i.project_id
          JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
@@ -898,6 +898,7 @@ async fn mates(conn: &mut PgConnection, lead: Uuid, most: u32) -> Result<Vec<Mat
          JOIN projects lw ON lw.id = lv.project_id
          WHERE r.id = $1 OR (CASE WHEN l.resource_held THEN r.batch_id = l.batch_id
              ELSE NOT r.resource_held AND r.owner = l.owner AND r.kind = l.kind
+                  AND l.started_at IS NULL AND r.started_at IS NULL
                   AND r.executor = l.executor
                   AND r.evidence->'tool_hash' = l.evidence->'tool_hash'
                   AND w.workspace_id = lw.workspace_id AND i.repo IS NOT DISTINCT FROM li.repo END
@@ -954,16 +955,28 @@ pub async fn consume(
     let mut projects: Vec<_> = mates.iter().map(|mate| &mate.project_id).collect();
     projects.sort();
     projects.dedup();
+    let mut caps = BTreeMap::new();
     for project in projects {
-        share(&mut tx, project).await?;
+        let held = lock(&mut tx, project).await?;
+        caps.insert(held.id, held.max_active_items.max(0) as usize);
     }
     let mut items: Vec<_> = mates.iter().map(|mate| mate.item_uid).collect();
     items.sort();
     items.dedup();
-    sqlx::query("SELECT 1 FROM project_items WHERE uid = ANY($1) ORDER BY uid FOR UPDATE")
-        .bind(items)
-        .execute(&mut *tx)
-        .await?;
+    let locked: Vec<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT uid, project_id, eval IS NOT NULL FROM project_items
+         WHERE uid=ANY($1) ORDER BY uid FOR UPDATE",
+    )
+    .bind(&items)
+    .fetch_all(&mut *tx)
+    .await?;
+    if mates.iter().any(|mate| {
+        !locked.iter().any(|(uid, project, eval)| {
+            *uid == mate.item_uid && project == &mate.project_id && *eval == mate.evaluation
+        })
+    }) {
+        return Err(conflict("run_moved", "일감의 소속이 바뀌었습니다."));
+    }
     if let Some(resource) = &lead.resource {
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext('project_resource:' || $1))")
             .bind(resource)
@@ -984,6 +997,10 @@ pub async fn consume(
     let Some(lead) = runs.iter().find(|run| run.id == id).cloned() else {
         return Err(conflict("run_not_ready", "이미 맡았거나 멈춘 실행입니다."));
     };
+    limit_new_items(&mut tx, &caps, &mates, &mut runs).await?;
+    if !runs.iter().any(|run| run.id == id) {
+        return Ok(Vec::new());
+    }
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut *tx)
         .await?;
@@ -994,7 +1011,8 @@ pub async fn consume(
     if !lead.resource_held && !cancelling_lane {
         let wait = tool.map_or(0, |tool| tool.batch_wait_s);
         let first = runs.iter().map(|run| run.reserved_at).min();
-        let early = first.is_some_and(|first| now < first + Duration::seconds(wait.into()));
+        let early = lead.started_at.is_none()
+            && first.is_some_and(|first| now < first + Duration::seconds(wait.into()));
         if early && runs.len() < most as usize {
             return Ok(Vec::new());
         }

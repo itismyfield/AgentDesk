@@ -1099,6 +1099,81 @@ mod pg_less_contracts {
     }
 
     #[tokio::test]
+    async fn continuous_e2e_latest_copies_results_and_names_missing_or_broken_files() {
+        let base = tempfile::tempdir().unwrap();
+        let release = base.path().join("release");
+        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", &release);
+        let state = base.path().join("e2e-continuous/state");
+        std::fs::create_dir_all(state.join("agy")).unwrap();
+        let write = |file: &str, body: String| std::fs::write(state.join(file), body).unwrap();
+        let app = pg_less();
+        let path = "/api/e2e/continuous/latest";
+        let head = "9a1ad474dcacce2f8acdf3e9850c185a11211417";
+        write(
+            "status.json",
+            json!({"schema_version": 1, "enabled": true, "tick_interval_s": 300}).to_string(),
+        );
+        let mut summary = json!({
+            "schema_version": 1, "run_id": "run-1", "head": head, "lease_key": "lease-1",
+            "started_at": 100.5, "completed_at": 167.5, "result": "PARTIAL",
+            "reason": "codex/herdr: capability missing",
+            "occurrences": [{
+                "scenario": "E-50", "status": "PASS", "elapsed_s": 64.5, "tokens": null,
+                "driver_report_path": "/Users/x/report.json",
+            }],
+        });
+        write("summary.json", summary.to_string());
+        let (status, body) = call(&app.router, "GET", path, "").await;
+        assert_eq!(status, StatusCode::OK);
+        let deploy = json!({
+            "data": "ok", "data_reason": null, "enabled": true,
+            "run": {
+                "run_id": "run-1", "head": head, "started_at": 100.5, "completed_at": 167.5,
+                "result": "PARTIAL", "reason": "codex/herdr: capability missing",
+                "scenarios": [{
+                    "scenario": "E-50", "status": "PASS", "answers": null,
+                    "elapsed_s": 64.5, "tokens": null,
+                }],
+            },
+        });
+        let agy = json!({
+            "data": "no_data", "data_reason": "status_missing", "enabled": null, "run": null,
+        });
+        assert_eq!(body, json!({"deploy": deploy, "agy": agy}));
+
+        for reason in ["no /Users/x/report.json", "channel 1500000000000000000"] {
+            summary["reason"] = json!(reason);
+            write("summary.json", summary.to_string());
+            let (_, body) = call(&app.router, "GET", path, "").await;
+            assert_eq!(body["deploy"]["run"]["reason"], "redacted");
+        }
+        for (broken, reason) in [
+            ("{".to_string(), "summary_malformed"),
+            ("[]".into(), "summary_malformed"),
+            (
+                r#"{"schema_version":1,"occurrences":[1]}"#.into(),
+                "summary_malformed",
+            ),
+            (
+                r#"{"schema_version":2}"#.into(),
+                "summary_unsupported_schema",
+            ),
+            (" ".repeat(1024 * 1024 + 1), "summary_too_large"),
+        ] {
+            write("summary.json", broken);
+            let (status, body) = call(&app.router, "GET", path, "").await;
+            let unknown = json!({
+                "data": "unknown", "data_reason": reason, "enabled": true, "run": null,
+            });
+            assert_eq!((status, &body["deploy"]), (StatusCode::OK, &unknown));
+        }
+        std::fs::create_dir(state.join("agy/summary.json")).unwrap();
+        let (_, body) = call(&app.router, "GET", path, "").await;
+        assert_eq!(body["agy"]["data"], "unknown");
+        assert_eq!(body["agy"]["data_reason"], "summary_unreadable");
+    }
+
+    #[tokio::test]
     async fn health_detail_counts_only_matched_route_templates() {
         let app = pg_less();
         let detail = "/api/health/detail";

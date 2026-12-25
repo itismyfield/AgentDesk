@@ -2,6 +2,7 @@
 use super::super::enqueued::{
     Input, Stage, finish_taken, match_dequeue, matching_inputs, settle_removed,
 };
+use super::window::{Window, accepts_row};
 use super::*;
 use std::collections::HashMap;
 
@@ -63,7 +64,6 @@ pub(super) fn reduce(
     registrations: &[Registration],
     through: u64,
     mut membership: Option<MembershipRecorder<'_>>,
-    mut notices: Option<&mut notice_absorption::NoticeFold<'_>>,
 ) -> Result<Analysis, String> {
     if binding.provider != ShadowProvider::Claude {
         return Ok(Analysis::default());
@@ -81,10 +81,7 @@ pub(super) fn reduce(
             (r.candidate || terminal::superseding(r, &superseding_rows)) && r.matches(binding)
         })
         .collect();
-    let windows: Vec<_> = registered
-        .iter()
-        .map(|r| notice_absorption::Window::new(r, notices.as_deref()))
-        .collect();
+    let windows: Vec<_> = registered.iter().map(|r| Window::new(r)).collect();
     let mut frames = BodyIndex::default();
     for (i, registration) in registered.iter().enumerate() {
         frames.push(i, std::slice::from_ref(&registration.frame_hash));
@@ -177,7 +174,7 @@ pub(super) fn reduce(
                                 .as_ref()
                                 .is_some_and(|row| registration.receipts.contains(row));
                         if member[owner].is_some()
-                            || !(opens_command || window.accepts_row(registration, record))
+                            || !(opens_command || accepts_row(registration, record))
                         {
                             continue;
                         }
@@ -286,7 +283,7 @@ pub(super) fn reduce(
                     taken += match_dequeue(
                         &mut inputs[fifo_head..],
                         (body, next.range.1),
-                        |owner| windows[owner].accepts_row(registered[owner], next),
+                        |owner| accepts_row(registered[owner], next),
                         &registered,
                         &member,
                         &mut results,
@@ -346,7 +343,7 @@ pub(super) fn reduce(
                         })
                         && remove.hashes.contains(&registered[owner].exact_frame_hash)
                         && command.hashes.contains(&registered[owner].exact_frame_hash)
-                        && windows[owner].accepts_row(registered[owner], next)
+                        && accepts_row(registered[owner], next)
                     {
                         consumed_command = Some(index + 1);
                         continue;
@@ -391,7 +388,7 @@ pub(super) fn reduce(
                 let owner = receipt
                     .or_else(|| {
                         at.and_then(|at| inputs[at].owner)
-                            .filter(|i| windows[*i].accepts_row(registered[*i], record))
+                            .filter(|i| accepts_row(registered[*i], record))
                     })
                     .or_else(|| {
                         if absorption || !bodies.candidates(body).is_empty() {
@@ -405,20 +402,11 @@ pub(super) fn reduce(
                     });
                 if let Some(at) = at {
                     if absorption
-                        && owner.is_none()
-                        && run.is_some()
-                        && inputs[at].owner.is_none()
-                        && let Some(notices) = notices.as_deref_mut()
-                        && !frames.candidates(body).into_iter().any(eligible)
-                    {
-                        notices.unowned.insert(record.range, inputs[at].start);
-                    }
-                    if absorption
                         && let Some(bound) = inputs[at].owner
                         && windows[bound].contains(record.range.0)
                         && windows[bound].unique_enqueue(records, &enqueues, body)
-                        && record.notice_absorption.as_ref().is_some_and(|remove| {
-                            remove.matches_exact_frame(&registered[bound].exact_frame_hash)
+                        && record.absorbed_hashes.as_ref().is_some_and(|hashes| {
+                            hashes.contains(&registered[bound].exact_frame_hash)
                         })
                         && enqueues.candidates(body).into_iter().any(|index| {
                             let enqueue = &records[index];
@@ -438,7 +426,7 @@ pub(super) fn reduce(
                     }
                     if inputs[at]
                         .owner
-                        .is_some_and(|i| !windows[i].accepts_row(registered[i], record))
+                        .is_some_and(|i| !accepts_row(registered[i], record))
                     {
                         continue;
                     }

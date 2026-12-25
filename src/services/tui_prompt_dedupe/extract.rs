@@ -1,7 +1,6 @@
 use super::*;
 pub use crate::services::agent_protocol::claude_record::is_claude_compact_summary;
 use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
-use crate::services::tui_input::human_frame;
 
 pub fn extract_prompt_from_hook_payload(payload: &Value) -> Option<String> {
     crate::services::tui_input::payload_text(
@@ -231,16 +230,11 @@ fn extract_claude_transcript_entry_id(json: &Value, message: &Value) -> Option<S
         .map(str::to_string)
 }
 
-/// Whether the first `[User: ` header, after any prepended or collapsed context, is AgentDesk's own
-/// untagged idle relay header `<name> (ID: <digits>)]`; a recorded running turn's input never is.
 pub(crate) fn is_discord_relayed_user_prompt(prompt: &str) -> bool {
     let Some(user_at) = prompt.find("[User: ") else {
         return false;
     };
     let header = &prompt[user_at..];
-    if human_frame::opens_inject(prompt) {
-        return false;
-    }
     let Some((inner, _)) = header["[User: ".len()..].split_once(']') else {
         return false;
     };
@@ -321,11 +315,7 @@ fn strip_leading_tui_response_chrome(input: &str) -> &str {
     }
 }
 
-/// A running turn's input keeps its header, so its body is never read as a machine event.
 fn strip_leading_user_author_prefix(text: &str) -> Option<&str> {
-    if human_frame::opens_inject(text) {
-        return None;
-    }
     let rest = text.strip_prefix("[User: ")?;
     let close = rest.find(']')?;
     Some(rest[close + 1..].trim_start())
@@ -495,8 +485,6 @@ pub(super) struct Observation<'a> {
     pub(super) candidates: &'a [String],
     pub(super) entry_id: Option<&'a str>,
     pub(super) native_turn: Option<&'a str>,
-    /// A verified append row's first handoff has its own identity, even when its body repeats.
-    pub(super) first_handed_row: bool,
     pub(super) local_only: bool,
 }
 
@@ -518,7 +506,6 @@ pub(super) fn decide_observation(
         candidates,
         entry_id,
         native_turn,
-        first_handed_row,
         local_only,
     } = *observation;
     if !local_only {
@@ -535,7 +522,7 @@ pub(super) fn decide_observation(
             return Decision::Joined { echo, turn };
         }
         for prompt in candidates {
-            if state.take_or_record_recent(provider, tmux, prompt) && !first_handed_row {
+            if state.take_or_record_recent(provider, tmux, prompt) {
                 return Decision::SuppressedRecent;
             }
         }

@@ -65,6 +65,29 @@ async fn two_nodes_never_share_the_last_seat_of_a_resource_pg() {
     lab.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn released_pause_does_not_admit_two_items_into_one_project_seat_pg() {
+    let lab = Lab::new().await;
+    lab.project("code", "checked").await;
+    sqlx::query("UPDATE projects SET max_active_items=1 WHERE id='code'")
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let a = lab.add("code", "a", &[]).await.unwrap();
+    let b = lab.add("code", "b", &[]).await.unwrap();
+    let a = lab.plan(a.uid).await.1.remove(0).id;
+    let b = lab.plan(b.uid).await.1.remove(0).id;
+    let (first, second) = tokio::join!(lab.take(a), lab.take(b));
+    let mut accepted = [first.unwrap(), second.unwrap()].concat();
+    assert_eq!(accepted.len(), 1);
+    let held = accepted.remove(0);
+    let next = if held.id == a { b } else { a };
+    assert!(lab.take(next).await.unwrap().is_empty());
+    assert!(lab.report(&held, made(json!({"doc":1}))).await.0);
+    assert_eq!(lab.take(next).await.unwrap().len(), 1);
+    lab.close().await;
+}
+
 #[tokio::test]
 async fn a_pinned_lane_cancellation_does_not_wait_for_a_free_resource_pg() {
     let mut lab = Lab::new().await;
@@ -164,6 +187,10 @@ async fn a_named_resource_is_taken_only_while_it_has_a_limit_pg() {
 async fn a_batch_holds_one_seat_until_its_last_run_ends_pg() {
     let lab = Lab::new().await;
     lab.project("code", "batched").await;
+    sqlx::query("UPDATE projects SET max_active_items=4 WHERE id='code'")
+        .execute(&lab.pool)
+        .await
+        .unwrap();
     lab.project("rush", "hurried").await;
     let hurried = lab.add("rush", "z", &[]).await.unwrap().uid;
     lab.plan(hurried).await;
@@ -185,6 +212,37 @@ async fn a_batch_holds_one_seat_until_its_last_run_ends_pg() {
         lab.report(run, made(json!({"pr": 1}))).await;
     }
     assert_eq!(lab.take(left).await.unwrap().len(), 1);
+    lab.close().await;
+}
+
+#[tokio::test]
+async fn a_begun_action_is_followed_while_stopping_without_new_work_in_its_batch_pg() {
+    let lab = Lab::new().await;
+    let mut runs = Vec::new();
+    for id in ["old", "new"] {
+        lab.project(id, "batched").await;
+        let uid = lab.add(id, id, &[]).await.unwrap().uid;
+        runs.extend(lab.plan(uid).await.1);
+        if id == "old" {
+            let begun = lab.take(runs[0].id).await.unwrap().remove(0);
+            let mut report = json!({"status": "pending", "check_after_s": 0, "handle": {"pr": 1}});
+            lab.report(&begun, report.clone()).await;
+            let begun = lab.take(begun.id).await.unwrap().remove(0);
+            report["started"] = json!(false);
+            lab.report(&begun, report).await;
+            let mode = StopMode::Finish;
+            stop(&lab.pool, &lab.workspaces, id, mode, ME, "시험")
+                .await
+                .unwrap();
+        }
+    }
+    let followed = lab.take(runs[0].id).await.unwrap();
+    let followed: Vec<_> = followed.iter().map(|run| run.id).collect();
+    assert_eq!(followed, [runs[0].id]);
+    assert_eq!(
+        get(&lab.pool, runs[1].id).await.unwrap().state,
+        State::Reserved
+    );
     lab.close().await;
 }
 

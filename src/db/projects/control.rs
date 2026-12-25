@@ -135,6 +135,7 @@ pub async fn patch<'a>(
     }
     items::claim(&mut tx, &mut next, Some(&item)).await?;
     if rewired {
+        project.graph_editable(&mut tx).await?;
         items::depend(&mut tx, &item, true, &input.depends_on).await?;
     }
     next.revision += 1;
@@ -233,7 +234,7 @@ pub async fn repin<'a>(
 ) -> Result<Plan> {
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, project).await?;
-    project.editable()?;
+    project.graph_editable(&mut tx).await?;
     let uid = items::uid(&mut tx, &project.id, item).await?;
     if let Some(redo) = redo {
         let mut open = open(&mut tx, uid, true, workspaces).await?;

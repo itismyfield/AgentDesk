@@ -18,6 +18,6 @@ pub use definition::{
 pub use plan::{Desk, Plan, StageView, Waiting};
 pub use run::{
     Artifact, Ask, Draft, Executor, Failure, Input, ItemStatus, Kind, Outcome, Owner, Ref, Run,
-    Spec, State, Verdict,
+    Spec, State, TOOL_INTENT, Verdict,
 };
 pub use verdict::Refusal;

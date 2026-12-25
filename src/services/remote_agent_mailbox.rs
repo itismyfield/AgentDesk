@@ -7,8 +7,10 @@ use uuid::Uuid;
 
 mod loopback;
 mod store;
-pub use loopback::run;
+pub use loopback::{is_home, run, sweep};
 pub use store::{Destination, accept, answer, ask, destination};
+
+pub const WAKE_TARGET: &str = "remote-agent-mailbox";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {

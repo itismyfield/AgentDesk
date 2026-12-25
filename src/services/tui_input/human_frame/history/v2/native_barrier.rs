@@ -14,21 +14,14 @@ pub struct Barrier {
     pub registrations_fingerprint: String,
 }
 
-type ValidateSource = fn(&Source, &Key) -> Result<(), String>;
-
 impl Barrier {
-    pub(crate) fn validate(&self, namespace: &str, ticket: &Ticket) -> Result<(), String> {
-        self.validate_with_source(namespace, ticket, Source::validate)
-    }
-
-    fn validate_with_source(
+    pub(in super::super) fn validate(
         &self,
         namespace: &str,
         ticket: &Ticket,
-        validate_source: ValidateSource,
     ) -> Result<(), String> {
         let source = ticket.source.as_ref().ok_or("barrier source missing")?;
-        validate_source(source, &ticket.key)?;
+        source.validate_stored_identity(&ticket.key)?;
         if self.namespace != namespace
             || self.ticket != *ticket
             || self.membership_row.is_empty()
@@ -49,39 +42,20 @@ impl Barrier {
 }
 
 impl Settlement {
-    pub(in super::super) fn validate_for_other_channel(
-        &self,
-        registration: &Registration,
-    ) -> Result<(), String> {
-        if !self.closed_episode_acked() && (!self.cleanup_complete || self.outcome.is_none()) {
-            return self.validate(registration);
-        }
-        self.validate_for_activation(registration)
-    }
-
-    pub(super) fn validate_for_activation(
+    pub(in super::super) fn validate_for_activation(
         &self,
         registration: &Registration,
     ) -> Result<(), String> {
         self.validate_registration(registration)?;
-        self.barrier_with_source(&registration.namespace, Source::validate_stored_identity)?;
-        Ok(())
+        self.barrier(&registration.namespace).map(drop)
     }
 
     pub fn barrier(&self, namespace: &str) -> Result<Option<Barrier>, String> {
-        self.barrier_with_source(namespace, Source::validate)
-    }
-
-    fn barrier_with_source(
-        &self,
-        namespace: &str,
-        validate_source: ValidateSource,
-    ) -> Result<Option<Barrier>, String> {
         self.extra
             .get("foreign_prompt_barrier")
             .map(|v| {
                 let proof: Barrier = serde_json::from_value(v).map_err(|e| e.to_string())?;
-                proof.validate_with_source(namespace, &self.ticket, validate_source)?;
+                proof.validate(namespace, &self.ticket)?;
                 if !self.extra.is_true("any_key") {
                     return Err("barrier has no key receipt".into());
                 }
@@ -103,49 +77,5 @@ impl Barrier {
         serde_json::to_vec(self)
             .map(|bytes| blake3::hash(&bytes).to_hex().to_string())
             .map_err(|e| e.to_string())
-    }
-}
-
-impl Settlement {
-    /// The stored barrier, only while its raw value is exactly the known shape.
-    pub(crate) fn known_barrier(&self, namespace: &str) -> Result<Option<Barrier>, String> {
-        let Some(barrier) = self.barrier(namespace)? else {
-            return Ok(None);
-        };
-        let raw = serde_json::to_value(&barrier).map_err(|e| e.to_string())?;
-        Ok((self.extra.get("foreign_prompt_barrier") == Some(raw)).then_some(barrier))
-    }
-
-    /// A native result crosses the barrier stored now only as its exact interrupt supersession.
-    pub fn admits_native(&self, namespace: &str, outcome: &Outcome) -> Result<(), String> {
-        let proof = outcome.extra.get("native_proof").unwrap_or_default();
-        if !self.extra.contains_key("foreign_prompt_barrier") && proof["supersedes"].is_null() {
-            return Ok(());
-        }
-        let refused = "native execution crosses foreign prompt barrier";
-        let barrier = self
-            .known_barrier(namespace)
-            .ok()
-            .flatten()
-            .ok_or(refused)?;
-        let digest = barrier.digest()?;
-        let claim: Supersession =
-            serde_json::from_value(proof["supersedes"].clone()).map_err(|_| refused)?;
-        if outcome.disposition != Disposition::Cancelled
-            || outcome.range != Some([barrier.membership_range[1], barrier.foreign_range[1]])
-            || proof["range"] != json!(outcome.range)
-            || proof["disposition"] != json!(outcome.disposition)
-            || !proof["run"].is_object()
-            || claim.barrier_digest != digest
-            || claim.interrupt_row != barrier.foreign_row
-            || proof["namespace"] != *namespace
-            || proof["ticket"] != json!(self.ticket)
-            || proof["membership_row"] != *barrier.membership_row
-            || proof["membership_range"] != json!(barrier.membership_range)
-            || proof["closer_range"] != json!(barrier.foreign_range)
-        {
-            return Err(refused.into());
-        }
-        Ok(())
     }
 }

@@ -332,6 +332,172 @@ async fn paused_build_node_keeps_commit_lanes_unclaimed_and_runs_other_stages_pg
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_paused_make_frees_project_and_lane_seats_in_the_same_tick_pg() {
+    use crate::db::projects::runs;
+    use crate::services::project_engine::Engine;
+    let world = world::World::with(|source| {
+        source["projects"]["paused_build_nodes"] = json!(["here"]);
+        source["workspaces"]["lab"]["pause_safe_tools"] = json!(["check"]);
+    })
+    .await;
+    world.shaped("code", world::headless(), |body| {
+        body["project"]["max_active_items"] = json!(1);
+        body["pipeline"]["stages"] = json!([
+            {"id":"design","name":"설계","run":{"agent":"writer","brief":"설계한다"},"outputs":{"doc":"data"},"optional":true},
+            {"id":"make","name":"구현","needs":["design"],"run":{"agent":"writer","brief":"만든다"},"outputs":{"doc":"data","commit":"commit"}},
+            {"id":"package","name":"등록 도구","needs":["design"],"run":{"tool":"land"},"outputs":{"main":"data"}}
+        ]);
+    }).await;
+    let pool = &world.site.pool;
+    let config = &world.site.config;
+    let engine = Engine {
+        pool: pool.clone(),
+        node: world.node.to_owned(),
+        bots: None,
+        post: Box::new(|_| Box::pin(async { panic!("no decision in this fixture") })),
+    };
+    let mine = async |id: &str| {
+        let item = world.site.get(&format!("/projects/code/items/{id}")).await["item"].take();
+        world.runs(&item).await
+    };
+    world.add("code", "first", "초안").await;
+    engine.tick(config).await.unwrap();
+    let design = mine("first").await[0]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let taken = runs::consume(
+        pool,
+        &config.workspaces,
+        &config.projects.resources,
+        design,
+        world.node,
+    )
+    .await
+    .unwrap()
+    .remove(0);
+    let token = taken.evidence["token"].as_str();
+    runs::submit(
+        pool,
+        &config.workspaces,
+        design,
+        token,
+        &json!({"status":"ok","outputs":{"doc":{"text":"초안"}}}),
+        "fixture",
+    )
+    .await
+    .unwrap();
+
+    world.add("code", "second", "초안").await;
+    engine.tick(config).await.unwrap();
+    let first = mine("first").await;
+    let parked = first.iter().find(|run| run["stage_id"] == "make").unwrap();
+    assert_eq!(parked["state"], "reserved");
+    assert!(
+        first
+            .iter()
+            .any(|run| run["stage_id"] == "package" && run["state"] == "reserved")
+    );
+    assert!(
+        parked["node_id"].is_null()
+            && parked["check_after"].is_null()
+            && parked["resource_held"] == false
+    );
+    assert!(
+        mine("second")
+            .await
+            .iter()
+            .any(|run| run["stage_id"] == "design" && run["state"] == "reserved")
+    );
+    world
+        .sql(
+            "UPDATE stage_runs SET reserved_at=NOW()-INTERVAL '11 minutes' WHERE id=$1",
+            parked,
+        )
+        .await;
+    engine.tick(config).await.unwrap();
+    let item = world.site.get("/projects/code/items/first").await["item"].clone();
+    let waits = item["status_reason"]["waiting"].as_array().unwrap();
+    assert!(waits.iter().any(|by| by["reason"] == "paused_build_nodes"));
+    assert!(!waits.iter().any(|by| by["reason"] == "no_node"));
+    world.channels(json!({"antigravity":"4444"})).await;
+    world.shaped("observe-agy", json!({"agent":"lab-agent","provider":"antigravity"}), |body| {
+        body["pipeline"]["stages"] = json!([{
+            "id":"observe","name":"읽기 전용 확인","run":{"agent":"writer","brief":"확인한다"},"outputs":{"doc":"data"}
+        }]);
+    }).await;
+    world.add("observe-agy", "observe", "초안").await;
+    engine.tick(config).await.unwrap();
+    let observation = world.site.get("/projects/observe-agy/items/observe").await["item"].clone();
+    assert_eq!(
+        world.runs(&observation).await[0]["executor"]["provider"],
+        "antigravity"
+    );
+    world.site.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unrelated_paused_node_does_not_hide_an_active_workspaces_lane_pg() {
+    use crate::services::project_engine::Engine;
+    let world = world::World::with(|source| {
+        source["projects"]["paused_build_nodes"] = json!(["other-node"]);
+        source["projects"]["resources"]["lane_alt"] = json!(1);
+        source["workspaces"]["lab"]["nodes"] = json!(["active-node"]);
+        source["workspaces"]["lab"]["tools"]["lane"]["lane"] = json!(["claude", "codex"]);
+        let mut alt = source["workspaces"]["lab"]["tools"]["lane"].clone();
+        alt["resource"] = json!("lane_alt");
+        source["workspaces"]["lab"]["tools"]["lane_alt"] = alt;
+    })
+    .await;
+    let pool = &world.site.pool;
+    let mut config = (*world.site.config).clone();
+    config.cluster.enabled = true;
+    sqlx::query(
+        "INSERT INTO worker_nodes (instance_id, last_heartbeat_at) VALUES ('active-node', NOW())",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let engine = Engine {
+        pool: pool.clone(),
+        node: "active-node".to_owned(),
+        bots: None,
+        post: Box::new(|_| Box::pin(async { panic!("no decision in this fixture") })),
+    };
+    world
+        .shaped("build", world::headless(), world::commits)
+        .await;
+    world.add("build", "b1", "초안").await;
+    engine.tick(&config).await.unwrap();
+    let build = world.site.get("/projects/build/items/b1").await["item"].clone();
+    let first = world.runs(&build).await;
+    assert_eq!(first[0]["state"], "reserved");
+    assert_eq!(first[0]["executor"]["lane"], "lane");
+
+    world
+        .shaped(
+            "review",
+            json!({"lane":"lane","provider":"codex"}),
+            |body| {
+                body["pipeline"]["roles"]["writer"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"lane":"lane_alt","provider":"codex"}));
+            },
+        )
+        .await;
+    world.add("review", "r1", "초안").await;
+    engine.tick(&config).await.unwrap();
+    let review = world.site.get("/projects/review/items/r1").await["item"].clone();
+    let reserved = world.runs(&review).await;
+    assert_eq!(reserved[0]["executor"]["lane"], "lane_alt");
+    world.site.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn rules_turned_on_mid_run_still_collect_started_runs_pg() {
     let world = world::World::open().await;
     let server = world.serve(world::SOON);
@@ -625,6 +791,38 @@ async fn a_project_is_saved_only_with_a_sound_pipeline_and_a_place_to_ask_pg() {
     site.close().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_only_graph_does_not_announce_completion_when_an_independent_project_finishes_pg()
+{
+    use world::{SOON, World, headless};
+    let world = World::open().await;
+    let server = world.serve(SOON);
+    world
+        .shaped("broken", headless(), |body| {
+            body["pipeline"]["stages"][0]["limit"] = json!(1);
+            body["pipeline"]["stages"][0]["on_limit"] = json!(["retry", "stop"]);
+            body["pipeline"]["stages"][1]["run"]["with"] = json!({});
+        })
+        .await;
+    world.add("broken", "bad", "없는 제목").await;
+    let question = world.question("broken", "bad").await;
+    world.decide(&question, Some("stop")).await;
+    world.status("broken", "bad", "failed").await;
+    world.project("healthy", headless()).await;
+    world.add("healthy", "ok", "초안").await;
+    world.status("healthy", "ok", "done").await;
+    world.told(&[("4242", "healthy")]).await;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM project_events WHERE project_id='broken' AND kind='project_done'",
+    )
+    .fetch_one(&world.site.pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 0);
+    world.close(server).await;
+}
+
 #[tokio::test]
 async fn a_pipeline_preview_and_a_save_pass_the_same_revision_check_pg() {
     let site = Site::open().await;
@@ -644,6 +842,20 @@ async fn a_pipeline_preview_and_a_save_pass_the_same_revision_check_pg() {
         FROM project_pipeline_revisions r CROSS JOIN unnest(ARRAY['running','ready','cancelled','done','draft']) s
         WHERE r.project_id = 'doc'")
         .execute(&site.pool).await.unwrap();
+    for field in ["state", "status", "evidence", "runs"] {
+        for nested in [false, true] {
+            let mut made = save(1, false);
+            if nested {
+                made["definition"][field] = json!("passed");
+            } else {
+                made[field] = json!("passed");
+            }
+            assert!(
+                site.send("PUT", path, made).await.status.is_client_error(),
+                "{field} / {nested}"
+            );
+        }
+    }
     let preview = site.done("PUT", path, save(1, true)).await;
     let impact = json!({"dry_run": true, "revision": 1, "new_definition_items": 1, "old_definition_items": 1});
     assert_eq!(preview, impact);

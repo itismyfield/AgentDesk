@@ -180,6 +180,26 @@ impl Project {
         Ok(())
     }
 
+    pub(super) async fn graph_editable(&self, conn: &mut PgConnection) -> Result<()> {
+        self.editable()?;
+        let working: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM project_items i JOIN stage_runs r ON r.item_uid = i.uid
+             WHERE i.project_id = $1 AND r.kind = 'work' AND r.executor->>'type' = 'agent'
+               AND (r.state IN ('started', 'unknown') OR r.state = 'consumed' AND r.node_id IS NOT NULL
+                    AND r.check_after IS NULL AND r.evidence->>'error' IS NULL))",
+        )
+        .bind(&self.id)
+        .fetch_one(&mut *conn)
+        .await?;
+        if working || !sessions(conn, &self.id).await?.is_empty() {
+            return Err(conflict(
+                "project_session_live",
+                "작업이나 리뷰 세션을 끝낸 뒤에 의존 관계를 고치세요.",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn live(&self) -> bool {
         self.status == ProjectStatus::Active && self.control == Control::Running
     }
@@ -191,6 +211,16 @@ impl Project {
             run: None,
         }
     }
+}
+
+pub async fn sessions(conn: &mut PgConnection, project: &str) -> Result<Vec<String>> {
+    let rows = sqlx::query_scalar(
+        "SELECT DISTINCT s.session_key FROM project_items i JOIN stage_runs r ON r.item_uid = i.uid
+         JOIN sessions s ON s.agent_id = r.executor->>'agent'
+             AND r.evidence->>'thread_id' = COALESCE(NULLIF(s.thread_channel_id, ''), s.channel_id)
+         WHERE i.project_id = $1 AND r.kind = 'work' AND r.executor->>'type' = 'agent' AND s.status NOT IN ('disconnected', 'aborted')",
+    );
+    Ok(rows.bind(project).fetch_all(conn).await?)
 }
 
 async fn one<T>(conn: &mut PgConnection, sql: &'static str, id: &str) -> Result<Option<T>>

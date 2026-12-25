@@ -1,6 +1,5 @@
 use crate::config::{self, test_instance};
 use crate::db::o_channel_activation::{activation_rows, fenced_activation_rows, owner};
-use crate::services::tui_input::human_frame::history;
 use crate::services::turn_orchestrator::queued_head::{Waiting, waiting_origin};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -26,7 +25,6 @@ struct Request {
     local: String,
     generation: i64,
     origins: Vec<String>,
-    sessions: Vec<String>,
 }
 
 pub(super) fn run() -> Result<()> {
@@ -161,8 +159,6 @@ async fn sample(pool: &sqlx::PgPool, request: &Request) -> Result<Value> {
     hold.release().await?;
     activation.push(json!([rows.open_intake, rows.foreign_sessions, queued]));
     let activation_ns = start.elapsed().as_nanos();
-    let (history, mut metrics) =
-        history::state_measure::measure(&request.sessions).map_err(anyhow::Error::msg)?;
     let start = Instant::now();
     let mut queue = Vec::new();
     for origin in &request.origins {
@@ -177,7 +173,8 @@ async fn sample(pool: &sqlx::PgPool, request: &Request) -> Result<Value> {
             },
         );
     }
-    metrics["queue_ns"] = json!(start.elapsed().as_nanos());
-    metrics["activation_ns"] = json!(activation_ns);
-    Ok(json!({"metrics":metrics,"facts":{"activation":activation,"history":history,"queue":queue}}))
+    Ok(json!({
+        "metrics": {"queue_ns": start.elapsed().as_nanos(), "activation_ns": activation_ns},
+        "facts": {"activation": activation, "queue": queue},
+    }))
 }

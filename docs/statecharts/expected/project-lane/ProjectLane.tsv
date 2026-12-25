@@ -6,3 +6,7 @@ project-lane/ProjectLaneEarlyCancel.cfg	ProjectLane	CancelNeedsProof	-
 project-lane/ProjectLanePlannerGate.cfg	ProjectLane	-	-
 project-lane/ProjectLanePlannerHoldMutant.cfg	ProjectLane	GateNoWorkDuringHold	-
 project-lane/ProjectLanePlannerExclusionMutant.cfg	ProjectLane	GateOneWriter	-
+project-lane/ProjectLaneLateStart.cfg	ProjectLane	FinishStartsNothing	-
+project-lane/ProjectLaneAcceptChanged.cfg	ProjectLane	PassedReviewSawOneTarget	-
+project-lane/ProjectLanePausedSeats.cfg	ProjectLane	-	-
+project-lane/ProjectLanePausedSeatsMutant.cfg	ProjectLane	PauseCapacity	-
