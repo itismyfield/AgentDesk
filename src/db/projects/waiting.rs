@@ -51,7 +51,7 @@ pub(super) async fn progress(
                     SELECT uid, (hold_condition->>'uid')::uuid FROM project_items
                     WHERE project_id=$1 AND hold_condition->>'kind'='item_released'
                 ) edges ON edges.item_uid=n.uid
-            ) SELECT CASE WHEN status='cancelled' THEN '기다리던 일감이 취소됐습니다.'
+            ) SELECT CASE WHEN status='cancelled' THEN '기다리던 일감이 취소됐습니다: ' || title
                           WHEN released_at IS NOT NULL THEN 'ready' ELSE 'pending' END
                 FROM project_items WHERE project_id=$1 AND uid=$2 AND eval IS NULL
                   AND NOT EXISTS (SELECT 1 FROM needs WHERE uid=$3)")
@@ -59,9 +59,9 @@ pub(super) async fn progress(
         }
         Condition::Deployment { run_id } => {
             sqlx::query_scalar("SELECT CASE
-                  WHEN r.revoked_at IS NOT NULL THEN '기다리던 배포 실행이 취소됐습니다.'
+                  WHEN r.revoked_at IS NOT NULL THEN '기다리던 배포 실행이 취소됐습니다: ' || i.title
                   WHEN r.state <> 'settled' THEN 'pending'
-                  WHEN r.outcome <> 'passed' THEN '기다리던 배포 실행이 ' || r.outcome || '로 끝났습니다.'
+                  WHEN r.outcome <> 'passed' THEN '기다리던 배포 실행이 ' || r.outcome || '로 끝났습니다: ' || i.title
                   WHEN r.accepted_by IS NOT NULL THEN 'ready' ELSE 'pending' END
                 FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
                 WHERE i.project_id=$1 AND i.uid<>$2 AND r.id=$3
@@ -71,13 +71,13 @@ pub(super) async fn progress(
         }
         Condition::Decision { request_id, option } => {
             sqlx::query_scalar("SELECT CASE
-                  WHEN e.event_id IS NOT NULL AND NOT (o.ordinal=ANY(e.option_ordinals))
-                      THEN '기다리던 결정이 다른 선택으로 끝났습니다.'
-                  WHEN e.event_id IS NOT NULL AND r.state='settled' AND r.outcome IN ('granted','passed')
-                      THEN 'ready'
-                  WHEN r.state='settled' THEN '기다리던 결정 실행이 ' || r.outcome || '로 끝났습니다.'
+                  WHEN r.state='settled' AND r.verdict->>'choice'=o.option_key THEN 'ready'
+                  WHEN r.state='settled' AND r.verdict->>'choice' IS NULL
+                      THEN '기다리던 결정 실행이 ' || r.outcome || '로 끝났습니다: ' || d.title
+                  WHEN r.state='settled' OR NOT (o.ordinal=ANY(e.option_ordinals))
+                      THEN '기다리던 결정이 다른 선택으로 끝났습니다: ' || d.title
                   WHEN e.event_id IS NULL AND d.closed_at IS NOT NULL
-                      THEN '기다리던 결정이 선택 없이 닫혔습니다.'
+                      THEN '기다리던 결정이 선택 없이 닫혔습니다: ' || d.title
                   ELSE 'pending' END
                 FROM decision_requests d JOIN stage_runs r ON r.id=d.stage_run_id
                 JOIN project_items i ON i.uid=r.item_uid JOIN decision_options o USING (request_id)
@@ -113,22 +113,14 @@ pub(super) async fn validate(
     Ok(())
 }
 
-pub(super) async fn question(
-    conn: &mut PgConnection,
-    uid: Uuid,
-    condition: &Condition,
-    why: &str,
-) -> Result<String> {
+pub(super) async fn question(conn: &mut PgConnection, uid: Uuid, why: &str) -> Result<String> {
     let text: Option<String> =
         sqlx::query_scalar("SELECT hold_text FROM project_items WHERE uid=$1")
             .bind(uid)
             .fetch_one(conn)
             .await?;
-    Ok(format!(
-        "{}\n{why}\n기다리던 조건: {}",
-        text.unwrap_or_default(),
-        json!(condition)
-    ))
+    let why: String = why.chars().take(240).collect();
+    Ok(format!("{}\n{why}", text.unwrap_or_default()))
 }
 
 pub(super) async fn release(

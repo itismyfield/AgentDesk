@@ -270,20 +270,17 @@ impl Case {
     }
 
     fn starts(&self, board: &Board, desk: &Desk, plan: &mut Plan) -> Vec<Run> {
-        let held = self.runs.iter().rev().find(|run| {
-            run.kind == Kind::Ask
-                && run.executor == Executor::Decision
-                && run.evidence["waiting_condition"] == true
-                && !self.runs.iter().any(|answer| {
-                    answer.beside(run)
-                        && answer.attempt >= run.attempt
-                        && answer.kind == Kind::Ask
-                        && answer.executor == Executor::Decision
-                        && answer.input.ask == run.input.ask
-                        && (answer.ended(Outcome::Granted) && answer.chose("go")
-                            || answer.ended(Outcome::Stopped) && answer.chose("stop"))
-                })
-        });
+        let mut asked = self.runs.iter().rev();
+        let held = asked
+            .find(|run| run.evidence["waiting_condition"] == true)
+            .filter(|run| match run.outcome {
+                None => true,
+                Some(Outcome::Granted | Outcome::Superseded) => false,
+                Some(Outcome::Stopped) if run.chose("stop") => false,
+                Some(_) => board
+                    .slot(&run.stage_id, &run.instance_key)
+                    .is_some_and(|slot| slot.input.is_some() && slot.made.is_none()),
+            });
         let question = self.budget(board);
         let mut runs = Vec::new();
         for stage in &self.definition.stages {
@@ -310,7 +307,12 @@ impl Case {
                     false => self.begin(stage, key, slot, step, desk),
                 };
                 match run {
-                    Ok(run) => runs.push(run),
+                    Ok(mut run) => {
+                        if held.is_some() {
+                            run.evidence["waiting_condition"] = json!(true);
+                        }
+                        runs.push(run);
+                    }
                     Err(reason) => plan.wait(place, reason, None),
                 }
             }

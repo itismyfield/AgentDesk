@@ -524,7 +524,7 @@ async fn release_hold(conn: &mut PgConnection, open: &mut Open, actor: &str) -> 
             {
                 return Ok(false);
             }
-            let question = waiting::question(conn, open.item.uid, condition, &why).await?;
+            let question = waiting::question(conn, open.item.uid, &why).await?;
             let mut case = open.case.clone();
             let Ok(id) = case.ask_next(question) else {
                 return Ok(false);

@@ -579,7 +579,7 @@ async fn returned(conn: &mut PgConnection, item: &Item, child: &Child) -> Result
     };
     let (definition, again): (Value, bool) = sqlx::query_as(
         "SELECT definition,
-             COALESCE($2 > (SELECT MAX(settled_at) FROM stage_runs WHERE item_uid = $3), false)
+             COALESCE($2 > (SELECT MAX(reserved_at) FROM stage_runs WHERE item_uid = $3), false)
          FROM project_pipeline_revisions WHERE id = $1",
     )
     .bind(item.pipeline_revision_id)
