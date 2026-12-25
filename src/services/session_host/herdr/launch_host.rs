@@ -21,7 +21,9 @@ use super::pane_probe::{
 use super::transport::{HerdrSocketConfig, HerdrSocketTransport};
 use super::wire::LineJsonFraming;
 use crate::db::dispatched_sessions::hosted_execution::ExpectedExecution;
-use crate::services::herdr_launch::unplaced::{ChannelPane, Residue, candidate_label};
+use crate::services::herdr_launch::unplaced::{
+    ChannelPane, Residue, candidate_label, marker_nonce,
+};
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, HerdrPlacement,
     launch_command_eligible, workspace_marker,
@@ -571,6 +573,55 @@ impl SocketHerdrLaunchHost {
         let (outcome, witness) = transport.call(&call);
         let read = contract::foreground_result(&call, outcome, pane_id);
         (read.map_err(|error| format!("{error:?}")), witness)
+    }
+
+    pub fn launch_may_run(
+        &self,
+        owns: impl Fn(&str) -> bool,
+        runs: impl Fn(&Path) -> bool,
+        no_server: impl Fn(&Path) -> bool,
+    ) -> bool {
+        self.endpoints.iter().any(|(endpoint, transport)| {
+            self.runs_launch(transport, &owns, &runs)
+                .unwrap_or_else(|_| !no_server(endpoint.socket_path()))
+        })
+    }
+
+    fn runs_launch(
+        &self,
+        transport: &HerdrSocketTransport,
+        owns: &impl Fn(&str) -> bool,
+        runs: &impl Fn(&Path) -> bool,
+    ) -> Result<bool, String> {
+        let witness = transport
+            .server_witness()
+            .map_err(|why| format!("{why:?}"))?;
+        let snapshot = residue::snapshot_on(transport, &witness, &self.next_id)?;
+        let marked = |label: &str| marker_nonce(label).map(str::to_owned);
+        for tab in snapshot.checked_tabs()? {
+            let mut workspaces = snapshot.workspaces.iter().flatten();
+            let workspace = workspaces.find(|held| held.workspace_id == tab.workspace_id);
+            let nonce = marked(&tab.label).or_else(|| {
+                let workspace = workspace?;
+                let token = workspace.launch_token().map(str::to_owned);
+                token.or_else(|| marked(&workspace.label))
+            });
+            let launched = nonce.is_some_and(|nonce| owns(&nonce));
+            let mut panes = snapshot.panes.iter().filter(|pane| {
+                launched && pane.workspace_id == tab.workspace_id && pane.tab_id == tab.tab_id
+            });
+            if panes.any(|pane| {
+                let reading = self.read_processes(transport, &pane.pane_id);
+                match pane_probe::occupant(reading, self.os.as_ref(), &witness) {
+                    pane_probe::PaneOccupant::LoneShell { .. } => false,
+                    pane_probe::PaneOccupant::Provider { context, .. } => runs(&context),
+                    pane_probe::PaneOccupant::Unreadable(_) => true,
+                }
+            }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Both policies authorize each mutation against the same server witness.
