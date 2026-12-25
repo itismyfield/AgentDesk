@@ -847,14 +847,21 @@ mod profile_filter_tests {
         let _rex = root.set_value("REX_SERVER", "ssh://fixture.invalid");
         let _secret = root.set_value("ENGINE_FIXTURE_TOKEN", "fixture-only-value");
         for (name, body) in [
-            ("hc", "test \"$*\" = ls && test \"$HC_SOCKET\" = /tmp/test-core.sock && test -z \"$ENGINE_FIXTURE_TOKEN\""),
+            (
+                "hc",
+                "test \"$*\" = ls && test \"$HC_SOCKET\" = /tmp/test-core.sock && test -z \"$ENGINE_FIXTURE_TOKEN\"",
+            ),
             (
                 "rex",
                 "test \"$*\" = '--autostart=false ls' && test -z \"$REX_SERVER\" && test -z \"$ENGINE_FIXTURE_TOKEN\" || exit 4; printf 'test server refused\\n' >&2; exit 3",
             ),
         ] {
             let path = root.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\nprintf . >> \"$0.calls\"\n{body}\n")).unwrap();
+            std::fs::write(
+                &path,
+                format!("#!/bin/sh\nprintf . >> \"$0.calls\"\n{body}\n"),
+            )
+            .unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
             use_core_binary_for_test(path.clone(), path);
         }
@@ -870,7 +877,10 @@ mod profile_filter_tests {
         );
         assert!(!rex.guidance.as_deref().unwrap().contains("install"));
         for engine in ["hc", "rex"] {
-            assert_eq!(std::fs::read_to_string(root.path().join(format!("{engine}.calls"))).unwrap(), ".");
+            assert_eq!(
+                std::fs::read_to_string(root.path().join(format!("{engine}.calls"))).unwrap(),
+                "."
+            );
         }
     }
 
