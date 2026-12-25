@@ -53,7 +53,9 @@ turn.
 1. `boot_catch_up` restores the stored queues, then reads the Discord history of each
    channel for messages that arrived while no process was listening
    (`src/services/discord/catch_up.rs`). Only a gateway whose tenure is settled may
-   read history.
+   read history. A channel or active thread is not read when the gateway's
+   `last_message_id` equals the id its last scan reached; a missing or different id,
+   or an owed retry, is read. `boot catch-up channel scans` logs both counts.
 2. `kickoff_idle_queues` starts channels that have queued input and no turn.
 3. `complete_active_reconcile` opens intake.
 4. `recover_pending` delivers what recorded agy turns still owe.

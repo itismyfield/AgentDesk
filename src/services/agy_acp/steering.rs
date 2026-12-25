@@ -174,6 +174,7 @@ mod recorded {
             },
             true,
             usage,
+            None,
         )
         .await?;
         sqlx::query(

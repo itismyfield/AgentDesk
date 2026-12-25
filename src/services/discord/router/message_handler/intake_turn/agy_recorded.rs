@@ -1377,6 +1377,32 @@ mod tests {
                 .await
                 .unwrap()
             );
+        } else if restart {
+            use crate::services::discord::outbound::o_writer_io::agy::recovery;
+            shared
+                .restart
+                .reconcile_done
+                .store(false, Ordering::Release);
+            let adopted = recovery::adopt_restarted_turns(&shared).await;
+            assert_eq!(adopted, [channel.get()]);
+            let connect = std::future::ready(Some(sink.clone()));
+            recovery::recover_channels(&shared, Some(channel.get()), connect).await;
+            assert!(!shared.restart.reconcile_done.load(Ordering::Acquire));
+            assert!(
+                sink.0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|text| text.contains("answer")),
+                "an adopted turn waited for the channel sweep"
+            );
+            assert!(
+                !shared
+                    .has_active_recorded_mailbox(channel.get())
+                    .await
+                    .unwrap()
+            );
+            shared.restart.reconcile_done.store(true, Ordering::Release);
         } else {
             recover().await;
         }

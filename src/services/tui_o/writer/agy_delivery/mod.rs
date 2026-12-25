@@ -11,7 +11,7 @@ pub(crate) mod plan;
 mod translate;
 
 #[cfg(unix)]
-pub use live::{LiveReplay, LiveTransport};
+pub use live::{LatePort, LiveReplay, LiveTransport};
 
 #[cfg(unix)]
 mod producer;
