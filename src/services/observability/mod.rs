@@ -27,12 +27,14 @@ pub use emit::{
     InvariantSeverity, emit_agent_quality_event, emit_intake_latency_spans, emit_relay_delete,
     emit_relay_delete_result, emit_turn_cancelled, emit_turn_finished_with_dispatch_kind,
     record_cluster_event, record_invariant_check, record_invariant_check_with_severity,
+    show_recorded_quality_event,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use relay_signal_alert::idle_cleanup_preserved_count;
 pub use relay_signal_alert::{
     record_idle_cleanup_preserved, report_relay_signal_threshold_crossings_pg,
 };
+pub use worker::record_agent_quality_event;
 
 pub fn record_campaign_node_limit_near(campaign_id: &str, node_count: usize) {
     use crate::db::campaigns::{MAX_CAMPAIGN_NODES, NODE_WARN_THRESHOLD};

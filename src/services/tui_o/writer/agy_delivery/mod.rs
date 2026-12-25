@@ -142,7 +142,7 @@ pub trait Transport {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
-    SettleSession(Option<uuid::Uuid>),
+    SettleSession(Option<uuid::Uuid>, Option<crate::db::turns::TurnTokenUsage>),
     ReleaseLease,
 }
 
@@ -417,7 +417,10 @@ impl<'a> Replay<'a> {
                                 .await?;
                         }
                         projection
-                            .apply(lease, Effect::SettleSession(execution))
+                            .apply(
+                                lease,
+                                Effect::SettleSession(execution, plan.stamp().recorded.usage),
+                            )
                             .await
                     },
                     Stage::Release,
