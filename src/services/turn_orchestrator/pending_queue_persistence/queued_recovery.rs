@@ -76,11 +76,6 @@ pub fn load_pending_queues_checked(
                 continue;
             }
         };
-        if let Some(override_id) = items.iter().find_map(|item| item.override_channel_id) {
-            recovery
-                .overrides
-                .insert(channel, ChannelId::new(override_id));
-        }
         let interventions =
             pending_queue_items_to_interventions(items, reference_wall_time, reference_instant);
         if !interventions.is_empty() {

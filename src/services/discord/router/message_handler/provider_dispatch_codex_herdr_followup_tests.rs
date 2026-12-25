@@ -605,7 +605,7 @@ fn tool_policy_change_preserves_a_required_continuation_and_leaves_older_resumes
                 panic!("missing bound pane")
             };
             let channel = ChannelId::new(CHANNEL);
-            let persistence = shared.queue_persistence_context(&shared.provider, channel);
+            let persistence = shared.queue_persistence_context(&shared.provider);
             fx.rt.block_on(async {
                 shared
                     .mailbox(channel)

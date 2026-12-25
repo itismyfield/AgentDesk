@@ -11,20 +11,18 @@ use tokio::time::{Instant, timeout_at};
 
 use super::super::mailbox::{MailboxHealthSnapshot, PersistedQueues, queue_holds_input};
 use super::super::redaction;
-use super::super::relay_snapshot::{
-    RelayHealthBuildInput, RelayThreadProofSnapshot, build_relay_health_snapshot,
-};
-use super::super::session_enrichment::{self, SessionEnrichment};
+use super::super::relay_snapshot::{RelayHealthBuildInput, build_relay_health_snapshot};
+use super::super::session_enrichment::SessionEnrichment;
 use super::super::transcript_binding_stall as binding_stall;
 use super::super::{HealthRegistry, ProviderEntry};
 use super::{
     DiscordHealthSnapshot, HealthStatus, relay_active_turn, trace_relay_health_classification,
 };
+use crate::services::discord;
 use crate::services::discord::mailbox_probe::RunningTurns;
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::hold_once;
 use crate::services::discord::relay_health::FrontierProvenanceReport;
-use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::persisted_holds_input;
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
@@ -141,7 +139,6 @@ pub(super) struct ChannelPass<'a> {
 /// The snapshot-wide values the channel pass adds to.
 pub(super) struct Sinks<'a> {
     pub(super) mailbox_entries: &'a mut Vec<MailboxHealthSnapshot>,
-    pub(super) read_failures: &'a mut Vec<MailboxReadFailure>,
     pub(super) persisted_queues: &'a mut PersistedQueues,
 }
 
@@ -157,7 +154,6 @@ pub(super) async fn channel_entries<'s>(
     } = pass;
     let Sinks {
         mailbox_entries,
-        read_failures,
         persisted_queues,
     } = sinks;
     let held = persisted_holds_input(&entry.shared.provider, &entry.shared.token_hash);
@@ -171,29 +167,10 @@ pub(super) async fn channel_entries<'s>(
         .zip(sessions)
         .map(|((channel, snapshot), session)| (*channel, snapshot, session))
         .collect();
-    let second = join_all(loaded.iter().map(|(channel, snapshot, session)| {
-        relay_thread_proof_for_channel(
-            &entry.shared,
-            *channel,
-            snapshot.cancel_token.is_some() || session.attached,
-            Some(deadline),
-        )
-    }))
-    .await;
-    for ((channel, snapshot, session), (relay_thread_proof, failure)) in
-        loaded.into_iter().zip(second)
-    {
-        if failure.is_some() {
-            read_failures.push(MailboxReadFailure::new(
-                &entry.name,
-                channel,
-                "thread_proof",
-            ));
-        }
+    for (channel, snapshot, session) in loaded {
         let mailbox_has_cancel_token = snapshot.cancel_token.is_some();
         let mailbox_active_user_msg_id =
             redaction::visible_serenity_message_id(snapshot.active_user_message_id);
-        let counterpart_channel_id = relay_thread_proof.counterpart_channel_id(channel.get());
         let mut relay_health = channel_relay_health(
             &entry.name,
             channel,
@@ -208,16 +185,10 @@ pub(super) async fn channel_entries<'s>(
                 )
             }),
             (session.tmux_session.clone(), None),
-            relay_thread_proof,
         );
         let frontier_provenance = FrontierProvenanceReport {
             coord_observation: session.coord_observation,
-            counterpart_coord_observation: counterpart_channel_id.map(|counterpart| {
-                session_enrichment::observe_coord_frontier(
-                    &entry.shared,
-                    ChannelId::new(counterpart),
-                )
-            }),
+            counterpart_coord_observation: None,
         };
         let can_be_desynced = session.desynced;
         if can_be_desynced
@@ -266,7 +237,6 @@ pub(super) fn channel_relay_health(
     session: &SessionEnrichment,
     queue_parked: bool,
     host: (Option<String>, Option<bool>),
-    relay_thread_proof: RelayThreadProofSnapshot,
 ) -> crate::services::discord::relay_health::RelayHealthSnapshot {
     build_relay_health_snapshot(RelayHealthBuildInput {
         provider: provider_name.to_string(),
@@ -292,74 +262,10 @@ pub(super) fn channel_relay_health(
         last_capture_offset: session.last_capture_offset,
         unread_bytes: session.unread_bytes,
         desynced: session.desynced,
-        thread_proof: relay_thread_proof,
         active_turn: relay_active_turn(snapshot),
         last_outbound_activity_ms: (session.last_relay_ts_ms > 0)
             .then_some(session.last_relay_ts_ms),
     })
-}
-
-/// A fresh read of `channel`'s actor ending by `deadline`; a channel with no actor reads idle.
-async fn read_by(
-    shared: &SharedData,
-    channel: ChannelId,
-    deadline: Instant,
-) -> Result<ChannelMailboxSnapshot, MailboxObservationFailure> {
-    let Some(handle) = shared.mailbox_peek(channel) else {
-        return Ok(ChannelMailboxSnapshot::no_actor(channel));
-    };
-    timeout_at(deadline, handle.try_snapshot())
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .ok_or(MailboxObservationFailure::Unreachable)
-}
-
-/// The channel's parent/thread proof. With a `deadline` the thread read ends by it, and an
-/// unanswered read is returned instead of marking the proof stale.
-pub(super) async fn relay_thread_proof_for_channel(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    current_channel_has_live_evidence: bool,
-    deadline: Option<Instant>,
-) -> (RelayThreadProofSnapshot, Option<MailboxObservationFailure>) {
-    use crate::services::session_host::thread_host::{Execution, current_execution_cached};
-
-    let (thread_channel_id, parent_channel_id) = super::thread_pair(shared, channel_id);
-
-    let mut unanswered = None;
-    let child_has_live_evidence = match thread_channel_id {
-        Some(thread_id) => {
-            let thread_channel = ChannelId::new(thread_id);
-            let thread_mailbox = match deadline {
-                Some(deadline) => read_by(shared, thread_channel, deadline).await,
-                None => Ok(discord::mailbox_snapshot(shared, thread_channel).await),
-            };
-            match thread_mailbox {
-                Ok(thread_mailbox) => {
-                    thread_mailbox.cancel_token.is_some()
-                        || matches!(
-                            current_execution_cached(thread_channel.get()),
-                            Execution::Hosted(_)
-                        )
-                }
-                // An unanswered read proves nothing either way, so it cannot make the proof stale.
-                Err(failure) => {
-                    unanswered = Some(failure);
-                    true
-                }
-            }
-        }
-        None => false,
-    };
-
-    let proof = RelayThreadProofSnapshot {
-        parent_channel_id,
-        thread_channel_id,
-        stale_thread_proof: thread_channel_id.is_some_and(|_| !child_has_live_evidence)
-            || parent_channel_id.is_some_and(|_| !current_channel_has_live_evidence),
-    };
-    (proof, unanswered)
 }
 
 #[cfg(all(test, unix))]

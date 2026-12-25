@@ -270,15 +270,12 @@ async fn watcher_state_snapshot_for_shared(
         session.tmux_session.as_deref(),
         mailbox_cancel_tmux_session.as_deref(),
     );
-    let (thread, parent) = thread_pair(&shared, channel);
-    let has_thread_proof = thread.is_some() || parent.is_some();
     if !session.attached
         && matches!(
             session.coord_observation,
             super::super::relay_health::CoordFrontierObservation::Absent
         )
         && !mailbox_engaged
-        && !has_thread_proof
     {
         return None;
     }
@@ -286,13 +283,6 @@ async fn watcher_state_snapshot_for_shared(
     let tmux_session_alive =
         SessionEnrichment::probe_tmux_session_alive(authoritative_tmux_session.as_deref()).await;
     let desynced = session.desynced;
-    let (relay_thread_proof, _) = health_observation::relay_thread_proof_for_channel(
-        &shared,
-        channel,
-        mailbox_has_cancel_token || session.attached,
-        None,
-    )
-    .await;
     let relay_health = health_observation::channel_relay_health(
         provider_name,
         channel,
@@ -307,7 +297,6 @@ async fn watcher_state_snapshot_for_shared(
             )
         }),
         (authoritative_tmux_session.clone(), tmux_session_alive),
-        relay_thread_proof,
     );
     let relay_stall_state = transcript_binding_stall::classify_relay_stall(&relay_health);
     trace_relay_health_classification(&relay_health, relay_stall_state);
@@ -351,21 +340,6 @@ async fn watcher_state_snapshot_for_shared(
         relay_stall_state,
         relay_health,
     })
-}
-
-/// The channel's paired thread and parent as `dispatch.thread_parents` records them.
-fn thread_pair(shared: &SharedData, channel_id: ChannelId) -> (Option<u64>, Option<u64>) {
-    let thread_channel_id = shared
-        .dispatch
-        .thread_parents
-        .get(&channel_id)
-        .map(|entry| entry.value().get());
-    let parent_channel_id = shared
-        .dispatch
-        .thread_parents
-        .iter()
-        .find_map(|entry| (*entry.value() == channel_id).then_some(entry.key().get()));
-    (thread_channel_id, parent_channel_id)
 }
 
 /// Build the detailed health check snapshot for authenticated/local diagnostics.
@@ -424,7 +398,6 @@ async fn build_health_snapshot_inner(
                 provider_probe.mailbox_snapshots.iter(),
                 health_observation::Sinks {
                     mailbox_entries: &mut mailbox_entries,
-                    read_failures: &mut read_failures,
                     persisted_queues: &mut persisted_queues,
                 },
             )

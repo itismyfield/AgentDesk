@@ -1,7 +1,9 @@
 use super::session_override_cluster_characterization_tests::test_rt as runtime;
 use super::*;
 use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard};
-use crate::services::discord::{SharedData, make_shared_data_for_tests};
+use crate::services::discord::{
+    SharedData, make_shared_data_for_tests, settings::direct_role_binding,
+};
 use std::path::Path;
 
 const TOKEN: &str = "effort-fixture-token";
@@ -508,29 +510,15 @@ fn effort_rechecks_the_role_after_waiting_for_settings() {
     fixture(|shared, channel, _| {
         let _herdr = on_herdr(channel);
         runtime().block_on(async {
-            let org = crate::services::discord::runtime_store::org_schema_path_for_root(
-                &crate::config::runtime_root().unwrap(),
+            codex_channel(channel, ASTRA, "ultra");
+            let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+            assert_eq!(
+                resolve_role_binding(&SettingsChannel::of(channel, None))
+                    .unwrap()
+                    .model
+                    .as_deref(),
+                Some(ASTRA)
             );
-            std::fs::create_dir_all(org.parent().unwrap()).unwrap();
-            std::fs::write(
-                &org,
-                serde_yaml::to_string(&serde_json::json!({
-                    "version":1,
-                    "agents":{
-                        "astra":{"display_name":"Astra","provider":"codex","model":ASTRA},
-                        "luna":{"display_name":"Luna","provider":"codex","model":LUNA}
-                    },
-                    "channels":{"by_id":{
-                        "8109102":{"agent":"astra"},"8109103":{"agent":"luna"}
-                    }}
-                }))
-                .unwrap(),
-            )
-            .unwrap();
-            shared
-                .dispatch
-                .role_overrides
-                .insert(channel, serenity::ChannelId::new(8109102));
             let lock = shared.settings.write().await;
             let change =
                 update_channel_effort(shared, TOKEN, channel, &ProviderKind::Codex, "ultra");
@@ -540,10 +528,23 @@ fn effort_rechecks_the_role_after_waiting_for_settings() {
             })
             .await;
             assert!(pending, "the settings writer must be waiting for its lock");
-            shared
-                .dispatch
-                .role_overrides
-                .insert(channel, serenity::ChannelId::new(8109103));
+            codex_channel(channel, LUNA, "low");
+            let reload =
+                crate::config_live_reload::reload_from_path(&crate::config::resolved_config_path());
+            assert!(
+                matches!(
+                    reload,
+                    crate::config_live_reload::ReloadOutcome::Applied { .. }
+                ),
+                "{reload:?}"
+            );
+            assert_eq!(
+                resolve_role_binding(&SettingsChannel::of(channel, None))
+                    .unwrap()
+                    .model
+                    .as_deref(),
+                Some(LUNA)
+            );
             drop(lock);
             assert!(
                 change.await.is_err(),

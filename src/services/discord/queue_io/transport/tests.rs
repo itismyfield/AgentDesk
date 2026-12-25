@@ -287,7 +287,7 @@ async fn rest_queue_rejected_by_changed_policy_keeps_durable_head_and_lease_free
     assert_eq!(snapshot.intervention_queue.len(), 1);
     assert_eq!(snapshot.intervention_queue[0].message_id.get(), 42011);
     assert!(snapshot.pending_user_dispatch.is_none());
-    let (restored, _) = load_pending_queues(&provider, &shared.token_hash);
+    let restored = load_pending_queues(&provider, &shared.token_hash);
     assert_eq!(restored[&channel].len(), 1);
     assert_eq!(restored[&channel][0].message_id.get(), 42011);
     server.abort();
