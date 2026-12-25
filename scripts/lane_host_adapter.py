@@ -8,9 +8,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
+import signal
 import subprocess
 import stat
 import sys
+import tempfile
 import uuid
 from datetime import datetime, timezone
 from lane_accounts import _id, _instant, _number
@@ -21,6 +24,7 @@ FIELDS = (
     "id", "kind", "enabled", "relogin", "work", "weekly_pct", "session_pct",
     "weekly_reset_at", "session_reset_at", "work_weekly_cap", "work_session_cap",
 )
+SEAT_S = 8
 
 
 def absolute(value):
@@ -72,12 +76,51 @@ def require_engine(args, provider):
         raise ValueError("missing registered Codex launcher")
 
 
-def snapshot(args, provider):
+def ask_seat(command):
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as said:
+        try:
+            child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=said,
+                                     stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError as error:
+            return False, f"seat command did not start: {error.strerror}"
+        try:
+            code = child.wait(timeout=SEAT_S)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
+            return False, f"seat command gave no answer in {SEAT_S}s"
+        said.seek(0)
+        lines = said.read(65536).split("\n")
+    spoken = [line.strip() for line in lines if line.strip()]
+    return code == 0, spoken[-1][:256] if spoken else f"seat command exited {code}"
+
+
+def supply_capacity(args, call):
+    names = {"provider": call["provider"], "role": args.role or get_role(call), "host": args.machine}
+    command = [part.format(**names) for part in shlex.split(args.seat_cmd)]
+    absolute(command[0])
+    available, reason = ask_seat(command)
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        source = load(args.snapshot_file)
+    except FileNotFoundError:
+        source = {"available": True}
+    if "accounts" not in source:
+        source["observed_at"] = now
+    source["capacity"] = {"available": available, "observed_at": now, "reason": reason}
+    save(args.snapshot_file, source)
+    return available
+
+
+def snapshot(args, call):
+    provider = call["provider"]
     if provider not in ("claude", "codex"):
         raise ValueError("unregistered provider")
     require_engine(args, provider)
     if not args.snapshot_file:
         raise ValueError("missing registered host snapshot")
+    if args.seat_cmd and not supply_capacity(args, call):
+        return {"host": args.machine, "available": False, "accounts": []}
     source = load(args.snapshot_file)
     observed = _instant(source.get("observed_at"))
     now = datetime.now(timezone.utc)
@@ -512,6 +555,7 @@ def main():
     for key in ("engine", "codex-bin", "host-helper", "snapshot-file", "clone-root", "workspace-root", "artifact-cli"):
         p.add_argument("--" + key, type=absolute)
     p.add_argument("--artifact-agent")
+    p.add_argument("--seat-cmd")
     p.add_argument("--repo-host", default="github.com")
     p.add_argument("action", choices=("snapshot", "start", "resume", "ask", "inspect"))
     for key in ("host", "provider", "session", "account", "model", "effort", "role"):
@@ -525,7 +569,7 @@ def main():
             call = json.load(sys.stdin)
             if call["host"] != args.machine or call["provider"] not in ("claude", "codex"):
                 raise ValueError("unregistered host or provider")
-            print(json.dumps(resume_snapshot(args, call, snapshot(args, call["provider"]))))
+            print(json.dumps(resume_snapshot(args, call, snapshot(args, call))))
             return 0
         if args.action == "inspect":
             return inspect(args)

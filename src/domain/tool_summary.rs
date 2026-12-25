@@ -30,7 +30,7 @@ pub fn class(name: &str) -> String {
         "glob" | "find_files" => "Glob",
         "task" | "agent" | "spawn_agent" | "collaboration.spawn_agent" => "Task",
         "webfetch" | "web_fetch" => "WebFetch",
-        "websearch" | "web_search" => "WebSearch",
+        "websearch" | "web_search" | "search_web" => "WebSearch",
         _ => {
             if name.is_empty()
                 || !name
@@ -566,7 +566,7 @@ fn text_masked(masked: &str, limit: usize) -> Option<String> {
     Some(output)
 }
 
-fn shell_comment_split(raw: &str) -> Option<(&str, &str)> {
+pub(crate) fn shell_comment_split(raw: &str) -> Option<(&str, &str)> {
     let (line, body) = raw.split_once('\n')?;
     let comment = line.trim_start().strip_prefix('#')?;
     let body = body.trim_start();
