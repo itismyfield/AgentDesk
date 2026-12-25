@@ -4,7 +4,7 @@ Off (the default) returns DISABLED before any lock, directory or state IO. Under
 reserves budget, executes runnable occurrences through the configured driver with the inherited
 lease FD, settles budget and advances the cursor once. A crashed run keeps its reservation, does
 not advance the cursor and is marked ABANDONED by the next lock holder.
-An Antigravity cell config (`cell`) runs only E-66 against its rolling request budget; a driver that
+An Antigravity cell (`cell`) runs only E-66 against its rolling request budget; a driver that
 sent nothing because the cell was busy or deploying keeps the same due for the next tick.
 """
 
@@ -20,27 +20,16 @@ import uuid
 from . import budget, channel_lock, inbox, plan, publication, summary
 from .store import read_json, write_json
 from .usage import BUDGET_BASIS, budget_tokens
-from ..agy_cell import is_startup_reason
 from ..tui_relay import preflight_evidence
 
 RESULTS = {"PASS", "FAIL", "UNEVALUABLE"}
-AGY_DEFERRALS = {"DEFERRED_BUSY", "DEFERRED_DEPLOY", "SKIPPED_BUILD"}
+AGY_DEFERRALS = {"DEFERRED_BUSY", "DEFERRED_DEPLOY"}
 
 
 def load_config(path):
-    return resolve_config(path, read_json(path, {"enabled": False}))
-
-
-def resolve_config(path, config):
+    config = read_json(path, {"enabled": False})
     if not isinstance(config, dict):
         raise ValueError("runner config must be a JSON object")
-    if isinstance(config.get("runner"), dict):
-        # The agy cell file: its switch governs the runner, whose state sits under the cell's own state.
-        state, lock = config.get("state_dir"), config.get("deploy_lock")
-        config = {"state_dir": f"{state}/runner" if isinstance(state, (str, Path)) else None,
-                  "driver": ["python3", "-E", "-s", "-m", "scripts.e2e.agy_cell.driver", "run", "--config", str(path)],
-                  **config["runner"], "release_host": {"deploy_lock": lock, **config["runner"].get("release_host", {})},
-                  "enabled": config.get("enabled"), "agy_cell_config": str(path)}
     return config
 
 
@@ -264,7 +253,9 @@ def _execute_agy(lease, config, record, row, remaining):
     proc, report = _drive(lease, config, record, row, remaining)
     elapsed, status, sent = round(time.monotonic() - started, 3), report.get("status"), report.get("transmissions")
     sent = sent if type(sent) is int and sent >= 0 else None
+    answers = report.get("answers") if sent else 0
     row.update(driver_rc=proc.returncode, elapsed_s=elapsed, transmissions=sent, native_turns=None, tokens=None,
+               answers=answers if type(answers) is int and answers >= 0 else 0,
                usage={field: None for field in summary.USAGE})
     if status in AGY_DEFERRALS and sent == 0:
         row.update(status=status, reason=report.get("reason") or status, request_time={"requests": 0, "time_s": elapsed})
@@ -287,16 +278,14 @@ def _execute_agy(lease, config, record, row, remaining):
     row.update(functional_status=functional, real_provider_contacted=bool(sent), timeout=elapsed >= remaining["time_s"],
                request_time={"requests": 0 if sent == 0 else 1, "time_s": elapsed},
                status="FAIL" if functional == "FAIL" else "UNEVALUABLE")
-    if status == "FAIL" and sent == 0 and is_startup_reason(report.get("reason")):
-        row.setdefault("reason", report["reason"])
-    row.setdefault("reason", "USAGE_UNKNOWN" if functional == "PASS" else f"FUNCTIONAL_{functional}")
+    observed = report.get("reason")
+    row["reason"] = ("USAGE_UNKNOWN" if functional == "PASS" else observed[:200] if isinstance(observed, str) and observed
+                     else row.get("reason") or f"FUNCTIONAL_{functional}")
 
 
 def _finish_agy(lease, state, config, record, row, amounts):
     _execute_agy(lease, config, record, row, dict(amounts["agy"]))
     deferred = row["status"] in AGY_DEFERRALS
-    # The run's identity is the test instance the driver admitted, not the release server.
-    record.update({key: row.get(key) for key in summary.IDENTITY if key != "head"})
     record.update(result=row["status"] if deferred else _verdict([row]), completed_at=time.time(),
                   measured={"agy": row["request_time"]}, usage={"agy": row["usage"]}, usage_complete=False)
     if not deferred:

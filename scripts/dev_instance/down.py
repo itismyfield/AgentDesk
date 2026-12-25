@@ -11,8 +11,8 @@ import uuid
 
 from . import discord_rest, host, keeper, lifecycle, resources
 from .files import (
-    AGY_CLI_LOG_LINK, InstanceError, _open_dir, agy_cli_log_link, codex_arg0_link, codex_arg0_path,
-    credential_alias, instance_root, read_regular_text, recorded_relay_socket,
+    InstanceError, _open_dir, codex_arg0_link, codex_arg0_path,
+    credential_alias, instance_root, read_regular_text,
 )
 from .lease import LeaseBusy, acquire, seat_file
 from .manifest import validate
@@ -37,7 +37,6 @@ def _scan(descriptor, sockets=None, prefix=(), root=None):
             raise InstanceError("cleanup entry has a foreign owner")
         token = (metadata.st_dev, metadata.st_ino)
         if (credential_alias(root, relative, descriptor, metadata)
-                or agy_cli_log_link(relative, descriptor, metadata)
                 or codex_arg0_link(root, relative, descriptor, metadata)):
             result[relative] = (token, "alias")
         elif stat.S_ISDIR(metadata.st_mode):
@@ -53,8 +52,6 @@ def _scan(descriptor, sockets=None, prefix=(), root=None):
             result[relative] = (token, "regular")
         elif stat.S_ISSOCK(metadata.st_mode) and (sockets or {}).get(relative) == token:
             result[relative] = (token, "owned_socket")
-        elif stat.S_ISSOCK(metadata.st_mode) and recorded_relay_socket(root, relative, descriptor, metadata):
-            result[relative] = (token, "socket")
         else:
             raise InstanceError("cleanup refuses links and unowned special entries")
     return result
@@ -66,8 +63,6 @@ def _inode(metadata):
 
 def _erase(descriptor, entries, prefix=(), root=None):
     names = os.listdir(descriptor)
-    if prefix == AGY_CLI_LOG_LINK[:-1]:
-        names.sort(key=lambda name: name != AGY_CLI_LOG_LINK[-1])
     for name in names:
         relative = prefix + (name,)
         metadata = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
@@ -76,7 +71,7 @@ def _erase(descriptor, entries, prefix=(), root=None):
             raise InstanceError("cleanup tree changed before deletion")
         if kind == "alias":
             # Scan approves the target; erasure only rechecks the witnessed link itself.
-            if ((relative not in (('config', 'credential'), AGY_CLI_LOG_LINK) and not codex_arg0_path(relative))
+            if ((relative != ('config', 'credential') and not codex_arg0_path(relative))
                     or not stat.S_ISLNK(metadata.st_mode)
                     or metadata.st_uid != os.geteuid() or metadata.st_nlink != 1):
                 raise InstanceError("approved cleanup alias changed")
@@ -91,10 +86,6 @@ def _erase(descriptor, entries, prefix=(), root=None):
                 os.close(child)
             os.rmdir(name, dir_fd=descriptor)
         elif kind == "regular" and stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
-            os.unlink(name, dir_fd=descriptor)
-        elif (kind == "socket" and stat.S_ISSOCK(metadata.st_mode)
-                and metadata.st_uid == os.geteuid()
-                and stat.S_IMODE(metadata.st_mode) == 0o600 and metadata.st_nlink == 1):
             os.unlink(name, dir_fd=descriptor)
         elif (kind == "owned_socket" and stat.S_ISSOCK(metadata.st_mode)
                 and metadata.st_uid == os.geteuid()
