@@ -88,15 +88,17 @@ pub fn send(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Ou
                         return None;
                     }
                     let current = || current() && ready();
-                    Some(outcome(run_plan(
-                        &InputTarget::Herdr(pane.clone()),
-                        &CurrentPane {
-                            pane,
-                            current: &current,
-                        },
-                        &TuiInputAction::command(COMMAND),
-                        None,
-                    )))
+                    Some(outcome(readiness::compacting(logical, || {
+                        run_plan(
+                            &InputTarget::Herdr(pane.clone()),
+                            &CurrentPane {
+                                pane,
+                                current: &current,
+                            },
+                            &TuiInputAction::command(COMMAND),
+                            None,
+                        )
+                    })))
                 })
         {
             return result;

@@ -967,13 +967,42 @@ fn herdr_settings_on_a_bound_channel_whose_pane_is_gone_run_from_the_next_messag
     });
 }
 
+fn bound_prompt(
+    pool: &sqlx::PgPool,
+    record: &HostedExecution,
+    transcript: std::path::PathBuf,
+    prompt: &'static str,
+) -> Result<(), String> {
+    use crate::services::claude::herdr_turn::{HerdrTurn, owned_prompt_for_tests};
+    use crate::services::claude_tui::owner_input::{self, Lineage};
+    let _launch = owner_input::install_launch(Box::new(move |_, _, _, _, send| {
+        send(prompt.into()).map_err(|e| e.into_legacy())
+    }));
+    let turn = HerdrTurn {
+        pool,
+        owner: record.owner.clone(),
+        channel_id: CHANNEL,
+        endpoint: configured_endpoint(),
+        row: None,
+        prompt,
+        working_dir: "/work",
+        session_id: Some(native()),
+        force_fresh: false,
+        system_prompt: None,
+        model: None,
+        effort: None,
+        fast_mode: None,
+        hook_endpoint: None,
+        cancel: None,
+    };
+    owned_prompt_for_tests(&turn, record, (native(), transcript), Lineage::Existing)
+}
+
 #[test]
 fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
     let _settings = SettingsFixture::new(false);
     let rig = HerdrRig::start();
     runtime(&rig).block_on(async {
-        use crate::services::claude::herdr_turn::{HerdrTurn, owned_prompt_for_tests};
-        use crate::services::claude_tui::owner_input::{self, Lineage};
         use crate::services::session_host::herdr_socket_rig_tests::HerdrRequest;
         let fx = Fixture::new(&rig).await;
         crate::services::claude_tui::readiness::test_support::pre_source(
@@ -1013,36 +1042,13 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
         let pool = fx.shared.pg_pool.as_ref().unwrap().clone();
         let prompt = "normal first prompt";
         let normal = tokio::task::spawn_blocking(move || {
-            let _launch = owner_input::install_launch(Box::new(move |_, _, _, _, send| {
-                send(prompt.into()).map_err(|e| e.into_legacy())
-            }));
-            let turn = HerdrTurn {
-                pool: &pool,
-                owner: record.owner.clone(),
-                channel_id: CHANNEL,
-                endpoint: configured_endpoint(),
-                row: None,
-                prompt,
-                working_dir: "/work",
-                session_id: Some(native()),
-                force_fresh: false,
-                system_prompt: None,
-                model: None,
-                effort: None,
-                fast_mode: None,
-                hook_endpoint: None,
-                cancel: None,
-            };
-            owned_prompt_for_tests(
-                &turn,
+            bound_prompt(
+                &pool,
                 &record,
-                (
-                    native(),
-                    crate::config::runtime_root()
-                        .unwrap()
-                        .join("not-created.jsonl"),
-                ),
-                Lineage::Existing,
+                crate::config::runtime_root()
+                    .unwrap()
+                    .join("not-created.jsonl"),
+                prompt,
             )
         });
         await_within(
@@ -1106,11 +1112,23 @@ fn setting_wait_keeps_input_after_compact_effort_and_fast_pg() {
                     std::fs::write(&record, status.to_string()).unwrap();
                 }
             });
+            let source = fx.source_root.path().join(format!("{}.jsonl", native()));
+            let asked = json!({"type":"user","sessionId":native(),"message":{"role":"user","content":"hello"}});
+            let ended = json!({"type":"system","subtype":"turn_duration","sessionId":native()});
+            let settled = format!("{asked}\n{ended}\n");
+            std::fs::write(&source, &settled).unwrap();
             let compact = compact::notice(&fx.shared, &provider, channel, &fx.logical).await;
             assert!(compact.contains("에 전달했습니다"), "{compact}");
-            let source = fx.source_root.path().join(format!("{}.jsonl", native()));
-            let busy = json!({"type":"user","sessionId":native(),"message":{"role":"user","content":"/compact"}});
-            std::fs::write(&source, format!("{busy}\n")).unwrap();
+            let early = short_wait(fx.command_level("medium")).await;
+            let (bound, pool) = (fx.bound.clone(), fx.shared.pg_pool.clone().unwrap());
+            let unmarked = source.clone();
+            let text = tokio::task::spawn_blocking(move || {
+                bound_prompt(&pool, &bound, unmarked, "before compact mark")
+            });
+            let text = await_within(text, WAIT_CAP).await.unwrap();
+            assert_eq!(*order.lock().unwrap(), ["/compact"], "{early} / {text:?}");
+            assert!(early.contains("앞 작업이 아직 끝나지 않아"), "{early}");
+            assert!(text.is_err());
             let seen = Arc::new(tokio::sync::Notify::new());
             let signal = seen.clone();
             rig.on_reply(move |call| {
@@ -1142,8 +1160,10 @@ fn setting_wait_keeps_input_after_compact_effort_and_fast_pg() {
                 owner_wake(&fx.shared, channel);
                 let free = fx.shared.session_transition_locks.acquire(channel).await.unwrap();
                 assert_eq!(*order.lock().unwrap(), ["/compact"]);
-                let end = json!({"type":"system","subtype":"turn_duration","sessionId":native()});
-                std::fs::write(&source, format!("{busy}\n{end}\n")).unwrap();
+                let compacted = include_str!(
+                    "../../../../../tests/fixtures/claude_compact/local-command-2.1.333.jsonl"
+                );
+                std::fs::write(&source, format!("{settled}{compacted}")).unwrap();
                 drop(free);
                 await_within(delivered, WAIT_CAP).await.unwrap();
             };

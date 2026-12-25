@@ -92,6 +92,7 @@ transient row read failures, restart-gate holds, receipt persistence across rest
 | 시작 전 판정 | 원문과 다음 동작 |
 |---|---|
 | 앞 설정 명령이 진행 중 | 대기열에 두고 이 채널의 명령이 끝나면 다시 본다. |
+| `/compact`를 보냈고 끝난 기록이 아직 없음 | 첫 키 전에 멈추고 대기열에 둔다. 압축 결과 기록이나 새 턴의 종료가 나오면 다시 본다. |
 | `FirstInputHold`, `DeadBound::Retry`, `DeadBound::Reobserve` | 시작 권한만 반납한다. 전환 잠금 해제, 재연결, 턴 종료와 기존 큐 재관측이 다시 판단할 기회를 준다. |
 | 실행 준비 또는 복구 성공 | 같은 입력을 한 번 시작한다. |
 | `DeadBound::Refused` | 미전송으로 끝내고 사유를 안내한다. |
