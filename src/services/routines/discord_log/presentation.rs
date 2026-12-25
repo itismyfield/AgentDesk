@@ -1,4 +1,4 @@
-use super::super::store::ROUTINE_HISTORY_GUIDANCE;
+use super::super::store::{PAUSE_REASON_FAILURE, ROUTINE_HISTORY_GUIDANCE};
 use super::*;
 
 const RUN_ATTENTION_REASON: &str = "routine_run_attention";
@@ -59,9 +59,12 @@ impl RoutineDiscordLogger {
         if attention == AttentionTarget::None {
             return Ok(false);
         }
+        let thread = attention == AttentionTarget::Thread;
+        let failure_paused = routine.status == "paused"
+            && (thread || routine.pause_reason.as_deref() == Some(PAUSE_REASON_FAILURE));
         let summary = match status.as_str() {
-            "failed" if routine.status == "paused" => "실행 실패 · 일시정지됨",
-            "failed" if attention == AttentionTarget::Thread => "실행 실패 · 점검이 필요합니다",
+            "failed" if failure_paused => "실행 실패 · 일시정지됨",
+            "failed" if thread => "실행 실패 · 점검이 필요합니다",
             "paused" => "일시정지됨 · 실행 이력을 확인해 주세요",
             _ => return Ok(false),
         };
