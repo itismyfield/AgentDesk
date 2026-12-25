@@ -242,16 +242,27 @@ impl SupervisedWorkerRegistry {
                 }
             }
             ServerWorkerId::RemoteAgentMailbox => {
-                if let Some(pool) = self
-                    .pg_pool
-                    .clone()
-                    .filter(|_| crate::config::remote_agents::has_work())
-                {
+                use crate::services::discord::pg_wakeup::{FALLBACK, subscribe_intake};
+                use adk_runtime::services::remote_agent_mailbox::{WAKE_TARGET, is_home, run};
+
+                if let Some(pool) = self.pg_pool.clone().filter(|_| is_home()) {
                     self.register_tokio(spec, move || {
-                        adk_runtime::services::remote_agent_mailbox::run(pool.clone())
+                        let wakeups = subscribe_intake(&pool, WAKE_TARGET, "").into_stream();
+                        run(pool.clone(), wakeups, FALLBACK)
                     });
                 } else {
-                    self.log_skip(spec, "remote mailbox disabled");
+                    self.log_skip(spec, "this node is not the remote mailbox home");
+                }
+            }
+            ServerWorkerId::RemoteAgentMailboxSweep => {
+                use crate::services::discord::pg_wakeup::{FALLBACK, subscribe_intake};
+                use adk_runtime::services::remote_agent_mailbox::{WAKE_TARGET, sweep};
+
+                if let Some(pool) = self.require_pg_pool(spec, "postgres pool unavailable") {
+                    self.register_tokio(spec, move || {
+                        let wakeups = subscribe_intake(&pool, WAKE_TARGET, "").into_stream();
+                        sweep(pool.clone(), wakeups, FALLBACK)
+                    });
                 }
             }
             ServerWorkerId::DelegationResultCards => {
