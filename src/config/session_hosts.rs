@@ -65,11 +65,8 @@ pub fn configure_onboarding_core(config: &mut Config, provider: &str) -> Option<
     {
         return Some(());
     }
-    if configured_assignments(&config.session_hosts)
-        .ok()?
-        .default
-        .is_some()
-    {
+    let assigned = configured_assignments(&config.session_hosts).ok()?;
+    if assigned.default.is_some() {
         return Some(());
     }
     let (kind, socket_path) = crate::services::session_host::registry::onboarding_core()?;

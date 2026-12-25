@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::config::{BotConfig, Config, DatabaseConfig};
+use crate::config::{BotConfig, Config, DatabaseConfig, session_hosts::configure_onboarding_core};
 use crate::services::provider::ProviderKind;
 use crate::utils::discord::parse_owner_id;
 use crate::utils::secret_file::{
@@ -156,9 +156,7 @@ impl PrimaryBot<'_> {
                 connect_agy_channel(&mut config, id);
             }
         }
-        if crate::config::session_hosts::configure_onboarding_core(&mut config, self.provider)
-            .is_none()
-        {
+        if configure_onboarding_core(&mut config, self.provider).is_none() {
             eprintln!("Claude/Codex 턴을 받으려면 hc 또는 rex와 그 기본 소켓을 하나 정해 주세요.");
         }
         let rendered = crate::config::render_config_for_path(&path, &config)

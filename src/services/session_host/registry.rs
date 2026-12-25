@@ -176,10 +176,8 @@ fn hc_socket() -> Option<PathBuf> {
     }
     let config = xdg_home("XDG_CONFIG_HOME", ".config")?.join("herdr-core/config.toml");
     if config.try_exists().ok()? {
-        let doc = std::fs::read_to_string(config)
-            .ok()?
-            .parse::<toml_edit::DocumentMut>()
-            .ok()?;
+        let text = std::fs::read_to_string(config).ok()?;
+        let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
         if let Some(socket) = doc.get("socket") {
             return socket.as_str().map(PathBuf::from);
         }
@@ -206,15 +204,16 @@ fn rex_socket() -> Option<PathBuf> {
         let url = url::Url::parse(&format!("file://{path}")).ok()?;
         return url.to_file_path().ok();
     }
+    let fallback = || {
+        if cfg!(target_os = "macos") {
+            dirs::data_dir().map(|dir| dir.join("rex"))
+        } else {
+            xdg_home("XDG_STATE_HOME", ".local/state").map(|dir| dir.join("rex/run"))
+        }
+    };
     let dir = env_path("REX_RUNTIME_DIR")
         .or_else(|| xdg_runtime().map(|dir| dir.join("rex")))
-        .or_else(|| {
-            if cfg!(target_os = "macos") {
-                dirs::data_dir().map(|dir| dir.join("rex"))
-            } else {
-                xdg_home("XDG_STATE_HOME", ".local/state").map(|dir| dir.join("rex/run"))
-            }
-        })?;
+        .or_else(fallback)?;
     Some(dir.join("server.sock"))
 }
 
