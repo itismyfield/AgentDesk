@@ -91,7 +91,7 @@ impl ProviderExecutionAdapter {
 pub enum ProviderCompactionAdapter {
     ClaudeEnvironment,
     CodexCli,
-    StreamJsonDisabled(StreamJsonDialectId),
+    AgyRecorded,
 }
 
 impl ProviderCompactionAdapter {
@@ -100,7 +100,7 @@ impl ProviderCompactionAdapter {
         match self {
             Self::ClaudeEnvironment => "claude",
             Self::CodexCli => "codex",
-            Self::StreamJsonDisabled(dialect) => dialect.provider_id(),
+            Self::AgyRecorded => "antigravity",
         }
     }
 }

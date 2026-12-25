@@ -568,6 +568,15 @@ impl<'a> LiveReplay<'a> {
             };
             body.push_str(&format!("\n\n({name} 응답이 길이 한도에서 잘렸습니다.)"));
         }
+        if !dialect.streams()
+            && prompt.compact
+            && !prompt.context_lost
+            && *stop == StopReason::EndTurn
+            && body.trim().is_empty()
+        {
+            body = "대화를 줄였어요".into();
+            posted = 0;
+        }
         let cancelled = *stop == StopReason::Cancelled;
         if body.trim().is_empty()
             && (dialect.streams()
