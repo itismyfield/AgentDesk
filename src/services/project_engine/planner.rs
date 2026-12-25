@@ -13,7 +13,7 @@ use crate::config::Config;
 use crate::db::projects::events::{Place, record};
 use crate::db::projects::items::Priority;
 use crate::db::projects::runs::{self, NO_SEAT, Open, Seat};
-use crate::db::projects::{Control, Project, StopMode, evals};
+use crate::db::projects::{self, Control, Project, StopMode, evals};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
 use crate::domain::pipeline::{Candidate, Executor, ItemStatus, Outcome, Owner, Run, Stage, State};
@@ -387,7 +387,7 @@ impl Engine {
                 continue;
             }
             let mut conn = self.pool.acquire().await?;
-            let sessions = runs::sessions(&mut conn, &project.id).await?;
+            let sessions = projects::sessions(&mut conn, &project.id).await?;
             drop(conn);
             for session in sessions {
                 if let Err(error) = internal_api::close_session(&session, "project stopped").await {

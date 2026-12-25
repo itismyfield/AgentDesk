@@ -560,6 +560,7 @@ impl World {
                 api: format!("http://127.0.0.1:{port}"),
                 cancelled: Default::default(),
                 called: Default::default(),
+                launching: Default::default(),
             };
             let runner = runner_loop(Arc::new(runner), woken(), most);
             tokio::join!(planner_loop(engine, woken(), most), runner);

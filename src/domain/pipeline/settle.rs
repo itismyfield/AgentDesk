@@ -310,7 +310,10 @@ impl Case {
             let run = &self.runs[index];
             let uncertain_lane = (run.state == State::Unknown || run.evidence["cancel"] == true)
                 && run.agent().is_some_and(|by| by.lane.is_some());
-            let deferred = run.check_after.is_some() && !run.resource_held && !uncertain_lane;
+            let deferred = run.check_after.is_some()
+                && !run.resource_held
+                && !uncertain_lane
+                && !run.external_action();
             if !run.open() {
                 continue;
             } else if run.executor == Executor::Decision || deferred {

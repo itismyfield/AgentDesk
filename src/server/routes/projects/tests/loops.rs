@@ -210,6 +210,7 @@ async fn a_global_stop_plans_no_run_and_calls_no_tool_until_resume_pg() {
         api: String::new(),
         cancelled: Default::default(),
         called: Default::default(),
+        launching: Default::default(),
     });
     world.project("code", headless()).await;
     world.add("code", "fix", "초안").await;
@@ -910,6 +911,48 @@ async fn a_registered_lane_starts_once_when_its_host_recovers_pg() {
     actual_lane_finished(&world, &unreachable, |run| run["outcome"].is_string()).await;
     assert_eq!(world.steps("code", "unreachable").await, PASSED);
     world.called("lane-host", 1).await;
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_finish_stop_keeps_the_lane_turn_it_found_and_starts_no_other_pg() {
+    let (world, server) = registered_lane(json!({})).await;
+    let once = |body: &mut Value| body["pipeline"]["stages"][0]["limit"] = json!(1);
+    for (id, plan, turns, outcome) in [
+        ("unstarted", json!({}), 0, "cancelled"),
+        ("quota", json!({"quota": "first"}), 1, "cancelled"),
+        ("unsubmitted", json!({"omit": true}), 1, "errored"),
+    ] {
+        let hold = ["host-hold", "host-unavailable"][usize::from(turns == 0)];
+        let begun = ["unknown", "started"][turns];
+        let before = world.calls("lane-host").len();
+        world.file("host-plan", &plan.to_string());
+        world.flag(hold);
+        world.shaped(id, headless(), once).await;
+        world.add(id, id, "초안").await;
+        let run = actual_lane_maker(&world, id, id, 0).await;
+        actual_lane_finished(&world, &run, |run| run["state"] == begun).await;
+        world.called("lane-host", before + turns).await;
+        let path = format!("/projects/{id}");
+        let stop = json!({"mode": "finish", "reason": "점검"});
+        world.site.done("POST", &format!("{path}/stop"), stop).await;
+        world.lift(hold);
+        let ended = actual_lane_finished(&world, &run, |run| run["outcome"].is_string()).await;
+        assert_eq!(ended["outcome"], outcome, "{id}");
+        world.called("lane-host", before + turns).await;
+        let stopped = |project: &Value| project["control"] == "stopped";
+        world.until(&path, "project", stopped).await;
+    }
+    world.file("host-plan", "{}");
+    let resume = json!({"reason": "끝"});
+    world
+        .site
+        .done("POST", "/projects/unstarted/resume", resume)
+        .await;
+    let made = actual_lane_maker(&world, "unstarted", "unstarted", 1).await;
+    actual_lane_finished(&world, &made, |run| run["outcome"].is_string()).await;
+    let whole = [&["make cancelled"][..], &PASSED].concat();
+    assert_eq!(world.steps("unstarted", "unstarted").await, whole);
     world.close(server).await;
 }
 
