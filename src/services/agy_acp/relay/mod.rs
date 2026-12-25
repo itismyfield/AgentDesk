@@ -74,7 +74,10 @@ struct Progress {
     setup_at: Option<idle::SetupDeadline>,
 }
 
+pub type ToolResultObserver = fn(session: &str, update: &Value);
+
 struct State {
+    on_tool_result: ToolResultObserver,
     header: Header,
     log: Journal,
     seat: watch::Sender<u64>,
@@ -91,18 +94,29 @@ struct State {
 impl State {
     fn append(&mut self, mut record: Record) -> io::Result<Span> {
         let frame = self.prompts.frame(&mut record);
-        let observed_ms = (self.idle.dialect() == super::dialect::Dialect::Agy
-            && matches!(record, Record::Inbound { .. })
-            && frame.as_ref().is_some_and(|frame| {
-                let update = &frame["params"]["update"];
-                frame["method"] == "session/update"
-                    && (update["sessionUpdate"] == "tool_call"
-                        || update["sessionUpdate"] == "tool_call_update"
-                            && super::wire::tool_open(false, update["status"].as_str())
-                                == Some(false))
-            }))
+        let update = frame
+            .as_ref()
+            .filter(|frame| {
+                self.idle.dialect() == super::dialect::Dialect::Agy
+                    && matches!(record, Record::Inbound { .. })
+                    && frame["method"] == "session/update"
+            })
+            .map(|frame| &frame["params"]["update"]);
+        let ended = update.filter(|update| {
+            update["sessionUpdate"] == "tool_call_update"
+                && super::wire::tool_open(false, update["status"].as_str()) == Some(false)
+        });
+        let observed_ms = (ended.is_some()
+            || update.is_some_and(|update| update["sessionUpdate"] == "tool_call"))
         .then(|| chrono::Utc::now().timestamp_millis());
         let pos = self.log.append_at(&record, observed_ms)?;
+        if let Some(update) = ended
+            && let Some(session) = frame
+                .as_ref()
+                .and_then(|frame| frame["params"]["sessionId"].as_str())
+        {
+            (self.on_tool_result)(session, update);
+        }
         cancel::observe(&mut self.prompts, &record, frame.as_ref());
         self.idle
             .record(&record, pos.start, std::time::Instant::now());
@@ -379,6 +393,7 @@ impl Relay {
             setup_at: None,
         });
         let state = State {
+            on_tool_result: |_, _| {},
             header: header.clone(),
             log,
             seat: watch::channel(0).0,
@@ -399,6 +414,15 @@ impl Relay {
             state: Shared(Arc::new(Mutex::new(state))),
             progress,
         })
+    }
+
+    pub(crate) fn observing(self, on_tool_result: ToolResultObserver) -> io::Result<Self> {
+        self.state
+            .0
+            .lock()
+            .map_err(|_| invalid("relay state held"))?
+            .on_tool_result = on_tool_result;
+        Ok(self)
     }
 
     pub async fn run(self, child: Child) -> io::Result<()> {

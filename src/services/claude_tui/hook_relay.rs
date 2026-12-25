@@ -238,6 +238,9 @@ where
             .unwrap_or_else(|| hook_stdout(provider, event, &payload));
     let stdout_result = write_hook_stdout(output, &rendered_stdout);
     stdout_result?;
+    if provider.trim().eq_ignore_ascii_case("antigravity") {
+        return Ok(());
+    }
     let relay_result = relay(endpoint, provider, event, &effective_session_id, payload);
     if let Err(error) = relay_result {
         // Provider TUI hooks must not become turn blockers. The receiver path
@@ -327,12 +330,12 @@ pub(super) fn stop_stdout_from_receiver_response(
 }
 
 fn relay_event_session_id(provider: &str, command_session_id: &str, payload: &Value) -> String {
-    if provider.trim().eq_ignore_ascii_case("codex")
-        && let Some(payload_session_id) = payload_session_id(payload)
-    {
-        return payload_session_id;
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "codex" => payload_session_id(payload),
+        "antigravity" => crate::services::tui_input::payload_text(payload, &["conversationId"]),
+        _ => None,
     }
-    command_session_id.to_string()
+    .unwrap_or_else(|| command_session_id.to_string())
 }
 
 fn payload_session_id(payload: &Value) -> Option<String> {
@@ -351,7 +354,7 @@ fn hook_success_stdout(provider: &str) -> &'static str {
         // Codex parses suppressOutput for some events but does not implement it
         // consistently yet; return an empty success object so managed relay
         // hooks stay observational.
-        "codex" => "{}",
+        "codex" | "antigravity" => "{}",
         _ => r#"{"suppressOutput":true}"#,
     }
 }
@@ -981,6 +984,133 @@ mod tests {
             .expect("hook request body separator");
         let payload = serde_json::from_str(body).expect("hook request JSON body");
         (event, payload)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agy_duplicate_memento_write_is_denied_once_its_acp_update_confirms_the_first() {
+        use crate::config::{
+            Config, McpServerAuthConfig, McpServerAuthType, McpServerConfig, TestEnvVarGuard,
+        };
+        use crate::services::agy_acp::relay::{Header, Relay};
+
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let _root = TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+        let _config = TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
+        let _token = TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "ADK_AGY_MEMENTO_FIXTURE",
+            "fixture-tenant".as_ref(),
+        );
+        let mut config = Config::default();
+        config.mcp_servers.insert(
+            "memento".into(),
+            McpServerConfig {
+                url: "http://memento.test/mcp".into(),
+                auth: Some(McpServerAuthConfig {
+                    auth_type: McpServerAuthType::Bearer,
+                    token_env_var: Some("ADK_AGY_MEMENTO_FIXTURE".into()),
+                }),
+            },
+        );
+        let config_path = crate::runtime_layout::config_file_path(temp.path());
+        std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        std::fs::write(&config_path, serde_json::to_string(&config).unwrap()).unwrap();
+
+        let call = |id: &str, tool: &str, content: &str| {
+            json!({
+                "conversationId": "conversation",
+                "hookEventName": "PreToolUse",
+                "toolCall": {"id": id, "name": "call_mcp_tool", "args": {
+                    "ServerName": "memento",
+                    "ToolName": tool,
+                    "Arguments": {"content": content, "topic": "family"},
+                }},
+            })
+        };
+        let relayed = std::cell::Cell::new(0);
+        let decide = |call: &Value| -> Value {
+            let mut output = Vec::new();
+            run_cli_with_io_and_transport(
+                "",
+                "antigravity",
+                "PreToolUse",
+                "",
+                "claude-hook-relay",
+                &mut Cursor::new(call.to_string()),
+                &mut output,
+                &mut std::io::sink(),
+                |_, _, _, _, _| {
+                    relayed.set(relayed.get() + 1);
+                    Ok(())
+                },
+                |_, _, _, _, _, _| unreachable!("agy has no response relay"),
+            )
+            .unwrap();
+            serde_json::from_slice(&output).unwrap()
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let end = |call: &Value, status: &str, result: Value| {
+            let frame = json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": call["conversationId"],
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": call["toolCall"]["id"],
+                    "name": call["toolCall"]["name"],
+                    "status": status,
+                    "rawInput": call["toolCall"]["args"],
+                    "rawOutput": result.to_string(),
+                },
+            }});
+            let nonce = uuid::Uuid::new_v4();
+            let dir = temp.path().join(nonce.simple().to_string());
+            runtime.block_on(async {
+                let relay = Relay::create(&dir, Header::new(41, nonce, "test".into()))
+                    .unwrap()
+                    .observing(crate::services::claude_tui::observe_agy_result)
+                    .unwrap();
+                let child = tokio::process::Command::new("/bin/sh")
+                    .args(["-c", "printf '%s\\n' \"$1\"", "agy", &frame.to_string()])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .unwrap();
+                tokio::time::timeout(LIVENESS, relay.run(child))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            });
+        };
+        let stored = json!({"success": true, "id": 31});
+
+        let first = call("one", "remember", "Family meal is at 18:00.");
+        let before = [decide(&first), decide(&first)];
+        end(&first, "completed", stored.clone());
+        end(&first, "completed", stored.clone());
+        let duplicate = call("two", "remember", "Family meal is at 18:00.");
+        let denied = [decide(&duplicate), decide(&duplicate)];
+        for decision in &denied {
+            assert_eq!(decision["decision"], "deny", "{decision}");
+            let reason = decision["reason"].as_str().unwrap();
+            assert!(reason.contains("already stored successfully"), "{reason}");
+            assert_eq!(decision.as_object().unwrap().len(), 2, "{decision}");
+        }
+        let allowed = json!({});
+        assert_eq!(before, [allowed.clone(), allowed.clone()]);
+        assert_eq!(decide(&first), allowed);
+
+        let failed = call("three", "remember", "Family meal is at 19:00.");
+        assert_eq!(decide(&failed), allowed);
+        end(&failed, "failed", stored);
+        let retry = call("four", "remember", "Family meal is at 19:00.");
+        assert_eq!(decide(&retry), allowed);
+
+        end(&call("five", "amend", "Correction"), "failed", json!({}));
+        assert_eq!(decide(&duplicate), allowed);
+        assert_eq!(relayed.get(), 0);
     }
 
     // 순서 보장 hook relay 는 flock 기반이고 tmux 호스팅 TUI(Unix 전용) 런치만 설치하므로 Windows 에는 실행 경로가 없다.

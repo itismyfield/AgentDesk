@@ -204,7 +204,22 @@ fn antigravity_keeps_configured_bearer_over_claude_headers_helper() {
             &json!({"mcpServers":{"memento":{"url":server.url,"headersHelper":"helper"}}})
                 .to_string(),
         );
+        let hooks_path = home.join(".gemini/config/hooks.json");
+        let user_hooks = json!({"user":{"Stop":[{"command":"true"}]}});
+        write(&hooks_path, &user_hooks.to_string());
         sync(&runtime).unwrap();
+        let hooks = read(&hooks_path);
+        #[cfg(unix)]
+        {
+            let gate = &hooks["agentdesk-memento"]["PreToolUse"][0];
+            assert_eq!(gate["matcher"], "call_mcp_tool");
+            let command = gate["hooks"][0]["command"].as_str().unwrap();
+            assert!(
+                command.contains("--provider antigravity --event PreToolUse"),
+                "{command}"
+            );
+        }
+        assert_eq!(hooks["user"], user_hooks["user"]);
         let entry = &read(&config_path(home))["mcpServers"]["memento"];
         #[cfg(unix)]
         {
@@ -219,6 +234,9 @@ fn antigravity_keeps_configured_bearer_over_claude_headers_helper() {
         assert!(entry["headers"]["Authorization"] == format!("Bearer {fixture}"));
         assert_eq!(entry["serverUrl"], server.url);
         assert!(entry.get("command").is_none() && entry.get("args").is_none());
+        runtime.mcp_servers.clear();
+        sync(&runtime).unwrap();
+        assert_eq!(read(&hooks_path), user_hooks);
     });
 }
 
