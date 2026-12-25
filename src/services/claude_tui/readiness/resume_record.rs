@@ -52,11 +52,11 @@ pub(super) fn record_path(nonce: &str) -> Option<PathBuf> {
     if nonce.len() != 32 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
+    runtime_file("claude_resume_starts", nonce)
+}
+pub(super) fn runtime_file(kind: &str, name: &str) -> Option<PathBuf> {
     let root = crate::config::runtime_root()?;
-    Some(
-        root.join("runtime/claude_resume_starts")
-            .join(format!("{nonce}.json")),
-    )
+    Some(root.join("runtime").join(kind).join(format!("{name}.json")))
 }
 
 /// Never refuses the hook: a start left unrecorded only keeps a later restart's floor.

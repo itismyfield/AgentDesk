@@ -421,12 +421,7 @@ fn judged_from_p5(event: &p5::BindingEvent, reclaims: bool) -> Result<BindingEve
         },
         p5::BindingTarget::Rejected { reason, .. } => BindingRecord::Rejected {
             detail: reason.clone(),
-            closes: if provider == ShadowProvider::Codex {
-                p5::codex::terminal_pending_at_seq(event.channel_id, event.seq)
-                    .map_err(|error| error.to_string())?
-            } else {
-                None
-            },
+            closes: None,
         },
     };
     Ok(BindingEvent {

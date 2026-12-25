@@ -34,7 +34,7 @@ mod test_access;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_access::{append_for_test, prepared_payloads_for_test, recover_for_test};
 pub(in crate::services::tui_o) mod tool_cards;
-pub mod tool_images;
+mod tool_images;
 #[cfg(test)]
 mod tool_images_tests;
 
@@ -61,10 +61,7 @@ pub enum LedgerEntry {
     InputNotice {
         entry: Box<input_notices::NoticeEntry>,
     },
-    /// Tool-image turn spans and obligations; see `tool_images`.
-    ToolImage {
-        entry: Box<tool_images::ImageEntry>,
-    },
+    ToolImage,
     OperatorResume {
         rejected_serial: u64,
         approval_id: uuid::Uuid,
@@ -263,7 +260,6 @@ pub struct LedgerState {
     violation: Option<String>,
     approvals: BTreeMap<u64, ResumeApproval>,
     input_notices: input_notices::NoticeState,
-    tool_images: tool_images::ImageState,
     tool_cards: tool_cards::Cards,
 }
 
@@ -358,10 +354,6 @@ impl LedgerState {
         &self.input_notices
     }
 
-    pub(crate) fn tool_images(&self) -> &tool_images::ImageState {
-        &self.tool_images
-    }
-
     /// The piece prepared without a recorded result; at most one exists while the invariant holds.
     pub fn unresolved(&self) -> Option<(u64, &PieceRecord)> {
         let serial = self.open_serial?;
@@ -451,7 +443,6 @@ impl LedgerState {
             && self.unresolved().is_none()
             && self.latest.keys().all(|(key, index)| posted(key, *index))
             && self.tool_cards().all(|(key, _)| posted(key, 0))
-            && self.tool_images.delivery_keys().all(|key| posted(&key, 0))
             && self.input_notices.unresolved.is_empty()
             && self
                 .input_notices
@@ -568,7 +559,7 @@ impl LedgerState {
             LedgerEntry::InputNotice { entry } => {
                 input_notices::settlement::apply(self, at, *entry);
             }
-            LedgerEntry::ToolImage { entry } => tool_images::apply(self, *entry),
+            LedgerEntry::ToolImage => {}
             LedgerEntry::OperatorResume {
                 rejected_serial,
                 approval_id,

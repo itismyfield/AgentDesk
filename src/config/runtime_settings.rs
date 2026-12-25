@@ -39,14 +39,6 @@ pub struct RuntimeSettingsConfig {
     /// Internal staged rollout gate for queue-owner pre-key holds; unset defaults off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_owner_pre_key_hold_enabled: Option<bool>,
-    /// Buffered hook TTL; unset/zero uses 30s. Expired hooks are not replayed.
-    /// Captured on first GLOBAL access; changes require a process restart.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tui_hook_buffer_ttl_secs: Option<u64>,
-    /// Diagnostic-only unclaimed Stop delay; unset/zero uses 2000ms.
-    /// Does not sync/finalize. Captured on first GLOBAL access; restart required.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tui_unclaimed_stop_delay_ms: Option<u64>,
     /// Live dispatch pressure gate; defaults on. Entries remain pending
     /// until provider utilization clears the threshold. False bypasses the gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]

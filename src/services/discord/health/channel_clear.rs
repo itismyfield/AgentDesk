@@ -1,6 +1,7 @@
 use super::runtime_resolve::resolve_direct_channel_runtime;
 use super::{ChannelId, HealthRegistry, ProviderKind};
 use crate::services::discord::commands::ClearCommand;
+use crate::services::discord::settings::{SettingsChannel, resolve_role_binding};
 
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct ChannelClearOutcome {
@@ -64,7 +65,7 @@ impl HealthRegistry {
     ) -> Result<ChannelClearOutcome, ChannelClearError> {
         let provider = match provider {
             Some(name) => ProviderKind::from_str(name),
-            None => crate::services::discord::settings::resolve_role_binding(channel_id, None)
+            None => resolve_role_binding(&SettingsChannel::of(channel_id, None))
                 .and_then(|binding| binding.provider),
         }
         .ok_or(ChannelClearError::ProviderUnknown)?;

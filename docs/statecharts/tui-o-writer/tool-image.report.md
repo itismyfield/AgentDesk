@@ -1,67 +1,11 @@
-# Tool-image attachments: turn attribution, obligations and retention
+# Tool-image attachments: at-most-once posting
 
-Code: S2a head `b2284eeebf87b956349e114b9ccc8b084d95fa30` (before) and the w3 turn repair
-(after) on branch `wt/i8397-s2a`. Model: `ToolImage.tla`, 20 configs, TLC 1.7.4 through
-`scripts/ci/statecharts_tlc.py` (PASS 20/20, 134 s on a shared host).
+Code: `2cb1b1dd95`. Model: `ToolImagePost.tla`, 13 configs, expected results in
+`expected/tui-o-writer/ToolImagePost.tsv`.
 
-## What it models
-
-One channel's transcript records are derived into tool-image obligations, posted through the
-writer's single unresolved Prepared, settled from history (Posted, NotFound, Ambiguous,
-Unresolved), or omitted with a notice. Spool GC removes the oldest retained record; a restart
-replays every retained record from `rstart`, not from the saved cursor.
-
-Records: opener `o1`/`o2`, a prompt `p` inside a turn, images `h1`, over-limit images
-`b1`/`b2`, a tool call `c` and its late image result `r`, native idle `i`, another turn's
-named idle `x`, verified physical end `e`.
-
-The model follows the [turn tracker before its removal](https://github.com/itismyfield/AgentDesk/blob/76414fff56655c46491e5f78aad8811612b1334e/src/services/tui_o/writer/tool_images/turns.rs#L66-L218).
-
-- Row preparation (`RowPrep`): an unknown tracker restores the durable span holding the row
-  before any of the row's facts, then applies a restored Closed boundary (`ClosedOffset`).
-- Durable call attribution (`DurableCall`): a call still waiting for its result when its
-  turn ends is recorded as `ImageCall`; a late result uses the call's turn first.
-- Named idle guard (`NamedIdleGuard`): an idle naming another turn leaves the open turn.
-- A physical end applies only with this run's opener evidence (`restart_end.rs`), so an
-  opener stays protected until its span's Closed is durable (`GcRule = "closed"`).
-
-## Rules
-
-`AtMostOnce`, `NoticeAtMostOnce`, `OutcomeExclusive`, `NoSilentLoss`, `AmbigKept`,
-`AmbiguousNeverOmitted`, `SinglePrepared`, `AmbigBytesKept`, `NoWrongOpened` (no span opens
-inside another turn's span), `AttributionTrue` (every image key names the turn the image
-belongs to) and the liveness property `EventuallyAccounted`.
-
-`PlainUntouched` is not a model guarantee: tool results without images are owned by the
-existing tui_o regression tests.
-
-## Results
-
-| cfg | input | broken | before → after |
-|---|---|---|---|
-| ToolImageDesignMidPrompt | o1 h1 p h1 i o2 h1 | - | `MutNoRowPrep` RED → GREEN |
-| ToolImageMutNoRowPrep | same, restore only at the image | NoWrongOpened, AttributionTrue, AtMostOnce, AmbigBytesKept | w2 behavior |
-| ToolImageDesignLateCall | o1 c h1 i r | - | `MutNoDurableCall` RED → GREEN |
-| ToolImageMutNoDurableCall | same, call turn only in memory | AttributionTrue, AtMostOnce, AmbigBytesKept | w2 behavior |
-| ToolImageDesignForeignIdle | o1 h1 x h1 i | - | `MutNoNamedIdleGuard` RED → GREEN |
-| ToolImageMutNoNamedIdleGuard | same, any idle closes | AttributionTrue, AtMostOnce | w2 behavior |
-| ToolImageDesignA/B/C/E/EFail/F, Unresolved | earlier inputs | - | GREEN |
-| ToolImageAmbigSafe | Lag, safety only | - | GREEN |
-| ToolImageBefore | no image path | NoSilentLoss | current product before #8397 |
-| ToolImageMutGcWhenOpened | opener released by an Opened span | NoSilentLoss | mutant |
-| ToolImageMutClosedOffsetNotApplied | restored Closed ignored | NoSilentLoss | mutant |
-| ToolImageMutSharedPrepared | notice ignores an image Prepared | SinglePrepared | mutant |
-| ToolImageMutBytesImagesOnly / MutBytesAmbig | notices or Ambiguous lose byte protection | AmbigBytesKept | mutant |
-
-Counterexamples checked against the w2 code:
-
-- Mid-turn prompt: `before_offset` had no span restore, so `observe(Prompt)` opened a new
-  turn; `turn_for_image` restored only from Unknown and returned `Opened(mid)` inside u1,
-  which the ledger's `open_span` rejects as a violation.
-- Late result: `ImageTurns::calls` was memory only; after the call and opener segments were
-  collected and the writer restarted, the result fell to the edge turn and a new key.
-- Foreign idle: `observe` mapped every `Idle(_)` to `end`, closing the parent on a child's
-  `turn_aborted`.
+The writer posts a new tool image at most once, using ordinary ledger rows. The turn-span and
+obligation ledger and its `ToolImage` model were removed in #9307. Replay still accepts the old
+`tool_image` rows and ignores their content.
 
 ## #7651 PostgreSQL outage and revoked authority
 
@@ -70,14 +14,7 @@ the attempt does not count and the image is sent again after 30 seconds, also af
 An exclusion such as `output_expired` recorded while it waits ends it. A revoked output
 owner (`Withheld`) records `Unresolved` and the image is not sent again. Before #7651 the code
 reported both as `Withheld` (`o_writer_io.rs`, `deliver/prepared.rs`). An upload answered with
-429 still ends as `Unresolved`. All 20 configs pass with the added `Withheld` branch.
-
-## Limits
-
-Spool segments are one record each. History is truthful unless `Lag` hides one arrived post
-(policy (a): a second NotFound ends as a "delivery not confirmed" notice). Group assembly of
-the notice line, FIFO with bodies and the large-row capture path are covered by integration
-tests, not by this model.
+429 still ends as `Unresolved`.
 
 ## #8964 same-turn user uploads
 

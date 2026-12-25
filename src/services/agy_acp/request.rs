@@ -37,6 +37,7 @@ pub struct ProviderTurnRequest {
     pub tool_policy: ToolPolicy,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub compact_percent: Option<u64>,
     pub working_directory: PathBuf,
     pub timeout: Duration,
     pub auth_overlay: ProviderAuthOverlay,
@@ -60,6 +61,7 @@ mod tests {
             tool_policy: ToolPolicy::default(),
             model: None,
             effort: None,
+            compact_percent: None,
             working_directory: PathBuf::from("/tmp"),
             timeout: Duration::from_secs(120),
             auth_overlay: crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
