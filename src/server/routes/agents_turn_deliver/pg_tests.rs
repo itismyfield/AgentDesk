@@ -1762,3 +1762,77 @@ async fn dashboard_tracks_turn_presence_despite_stale_last_tool_pg() {
         ]
     );
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_session_waits_for_the_running_turn_then_starts_the_handoff_pg() {
+    use crate::services::discord::OWNER_ADOPTS_FOR_TEST;
+    use crate::services::discord::admin_host_guard::tests::api_child;
+    use crate::services::discord::health::{
+        claim_kinded, queue_texts,
+        test_support::{HeadlessHost, admit_child_thread},
+    };
+    use crate::services::turn_orchestrator::ActiveTurnKind;
+    use poise::serenity_prelude::ChannelId;
+
+    if !api_child(concat!(
+        module_path!(),
+        "::new_session_waits_for_the_running_turn_then_starts_the_handoff_pg"
+    )) {
+        return;
+    }
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(9_747_401);
+    let thread = ChannelId::new(channel.get() + 1);
+    let host = HeadlessHost::with_thread(channel, thread, provider.clone()).await;
+    let _hosts = crate::config::session_hosts::force_for_test(
+        Some("test-node"),
+        &[(channel.get(), "test-node")],
+    );
+    let kind =
+        crate::services::tui_o::cutover::intake_route::provider_kind(provider.as_str()).unwrap();
+    let _admitted = admit_child_thread(channel, thread, kind);
+    let agent = "thread-start-agent";
+    crate::db::agents::insert_agent_channels_for_tests(
+        &host.pool,
+        agent,
+        Some(&channel.to_string()),
+        None,
+    )
+    .await;
+    host.hold_owner_wakes();
+    let generation = crate::services::discord::runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "5").unwrap();
+    let app = router(Some(host.pool.clone()), Some(host.registry.clone()));
+    let uri = format!("/agents/{agent}/turn/start");
+    let handoff = json!({
+        "channel_id":channel.to_string(), "new_session":true,
+        "prompt":"handoff-9747 continue from the checkpoint", "origin_id":"rotate-own-session"
+    })
+    .to_string();
+    let clears = async || -> i64 {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM audit_logs WHERE action='reset'
+             AND detail->>'reason'='turn/start:new_session' AND detail->>'outcome'='cleared'",
+        )
+        .fetch_one(&host.pool)
+        .await
+        .unwrap()
+    };
+    let running = claim_kinded(&host.shared, channel.get(), ActiveTurnKind::UserOrAgent).await;
+    let ask = || OWNER_ADOPTS_FOR_TEST.scope(true, post(&app, &uri, &handoff));
+    let first = ask().await;
+    let replay = ask().await;
+    for answer in [&first, &replay] {
+        assert_eq!(answer.0, StatusCode::OK, "{}", answer.1);
+        assert_eq!(answer.1["status"], "queued", "{}", answer.1);
+        assert_eq!(answer.1["turn_id"], first.1["turn_id"]);
+        assert_ne!(answer.1["session_cleared"], true);
+    }
+    assert!(!crate::services::provider::cancel_requested(Some(&running)));
+    assert_eq!(clears().await, 0);
+    assert!(queue_texts(&host.shared, channel.get()).await.is_empty());
+    drop(app);
+    host.close().await;
+}
