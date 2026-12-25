@@ -121,7 +121,7 @@ impl Runner {
             if stopped
                 || !(ours || here)
                 || halted(&run)
-                || begins && self.rests(config, &workspace, &run).await?
+                || false && begins && self.rests(config, &workspace, &run).await?
                 || !called.insert(lock)
             {
                 continue;

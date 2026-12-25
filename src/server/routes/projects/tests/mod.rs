@@ -805,7 +805,9 @@ async fn a_landing_that_never_started_still_obeys_the_pause_and_the_rules_pg() {
     world.add("probe", "again", "초안").await;
     let steps = world.steps("probe", "again").await;
     assert_eq!(steps, ["make passed", "check passed"]);
+    eprintln!("PROBE pause assertion");
     world.called("land-wait", 1).await;
+    eprintln!("PROBE pause held");
 
     crate::config_live_reload::install(ruled(&world));
     let refused = |runs: &Value| runs[0]["outcome"] == "errored";
