@@ -1331,6 +1331,20 @@ fn agy_graded_model_chosen_after_effort_wins_over_saved_and_parent_effort() {
         crate::services::channel_roles::config_projection::remember_thread_parent(thread, parent);
         let low = Some("low".to_string());
         assert_eq!(agy_launch_after_effort_low(&data, parent).await[1], low);
+        let inheriting = ChannelId::new(8109123);
+        crate::services::channel_roles::config_projection::remember_thread_parent(
+            inheriting, parent,
+        );
+        let notice = persist_model_picker_notice(
+            &data.shared,
+            &data.token,
+            inheriting,
+            &data.provider,
+            Some(Some(NEON_MEDIUM.to_string())),
+        )
+        .await
+        .unwrap();
+        assert!(notice.contains("effort 대신 모델 이름의 등급"), "{notice}");
         for _ in ["first pick", "same model again"] {
             assert_eq!(agy_launch_after_effort_low(&data, thread).await[1], low);
             let (shared, provider) = (&data.shared, &data.provider);
@@ -1348,6 +1362,33 @@ fn agy_graded_model_chosen_after_effort_wins_over_saved_and_parent_effort() {
         let levels = saved.channel_effort_levels;
         assert_eq!(levels.get(&parent.to_string()), low.as_ref());
         assert_eq!(levels.get(&thread.to_string()), None);
+    });
+}
+
+#[test]
+fn agy_saved_model_can_be_saved_again_from_the_picker_after_effort() {
+    use crate::services::discord::commands::update_channel_model_override;
+
+    effort_fixture(async {
+        let rig = Rig::new_for_channel("example-ag").await;
+        let data = data(ProviderKind::Antigravity);
+        data.shared.settings.write().await.owner_user_id = Some(42);
+        let ids = ["gemini-4-neon-low", NEON_MEDIUM];
+        record_agy_models(41, "gemini-4-neon", &["gemini-4-neon"], &ids);
+        let channel = ChannelId::new(discord_mock::CHANNEL_ID);
+        let model = Some(NEON_MEDIUM.to_string());
+        update_channel_model_override(&data.shared, &data.token, channel, &data.provider, model)
+            .await
+            .unwrap()
+            .unwrap();
+        let save_disabled = || async {
+            rig.forget();
+            let picker = rig.invoke(&data, "model", None).await;
+            picker["replies"][0]["data"]["components"][1]["components"][0]["disabled"].clone()
+        };
+        assert_eq!(save_disabled().await, json!(true), "nothing to save");
+        agy_launch_after_effort_low(&data, channel).await;
+        assert_eq!(save_disabled().await, json!(false), "effort to replace");
     });
 }
 
