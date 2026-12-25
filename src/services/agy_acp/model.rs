@@ -7,25 +7,40 @@ const DEFAULT_MODEL: &str = "antigravity-default";
 const EFFORT_CONFIG: &str = "thought_level";
 
 #[derive(Default)]
-pub(super) struct ModelOptions(Vec<Value>);
+pub struct ModelOptions {
+    advertised: Vec<Value>,
+    opened: Vec<Value>,
+    listed: Vec<(String, String)>,
+}
 
 impl ModelOptions {
     /// Setup, config updates and successful writes can each replace the advertised options.
     pub(super) fn update(&mut self, payload: &Value) -> bool {
+        if let Some(models) = payload["models"]["availableModels"].as_array() {
+            let entry = |model: &Value| {
+                let id = model["modelId"].as_str()?;
+                let name = model["name"].as_str().unwrap_or(id);
+                Some((id.to_owned(), name.to_owned()))
+            };
+            self.listed = models.iter().filter_map(entry).collect();
+        }
         let Some(options) = payload.get("configOptions").and_then(Value::as_array) else {
             return false;
         };
-        self.0.clone_from(options);
+        if self.opened.is_empty() {
+            self.opened.clone_from(options);
+        }
+        self.advertised.clone_from(options);
         true
     }
 
-    /// Returns a config write only when an explicit, available model needs applying.
     pub(super) fn selection(
         &self,
         session: &str,
         model: Option<&str>,
     ) -> Result<Option<Value>, String> {
-        let Some(model) = model.filter(|model| !model.is_empty() && *model != DEFAULT_MODEL) else {
+        let opened = || current(&self.opened, MODEL_CONFIG).filter(|m| self.resolve(m).is_some());
+        let Some(model) = explicit(model).or_else(opened) else {
             return Ok(None);
         };
         if self.resolve(model).is_none() {
@@ -37,11 +52,26 @@ impl ModelOptions {
         if self.current() == Some(model) {
             return Ok(None);
         }
-        Ok(Some(json!({
-            "sessionId": session,
-            "configId": MODEL_CONFIG,
-            "value": model,
-        })))
+        Ok(Some(config_write(session, MODEL_CONFIG, model)))
+    }
+
+    pub(super) fn effort_selection(
+        &self,
+        session: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Option<Value> {
+        let level = effort
+            .or_else(|| effort_suffix(explicit(model)?))
+            .or_else(|| current(&self.opened, EFFORT_CONFIG))?;
+        if !self.choices(EFFORT_CONFIG).any(|o| o["value"] == level) {
+            if effort.is_some() {
+                tracing::warn!(%level, model = self.current(), "agy session does not offer the channel effort");
+            }
+            return None;
+        }
+        (current(&self.advertised, EFFORT_CONFIG) != Some(level))
+            .then(|| config_write(session, EFFORT_CONFIG, level))
     }
 
     /// Whether the advertised current value is the requested model or the listed value it names.
@@ -50,8 +80,12 @@ impl ModelOptions {
             .is_some_and(|current| current == model || self.resolve(model) == Some(current))
     }
 
+    pub(super) fn runs_effort(&self, level: &Value) -> bool {
+        current(&self.advertised, EFFORT_CONFIG).is_some_and(|current| level == current)
+    }
+
     fn current(&self) -> Option<&str> {
-        self.config()?["currentValue"].as_str()
+        current(&self.advertised, MODEL_CONFIG)
     }
 
     /// The listed value a request names: an exact value first, else the longest listed family
@@ -73,11 +107,9 @@ impl ModelOptions {
         let id = self.current().filter(|s| !s.is_empty())?;
         let name = self
             .resolve(id)
-            .and_then(|listed| self.options().find(|o| o["value"] == listed))
+            .and_then(|listed| self.choices(MODEL_CONFIG).find(|o| o["value"] == listed))
             .and_then(|o| o["name"].as_str());
-        let effort = self
-            .select(EFFORT_CONFIG)
-            .and_then(|config| config["currentValue"].as_str())
+        let effort = current(&self.advertised, EFFORT_CONFIG)
             .or_else(|| effort_suffix(id))
             .or_else(|| effort_suffix(requested.filter(|model| self.applied(model))?));
         Some(SelectedModel {
@@ -87,12 +119,31 @@ impl ModelOptions {
         })
     }
 
-    fn values(&self) -> impl Iterator<Item = &str> {
-        self.options().filter_map(|option| option["value"].as_str())
+    pub fn listed(&self) -> &[(String, String)] {
+        &self.listed
     }
 
-    fn options(&self) -> impl Iterator<Item = &Value> {
-        self.config()
+    pub fn efforts(&self, model: Option<&str>) -> Vec<&str> {
+        let family = match explicit(model) {
+            Some(model) => self.resolve(model),
+            None => current(&self.opened, MODEL_CONFIG),
+        };
+        self.listed
+            .iter()
+            .filter_map(|(id, _)| {
+                let level = effort_suffix(id)?;
+                (id.strip_suffix(level)?.strip_suffix('-') == family).then_some(level)
+            })
+            .collect()
+    }
+
+    fn values(&self) -> impl Iterator<Item = &str> {
+        self.choices(MODEL_CONFIG)
+            .filter_map(|option| option["value"].as_str())
+    }
+
+    fn choices(&self, id: &str) -> impl Iterator<Item = &Value> {
+        select(&self.advertised, id)
             .and_then(|config| config["options"].as_array())
             .into_iter()
             .flatten()
@@ -107,17 +158,25 @@ impl ModelOptions {
                 }
             })
     }
+}
 
-    fn config(&self) -> Option<&Value> {
-        self.select(MODEL_CONFIG)
-    }
+fn explicit(model: Option<&str>) -> Option<&str> {
+    model.filter(|model| !model.is_empty() && *model != DEFAULT_MODEL)
+}
 
-    fn select(&self, id: &str) -> Option<&Value> {
-        self.0
-            .iter()
-            .find(|option| option["id"] == id)
-            .filter(|option| option["type"] == "select")
-    }
+fn select<'a>(options: &'a [Value], id: &str) -> Option<&'a Value> {
+    options
+        .iter()
+        .find(|option| option["id"] == id)
+        .filter(|option| option["type"] == "select")
+}
+
+fn current<'a>(options: &'a [Value], id: &str) -> Option<&'a str> {
+    select(options, id)?["currentValue"].as_str()
+}
+
+fn config_write(session: &str, id: &str, value: &str) -> Value {
+    json!({"sessionId": session, "configId": id, "value": value})
 }
 
 fn effort_suffix(model: &str) -> Option<&str> {

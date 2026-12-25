@@ -151,6 +151,11 @@ async fn load_session_context_pg(
         .ok()?
 }
 
+pub async fn session_row_agent_pg(pool: &PgPool, session_key: &str) -> Option<String> {
+    let (agent_id, _) = load_session_context_pg(pool, session_key).await?;
+    normalize_nonempty(agent_id.as_deref())
+}
+
 /// What a caller knows about which agent owns a session.
 #[derive(Clone, Copy, Default)]
 pub struct SessionAgentEvidence<'a> {

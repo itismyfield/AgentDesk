@@ -19,7 +19,6 @@ use crate::services::claude::herdr_turn::{
 use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind};
 use crate::services::claude_tui::readiness;
 use crate::services::provider::{CancelToken, ProviderKind, session_prompt};
-use crate::services::session_host::HerdrTarget;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events as events};
 use serde_json::json;
@@ -461,7 +460,7 @@ impl HerdrTurnPorts for ResumePorts {
         }
     }
 
-    fn provider_exited(&self, _: &HostedExecution) -> bool {
+    fn provider_exited(&self, _: &dyn Fn() -> bool) -> bool {
         self.exited.load(Ordering::SeqCst)
     }
 
@@ -474,7 +473,7 @@ impl HerdrTurnPorts for ResumePorts {
         &self,
         _: &HostedOwner,
         _: &HostedExecution,
-        _: &HerdrTarget,
+        _: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<(), String> {
         panic!("no SessionStart arrived")
     }
@@ -1093,7 +1092,7 @@ impl RebootDelivery {
         assert_eq!(start.original_context.unwrap().execution_nonce, *nonce);
         assert_eq!(start.session_id, request.session_id);
         assert_eq!(start.payload["transcript_path"], json!(request.transcript));
-        assert!(request.target.execution_confirmed());
+        assert!((request.confirmed)());
         assert!(self.rig.sends().is_empty());
         let logical = &request.owner.logical_key;
         dedupe::register_tmux_channel(logical, CHANNEL.parse().unwrap());
@@ -1194,9 +1193,13 @@ async fn deliver_after_reboot(turn: HerdrTurn<'_>, ports: &mut ResumePorts, rig:
             assert_eq!(native, original);
             assert_eq!(posted_for_tests(original), 0);
             assert!(delivery.rig.sends().is_empty());
-            retire::observed(turn.pool, &after, retire::Scope::Missing)
-                .await
-                .unwrap();
+            crate::services::session_host::registry::retire(
+                turn.pool,
+                &after,
+                retire::Scope::Missing,
+            )
+            .await
+            .unwrap();
         } else {
             result.unwrap();
             assert_eq!(context.launch_mode, "fresh");

@@ -4,6 +4,7 @@
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_router_hook::{TransientIntake, owner_record::OwnerIdentity};
+use crate::services::session_host::thread_host::reattach_route;
 use crate::services::tui_o::ownership::{self, GatewayOwnership};
 use crate::services::tui_o::writer::host::{self, WriterState};
 
@@ -336,8 +337,6 @@ pub async fn wait_initial_child_writer(provider: &str, channel: u64) {
     }
 }
 
-/// A Herdr Claude root on the O home whose writer makes its init before any launch: its input
-/// waits for that writer instead of running on Legacy.
 pub fn prelaunch_reserved(channel: u64) -> bool {
     super::test_override::with_channels(|s| s.is_some_and(|s| prelaunch_in(s, channel)))
 }
@@ -354,7 +353,7 @@ fn prelaunch_in(snapshot: &super::BootChannels, channel: u64) -> bool {
         && snapshot.hosts_output(channel)
         && matches!(snapshot.site(channel), super::Site::Home)
         && snapshot.kind(channel) == Some(RuntimeHandoffKind::ClaudeTui)
-        && crate::config::session_hosts::has_herdr_endpoint(channel)
+        && reattach_route(channel).is_some()
 }
 
 fn judge_with(

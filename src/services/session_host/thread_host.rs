@@ -7,13 +7,16 @@ use std::sync::LazyLock;
 use std::sync::{Mutex, PoisonError};
 
 use super::surface_policy::{Relation, relation};
-use crate::config::session_hosts::boot::{ChannelEndpoint, herdr_endpoint};
+use crate::config::session_hosts::boot::{
+    ChannelEndpoint, core_endpoint, herdr_endpoint, local_cores, local_node,
+};
+use crate::domain::host_observation::{EffortResume, HostKind};
+use crate::domain::provider::naming::build_hosted_session_name;
 
 /// The host a channel's next new execution follows. It grants no execution.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PolicyHost {
-    /// `via_parent` is `None` for the channel's own boot entry.
-    Herdr {
+    Hosted {
         endpoint: ChannelEndpoint,
         via_parent: Option<u64>,
     },
@@ -22,53 +25,124 @@ pub enum PolicyHost {
     Unknown(&'static str),
 }
 
-/// The boot entry of `channel` itself, else of the parent a resolved child follows.
+#[derive(Default)]
+struct Choices {
+    saved: HashMap<u64, HostKind>,
+    switching: HashMap<u64, (HostKind, Option<EffortResume>)>,
+    live: HashMap<u64, HostKind>,
+}
+
+static CHOICES: LazyLock<Mutex<Choices>> = LazyLock::new(Default::default);
+
+fn choices() -> std::sync::MutexGuard<'static, Choices> {
+    CHOICES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn install_choices(saved: HashMap<u64, HostKind>) {
+    choices().saved = saved;
+}
+
+pub fn begin_switch(channel: u64, host: HostKind, resume: Option<EffortResume>) {
+    choices().switching.insert(channel, (host, resume));
+}
+
+pub fn switch_resume(channel: u64) -> Option<EffortResume> {
+    choices().switching.get(&channel)?.1.clone()
+}
+
+pub fn switching(channel: u64) -> Option<HostKind> {
+    Some(choices().switching.get(&channel)?.0)
+}
+
+pub fn end_switch(channel: u64, committed: bool) {
+    let mut choices = choices();
+    if let Some((host, _)) = choices.switching.remove(&channel)
+        && committed
+    {
+        choices.saved.insert(channel, host);
+    }
+}
+
+pub fn note_live(channel: u64, host: Option<HostKind>) {
+    let mut choices = choices();
+    let live = &mut choices.live;
+    match host {
+        Some(host) => live.insert(channel, host),
+        None => live.remove(&channel),
+    };
+}
+
+fn chosen_host(channel: u64, parent: Option<u64>) -> Option<HostKind> {
+    let choices = choices();
+    let Choices {
+        saved,
+        switching,
+        live,
+    } = &*choices;
+    let live = parent.and_then(|_| live.get(&channel));
+    let moving = |channel| switching.get(&channel).map(|(host, _)| host);
+    let own = moving(channel).or(live);
+    let inherited = || moving(parent?).or_else(|| saved.get(&parent?));
+    own.or_else(|| saved.get(&channel))
+        .or_else(inherited)
+        .copied()
+}
+
 pub fn parent_policy(channel: u64) -> PolicyHost {
-    // The one raw boot read of this judgement.
-    let boot = |channel: u64| herdr_endpoint(channel);
     if let Some((endpoint, parent)) = super::adopted::by_channel(channel).and_then(|record| {
         let parent = record.external()?.parent_channel_id.parse().ok()?;
         Some((super::adopted::endpoint(&record)?, parent))
     }) {
-        return PolicyHost::Herdr {
+        return PolicyHost::Hosted {
             endpoint,
             via_parent: Some(parent),
         };
     }
-    if let Some(endpoint) = boot(channel) {
-        return PolicyHost::Herdr {
-            endpoint,
-            via_parent: None,
-        };
-    }
-    match relation(channel) {
-        Relation::NotChild => PolicyHost::Unconfigured,
-        Relation::Unresolved => PolicyHost::Unknown("thread parent unresolved"),
-        Relation::Child { parent } => match boot(parent) {
-            Some(endpoint) => PolicyHost::Herdr {
-                endpoint,
-                via_parent: Some(parent),
-            },
-            None => PolicyHost::Unconfigured,
+    let boot = |channel: u64| core_endpoint(channel).or_else(|| herdr_endpoint(channel));
+    let (configured, via_parent) = match boot(channel) {
+        Some(endpoint) => (Some(endpoint), None),
+        None => match relation(channel) {
+            Relation::NotChild => (None, None),
+            Relation::Unresolved => return PolicyHost::Unknown("thread parent unresolved"),
+            Relation::Child { parent } => (boot(parent), Some(parent)),
         },
+    };
+    let node = configured.as_ref().map(|endpoint| &endpoint.execution_node);
+    let runs_here = node.is_none_or(|node| local_node().as_ref() == Some(node));
+    let chosen = chosen_host(channel, via_parent).filter(|_| runs_here);
+    let mut endpoint = match (chosen, configured) {
+        (None, None) => return PolicyHost::Unconfigured,
+        (None, Some(endpoint)) => endpoint,
+        (Some(host), Some(endpoint)) if endpoint.host == host => endpoint,
+        (Some(host), _) => match local_cores().into_iter().find(|core| core.host == host) {
+            Some(core) => core,
+            None => return PolicyHost::Unknown("chosen session host is not on this node"),
+        },
+    };
+    if endpoint.host != HostKind::Herdr {
+        endpoint.herdr_session = build_hosted_session_name(channel);
+    }
+    PolicyHost::Hosted {
+        endpoint,
+        via_parent,
     }
 }
 
 #[cfg(unix)]
 pub(crate) fn local_child_executor(channel: u64) -> Option<String> {
-    let PolicyHost::Herdr {
+    let PolicyHost::Hosted {
         endpoint,
         via_parent: Some(_),
     } = parent_policy(channel)
     else {
         return None;
     };
-    crate::config::session_hosts::boot::local_node().filter(|node| *node == endpoint.execution_node)
+    local_node().filter(|node| *node == endpoint.execution_node)
 }
 
 pub fn herdr_parent(channel: u64) -> Result<Option<u64>, &'static str> {
     match parent_policy(channel) {
-        PolicyHost::Herdr { via_parent, .. } => Ok(via_parent),
+        PolicyHost::Hosted { via_parent, .. } => Ok(via_parent),
         PolicyHost::Unconfigured => Ok(None),
         PolicyHost::Unknown(reason) => Err(reason),
     }
@@ -77,21 +151,15 @@ pub fn herdr_parent(channel: u64) -> Result<Option<u64>, &'static str> {
 /// The host of the execution a synchronous reader acts on now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Execution {
-    Herdr(ChannelEndpoint),
+    Hosted(ChannelEndpoint),
     NonTerminal,
-    /// Nothing was judged for a thread whose parent runs Herdr, or its parent is unresolved; never
-    /// shortened to tmux.
     Unknown,
 }
 
 impl Execution {
-    pub(crate) fn is_herdr(&self) -> bool {
-        matches!(self, Self::Herdr(_))
-    }
-
     pub fn endpoint(self) -> Option<ChannelEndpoint> {
         match self {
-            Self::Herdr(endpoint) => Some(endpoint),
+            Self::Hosted(endpoint) => Some(endpoint),
             Self::NonTerminal | Self::Unknown => None,
         }
     }
@@ -108,7 +176,7 @@ pub struct ReattachRoute {
 
 pub fn reattach_route(channel: u64) -> Option<ReattachRoute> {
     match parent_policy(channel) {
-        PolicyHost::Herdr {
+        PolicyHost::Hosted {
             endpoint,
             via_parent,
         } => Some(ReattachRoute {
@@ -152,27 +220,25 @@ pub fn record_judged(channel: u64, provider: &ProviderKind, herdr: Option<bool>)
     };
 }
 
-/// A channel's own boot entry is its host until restart. A thread under a Herdr parent reads what
-/// the turn host last judged for it in this process, and nothing judged is `Unknown`.
 pub fn current_execution_cached(channel: u64) -> Execution {
     let claude = execution_for(channel, &ProviderKind::Claude);
     let codex = execution_for(channel, &ProviderKind::Codex);
     match (claude, codex) {
         (Execution::Unknown, other) | (other, Execution::Unknown) => other,
-        (herdr @ Execution::Herdr(_), _) | (_, herdr @ Execution::Herdr(_)) => herdr,
+        (hosted @ Execution::Hosted(_), _) | (_, hosted @ Execution::Hosted(_)) => hosted,
         _ => Execution::NonTerminal,
     }
 }
 
 pub fn execution_for(channel: u64, provider: &ProviderKind) -> Execution {
     match parent_policy(channel) {
-        PolicyHost::Herdr {
+        PolicyHost::Hosted {
             endpoint,
             via_parent: None,
-        } => Execution::Herdr(endpoint),
+        } => Execution::Hosted(endpoint),
         PolicyHost::Unconfigured => Execution::NonTerminal,
         PolicyHost::Unknown(_) => Execution::Unknown,
-        PolicyHost::Herdr {
+        PolicyHost::Hosted {
             endpoint,
             via_parent: Some(current_parent),
         } => {
@@ -181,15 +247,10 @@ pub fn execution_for(channel: u64, provider: &ProviderKind) -> Execution {
                 Some(route)
                     if route.parent == Some(current_parent) && route.endpoint == endpoint =>
                 {
-                    Execution::Herdr(endpoint)
+                    Execution::Hosted(endpoint)
                 }
                 _ => Execution::Unknown,
             }
         }
     }
-}
-
-/// Whether the execution a synchronous reader acts on runs on Herdr.
-pub fn runs_herdr(channel: u64) -> bool {
-    current_execution_cached(channel).is_herdr()
 }

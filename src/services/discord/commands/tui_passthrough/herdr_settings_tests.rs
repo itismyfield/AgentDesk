@@ -114,6 +114,7 @@ impl Fixture {
         let at = configured_endpoint();
         let bound = HostedExecution {
             ownership: Default::default(),
+            launch: None,
             schema: 1,
             state: HostedState::Bound,
             execution_nonce: nonce.clone(),
@@ -221,6 +222,13 @@ fn now() -> f64 {
 }
 
 fn runtime(rig: &HerdrRig) -> tokio::runtime::Runtime {
+    runtime_with(rig, || {})
+}
+
+fn runtime_with(
+    rig: &HerdrRig,
+    core_threads: impl Fn() + Send + Sync + 'static,
+) -> tokio::runtime::Runtime {
     let socket = rig.socket().to_owned();
     let registry = rig.thread_installer(NODE, KEY, SESSION);
     let install = move || {
@@ -241,7 +249,10 @@ fn runtime(rig: &HerdrRig) -> tokio::runtime::Runtime {
     install();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .on_thread_start(install)
+        .on_thread_start(move || {
+            install();
+            core_threads();
+        })
         .build()
         .unwrap()
 }
@@ -298,6 +309,61 @@ impl SettingsFixture {
             _root: root,
             _lock: lock,
         }
+    }
+}
+
+#[test]
+fn a_session_core_takes_effort_and_compact_at_rest_pg() {
+    use session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+    for kind in [HostKind::HerdrCore, HostKind::Rex] {
+        let _settings = SettingsFixture::new(false);
+        let (rig, core) = (HerdrRig::start(), FakeCore::start(kind));
+        let configured = CHANNEL.to_string();
+        let core_threads = core.thread_installer((NODE, &configured, &ProviderKind::Claude), &[]);
+        runtime_with(&rig, core_threads).block_on(async {
+            let fx = Fixture::new(&rig).await;
+            let mut record = fx.bound.clone();
+            let pool = fx.shared.pg_pool.as_ref().unwrap();
+            let _hosts = core.take_over_stored(pool, &mut record, &[]).await;
+            {
+                let session = &mut core.world().sessions[0];
+                session.cwd = json!("/work");
+                session.report("idle");
+            }
+            let path = fx.record.clone();
+            core.world().on_input = Some(Box::new(move |_| {
+                let taken = json!({"session_id": native(), "written_at": now(),
+                    "effort": {"level": "high"}});
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, taken.to_string()).unwrap();
+            }));
+            let told = fx.command().await;
+            assert_eq!(told, "effort를 `high`로 적용했습니다.", "{kind:?}");
+            {
+                let session = &mut core.world().sessions[0];
+                assert_eq!(std::mem::take(&mut session.typed), ["/effort high"]);
+                assert_eq!(std::mem::take(&mut session.keys), ["ctrl+s", "enter"]);
+                session.report("working");
+            }
+
+            let (provider, channel) = (ProviderKind::Claude, ChannelId::new(CHANNEL));
+            let compact = compact::notice(&fx.shared, &provider, channel, &fx.logical);
+            let rest = async {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                let session = &mut core.world().sessions[0];
+                assert!(session.typed.is_empty(), "{:?}", session.typed);
+                session.report("idle");
+            };
+            let (told, ()) = tokio::join!(compact, rest);
+            assert!(told.contains("에 전달했습니다"), "{kind:?}: {told}");
+            {
+                let session = &core.world().sessions[0];
+                assert_eq!(session.typed, ["/compact"], "{kind:?}");
+                assert_eq!(session.keys, ["ctrl+s", "enter"], "{kind:?}");
+            }
+            assert!(rig.sends().is_empty(), "{:?}", rig.sends());
+            fx.finish().await;
+        });
     }
 }
 

@@ -1,4 +1,5 @@
 # Claude Idle 입력 준비 확정 — #8080 설계 d2
+<!-- doc-path-refs: removed src/services/claude_tui/hook_registry.rs hook_registry.rs claude_tui/hook_registry.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs -->
 <!-- doc-path-refs: removed src/services/claude/tui_session_launch/prepared.rs src/services/claude_compact_trigger.rs src/services/claude_tui/readiness/compact.rs -->
 

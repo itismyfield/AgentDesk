@@ -16,7 +16,7 @@ use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, OwnerPort,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::{EvidenceGap, HerdrTarget, ServerWitness, execution_closing};
+use crate::services::session_host::{EvidenceGap, ServerWitness, execution_closing};
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events as events};
 use crate::services::turn_orchestrator::{
     PendingQueueItem, RetryWaitCause, assert_original_and_ticket_kept, v2_queue,
@@ -198,7 +198,7 @@ impl HerdrTurnPorts for LaunchPorts {
         &self,
         _: &HostedOwner,
         _: &HostedExecution,
-        _: &HerdrTarget,
+        _: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<(), String> {
         panic!("binding requires launch evidence")
     }
@@ -505,6 +505,42 @@ fn start_log_racing_after_fence_row_check_is_ordered_by_source_authority() {
         recover(&node.shared, channel(), claim).await;
         assert_eq!((closes(rig), state(node).await), (1, Some(Retired)));
     });
+}
+
+fn never_started_on(kind: session_host::HostKind, name: &str) {
+    use session_host::registry::session_core_rig_tests::FakeCore;
+    with_waited(name, Stored::NeverAttached, async |rig, node, claim| {
+        let core = FakeCore::start(kind);
+        let mut record = rig.record_as((&node.shared.token_hash, &node.key), Pending, "claude");
+        let _hosts = core.take_over_stored(&node.pool, &mut record, &[]).await;
+        let live = || core.world().sessions[0].live;
+        let logged = log_start(&record.owner.logical_key);
+        recover(&node.shared, channel(), claim).await;
+        assert_eq!((live(), state(node).await), (true, Some(Pending)));
+        std::fs::remove_file(logged).unwrap();
+        events::forget_channel_for_tests(CHANNEL);
+        for _ in 0..2 {
+            recover(&node.shared, channel(), claim).await;
+            assert_eq!((live(), state(node).await), (false, Some(Retired)));
+        }
+        let ends = ["terminal.kill", "session.destroy"];
+        let calls = core.world().calls.clone();
+        let ended = calls.iter().filter(|call| ends.contains(&call.as_str()));
+        assert_eq!((ended.count(), closes(rig)), (1, 0), "{calls:?}");
+        assert_eq!(kept(node, claim).await, (true, false));
+    });
+}
+
+#[test]
+fn a_never_started_hc_session_is_ended_once_by_hc() {
+    let name = "a_never_started_hc_session_is_ended_once_by_hc";
+    never_started_on(session_host::HostKind::HerdrCore, name);
+}
+
+#[test]
+fn a_never_started_rex_session_is_ended_once_by_rex() {
+    let name = "a_never_started_rex_session_is_ended_once_by_rex";
+    never_started_on(session_host::HostKind::Rex, name);
 }
 
 #[test]

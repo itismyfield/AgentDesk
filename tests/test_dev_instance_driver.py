@@ -31,6 +31,9 @@ def keeper_fixture(test, root, record):
     return stub.start()
 
 
+NO_TOOL_REPLY = r'\ADo not use any tools\. Reply directly in this chat with only this exact text: ADK_\w+\Z'
+
+
 def lifecycle_fixture(channel, mid, provider, ids, prompt):
     sent = dict(id=mid, channel_id=channel, author={'id': ids['notify_bot_token']}, content=prompt,
                 reactions=[{'count': 1, 'emoji': {'name': '✅', 'id': None}}])
@@ -101,6 +104,22 @@ class DriverTests(unittest.TestCase):
         driver, _, _ = self.modules()
         return driver.run(self.fixture.base,self.root.name,'claude',10,
                           identity_request=self.request, **kwargs)
+
+    def test_channel_and_thread_inputs_forbid_tools_after_the_dispatch_line(self):
+        parent = self.manifest['profile']['channels'][0]
+        for target, turns in (('channel', 1), ('thread', 3)):
+            with self.subTest(target=target):
+                client, posted = self.client(None, None), []
+                send = client.send_prompt
+                client.select_parent = lambda provider: parent
+                client.send_prompt = lambda channel, text: posted.append(text) or send(channel, text)
+                result = self.execute(rest_factory=lambda *_: client, input_target=target)
+                self.assertEqual(result['status'], 'OBSERVED', result)
+                prompts = [text.split('\n', 1) for text in posted if not text.startswith('!')]
+                self.assertEqual(len(prompts), turns)
+                for dispatch, instruction in prompts:
+                    self.assertEqual(dispatch, f'DISPATCH:{self.root.name}')
+                    self.assertRegex(instruction, NO_TOOL_REPLY)
 
     def test_second_admission_requires_fresh_keeper_witness_for_new_pane_socket(self):
         import os
@@ -1602,7 +1621,7 @@ class AgySingleTurnDriverTests(unittest.TestCase):
 
         def deliver(base, agent, text, author, guid, deadline):
             self.assertEqual((base, agent, author, deadline), ("http://127.0.0.1:9000", "antigravity", self.human, 101.0))
-            marker = text.split("Reply with exactly: ")[1]
+            marker = text.split()[-1]
             self.row.update(ended="Complete", recorded={"terminal": {"Done": {"body": marker, "conversation": str(self.log)}}},
                             receipts=[{"message": 900091, "bot": int(receipt_bot or self.bot)}],
                             footer={"message": 900092, "bot": int(self.bot)})
@@ -1662,12 +1681,13 @@ class AgySingleTurnDriverTests(unittest.TestCase):
         log.chmod(0o600)
         def send(channel, text):
             self.assertEqual(channel, str(self.channel))
+            self.assertRegex(text, NO_TOOL_REPLY)
             message = str(self.original + len(messages))
             messages[message] = {"id":message, "content":text, "channel_id":channel, "author":{"id":command,"bot":True}}
             return message
         def record(manifest, message, proof=None):
             if self.run["home_phase"] == 1: return None
-            marker = messages[str(message)]["content"].removeprefix("Reply with exactly: ")
+            marker = messages[str(message)]["content"].split()[-1]
             reply = str(message+100)
             replies[reply] = {"id":reply,"author":{"id":self.bot,"bot":True},"content":marker, "channel_id":str(self.channel)}
             state = {**self.row,"ended":"Complete","recorded":{"terminal":{"Done":{"conversation":str(self.log),"body":marker}}},

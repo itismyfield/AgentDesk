@@ -38,6 +38,7 @@ pub struct Piece {
     pub nonce: String,
     pub payload_hash: Hash,
     pub output_origin: Option<Artifact>,
+    pub reply_to: Option<u64>,
 }
 
 pub(super) fn failed_footer(dialect: Dialect) -> String {
@@ -203,7 +204,11 @@ impl Plan {
                 let mut key = identity.clone();
                 key.update((index as u64).to_be_bytes());
                 let source = posted + range.start..posted + range.end;
-                Piece::new(key, source, payload, output_origin)
+                let mut piece = Piece::new(key, source, payload, output_origin);
+                if posted == 0 && index == 0 {
+                    piece.reply_to = seal.key.discord_message();
+                }
+                piece
             })
             .collect();
         let footer_key = identity.clone().chain_update(b"footer");
@@ -309,6 +314,7 @@ impl Piece {
             output_origin: origin.map(|origin| origin.seal(&payload)),
             payload,
             nonce: format!("agy:{}", &key[..21]),
+            reply_to: None,
         }
     }
 }

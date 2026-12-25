@@ -89,11 +89,8 @@ impl Snapshot {
                 Some(RuntimeHandoffKind::CodexTui) => self.provider == ProviderKind::Codex,
                 Some(RuntimeHandoffKind::ProcessBackend) => false,
             };
-            let ended_marker = match trace.marker {
-                HostKindMarker::Absent => true,
-                HostKindMarker::Known(HostKind::Herdr) => absent == Scope::HistoricalInventory,
-                _ => false,
-            };
+            let ended_marker = trace.marker == HostKindMarker::Absent
+                || absent == Scope::HistoricalInventory && trace.marker.names_a_session_host();
             if trace.process.is_some() || !runtime_matches || !ended_marker {
                 return Scope::Hold("foreign_candidate_trace");
             }
@@ -150,9 +147,17 @@ impl Snapshot {
                 .files
                 .historical_binding_name()
                 .map(|name| (name, Scope::HistoricalInventory)),
-            _ if crate::config::session_hosts::has_herdr_endpoint(self.channel.get()) => name
-                .filter(|_| ended_legacy)
-                .map(|name| (name, Scope::HerdrHistorical)),
+            _ if matches!(
+                self.policy_host,
+                PolicyHost::Hosted {
+                    via_parent: None,
+                    ..
+                }
+            ) =>
+            {
+                name.filter(|_| ended_legacy)
+                    .map(|name| (name, Scope::HerdrHistorical))
+            }
             _ => None,
         };
         if let (Some((name, absent)), Some(candidates)) = (historical, candidates) {
@@ -192,10 +197,7 @@ impl Snapshot {
                 return hold("probe_failed");
             }
             if trace.process.is_some()
-                || !matches!(
-                    trace.marker,
-                    HostKindMarker::Absent | HostKindMarker::Known(HostKind::Herdr)
-                )
+                || !(trace.marker == HostKindMarker::Absent || trace.marker.names_a_session_host())
                 || matches!(trace.runtime, Ok(Some(RuntimeHandoffKind::ProcessBackend)))
             {
                 return hold("foreign_candidate_trace");

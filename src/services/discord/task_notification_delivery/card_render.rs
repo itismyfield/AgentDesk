@@ -31,13 +31,6 @@ impl TaskCardPayload {
         ])
     }
 
-    pub(super) fn legacy_render(&self, count: u64) -> String {
-        match self {
-            Self::Task(note) => card::format_legacy(note, count),
-            Self::Subagent(text) => text.clone(),
-        }
-    }
-
     pub(super) fn render(&self, count: u64) -> String {
         match self {
             Self::Task(note) if self.is_completion_card() => {

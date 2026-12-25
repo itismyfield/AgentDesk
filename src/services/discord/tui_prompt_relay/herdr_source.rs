@@ -157,11 +157,12 @@ pub(in crate::services::discord) async fn attach_launched_herdr_source(
     // A termination that chose this execution publishes and binds nothing of it.
     let child = matches!(
         session_host::thread_host::parent_policy(channel),
-        session_host::thread_host::PolicyHost::Herdr {
+        session_host::thread_host::PolicyHost::Hosted {
             via_parent: Some(_),
             ..
         }
-    );
+    ) && !dedupe::binding_context::execution_context("claude", nonce)
+        .is_ok_and(|context| context.launch_mode == "resume");
     let published = with_tmux_source_authority(logical, |authority| {
         if session_host::execution_closing(nonce) {
             return false;
