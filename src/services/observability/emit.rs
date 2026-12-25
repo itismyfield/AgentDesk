@@ -56,16 +56,18 @@ fn turn_finished(
         session_key,
         turn_id,
         normalized_outcome.as_deref(),
-        CounterDelta {
-            turn_successes: u64::from(is_success),
-            turn_failures: u64::from(!is_success),
-            ..CounterDelta::default()
-        },
-        json!({
-            "duration_ms": duration_ms.max(0),
-            "tmux_handoff": tmux_handoff,
-            "dispatch_kind": null,
-        }),
+        (
+            CounterDelta {
+                turn_successes: u64::from(is_success),
+                turn_failures: u64::from(!is_success),
+                ..CounterDelta::default()
+            },
+            json!({
+                "duration_ms": duration_ms.max(0),
+                "tmux_handoff": tmux_handoff,
+                "dispatch_kind": null,
+            }),
+        ),
     )
 }
 
@@ -516,15 +518,13 @@ pub(super) fn emit_event(
         session_key,
         turn_id,
         status,
-        counter_delta,
-        payload,
+        (counter_delta, payload),
     );
     if let Some(draft) = draft {
         draft.emit();
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draft_event(
     event_type: &str,
     provider: Option<&str>,
@@ -532,8 +532,7 @@ fn draft_event(
     session_key: Option<&str>,
     turn_id: Option<&str>,
     status: Option<&str>,
-    counter_delta: CounterDelta,
-    payload: Value,
+    (counter_delta, payload): (CounterDelta, Value),
 ) -> Option<EventDraft> {
     let queued = QueuedEvent {
         event_type: normalize_string(event_type)?,
