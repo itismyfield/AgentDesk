@@ -1031,10 +1031,10 @@ impl crate::services::codex::herdr_turn::CodexHerdrPorts for NextCodexLaunch {
     }
 }
 
-struct BindingLogRoot(Option<PathBuf>);
+pub(super) struct BindingLogRoot(Option<PathBuf>);
 
 impl BindingLogRoot {
-    fn enter(root: &Path) -> Self {
+    pub(super) fn enter(root: &Path) -> Self {
         use crate::services::tui_prompt_dedupe::binding_events;
         let previous = Self(binding_events::test_root());
         binding_events::set_test_root(Some(root));

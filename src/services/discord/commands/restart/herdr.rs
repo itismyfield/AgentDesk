@@ -58,7 +58,7 @@ where
 {
     let operation = match Operation::new(provider.as_str(), &shared.token_hash, channel.get(), id) {
         Ok(operation) => operation,
-        Err(_) => return say(REFUSED.into()).await,
+        Err(_) => return say(refused(switch.is_some(), REFUSED.into())).await,
     };
     if let Some(response) = restart_gate::completed(&operation) {
         return say(response).await;
@@ -92,6 +92,7 @@ where
     let target = match settled {
         Ok(target) => target,
         Err(response) => {
+            let response = refused(switch.is_some(), response);
             restart_gate::remember(&operation, response.clone());
             report(&provider, channel, (command, requester, ""), "refused");
             drop(gate);
@@ -107,6 +108,7 @@ where
     let (answer, answered) = tokio::sync::oneshot::channel::<()>();
     let (result, finished) = tokio::sync::oneshot::channel();
     let outcome = switch.as_ref().map(|switch| switch.outcome.clone());
+    let switching = outcome.is_some();
     tokio::spawn(async move {
         let request = Request {
             shared,
@@ -120,7 +122,7 @@ where
         let (response, failed) = std::panic::AssertUnwindSafe(restart(request))
             .catch_unwind()
             .await
-            .unwrap_or_else(|_| (FAILED.into(), None));
+            .unwrap_or_else(|_| (refused(switching, FAILED.into()), None));
         restart_gate::remember(&operation, response.clone());
         let ended = if failed.is_some() {
             "failed"
@@ -141,7 +143,8 @@ where
         }
         drop(gate);
     });
-    let said = say(finished.await.unwrap_or_else(|_| FAILED.into())).await;
+    let response = finished.await;
+    let said = say(response.unwrap_or_else(|_| refused(switching, FAILED.into()))).await;
     drop(answer);
     said
 }
@@ -288,17 +291,17 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     } = request;
     let epoch = Arc::new(epoch);
     let mailbox = shared.mailbox(channel);
+    let switching = switch.is_some();
     let expected = match target.as_deref().filter(|target| target.live()) {
         Some(target) => {
             let expect = herdr_terminate::restart_recovery::expected_for_restart;
             match expect(&shared, &target.record, target.dispatch.clone()).await {
                 Ok(expected) => Some(expected),
-                Err(result) => return (failure(result), None),
+                Err(result) => return (refused(switching, failure(result)), None),
             }
         }
         None => None,
     };
-    let switching = switch.is_some();
     let mut seed = match switching {
         true => Err("a terminal switch needs no greeting".into()),
         false => Seed::of(&mailbox, &operation).await,
@@ -413,7 +416,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
             };
             (format!("{}\n{greeting}", applied.response()), None)
         }
-        Err(response) => (response, seed.filter(|_| own)),
+        Err(response) => (refused(switching, response), seed.filter(|_| own)),
     }
 }
 
@@ -1223,6 +1226,17 @@ async fn clear_selector(held: &RetiredExclusion, pool: &PgPool, id: i64) -> Appl
         Ok(true) => Applied::Cleared,
         Ok(false) | Err(_) => Applied::Failed,
     }
+}
+
+fn refused(switching: bool, response: String) -> String {
+    if !switching {
+        return response;
+    }
+    let mut said = response.replace("인사말 turn은 시작하지 못했습니다.", "");
+    if !said.starts_with(Applied::Ended.response()) {
+        said.insert_str(0, "지금 세션이 이어집니다.\n");
+    }
+    format!("터미널 엔진을 바꾸지 않았습니다.\n{}", said.trim_end())
 }
 
 fn failure(result: TerminationResult) -> String {

@@ -2255,3 +2255,105 @@ fn recover_terminal(test: &str, recovery: Recovery) {
         node.finish().await;
     });
 }
+
+async fn rex_node(rig: &herdr::P11TerminationRig, [hc, rex]: &Cores) -> (Node, impl Drop) {
+    let bound = Some(herdr::HostedState::Bound);
+    let node = Node::bind_booted(rig, bound, None, &ProviderKind::Claude, 1).await;
+    seed_selector(&node).await;
+    let row = (&*node.shared.token_hash, &*node.key);
+    let mut record = rig.record_as(row, herdr::HostedState::Bound, "claude");
+    let hosts = rex.take_over_stored(&node.pool, &mut record, &[hc]).await;
+    begin_switch(CHANNEL, HostKind::Rex, None);
+    end_switch(CHANNEL, true);
+    install_owner(&node).await;
+    {
+        let session = &mut rex.world().sessions[0];
+        session.conversation = SELECTOR.into();
+        session.resumes = ["claude", "--resume"];
+        session.report_task("working");
+    }
+    (node, hosts)
+}
+
+async fn ask_hc(node: &Node, id: &str) -> Vec<String> {
+    let data = data(node);
+    let asked = switch_terminal_for_tests(&data, channel(), "hc", id);
+    tokio::time::timeout(WAIT, asked).await.unwrap().unwrap()
+}
+
+async fn left_rex(node: &Node, [_, rex]: &Cores, told: &[String]) {
+    let moved = [
+        "기존 세션 종료를 확인했습니다.",
+        "다음 입력부터 hc에서 이어 가요.",
+    ];
+    assert!(told.ends_with(&moved.map(String::from)), "{told:?}");
+    assert_eq!(switching(CHANNEL), Some(HostKind::HerdrCore));
+    assert_eq!(herdr::row(&node.pool, &node.key).await, retired());
+    assert!(!rex.world().sessions[0].live);
+    assert!(test_turn::active(&node.shared, channel()).await.is_none());
+    end_switch(CHANNEL, false);
+}
+
+#[test]
+fn terminal_leaves_rex_when_its_turn_ends_during_the_close_pg() {
+    let name = "restart_channel_tests::terminal_leaves_rex_when_its_turn_ends_during_the_close_pg";
+    leaves_rex_as_its_turn_ends(name, true);
+}
+
+#[test]
+fn terminal_leaves_rex_while_its_ended_turn_still_settles_pg() {
+    let name = "restart_channel_tests::terminal_leaves_rex_while_its_ended_turn_still_settles_pg";
+    leaves_rex_as_its_turn_ends(name, false);
+}
+
+fn leaves_rex_as_its_turn_ends(name: &str, during_close: bool) {
+    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::RunningTurn;
+    let Some((rig, cores, runtime, root)) = terminal_child(name, None) else {
+        return;
+    };
+    runtime.block_on(async {
+        let (node, _hosts) = rex_node(&rig, &cores).await;
+        node.shared
+            .turn_view_reconciler
+            .record_test_reactions(Arc::new(serenity::Http::new("")));
+        let root = root.path().canonicalize().unwrap();
+        let stored = StoredRuntime::at(&root);
+        stored.attach(&node.shared);
+        let target = json!({"host":"herdr", "root":crate::config::runtime_root().unwrap(),
+            "owner":node.key.rsplit_once(':').unwrap().1, "execution_nonce":herdr::EXECUTION});
+        let turn = RunningTurn::start(&node.shared, &root, CHANNEL, target).await;
+        if during_close {
+            let shared = node.shared.clone();
+            probe_after_close(Box::new(move || {
+                Box::pin(async move { turn.end(&shared).await })
+            }));
+        } else {
+            turn.settling(&node.shared).await;
+        }
+        let told = ask_hc(&node, "900812842").await;
+        left_rex(&node, &cores, &told).await;
+        node.finish().await;
+    });
+}
+
+#[test]
+fn a_refused_terminal_says_the_engine_stays_and_moves_when_asked_again_pg() {
+    let name = "restart_channel_tests::a_refused_terminal_says_the_engine_stays_and_moves_when_asked_again_pg";
+    let Some((rig, cores, runtime, _root)) = terminal_child(name, None) else {
+        return;
+    };
+    runtime.block_on(async {
+        let (node, _hosts) = rex_node(&rig, &cores).await;
+        cores[1].reachable(false);
+        let told = ask_hc(&node, "900812843").await;
+        let last = told.last().unwrap();
+        assert!(last.contains("터미널 엔진을 바꾸지 않았습니다"), "{told:?}");
+        assert!(told.iter().all(|text| !text.contains("인사말")), "{told:?}");
+        assert_eq!(switching(CHANNEL), None);
+        cores[1].reachable(true);
+        assert!(cores[1].world().sessions[0].live);
+        let told = ask_hc(&node, "900812844").await;
+        left_rex(&node, &cores, &told).await;
+        node.finish().await;
+    });
+}

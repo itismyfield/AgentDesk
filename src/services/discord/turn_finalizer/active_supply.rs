@@ -2,7 +2,7 @@ use super::native_effects::{NativeEffectPorts, capture_evidence, drain_reactions
 use super::terminal_handler::native_supply::{
     check_origin, check_target,
     native_completion::persist_ticketless,
-    native_terminal::{exact_tail, unanswered},
+    native_terminal::{ended_rows, exact_tail, unanswered},
     source_binding::{bind_channel_pending, channel_attempt as attempt},
     source_evidence,
 };
@@ -25,7 +25,7 @@ use crate::services::tui_o::writer::{
     host::no_debt,
     input_facts::native::terminal::Tail,
     input_facts::native::{
-        Barrier as ObservedBarrier, Observation, Registration, registrations_fingerprint,
+        Barrier as ObservedBarrier, Evidence, Observation, Registration, registrations_fingerprint,
         with_devices,
     },
     input_notices::NoticeOrigin,
@@ -58,21 +58,22 @@ pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEven
     }
 }
 
-pub fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
+fn logged_port(shared: Arc<SharedData>, channel: u64) -> Option<Port> {
     use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
-    let provider = match shared.provider {
-        ProviderKind::Claude => ShadowProvider::Claude,
-        ProviderKind::Codex => ShadowProvider::Codex,
-        _ => return,
-    };
-    let port = Port {
+    let provider = ShadowProvider::parse(shared.provider.as_str())?;
+    Some(Port {
         channel,
         shared,
         bindings: Arc::new(ChannelBindingLog::new(channel, provider)),
         provider_row: Default::default(),
         mark_retry: Default::default(),
-    };
-    tokio::spawn(async move { port.progress().await });
+    })
+}
+
+pub fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
+    if let Some(port) = logged_port(shared, channel) {
+        tokio::spawn(async move { port.progress().await });
+    }
 }
 
 pub fn drain_agy_at_boot(shared: &Arc<SharedData>) {
@@ -242,12 +243,12 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
             continue;
         };
         let hash = attr.frame_class_hash.clone();
+        let originals: Vec<_> = attr.originals().collect();
         let ticket = store.native_ticket(&id).ok_or("missing restart input")?;
+        let source = ticket.source.clone();
         if pending
             || matches!(
-                store
-                    .effect_io(move || unanswered(ticket.source, &hash))
-                    .await,
+                store.effect_io(move || unanswered(source, &hash)).await,
                 Ok(Some(true))
             )
         {
@@ -255,10 +256,21 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
             returned.map_err(store_error)?;
             (shared.router_ports.owner_wake)(shared, channel);
         } else {
-            for message in attr.originals() {
-                reply(message).await?;
+            let bound = store.settlement().attempt(&id);
+            let seq = bound.and_then(|it| it.phase.source()).map(|it| it.ordinal);
+            drop(store);
+            if let (Some(port), Some(seq)) = (logged_port(shared.clone(), channel.get()), seq)
+                && let Err(detail) = port.settle_answered(&owner, ticket, seq).await
+            {
+                tracing::debug!(channel_id = channel.get(), %detail, "ended input has no answer");
             }
-            super::native_control::cancel_attempt(&mut store, &id).await?;
+            let mut store = owner.lock().await;
+            if store.restart_group(&id, nonce).is_some() {
+                for message in originals {
+                    reply(message).await?;
+                }
+                super::native_control::cancel_attempt(&mut store, &id).await?;
+            }
             drop(store);
             settle_ended(shared, &owner, &id, false).await?;
         }
@@ -515,7 +527,52 @@ fn store_error(error: StoreError) -> String {
     format!("{error:?}")
 }
 
+fn registered(owner: &ChannelStore, observed: &Observation) -> Vec<Registration> {
+    let registrations = owner.native_evidence_registrations();
+    let known = registrations.iter().cloned();
+    known
+        .map(|registration| with_devices(registration, &observed.devices))
+        .filter(|registration| {
+            registration.ticket.source.is_none() || registration.matches(&observed.binding)
+        })
+        .collect()
+}
+
 impl Port {
+    async fn settle_answered(
+        &self,
+        owner: &ChannelOwner,
+        ticket: Ticket,
+        seq: u64,
+    ) -> Result<(), String> {
+        use crate::services::tui_input::human_frame::history::v2::native::Disposition::Executed;
+        let (asked, generation) = (ticket.clone(), self.shared.restart.current_generation);
+        let read = tokio::task::spawn_blocking(move || ended_rows(&asked, seq, generation));
+        let (rows, mut seen, origin) = (read.await.map_err(|error| error.to_string())?)
+            .ok_or("ended transcript unavailable")?;
+        for round in 0.. {
+            let registrations = registered(&*owner.lock().await, &seen);
+            seen.registrations_fingerprint = registrations_fingerprint(&registrations)?;
+            seen.receipts = rows.receipts(&registrations);
+            if seen.receipts.is_empty() || round > registrations.len() {
+                seen.evidence = rows.analyze_for_settlement(&registrations, None)?.evidence;
+                break;
+            }
+            let recorded = self.record_receipt(seen.clone(), seen.clone(), origin.clone());
+            if recorded.await? == ReceiptReply::Contested {
+                return Err("ended receipt contested".into());
+            }
+        }
+        let position = |found: &dyn Fn(&Evidence) -> bool| seen.evidence.iter().position(found);
+        let own = position(&|it| it.ticket == ticket && it.disposition == Executed)
+            .ok_or("ended input was not answered")?;
+        let run = &seen.evidence[own].run;
+        let lead = position(&|it| it.run == *run && it.ticket.owning_episode.is_some());
+        self.publish(seen.clone(), seen, lead.unwrap_or(own), origin)
+            .await
+            .map(drop)
+    }
+
     async fn owner(&self) -> Result<Owner, String> {
         self.shared
             .restart
@@ -548,16 +605,9 @@ impl Port {
         {
             return Err("native observation superseded".into());
         }
-        let registrations: Vec<_> = owner
-            .native_evidence_registrations()
-            .iter()
-            .cloned()
-            .map(|registration| with_devices(registration, &observed.devices))
-            .filter(|registration| {
-                registration.ticket.source.is_none() || registration.matches(&observed.binding)
-            })
-            .collect();
-        if registrations_fingerprint(&registrations)? != observed.registrations_fingerprint {
+        if registrations_fingerprint(&registered(owner, observed))?
+            != observed.registrations_fingerprint
+        {
             return Err("native registrations superseded".into());
         }
         Ok(ordinals)
