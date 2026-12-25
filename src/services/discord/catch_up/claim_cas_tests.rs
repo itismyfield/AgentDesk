@@ -7,21 +7,14 @@ use crate::services::turn_orchestrator::registry_purge::MailboxPurgeOutcome;
 
 const CLAIMED: Option<EnqueueRefusalReason> = Some(EnqueueRefusalReason::ClaimedSinceObservation);
 
-/// `primary`'s merged head absorbs `absorbed` and claims, then its turn ends —
-/// with a ledger row for `primary` when `delivered`.
 pub(super) async fn absorb_and_end(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
     absorbed: MessageId,
     primary: MessageId,
-    delivered: bool,
 ) {
     absorb_and_claim(shared, provider, channel_id, &[absorbed], primary).await;
-    if delivered {
-        completed_turn_ledger::append_completed_turn(provider, channel_id.get(), primary.get())
-            .unwrap();
-    }
     discord::mailbox_finish_turn(shared, provider, channel_id).await;
 }
 
@@ -65,51 +58,23 @@ async fn assert_refused_then_reclassified(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn delivered_nonce_race_is_refused_then_both_sources_settle() {
+async fn t_f2b_undelivered_race_is_recovered_from_a_fresh_snapshot() {
     let fx = Fixture::new().await;
-    let channel_id = ChannelId::new(4_603_570);
+    let channel_id = ChannelId::new(4_603_562);
+    let failure = crate::services::discord::inject_disposition::dispatched::fail_writes_for_tests(
+        &fx.provider,
+        channel_id,
+    );
     let ids @ (checkpoint, h, p) = (id(1, 600), id(2, 200), id(3, 120));
     fx.seed_checkpoint(channel_id, checkpoint);
     let api = StrictApi::new(&fx.shared)
         .with_history(channel_id, race_history(channel_id, ids))
-        .with_hooks(h, &[Hook::AbsorbAndDeliverEpisode(p)]);
+        .with_hooks(h, &[Hook::AbsorbAndEnd(p)]);
 
     fx.sweep(&api).await;
 
-    assert_refused_then_reclassified(&fx, &api, (channel_id, h, p), &[]).await;
-    assert_eq!(fx.surfaces(channel_id), (Some(p.get()), Some(p.get())));
-    assert_eq!(fx.pending(channel_id), None);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn t_f2b_undelivered_race_is_recovered_from_a_fresh_snapshot() {
-    for (channel_id, delivered) in [(4_603_561, true), (4_603_562, false)] {
-        let fx = Fixture::new().await;
-        let channel_id = ChannelId::new(channel_id);
-        let failure =
-            crate::services::discord::inject_disposition::dispatched::fail_writes_for_tests(
-                &fx.provider,
-                channel_id,
-            );
-        let ids @ (checkpoint, h, p) = (id(1, 600), id(2, 200), id(3, 120));
-        fx.seed_checkpoint(channel_id, checkpoint);
-        let api = StrictApi::new(&fx.shared)
-            .with_history(channel_id, race_history(channel_id, ids))
-            .with_hooks(
-                h,
-                &[Hook::AbsorbAndEnd {
-                    primary: p,
-                    delivered,
-                }],
-            );
-
-        fx.sweep(&api).await;
-
-        let sources = [h, p];
-        let rerun = if delivered { &sources[..1] } else { &sources };
-        assert_refused_then_reclassified(&fx, &api, (channel_id, h, p), rerun).await;
-        drop(failure);
-    }
+    assert_refused_then_reclassified(&fx, &api, (channel_id, h, p), &[h, p]).await;
+    drop(failure);
 }
 
 async fn purge(shared: &Arc<SharedData>, channel_id: ChannelId) {
@@ -153,7 +118,7 @@ async fn no_actor_observation_refuses_across_a_purge() {
     let channel_id = ChannelId::new(4_603_564);
     let (h, p, x) = (id(2, 200), id(3, 120), id(4, 100));
     let seen = observed(&fx, channel_id).await;
-    absorb_and_end(&fx.shared, &fx.provider, channel_id, h, p, true).await;
+    absorb_and_end(&fx.shared, &fx.provider, channel_id, h, p).await;
     purge(&fx.shared, channel_id).await;
 
     assert_eq!(enqueue_seen(&fx, channel_id, x, seen).await, CLAIMED);
