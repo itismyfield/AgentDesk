@@ -16,6 +16,7 @@ use crate::services::message_outbox::{
 const BODY_LIMIT: usize = 1_800;
 const UNANSWERED: (&str, &str) = ("notice", "unanswered-1");
 const UNANSWERED_BODY: &str = "아직 답이 없는 질문입니다 · 위 선택지에서 골라 주세요";
+const FILES_DROPPED_BODY: &str = "파일은 전달되지 않습니다";
 const UNANSWERED_AFTER_MINUTES: i32 = 60;
 const UNANSWERED_WITHIN_MINUTES: i32 = 24 * 60;
 
@@ -226,6 +227,19 @@ pub(super) async fn notify_settled(pool: &PgPool, id: Uuid) -> Result<(), Error>
         tx.commit().await?;
     }
     Ok(())
+}
+
+pub(super) async fn notify_files_dropped(
+    pool: &PgPool,
+    id: Uuid,
+    message: discord::MessageId,
+) -> Result<(), Error> {
+    let (key, reference) = (format!("files-{message}"), message.to_string());
+    let mut tx = pool.begin().await?;
+    let notice = ("notice", key.as_str());
+    (queue(&mut tx, id, notice, FILES_DROPPED_BODY, Some(&reference)).await)
+        .map_err(|error| format!("decision notice: {error:?}"))?;
+    Ok(tx.commit().await?)
 }
 
 async fn lock_unanswered(

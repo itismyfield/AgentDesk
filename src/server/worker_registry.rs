@@ -448,7 +448,7 @@ mod leader_takeover_tests {
             session_key: None,
             started_at: None,
             consumed_origin_ids: &origins,
-            outcome: TerminalOutcome::Completed,
+            outcome: TerminalOutcome::Cancelled,
             confirmed_at: chrono::Utc::now(),
         };
         let mut wakeup = subscribe(&pool, Topic::DelegationResult);

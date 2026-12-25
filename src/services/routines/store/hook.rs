@@ -18,6 +18,8 @@ pub fn hook_token_hash(token: &str) -> String {
 pub struct RunPlacement {
     pub agent_id: Option<String>,
     pub execution_mode: Option<String>,
+    #[sqlx(flatten)]
+    pub choice: ProviderChoice,
     pub wake_on_check: bool,
     token_hash: Option<String>,
 }
@@ -29,7 +31,7 @@ impl RoutineStore {
         token: Option<&str>,
     ) -> Result<Option<RunPlacement>> {
         let row: Option<RunPlacement> = sqlx::query_as(
-            "SELECT agent_id, execution_mode, wake_on_check, runner #>> '{$adk,hook,tokenSha256}' AS token_hash
+            "SELECT agent_id, execution_mode, provider, model, wake_on_check, runner #>> '{$adk,hook,tokenSha256}' AS token_hash
              FROM routines WHERE id = $1 AND (NOT $2 OR (status = 'enabled' AND NOT wake_on_check
              AND (expires_at IS NULL OR expires_at > clock_timestamp())))"
         ).bind(id).bind(token.is_some()).fetch_optional(self.pool()).await?;
@@ -52,10 +54,10 @@ impl RoutineStore {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(concat!(
             "SELECT ", claim_columns!(), ", runner, in_flight_run_id
-             FROM routines WHERE id = $1 AND agent_id IS NOT DISTINCT FROM $2 AND execution_mode IS NOT DISTINCT FROM $3 AND status = 'enabled' AND NOT wake_on_check
+             FROM routines WHERE id = $1 AND agent_id IS NOT DISTINCT FROM $2 AND execution_mode IS NOT DISTINCT FROM $3 AND provider IS NOT DISTINCT FROM $4 AND status = 'enabled' AND NOT wake_on_check
              AND (expires_at IS NULL OR expires_at > clock_timestamp()) FOR UPDATE"
         ))
-        .bind(id).bind(&placement.agent_id).bind(&placement.execution_mode).fetch_optional(&mut *tx).await?;
+        .bind(id).bind(&placement.agent_id).bind(&placement.execution_mode).bind(&placement.choice.provider).fetch_optional(&mut *tx).await?;
         let Some(row) = row else {
             return Ok(HookClaim::NotFound);
         };

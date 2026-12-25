@@ -282,7 +282,8 @@ impl Activity {
 
 impl State {
     pub(super) fn retire_idle(&mut self, header: &Header, end: u64, now: Instant) -> bool {
-        self.idle.expired(now) && self.retire_quiet(header, end)
+        let retiring = header == &self.header && self.progress.borrow().retiring;
+        retiring || self.idle.expired(now) && self.retire_quiet(header, end)
     }
 
     pub(super) fn retire_quiet(&mut self, header: &Header, end: u64) -> bool {
@@ -394,7 +395,8 @@ mod tests {
         assert!(!state.retire_idle(&foreign, end, now));
         assert!(!state.retire_idle(&header, end - 1, now));
         assert!(state.retire_idle(&header, end, now));
-        assert!(!state.retire_idle(&header, end, now));
+        assert!(state.retire_idle(&header, end, now));
+        assert!(!state.retire_idle(&foreign, end, now));
         assert!(state.attach(header, true).is_err());
         assert_eq!(state.log.end(), end);
     }

@@ -87,7 +87,6 @@ pub struct MemoryConfig {
 #[serde(default)]
 pub struct FileMemoryConfig {
     pub sak_path: String,
-    pub sam_path: String,
     pub ltm_root: String,
 }
 
@@ -95,7 +94,6 @@ impl Default for FileMemoryConfig {
     fn default() -> Self {
         Self {
             sak_path: "memories/shared-agent-knowledge/shared_knowledge.md".into(),
-            sam_path: "memories/shared-agent-memory".into(),
             ltm_root: "memories/long-term".into(),
         }
     }

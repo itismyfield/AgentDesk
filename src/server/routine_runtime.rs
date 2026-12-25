@@ -7,7 +7,7 @@ use sqlx::PgPool;
 
 use crate::services::discord::health::{
     HealthRegistry,
-    routine_ports::{RoutineTarget, build_routine_discord_logger, routine_target},
+    routine_ports::{RoutineTarget, build_routine_discord_logger, scheduled_routine_target},
 };
 use crate::services::discord::pg_wakeup::{self, Topic};
 use crate::services::routines::discord_port::RoutineBotHttpPort;
@@ -354,12 +354,21 @@ pub(super) async fn is_local_routine(
     store: &crate::services::routines::RoutineStore,
     cluster: &crate::services::cluster::node_registry::ClusterRuntime,
     registry: Option<&HealthRegistry>,
-    (id, agent, mode): (String, Option<String>, Option<String>),
+    (id, agent, mode, provider): (String, Option<String>, Option<String>, Option<String>),
 ) -> anyhow::Result<bool> {
-    if !cluster.is_clustered() {
-        return Ok(true);
-    }
-    let target = routine_target(store.pool(), registry, agent.as_deref(), mode.as_deref()).await?;
+    let choice = crate::services::routines::provider_choice::ProviderChoice {
+        provider,
+        model: None,
+    };
+    let target = scheduled_routine_target(
+        store.pool(),
+        registry,
+        agent.as_deref(),
+        mode.as_deref(),
+        &choice,
+        cluster,
+    )
+    .await?;
     Ok(match target {
         RoutineTarget::CallerDefault => cluster.leader_epoch().is_some(),
         RoutineTarget::Node(node) => node == cluster.instance_id(),
