@@ -19,7 +19,7 @@ Run the adapter on the Mac that runs AI Limits Tracker. It needs Python 3.9+ and
 
 ## Claude default account
 
-When any Claude row has a number, each run reads `activeAccountNumber` from `cswap list --json` and reports that account's measurement twice: under its own profile ID and under `default`. Switching accounts with `cswap` therefore moves `default` on the next run without a map edit. Every numbered account keeps its own profile ID, so a reader that needs one particular account must use that ID and not `default`. If `cswap swap` or `cswap move` renumbers accounts, update the numbers in the map.
+When any Claude row has a number, each run reads the active account number from `cswap status --json`, which checks at most that one account's usage, and reports that account's measurement twice: under its own profile ID and under `default`. Switching accounts with `cswap` therefore moves `default` on the next run without a map edit. Every numbered account keeps its own profile ID, so a reader that needs one particular account must use that ID and not `default`. If `cswap swap` or `cswap move` renumbers accounts, update the numbers in the map.
 
 Each run first reports `default` as unavailable and then sends the active account's measurement. The server ignores a measurement captured before the one it already holds, so without the first report a switch to an account sampled earlier would leave the previous account's usage on `default`. In that case `default` uses direct collection until the Tracker samples the new account again. `default` also stays unavailable when `cswap` fails, the active account is not in the map, or that account has no valid sample.
 

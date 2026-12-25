@@ -79,10 +79,10 @@ def read_accounts(raw):
 
 def active_slot(cswap):
     try:
-        listing = subprocess.run([str(cswap), "list", "--json"], check=True, timeout=30,
-                                 env={"HOME": str(Path.home()), "PATH": "/opt/homebrew/bin:/usr/bin:/bin"},
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        slot = decode_json(listing.stdout)["activeAccountNumber"]
+        status = subprocess.run([str(cswap), "status", "--json"], check=True, timeout=30,
+                                env={"HOME": str(Path.home()), "PATH": "/opt/homebrew/bin:/usr/bin:/bin"},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        slot = decode_json(status.stdout)["active"]["number"]
         if type(slot) is not int:
             raise ValueError("no active managed account")
         return slot

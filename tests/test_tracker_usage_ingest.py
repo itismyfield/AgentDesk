@@ -92,16 +92,16 @@ class TrackerUsageIngest(unittest.TestCase):
                                            "disconnected": ["claude", "account-4", 4]}))
             argv = ["ingest", "--plist", str(plist), "--mapping", str(mapping),
                     "--server", "http://127.0.0.1", "--cswap", str(cswap)]
-            for listing, followed in (
-                ('{"schemaVersion":1,"activeAccountNumber":3}', "fixture-3"),
-                ('{"schemaVersion":1,"activeAccountNumber":1}', "fixture-1"),
-                ('{"schemaVersion":1,"activeAccountNumber":4}', None),
-                ('{"schemaVersion":1,"activeAccountNumber":2}', None),
-                ('{"schemaVersion":1,"activeAccountNumber":null}', None),
+            for status, followed in (
+                ('{"schemaVersion":1,"active":{"managed":true,"number":3}}', "fixture-3"),
+                ('{"schemaVersion":1,"active":{"managed":true,"number":1}}', "fixture-1"),
+                ('{"schemaVersion":1,"active":{"managed":true,"number":4}}', None),
+                ('{"schemaVersion":1,"active":{"managed":false}}', None),
+                ('{"schemaVersion":1,"active":null}', None),
                 ('{"schemaVersion":1,"error":{"code":"fixture"}}', None),
             ):
-                with self.subTest(listing=listing):
-                    cswap.write_text(f"""#!/bin/sh\n[ "$*" = "list --json" ] && echo '{listing}'\n""")
+                with self.subTest(status=status):
+                    cswap.write_text(f"""#!/bin/sh\n[ "$*" = "status --json" ] && echo '{status}'\n""")
                     cswap.chmod(0o700)
                     with patch.object(adapter, "post_snapshots", return_value=0) as post:
                         with patch.object(sys, "argv", argv):
