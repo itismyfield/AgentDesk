@@ -395,13 +395,15 @@ fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
         json!({"type":"system","subtype":"stop_hook_summary","timestamp":old}),
         json!({"type":"system","subtype":"turn_duration","timestamp":old}),
     ];
-    use crate::services::claude_tui::host_input::InputRefusal::Unproven;
+    use crate::services::claude_tui::host_input::InputRefusal::{Unproven, Waits};
     let retained = Unproven(readiness::Unproven::Retained);
+    let dialog = Waits(readiness::WaitCause::Dialog);
     let cases = [
-        ("older than this run", true, None),
-        ("new incarnation", false, Some(retained)),
+        ("older than this run", true, false, None),
+        ("new incarnation", false, false, Some(retained)),
+        ("menu left open", true, true, Some(dialog)),
     ];
-    for (name, older, refused) in cases {
+    for (name, older, menu, refused) in cases {
         let root = tempfile::tempdir().unwrap();
         let _root = crate::config::set_agentdesk_root_for_test(root.path());
         readiness::initialize();
@@ -429,7 +431,7 @@ fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
             "expected_native_session_id":native,"launch_mode":"resume","provider_root":projects
         }))
         .unwrap();
-        let launch = binding_context::PreparedIncarnation::create(context).unwrap();
+        let launch = binding_context::PreparedIncarnation::create(context.clone()).unwrap();
         rig.run_provider(&launch.path, false);
         for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
             let marker = session_host::session_temp_path(&logical, marker);
@@ -448,6 +450,10 @@ fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
                 relay_last_offset: None,
             },
         );
+        if menu {
+            let open = json!({"status":"waiting","waiting_for":"dialog open"});
+            tell_session_state(&context, &open);
+        }
         readiness::test_support::daemon_restart(&logical);
         assert!(
             readiness::observe(&logical, Some(&path)).is_none(),
@@ -474,6 +480,12 @@ fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
                 assert_eq!(result, InputRun::Refused(kind), "{name}");
                 assert!(rig.sends().is_empty(), "{name}: no key");
             }
+        }
+        if menu {
+            tell_session_state(&context, &json!({"status":"idle"}));
+            let result = run_ready(&logical, &path, &target, &plan, None);
+            assert_eq!(result, InputRun::Applied, "{name}: closed");
+            assert_eq!(rig.sends().len(), 2, "{name}: one paste and one Enter");
         }
         tui_prompt_dedupe::clear_tmux_runtime_binding(&logical);
     }

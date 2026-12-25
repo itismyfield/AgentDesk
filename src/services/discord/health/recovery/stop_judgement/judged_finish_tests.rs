@@ -210,7 +210,7 @@ fn a_stop_leaves_a_turn_admitted_after_the_judged_one_ended() {
     run(async {
         let fx = Channel::new(5_340_131_000).await;
         let target = fx.target();
-        let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue;
+        let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue_without_cancel_event;
         let stop = stop(Some(fx.registry.as_ref()), &target, "rs13");
         let race = async {
             let next = fx.admit_successor_after_cancel().await;
@@ -240,7 +240,7 @@ fn a_stop_leaves_a_turn_admitted_after_the_judged_one_ended() {
         // A finish the channel's actor does not answer clears nothing and keeps the turn.
         let fx = Channel::new(5_340_131_100).await;
         let target = fx.target();
-        let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue;
+        let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue_without_cancel_event;
         let stop = stop(Some(fx.registry.as_ref()), &target, "rs13");
         let unanswered = async {
             fx.wait_judged_cancelled().await;
@@ -262,7 +262,7 @@ fn a_superseded_stop_reports_the_owner_queue_waiting_depth() {
     run(async {
         let fx = Channel::new(5_340_134_000).await;
         let target = fx.target();
-        let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue;
+        let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue_without_cancel_event;
         let stop = stop(Some(fx.registry.as_ref()), &target, "rs13");
         let race = async {
             let next = fx.admit_successor_after_cancel().await;

@@ -58,7 +58,7 @@ fn hold_resolve_crash_after_hold_before_first_key_holds_front_then_releases_and_
     let leaf = |attached: Attached, notice: Option<Arc<Notice>>| {
         effect::created(
             Box::new(move |frame: String| {
-                guarded_outcome::capture_preparation(|| {
+                guarded_outcome::capture_preparation_value(|| {
                     let (sender, _receiver) = std::sync::mpsc::channel();
                     write_for_test(logical, None, attached, &frame, &sender, notice.as_deref())
                         .map(drop)

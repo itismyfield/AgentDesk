@@ -6,7 +6,6 @@ use std::sync::OnceLock;
 use serde::Deserialize;
 use serde_json::Value;
 
-mod agy_cell;
 pub mod environment;
 pub mod lifecycle;
 mod slots;
@@ -19,7 +18,6 @@ pub struct TestInstance {
     pub root: PathBuf,
     config_path: PathBuf,
     pub instance_id: String,
-    pub(crate) node_id: String,
     #[cfg(unix)]
     channels: Vec<String>,
     #[cfg(unix)]
@@ -189,10 +187,9 @@ fn load_instance_declaration(
 ) -> Result<TestInstance, String> {
     checked_path(root)?;
     let home_path = crate::runtime_layout::config_file_path(root);
-    let standby = config_path == root.join("config/standby.yaml");
     if std::fs::canonicalize(root).map_err(|_| rejected("declaration.root_canonical"))? != root
         || path != root.join("manifest.json")
-        || (config_path != home_path && !standby)
+        || config_path != home_path
     {
         return Err(rejected("declaration.root_layout"));
     }
@@ -214,7 +211,7 @@ fn load_instance_declaration(
         "hosts",
         "preferred_node_seed_required",
     ];
-    let logins = ["claude_login", "codex_login", "agy_login"];
+    let logins = ["claude_login", "codex_login"];
     if manifest.as_object().is_none_or(|object| {
         let declared = logins.iter().filter(|key| object.contains_key(**key));
         object.len() != keys.len() + declared.count()
@@ -283,40 +280,11 @@ fn load_instance_declaration(
     {
         return Err(rejected("declaration.receipt"));
     }
-    let node_id = if standby {
-        format!("{id}-standby")
-    } else {
-        id.into()
-    };
-    let config = if standby {
-        if manifest["profile"]["name"] != "agy-acp"
-            || manifest["profile"]["features"]["preferred_node"] != "test-home"
-            || config["cluster"]["enabled"] != true
-            || config["cluster"]["nodes"]
-                .as_object()
-                .is_none_or(|nodes| !nodes.is_empty())
-        {
-            return Err(rejected("declaration.standby_profile"));
-        }
-        let mut expected = config;
-        expected["cluster"]["instance_id"] = Value::String(node_id.clone());
-        if read_yaml(config_path)? != expected {
-            return Err(rejected("declaration.standby_config"));
-        }
-        expected
-    } else {
-        config
-    };
-    let mut environment = environment::Environment::load(root, &manifest, &config)?;
-    environment.required.insert(
-        "AGENTDESK_CONFIG".into(),
-        config_path.to_string_lossy().into_owned(),
-    );
+    let environment = environment::Environment::load(root, &manifest, &config)?;
     Ok(TestInstance {
         root: root.into(),
         config_path: config_path.into(),
         instance_id: id.into(),
-        node_id,
         #[cfg(unix)]
         channels: serde_json::from_value(manifest["profile"]["channels"].clone())
             .map_err(|_| rejected("declaration.channels"))?,
@@ -575,7 +543,7 @@ mod owner {
             return Ok(None);
         };
         validate_herdr_create_target(cwd, label)?;
-        if endpoint.execution_node != instance.node_id
+        if endpoint.execution_node != instance.instance_id
             || endpoint.config_key != instance.herdr.endpoint_key
             || endpoint.socket_addr != instance.herdr.socket.to_string_lossy()
             || endpoint.herdr_session != instance.herdr.session
@@ -673,9 +641,6 @@ pub fn load_instance_declaration_for_test(
 ) -> Result<TestInstance, String> {
     load_instance_declaration(path, root, config_path)
 }
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use test_support::agy_fixture;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 #[path = "test_instance/host_scope_tests.rs"]

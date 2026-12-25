@@ -3,7 +3,7 @@ pub mod stream_queue;
 use std::io;
 use std::process::{Child, ExitStatus};
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub use super::child_group::EXIT_DRAIN;
 #[cfg(unix)]
@@ -16,7 +16,6 @@ pub struct StreamChild {
     #[cfg(unix)]
     group: UnreapedChild,
     status: Option<ExitStatus>,
-    exited_at: Option<Instant>,
     token: Option<Arc<CancelToken>>,
     watchdog: Option<CancelWatchdog>,
 }
@@ -35,7 +34,6 @@ impl StreamChild {
             #[cfg(unix)]
             group: UnreapedChild::new(pid, false),
             status: None,
-            exited_at: None,
             token,
             watchdog,
         }
@@ -81,22 +79,9 @@ impl StreamChild {
                 _ => return Err(io::Error::last_os_error()),
             }
         }
+        #[cfg(all(any(test, feature = "test-support"), unix))]
         if self.status.is_some() {
-            self.exited_at = Some(Instant::now());
-            #[cfg(all(any(test, feature = "test-support"), unix))]
             stream_queue::test_delay::after_exit();
-        }
-        Ok(())
-    }
-
-    pub fn observe_and_seal<T>(
-        &mut self,
-        child: &mut Child,
-        output: &stream_queue::Receiver<T>,
-    ) -> io::Result<()> {
-        self.observe_exit(child)?;
-        if self.exited_at.is_some_and(|at| at.elapsed() >= EXIT_DRAIN) {
-            output.seal();
         }
         Ok(())
     }
@@ -115,7 +100,6 @@ impl StreamChild {
             let _ = self.group.signal_group(true);
             self.detach();
             self.status = Some(child.wait()?);
-            self.exited_at = Some(Instant::now());
         }
         self.terminate(child);
         self.status
@@ -130,7 +114,6 @@ impl StreamChild {
             self.detach();
             super::kill_child_tree(child);
             self.status = child.wait().ok();
-            self.exited_at = Some(Instant::now());
         }
     }
 
@@ -167,10 +150,6 @@ pub fn spawn_reader<T: Send + 'static>(
         let _ = tx.send(read());
     });
     rx
-}
-
-pub fn finish_reader<T: Default>(rx: &mpsc::Receiver<T>) -> T {
-    rx.recv_timeout(EXIT_DRAIN).unwrap_or_default()
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]

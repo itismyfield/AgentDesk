@@ -58,27 +58,10 @@ pub struct TurnLifecycleStopResult {
 
 mod stop_result;
 
-pub async fn stop_turn_preserving_queue<R: TurnStopPort>(
+pub async fn stop_turn_preserving_queue_without_cancel_event<R: TurnStopPort>(
     health_registry: Option<&R>,
     target: &TurnLifecycleTarget,
     reason: &str,
-) -> TurnLifecycleStopResult {
-    stop_turn_preserving_queue_with_cancel_event(health_registry, target, reason, true).await
-}
-
-pub(crate) async fn stop_turn_preserving_queue_without_cancel_event<R: TurnStopPort>(
-    health_registry: Option<&R>,
-    target: &TurnLifecycleTarget,
-    reason: &str,
-) -> TurnLifecycleStopResult {
-    stop_turn_preserving_queue_with_cancel_event(health_registry, target, reason, false).await
-}
-
-async fn stop_turn_preserving_queue_with_cancel_event<R: TurnStopPort>(
-    health_registry: Option<&R>,
-    target: &TurnLifecycleTarget,
-    reason: &str,
-    emit_cancel_observability: bool,
 ) -> TurnLifecycleStopResult {
     stop_turn_with_policy(
         health_registry,
@@ -86,7 +69,7 @@ async fn stop_turn_preserving_queue_with_cancel_event<R: TurnStopPort>(
         None,
         reason,
         TmuxCleanupPolicy::PreserveSessionForQueue,
-        emit_cancel_observability,
+        false,
     )
     .await
 }

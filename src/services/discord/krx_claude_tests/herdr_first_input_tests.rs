@@ -85,7 +85,7 @@ fn herdr_composer_refusal_keeps_real_owner_proof_and_wake_then_submits_once() {
             Box::new(move |frame: String| {
                 composer::READY_WAIT_FOR_TESTS
                     .with(|wait| wait.set(Some(Duration::from_millis(50))));
-                let result = guarded_outcome::capture_preparation(|| {
+                let result = guarded_outcome::capture_preparation_value(|| {
                     let (sender, _receiver) = std::sync::mpsc::channel();
                     write_for_test(logical, None, attached, &frame, &sender, None).map(drop)
                 });
