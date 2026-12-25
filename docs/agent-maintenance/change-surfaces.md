@@ -571,15 +571,17 @@ reintroducing bespoke clamp expressions.
 <!-- BEGIN GENERATED: GIANT PATHS -->
 Measured giant paths (planning metadata remains manual):
 
-- `src/config/test_instance/environment.rs`
+- `src/cli/init.rs`
 - `src/db/postgres.rs`
 - `src/domain/tool_summary.rs`
 - `src/receipt.rs`
 - `src/services/agents/delegation.rs`
+- `src/services/agy_acp/relay/recorded_output.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`
 - `src/services/agy_acp/relay/tests/streams.rs`
 - `src/services/claude/herdr_turn.rs`
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`
+- `src/services/codex/herdr_turn.rs`
 - `src/services/discord/commands/restart/herdr.rs`
 - `src/services/discord/herdr_terminate.rs`
 - `src/services/discord/previous_provider_session.rs`
@@ -591,16 +593,12 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/session_host/herdr_gate.rs`
-- `src/services/tui_o/store/spool.rs`
 - `src/services/tui_o/writer/agy_delivery/live.rs`
 - `src/services/tui_o/writer/deliver.rs`
-- `src/services/tui_o/writer/host.rs`
-- `src/services/tui_o/writer/pieces.rs`
 - `src/services/tui_o/writer/rotation/owe.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/turn_orchestrator.rs`
 - `src/services/turn_orchestrator/native_settlement.rs`
 - `src/services/turn_orchestrator/native_settlement/state.rs`
-- `src/services/turn_orchestrator/queued_head.rs`
 - `src/services/turn_orchestrator/queued_head/v2/source_admission.rs`
 <!-- END GENERATED: GIANT PATHS -->
