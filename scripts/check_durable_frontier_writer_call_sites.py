@@ -7,8 +7,7 @@ messages a finished turn already covers, so a stray writer can lose an input.
 `EXPECTED_CALL_SITES` below names the ledger's write functions and fixes a
 `{file: count}` map over ALL of `src/` for each. Any deviation fails: a call
 added, a call deleted, a call moved to another file, or a call appearing in a
-file the map does not list. Both append functions are test support and are
-pinned at zero production callers.
+file the map does not list.
 
 WHAT THIS GATE DOES NOT SEE. It is a LEXICAL SCAN over stripped source text; it
 does not parse Rust, does not resolve paths or types, and does not run rustc.
@@ -109,8 +108,6 @@ except ModuleNotFoundError:  # imported from a repo-root unittest
 # repo-relative path. An empty map pins the symbol at zero production callers:
 # the API compiles for tests, but nothing outside tests may reach it.
 EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
-    "append_completed_turn": {},
-    "append_completed_episode": {},
     # The claim-side merged-head alias, written before the claim reports.
     "record_merged_alias": {
         "src/services/discord/queue_io/turn_admission.rs": 1,

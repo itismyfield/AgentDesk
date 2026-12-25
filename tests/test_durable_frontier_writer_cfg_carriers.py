@@ -11,8 +11,8 @@ from tests import test_durable_frontier_writer_call_sites as fixture
 class BareReferenceTests(unittest.TestCase):
     def test_empty_production_text_skips_bare_and_alias_counting(self):
         guard = fixture.guard
-        alias = "use ledger::append_completed_turn as lease;"
-        reference = "fn capture() { let f = append_completed_episode; }"
+        alias = "use ledger::record_merged_alias as lease;"
+        reference = "fn capture() { let f = settle_without_turn; }"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fixture.write(root, "src/plain.rs", "fn plain() {}")
@@ -30,8 +30,8 @@ class BareReferenceTests(unittest.TestCase):
         self.assertNotIn("", inputs)
         self.assertCountEqual(inputs, [alias, reference])
         empty = {symbol: {} for symbol in guard.EXPECTED_CALL_SITES}
-        self.assertEqual(bare, {**empty, "append_completed_episode": {"src/reference.rs": 1}})
-        self.assertEqual(aliases, {**empty, "append_completed_turn": {"src/alias.rs": 1}})
+        self.assertEqual(bare, {**empty, "settle_without_turn": {"src/reference.rs": 1}})
+        self.assertEqual(aliases, {**empty, "record_merged_alias": {"src/alias.rs": 1}})
 
 
 class CfgCarrierTests(unittest.TestCase):
