@@ -15,7 +15,7 @@ ENV_FLAGS = {
 }
 CHANNEL_FLAGS = {"ADK_BUSY_INJECT_DISCORD_CHANNELS"}
 FEATURE_KEYS = {"env", "tui_writer", "tui_turn", "preferred_node"}
-OPTIONAL_FEATURE_KEYS = {"routines", "herdr_claude", "herdr_codex"}
+OPTIONAL_FEATURE_KEYS = {"routines", "herdr_claude", "herdr_codex", "claude_agent", "peer_agents"}
 
 
 class Unevaluable(InstanceError):
@@ -61,6 +61,14 @@ def validate_profile(profile):
         raise InstanceError("invalid feature fields")
     if FEATURE_KEYS - set(features):
         raise Unevaluable("missing feature declarations")
+    agent = features.get("claude_agent", {})
+    if (not isinstance(agent, dict) or agent.keys() - {"kind", "model", "role_file"}
+            or agent.get("kind", "general") not in ("general", "secretary")
+            or agent.get("model", "haiku") not in ("haiku", "sonnet")):
+        raise InstanceError("invalid Claude test agent declaration")
+    if "role_file" in agent and (not isinstance(agent["role_file"], str) or not re.fullmatch(
+            r"tests/fixtures/dev_instance_roles/[a-z][a-z0-9_-]{0,63}\.md", agent["role_file"])):
+        raise InstanceError("role file must be a named dev-instance test fixture")
     flags = features["env"]
     if not isinstance(flags, dict) or set(flags) - (ENV_FLAGS.keys() | CHANNEL_FLAGS):
         raise InstanceError("feature environment key is not allowed")
@@ -78,7 +86,7 @@ def validate_profile(profile):
         if any(snowflake(value) not in channels for value in selected):
             raise InstanceError("feature channel outside test allowlist")
         applied[key] = ",".join(selected)
-    for key in ("tui_writer", "tui_turn", "routines"):
+    for key in ("tui_writer", "tui_turn", "routines", "peer_agents"):
         if key in features and type(features[key]) is not bool:
             raise InstanceError("feature switches must be explicit booleans")
     for key in ("herdr_claude", "herdr_codex"):

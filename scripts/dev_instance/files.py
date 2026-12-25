@@ -412,13 +412,17 @@ def publish_runtime(root, relative, data, expected_identity=None, live_sockets=N
         os.close(parent)
 
 
-def read_regular_text(path: str | Path) -> str:
+def read_regular_text(path: str | Path, *, private=False) -> str:
     path = safe_absolute(path)
     parent = _open_dir(path.parent)
     try:
         descriptor = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         with os.fdopen(descriptor, "rb") as source:
-            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            metadata = os.fstat(source.fileno())
+            if private and (metadata.st_nlink != 1 or metadata.st_uid != os.geteuid()
+                            or stat.S_IMODE(metadata.st_mode) != 0o600):
+                raise InstanceError("role copy must be a private single-link file")
+            if not stat.S_ISREG(metadata.st_mode):
                 raise InstanceError("declaration must be a regular file")
             data = source.read(1024 * 1024 + 1)
             if len(data) > 1024 * 1024:
