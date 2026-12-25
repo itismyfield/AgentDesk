@@ -125,16 +125,67 @@ async fn first_gateway_input_between_actor_resume_and_writer_publication_is_deli
         })).await;
 }
 
-async fn ready_gateway(f: &Fixture) {
+async fn ready_gateway(f: &Fixture) -> impl Sized + use<> {
+    let hosts =
+        crate::config::session_hosts::force_for_test(Some("mac-a"), &[(f.channel, "mac-a")]);
+    let switch = crate::services::turn_host::force_switch_for_test(Some(true));
     prepare_gateway(f).await;
-    sqlx::query("UPDATE agents SET discord_channel_id=$1, default_execution_node_id='mac-a' WHERE id='custody-agent'")
+    let policy = sqlx::query("UPDATE agents SET discord_channel_id=$1, preferred_intake_node_labels=jsonb_build_array('local') WHERE id='custody-agent'")
         .bind(f.channel.to_string()).execute(f.shared.pg_pool.as_ref().unwrap()).await.unwrap();
+    assert_eq!(policy.rows_affected(), 1);
     ready_for_placement(f).await;
     let workspace =
         crate::services::channel_roles::config_projection::default_workspace("custody-agent")
             .unwrap();
     std::fs::create_dir_all(workspace).unwrap();
     f.shared.turn_view_reconciler.enable_test_http_reactions();
+    (hosts, switch)
+}
+
+async fn ready_thread_writer(f: &mut Fixture) -> serenity::ChannelId {
+    let thread = serenity::ChannelId::new(f.channel * 10_000_000 + 1);
+    f.gateway_posts.add_thread(thread.get(), f.channel);
+    let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
+    let serenity::Channel::Guild(guild) =
+        adk_runtime::services::discord_http::admitted(thread.to_channel(&ctx.http))
+            .await
+            .unwrap()
+    else {
+        unreachable!()
+    };
+    let _writer = select(&ProviderKind::Claude, f.channel, "mac-a", "mac-a");
+    assert!(cutover::record_thread_child(&guild, false));
+    let channels = cutover::boot_ownership()
+        .into_iter()
+        .filter(|(id, _, _)| *id == thread.get())
+        .collect();
+    let writers = host::start_managed(ShadowProvider::Claude, true, channels, || {
+        parts_with_rest(
+            &f.shared,
+            &ProviderKind::Claude,
+            Some(&TuiOConfig::default()),
+            Some(f.discord.http.clone()),
+        )
+    });
+    assert_eq!(writers.len(), 1);
+    f.handles.extend(writers);
+    crate::test_support::wait::poll_within(
+        async || {
+            host::channel_accepts(thread.get())
+                .then_some(())
+                .ok_or_else(|| {
+                    format!(
+                        "thread writer unavailable: {:?}",
+                        host::channel_startup_failure(thread.get())
+                    )
+                })
+        },
+        Duration::from_secs(5),
+        "thread writer ready before gateway intake",
+    )
+    .await
+    .unwrap();
+    thread
 }
 
 #[derive(Clone, Copy)]
@@ -145,21 +196,20 @@ enum Stall {
     Cold,
 }
 
-async fn check_stall(f: &Fixture, stall: Stall) {
+async fn check_stall(f: &mut Fixture, stall: Stall) {
     use crate::services::discord::{
         queue_io::input_owner::ingress, runtime_store, session_runtime,
     };
-    ready_gateway(f).await;
+    let _host = ready_gateway(f).await;
     let _generation = runtime_store::allocate_and_publish_process_generation_for_tests(true);
-    let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
     let mut starts = boot_probe::observe_turn_starts();
     let serenity::FullEvent::Message { mut new_message } = gateway_message(f) else {
         unreachable!()
     };
     let owned = matches!(stall, Stall::Direct(_, true));
     if !matches!(stall, Stall::Direct(..)) {
-        let thread = serenity::ChannelId::new(f.channel * 10_000_000 + 1);
-        f.gateway_posts.add_thread(thread.get(), f.channel);
+        let thread = ready_thread_writer(f).await;
+        let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
         new_message.channel_id = thread;
         if matches!(stall, Stall::Cold) {
             assert!(session_runtime::known_thread_parent(thread).is_none());
@@ -179,6 +229,7 @@ async fn check_stall(f: &Fixture, stall: Stall) {
             );
         }
     }
+    let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
     let channel = new_message.channel_id.get();
     let reads = discord_mock::hang_channel_reads(
         channel,
@@ -217,21 +268,24 @@ async fn check_stall(f: &Fixture, stall: Stall) {
         assert!(starts.try_recv().is_err());
         hung.1.release.notify_waiters();
     }
-    tokio::time::timeout(Duration::from_secs(10), async {
-        intake.await.unwrap();
-        assert!(
-            f.gateway_posts
-                .written_texts()
-                .iter()
-                .all(|text| !text.starts_with("⛔"))
-        );
-        assert_eq!(starts.recv().await, Some((channel, f.message, owned)));
-        while reads.1.reaction_count(f.message) == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("first reaction and dispatch within 10s of the limit or recovery");
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    tokio::time::timeout_at(end, intake)
+        .await
+        .expect("admission within the first reaction window")
+        .unwrap();
+    let posts = f.gateway_posts.written_texts();
+    assert!(
+        posts.iter().all(|text| !text.starts_with("⛔")),
+        "{posts:?}"
+    );
+    let started = tokio::time::timeout_at(end, starts.recv())
+        .await
+        .unwrap_or_else(|_| panic!("turn did not start: {posts:?}"));
+    assert_eq!(started, Some((channel, f.message, owned)));
+    assert!(
+        reads.1.reaction_count(f.message) > 0,
+        "no first reaction at dispatch"
+    );
     if matches!(stall, Stall::Cold) {
         new_message.id = serenity::MessageId::new(f.message + 1);
         let foreign = crate::services::discord::Data {
@@ -316,9 +370,8 @@ async fn cold_thread_recovery_preserves_gateway_order_pg() {
         "mac-a",
         |f| {
             Box::pin(async move {
-                ready_gateway(f).await;
-                let thread = serenity::ChannelId::new(f.channel * 10_000_000 + 1);
-                f.gateway_posts.add_thread(thread.get(), f.channel);
+                let _host = ready_gateway(f).await;
+                let thread = ready_thread_writer(f).await;
                 let serenity::FullEvent::Message { mut new_message } = gateway_message(f) else {
                     unreachable!()
                 };
