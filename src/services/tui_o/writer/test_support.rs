@@ -642,6 +642,50 @@ pub fn bound(
     };
     event(seq, record, Utc::now())
 }
+pub fn append_restart_end(
+    harness: &Harness,
+    path: &Path,
+    binding: &BindingEvent,
+    failure: Option<crate::services::tui_o::store::restart_end::TurnFailure>,
+) {
+    use super::input_facts::InputFacts;
+    use crate::services::tui_o::shadow::SourceBinding;
+    use crate::services::tui_o::store::restart_end::{self, RestartEnd};
+
+    let source = harness.channel().cursors().next().unwrap().source.clone();
+    let bytes = std::fs::read(path).unwrap();
+    let mut facts = InputFacts::open(SourceBinding {
+        channel_id: binding.channel_id,
+        provider: ShadowProvider::Claude,
+        source: source.clone(),
+    })
+    .unwrap();
+    facts.read_through(bytes.len() as u64).unwrap();
+    let (open_after, native_turn_id) = facts.open_window().unwrap();
+    let cutoff = if failure.is_some() {
+        open_after
+    } else {
+        bytes.len() as u64
+    };
+    restart_end::append(
+        harness._runtime.path(),
+        &RestartEnd {
+            end_id: "ended-turn".into(),
+            channel: binding.channel_id,
+            provider: ShadowProvider::Claude,
+            source,
+            tmux_session: binding.tmux_session.clone(),
+            execution_nonce: binding.execution_nonce.clone(),
+            binding_seq: binding.seq,
+            cutoff,
+            prefix_hash: hex::encode(Sha256::digest(&bytes[..cutoff as usize])),
+            open_after,
+            native_turn_id,
+            failure,
+        },
+    )
+    .unwrap();
+}
 /// A binding log whose startup binds name every source the channel was switched over.
 pub fn startup_log(writer: &mut Writer) -> Arc<FakeBindings> {
     let bindings = Arc::new(FakeBindings::new());

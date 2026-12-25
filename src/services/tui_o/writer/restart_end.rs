@@ -419,6 +419,46 @@ pub(super) struct Projection {
 }
 
 impl Projection {
+    pub(super) fn over(ends: &[VerifiedEnd], source: &SourceId) -> Self {
+        let ends = ends.iter().filter(|end| same_source(&end.source, source));
+        Self {
+            ends: ends.cloned().collect(),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn end_after(
+        &mut self,
+        scope: (u64, ShadowProvider),
+        source: &SourceId,
+        record: &CapturedRecord,
+        parsed: Option<&(serde_json::Value, Vec<RecordFact>)>,
+    ) -> Option<u64> {
+        if self.ends.is_empty() {
+            return None;
+        }
+        self.observe(scope, (source, ""), record, parsed);
+        let (mut through, mut ended) = (record.end, None);
+        loop {
+            ended = self
+                .take(source, "", through)
+                .map(|end| end.record.end)
+                .or(ended);
+            let Some((tail, _)) = self.tail(source, through) else {
+                break;
+            };
+            self.observe(scope, (source, ""), &tail, None);
+            through = tail.end;
+        }
+        ended.or_else(|| {
+            let captured_tail = self
+                .ends
+                .iter()
+                .any(|end| end.cutoff == record.end && self.applied.contains(&end.end_id));
+            captured_tail.then_some(record.end)
+        })
+    }
+
     pub(super) fn take(&mut self, source: &SourceId, key: &str, through: u64) -> Option<Ended> {
         if self.ends.is_empty() {
             return None;
@@ -674,6 +714,34 @@ pub(super) fn capture_current<B: BindingEvents>(
         .current(version(channel, bindings))
 }
 
+fn halted(detail: String) -> WriterAlarm {
+    WriterAlarm::Halted { detail }
+}
+
+fn durable_ends(
+    store: &ChannelStore,
+    provider: ShadowProvider,
+) -> Result<Vec<RestartEnd>, WriterAlarm> {
+    let channel = store.init().channel;
+    let mut ends = store.durable_restart_ends().map_err(halted)?;
+    ends.retain(|end| end.channel == channel && end.provider == provider);
+    Ok(ends)
+}
+
+pub(super) fn verified_now(
+    store: &mut ChannelStore,
+    provider: ShadowProvider,
+    history: &[BindingEvent],
+) -> Result<Vec<VerifiedEnd>, WriterAlarm> {
+    let ends = durable_ends(store, provider)?;
+    let cursors: Vec<_> = store.cursors().cloned().collect();
+    let mut checked = verify(ends, history, None, &cursors).map_err(halted)?;
+    for end in &mut checked {
+        end.recover_spooled(store)?;
+    }
+    Ok(checked)
+}
+
 /// Loading precedes both boot replay and capture, so no unit crosses its end before sealing.
 pub async fn refresh<P, L, A, B>(
     writer: &mut ChannelWriter<P, L, A>,
@@ -700,14 +768,7 @@ where
     {
         return Ok(());
     }
-    let halted = |detail| WriterAlarm::Halted { detail };
-    let ends: Vec<_> = writer
-        .store()
-        .durable_restart_ends()
-        .map_err(halted)?
-        .into_iter()
-        .filter(|end| end.channel == channel && end.provider == provider)
-        .collect();
+    let ends = durable_ends(writer.store(), provider)?;
     if ends.is_empty() {
         deriver.restart_projection().ends.clear();
         deriver.restart_projection().awaiting_regrowth.clear();
@@ -737,6 +798,7 @@ where
 pub(super) struct BootBacklog {
     pub(super) provider: ShadowProvider,
     pub(super) scan: HashMap<SourceId, BacklogScan>,
+    pub(super) bound_at: HashMap<SourceId, u64>,
 }
 
 #[derive(Default)]
@@ -748,7 +810,9 @@ pub(super) struct BacklogScan {
     pub(super) closed: Vec<Range<u64>>,
     pub(super) progress: Vec<(ProgressKind, String, Range<u64>)>,
     pub(super) first: Option<String>,
+    pub(super) last_footer: Option<(Option<chrono::DateTime<chrono::Utc>>, String)>,
     pub(super) answers: HashSet<String>,
+    pub(super) ends: Projection,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

@@ -1,22 +1,28 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
-use super::binding::{BindingEvents, bound_source};
-use super::deliver::StaleProgress;
+use chrono::{DateTime, Utc};
+
+use super::binding::{BindingEvent, BindingEvents, bound_source};
+use super::deliver::{ChannelWriter, StaleProgress};
 use super::pieces::PieceWork;
 use super::reply_anchor::ReplyRef;
-use super::restart_end::{BacklogScan, BootBacklog, ProgressKind};
+use super::restart_end::{BacklogScan, BootBacklog, ProgressKind, Projection, verified_now};
 use super::suspension::Suspension;
-use super::turn_summary::claude_resume_chrome_row;
+use super::turn_summary::{claude_resume_chrome_row, timestamp};
+use super::{AlarmSink, DeliveryLease, DiscordPort, WriterAlarm};
 use crate::services::agent_protocol::claude_record::ClaudeRecord;
+use crate::services::session_host::adopted::parent_of;
 use crate::services::tui_o::shadow::capture::{Fingerprint, observation::ObservationCapture};
 use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify, row_key};
 use crate::services::tui_o::shadow::{
-    CaptureOutcome, CapturedRecord, MAX_READ_BYTES, ShadowProvider, SourceId, TURN_SUMMARY_SUFFIX,
-    UnitKind,
+    CaptureOutcome, CapturedRecord, MAX_READ_BYTES, ShadowProvider, SourceId,
+    THINKING_LABEL_VERSION, TURN_SUMMARY_SUFFIX, UnitKey, UnitKind,
 };
-use crate::services::tui_o::store::ChannelStore;
-use crate::services::tui_o::store::ledger::SettledCoord;
+use crate::services::tui_o::store::ledger::{LedgerEntry, SettledCoord, exclusion_reason};
+use crate::services::tui_o::store::spool::SpoolFrame;
+use crate::services::tui_o::store::{ChannelStore, StoreError};
 use crate::services::tui_turn_state::claude_sidechain_record;
 
 impl BacklogScan {
@@ -70,7 +76,7 @@ impl BacklogScan {
                         self.open.as_ref().and_then(|(_, open)| open.as_ref()) == Some(id)
                     }) =>
                 {
-                    self.close(record.end, Some(record.start));
+                    self.close(record.end, Some((record.start, timestamp(value))));
                 }
                 RecordFact::Unit(key, kind @ (UnitKind::Body | UnitKind::Tool), content) => {
                     if self.open.is_some() && self.first.is_none() {
@@ -96,10 +102,11 @@ impl BacklogScan {
         }
     }
 
-    fn close(&mut self, through: u64, terminal: Option<u64>) {
+    fn close(&mut self, through: u64, terminal: Option<(u64, Option<DateTime<Utc>>)>) {
         if let Some((start, _)) = self.open.take() {
             self.closed.push(start..through);
-            if let Some((first, terminal)) = self.first.take().zip(terminal) {
+            if let Some((first, (terminal, ended_at))) = self.first.take().zip(terminal) {
+                self.last_footer = Some((ended_at, first.clone()));
                 self.progress
                     .push((ProgressKind::Footer, first, terminal..through));
             }
@@ -111,9 +118,44 @@ impl BacklogScan {
         self.first = None;
     }
 
+    fn read_line(
+        &mut self,
+        (channel, provider): (u64, ShadowProvider),
+        source: &SourceId,
+        record: &CapturedRecord,
+        legacy_thinking: bool,
+    ) {
+        let parsed = serde_json::from_slice(&record.line).ok().map(|value| {
+            let facts = classify(provider, &value);
+            (value, facts)
+        });
+        let parsed = parsed.as_ref();
+        self.read(provider, source, record, parsed, legacy_thinking);
+        let ended = self
+            .ends
+            .end_after((channel, provider), source, record, parsed);
+        if let Some(through) = ended {
+            self.close(through, None);
+        }
+    }
+
+    fn read_spool(
+        &mut self,
+        store: &mut ChannelStore,
+        provider: ShadowProvider,
+        source: &SourceId,
+    ) -> Result<(), StoreError> {
+        let scope = (store.init().channel, provider);
+        store.for_each_frame(source, |frame, version| {
+            if let SpoolFrame::Record(record) = frame {
+                self.read_line(scope, source, &record, version < THINKING_LABEL_VERSION);
+            }
+        })
+    }
+
     fn read_tail(
         &mut self,
-        provider: ShadowProvider,
+        scope: (u64, ShadowProvider),
         source: &SourceId,
         at: u64,
         end: u64,
@@ -129,11 +171,7 @@ impl BacklogScan {
                 return None;
             }
             for record in batch.records {
-                let parsed = serde_json::from_slice(&record.line).ok().map(|value| {
-                    let facts = classify(provider, &value);
-                    (value, facts)
-                });
-                self.read(provider, source, &record, parsed.as_ref(), false);
+                self.read_line(scope, source, &record, false);
             }
         }
         capture.validate_handoff().ok()
@@ -152,7 +190,6 @@ impl BootBacklog {
         bindings: &impl BindingEvents,
         suspension: &Suspension,
     ) -> Self {
-        let mut scan = HashMap::new();
         let channel = store.init().channel;
         let mut sources: HashSet<_> = store
             .cursors()
@@ -172,6 +209,18 @@ impl BootBacklog {
                 );
             }
         }
+        let history = bindings.binding_history(channel).unwrap_or_default();
+        Self::over(store, provider, suspension, sources, &history)
+    }
+
+    fn over(
+        store: &ChannelStore,
+        provider: ShadowProvider,
+        suspension: &Suspension,
+        sources: HashSet<SourceId>,
+        history: &[BindingEvent],
+    ) -> Self {
+        let mut scan = HashMap::new();
         for source in sources {
             if suspension.contains(&source) {
                 continue;
@@ -190,7 +239,39 @@ impl BootBacklog {
                 },
             );
         }
-        Self { provider, scan }
+        let bound = history
+            .iter()
+            .filter_map(|event| Some((bound_source(event)?.clone(), event.seq)));
+        Self {
+            provider,
+            scan,
+            bound_at: bound.collect(),
+        }
+    }
+
+    fn released(
+        store: &mut ChannelStore,
+        provider: ShadowProvider,
+        suspension: Suspension,
+        history: &[BindingEvent],
+        wanted: &dyn Fn(&SourceId) -> bool,
+    ) -> Result<StaleProgress, WriterAlarm> {
+        let ends = verified_now(store, provider, history)?;
+        let attached = store.cursors().map(|cursor| cursor.source.clone());
+        let attached = attached.collect();
+        let mut backlog = Self::over(store, provider, &suspension, attached, history);
+        backlog.scan.retain(|source, scan| {
+            let unread = |stamp: &Fingerprint| stamp.len > scan.spool_through;
+            wanted(source) || scan.native.as_ref().is_some_and(unread)
+        });
+        for (source, scan) in &mut backlog.scan {
+            scan.ends = Projection::over(&ends, source);
+            scan.read_spool(store, provider, source)
+                .map_err(|error| WriterAlarm::Halted {
+                    detail: format!("released backlog: {error:?}"),
+                })?;
+        }
+        Ok(backlog.finish(store, suspension))
     }
 
     pub(super) fn observe(
@@ -211,7 +292,7 @@ impl BootBacklog {
                 source,
                 record,
                 parsed,
-                identity_version < crate::services::tui_o::shadow::THINKING_LABEL_VERSION,
+                identity_version < THINKING_LABEL_VERSION,
             );
         }
     }
@@ -231,6 +312,7 @@ impl BootBacklog {
             progress: Default::default(),
         };
         let mut answers = HashSet::new();
+        let mut last_footer = None;
         for (source, mut scan) in self.scan {
             let Some(cursor) = store.cursor(&source) else {
                 continue;
@@ -251,16 +333,26 @@ impl BootBacklog {
                 && stamp.len > at
                 && unchanged(&stamp)
             {
-                let before = scan.closed.len();
+                let before = (scan.closed.len(), scan.last_footer.clone());
                 if scan
-                    .read_tail(self.provider, &source, at, stamp.len)
+                    .read_tail(
+                        (store.init().channel, self.provider),
+                        &source,
+                        at,
+                        stamp.len,
+                    )
                     .is_none()
                     || !unchanged(&stamp)
                 {
-                    scan.closed.truncate(before);
+                    scan.closed.truncate(before.0);
+                    scan.last_footer = before.1;
                 }
             }
             answers.extend(scan.answers);
+            if parent_of(store.init().channel, &source).is_none() {
+                let bound_at = self.bound_at.get(&source).copied().unwrap_or(0);
+                last_footer = last_footer.max(scan.last_footer.map(|last| (bound_at, last)));
+            }
             scan.closed
                 .sort_unstable_by_key(|span| (span.end, span.start));
             for (kind, key, range) in scan.progress {
@@ -283,16 +375,78 @@ impl BootBacklog {
             result.progress[ProgressKind::Thinking as usize].remove(&key);
             result.progress[ProgressKind::LegacyThinking as usize].remove(&key);
         }
+        if let Some((_, (_, first))) = last_footer {
+            result.progress[ProgressKind::Footer as usize].remove(&first);
+        }
         result
     }
 }
 
+impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
+    pub(super) fn judge_stale_with(&mut self, bindings: Arc<impl BindingEvents>) {
+        self.stale_judge = Some(Box::new(move |store, provider, suspension, wanted| {
+            let history = bindings
+                .binding_history(store.init().channel)
+                .map_err(|detail| WriterAlarm::Halted { detail })?;
+            BootBacklog::released(store, provider, suspension, &history, wanted)
+        }));
+    }
+
+    pub(super) fn released_backlog(
+        &mut self,
+        provider: ShadowProvider,
+        wanted: &dyn Fn(&SourceId) -> bool,
+    ) -> Option<StaleProgress> {
+        let suspension = self.suspension.clone();
+        let judge = self.stale_judge.take();
+        let judged = match &judge {
+            Some(judge) => judge(self.store(), provider, suspension, wanted),
+            None => BootBacklog::released(self.store(), provider, suspension, &[], wanted),
+        };
+        self.stale_judge = judge;
+        judged.map_err(|alarm| self.stop(alarm)).ok()
+    }
+
+    pub(super) fn exclude_ended_thought(&mut self, unit: &UnitKey) -> bool {
+        if unit.kind != UnitKind::Body {
+            return false;
+        }
+        let ended = self
+            .released_backlog(unit.provider, &|_| true)
+            .is_some_and(|stale| stale.thought(&unit.native_key).is_some());
+        if ended {
+            self.stale_backlog.get_or_insert_default();
+            let _ = self.record(LedgerEntry::Excluded {
+                unit_key: unit.clone(),
+                reason: exclusion_reason::STALE_BACKLOG.into(),
+                settled_coord: None,
+            });
+        }
+        ended
+    }
+}
+
 impl StaleProgress {
+    pub(super) fn absorb(&mut self, prior: Self) {
+        for (source, through) in prior.closed_through {
+            let known = self.closed_through.entry(source).or_default();
+            *known = through.max(*known);
+        }
+        for (current, prior) in self.progress.iter_mut().zip(prior.progress) {
+            current.extend(prior.into_iter().filter(|(_, proof)| proof.is_some()));
+        }
+    }
+
     fn evidence(&self, kind: ProgressKind, key: &str) -> Option<&SettledCoord> {
         self.progress[kind as usize]
             .get(key)?
             .as_ref()
             .filter(|proof| !self.suspension.contains(&proof.source))
+    }
+
+    fn thought(&self, key: &str) -> Option<&SettledCoord> {
+        self.evidence(ProgressKind::Thinking, key)
+            .or_else(|| self.evidence(ProgressKind::LegacyThinking, key))
     }
 
     pub(super) fn is_stale(&self, piece: &PieceWork, coord: Option<&SettledCoord>) -> bool {
@@ -322,9 +476,7 @@ impl StaleProgress {
             });
         }
         let expected = match key.kind {
-            UnitKind::Body if thinking => self
-                .evidence(ProgressKind::Thinking, &key.native_key)
-                .or_else(|| self.evidence(ProgressKind::LegacyThinking, &key.native_key)),
+            UnitKind::Body if thinking => self.thought(&key.native_key),
             UnitKind::Body if coord.is_some() => {
                 self.evidence(ProgressKind::LegacyThinking, &key.native_key)
             }
