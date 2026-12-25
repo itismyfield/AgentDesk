@@ -644,6 +644,106 @@ async fn agy_repeated_image_reads_post_once_across_delivery_restart() {
     assert_eq!(*wire.attachments.lock().unwrap(), [png.to_vec()]);
 }
 
+#[test]
+fn grouped_tool_journal_names_a_version_older_readers_refuse() {
+    use crate::services::agy_acp::relay::normalization_tests::repeated_image_reads;
+    use crate::services::tui_o::store::agy_delivery::{Journal, survey};
+    let _config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    let fixture = Fixture::new();
+    let (root, lease) = (fixture.root.path(), fixture.lease);
+    let turn = (Uuid::new_v4(), &[][..], None);
+    let mut live =
+        LiveReplay::reserve_recorded(root, &fixture.gate, fixture.epoch(), lease, turn, None)
+            .unwrap();
+    let output = repeated_image_reads(b"\x89PNG\r\n\x1a\ngroup");
+    live.capture(root, &output, None).unwrap();
+    drop(live);
+    let version = || {
+        let saved = std::fs::read(fixture.dir().join("100.json")).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(saved["live"]["cards"][0]["tool_end"], 2);
+        saved["version"].as_u64().unwrap()
+    };
+    assert!(version() > 9);
+    let terminal = Terminal::Done {
+        conversation: lease.key.nonce,
+        body: "answer".into(),
+        sha256: hash("answer"),
+        split_version: 1,
+        posted: 0,
+    };
+    let seal = Seal {
+        steered: Vec::new(),
+        key: lease.key,
+        last_seq: 51,
+        terminal,
+    };
+    let plan = Plan::record(seal, None, Some(DONE_FOOTER.into()), None).unwrap();
+    Journal::live_recorded(root, lease, turn, None, false)
+        .unwrap()
+        .seal(plan.stamp())
+        .unwrap();
+    assert!(version() > 9);
+    assert!(survey(root, 7).unwrap()[0].restore_plan().unwrap() == plan);
+}
+
+#[tokio::test]
+async fn lost_group_message_ends_alone_and_later_tools_are_posted_once() {
+    use crate::services::agy_acp::relay::output::{Activity, Tool, TurnOutput};
+    let _config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    for deleted in [true, false] {
+        let fixture = Fixture::new();
+        let (root, gate, lease) = (fixture.root.path(), &fixture.gate, fixture.lease);
+        let (epoch, execution) = (fixture.epoch(), Uuid::new_v4());
+        let wire = Wire::default();
+        let mut output = TurnOutput::default();
+        let mut run = |live: &mut LiveReplay<'_>, command: &str| {
+            let tool = Tool {
+                kind: Some("execute".into()),
+                command: Some(command.into()),
+                status: Some("completed".into()),
+                ..Default::default()
+            };
+            output.tools.insert(command.into(), tool);
+            output.activity.push((0, Activity::Tool(command.into())));
+            live.capture(root, &output, None).unwrap();
+        };
+        let turn = (execution, &[][..], None);
+        let mut live = LiveReplay::reserve_recorded(root, gate, epoch, lease, turn, None).unwrap();
+        run(&mut live, "pwd");
+        live.drain_all(&wire, &Delivery).await.unwrap();
+        let first = contents(&wire);
+        run(&mut live, "git status");
+        if deleted {
+            wire.drop_last();
+        } else {
+            wire.lose_next();
+            live.drain_all(&wire, &Delivery).await.unwrap();
+            wire.messages.lock().unwrap()[0].content = first[0].clone();
+        }
+        let progress = live.drain_all(&wire, &Delivery).await.unwrap();
+        assert_eq!(progress, Progress::Complete, "deleted={deleted}");
+        drop(live);
+        let mut live =
+            LiveReplay::open_recorded(root, gate, epoch, lease, execution, None).unwrap();
+        for _ in 0..2 {
+            run(&mut live, "cargo test");
+            let progress = live.drain_all(&wire, &Delivery).await.unwrap();
+            assert_eq!(progress, Progress::Complete, "deleted={deleted}");
+        }
+        let sent = contents(&wire);
+        let later = sent.last().unwrap();
+        assert!(later.contains("cargo test") && !later.contains("pwd"));
+        assert_eq!(wire.posts(), 2);
+    }
+}
+
 #[tokio::test]
 async fn agy_image_finished_behind_hidden_cards_is_still_attached() {
     use crate::services::agy_acp::relay::normalization_tests::repeated_image_reads;
@@ -2181,7 +2281,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
             ]
         );
         let corrupted = serde_json::to_value(state).unwrap();
-        assert_eq!(corrupted["version"], 9);
+        assert!(corrupted["version"].as_u64().unwrap() >= 9);
         let spans_json = corrupted["recorded"]["tool_spans"].to_string();
         assert!(
             !spans_json.contains("private output")

@@ -814,6 +814,8 @@ fn agy_tool_lines_use_safe_details_from_raw_input() {
         named_tool("read","read_file",json!({"AbsolutePath":"/work/src/lib.rs","StartLine":120,"EndLine":199})),
         named_tool("one","edit_file",json!({"Path":"a.rs","Target":"old","Replacement":"a\nb\nc"})),
         named_tool("many","edit_file",json!({"Path":"b.rs","Edits":[{"Target":"x\ny","Replacement":""},{"Target":"","Replacement":"z"}]})),
+        named_tool("masked","run_command",json!({"CommandLine":"cargo test","toolSummary":"Check token usage"})),
+        named_tool("large","edit_file",json!({"Path":"c.rs","Target":"x".repeat(300_000),"Replacement":"y"})),
         named_tool("web","search_web",json!({"query":"rust ownership"})),
         done(1),
     ]);
@@ -824,6 +826,8 @@ fn agy_tool_lines_use_safe_details_from_raw_input() {
         "120줄부터 최대 80줄",
         "a.rs (+3 −1)",
         "b.rs (+1 −2)",
+        "cargo test",
+        "c.rs (+1 −1)",
         "WebSearch  rust ownership",
     ] {
         assert!(text.contains(detail), "{text}");
