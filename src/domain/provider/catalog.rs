@@ -137,7 +137,7 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         capabilities: ProviderExecutionAdapter::StreamJsonCli(StreamJsonDialectId::Agy)
             .supported_capabilities(),
         execution_adapter: ProviderExecutionAdapter::StreamJsonCli(StreamJsonDialectId::Agy),
-        compaction_adapter: ProviderCompactionAdapter::StreamJsonDisabled(StreamJsonDialectId::Agy),
+        compaction_adapter: ProviderCompactionAdapter::AgyRecorded,
         readiness_adapter: ProviderReadinessAdapter::GenericBanner(StreamJsonDialectId::Agy),
         default_behavior: ProviderDefaultBehavior {
             resume_without_reset: true,

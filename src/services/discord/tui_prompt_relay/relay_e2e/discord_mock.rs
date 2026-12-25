@@ -943,6 +943,18 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         let missing = json!({"message": "Unknown Message", "code": 10008});
         return (StatusCode::NOT_FOUND, Json(missing)).into_response();
     }
+    if method == Method::GET
+        && let (Some(channel), Some(id)) = (route_channel, message_id)
+        && state
+            .threads
+            .lock()
+            .unwrap()
+            .get(&id)
+            .is_some_and(|thread| thread["parent_id"] == channel.to_string())
+    {
+        let missing = json!({"message": "Unknown Message", "code": 10008});
+        return (StatusCode::NOT_FOUND, Json(missing)).into_response();
+    }
     // `catch_up` resolves the bot identity here and skips every candidate whose
     // author matches it, so `/users/@me` must not answer with the human.
     if method == Method::GET && path == "/api/v10/users/@me" {

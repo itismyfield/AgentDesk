@@ -223,7 +223,7 @@ async fn postgres_campaign_decision_waits_replay_choices_and_expiry_after_reconn
     use crate::db::decisions::{discussion, requests};
     use crate::domain::decision_options::OptionRow;
     use serde_json::json;
-    use stale::StaleReason::{WaitRejected, WaitSatisfied};
+    use stale::StaleReason::{Overdue, WaitRejected, WaitSatisfied};
 
     const CAMPAIGN: &str = "decision-replay";
     const OWNER: u64 = 17;
@@ -261,7 +261,7 @@ async fn postgres_campaign_decision_waits_replay_choices_and_expiry_after_reconn
             options: &options,
             multiple: false,
             record_only: true,
-            expires_at: (node == "expired").then_some(now - chrono::Duration::days(1)),
+            expires_at: None,
             campaign_wait: Some(&wait),
             recipient: None,
             stage_run_id: None,
@@ -271,10 +271,11 @@ async fn postgres_campaign_decision_waits_replay_choices_and_expiry_after_reconn
             panic!("expected a new request for {node}");
         };
         ids.insert(node, id);
+        let due_in = chrono::Duration::days(if node == "expired" { -1 } else { 1 });
         nodes.push(
             json!({"id": node, "title": node, "status": "blocked", "stage": "gate",
             "phase": "landing_prep", "round": 1, "head_sha": sha,
-            "due_at": now + chrono::Duration::days(1), "wait": {"kind": "decision", "ref": id}}),
+            "due_at": now + due_in, "wait": {"kind": "decision", "ref": id}}),
         );
     }
     let input = serde_json::from_value(json!({"title": "Decision replay", "status": "active",
@@ -361,7 +362,7 @@ async fn postgres_campaign_decision_waits_replay_choices_and_expiry_after_reconn
         [
             ("approved", vec![WaitSatisfied]),
             ("rejected", vec![WaitRejected]),
-            ("expired", vec![WaitRejected]),
+            ("expired", vec![WaitRejected, Overdue]),
         ]
     );
     let expiry = requests::load(&reopened, expired).await.unwrap().unwrap();
