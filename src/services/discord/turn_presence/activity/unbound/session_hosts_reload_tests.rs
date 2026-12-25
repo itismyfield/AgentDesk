@@ -88,9 +88,8 @@ async fn session_hosts_hot_reload_keeps_probes_on_boot_hosting_until_restart_pg(
         probe(&rig, ProviderKind::Claude, id).await,
         (idle, Some(Scope::HerdrFirstCreate))
     );
-    let (answer, _) = probe(&rig, ProviderKind::Codex, other).await;
     assert_eq!(
-        answer,
-        observed(Activity::Unknown, "session_identity_unresolved")
+        probe(&rig, ProviderKind::Codex, other).await,
+        (idle, Some(Scope::HerdrFirstCreate))
     );
 }

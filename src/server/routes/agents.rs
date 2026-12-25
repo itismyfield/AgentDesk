@@ -580,7 +580,8 @@ fn start_error(
     error: crate::services::discord::HeadlessTurnStartError,
 ) -> (StatusCode, Json<Value>) {
     match error {
-        crate::services::discord::HeadlessTurnStartError::Conflict(error) => (
+        crate::services::discord::HeadlessTurnStartError::Conflict(error)
+        | crate::services::discord::HeadlessTurnStartError::SetupFailed(error) => (
             StatusCode::CONFLICT,
             Json(json!({"ok": false, "error": error, "status": "conflict"})),
         ),

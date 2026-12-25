@@ -163,7 +163,17 @@ pub(crate) struct Live {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct CardImage {
+    pub key: String,
+    pub filename: String,
+    pub data: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Card {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<CardImage>,
     pub ordinal: usize,
     pub piece: usize,
     pub body_offset: usize,
@@ -340,6 +350,10 @@ impl State {
                                         && write.payload != card.payload
                                 })
                         }
+                        (None, None, true) => card
+                            .image
+                            .as_ref()
+                            .is_some_and(|image| image.data.is_empty()),
                         _ => false,
                     }
             })

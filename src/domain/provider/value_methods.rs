@@ -116,7 +116,7 @@ impl ProviderKind {
                 )]
             }
             ProviderCompactionAdapter::ClaudeEnvironment
-            | ProviderCompactionAdapter::StreamJsonDisabled(_) => Vec::new(),
+            | ProviderCompactionAdapter::AgyRecorded => Vec::new(),
         }
     }
 
