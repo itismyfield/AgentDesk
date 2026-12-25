@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use super::events;
-use super::helpers::normalize_string;
+use super::helpers::{normalize_string, queued_quality_event};
 use super::metrics;
 use super::turn_lifecycle;
 use super::{
@@ -362,39 +362,10 @@ pub fn emit_agent_quality_event(event: AgentQualityEvent) {
     }
 }
 
-pub async fn record_agent_quality_event_once(
-    conn: &mut sqlx::PgConnection,
-    event: AgentQualityEvent,
-) -> anyhow::Result<bool> {
-    let Some(queued) = queued_quality_event(&event) else {
-        return Ok(false);
-    };
-    let recorded = super::pg_io::insert_quality_event_once(conn, &queued).await?;
-    if recorded {
+pub fn show_recorded_quality_event(event: AgentQualityEvent) {
+    if let Some(queued) = queued_quality_event(&event) {
         show_quality_event(&queued, event.payload);
     }
-    Ok(recorded)
-}
-
-fn queued_quality_event(event: &AgentQualityEvent) -> Option<QueuedQualityEvent> {
-    let Some(event_type) = super::helpers::normalize_quality_event_type(&event.event_type) else {
-        tracing::warn!(
-            event_type = %event.event_type,
-            "[quality] dropping unknown agent quality event type"
-        );
-        return None;
-    };
-
-    Some(QueuedQualityEvent {
-        source_event_id: event.source_event_id.as_deref().and_then(normalize_string),
-        correlation_id: event.correlation_id.as_deref().and_then(normalize_string),
-        agent_id: event.agent_id.as_deref().and_then(normalize_string),
-        provider: event.provider.as_deref().and_then(normalize_string),
-        channel_id: event.channel_id.as_deref().and_then(normalize_string),
-        card_id: event.card_id.as_deref().and_then(normalize_string),
-        event_type,
-        payload_json: serde_json::to_string(&event.payload).unwrap_or_else(|_| "{}".to_string()),
-    })
 }
 
 fn show_quality_event(queued: &QueuedQualityEvent, payload: Value) {

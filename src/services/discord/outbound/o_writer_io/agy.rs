@@ -365,7 +365,7 @@ pub mod projection {
             };
             use crate::services::discord::metrics::recovered_turn_duration_ms;
             use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::{completion_event, record_effects};
-            use crate::services::observability::record_agent_quality_event_once;
+            use crate::services::observability::{record_agent_quality_event_once, show_recorded_quality_event};
             let channel = lease.key.destination.get();
             let id = lease.key.id.get();
             let pool = self
@@ -500,7 +500,7 @@ pub mod projection {
             )
             .await
             .map_err(|error| error.to_string())?;
-            let (mut pending, mut counted) = (Vec::new(), false);
+            let (mut pending, mut counted) = (Vec::new(), None);
             if let Some((ended, duration)) = &completed {
                 let context = ApiFrictionRecordContext {
                     channel_id: channel,
@@ -512,12 +512,17 @@ pub mod projection {
                 if !stopped {
                     let event =
                         completion_event(&ProviderKind::Antigravity, ended, (outcome, *duration));
-                    counted = record_agent_quality_event_once(&mut tx, event)
+                    counted = record_agent_quality_event_once(&mut tx, &event)
                         .await
-                        .map_err(|error| error.to_string())?;
+                        .map_err(|error| error.to_string())?
+                        .then_some(event);
                 }
             }
             tx.commit().await.map_err(|error| error.to_string())?;
+            let newly_ended = counted.is_some();
+            if let Some(event) = counted {
+                show_recorded_quality_event(event);
+            }
             let settled = owner.receipt_committed(&self.0, delivery).await;
             if let Some((ended, duration)) = completed {
                 Box::pin(record_effects(
@@ -527,7 +532,7 @@ pub mod projection {
                     usage.unwrap_or_default(),
                     (friction, pending),
                     events.as_deref().unwrap_or_default(),
-                    counted.then_some((outcome, duration)),
+                    newly_ended.then_some((outcome, duration)),
                 ))
                 .await;
             }

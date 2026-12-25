@@ -47,7 +47,7 @@ pub mod observability {
         metrics, record_agent_quality_event_once, record_campaign_node_limit_near,
         record_cluster_event, record_idle_cleanup_preserved, record_invariant_check,
         record_invariant_check_with_severity, report_relay_signal_threshold_crossings_pg,
-        retention, session_inventory, turn_lifecycle,
+        retention, session_inventory, show_recorded_quality_event, turn_lifecycle,
     };
     #[cfg(any(test, feature = "test-support"))]
     #[allow(unused_imports)]
