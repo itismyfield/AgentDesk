@@ -548,43 +548,44 @@ impl<'a> NativeEffectPorts<'a> {
                     .pg_pool
                     .as_ref()
                     .ok_or("native receipt storage unavailable")?;
+                let completion = if let Some(proof) = transcript {
+                    let source = proof.evidence.ticket.source.as_ref();
+                    let session = source.map(|source| source.session_id.clone());
+                    let payload =
+                        CompletionPayload::replay(proof.evidence, proof.transcript_digest).await;
+                    Some((payload, session, proof.transcript_version))
+                } else {
+                    None
+                };
                 receipt_settle::commit_native_receipt(
                     pool,
                     &turn,
                     &claim.capture().origins,
                     claim.capture().confirmed_at,
                     terminal_outcome(claim.outcome().disposition),
+                    completion
+                        .as_ref()
+                        .map(|(payload, ..)| payload.usage)
+                        .filter(|usage| *usage != Default::default()),
                 )
                 .instrument(crate::logging::pg_census::path("native_completion.receipt"))
                 .await?;
-                let usage = if let Some(proof) = transcript.filter(|_| !ended) {
-                    let CapturedProof {
-                        evidence,
-                        transcript_digest,
-                        transcript_version,
-                        ..
-                    } = proof;
-                    let session = evidence
-                        .ticket
-                        .source
-                        .as_ref()
-                        .ok_or("native transcript source not captured")?
-                        .session_id
-                        .clone();
-                    let transcript = CompletionPayload::replay(evidence, transcript_digest).await;
-                    transcript
-                        .persist_exact(
-                            self.shared,
-                            &turn,
-                            owner.map(|value| (value, claim.attempt())),
-                            transcript_version.as_ref(),
-                            &session,
-                        )
-                        .await?;
-                    transcript.usage
-                } else {
-                    Default::default()
-                };
+                let usage =
+                    if let Some((payload, session, revision)) = completion.filter(|_| !ended) {
+                        let session = session.ok_or("native transcript source not captured")?;
+                        payload
+                            .persist_exact(
+                                self.shared,
+                                &turn,
+                                owner.map(|value| (value, claim.attempt())),
+                                revision.as_ref(),
+                                &session,
+                            )
+                            .await?;
+                        payload.usage
+                    } else {
+                        Default::default()
+                    };
                 post_terminal_idle(self.shared, &turn, usage).await;
                 Ok(Confirm::Done)
             }
