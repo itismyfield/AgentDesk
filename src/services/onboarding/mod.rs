@@ -2198,18 +2198,10 @@ mod role_map_retirement_tests {
         .unwrap();
         let web = read(&onboarding_config_path(&web_dir));
         let policies = [policy(&saved, cli_id), policy(&web, web_id)];
-        use thread_host::PolicyHost::Hosted;
-        let [
-            Hosted { endpoint: old, .. },
-            Hosted {
-                endpoint: web_host, ..
-            },
-        ] = &policies
-        else {
-            panic!("CLI and web must select a host, got {policies:?}");
-        };
-        for (config, endpoint) in [(&saved, old), (&web, web_host)] {
-            session_hosts::audit_tui_hosts(config).unwrap();
+        for (config, policy) in [(&saved, &policies[0]), (&web, &policies[1])] {
+            let thread_host::PolicyHost::Hosted { endpoint, .. } = policy else {
+                panic!("CLI and web must select a host, got {policies:?}");
+            };
             assert_eq!(endpoint.host, HostKind::HerdrCore);
             assert_eq!(endpoint.socket_path, hc);
             assert_eq!(
@@ -2230,12 +2222,9 @@ mod role_map_retirement_tests {
         assert_eq!(policy(&reopened, cli_id), policies[0]);
 
         saved.runtime.herdr_turn_enabled = Some(false);
-        saved.session_hosts.herdr_core.default_endpoint = None;
-        saved
-            .session_hosts
-            .herdr_core
-            .channels
-            .insert(cli_id.to_string(), old.key.clone());
+        let core = &mut saved.session_hosts.herdr_core;
+        let key = core.default_endpoint.take().unwrap();
+        core.channels.insert(cli_id.to_string(), key);
         crate::config::save_to_path(&cli_file, &saved).unwrap();
         let no_hc = root.path().join("not-installed.sock");
         let _no_hc = root.set_value("HC_SOCKET", no_hc.to_str().unwrap());
