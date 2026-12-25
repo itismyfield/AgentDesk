@@ -1184,6 +1184,55 @@ async fn deferred_admission_rollback_wakes_parked_drive_but_sigterm_does_not() {
     );
 }
 
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_global_stop_outlasting_the_readiness_cap_keeps_the_front_and_resume_delivers_it_once() {
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = 7_272_814;
+    let _on = owner_input::force_pre_key_hold_for_test(channel);
+    let mailbox = owner(&ChannelMailboxRegistry::default(), channel, 1).await;
+    test_clock::pin(channel, NOTICE_START);
+    let handed = Arc::new(AtomicUsize::new(0));
+    let ready = Arc::new(AtomicBool::new(false));
+    let (count, open) = (handed.clone(), ready.clone());
+    let answer = move |_: &str| {
+        count.fetch_add(1, Ordering::SeqCst);
+        match open.load(Ordering::SeqCst) {
+            true => Completion::Submitted,
+            false => {
+                Completion::ReadinessHeld(NoKey::new(Cause::PaneUnavailable, "PaneUnavailable"))
+            }
+        }
+    };
+    let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
+    wake(Arc::new(Drive {
+        shutdown: Some(shared.restart.grant_fence()),
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: handoff(mailbox.clone(), channel, before, answer),
+        settled: None,
+        notice: None,
+    }));
+    at(channel, NOTICE_START, 5_000).await;
+    let held = snapshot(&mailbox).await;
+    assert!(!held["readiness_holds"].is_null(), "{held}");
+
+    shared.restart.input_grants.set_stopped(true);
+    let tried = handed.load(Ordering::SeqCst);
+    ready.store(true, Ordering::SeqCst);
+    at(channel, NOTICE_START, 3_600_000).await;
+    let stopped = snapshot(&mailbox).await;
+    assert_eq!(handed.load(Ordering::SeqCst), tried, "{stopped}");
+    assert_eq!(stopped["items"].as_array().map(Vec::len), Some(1));
+
+    shared.restart.input_grants.set_stopped(false);
+    at(channel, NOTICE_START, 3_660_000).await;
+    let after = settled(&mailbox).await;
+    assert_eq!(after["items"], json!([]), "{after}");
+    assert_eq!(after["retained_inputs"], json!([]), "{after}");
+    assert_eq!(handed.load(Ordering::SeqCst), tried + 1);
+}
+
 #[tokio::test]
 async fn a_completed_input_gets_no_delay_notice_pg() {
     use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt};

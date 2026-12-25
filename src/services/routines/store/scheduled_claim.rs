@@ -52,7 +52,8 @@ impl RoutineStore {
                      FROM routine_runs rr JOIN routines r ON r.id=rr.routine_id AND r.in_flight_run_id=rr.id
                      WHERE rr.screen_state='ready' AND r.status='paused' AND r.pause_reason='screen'
                        AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp())
-                 ) due WHERE ($1::timestamptz IS NULL OR (next_due_at, created_at, id) > ($1, $2, $3))
+                 ) due WHERE NOT EXISTS (SELECT 1 FROM global_stop)
+                   AND ($1::timestamptz IS NULL OR (next_due_at, created_at, id) > ($1, $2, $3))
                  ORDER BY next_due_at, created_at, id LIMIT 64",
             )
             .bind(cursor.as_ref().map(|(due, _, _)| *due))
@@ -113,6 +114,13 @@ impl RoutineStore {
         .await
         .map_err(|e| anyhow!("claim due routines: select candidates: {e}"))?;
 
+        if sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM global_stop)")
+            .fetch_one(&mut *tx)
+            .await?
+        {
+            tx.commit().await?;
+            return Ok(Vec::new());
+        }
         let mut claimed = Vec::with_capacity(candidates.len());
         for candidate in candidates {
             claimed.push(Self::insert_scheduled_run(&mut tx, candidate).await?);

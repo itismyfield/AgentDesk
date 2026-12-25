@@ -29,6 +29,7 @@ pub(crate) mod e2e_control;
 pub(crate) use adk_discord::services::discord::formatting;
 use adk_discord::services::discord::gateway;
 pub use adk_discord::services::discord::gateway_tenure;
+use adk_discord::services::discord::global_stop;
 pub(crate) mod health;
 pub(crate) use adk_discord::services::discord::host_defer_gate;
 pub(crate) use adk_discord::services::discord::host_key_derivation;

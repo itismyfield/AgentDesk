@@ -40,6 +40,7 @@ pub(in crate::services::discord::router) fn steerable(
     channel: u64,
 ) -> bool {
     shared.provider == ProviderKind::Antigravity
+        && !shared.restart.input_grants.stopped()
         && crate::services::tui_o::writer::agy_delivery::custody_open(channel)
 }
 

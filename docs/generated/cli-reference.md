@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 34
-- Commands including nested subcommands: 73
+- Top-level commands: 35
+- Commands including nested subcommands: 74
 
 ## Global options
 
@@ -45,6 +45,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk docs`](#agentdesk-docs) | Read the bundled API documentation locally |  |
 | [`agentdesk guide`](#agentdesk-guide) | Read the offline AgentDesk operations and API guide |  |
 | [`agentdesk force-kill`](#agentdesk-force-kill) | Force-kill a session through the loopback Full server |  |
+| [`agentdesk global-stop`](#agentdesk-global-stop) | Interrupt running turns and hold queues, routines, watches and projects on every node |  |
 | [`agentdesk intake-outbox`](#agentdesk-intake-outbox) | intake_outbox operator tools (Phase 5 of intake-node-routing) |  |
 | [`agentdesk intake-outbox dispatched-audit`](#agentdesk-intake-outbox-dispatched-audit) | List dispatched rows and their recorded audit facts without changing them. |  |
 | [`agentdesk intake-outbox dispatched-settle`](#agentdesk-intake-outbox-dispatched-settle) | Settle a dispatched handoff as unknown without creating a retry child that could redeliver an already delivered turn. |  |
@@ -327,6 +328,17 @@ Usage: `agentdesk force-kill [OPTIONS]`
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `--session-key <SESSION_KEY>` (required) | `String` |  | Session key |
+
+## `agentdesk global-stop`
+
+Interrupt running turns and hold queues, routines, watches and projects on every node
+
+Usage: `agentdesk global-stop [OPTIONS]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--resume` | flag |  | Clear the stop and let waiting inputs start |
+| `--reason <REASON>` | `String` |  | Why everything is stopped (conflicts with `resume`) |
 
 ## `agentdesk intake-outbox`
 

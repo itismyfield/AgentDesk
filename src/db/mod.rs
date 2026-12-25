@@ -18,6 +18,7 @@ pub mod dispatched_session_canonical_identity;
 pub mod dispatched_sessions;
 #[cfg(any(test, feature = "test-support"))]
 mod fixture_target;
+pub mod global_stop;
 pub mod imsg_reply;
 pub mod intake_outbox;
 pub mod intake_outbox_delivery_proof;

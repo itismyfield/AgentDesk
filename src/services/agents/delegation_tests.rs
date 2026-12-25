@@ -1161,10 +1161,14 @@ async fn an_unfinished_delegation_wakes_its_requester_once_when_its_check_is_due
     .await;
 
     let waker = FakeWaker::default();
-    for expected in [1, 0] {
-        let woken = wake_overdue_delegations(&pool, Some(&waker)).await.unwrap();
-        assert_eq!(woken, expected);
-    }
+    crate::db::global_stop::stop(&pool, None).await.unwrap();
+    let check = async || wake_overdue_delegations(&pool, Some(&waker)).await.unwrap();
+    check().await;
+    assert!(waker.wakes.lock().unwrap().is_empty());
+    assert!(staged(&pool, &overdue, "delegation.check").await.is_empty());
+    crate::db::global_stop::resume(&pool).await.unwrap();
+    check().await;
+    check().await;
     let wakes = std::mem::take(&mut *waker.wakes.lock().unwrap());
     assert_eq!(wakes.len(), 1);
     assert!(wakes[0].2.contains(&overdue));

@@ -24,6 +24,7 @@ pub(in crate::services::discord) fn spawn(
     let Some(pool) = shared.pg_pool.clone() else {
         return;
     };
+    let mut grants = shared.restart.grant_fence().changes();
     let (shared, registry) = (Arc::downgrade(shared), Arc::downgrade(&registry));
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(SWEEP);
@@ -32,6 +33,7 @@ pub(in crate::services::discord) fn spawn(
             tokio::select! {
                 _ = tick.tick() => {},
                 _ = WAKE.notified() => {},
+                _ = grants.changed() => {},
             }
             let (Some(shared), Some(registry)) = (shared.upgrade(), registry.upgrade()) else {
                 break;
@@ -156,7 +158,7 @@ async fn process_locked(
         }
     }
     if !request.record_only
-        && let Err(error) = deliver(pool, registry, &request).await
+        && let Err(error) = deliver(pool, registry, shared, &request).await
     {
         tracing::warn!(%id, %error, "decision input left for the next sweep");
     }
@@ -176,6 +178,7 @@ async fn process_locked(
 async fn deliver(
     pool: &PgPool,
     registry: &dyn DecisionRuntime,
+    worker: &SharedData,
     request: &RequestRow,
 ) -> Result<(), Error> {
     let target: discord::ChannelId = request.target_channel_id.parse()?;
@@ -191,6 +194,9 @@ async fn deliver(
         decision_drain::note_open();
         decision_drain::settle_channel(pool, &mailbox, target.get()).await;
         decision_drain::queued::end_removed(pool, &mailbox, &open).await;
+    }
+    if worker.restart.input_grants.stopped() {
+        return Ok(());
     }
     registry
         .deliver(pool, (logical, target), &provider, pending)

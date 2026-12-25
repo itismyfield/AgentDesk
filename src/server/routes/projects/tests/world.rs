@@ -796,6 +796,10 @@ impl World {
     }
 
     pub async fn leave(&self, turn: &Turn) {
+        self.finish_turn(turn, TerminalOutcome::Completed).await;
+    }
+
+    pub async fn finish_turn(&self, turn: &Turn, outcome: TerminalOutcome) {
         let (channel, origins) = (turn.channel.to_string(), [turn.origin.clone()]);
         let receipt = TurnReceipt {
             turn_id: &discord_turn_id(turn.channel, Utc::now().timestamp_micros() as u64),
@@ -805,7 +809,7 @@ impl World {
             session_key: None,
             started_at: None,
             consumed_origin_ids: &origins,
-            outcome: TerminalOutcome::Completed,
+            outcome,
             confirmed_at: Utc::now(),
         };
         let left = record_turn_receipt(&self.site.pool, &receipt);
