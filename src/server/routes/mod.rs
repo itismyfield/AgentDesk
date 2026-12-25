@@ -68,8 +68,8 @@ mod users;
 mod herdr_terminate;
 
 use axum::{
-    Router,
-    http::header::CONTENT_TYPE,
+    RequestPartsExt, Router,
+    http::{header::CONTENT_TYPE, request::Parts},
     response::{IntoResponse, Response},
 };
 
@@ -332,6 +332,13 @@ pub(super) fn protected_api_domain(router: ApiRouter, state: AppState) -> ApiRou
             auth::auth_middleware,
         ))
         .layer(axum::middleware::map_response(error_envelope_middleware))
+}
+
+async fn is_local_operator(parts: &mut Parts, state: &AppState) -> bool {
+    parts
+        .extract_with_state::<auth::HumanInputCaller, _>(state)
+        .await
+        .is_ok()
 }
 
 async fn error_envelope_middleware(response: Response) -> Response {
