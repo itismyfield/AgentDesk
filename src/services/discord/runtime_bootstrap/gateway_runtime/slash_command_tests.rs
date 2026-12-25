@@ -979,6 +979,10 @@ async fn effort_state(data: &Data) -> (Option<String>, Option<String>) {
     )
 }
 
+fn with_default<'a>(levels: &[&'a str]) -> Vec<&'a str> {
+    levels.iter().copied().chain(["기본값"]).collect()
+}
+
 fn effort_model(data: &Data, model: &str) {
     let channel = ChannelId::new(discord_mock::CHANNEL_ID);
     let models = &data.shared.overrides.model_overrides;
@@ -1042,7 +1046,11 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
         ] {
             effort_model(&data, model);
             let offered = rig.effort_choices(&data, "").await;
-            assert_eq!(offered, EFFORT_LEVELS[..count], "{model}: suggested levels");
+            assert_eq!(
+                offered,
+                with_default(&EFFORT_LEVELS[..count]),
+                "{model}: suggested levels"
+            );
             for level in EFFORT_LEVELS {
                 let before = effort_state(&data).await;
                 let said = rig.effort(&data, level).await;
@@ -1066,11 +1074,20 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
         let held = Some("xhigh".to_string());
         assert_eq!(effort_state(&data).await, (held.clone(), held));
         effort_model(&data, "gpt-6-luna");
-        assert_eq!(rig.effort_choices(&data, "M").await, ["medium", "max"]);
-        assert_eq!(rig.effort_choices(&data, "x").await, ["xhigh"]);
-        assert_eq!(rig.effort_choices(&data, "u").await, Vec::<String>::new());
+        assert_eq!(
+            rig.effort_choices(&data, "M").await,
+            with_default(&["medium", "max"])
+        );
+        assert_eq!(
+            rig.effort_choices(&data, "x").await,
+            with_default(&["xhigh"])
+        );
+        assert_eq!(rig.effort_choices(&data, "u").await, with_default(&[]));
         effort_model(&data, "gpt-6-astra");
-        assert_eq!(rig.effort_choices(&data, "u").await, ["ultra"]);
+        assert_eq!(
+            rig.effort_choices(&data, "u").await,
+            with_default(&["ultra"])
+        );
         // Typed text that is no level is refused without being echoed.
         let before = effort_state(&data).await;
         for typed in ["ultracode", "@everyone", "HIGH!", ""] {
@@ -1100,7 +1117,7 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
         let claude = stand_in(dir.path(), &answer(true, true, true));
         let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
         let _bin = set("AGENTDESK_CLAUDE_PATH", &claude);
-        let five = &EFFORT_LEVELS[..5];
+        let five = with_default(&EFFORT_LEVELS[..5]);
 
         // No session yet, so no launch folder: ultra is unknown, the five levels still work.
         effort_model(&data, "claude-opus-4-8");
@@ -1116,10 +1133,19 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
             dir.path().to_str().unwrap(),
         )
         .await;
-        assert_eq!(rig.effort_choices(&data, "h").await, ["high"]);
+        assert_eq!(
+            rig.effort_choices(&data, "h").await,
+            with_default(&["high"])
+        );
         assert!(!dir.path().join("runs").exists(), "ultra was not at stake");
-        assert_eq!(rig.effort_choices(&data, "").await, EFFORT_LEVELS);
-        assert_eq!(rig.effort_choices(&data, "u").await, ["ultra"]);
+        assert_eq!(
+            rig.effort_choices(&data, "").await,
+            with_default(&EFFORT_LEVELS)
+        );
+        assert_eq!(
+            rig.effort_choices(&data, "u").await,
+            with_default(&["ultra"])
+        );
         let said = rig.effort(&data, "ultra").await;
         assert!(said.contains("effort를 `ultra`로 저장했습니다"), "{said}");
         let ultra = Some("ultra".to_string());
@@ -1131,7 +1157,7 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
         std::fs::write(dir.path().join("answer"), answer(true, false, false)).unwrap();
         effort_model(&data, "claude-haiku-4-5");
         assert_eq!(rig.effort_choices(&data, "").await, five);
-        assert_eq!(rig.effort_choices(&data, "u").await, Vec::<String>::new());
+        assert_eq!(rig.effort_choices(&data, "u").await, with_default(&[]));
         let said = rig.effort(&data, "ultra").await;
         assert!(said.contains("ultra를 지원하지 않아"), "{said}");
         assert_eq!(effort_state(&data).await, (ultra.clone(), ultra));
@@ -1222,7 +1248,7 @@ fn agy_model_and_effort_choices_come_from_the_recorded_opening() {
         let rig = Rig::new_for_channel("example-ag").await;
         let data = data(ProviderKind::Antigravity);
         data.shared.settings.write().await.owner_user_id = Some(42);
-        assert_eq!(rig.effort_choices(&data, "").await, Vec::<String>::new());
+        assert_eq!(rig.effort_choices(&data, "").await, with_default(&[]));
         rig.forget();
         let families = [
             "gemini-4-neon",
@@ -1246,11 +1272,11 @@ fn agy_model_and_effort_choices_come_from_the_recorded_opening() {
         let values = options.unwrap().iter().map(|option| &option["value"]);
         assert_eq!(values.collect::<Vec<_>>(), ids);
 
-        let neon = vec!["low", "high", "xhigh"];
+        let neon = with_default(&["low", "high", "xhigh"]);
         assert_eq!(rig.effort_choices(&data, "").await, neon, "opening model");
         for (model, offered) in [
-            ("claude-opus-5-5-low", vec!["low", "high"]),
-            ("gemini-pro-orchestrator", vec![]),
+            ("claude-opus-5-5-low", with_default(&["low", "high"])),
+            ("gemini-pro-orchestrator", with_default(&[])),
             ("gemini-4-neon", neon),
         ] {
             effort_model(&data, model);
