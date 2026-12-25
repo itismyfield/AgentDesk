@@ -13,9 +13,16 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 #[cfg(unix)]
-use super::{BindingContext, execution_context};
+use super::{BindingContext, SpawnNonceMarker, execution_context, observe_spawn_nonce_marker};
 #[cfg(unix)]
-use crate::services::tui_prompt_dedupe::binding_events::SourceId;
+use crate::services::tui_o::shadow::capture;
+#[cfg(unix)]
+use crate::services::tui_prompt_dedupe::{
+    TuiRuntimeBinding,
+    binding_events::{SourceId, codex::bound_sources},
+};
+#[cfg(unix)]
+use chrono::{DateTime, Utc};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -156,6 +163,32 @@ pub(crate) fn start_offset(context: &BindingContext, source: &SourceId) -> Resul
     }
     start.validate(source)?;
     Ok(start.offset)
+}
+
+#[cfg(unix)]
+pub fn delivery_start(
+    logical: &str,
+    binding: &TuiRuntimeBinding,
+) -> Result<(u64, Option<DateTime<Utc>>), String> {
+    let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(logical) else {
+        return Err("Codex execution is unknown".into());
+    };
+    let context = execution_context("codex", &nonce)?;
+    let path = PathBuf::from(&binding.output_path);
+    let meta = capture::stat::path(&path).map_err(|error| error.to_string())?;
+    let (dev, ino) = capture::file_identity(&meta);
+    let source = SourceId {
+        session_id: binding.session_id.clone().unwrap_or_default(),
+        path,
+        dev,
+        ino,
+    };
+    let bound = bound_sources(&context).map_err(|error| error.to_string())?;
+    match bound.iter().position(|(held, _)| *held == source) {
+        Some(later @ 1..) => Ok((0, Some(bound[later].1))),
+        None if !bound.is_empty() => Err("Codex source is not bound to its execution".into()),
+        _ => Ok((start_offset(&context, &source)?, None)),
+    }
 }
 
 #[cfg(unix)]

@@ -4,10 +4,7 @@ use super::super::task_notification_delivery::{
 use super::super::task_supervisor;
 use super::super::turn_finalizer::transcript_lines::BackgroundCommandTail;
 use super::*;
-use crate::services::tui_o::shadow::{SourceId, capture};
-use crate::services::tui_prompt_dedupe::{
-    TuiRuntimeBinding, binding_context, binding_events::codex::bound_sources,
-};
+use crate::services::tui_prompt_dedupe::{TuiRuntimeBinding, binding_context::delivery_start};
 use std::collections::{HashMap, VecDeque};
 use tokio::time::Instant;
 
@@ -124,35 +121,13 @@ fn open_tail(
     binding: &TuiRuntimeBinding,
     completed_since_ms: i64,
 ) -> Result<BackgroundCommandTail, String> {
-    let binding_context::SpawnNonceMarker::Known(nonce) =
-        binding_context::observe_spawn_nonce_marker(name)
-    else {
-        return Err("Codex execution is unknown".into());
-    };
-    let context = binding_context::execution_context("codex", &nonce)?;
-    let path = PathBuf::from(&binding.output_path);
-    let meta = capture::stat::path(&path).map_err(|error| error.to_string())?;
-    let (dev, ino) = capture::file_identity(&meta);
-    let source = SourceId {
-        session_id: binding.session_id.clone().unwrap_or_default(),
-        path,
-        dev,
-        ino,
-    };
-    let bound = bound_sources(&context).map_err(|error| error.to_string())?;
+    let (post_from, bound_at) = delivery_start(name, binding)?;
     let recorded_since = chrono::Utc::now() - chrono::TimeDelta::days(CARD_RETENTION_DAYS);
-    let since = completed_since_ms.max(recorded_since.timestamp_millis());
-    match bound.iter().position(|(held, _)| *held == source) {
-        Some(later @ 1..) => {
-            let bound_at = bound[later].1.timestamp_millis();
-            Ok(BackgroundCommandTail::new(0, since.max(bound_at)))
-        }
-        None if !bound.is_empty() => Err("Codex source is not bound to its execution".into()),
-        _ => Ok(BackgroundCommandTail::new(
-            binding_context::herdr_resume::start_offset(&context, &source)?,
-            since,
-        )),
-    }
+    let since = bound_at.map_or(recorded_since, |at| at.max(recorded_since));
+    Ok(BackgroundCommandTail::new(
+        post_from,
+        completed_since_ms.max(since.timestamp_millis()),
+    ))
 }
 
 /// The runtime the one Codex relay serves: the latest to start it, held weakly so a replaced
