@@ -100,7 +100,12 @@ fn conversation_folder(uris: &str) -> Option<String> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn record_conversation_for_tests(profile: &Path, id: &str, cwd: &Path, title: &str) -> PathBuf {
+pub fn record_conversation_for_tests(
+    profile: &Path,
+    id: &str,
+    cwds: &[&Path],
+    title: &str,
+) -> PathBuf {
     let transcript = transcript_path(profile, id).unwrap();
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     std::fs::write(&transcript, "{}\n").unwrap();
@@ -112,7 +117,11 @@ pub fn record_conversation_for_tests(profile: &Path, id: &str, cwd: &Path, title
              parent_conversation_id text NOT NULL DEFAULT '')",
     )
     .unwrap();
-    let folders = serde_json::json!([url::Url::from_file_path(cwd).unwrap()]).to_string();
+    let folders: Vec<_> = cwds
+        .iter()
+        .map(|cwd| String::from(url::Url::from_file_path(cwd).unwrap()))
+        .collect();
+    let folders = serde_json::to_string(&folders).unwrap();
     db.execute(
         "INSERT INTO conversation_summaries
              (conversation_id, title, last_modified_time, workspace_uris)
