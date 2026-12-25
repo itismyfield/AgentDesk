@@ -149,7 +149,7 @@ async fn stopping_writer_refuses_gateway_input_without_custody_pg() {
                     f.gateway_posts
                         .written_texts()
                         .iter()
-                        .any(|text| text.starts_with("⛔"))
+                        .any(|text| text.contains("보관했고 준비되면 실행합니다"))
                 );
                 drop(home);
                 publish.send(()).unwrap();
@@ -311,6 +311,66 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
                 assert_eq!(f.checkpoint(), Some(f.message));
                 assert_eq!(f.effects.load(Ordering::SeqCst), 1);
                 assert_eq!(depth().await, 0);
+            })
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn input_placed_off_the_gateway_waits_and_runs_once_when_it_returns_pg() {
+    scenario(
+        "boot_input_gateway_tests::input_placed_off_the_gateway_waits_and_runs_once_when_it_returns_pg",
+        73_369_581,
+        "mac-a",
+        |f| {
+            Box::pin(async move {
+                prepare_gateway(f).await;
+                let _env = super::enforce_intake_routing_on("mac-a");
+                let pool = f.shared.pg_pool.as_ref().unwrap();
+                let channel = f.channel.to_string();
+                sqlx::query("UPDATE intake_outbox SET status='done', completed_at=NOW() WHERE channel_id=$1")
+                    .bind(&channel).execute(pool).await.unwrap();
+                sqlx::query(
+                    "INSERT INTO worker_nodes (instance_id, status, role, effective_role,
+                     labels, capabilities, last_heartbeat_at, started_at, updated_at)
+                     VALUES ('mac-b', 'online', 'worker', 'worker', '[]', $1, NOW(), NOW(), NOW())",
+                )
+                .bind(json!({"intake_worker": {"enabled": true, "providers": ["claude"],
+                    "features": ["preserve_on_cancel_v1"]}}))
+                .execute(pool).await.unwrap();
+                sqlx::query(
+                    "INSERT INTO sessions (session_key, provider, channel_id, instance_id, status, last_heartbeat)
+                     VALUES ('claude:mac-b:restart', 'claude', $1, 'mac-b', 'idle', NOW())",
+                )
+                .bind(&channel).execute(pool).await.unwrap();
+                f.release.add_permits(1);
+                crate::test_support::wait::poll_within(
+                    async || {
+                        host::channel_accepts(f.channel)
+                            .then_some(())
+                            .ok_or_else(|| "writer still starting".into())
+                    },
+                    Duration::from_secs(5),
+                    "the gateway writer is ready while placement points elsewhere",
+                )
+                .await
+                .unwrap();
+
+                let event = gateway_message(f);
+                deliver_gateway(f, &event).await;
+                let posts = f.gateway_posts.written_texts();
+                assert!(
+                    posts.iter().all(|text| !text.starts_with("⛔") && !text.contains("다시 보내")),
+                    "a brief node mismatch must not ask for a resend: {posts:?}"
+                );
+                assert_one_custody(f);
+
+                sqlx::query("DELETE FROM sessions WHERE session_key='claude:mac-b:restart'")
+                    .execute(pool).await.unwrap();
+                release_and_assert_one_effect(f).await;
+                deliver_gateway(f, &event).await;
+                assert_eq!(f.effects.load(Ordering::SeqCst), 1);
             })
         },
     )

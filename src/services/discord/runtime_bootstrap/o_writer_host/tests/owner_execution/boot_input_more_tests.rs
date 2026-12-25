@@ -91,8 +91,8 @@ impl Fixture {
                 .iter()
                 .any(|body| body["content"]
                     .as_str()
-                    .is_some_and(|text| text.starts_with("⛔"))),
-            "an actual Discord refusal ACK is recorded"
+                    .is_some_and(|text| text.contains("보관했고 준비되면 실행합니다"))),
+            "the sender is told the input is kept and will run"
         );
     }
 }
