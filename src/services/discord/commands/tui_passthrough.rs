@@ -53,7 +53,7 @@ pub(super) async fn effort_save_notice(
             }
             Some(Err(error)) => format!("effort 설정을 저장하지 못했습니다: {error}"),
             None => match command.effort(token, level).await {
-                Ok(()) => format!("effort 설정을 적용했습니다: `{level}`."),
+                Ok(note) => format!("effort 설정을 적용했습니다: `{level}`.{note}"),
                 Err(error) => format!("effort 적용 미확인: {error}"),
             },
         };
@@ -65,7 +65,7 @@ pub(super) async fn effort_save_notice(
     };
     match super::config::update_channel_effort(shared, token, channel_id, provider, level).await {
         Ok(true) => format!("effort 설정을 저장했습니다: `{level}`. {applies}"),
-        Ok(false) => format!("effort는 이미 `{level}`로 저장돼 있습니다. 바꾼 설정이 없습니다."),
+        Ok(false) => format!("effort 설정이 이미 `{level}`입니다. 바꾼 설정이 없습니다."),
         Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
     }
 }
