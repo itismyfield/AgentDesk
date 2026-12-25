@@ -4,6 +4,5 @@
   "!table:messages",
   "!table:message_outbox_redrive_audit",
   "!table:dispatch_semaphore_holdings",
-  "table:issue_specs",
-  "table:transcript_rotation_requests"
+  "table:issue_specs"
 ]

@@ -164,7 +164,8 @@ fn log_publish_outcome(
     }
 }
 
-pub(in crate::services::discord) fn settle_agy_cancellations(
+pub fn settle_without_turn(
+    provider: &ProviderKind,
     channel: u64,
     ids: impl Iterator<Item = u64>,
 ) -> Result<(), String> {
@@ -172,8 +173,7 @@ pub(in crate::services::discord) fn settle_agy_cancellations(
     if ids.peek().is_none() {
         return Ok(());
     }
-    let path = ledger_path(&ProviderKind::Antigravity, channel)
-        .ok_or("agy cancellation ledger path unavailable")?;
+    let path = ledger_path(provider, channel).ok_or("settlement ledger path unavailable")?;
     let now = now_epoch_ms();
     mutate_at(&path, now, |ledger| {
         ledger.cancelled_at_ms.extend(ids.map(|id| (id, now)));
