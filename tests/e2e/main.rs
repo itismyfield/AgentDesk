@@ -786,7 +786,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let before = t.snapshot();
             let first = t.send("thread9379");
             t.until("thread reply", || {
-                t.count("thread-ok9379") > 0 || t.count("요청을 시작하지 못했어요") > 0
+                t.count("thread-ok9379") > 0 || t.count("이 입력은 전달되지 않은 것을 확인해") > 0
             })
             .await;
             assert_eq!(
@@ -909,7 +909,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             .await;
             let event = t.send("thread9379");
             t.until("thread reply", || {
-                t.count("thread-ok9379") > 0 || t.count("요청을 시작하지 못했어요") > 0
+                t.count("thread-ok9379") > 0 || t.count("이 입력은 전달되지 않은 것을 확인해") > 0
             })
             .await;
             assert_eq!(
@@ -1565,12 +1565,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             assert_eq!(status, reqwest::StatusCode::OK, "{body}");
 
             let first = t.send("fresh8115");
-            t.until("first thread reply", || {
-                t.count("fresh-ok8115") + t.count("turn을 시작하지 않았습니다") > 0
-            })
-            .await;
-            let shown = t.mock.visible_texts(THREAD_ID);
-            assert_eq!(t.count("fresh-ok8115"), 1, "{shown:?}");
+            t.visible("fresh-ok8115").await;
             t.completed(&first).await;
             assert_eq!(t.count("fresh-ok8115"), 1);
             t.assert_inputs(&["fresh8115"]);
