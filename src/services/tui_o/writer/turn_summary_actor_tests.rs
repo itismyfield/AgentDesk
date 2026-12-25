@@ -398,9 +398,14 @@ async fn boot_posts_two_ended_answers_and_only_the_last_footer() {
 
 #[tokio::test(start_paused = true)]
 async fn boot_excludes_the_stale_progress_of_a_failed_turn_and_posts_its_cause() {
+    failed_turn_with_quota(8_801_106, Some(4_102_444_837)).await;
+    failed_turn_with_quota(8_801_107, None).await;
+}
+
+async fn failed_turn_with_quota(channel: u64, reset: Option<i64>) {
+    use crate::services::claude_tui::hook_bundle::statusline::{record_dir, record_path};
     use crate::services::tui_o::store::restart_end::TurnFailure;
 
-    let channel = 8_801_106;
     let _live = crate::config_live_reload::test_live_guard(
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
     );
@@ -432,11 +437,30 @@ async fn boot_excludes_the_stale_progress_of_a_failed_turn_and_posts_its_cause()
             error: Some("rate_limit".into()),
         }),
     );
-    let error = "You've hit your weekly limit · resets 2pm (Asia/Seoul) · out of usage credits";
+    let _tmp = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "TMPDIR",
+        harness._runtime.path(),
+    );
+    let root = record_dir();
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        record_path(&root, "s1"),
+        serde_json::json!({"session_id":"s1", "rate_limits":{
+            "five_hour":{"used_percentage":24,"resets_at":reset.map(|at| at - 3600)},
+            "seven_day":{"used_percentage":100,"resets_at":reset}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let error = if reset.is_some() {
+        "You've hit your weekly limit · resets Dec 29, 4pm (Asia/Seoul) · out of usage credits"
+    } else {
+        "You've hit your weekly limit · resets 2pm (Asia/Seoul) · out of usage credits"
+    };
     append(
         &path,
         &native(serde_json::json!({
-            "type": "assistant", "uuid": "error-2", "isApiErrorMessage": true,
+            "type": "assistant", "uuid": "error-2", "sessionId": "s1", "isApiErrorMessage": true,
             "error": "rate_limit", "timestamp": "2026-11-01T15:55:29Z",
             "message": {"id": "error-2", "role": "assistant",
                 "content": [{"type": "text", "text": error}]}
@@ -455,12 +479,24 @@ async fn boot_excludes_the_stale_progress_of_a_failed_turn_and_posts_its_cause()
         "second answer",
         error,
         "계정 사용량 한도에 도달했어요.",
-        "재설정 시각은 2026-11-02 14:00:00 KST입니다.",
         "진행 표시 4건을 생략",
     ] {
         let shown = posts.iter().filter(|post| post.contains(text)).count();
         assert_eq!(shown, 1, "{text}: {posts:?}");
     }
+    let footer = posts
+        .iter()
+        .find(|post| post.contains("계정 사용량 한도"))
+        .unwrap();
+    assert_eq!(
+        footer
+            .lines()
+            .filter(|line| line.starts_with("재설정 시각은"))
+            .collect::<Vec<_>>(),
+        reset
+            .map(|_| "재설정 시각은 2100-01-01 09:00:37 KST입니다.")
+            .as_slice(),
+    );
     assert_eq!(posts.len(), 6, "{posts:?}");
     let last_completed = card_key(&harness, "tool-1")
         .native_key

@@ -204,7 +204,7 @@ fn run(case: Case) {
     let leaf = effect::created(
         Box::new(move |frame| {
             composer::READY_WAIT_FOR_TESTS.with(|wait| wait.set(Some(Duration::from_millis(50))));
-            let held = guarded_outcome::capture_preparation(|| {
+            let held = guarded_outcome::capture_preparation_value(|| {
                 let (sender, _receiver) = std::sync::mpsc::channel();
                 write_for_test(logical, None, attached, &frame, &sender, None).map(drop)
             });
@@ -267,7 +267,7 @@ fn run(case: Case) {
                 .await?;
                 let leaf = effect::created(
                     Box::new(move |frame| {
-                        guarded_outcome::capture_preparation(|| {
+                        guarded_outcome::capture_preparation_value(|| {
                             let (sender, _receiver) = std::sync::mpsc::channel();
                             write_for_test(logical, None, attached, &frame, &sender, None).map(drop)
                         })

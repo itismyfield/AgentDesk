@@ -7,3 +7,5 @@ tui-o-writer/WriterThreadRetireNoMark.cfg	WriterThreadRetire	RetiredNeedsMark	-
 tui-o-writer/WriterThreadRetireNoRehydrate.cfg	WriterThreadRetire	MarkHonored	-
 tui-o-writer/WriterThreadRetireNoStop.cfg	WriterThreadRetire	ExactlyOnce,NoStalePost	-
 tui-o-writer/WriterThreadRetireNoSupersede.cfg	WriterThreadRetire	-	InputAnswered
+tui-o-writer/WriterThreadRetireRowOnly.cfg	WriterThreadRetire	-	RowlessJudged
+tui-o-writer/WriterThreadRetireRowlessSeen.cfg	WriterThreadRetire	DebtKept,RequestAfterDelete	InputAnswered
