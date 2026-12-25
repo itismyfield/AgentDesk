@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::remote_agents;
-use crate::services::discord::settings::resolve_role_binding;
+use crate::services::discord::settings::direct_role_binding;
 use adk_runtime::services::remote_agent_mailbox::{self, NewRequest};
 
 pub(super) async fn consumes(
@@ -72,7 +72,7 @@ pub(super) async fn consumes(
     if verified.id != channel
         || verified.guild_id != guild
         || verified.kind != serenity::ChannelType::Text
-        || resolve_role_binding(channel, Some(&verified.name)).is_some()
+        || direct_role_binding(channel, Some(&verified.name)).is_some()
     {
         return Ok(true);
     }
