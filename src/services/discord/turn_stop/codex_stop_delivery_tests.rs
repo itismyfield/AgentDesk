@@ -119,6 +119,7 @@ fn stop_during_fake_paste(
     use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_IDENTITY;
     use crate::services::herdr_admission::{Admission, force_for_test};
     use crate::services::session_host::{herdr_endpoints, herdr_socket_rig_tests::HerdrRequest};
+    use crate::test_support::wait::{WAIT_CAP, recv_within};
     use std::sync::{Mutex, mpsc};
     use std::time::Duration;
 
@@ -140,9 +141,10 @@ fn stop_during_fake_paste(
     let logical = case.owner.logical_key.clone();
     let stop_path = case.path.with_extension("no-admission-stop");
     std::thread::scope(|threads| {
-        let writer = threads.spawn(move || {
+        let (wrote, writer) = mpsc::channel();
+        threads.spawn(move || {
             let _admission = force_for_test(Admission::new(true, Some(stop_path)));
-            if provider == ProviderKind::Codex {
+            let written = if provider == ProviderKind::Codex {
                 try_with_composer_mutation_lock(&logical, || {
                     target.paste(&provider, "붙여 넣는 글")
                 })
@@ -153,26 +155,28 @@ fn stop_during_fake_paste(
                     &[TuiInputAction::PasteBuffer("붙여 넣는 글".into())],
                     None,
                 )
-            }
+            };
+            wrote.send(written).unwrap();
         });
         active.recv_timeout(Duration::from_secs(5)).unwrap();
         let (starting, started) = mpsc::channel();
         let (finished, done) = mpsc::channel();
         *AFTER_IDENTITY.lock().unwrap() = Some(Box::new(move || starting.send(()).unwrap()));
         let next = case.next_codex_turn();
-        let controller = threads.spawn(move || {
+        let (observed, controller) = mpsc::channel();
+        threads.spawn(move || {
             let reached = started.recv_timeout(Duration::from_secs(5));
             let early = done.recv_timeout(Duration::from_millis(250));
             if advance {
                 next();
             }
             release.send(()).unwrap();
-            (reached, early)
+            observed.send((reached, early)).unwrap();
         });
         let stop = runtime.block_on(case.delivery("/stop"));
         let _ = finished.send(());
-        let (reached, early) = controller.join().unwrap();
-        assert_eq!(writer.join().unwrap(), InputRun::Applied);
+        let (reached, early) = recv_within(&controller, WAIT_CAP);
+        assert_eq!(recv_within(&writer, WAIT_CAP), InputRun::Applied);
         assert!(reached.is_ok());
         assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
         stop

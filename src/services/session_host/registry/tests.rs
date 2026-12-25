@@ -82,6 +82,7 @@ fn a_program_that_took_the_place_of_the_recorded_one_gets_no_input() {
 
 #[test]
 fn interrupt_waits_for_the_active_input_but_input_stays_nonblocking() {
+    use crate::test_support::wait::{WAIT_CAP, recv_within};
     use std::sync::mpsc;
     each(|core, running| {
         let (entered, active) = mpsc::channel();
@@ -91,25 +92,25 @@ fn interrupt_waits_for_the_active_input_but_input_stays_nonblocking() {
             resume.recv_timeout(Duration::from_secs(5)).unwrap();
         }));
         std::thread::scope(|threads| {
-            let writer = threads.spawn(|| running.submit("붙여 넣는 글"));
+            let (wrote, writer) = mpsc::channel();
+            threads.spawn(move || wrote.send(running.submit("붙여 넣는 글")).unwrap());
             active.recv_timeout(Duration::from_secs(2)).unwrap();
             let busy = running.press(&[HostKey::CtrlU]);
             let (starting, started) = mpsc::channel();
             let (finished, done) = mpsc::channel();
-            let stopper = threads.spawn(move || {
+            threads.spawn(move || {
                 starting.send(()).unwrap();
                 finished.send(running.interrupt()).unwrap();
             });
             started.recv_timeout(Duration::from_secs(2)).unwrap();
             let early = done.recv_timeout(Duration::from_millis(250));
             release.send(()).unwrap();
-            let written = writer.join().unwrap().unwrap();
-            stopper.join().unwrap();
+            let written = recv_within(&writer, WAIT_CAP).unwrap();
             assert_eq!(written.mutation, HostMutation::Confirmed);
             assert!(matches!(busy, Ok(HostMutation::Refused(_))));
             assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
             assert!(matches!(
-                done.recv().unwrap(),
+                recv_within(&done, WAIT_CAP),
                 Ok(InterruptOutcome::Stopped | InterruptOutcome::SentUnverified)
             ));
         });
