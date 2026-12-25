@@ -297,7 +297,23 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--request-access"] {
     RunLoop.main.run()
     exit(1)
 }
+@_silgen_name("responsibility_spawnattrs_setdisclaim")
+func setDisclaim(_ attributes: UnsafeMutablePointer<posix_spawnattr_t?>, _ disclaim: Int32) -> Int32
+
+func becomeResponsible() {
+    guard getenv("ADK_BRIDGE_OWN") == nil, let path = Bundle.main.executablePath else { return }
+    setenv("ADK_BRIDGE_OWN", "1", 1)
+    var attributes: posix_spawnattr_t?
+    guard posix_spawnattr_init(&attributes) == 0,
+          posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETEXEC)) == 0,
+          setDisclaim(&attributes, 1) == 0 else { exit(1) }
+    var arguments: [UnsafeMutablePointer<CChar>?] = [strdup(path), nil]
+    posix_spawn(nil, path, nil, &attributes, &arguments, environ)
+    exit(1)
+}
+
 guard CommandLine.arguments.count == 1 else { exit(1) }
+becomeResponsible()
 guard available(), let lock = locallyExclusive() else { exit(1) }
 let bridge = MainActor.assumeIsolated { Bridge() }
 let observer = NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: nil, queue: .main) { _ in
