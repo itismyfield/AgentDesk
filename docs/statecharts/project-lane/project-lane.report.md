@@ -47,7 +47,7 @@ This finite safety model deliberately does not prove liveness when quota or host
 
 | Event entering the model | Code boundary | Result |
 |---|---|---|
-| Finish or immediate stop through the projects API | `src/db/projects/control.rs:15-46`, `src/domain/pipeline/settle.rs:307-330` | The exclusive project lock increments the control epoch. An unstarted reservation is not an assignment that may begin later. Finish retains an already operating stage; immediate additionally requests cancellation. |
+| Finish or immediate stop through the projects API | `src/db/projects/control.rs:15-46`, `src/domain/pipeline/settle.rs:307-328` | The exclusive project lock increments the control epoch. An unstarted reservation is not an assignment that may begin later. Finish retains an already operating stage; immediate additionally requests cancellation. |
 | Poll, wake, retry or restart selects a registered tool | `src/db/projects/runs.rs:79-89,446-464,772-875`, `src/services/project_engine/tool.rs:75-115,190-308` | The runner saves its intent before handing over the request and rechecks the epoch under the dispatch lock at process start. The same boundary respects the global stop. A claimed command with no dispatched input cannot start after a confirmed stop. Both modes can observe an already identified external action through the original run and handle. A log file is not evidence of dispatch. |
 | Thread admission or final stop | `src/services/project_engine/agent.rs:79-93,177-223`, `src/db/projects/runs.rs:619-627,643-660` | A thread checks its current run and epoch at admission. Final stop requires no open work and no still-live work session belonging to that agent and thread; an unrelated management session is not closed. |
 
