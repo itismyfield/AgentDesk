@@ -473,7 +473,7 @@ async fn follow(
                 adopt(conn, workspaces, &item, child).await?;
                 let go = (UNLISTED, "go");
                 if !unlisted(&item, child, own)
-                    && runs::answer(conn, workspaces, item.uid, go, ACTOR).await?
+                    && control::answer(conn, workspaces, item.uid, go, ACTOR).await?
                 {
                     control::repin(&mut *conn, workspaces, at, None, ACTOR, REOPENED).await?;
                 }

@@ -1,6 +1,6 @@
 use serde_json::{Map, Value, json};
 use sqlx::types::Json;
-use sqlx::{Acquire, PgPool, Postgres};
+use sqlx::{Acquire, PgConnection, PgPool, Postgres};
 use uuid::Uuid;
 
 use super::board::DONE;
@@ -13,7 +13,7 @@ use super::{
     Control, Project, StopMode, Workspaces, conflict, find, fresh, invalid, items, lock, missing,
     overlaid, pipelines, write,
 };
-use crate::domain::pipeline::{ItemStatus, Owner, Plan};
+use crate::domain::pipeline::{ItemStatus, Owner, Plan, Run};
 
 pub async fn stop(
     pool: &PgPool,
@@ -278,6 +278,25 @@ pub async fn repin<'a>(
     record(&mut tx, item.at(), "item_repinned", actor, pinned).await?;
     tx.commit().await?;
     Ok(plan)
+}
+
+pub async fn answer(
+    conn: &mut PgConnection,
+    workspaces: &Workspaces,
+    uid: Uuid,
+    (question, choice): (&str, &str),
+    actor: &str,
+) -> Result<bool> {
+    let mut open = open(conn, uid, true, workspaces).await?;
+    let asks = |run: &&Run| {
+        let ask = run.input.ask.as_ref();
+        run.open() && ask.is_some_and(|ask| ask.question == question)
+    };
+    let Some(id) = open.case.runs.iter().find(asks).map(|run| run.id) else {
+        return Ok(false);
+    };
+    let choose = |open: &mut Open| Ok(open.case.choose(id, choice, None)?);
+    Ok(change_open(conn, &mut open, actor, choose).await?.0)
 }
 
 type HeldRow = (

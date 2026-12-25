@@ -49,7 +49,7 @@ The separate `GateInit`/`GateNext` configuration uses the same module without al
 
 | Transition | Entry and evidence |
 |---|---|
-| GateHold | `src/db/projects/control.rs` `hold` (292), `src/db/projects/waiting.rs` `validate` (28); authenticated item waiting route |
+| GateHold | `src/db/projects/control.rs` `hold` (311), `src/db/projects/waiting.rs` `validate` (28); authenticated item waiting route |
 | GateProof / GateRelease | `src/db/projects/waiting.rs` `release` (74); `runs::plan` (535), `runs::claim` (584) call `release_hold` (488) under the item lock |
 | GateManualClear | Existing authorized waiting route writes null; ordinary stage moves do not erase a pending condition |
 | GateReserve | `src/db/projects/runs.rs` `files_available` (500) and `replan_with_files` (215); `src/domain/pipeline/plan.rs` `begin` (442); planner and coordinator reservation transactions share the repository lock |
