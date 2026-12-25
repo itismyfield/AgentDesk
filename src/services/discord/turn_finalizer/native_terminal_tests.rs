@@ -2520,8 +2520,9 @@ async fn a_stopped_input_seen_twice_never_holds_the_next_one_pg() {
     let shared = r3_boot(&root, &authority, &pool, 1);
     let channel = 84_680_049;
     let frames = root.join("runtime/stopped.json");
-    let (f, stopped, owner) =
-        effect_fixture(&shared, &frames, channel, true, effect_target(&root)).await;
+    let target = effect_target(&root);
+    bound_herdr_session(&shared, channel, &target).await;
+    let (f, stopped, owner) = effect_fixture(&shared, &frames, channel, true, target).await;
     b2b_active(&f, &shared).await;
     let mut source = f.ticket.source.clone().unwrap();
     let user = |id: &str, text: &str| json!({"type":"user","uuid":id,"sessionId":"native","message":{"content":text}});
