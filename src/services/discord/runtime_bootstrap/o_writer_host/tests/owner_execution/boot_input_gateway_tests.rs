@@ -406,7 +406,7 @@ async fn deferred_writer_needs_local_custody_at_commit_pg() {
                 }
                 let before = f.checkpoint();
                 let event = gateway_message(f);
-                change_owner_before_commit(f, owner, deliver_gateway(f, &event)).await;
+                during_preflight(change_owner(f, owner), deliver_gateway(f, &event)).await;
                 if owner == Some("mac-a") {
                     assert_one_custody(f);
                     release_and_assert_one_effect(f).await;
@@ -1949,7 +1949,8 @@ async fn first_inputs_of_a_thread_adopted_on_another_node_are_routed_in_order_pg
             .execute(&pool)
             .await
             .unwrap();
-            for (thread, held_before_adoption) in [(73_369_592, false), (73_369_593, true)] {
+            enum Adoption { DuringAdmission, ReadUnavailable, Before, AfterHold }
+            for (thread, timing) in [(73_369_594, Adoption::DuringAdmission), (73_369_595, Adoption::ReadUnavailable), (73_369_592, Adoption::Before), (73_369_593, Adoption::AfterHold)] {
                 let channel = serenity::ChannelId::new(thread);
                 f.gateway_posts.add_thread(thread, f.channel);
                 f.shared.settings.write().await.allowed_channel_ids.push(thread);
@@ -1963,7 +1964,7 @@ async fn first_inputs_of_a_thread_adopted_on_another_node_are_routed_in_order_pg
                 assert!(snapshot.child(thread).is_some());
                 assert!(snapshot.execution(thread).is_none(), "the gateway has not read the owner");
 
-                let inputs = [f.message + thread, f.message + thread + 1];
+                let inputs = [f.message + 2 * thread, f.message + 2 * thread + 1];
                 let event = |message: u64| {
                     let mut input = discord_mock::user_message(message, &format!("input {message}"));
                     input.channel_id = channel;
@@ -1992,7 +1993,10 @@ async fn first_inputs_of_a_thread_adopted_on_another_node_are_routed_in_order_pg
                     }
                 };
 
-                if held_before_adoption {
+                if matches!(timing, Adoption::DuringAdmission) {
+                    during_preflight(adopt_on_remote_node(f, thread), deliver_gateway(f, &event(inputs[0]))).await;
+                    deliver_gateway(f, &event(inputs[1])).await;
+                } else if matches!(timing, Adoption::AfterHold) {
                     deliver_gateway(f, &event(inputs[0])).await;
                     assert!(routed_inputs(&pool, thread).await.is_empty());
                     adopt_on_remote_node(f, thread).await;
@@ -2003,6 +2007,9 @@ async fn first_inputs_of_a_thread_adopted_on_another_node_are_routed_in_order_pg
                     )
                     .await;
                 } else {
+                    if matches!(timing, Adoption::ReadUnavailable) {
+                        crate::services::discord::runtime_bootstrap::owner_execution::refresh(&provider, None).await;
+                    }
                     adopt_on_remote_node(f, thread).await;
                     deliver_gateway(f, &event(inputs[0])).await;
                     assert_eq!(routed_inputs(&pool, thread).await, routed(1));
@@ -2016,11 +2023,6 @@ async fn first_inputs_of_a_thread_adopted_on_another_node_are_routed_in_order_pg
                 .execute(&pool)
                 .await
                 .unwrap();
-                crate::services::discord::queue_io::schedule_writer_ready_queue_kick(
-                    f.shared.clone(),
-                    provider.clone(),
-                    channel,
-                );
                 reaches(2, "the second input follows the first").await;
                 poll_within(
                     async || {

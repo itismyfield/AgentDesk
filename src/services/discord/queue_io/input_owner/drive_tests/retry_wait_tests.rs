@@ -1207,6 +1207,7 @@ async fn a_completed_input_gets_no_delay_notice_pg() {
     record_turn_receipt(&pool, &receipt).await.unwrap();
     let (notice, calls) = recorded_with(Some(pool.clone()), |_| answered(Ok(Some(904))));
     let mut forced = Vec::new();
+    let mut completed_mailbox = None;
     for channel in [completed, waiting] {
         forced.push(owner_input::force_pre_key_hold_for_test(channel));
         let (drive, mailbox) =
@@ -1218,26 +1219,45 @@ async fn a_completed_input_gets_no_delay_notice_pg() {
             Ok(())
         });
         held.await.unwrap();
+        if channel == completed {
+            completed_mailbox = Some(mailbox);
+        }
         wake(drive);
     }
+    let completed_mailbox = completed_mailbox.unwrap();
     poll_within(
         async || {
-            (!calls.lock().unwrap().is_empty())
+            let settled = completed_mailbox
+                .v2_request(|slot| Ok(slot.as_ref().ok_or("no owner")?.hold_notice_due().is_none()))
+                .await?;
+            (settled && !calls.lock().unwrap().is_empty())
                 .then_some(())
-                .ok_or_else(|| "no notice for the input still waiting".into())
+                .ok_or_else(|| {
+                    "completed input still owes a notice or waiting input was not told".into()
+                })
         },
         WAIT_CAP,
-        "the waiting input is told once",
+        "only the waiting input needs a notice",
     )
     .await
     .unwrap();
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    pool.close().await;
+    let retry = completed_mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            Ok(owner.claim_hold_notice(NOTICE_START + 180_000)?.is_some())
+        })
+        .await
+        .unwrap();
+    assert!(
+        !retry,
+        "a completed input must never request a later notice"
+    );
     let told: Vec<_> = (calls.lock().unwrap().iter())
         .map(|request| match request {
             Request::Post { channel, .. } | Request::Patch { channel, .. } => *channel,
         })
         .collect();
     assert_eq!(told, [waiting]);
-    pool.close().await;
     db.drop().await;
 }

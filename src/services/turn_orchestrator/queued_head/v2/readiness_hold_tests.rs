@@ -442,6 +442,14 @@ fn regrants_of_one_held_original_post_its_notice_once_and_edit_it() {
         (120_000, 2, Some(9_001), "0:2".to_string()),
     ];
     assert_eq!(requests, expected, "one post, then edits of it");
+    let (front, number) = claim(&mut owner);
+    owner.complete_claimed_locally((&front, number), 0).unwrap();
+    let edit = owner
+        .claim_hold_notice(301_000)
+        .unwrap()
+        .expect("delivery edit");
+    assert!(edit.delivered);
+    assert_eq!(edit.edit, Some(9_001));
 }
 
 /// Delivers the owner's front unit at `now` through its exact attempt.
