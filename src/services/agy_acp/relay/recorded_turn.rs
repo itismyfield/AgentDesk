@@ -2676,7 +2676,7 @@ for line in sys.stdin:
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let agent = r#"
 import json, sys
-LEVELS = dict(neon=["low", "high", "xhigh"], carbon=["low", "high"], orchestrator=[])
+LEVELS = dict(neon=["low", "high", "xhigh"], carbon=["low", "high"], orchestrator=[], silent=["low", "high"])
 model, level = "neon", "high"
 def select(id, value, values):
     return dict(id=id, type="select", currentValue=value, options=[dict(value=v) for v in values])
@@ -2696,7 +2696,7 @@ for line in sys.stdin:
         elif method == "session/set_config_option":
             level = LEVELS[model][LEVELS[model].index(params["value"])]
         options = [select("model", model, LEVELS)]
-        if LEVELS[model]:
+        if LEVELS[model] and (model, params.get("configId")) != ("silent", "thought_level"):
             options.append(select("thought_level", level, LEVELS[model]))
         result = dict(sessionId="7c9e6679-7425-40de-944b-e07fc1f90ae7", configOptions=options)
     print(json.dumps(dict(jsonrpc="2.0", id=frame["id"], result=result)))
@@ -2707,11 +2707,17 @@ for line in sys.stdin:
         let authority = (&gate, gate.acquired());
         let mut bound: Option<String> = None;
         for (id, model, effort, ran) in [
-            (19, Some("carbon-low"), None, "carbon/low"),
-            (20, None, None, "neon/high"),
-            (21, None, Some("xhigh"), "neon/xhigh"),
-            (22, Some("carbon-low"), Some("high"), "carbon/high"),
-            (23, Some("orchestrator"), Some("low"), "orchestrator/high"),
+            (19, Some("carbon-low"), None, Some("carbon/low")),
+            (20, None, None, Some("neon/high")),
+            (21, None, Some("xhigh"), Some("neon/xhigh")),
+            (22, Some("carbon-low"), Some("high"), Some("carbon/high")),
+            (
+                23,
+                Some("orchestrator"),
+                Some("low"),
+                Some("orchestrator/high"),
+            ),
+            (24, Some("silent"), Some("low"), None),
         ] {
             let request = RecordedRequest {
                 key: TurnKey {
@@ -2725,10 +2731,9 @@ for line in sys.stdin:
                 ..relay.request(None)
             };
             let mut seen = Observation::default();
-            prompt_recorded(&relay.launch, request, authority, &mut seen)
-                .await
-                .unwrap();
-            assert_eq!(seen.terminal.as_deref(), Some(ran));
+            let sent = prompt_recorded(&relay.launch, request, authority, &mut seen).await;
+            assert_eq!(sent.is_ok(), ran.is_some(), "{model:?}/{effort:?}");
+            assert_eq!(seen.terminal.as_deref(), ran);
             bound = seen.bound;
             relay.launch.command.clear();
         }

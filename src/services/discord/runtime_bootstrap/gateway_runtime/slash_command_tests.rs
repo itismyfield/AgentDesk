@@ -1059,16 +1059,16 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
 }
 
 #[cfg(unix)]
-fn record_agy_model_options(before: Value, last: Value, variants: &[&str]) {
+fn record_agy_models(channel: u64, opening: &str, families: &[&str], ids: &[&str]) {
     use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
     use crate::db::dispatched_sessions::hosted_execution::test_support;
     use crate::services::agy_acp::relay::launch::RelayLaunch;
     use crate::services::agy_acp::relay::{Action, Direction, Record, steering_tests};
     let root = crate::config::runtime_root().unwrap();
-    let mut owner = test_support::owner("41");
+    let mut owner = test_support::owner(&channel.to_string());
     owner.provider = "antigravity".into();
     let plan = crate::services::agy_acp::plan::RecordedStdio {
-        logical_channel: 41,
+        logical_channel: channel,
         endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
             execution_node: owner.owner_node.clone(),
             config_key: "test".into(),
@@ -1085,8 +1085,12 @@ fn record_agy_model_options(before: Value, last: Value, variants: &[&str]) {
     let launch =
         RelayLaunch::prepare(&root.join("ar"), plan, &provider, "test".into(), entry).unwrap();
     let session = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
-    let variants: Vec<_> = variants.iter().map(|id| json!({"modelId": id})).collect();
-    let options = |models: Value| json!([{"id": "model", "type": "select", "currentValue": "gemini-4-neon", "options": models}]);
+    let named = |key: &str, ids: &[&str]| -> Vec<_> {
+        let entries = ids.iter();
+        entries
+            .map(|id| json!({key: id, "name": format!("Name {id}")}))
+            .collect()
+    };
     let exchanges = [
         (
             "initialize",
@@ -1094,11 +1098,11 @@ fn record_agy_model_options(before: Value, last: Value, variants: &[&str]) {
         ),
         (
             "session/new",
-            json!({"sessionId": session, "configOptions": options(before), "models": {"availableModels": variants}}),
-        ),
-        (
-            "session/set_config_option",
-            json!({"configOptions": options(last)}),
+            json!({
+                "sessionId": session,
+                "configOptions": [{"id": "model", "type": "select", "currentValue": opening, "options": named("value", families)}],
+                "models": {"availableModels": named("modelId", ids)},
+            }),
         ),
     ];
     steering_tests::fixture_log_observed(launch.dir(), launch.header(), |append| {
@@ -1132,42 +1136,39 @@ fn record_agy_model_options(before: Value, last: Value, variants: &[&str]) {
 
 #[cfg(unix)]
 #[test]
-fn agy_model_and_effort_choices_follow_the_last_recorded_options() {
+fn agy_model_and_effort_choices_come_from_the_recorded_opening() {
     effort_fixture(async {
         let rig = Rig::new_for_channel("example-ag").await;
         let data = data(ProviderKind::Antigravity);
         data.shared.settings.write().await.owner_user_id = Some(42);
         assert_eq!(rig.effort_choices(&data, "").await, Vec::<String>::new());
         rig.forget();
-        let models = [
+        let families = [
             "gemini-4-neon",
             "gemini-pro-orchestrator",
             "claude-opus-5-5",
         ];
-        let options = models.map(|model| json!({"value": model, "name": format!("Name {model}")}));
-        record_agy_model_options(
-            json!(options[..2]),
-            json!(options),
-            &[
-                "gemini-4-neon-high",
-                "gemini-4-neon-xhigh",
-                "gemini-4-neon-low",
-                "gemini-pro-orchestrator",
-                "claude-opus-5-5-low",
-                "claude-opus-5-5-high",
-            ],
-        );
+        let ids = [
+            "gemini-4-neon-high",
+            "gemini-4-neon-xhigh",
+            "gemini-4-neon-low",
+            "gemini-pro-orchestrator",
+            "claude-opus-5-5-low",
+            "claude-opus-5-5-high",
+        ];
+        record_agy_models(discord_mock::CHANNEL_ID, families[0], &families, &ids);
+        record_agy_models(41, families[2], &families, &ids);
 
         let picker = rig.invoke(&data, "model", None).await;
         let card = &picker["replies"][0]["data"];
         let options = card["components"][0]["components"][0]["options"].as_array();
         let values = options.unwrap().iter().map(|option| &option["value"]);
-        assert_eq!(values.collect::<Vec<_>>(), models);
+        assert_eq!(values.collect::<Vec<_>>(), ids);
 
         let neon = vec!["low", "high", "xhigh"];
         assert_eq!(rig.effort_choices(&data, "").await, neon, "opening model");
         for (model, offered) in [
-            ("claude-opus-5-5", vec!["low", "high"]),
+            ("claude-opus-5-5-low", vec!["low", "high"]),
             ("gemini-pro-orchestrator", vec![]),
             ("gemini-4-neon", neon),
         ] {
