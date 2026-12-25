@@ -169,6 +169,8 @@ async fn start_reserved_headless_turn_admitted(
         channel: channel_id,
         text: prompt,
         owner: request_owner,
+        #[cfg(unix)]
+        owner_name: request_owner_name,
         source,
         metadata: metadata.as_ref(),
         channel_hint: channel_name_hint.as_deref(),
@@ -592,8 +594,6 @@ async fn start_reserved_headless_turn_admitted(
         ("/compact".to_owned(), String::new())
     } else {
         let context_prompt = TurnContext {
-            provider: &provider,
-            session_id: session_id.as_deref(),
             uploads: &materialized_uploads.records,
             trigger: build_headless_trigger_context(source, metadata.as_ref()),
             reply: reply_context.as_deref(),

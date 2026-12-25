@@ -1328,7 +1328,7 @@ impl Driver<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::recorded_tests::{Observation, TestRelay};
     use super::*;

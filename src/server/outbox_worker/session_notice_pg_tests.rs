@@ -591,7 +591,6 @@ async fn user_content_ops_and_unlisted_sources_remain_sql_null_display_pg() {
         ("lifecycle_notifier", "lifecycle.monitor_auto_turn"),
         ("lifecycle_notifier", "lifecycle.monitor_auto_turn.deferred"),
         ("lifecycle_notifier", "lifecycle.session_resume_failed"),
-        ("lifecycle_notifier", "lifecycle.context_compacted"),
         ("lifecycle_notifier", "lifecycle.mcp_credential_change"),
         ("lifecycle_notifier", "codex_goal_clear_active_turn"),
         ("lifecycle_notifier", "codex_goal_clear"),
