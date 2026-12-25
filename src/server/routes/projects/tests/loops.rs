@@ -762,6 +762,24 @@ async fn a_registered_lane_replays_the_ask_for_nonfinite_json_pg() {
 }
 
 #[tokio::test]
+async fn a_deferred_lane_result_with_a_bad_risk_tier_is_asked_to_fix_it_once_pg() {
+    let (world, server) = registered_lane(json!({"report": {
+        "status": "pending", "check_after_s": 3600, "reason": "CI 대기", "risk_tier": "medium",
+    }}))
+    .await;
+    world.add("code", "bad-tier", "초안").await;
+    let run = actual_lane_maker(&world, "code", "bad-tier", 0).await;
+    actual_lane_finished(&world, &run, |_| world.calls("lane-host").len() > 1).await;
+    let ask = &world.calls("lane-host")[1];
+    assert_eq!(ask["action"], "ask");
+    assert!(ask["input"]["say"].as_str().unwrap().contains("risk_tier"));
+    let ended = actual_lane_finished(&world, &run, |run| run["outcome"].is_string()).await;
+    assert_eq!(ended["outcome"], "errored");
+    cancel_lane(&world, "bad-tier").await;
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn an_orphaned_registered_lane_keeps_ownership_until_worker_exit_pg() {
     let (world, server) = registered_lane(json!({})).await;
     world.flag("host-hold");
