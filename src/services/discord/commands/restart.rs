@@ -4,6 +4,8 @@ use std::sync::Arc;
 use poise::serenity_prelude as serenity;
 
 use crate::services::discord::admin_host_guard::ManagedReset;
+#[cfg(unix)]
+use crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::host_decision::{HostDecision, host_decision};
 #[cfg(unix)]
@@ -445,18 +447,21 @@ where
         Ok(switch) => switch,
         Err(why) => return say(format!("터미널 엔진을 바꾸지 않았어요: {why}.")).await,
     };
+    let outcome = switch.outcome.clone();
     herdr::run(
         Arc::clone(shared),
         data.provider.clone(),
         channel_id,
         (id, "/terminal", requester),
-        Some(switch.begin()),
+        Some(switch),
         || warn_active(shared, channel_id, &say),
         &say,
     )
     .await?;
-    match switch.outcome().await {
-        Some(outcome) => say(outcome).await,
+    let inputs = list_waiting_inputs(&shared.mailbox(channel_id)).await;
+    let waiting = inputs.is_ok_and(|inputs| inputs.iter().any(|input| !input.retained()));
+    match outcome.response(waiting).await {
+        Some(response) => say(response).await,
         None => Ok(()),
     }
 }
