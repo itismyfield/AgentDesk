@@ -1,5 +1,3 @@
-//! A pane that outlived the daemon restart, a turn's trailing session metadata, and a resumed run
-//! proving its own turn.
 #[cfg(test)]
 use super::*;
 
@@ -54,7 +52,6 @@ fn a_launch_older_than_the_restart_is_ready_on_its_last_hard_terminal() {
 }
 
 #[cfg(test)]
-/// What Claude 2.1.330+ writes after a turn's end; a long idle adds the away recap.
 fn data_flow(r: &Rig) {
     r.append(json!({"type":"data-flow-records","records":[{"response_id":"r1"}],"v":1}));
 }

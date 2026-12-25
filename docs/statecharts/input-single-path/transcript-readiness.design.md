@@ -315,7 +315,7 @@ Idle proof와 Busy context를 타입/행동으로 구별한다. readiness waiter
 | fresh/resume: session.rs:326; tui_session_launch/prepared.rs:18 | 실행 전 key, 옛 ready/compact 폐기. 같은 UUID resume도 이전 Start 재사용 금지 |
 | daemon boot: runtime_bootstrap/recovery_flush.rs:48; queued_recovery.rs:88; input_owner/recovery.rs:8 | durable census/wake 유지, memory ready 재구성. Unknown 자동 replay 금지 |
 | incarnation: pane_registration.rs; tui_input/target_epoch.rs | old proof/watch가 새 target에 권한을 주지 못함 |
-| native clear: hook_server.rs:426; source_verify.rs:376; session_rotation.rs:233 | old Stop/Idle 폐기, 새 source의 clear Start |
+| native clear: hook_server.rs:426; source_verify.rs:376; session_rotation.rs:131 | old Stop/Idle 폐기, 새 source의 clear Start |
 | 앱 clear: commands/control.rs:490; control/clear_teardown.rs:26, :61; v2/control.rs:284 | 기존 durable boundary/큐 취소/teardown 순서 유지, 해당 key invalidate |
 | Cancel: v2/control.rs:97, :210; commands/control/cancel_queued.rs:6 | 원본 취소 후 same-front watch 종료. proof가 취소를 이기지 못함 |
 | Terminate/host end: control/clear_teardown.rs:146; host_input.rs | 기존 소유자만 end/정리. readiness는 관측만 |

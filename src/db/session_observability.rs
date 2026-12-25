@@ -11,8 +11,6 @@ pub struct BackgroundChildSpawn {
     pub provider: Option<String>,
     pub tool_name: String,
     pub tool_input: String,
-    /// Launching tool call id; keys the child row so a later turn's completion
-    /// notification can close exactly this child.
     pub tool_use_id: Option<String>,
 }
 
@@ -64,7 +62,6 @@ pub async fn insert_background_child_pg(
         .as_deref()
         .filter(|value| !value.trim().is_empty());
 
-    // A replayed ToolUse finds its row already present; it must not count twice.
     let child_id: Option<i64> = sqlx::query_scalar(
         "INSERT INTO sessions (
             session_key,
@@ -140,11 +137,7 @@ pub async fn close_background_child_pg(
         .execute(&mut *tx)
         .await?;
 
-    // A parent whose turn ended waiting only on background work is idle once
-    // its last open child closes.
     if let Some(parent_session_id) = parent_session_id {
-        // Lock first so the open-child check runs on a snapshot taken after any
-        // sibling close that held the parent commits.
         sqlx::query("SELECT 1 FROM sessions WHERE id = $1 FOR NO KEY UPDATE")
             .bind(parent_session_id)
             .execute(&mut *tx)
@@ -181,7 +174,6 @@ fn background_child_session_key(parent_session_key: &str, child_id: &str) -> Str
     format!("{parent_session_key}:child:{child_id}")
 }
 
-/// Whether the parent still has an open background child of any key format.
 pub async fn has_open_background_children_pg(
     pool: &PgPool,
     parent_session_key: &str,
@@ -200,8 +192,6 @@ pub async fn has_open_background_children_pg(
     .await
 }
 
-/// Closes `parent_session_key`'s open child launched by `tool_use_id`, whichever
-/// turn observes its completion. Without both identities nothing closes.
 pub async fn close_background_child_for_tool_use_pg(
     pool: &PgPool,
     parent_session_key: &str,

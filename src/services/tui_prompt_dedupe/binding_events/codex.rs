@@ -1,12 +1,9 @@
-//! Codex observations carry the verifier's identity, never a fresh pathname stat.
-
 use super::*;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::codex_tui::session::codex_tui_rollout_paths_same;
 use crate::services::codex_tui::session::source_observation::VerifiedCodexHookSource;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
 
-// Provider workers inherit only a fixture's explicit test root, never the live runtime root.
 #[cfg(any(test, feature = "test-support"))]
 fn events_dir() -> io::Result<Option<PathBuf>> {
     Ok(super::events_dir()?.or_else(|| {
@@ -58,7 +55,6 @@ fn current(events: &[BindingEvent]) -> Option<(&BindingEvent, &SourceId)> {
     })
 }
 
-/// Whether an event up to `seq` named the claim as its old, new, or pending source.
 fn named_before(
     events: &[BindingEvent],
     seq: u64,
@@ -127,7 +123,6 @@ pub(crate) fn superseded(context: &BindingContext, session: &str) -> io::Result<
     Ok(named_before(&events, latest.seq, |id, _| id == session))
 }
 
-/// The hook-recorded current source when the claimed source is one it already retired.
 pub fn source_ahead(
     channel: u64,
     tmux: &str,
@@ -149,7 +144,6 @@ pub fn source_ahead(
     Ok(retired.then(|| current.clone()))
 }
 
-/// Whether the recorded source's file is still the one the hook verified.
 pub fn source_file_matches(source: &SourceId) -> bool {
     crate::services::tui_o::shadow::capture::stat::path(&source.path)
         .is_ok_and(|meta| file_identity(&meta) == (source.dev, source.ino))

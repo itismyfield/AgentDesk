@@ -1,10 +1,8 @@
-//! Discord delivery and session relay crate, built from the files in place; the parent re-exports each module.
 #![recursion_limit = "256"]
 #![deny(clippy::drop_non_drop)]
 #![deny(clippy::await_holding_lock)]
 #![deny(clippy::mistyped_literal_suffixes)]
 #![deny(clippy::correctness)]
-// The parent's crate-wide style/complexity debt list, carried with the modules it covered.
 #![allow(
     clippy::assertions_on_constants,
     clippy::bind_instead_of_map,
@@ -390,7 +388,6 @@ pub mod services {
     }
 }
 
-// Marks this binary's test process before libtest starts threads, as the parent does for its own.
 #[cfg(test)]
 #[path = "config/runtime_root_guard/test_process.rs"]
 mod test_process;

@@ -66,7 +66,6 @@ fn instance_startup_rejects_home_api_label_memento_and_old_declarations() {
             _ => value["provider_auth_primary_profiles"]["codex"] = serde_json::json!("default"),
         }
         std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-        // Preserve the valid launch environment while mutating only the declaration.
         let result = child
             .args(["--exact", name])
             .env("I2B_STARTUP_CHILD", "1")

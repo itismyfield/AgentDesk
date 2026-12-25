@@ -156,7 +156,6 @@ pub struct Reading {
 
 #[cfg(any(test, feature = "test-support"))]
 impl Source {
-    /// The bound transcript source, for tests outside this module.
     pub fn id_for_test(&self) -> SourceId {
         self.id.clone()
     }
@@ -164,7 +163,6 @@ impl Source {
 
 #[cfg(any(test, feature = "test-support"))]
 impl Context {
-    /// A read context built field by field, for tests outside this module.
     pub fn for_test(
         channel: u64,
         logical: String,
@@ -280,7 +278,6 @@ impl Context {
     }
 
     pub(super) fn source_matches_before_key(&self, expected: &Source) -> bool {
-        // A source refresh in progress is not evidence that the target changed.
         self.target.alive()
             && session_host::with_tmux_source_authority(&self.logical, |authority| {
                 self.current_source(authority)

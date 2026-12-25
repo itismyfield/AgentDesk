@@ -1,30 +1,24 @@
-//! A Herdr Claude turn read back from its transcript: its own terminal, or why none can be named.
-
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::mpsc;
 
 use super::{HerdrTurnLines, SourceFileIdentity, start_offset};
 use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage};
 
-/// A turn's provider terminal as `HerdrTurnLines` accepts it, and the record range it read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Terminal {
     pub kind: NativeTerminalKind,
     pub(crate) start: u64,
     pub(crate) end: u64,
     pub result: String,
-    /// The turn's streamed output in order, as the live bridge receives it.
     pub output: Vec<TurnOutput>,
 }
 
-/// A streamed assistant text chunk, or a tool use between chunks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnOutput {
     Text(String),
     Tool,
 }
 
-/// The transcript could not be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unobserved;
 
@@ -42,29 +36,20 @@ pub fn replay_herdr_turn(
     Some((terminal.start, terminal.kind, terminal.end))
 }
 
-/// What a transcript shows of the input's own turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnRead {
     Terminal(Terminal),
-    /// No record is stamped at or after the input, or no terminal follows it yet.
     NoTerminal,
-    /// Another turn's records share the range; `after_prompt` when they follow the input's prompt.
-    Mixed {
-        after_prompt: bool,
-    },
+    Mixed { after_prompt: bool },
 }
 
-/// What the row pass reads of a Herdr turn from its own start once its provider is gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndedTurn {
     Terminal,
     NoTerminal,
-    /// Another turn's records share the turn's range.
     Mixed,
 }
 
-/// The row pass's read once the writer is gone: a torn tail that parses whole is the last record,
-/// any other is none, so only an unreadable transcript leaves the turn unobserved.
 pub fn ended_turn(
     file: &mut std::fs::File,
     submitted_at: chrono::DateTime<chrono::Utc>,
@@ -163,7 +148,6 @@ impl Replay {
     }
 }
 
-/// Visits records within the sampled length and reports whether its tail is empty or whitespace.
 fn read_records(
     file: &mut std::fs::File,
     len: u64,
@@ -207,8 +191,6 @@ fn read_records(
     Ok(true)
 }
 
-/// The final record from `from` once the provider is gone, when it lacks only its newline, parses
-/// whole, and `ended_turn` reads the turn's terminal there.
 pub(crate) fn ended_tail(
     path: &str,
     (from, opened): (u64, SourceFileIdentity),

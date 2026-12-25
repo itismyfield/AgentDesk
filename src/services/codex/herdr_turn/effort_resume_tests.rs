@@ -1,4 +1,3 @@
-//! The launch an effort restart owes resumes exactly the thread it ended, once.
 use super::greeting::{ended_source, launch_owing, retired};
 use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
 use crate::domain::host_observation::EffortResume;
@@ -106,8 +105,6 @@ async fn restart_greeting_resumes_under_its_own_operation_despite_idle_resume() 
     assert_eq!(launch.resume_start.unwrap().operation, "restart-operation");
 }
 
-/// The pane command `fresh_launch` prepares for a resume incarnation: the rendered argv resumes
-/// the exact thread with the saved level, and the new execution's later prompts keep its options.
 #[tokio::test]
 async fn an_effort_resume_launch_renders_the_exact_thread_with_the_saved_level() {
     use crate::services::tui_prompt_dedupe::binding_context::{

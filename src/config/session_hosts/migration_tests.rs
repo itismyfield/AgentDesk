@@ -428,7 +428,6 @@ async fn migration_approves_matching_remote_mirror_mapping() {
     }
 }
 
-// A remote user_default endpoint has no local socket path; the Bound row keeps the remote one.
 #[test]
 fn migration_remote_user_default_logical_socket_matches_bound_remote_row() {
     let HostedRecord::Known(mut bound) = located(HostedState::Bound) else {
@@ -449,8 +448,6 @@ fn migration_remote_user_default_logical_socket_matches_bound_remote_row() {
     }
 }
 
-// Removing only a channel's mapping lets its Bound local Claude execution return to tmux on its
-// first turn; any other row, or any other change to the endpoint it runs on, still refuses.
 #[tokio::test]
 async fn migration_mapping_removal_alone_approves_only_a_bound_local_claude_row() {
     let old = fixture();

@@ -9,7 +9,6 @@ fn snapshot_facades_keep_published_value_and_preserve_boot_fallback() {
             crate::config::shared_test_env_lock().try_lock(),
             Err(std::sync::TryLockError::WouldBlock)
         ));
-        // A retired top-level `meeting` key still loads and is ignored.
         fixture.write("server: {port: 41}\nmeeting: {channel_name: fixture, available_agents: []}");
         for config in [runtime_config(), runtime_config_optional().unwrap()] {
             assert_eq!(config.server.port, 41);

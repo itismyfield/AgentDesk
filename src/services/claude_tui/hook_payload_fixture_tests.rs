@@ -38,7 +38,6 @@ fn events<'a>(fixture: &'a Value, run: &str) -> &'a [Value] {
         .unwrap_or_else(|| panic!("missing run {run}"))
 }
 
-/// Every UserPromptSubmit shares its turn key with the next Stop.
 fn assert_prompt_pairs(events: &[Value], key: &str) {
     for (index, submit) in events.iter().enumerate() {
         if submit["event"] != "UserPromptSubmit" {
@@ -55,7 +54,6 @@ fn assert_prompt_pairs(events: &[Value], key: &str) {
 #[test]
 fn claude_hook_payloads_name_the_transcript_agentdesk_derives_for_the_session() {
     let fixture = load("claude-2.1.283.json");
-    // --settings hooks fired without a workspace trust prompt on the capture host.
     assert_eq!(fixture["activation"]["settings_flag_hooks_fire"], true);
     assert_eq!(fixture["activation"]["trust_dialog_shown"], false);
     let mut checked = 0;
@@ -64,7 +62,6 @@ fn claude_hook_payloads_name_the_transcript_agentdesk_derives_for_the_session() 
             let payload = &event["payload"];
             let session_id = text(payload, "session_id");
             let transcript = PathBuf::from(text(payload, "transcript_path"));
-            // Layout is <claude home>/projects/<encoded cwd>/<session>.jsonl.
             let claude_home = transcript.ancestors().nth(3).expect("claude home");
             let candidates = claude_transcript_path_candidates(
                 Path::new(text(payload, "cwd")),
@@ -79,7 +76,6 @@ fn claude_hook_payloads_name_the_transcript_agentdesk_derives_for_the_session() 
             );
             assert_eq!(event["env_session_id"], payload["session_id"]);
             if event["event"] == "SubagentStop" {
-                // Child events keep the parent session and path; the child file is separate.
                 let parent_stem = transcript.with_extension("");
                 let child = PathBuf::from(text(payload, "agent_transcript_path"));
                 assert!(
@@ -162,7 +158,6 @@ fn codex_hook_payloads_name_the_rollout_whose_session_meta_matches() {
     assert_ne!(sources[0].1, sources[1].1);
 }
 
-/// Codex 0.169.0: what the readiness judgment reads of a turn is in the hooks and the rollout.
 #[test]
 fn codex_0_169_hooks_and_rollout_records_name_the_same_turns() {
     let fixture = load("codex-0.169.0.json");
@@ -186,7 +181,6 @@ fn codex_0_169_hooks_and_rollout_records_name_the_same_turns() {
                 .collect()
         };
         let run_events = run["events"].as_array().expect("events");
-        // The session header parses, and each hook names the rollout of its own session.
         let sessions: Vec<_> = rollout_meta(dir.path(), run)
             .map(|meta| meta.id.expect("session_meta.id"))
             .collect();
@@ -197,13 +191,11 @@ fn codex_0_169_hooks_and_rollout_records_name_the_same_turns() {
             assert!(sessions.iter().any(|id| id == session), "{session}");
             let turn = payload["turn_id"].as_str();
             match text(event, "event") {
-                // A Stop names the turn whose end the rollout records.
                 "Stop" => {
                     let turn = turn.expect("Stop turn_id");
                     assert!(turns("task_complete").contains(&turn), "{turn}");
                     stops.push(turn);
                 }
-                // A UserPromptSubmit names a started turn; its start record was written first.
                 "UserPromptSubmit" => {
                     let mut started = of("task_started").into_iter();
                     let started = started
@@ -214,16 +206,13 @@ fn codex_0_169_hooks_and_rollout_records_name_the_same_turns() {
                 other => assert_eq!((other, turn), ("SessionStart", None)),
             }
         }
-        // No hook fires at launch, and the rollout file is born with the first prompt.
         assert_eq!(run["hooks_fired_before_first_prompt"], 0);
         for stat in run["rollout_stats"].as_array().expect("stats") {
             assert!(at(&stat["file_birth"]) > at(&run["launched_at"]));
             assert_eq!(stat["records_without_top_level_timestamp"], 0);
         }
-        // Every started turn has an end that names it.
         let ends = [turns("task_complete"), turns("turn_aborted")].concat();
         assert!(turns("task_started").iter().all(|turn| ends.contains(turn)));
-        // An interrupted turn fires no Stop.
         assert!(
             turns("turn_aborted")
                 .iter()
@@ -231,11 +220,9 @@ fn codex_0_169_hooks_and_rollout_records_name_the_same_turns() {
         );
     }
     assert_eq!(stops.len(), 2, "captured Stop hooks");
-    // The turn the model failed ends with its own record and no Stop.
     let failed = events(&fixture, "tui_bypass_model_error");
     assert!(failed.iter().all(|event| event["event"] != "Stop"));
 
-    // /clear fires no hook; the next prompt opens a new session and its SessionStart says so.
     let cleared = events(&fixture, "tui_bypass_startup_clear_abort");
     let starts = cleared
         .iter()

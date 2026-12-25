@@ -1,4 +1,3 @@
-//! Channel clear and physical Herdr effects share one permission boundary.
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,7 +37,6 @@ fn cell(key: &Key) -> Arc<Cell> {
     cell
 }
 
-/// The restart postlude keeps this cell alive across a predecessor's exact termination.
 #[cfg(unix)]
 pub struct Epoch(Arc<Cell>, Option<u64>);
 
@@ -295,7 +293,6 @@ pub(crate) fn current() -> Option<Arc<Scope>> {
 #[cfg(any(unix, test))]
 pub(crate) struct Current(Option<Arc<Scope>>);
 
-/// A synchronous worker receives the originating scope explicitly, without inheriting its TLS.
 #[cfg(any(unix, test))]
 pub(crate) fn install(scope: Option<Arc<Scope>>) -> Current {
     Current(CURRENT.with(|current| current.replace(scope)))

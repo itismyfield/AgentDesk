@@ -1,10 +1,3 @@
-//! Provider-keyed Discord channel bindings.
-//!
-//! Unknown keys intentionally round-trip so rolling deployments and future
-//! provider adapters cannot silently discard configuration they do not yet
-//! understand. Callers that require a supported provider must validate through
-//! the canonical provider registry at their service boundary.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -96,8 +89,6 @@ impl AgentChannels {
         self.inner.keys().map(String::as_str)
     }
 
-    /// Empty maps and maps whose channels have no usable target both count as
-    /// empty for the parent config's serde skip contract.
     pub fn is_empty(&self) -> bool {
         self.inner
             .values()
@@ -116,7 +107,6 @@ pub struct AgentChannelConfig {
     pub o_home: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// Discord user authorized to use delegation cards in this channel.
     #[serde(
         deserialize_with = "deserialize_optional_u64",
         skip_serializing_if = "Option::is_none"
@@ -134,10 +124,8 @@ pub struct AgentChannelConfig {
     pub provider: Option<String>,
     #[serde(alias = "tuiHosting", skip_serializing_if = "Option::is_none")]
     pub tui_hosting: Option<bool>,
-    /// Keep this channel's TUI output alarms separate from operational health.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub e2e_cell: Option<bool>,
-    /// Per-channel runtime override, using the provider runtime vocabulary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -146,16 +134,12 @@ pub struct AgentChannelConfig {
     pub reasoning_effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer_agents: Option<bool>,
-    /// Whether threads inherit this channel's role and placement policy.
     #[serde(skip_serializing_if = "is_true")]
     pub thread_inherit: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub a2ui_enabled: bool,
     #[serde(alias = "dispatchProfile", skip_serializing_if = "Option::is_none")]
     pub dispatch_profile: Option<String>,
-    /// Optional per-channel worktree isolation override. When unset, Discord
-    /// turns for a channel whose effective provider differs from the agent's
-    /// main provider are isolated in a worktree.
     #[serde(alias = "isolateOverride", skip_serializing_if = "Option::is_none")]
     pub isolate_override: Option<bool>,
 }

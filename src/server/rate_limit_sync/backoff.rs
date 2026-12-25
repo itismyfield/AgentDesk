@@ -1,22 +1,8 @@
-//! Backoff schedule for the Claude leg of `rate_limit_sync_loop`. Pure (no clock, no I/O): the
-//! caller injects `now`, so the schedule is testable. The loop's fixed 120 s cadence drew 429s on
-//! ~31% of polls in production.
-//!
-//! Policy: success → base interval (120 s), counters reset; 429 with a usable `Retry-After` →
-//! that long when above the base (≤ max); otherwise → exponential 120/240/480 s … capped at 30 min;
-//! any other error → base interval. Only the Claude fetch is skipped while `not_before` is in the
-//! future. That 30-minute ceiling is the *no-pressure* one: while the cached telemetry still
-//! defers dispatch the caller drops the hold ([`ClaudeSyncBackoff::release_hold`]), so the leg
-//! keeps the base cadence and that pressure stays observable.
 use std::time::{Duration, Instant};
 
 pub(crate) const RATE_LIMIT_SYNC_BASE_INTERVAL: Duration = Duration::from_secs(120);
 pub(crate) const RATE_LIMIT_SYNC_MAX_BACKOFF: Duration = Duration::from_secs(30 * 60);
 
-/// Typed error returned by the Claude usage fetchers on HTTP 429 so the loop can tell it from
-/// other failures (via `anyhow::Error::downcast_ref`). `buckets` carries whatever
-/// `anthropic-ratelimit-*` telemetry the 429 itself advertised, so scheduling a retry never costs
-/// that observation.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ClaudeUsageRateLimited {
     pub(crate) retry_after: Option<Duration>,
@@ -35,9 +21,6 @@ impl std::fmt::Display for ClaudeUsageRateLimited {
 
 impl std::error::Error for ClaudeUsageRateLimited {}
 
-/// Parses an HTTP `Retry-After`: delta-seconds or an HTTP-date (RFC 7231 IMF-fixdate, which
-/// `chrono`'s RFC 2822 parser accepts). `now` is injected so date forms are testable; unparseable
-/// or past values return `None`.
 pub(crate) fn parse_retry_after(
     value: &str,
     now: chrono::DateTime<chrono::Utc>,
@@ -54,7 +37,6 @@ pub(crate) fn parse_retry_after(
     delta.to_std().ok()
 }
 
-/// Outcome of one Claude rate-limit fetch, as classified by the loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ClaudeSyncOutcome {
     Success,
@@ -66,7 +48,6 @@ pub(crate) enum ClaudeSyncOutcome {
 pub(crate) struct ClaudeSyncBackoff {
     base: Duration,
     max: Duration,
-    /// Exponential delay for the *next* 429 without an above-base `Retry-After`.
     next_exponential: Duration,
     consecutive_rate_limits: u32,
     not_before: Option<Instant>,
@@ -83,12 +64,10 @@ impl ClaudeSyncBackoff {
         }
     }
 
-    /// Whether the loop should attempt the Claude fetch on this tick.
     pub(crate) fn should_attempt(&self, now: Instant) -> bool {
         self.not_before.is_none_or(|not_before| now >= not_before)
     }
 
-    /// Remaining hold-off from `now`, for log lines. Zero when not backing off.
     pub(crate) fn remaining(&self, now: Instant) -> Duration {
         self.not_before.map_or(Duration::ZERO, |not_before| {
             not_before.saturating_duration_since(now)
@@ -99,15 +78,10 @@ impl ClaudeSyncBackoff {
         self.consecutive_rate_limits
     }
 
-    /// Drops an in-progress hold so this tick attempts: never creates one, and leaves the 429
-    /// streak and the ladder alone. The caller does this while the cached telemetry still defers,
-    /// since below the base cadence that pressure cannot be re-observed at all (#5727).
     pub(crate) fn release_hold(&mut self) {
         self.not_before = None;
     }
 
-    /// Records a fetch outcome and returns the delay applied before the next Claude attempt (the
-    /// base interval on success / other errors).
     pub(crate) fn record(&mut self, outcome: ClaudeSyncOutcome, now: Instant) -> Duration {
         match outcome {
             ClaudeSyncOutcome::Success => {
@@ -117,8 +91,6 @@ impl ClaudeSyncBackoff {
                 self.base
             }
             ClaudeSyncOutcome::OtherError => {
-                // Not a rate limit: keep the cadence, but do not reset an
-                // in-progress 429 streak either.
                 self.not_before = None;
                 self.base
             }
@@ -166,12 +138,12 @@ mod tests {
             assert!(!backoff.should_attempt(at + secs(expected - 1)));
             assert!(backoff.should_attempt(at + secs(expected)));
             assert_eq!(backoff.remaining(at), secs(expected));
-            backoff.release_hold(); // Pressure clears hold, not the saturated ladder.
+            backoff.release_hold();
             assert!(backoff.should_attempt(at));
             at += secs(expected);
         }
         assert_eq!(backoff.consecutive_rate_limits(), 6);
-        assert_eq!(backoff.record(limited(None), at), secs(1800)); // Calm again.
+        assert_eq!(backoff.record(limited(None), at), secs(1800));
         assert!(!backoff.should_attempt(at + secs(1799)));
     }
 
@@ -179,12 +151,9 @@ mod tests {
     fn success_after_backoff_returns_to_base_interval() {
         let mut backoff = backoff();
         let t0 = Instant::now();
-        // A fresh schedule is ready immediately and stays at the base interval.
         assert!(backoff.should_attempt(t0));
         assert_eq!(backoff.record(ClaudeSyncOutcome::Success, t0), secs(120));
         backoff.record(limited(None), t0);
-        // An unrelated error keeps the cadence and clears the hold, but must
-        // not restart the 429 ladder.
         assert_eq!(
             backoff.record(ClaudeSyncOutcome::OtherError, t0 + secs(120)),
             secs(120)
@@ -195,12 +164,10 @@ mod tests {
         backoff.record(limited(None), t0 + secs(360));
         assert_eq!(backoff.consecutive_rate_limits(), 3);
 
-        // Success mid-hold (not_before is t0+840) releases it immediately.
         let t_ok = t0 + secs(600);
         assert_eq!(backoff.record(ClaudeSyncOutcome::Success, t_ok), secs(120));
         assert!(backoff.should_attempt(t_ok));
         assert_eq!(backoff.consecutive_rate_limits(), 0);
-        // The exponential ladder restarts from the base after a success.
         assert_eq!(backoff.record(limited(None), t_ok), secs(120));
         assert_eq!(backoff.consecutive_rate_limits(), 1);
     }
@@ -209,12 +176,10 @@ mod tests {
     fn retry_after_above_base_is_honoured_at_or_below_climbs_the_ladder() {
         let mut backoff = backoff();
         let t0 = Instant::now();
-        // Honoured as-is above the base and clamped at max, leaving the ladder alone.
         assert_eq!(backoff.record(limited(Some(300)), t0), secs(300));
         assert!(!backoff.should_attempt(t0 + secs(299)));
         assert!(backoff.should_attempt(t0 + secs(300)));
         assert_eq!(backoff.record(limited(Some(86_400)), t0), secs(1800));
-        // Zero or at/below the base is only a floor: each such 429 climbs the ladder to max.
         let headers = [0, 5, 120, 0, 0, 0];
         for (header, expected) in headers.into_iter().zip([120, 240, 480, 960, 1800, 1800]) {
             assert_eq!(backoff.record(limited(Some(header)), t0), secs(expected));
@@ -224,13 +189,11 @@ mod tests {
         assert_eq!(backoff.record(limited(Some(0)), t0), secs(120));
     }
 
-    /// The parser, plus the typed 429's anyhow round-trip and Display.
     #[test]
     fn parses_retry_after_seconds_and_http_date() {
         let now = chrono::DateTime::parse_from_rfc3339("2026-09-05T06:00:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
-        // Unparseable values and dates already past yield no usable delay.
         for (value, expected) in [
             ("120", Some(120)),
             (" 7 ", Some(7)),

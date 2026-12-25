@@ -498,9 +498,6 @@ mod registry_membership_tests {
         }
     }
 
-    /// #3561 — the relay-loss operator monitor must be registered so the
-    /// leader scheduler actually evaluates the relay signal thresholds hourly;
-    /// otherwise the signal report silently never runs.
     #[test]
     fn static_registry_includes_relay_signal_alerter() {
         let table = job_table(Default::default());

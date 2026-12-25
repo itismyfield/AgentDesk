@@ -83,11 +83,6 @@ pub struct DiscordChannelInfo {
     rest: serde_json::Map<String, Value>,
 }
 
-// ── Handlers ───────────────────────────────────────────────────
-
-/// GET /api/discord/bindings
-///
-/// Reads agent channel bindings from Postgres.
 pub async fn list_bindings(
     State(state): State<AppState>,
 ) -> AppResult<Json<DiscordBindingsResponse>> {
@@ -119,8 +114,6 @@ pub async fn list_bindings(
     Ok(Json(DiscordBindingsResponse { bindings }))
 }
 
-// ── Discord proxy APIs ──────────────────────────────────────────
-
 #[derive(Debug, Deserialize)]
 pub struct MessagesQuery {
     pub limit: Option<u32>,
@@ -128,29 +121,21 @@ pub struct MessagesQuery {
     pub after: Option<String>,
 }
 
-/// Parse a channel id string into a `ChannelId`. Returns 400 if it isn't a
-/// valid u64.
 fn parse_channel_id(raw: &str) -> AppResult<ChannelId> {
     raw.parse::<u64>()
         .map(ChannelId::new)
         .map_err(|_| AppError::bad_request("invalid channel id"))
 }
 
-/// Threads inherit role bindings, and message reads can also allow exact IDs.
 async fn ensure_channel_read_allowed(
     read: &DiscordRead<'_>,
     channel_id: ChannelId,
     message_read_channel_ids: &[NonZeroU64],
 ) -> AppResult<()> {
-    // First pass: try without a channel name (fast path for `byChannelId`
-    // entries). `byChannelName` fallback requires the channel name so we
-    // fetch it from Discord when the cheap lookup misses — same trade-off as
-    // the `/api/discord/send` handler.
     if (read.mapped)(channel_id, None) {
         return Ok(());
     }
 
-    // Without a bot token the channel name cannot be read: deny rather than open the proxy.
     let token = (read.token)().ok_or_else(not_role_mapped)?;
 
     let client = adk_runtime::services::discord_http::build_discord_reqwest_client();
@@ -251,9 +236,6 @@ fn thread_parent_id(payload: &Value) -> Option<ChannelId> {
         .map(ChannelId::new)
 }
 
-/// GET /api/discord/channels/:id/messages
-///
-/// Proxy to Discord REST API — read recent messages from a channel or thread.
 pub async fn channel_messages(
     State(state): State<AppState>,
     Path(channel_id_raw): Path<String>,
@@ -283,7 +265,6 @@ pub(crate) async fn read_channel_messages_direct(
     .await
 }
 
-/// Discord endpoint, read deadline and role-map lookups; tests point them at a stub upstream.
 struct DiscordRead<'a> {
     api_base: &'a str,
     deadline: Duration,
@@ -292,7 +273,6 @@ struct DiscordRead<'a> {
 }
 
 impl<'a> DiscordRead<'a> {
-    /// A stalled Discord used to hold the caller forever; a whole read now ends within 10 s.
     fn live(api_base: &'a str) -> Self {
         Self {
             api_base,
@@ -315,7 +295,6 @@ fn live_role_mapped(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
     crate::services::discord::direct_channel_role_binding(channel_id, channel_name).is_some()
 }
 
-/// One deadline spans the role-map lookups and the message read, so no stage restarts the clock.
 async fn read_channel_messages(
     read: &DiscordRead<'_>,
     channel_id: ChannelId,
@@ -329,8 +308,6 @@ async fn read_channel_messages(
 
         let limit = params.limit.unwrap_or(10).min(100);
 
-        // Issue #2047 Finding 12 — build the query with `Client::query` so values
-        // are URL-encoded and cannot inject extra parameters.
         let mut query_params: Vec<(&str, String)> = vec![("limit", limit.to_string())];
         if let Some(before) = params.before.as_ref().and_then(snowflake_or_none) {
             query_params.push(("before", before));
@@ -341,10 +318,6 @@ async fn read_channel_messages(
 
         let url = format!("{}/channels/{}/messages", read.api_base, channel_id.get());
 
-        // #2723 diagnostic: log the query we forward to Discord so the
-        // driver-side timeout symptom can be correlated with the upstream
-        // request. Logged at info because this is an E2E investigation
-        // and we want it visible in the default rolling log.
         tracing::info!(
             channel_id = channel_id.get(),
             limit,
@@ -387,11 +360,6 @@ fn channel_messages_timed_out(channel_id: u64) -> AppError {
     discord_error(StatusCode::GATEWAY_TIMEOUT, "discord request timed out")
 }
 
-/// Decode the upstream response and interpret it (#5702, #5787).
-///
-/// Split out of the handler so a stub upstream can exercise the real
-/// `reqwest` decode path: the status and its retry hint have to survive a body
-/// that is not JSON at all, which is what Cloudflare serves for an edge 429.
 async fn channel_messages_outcome(
     channel_id: u64,
     response: reqwest::Response,
@@ -438,13 +406,6 @@ async fn channel_messages_outcome(
     interpret_channel_messages_response(upstream_status, retry_after.as_deref(), body)
 }
 
-/// Interpret the upstream `GET /channels/{id}/messages` response (#5702).
-///
-/// The route used to answer `200 {"messages": <body>}` whatever the upstream
-/// status was, so a Discord `429 {"retry_after": ...}` object reached callers
-/// as a successful, empty-looking message list. Non-2xx statuses now propagate
-/// with their retry hint even when the body never decoded as JSON (`body` is
-/// `None`, #5787), and a success must carry a JSON array.
 fn interpret_channel_messages_response(
     upstream_status: StatusCode,
     retry_after: Option<&str>,
@@ -485,11 +446,6 @@ fn interpret_channel_messages_response(
     Ok(body)
 }
 
-/// Normalize a `Retry-After` header to seconds (#5787).
-///
-/// RFC 9110 allows delta-seconds or an HTTP-date; the E2E harness only knows
-/// how to wait on a number, so a date becomes the seconds left until it (never
-/// negative) and an unparsable value is dropped so the body hint can be used.
 fn retry_after_seconds(raw: &str) -> Option<f64> {
     let raw = raw.trim();
     if let Ok(seconds) = raw.parse::<f64>() {
@@ -505,7 +461,6 @@ fn retry_after_seconds(raw: &str) -> Option<f64> {
     Some(((at - chrono::Utc::now().timestamp()) as f64).max(0.0))
 }
 
-/// Normalize a JSON body `retry_after` (number or string) to seconds (#5787).
 fn json_retry_after_seconds(value: &Value) -> Option<f64> {
     match value {
         Value::Number(number) => number
@@ -516,9 +471,6 @@ fn json_retry_after_seconds(value: &Value) -> Option<f64> {
     }
 }
 
-/// Snowflake validator — Discord IDs are decimal u64. Anything else is
-/// dropped so a caller cannot smuggle extra `&key=value` segments through the
-/// `before` / `after` parameters.
 fn snowflake_or_none(value: &String) -> Option<String> {
     let trimmed = value.trim();
     if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
@@ -528,9 +480,6 @@ fn snowflake_or_none(value: &String) -> Option<String> {
     }
 }
 
-/// GET /api/discord/channels/:id
-///
-/// Proxy to Discord REST API — get channel/thread info.
 pub async fn channel_info(
     Path(channel_id_raw): Path<String>,
 ) -> AppResult<Json<DiscordChannelInfo>> {
@@ -574,8 +523,6 @@ mod tests {
         assert_eq!(snowflake_or_none(&"".to_string()), None);
     }
 
-    /// Serve one canned HTTP response so a test can drive the real `reqwest`
-    /// decode path instead of handing the helper a ready-made `Value`.
     async fn stub_upstream(raw: &'static [u8]) -> reqwest::Response {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -604,7 +551,6 @@ mod tests {
     const PLAIN: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n{\"name\":\"p\"}";
     const MSGS: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n[{\"id\":\"1\"}]";
 
-    /// Answer each request by exact path after its delay, keeping the socket open like a stalled upstream.
     async fn serve_routes(routes: &'static [Route]) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -629,7 +575,6 @@ mod tests {
         format!("http://{addr}")
     }
 
-    /// Read channel 11 (a thread under mapped parent 22) or 22 itself; the outer bound fails a deadline that never fires.
     async fn read_status(
         base: &str,
         channel: u64,
@@ -779,7 +724,6 @@ mod tests {
             ),
             (&[("/channels/22/messages", 0, STALL)], 22, 300, timed_out),
             (&[("/channels/22/messages", 0, PARTIAL)], 22, 300, timed_out),
-            // Each stage fits the deadline alone; together they overrun it.
             (
                 &[
                     ("/channels/11", 250, THREAD),
@@ -815,15 +759,11 @@ mod tests {
                 "case {index}"
             );
         }
-        // A dropped connection stays a plain transport failure. No deadline races it:
-        // Windows retries a refused loopback connect for seconds, past any short deadline.
         let dropped = read_status(&serve_routes(&[]).await, 22, u64::MAX).await;
         assert_eq!(dropped, Some((StatusCode::BAD_GATEWAY, ErrorCode::Discord)));
     }
     #[tokio::test]
     async fn channel_messages_outcome_keeps_rate_limit_status_for_non_json_body() {
-        // Cloudflare answers an edge 429 with an HTML page, so the decode fails
-        // after the status and Retry-After are already in hand (#5787).
         let response = stub_upstream(
             b"HTTP/1.1 429 Too Many Requests\r\nContent-Type: text/html\r\n\
 Retry-After: 2\r\nConnection: close\r\n\r\n<html>error 1015</html>",
@@ -841,8 +781,6 @@ Retry-After: 2\r\nConnection: close\r\n\r\n<html>error 1015</html>",
 
     #[test]
     fn channel_messages_response_normalizes_http_date_retry_after() {
-        // The harness waits on a number, so an HTTP-date header has to reach
-        // `context.retry_after` as seconds rather than as a date string (#5787).
         let retry_after = |header: Option<&str>, body| {
             let error =
                 interpret_channel_messages_response(StatusCode::TOO_MANY_REQUESTS, header, body)

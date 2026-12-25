@@ -1,14 +1,7 @@
-//! Nonces AgentDesk pasted into a running Codex turn, recorded before the paste so an observer that
-//! meets the input knows it is an injected Discord message and which turn it was aimed at.
-
 use super::*;
 
-/// Unsettled entries per session; a further paste is refused rather than evicting one.
 const MAX_PENDING: usize = 8;
-/// Settled entries kept per session so a later observer of the same input reuses the result.
 const MAX_SETTLED: usize = 32;
-/// Every entry, settled or not, is forgotten this long after its paste; later sightings take the
-/// ordinary observation path.
 pub(super) const INJECTED_STEER_TTL: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug)]
@@ -20,25 +13,17 @@ pub(super) struct InjectedSteer {
     retained: bool,
 }
 
-/// How the first observation with a native turn settled the input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Settled {
-    /// It joined a turn that already had an owner, which answers it.
     Joined,
-    /// It opened an unowned turn and took the ordinary direct-input path.
     Handed,
 }
 
-/// What the observation does with an input the ledger recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Claim {
-    /// No native turn yet; nothing is settled until an observer names one.
     Deferred,
-    /// Joined an owned turn now; `first` is false for a later sighting of a settled input.
     Joined { first: bool },
-    /// Opened an unowned turn now: the ordinary direct-input path runs once.
     Handed,
-    /// Already handed: a later sighting is a duplicate.
     HandedBefore,
 }
 
@@ -46,7 +31,6 @@ fn marker(nonce: &str) -> String {
     format!(" · {nonce}]")
 }
 
-/// Projection of durable retention: frees capacity without inventing a native observation.
 pub fn retain_injected_steer(provider: &str, session: &str, nonce: &str) {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ledger) = state
@@ -58,8 +42,6 @@ pub fn retain_injected_steer(provider: &str, session: &str, nonce: &str) {
     }
 }
 
-/// Records an injected input before its paste; false when the session already holds the maximum
-/// of unsettled inputs or the nonce, so the caller does not paste.
 pub fn register_injected_steer(
     provider: &str,
     tmux_session_name: &str,
@@ -107,8 +89,6 @@ pub fn withdraw_injected_steer(provider: &str, tmux_session_name: &str, nonce: &
     }
 }
 
-/// Settles the recorded input `prompts` carry, by the native turn its record names. The target
-/// turn or an already owned turn joins; any other turn is handed to the direct-input path.
 pub(super) fn claim_injected_steer(
     provider: &str,
     tmux_session_name: &str,

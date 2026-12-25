@@ -76,7 +76,6 @@ fn spent(rows: &[super::o_piece_attempts::AttemptRow]) -> Vec<(u8, Option<Attemp
     rows.iter().map(|row| (row.slot, row.result)).collect()
 }
 
-/// Waits until `count` sessions of this database block on a lock.
 async fn lock_waiters(pool: &PgPool, count: i64) {
     let started = Instant::now();
     loop {
@@ -180,7 +179,6 @@ async fn two_holders_granting_at_one_revision_consume_one_slot_and_a_lost_reply_
     let pool = db.connect_and_migrate().await;
     let key = piece("t01");
     let row = admitted(&pool, &key).await;
-    // Both grants read the piece before either can write a slot.
     let mut blocker = pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE o_piece_attempts IN SHARE ROW EXCLUSIVE MODE")
         .execute(&mut *blocker)
@@ -208,7 +206,6 @@ async fn two_holders_granting_at_one_revision_consume_one_slot_and_a_lost_reply_
         .count();
     assert_eq!(granted, 1, "{outcomes:?}");
 
-    // The winner's reply is lost: asking again with the same evidence consumes nothing more.
     drop(outcomes);
     let again = grant(
         &pool,
@@ -238,7 +235,6 @@ async fn a_slot_spent_before_its_post_is_never_refunded_and_slot_two_is_the_last
         panic!("slot 1 grant");
     };
     assert_eq!(first.slot(), 1);
-    // Holder `a` crashes before its POST; another holder may not take a slot while it is open.
     let current = revision(&pool, &key).await;
     let open = grant(&pool, request(&key, current, "b", hour))
         .await
@@ -253,7 +249,6 @@ async fn a_slot_spent_before_its_post_is_never_refunded_and_slot_two_is_the_last
         .await
         .unwrap();
     assert_eq!(settle_expired(&pool, &key).await.unwrap(), [1]);
-    // The late holder cannot reopen or overwrite the settled slot.
     let late = settle(&pool, &first, AttemptResult::NotSent).await.unwrap();
     assert_eq!(late, None);
 
@@ -295,7 +290,6 @@ async fn a_new_holder_or_serial_reaches_the_same_row_and_a_failed_read_is_no_emp
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let key = piece("t10");
-    // Each admission writes its row before its slot 0; holding the slot table overlaps the two.
     let mut blocker = pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE o_piece_attempts IN SHARE ROW EXCLUSIVE MODE")
         .execute(&mut *blocker)

@@ -23,8 +23,6 @@ struct AskResponse {
     publication: crate::db::decisions::requests::Publication,
 }
 
-/// The caller extractor answers before the body is read. The body names the agent and target;
-/// the header carries the capability whose hash becomes the request's owner.
 pub async fn ask(
     _caller: HumanInputCaller,
     State(state): State<AppState>,
@@ -112,8 +110,6 @@ pub async fn ask(
     }
 }
 
-/// The stored question and options, for the capability that asked them. No capability, another
-/// requester's and an unknown id answer alike, and no capability or hash is part of a read.
 pub async fn show(
     _caller: HumanInputCaller,
     State(state): State<AppState>,

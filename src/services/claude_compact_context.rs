@@ -4,7 +4,6 @@ const CLAUDE_AUTO_COMPACT_MIN_TOKENS: u64 = 100_000;
 pub(crate) const CLAUDE_AUTO_COMPACT_MAX_TOKENS: u64 = 1_000_000;
 pub(crate) const CLAUDE_AUTO_COMPACT_WINDOW_ENV: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 
-/// Resolve the operator's absolute window, leaving an unset value to Claude Code.
 pub(crate) fn configured_launch_auto_compact_window() -> Option<u64> {
     let configured = crate::config::runtime_config()
         .runtime
@@ -17,8 +16,6 @@ pub(crate) fn configured_launch_auto_compact_window() -> Option<u64> {
     })
 }
 
-/// Render an isolation fence for shell-based launches. An inherited absolute
-/// Claude window is never valid unless this launch resolved a fresh value.
 pub(crate) fn append_auto_compact_window_shell_env(output: &mut String, window: Option<u64>) {
     output.push_str("unset ");
     output.push_str(CLAUDE_AUTO_COMPACT_WINDOW_ENV);
@@ -32,7 +29,6 @@ pub(crate) fn append_auto_compact_window_shell_env(output: &mut String, window: 
     }
 }
 
-/// Apply the same isolation fence to direct process launches.
 pub(crate) fn apply_auto_compact_window_to_command(command: &mut Command, window: Option<u64>) {
     command.env_remove(CLAUDE_AUTO_COMPACT_WINDOW_ENV);
     if let Some(window) = window {

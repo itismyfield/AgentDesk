@@ -67,7 +67,6 @@ impl ProviderSessionSelection {
 
 static INSTALLED_CONFIG: LazyLock<RwLock<Config>> = LazyLock::new(Default::default);
 
-/// Serializes tests that install the process-wide hosting config.
 #[cfg(any(test, feature = "test-support"))]
 pub static TEST_CONFIG_LOCK: LazyLock<std::sync::Mutex<()>> = LazyLock::new(Default::default);
 
@@ -198,7 +197,6 @@ pub fn resolve_provider_session_selection_with_channel(
     }
 }
 
-/// Explicit supported runtime requests also determine whether boot publishes TUI hooks.
 fn provider_runtime_mode_explicit(config: &Config, provider_id: &str) -> Option<bool> {
     provider_setting(config, provider_id, |provider| {
         provider
@@ -258,8 +256,6 @@ fn effective_tui_request(
         .unwrap_or_else(|| provider_tui_hosting(config, provider_id))
 }
 
-/// Each agent binding whose Claude or Codex runtime resolves to a TUI, with its channel id when
-/// that id parses. Writer boot membership and the census selection record both read this.
 pub(crate) fn tui_binding_ids(config: &Config) -> impl Iterator<Item = Option<u64>> + '_ {
     let bindings = config.agents.iter().flat_map(|agent| agent.channels.iter());
     bindings
@@ -560,8 +556,6 @@ mod tests {
         assert_eq!(RuntimeMode::parse("claude_e"), Some(RuntimeMode::Retired));
         assert_eq!(RuntimeMode::parse(""), None);
         assert_eq!(RuntimeMode::parse("bogus"), None);
-        // Phase 0 counter-review MINOR 4: typo variants must trigger the
-        // warn-and-fallback path, not silent acceptance.
         assert_eq!(RuntimeMode::parse("claudee"), None);
         assert_eq!(RuntimeMode::parse("ClaudeE"), None);
     }
@@ -605,8 +599,6 @@ mod tests {
                 ..Default::default()
             },
         );
-        // Wipe the Claude default so we are not relying on the per-provider
-        // default returning `true` for Claude.
         config.providers.insert(
             "claude".to_string(),
             ProviderConfig {
@@ -616,8 +608,6 @@ mod tests {
             },
         );
 
-        // `tui_hosting: false` alone would short-circuit to `false`; the new
-        // resolver must observe `runtime: tui` and return `true` regardless.
         assert!(any_requested_tui_hosting_driver_available(&config));
 
         install_provider_hosting_config(&Config::default());
@@ -625,10 +615,6 @@ mod tests {
 
     #[test]
     fn any_requested_tui_hosting_channel_runtime_tui_alone_is_enough() {
-        // Phase 0 counter-review round 2 (non-blocking suggestion):
-        // a single channel with explicit `runtime: tui` must light up the
-        // predicate even when the provider has neither `runtime` nor
-        // `tui_hosting` requesting TUI.
         let _guard = TEST_CONFIG_LOCK
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
@@ -676,7 +662,6 @@ mod tests {
         let selection =
             resolve_provider_session_selection_with_capability(&ProviderKind::Claude, true);
 
-        // Unknown string is ignored; legacy `tui_hosting: true` is honoured.
         assert!(selection.requested_tui_hosting);
         assert_eq!(selection.driver, ProviderSessionDriver::TuiHosting);
 

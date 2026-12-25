@@ -1,5 +1,3 @@
-//! One user clear survives restart until its fresh provider start verifies and releases the token.
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -71,7 +69,6 @@ async fn owner_row(pool: &PgPool, owner: &HostedOwner) -> Result<Option<i64>, St
         .map_err(|error| format!("resolve provider resume fence owner: {error:?}"))
 }
 
-/// The common clear commit also fences legacy or unreadable records without changing that record.
 #[cfg(unix)]
 pub async fn set_for_channel_pg(
     pool: &PgPool,
@@ -156,7 +153,6 @@ pub async fn set_for_channel_pg(
     decode(session_row_id, Some(payload))?.ok_or("provider resume fence was absent".into())
 }
 
-/// A Held clear forgets only the exact execution observed, leaving any successor untouched.
 #[cfg(unix)]
 pub async fn set_for_execution_pg(
     pool: &PgPool,
@@ -191,7 +187,6 @@ pub async fn set_for_execution_pg(
     Ok(updated.rows_affected() == 1)
 }
 
-/// A launch reads once before selecting either a cached selector or the native binding journal.
 #[cfg(unix)]
 pub async fn load_for_owner_pg(
     pool: &PgPool,
@@ -215,7 +210,6 @@ pub async fn load_for_owner_pg(
     decode(session_row_id, raw)
 }
 
-/// The API already resolved aliases before loading its provider selectors.
 pub async fn load_by_resolved_key_pg(
     pool: &PgPool,
     resolved_key: &str,
@@ -229,7 +223,6 @@ pub async fn load_by_resolved_key_pg(
     decode(id, raw)
 }
 
-/// Only the fresh start that captured this token may release it; a later clear remains fenced.
 #[cfg(unix)]
 pub async fn release_pg(
     pool: &PgPool,

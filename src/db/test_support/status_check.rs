@@ -1,7 +1,5 @@
 use sqlx::{AssertSqlSafe, PgPool};
 
-/// Runs `sql` with `<table>_status_check` lifted and re-adds the definition as NOT VALID,
-/// leaving a row an older binary could have written before the check existed.
 pub async fn execute_with_status_check_lifted(pool: &PgPool, table: &str, sql: &str) {
     let name = format!("{table}_status_check");
     let mut tx = pool.begin().await.unwrap();

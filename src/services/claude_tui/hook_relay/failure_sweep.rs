@@ -31,7 +31,6 @@ fn sweep_failure_markers(root: &Path, provider: &str, now: DateTime<Utc>) -> usi
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
-        // Unparseable markers cannot be drained. Expire them by file modification time.
         let Ok(marker) = serde_json::from_slice::<HookRelayFailureMarker>(&bytes) else {
             let modified = entry.metadata().and_then(|meta| meta.modified());
             if modified.is_ok_and(|at| {
@@ -69,7 +68,6 @@ pub fn sweep_due(
     static LAST_SWEEPS: Mutex<BTreeMap<PathBuf, DateTime<Utc>>> = Mutex::new(BTreeMap::new());
 
     {
-        // Provider loops can share a marker directory. Claim its sweep before scheduling file I/O.
         let marker_dir = root.join(failure_marker_subdir(provider));
         let mut last = LAST_SWEEPS
             .lock()

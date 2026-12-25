@@ -1,11 +1,8 @@
-//! Structured launch acknowledgments and exact completion metadata shared with the footer.
 use crate::services::agent_protocol::SubagentSummary;
 use serde_json::Value;
 
 pub fn summary_from_tool_use_result(value: &Value) -> Option<(SubagentSummary, Option<String>)> {
     let result = value.get("toolUseResult")?;
-    // `toolUseResult` may be a string (non-subagent tools) — only objects carry
-    // the subagent accounting.
     let result = result.as_object()?;
 
     if tool_use_result_is_async_launch(value) {
@@ -21,8 +18,6 @@ pub fn summary_from_tool_use_result(value: &Value) -> Option<(SubagentSummary, O
     let agent_id = agent_id_from_tool_use_result(value);
     let tool_count = result.get("totalToolUseCount").and_then(as_u64_lenient);
     let tokens = result.get("totalTokens").and_then(as_u64_lenient);
-    // Round partial seconds up so a sub-second subagent still reads `1s` rather
-    // than `0s`; `0ms` stays `0s`.
     let duration_secs = result
         .get("totalDurationMs")
         .and_then(as_u64_lenient)

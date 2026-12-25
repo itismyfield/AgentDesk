@@ -7,13 +7,10 @@ use crate::services::message_outbox::routine_incident::{self, Lease};
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
     Ack(String),
-    /// Refused before any Discord request was made.
     NotSent,
     MayHaveSent,
 }
 
-/// Statuses the send path returns before it reaches Discord; 403 and 404 are its target and
-/// source refusals, and Discord's own 403 or 404 creates no message either.
 const PRE_POST_REFUSALS: [&str; 6] = [
     "400 Bad Request",
     "403 Forbidden",
@@ -115,7 +112,6 @@ pub(in crate::server) async fn deliver<F, Fut, Attempt>(
                 );
             }
         }
-        // The row stays `posting`; the abandoned-posting sweep closes it as unknown.
         _ => {
             tracing::warn!(outbox_id = row.id, %status, ?settled, "[outbox] routine delivery outcome not stored");
         }

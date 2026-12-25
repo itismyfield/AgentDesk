@@ -1,4 +1,3 @@
-//! Listener creation must not lend the API socket to provider subprocesses.
 use std::io;
 use tokio::net::TcpListener;
 
@@ -9,9 +8,6 @@ pub async fn bind_tcp_listener(address: &str) -> io::Result<TcpListener> {
     }
     #[cfg(windows)]
     {
-        // Mio's Windows socket() path creates inheritable sockets. Rust's std
-        // listener requests WSA_FLAG_NO_HANDLE_INHERIT at creation, closing the
-        // race before any concurrently starting provider can inherit the port.
         let mut last_error = None;
         for address in tokio::net::lookup_host(address).await? {
             let result = std::net::TcpListener::bind(address).and_then(|listener| {

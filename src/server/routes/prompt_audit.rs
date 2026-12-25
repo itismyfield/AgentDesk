@@ -23,7 +23,6 @@ pub(super) mod projection;
 #[cfg(test)]
 mod tests;
 
-/// A saved session copy whose structured anchors were decoded once.
 pub(super) struct Snapshot {
     saved: SessionPrompt,
     anchors: Option<Vec<AnchorRecord>>,

@@ -1,11 +1,9 @@
-//! Shared authenticated CLI transport with an explicit target.
 use super::*;
 
 pub(super) fn request_json(method: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
     request_json_at(&api_base(), method, path, body, Caller::Client)
 }
 
-/// Use a caller-resolved target for local startup diagnostics as well as CLI requests.
 pub(crate) fn get_json_at(base: &str, path: &str) -> Result<Value, String> {
     request_json_at(base, "GET", path, None, Caller::Client)
 }
@@ -98,22 +96,16 @@ fn request_json_at(
     resp.into_json().map_err(|e| format!("Parse error: {e}"))
 }
 
-/// Why a local-only POST got no usable answer.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum LocalPostError {
-    /// The URL is not loopback; nothing was dialled.
     NotLoopback,
-    /// A 3xx answer; its target is never followed.
     Redirect(u16),
     Transport(String),
     Body(String),
 }
 
-/// How long the CLI waits for the server's answer once the request is sent.
 pub(crate) const LOCAL_POST_READ: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// One POST to `base` + `path`, only when that URL is loopback: no redirect, no proxy, bounded
-/// waits. A 4xx/5xx JSON body comes back with its status so the caller can show it.
 pub(crate) fn post_json_local_at(
     base: &str,
     path: &str,
@@ -131,7 +123,6 @@ pub(crate) fn post_local(
     post_local_with(base, path, body, read_timeout, None)
 }
 
-/// `post_local` with one extra request header, for a secret that must stay on this host.
 pub(crate) fn post_local_with(
     base: &str,
     path: &str,
@@ -152,7 +143,6 @@ pub(crate) fn put_local_with(
     local_request(base, path, Sent::Put(body), read_timeout, Some(header))
 }
 
-/// A GET under the same loopback-only rules, carrying one request header.
 pub(crate) fn get_local_with(
     base: &str,
     path: &str,

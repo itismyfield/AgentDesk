@@ -1,6 +1,3 @@
-//! `agentdesk o replay`: read-only re-derivation of recent transcripts through the writer's capture
-//! and unit derivation (`scope=derive`); the report names counters only, never paths or text.
-
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -69,7 +66,6 @@ pub(crate) fn run(args: OArgs) -> Result<(), String> {
     }
 }
 
-/// Prints the one-line report; anything short of a clean run is an error so the exit code says so.
 fn replay_to(args: &ReplayArgs, home: &Path, out: &mut dyn Write) -> Result<(), String> {
     let report = replay(args, home)?;
     writeln!(out, "{}", report.line()).map_err(|_| "o replay: stdout closed".to_string())?;
@@ -93,7 +89,6 @@ struct Report {
 }
 
 impl Report {
-    /// A blocked unit outranks an unobserved target, which outranks having nothing to check.
     fn status(&self) -> &'static str {
         if self.blocked > 0 {
             "BLOCKED"
@@ -155,7 +150,6 @@ fn replay(args: &ReplayArgs, home: &Path) -> Result<Report, String> {
                 list(&root, &home, cutoff, &mut targets, &mut report)
             }
             Ok(_) => return Err("o replay: root is outside the home directory".into()),
-            // An absent default root means nothing to check yet; a named root that is gone is unread.
             Err(error) if error.kind() == io::ErrorKind::NotFound && args.root.is_empty() => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => report.missing += 1,
             Err(_) => report.read_failures += 1,
@@ -171,8 +165,6 @@ fn replay(args: &ReplayArgs, home: &Path) -> Result<Report, String> {
     Ok(report)
 }
 
-/// Collects `*.jsonl` files modified since `cutoff`; a listed file that cannot be stat'ed is
-/// counted as unobserved rather than skipped.
 fn list(
     dir: &Path,
     home: &Path,
@@ -200,7 +192,6 @@ fn list(
         if path.extension().is_none_or(|ext| ext != "jsonl") {
             continue;
         }
-        // Targets are named by their resolved path, so a link out of the home is never read.
         let path = match path.canonicalize() {
             Ok(path) if path.starts_with(home) => path,
             Ok(_) => {
@@ -221,8 +212,6 @@ fn list(
     }
 }
 
-/// Feeds every complete record to a fresh deriver, as a writer reading the file from its start
-/// would; a trailing line still missing its newline is left out, as the writer leaves it.
 fn derive_file(path: &Path, provider: ShadowProvider, report: &mut Report) {
     let session = path
         .file_stem()
@@ -410,7 +399,6 @@ mod replay_tests {
         assert_eq!(field(&line, "partial_tails"), "1");
         assert_eq!(field(&line, "blocked"), "0");
 
-        // A file holding only an unfinished first record gave the deriver nothing to check.
         let empty = tempfile::tempdir().unwrap();
         transcript(empty.path(), "a.jsonl", &[], r#"{"type":"assistant","#);
         let (line, result) = replay_in(empty.path());
@@ -493,7 +481,6 @@ mod replay_tests {
         assert!(out.is_empty());
         assert!(!error.contains(outside.path().to_str().unwrap()), "{error}");
 
-        // A transcript link leading out of the home is refused before it is opened.
         let linked = tempfile::tempdir().unwrap();
         let away = transcript(outside.path(), "away.jsonl", &[assistant("m", "x")], "");
         let dir = linked.path().join(".claude/projects");

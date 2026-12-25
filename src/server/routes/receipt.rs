@@ -25,24 +25,15 @@ type UtcTime = chrono::DateTime<chrono::Utc>;
 
 #[derive(Debug, Deserialize)]
 pub struct ReceiptQuery {
-    /// Period: "today", "week", "month", "ratelimit", or "all"
     period: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct TokenAnalyticsQuery {
-    /// Period: "7d", "30d", or "90d"
     period: Option<String>,
-    /// When true, bypass the in-process cache and re-scan disk. Set by the
-    /// dashboard's explicit Refresh button so manual refreshes always see
-    /// the freshest possible numbers. Accepts `fresh=1` as emitted by the
-    /// dashboard Refresh button, plus common boolean spellings.
     fresh: Option<String>,
 }
 
-/// A token-analytics scan of `~/.claude/projects` + `~/.codex/sessions` takes
-/// 17-84 s, so entries are kept per period (7d / 30d / 90d) and served stale
-/// past this TTL while one background scan refreshes them.
 const TOKEN_ANALYTICS_CACHE_TTL: StdDuration = StdDuration::from_secs(10 * 60);
 
 struct CachedAnalytics {
@@ -60,7 +51,6 @@ static TOKEN_ANALYTICS_COLLECT_LOCKS: LazyLock<KeyedLocks> = LazyLock::new(Keyed
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CacheState {
     Hit,
-    /// Served past the TTL while a background collect refreshes the entry.
     Stale,
     Miss,
     Bypass,
@@ -82,7 +72,6 @@ pub(crate) struct TokenAnalyticsCacheResult {
     pub(crate) cache_state: CacheState,
 }
 
-/// The cached entry and whether it is still within the TTL.
 fn read_cached_token_analytics(period: &str) -> Option<(Arc<TokenAnalyticsData>, bool)> {
     let cache = TOKEN_ANALYTICS_CACHE.lock().ok()?;
     let entry = cache.get(period)?;
@@ -259,10 +248,6 @@ async fn collect_token_analytics_under_lock(
     })
 }
 
-/// Spawn a detached post-boot prewarm for the token-analytics in-process cache.
-/// This is intentionally best-effort: the server starts accepting requests
-/// without waiting for filesystem scans, and the single-flight cache path below
-/// still protects first requests if they beat the prewarm.
 pub(crate) fn spawn_token_analytics_cache_prewarm() {
     tokio::spawn(async {
         tokio::time::sleep(StdDuration::from_secs(2)).await;
@@ -270,17 +255,6 @@ pub(crate) fn spawn_token_analytics_cache_prewarm() {
     });
 }
 
-/// Pre-warm the token-analytics in-process cache for every period the
-/// dashboard requests on first paint. The first home/stats visit on a fresh
-/// dcserver previously paid the ~9s filesystem scan synchronously while the
-/// user watched a placeholder; the detached boot hook now calls this shortly
-/// after boot, and concurrent first requests share the same single-flight
-/// collector if they arrive before the prewarm completes.
-///
-/// We deliberately stagger periods so the three blocking scans don't pile up
-/// onto the same blocking pool slot at the same moment, and we tolerate
-/// individual failures so a transient parse error in one period doesn't
-/// kill the prewarm for the others.
 pub async fn prewarm_token_analytics_cache() {
     prewarm_token_analytics_cache_with(
         &TOKEN_ANALYTICS_PERIODS,
@@ -364,9 +338,6 @@ async fn prewarm_token_analytics_cache_with(
     drop(guards);
 }
 
-/// `/api/receipt` keeps one entry per period, valid only for the window start it
-/// was collected for (a new day or rate-limit window misses); past this TTL the
-/// entry is served stale while one background collect refreshes it.
 const RECEIPT_CACHE_TTL: StdDuration = StdDuration::from_secs(10 * 60);
 
 struct CachedReceipt {
@@ -379,12 +350,10 @@ static RECEIPT_CACHE: LazyLock<Mutex<HashMap<&'static str, CachedReceipt>>> =
     LazyLock::new(Default::default);
 static RECEIPT_COLLECT_LOCKS: LazyLock<KeyedLocks> = LazyLock::new(KeyedLocks::default);
 
-/// Minute precision keeps the rolling fallback windows (`now - N days`) shareable.
 fn receipt_window(start: UtcTime) -> i64 {
     start.timestamp().div_euclid(60)
 }
 
-/// The period's entry if it covers `window`, and whether it is within the TTL.
 fn read_cached_receipt(period_id: &str, window: i64) -> Option<(Arc<ReceiptData>, bool)> {
     let cache = RECEIPT_CACHE.lock().ok()?;
     let entry = cache
@@ -409,8 +378,6 @@ fn write_cached_receipt(period_id: &'static str, window: i64, data: Arc<ReceiptD
     }
 }
 
-/// Cache-or-collect for one receipt window. Misses and stale refreshes run
-/// single-flight in a detached task, so an aborted request still fills it.
 async fn cached_or_collect_receipt_using(
     period_id: &'static str,
     start: UtcTime,
@@ -455,7 +422,6 @@ async fn cached_or_collect_receipt_using(
     }
 }
 
-/// GET /api/receipt?period=month
 pub async fn get_receipt(
     State(state): State<AppState>,
     axum::extract::Query(params): axum::extract::Query<ReceiptQuery>,
@@ -465,22 +431,17 @@ pub async fn get_receipt(
     let local_now = now.with_timezone(&Local);
 
     let (period_id, start, label) = match period {
-        "today" => {
-            // Local midnight (not UTC) so "Today" matches the user's calendar day.
-            (
-                "today",
-                local_midnight(local_now.date_naive(), now, 1),
-                "Today",
-            )
-        }
+        "today" => (
+            "today",
+            local_midnight(local_now.date_naive(), now, 1),
+            "Today",
+        ),
         "week" => {
-            // Calendar week: Monday 00:00 local time.
             let days_since_mon = local_now.weekday().num_days_from_monday();
             let monday = local_now.date_naive() - chrono::Duration::days(days_since_mon as i64);
             ("week", local_midnight(monday, now, 7), "This Week")
         }
         "month" => {
-            // Calendar month: 1st day 00:00 local time.
             let first = local_now.date_naive().with_day(1).unwrap();
             ("month", local_midnight(first, now, 30), "This Month")
         }
@@ -518,7 +479,6 @@ pub async fn get_receipt(
     Ok(ok(json!(data.as_ref())))
 }
 
-/// GET /api/token-analytics?period=30d&fresh=1
 pub async fn get_token_analytics(
     State(_state): State<AppState>,
     axum::extract::Query(params): axum::extract::Query<TokenAnalyticsQuery>,
@@ -576,18 +536,11 @@ fn build_token_analytics_response(
 ) -> Response {
     let mut response = ok(json!(data)).into_response();
     let headers = response.headers_mut();
-    // Browser-side SWR window: served instantly within 15 s, falls back to
-    // stale-while-revalidate for 5 min so cross-page navigation paints
-    // immediately while the in-process cache below absorbs the actual
-    // origin work. The frontend explicit Refresh button passes `?fresh=1`
-    // (and `cache: "reload"`) so the response also bypasses both layers.
     headers.insert(
         "Cache-Control",
         HeaderValue::from_static("private, max-age=15, stale-while-revalidate=300"),
     );
     if let Ok(value) = HeaderValue::from_str(period_id) {
-        // Vary on the period query parameter so the 7d / 30d / 90d entries
-        // never collide in the cache.
         headers.insert("X-Token-Analytics-Period", value);
     }
     if let Ok(value) = HeaderValue::from_str(&elapsed_ms.to_string()) {
@@ -689,8 +642,6 @@ mod tests {
         );
     }
 
-    /// Starts a token-analytics miss whose collect blocks until `release` is
-    /// sent, and returns once the collect is running.
     async fn spawn_blocked_token_analytics_miss(
         period: &str,
         collect_count: &Arc<AtomicUsize>,
@@ -805,13 +756,11 @@ mod tests {
         assert_eq!(next.cache_state, CacheState::Miss);
     }
 
-    /// A receipt window no other test uses, so parallel tests never share a key.
     fn unique_receipt_start() -> chrono::DateTime<chrono::Utc> {
         let suffix = TEST_PERIOD_SUFFIX.fetch_add(1, Ordering::SeqCst) as i64;
         chrono::DateTime::from_timestamp(1_000_000 + suffix * 86_400, 0).expect("test start")
     }
 
-    /// A receipt period no other test uses, so parallel tests never share an entry.
     fn unique_receipt_period(name: &str) -> &'static str {
         let suffix = TEST_PERIOD_SUFFIX.fetch_add(1, Ordering::SeqCst);
         Box::leak(format!("test-{name}-{suffix}").into_boxed_str())

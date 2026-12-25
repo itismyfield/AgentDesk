@@ -1,5 +1,3 @@
-//! Makes active campaigns' linked nodes follow their GitHub issue. github-sync supplies
-//! the observed issues; each campaign is decided and written under its row lock.
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
@@ -15,7 +13,6 @@ use crate::utils::github_links::normalize_github_issue_url;
 pub const AUTO_COMPLETED_STAGE: &str = "완료: 이슈 닫힘 자동 반영";
 pub const AUTO_SKIPPED_STAGE: &str = "건너뜀: 이슈 닫힘 자동 반영";
 
-/// What closed the issue, from its latest `ClosedEvent`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Closer {
     PullRequest {
@@ -27,7 +24,6 @@ pub enum Closer {
         oid: String,
         url: String,
     },
-    /// Closed by hand, or by something that is neither a pull request nor a commit.
     Nobody {
         actor: Option<String>,
     },
@@ -39,21 +35,15 @@ pub struct ClosingEvent {
     pub closer: Closer,
 }
 
-/// One observation of a linked issue.
 #[derive(Clone, Debug)]
 pub struct IssueFact {
     pub open: bool,
     pub state_reason: Option<String>,
     pub closed_at: Option<DateTime<Utc>>,
-    /// The closing event of the current closing; `None` when it could not be confirmed.
     pub closing: Option<ClosingEvent>,
-    /// Set for reads by number; only those newer than the node may change its status, consume
-    /// its automatic-close record or clear its drift report. Listed facts may raise drift.
     pub fetched_at: Option<DateTime<Utc>>,
 }
 
-/// `deferred_nodes` waited for a fresher read, which is normal; `errors` (campaign load or
-/// write) and `fetch_errors` (GitHub issue batches) are failures.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct IssueSyncReport {
     pub changed_nodes: usize,
@@ -68,7 +58,6 @@ impl IssueSyncReport {
     }
 }
 
-/// One completed or skipped node whose linked issue is open, for the campaign API.
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct DriftEntry {
@@ -124,13 +113,11 @@ fn can_auto_close(node: &Node, fact: &IssueFact) -> bool {
             .is_none_or(|auto| auto.issue_closed_at != fact.closed_at)
 }
 
-/// Issue number of a node linked to an issue of `repo`.
 fn linked_number(node: &Node, repo: &str) -> Option<i64> {
     let (node_repo, number) = issue_identity(node.input.issue_url.as_deref())?;
     (node_repo == repo.to_lowercase()).then_some(number)
 }
 
-/// Issue numbers of `repo` that some node of these campaigns links to.
 pub fn linked_numbers(campaigns: &[Campaign], repo: &str) -> HashSet<i64> {
     campaigns
         .iter()
@@ -139,8 +126,6 @@ pub fn linked_numbers(campaigns: &[Campaign], repo: &str) -> HashSet<i64> {
         .collect()
 }
 
-/// Linked issues to read by number: those outside the listed ones, and listed ones whose
-/// nodes may change status (a close needs its closing event, any change a fresh read).
 pub fn fetch_targets(
     campaigns: &[Campaign],
     repo: &str,
@@ -167,7 +152,6 @@ pub fn fetch_targets(
     targets
 }
 
-/// Applies `facts` to each listed active campaign, one locked transaction per campaign.
 pub async fn apply_issue_facts(
     pool: &PgPool,
     repo: &str,
@@ -281,7 +265,6 @@ fn on_closed(
     fresh: bool,
     now: DateTime<Utc>,
 ) -> Decision {
-    // A listed or older read must not erase a report made after it.
     let cleared = node
         .issue_drift
         .take_if(|drift| fact.fetched_at.is_some_and(|at| at > drift.observed_at))

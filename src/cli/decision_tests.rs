@@ -1,4 +1,3 @@
-//! The `decision` command line, and the order an ask keeps: capability on disk, then the request.
 use super::*;
 use serde_json::json;
 
@@ -32,7 +31,6 @@ fn decision_cli_names_a_request_by_ref_or_id() {
     assert!(parsed(&["decision", "ask"]).is_err());
 }
 
-/// The capability files under the cache, each with whether its file and directory are private.
 fn cached(root: &std::path::Path) -> Vec<(String, bool)> {
     fn private(path: &std::path::Path, mode: u32) -> bool {
         #[cfg(unix)]
@@ -59,8 +57,6 @@ fn cached(root: &std::path::Path) -> Vec<(String, bool)> {
     found
 }
 
-/// The capability is on disk, private, before the request is sent; a retry of the same ask
-/// presents the same one, another ask another one, and a body without its scope sends nothing.
 #[test]
 fn decision_ask_caches_its_capability_before_it_sends() {
     let root = tempfile::tempdir().unwrap();
@@ -94,8 +90,6 @@ fn decision_ask_caches_its_capability_before_it_sends() {
     );
 }
 
-/// A read presents the capability its request was asked under, taken from the private cache; a
-/// request this host never asked is not sent at all.
 #[test]
 fn decision_call_presents_the_capability_its_request_was_asked_under() {
     let root = tempfile::tempdir().unwrap();
@@ -128,8 +122,6 @@ fn decision_call_presents_the_capability_its_request_was_asked_under() {
     assert!(remember(root.path(), &body, &json!({"ok": false}), Some(&asked)).is_err());
 }
 
-/// One channel is one scope however its id is spelled, and a name that is no id is refused
-/// before any capability exists.
 #[test]
 fn decision_ask_scope_is_the_channel_id_not_its_spelling() {
     let root = tempfile::tempdir().unwrap();
@@ -141,8 +133,6 @@ fn decision_ask_scope_is_the_channel_id_not_its_spelling() {
     assert_eq!(cached(root.path()).len(), 1);
 }
 
-/// Asks that start together for one new request all present the same capability: nobody reads
-/// a capability file that is still being written.
 #[test]
 fn decision_asks_that_race_for_a_new_capability_agree_on_one() {
     let root = tempfile::tempdir().unwrap();

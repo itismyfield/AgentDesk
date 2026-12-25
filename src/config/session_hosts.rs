@@ -1,5 +1,3 @@
-//! `session_hosts`: the Herdr endpoint assignments selected at boot.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::path::PathBuf;
@@ -35,7 +33,6 @@ pub use boot::{
 };
 pub use idle_cleanup::{IdleCleanupThreshold, idle_cleanup_threshold};
 
-// Config loading validates before install; both stages use this same resolution.
 fn normalized(config: &Config) -> Result<Config> {
     test_instance_validation::validate_session_hosts(config).map_err(anyhow::Error::msg)?;
     let mut effective = config.clone();
@@ -59,7 +56,6 @@ impl BootSessionHosts {
     }
 }
 
-/// Every endpoint complete with absolute paths, every channel a registered TUI on a known endpoint.
 pub(crate) fn validate(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>> {
     Ok(validate_effective(&normalized(config)?)?.herdr)
 }
@@ -93,7 +89,6 @@ fn validate_effective(config: &Config) -> Result<HostAssignments> {
     Ok(assignments)
 }
 
-/// The explicit config audit requires every Claude or Codex TUI channel to have a host policy.
 pub fn audit_tui_hosts(config: &Config) -> Result<()> {
     let effective = normalized(config)?;
     let assignments = configured_assignments(&effective.session_hosts)?;
@@ -107,8 +102,6 @@ pub fn audit_tui_hosts(config: &Config) -> Result<()> {
     Ok(())
 }
 
-/// A user_default endpoint this node may execute needs a loaded-image adapter here; an endpoint
-/// of another node is judged by that node's own boot validation.
 fn user_default_platform(config: &Config, adapter: bool) -> Result<()> {
     if adapter {
         return Ok(());
@@ -116,7 +109,6 @@ fn user_default_platform(config: &Config, adapter: bool) -> Result<()> {
     let local = config.cluster.instance_id.as_deref().map(str::trim);
     let local = local.filter(|id| !id.is_empty());
     for (key, endpoint) in &config.session_hosts.herdr.endpoints {
-        // An unknown node id cannot prove the endpoint runs elsewhere.
         let remote = local.is_some_and(|id| id != endpoint.execution_node.trim());
         ensure!(
             remote,
@@ -263,7 +255,6 @@ fn configured_assignments(hosts: &SessionHostsConfig) -> Result<HostAssignments>
     })
 }
 
-/// The channel must be bound to an agent, and every binding of it must run as a TUI of `providers`.
 fn bound_as_tui(config: &Config, key: &str, channel: u64, providers: &[&str]) -> Result<()> {
     let bindings = config.agents.iter().flat_map(|agent| agent.channels.iter());
     let mut found = false;
@@ -276,7 +267,6 @@ fn bound_as_tui(config: &Config, key: &str, channel: u64, providers: &[&str]) ->
             .provider()
             .unwrap_or_else(|| provider_key.to_owned());
         let provider = provider.trim().to_ascii_lowercase();
-        // The hosting resolver's own rule: a blank or unknown runtime falls back to tui_hosting.
         let tui = (key == CHANNELS_KEY && cfg!(unix) && provider == "antigravity")
             || channel_effective_tui_request(config, binding, &provider);
         ensure!(
@@ -289,7 +279,6 @@ fn bound_as_tui(config: &Config, key: &str, channel: u64, providers: &[&str]) ->
     Ok(())
 }
 
-/// Migration metadata stays outside the boot configuration's equality contract.
 #[derive(Debug, Clone)]
 pub struct BootMigration {
     candidate: BootSessionHosts,
@@ -353,11 +342,9 @@ thread_local! {
     static FORCED_MIGRATION: std::cell::RefCell<Option<BootMigration>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Replaces the boot section on this thread until dropped.
 #[cfg(any(test, feature = "test-support"))]
 pub struct ForcedSessionHosts(Option<BootSessionHosts>, Option<BootMigration>);
 
-/// Installs a real selection's hosts and migration metadata on this thread until dropped.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn force_selected_for_test(selection: migration::HostsBootSelection) -> ForcedSessionHosts {
     let (hosts, metadata) = selection.into_parts();
@@ -418,7 +405,6 @@ pub fn force_at_for_test(
     )
 }
 
-/// Boots this thread with the section `config` validates to, until dropped.
 #[cfg(any(test, feature = "test-support"))]
 pub fn force_config_for_test(config: &Config) -> ForcedSessionHosts {
     let boot = BootSessionHosts::from_config(config).expect("valid session_hosts");
@@ -428,7 +414,6 @@ pub fn force_config_for_test(config: &Config) -> ForcedSessionHosts {
     )
 }
 
-/// Fixes `channels` as the boot section of this whole process; only an isolated child may call it.
 #[cfg(any(test, feature = "test-support"))]
 pub fn install_for_test(local_node: Option<&str>, channels: &[(u64, &str)]) {
     let forced = force_for_test(local_node, channels);

@@ -1,5 +1,3 @@
-//! Opt-in provider delivery; unmarked outbox rows retain their existing policy.
-
 use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 

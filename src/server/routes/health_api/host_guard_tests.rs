@@ -79,8 +79,6 @@ async fn stale_mailbox_repair_refuses_live_actor_without_execution_end_proof_pg(
     db.drop().await;
 }
 
-// The repair gate refuses with `queue_not_empty`, keeping the file, while the owner holds input: a
-// waiting V1 or V2 item, or a V2 front an attempt carries; an empty one proceeds.
 #[tokio::test(flavor = "current_thread")]
 async fn stale_mailbox_repair_refuses_while_the_owner_queue_holds_input_pg() {
     use crate::services::provider::ProviderKind;

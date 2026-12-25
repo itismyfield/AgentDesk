@@ -1,4 +1,3 @@
-//! Only a live owner scope adds payload commits; legacy writers keep their transport unchanged.
 use super::{busy_inject::Screen, guarded_outcome, submission_fence};
 use crate::services::tui_input::target_epoch::PaneEpoch;
 use std::{
@@ -25,13 +24,9 @@ struct Scope {
     allowed: AtomicBool,
     known_before: AtomicBool,
     keyed: AtomicBool,
-    /// A stop took the writer token's first-key gate, so no earlier refusal asks for a resend.
     stopped: AtomicBool,
-    /// A Herdr user stop closed the input before it began.
     herdr_stop: AtomicBool,
     holder: crate::services::tui_input::writer_lease::Holder,
-    /// A Herdr owner's physical writer `socket_path#pane_id`; `target.owner` stays the logical
-    /// session history names.
     writer: Mutex<Option<String>>,
     refused: Mutex<Option<submission_fence::PreSubmitPersistenceRefused>>,
     #[cfg(unix)]
@@ -50,7 +45,6 @@ pub(crate) fn record_preparation_watch(probe: PreparationWatch) {
             .unwrap_or_else(|e| e.into_inner()) = Some(probe);
     }
 }
-/// A Herdr user stop closed this attempt's input before any key; its proof names that cause.
 pub(crate) fn herdr_input_closed() {
     if let Some(scope) = current() {
         scope.herdr_stop.store(true, Ordering::SeqCst);
@@ -64,7 +58,6 @@ pub fn key_attempted() -> Option<bool> {
 pub fn active() -> bool {
     current().is_some()
 }
-/// The original queue identity stays the same across execution and attempt changes.
 pub fn original_identity() -> Option<(u64, u64)> {
     let scope = current()?;
     let identity = &scope.target["_attempt"]["identity"];
@@ -76,11 +69,8 @@ pub fn original_identity() -> Option<(u64, u64)> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadyRefusal {
-    /// tmux did not report the physical pane identity.
     PaneUnobserved,
-    /// The pinned server, pane, process or known execution is no longer the observed one.
     Target(String),
-    /// The physical writer lease or the exact attempt binding was not granted.
     Lease(String),
 }
 
@@ -120,15 +110,12 @@ pub fn keyed() {
     }
 }
 
-/// A stop took the writer token's first-key gate: the attempt settles unconfirmed, never resent.
 pub fn stop_took_gate() {
     if let Some(scope) = current() {
         scope.stopped.store(true, Ordering::SeqCst);
     }
 }
 
-/// The leaf's typed veto came before any key; a key already sent keeps it from proving unsent,
-/// and a refusal the scope already recorded keeps its own reason.
 #[cfg(unix)]
 pub fn vetoed(reason: &str) {
     if let Some(scope) = current()
@@ -148,8 +135,6 @@ pub fn first_key_held(reason: &str) {
     vetoed(reason);
 }
 
-/// `None` without an owner on this thread; otherwise whether this owner may write `physical`,
-/// holding it for the owner's lifetime. A foreign host or tmux owner fails closed.
 pub(crate) fn hold_content(host: &str, physical: &str, key: &str) -> Option<Result<(), String>> {
     let scope = current()?;
     Some(if scope.target["host"] != host {
@@ -213,29 +198,18 @@ impl guarded_outcome::Owner for Scope {
         }
     }
 }
-/// Writes the reserved frame as a created execution's first prompt inside the owner's scope.
 #[cfg(unix)]
 pub type CreatedSubmit =
     Box<dyn FnOnce(String) -> Result<(), guarded_outcome::SubmissionError> + Send>;
-/// What the driver observed of the execution it hands over: created now, pending from an earlier
-/// launch, or already bound.
 #[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Lineage {
     Created,
-    Replaced {
-        previous_nonce: String,
-    },
+    Replaced { previous_nonce: String },
     Pending,
-    /// A Claude Pending execution its driver attached after its launch's own logged start, named
-    /// by the nonce of the source that attach returned.
-    PendingAttached {
-        nonce: String,
-    },
+    PendingAttached { nonce: String },
     Existing,
 }
-/// The first prompt of an execution this thread's driver observed: its lineage, its own target
-/// and source read after the create or attach, its physical writer, and the driver's submit.
 #[cfg(unix)]
 pub type LaunchHook = Box<
     dyn FnOnce(
@@ -250,14 +224,11 @@ pub type LaunchHook = Box<
 #[cfg(unix)]
 thread_local! { static LAUNCH: RefCell<Option<LaunchHook>> = const { RefCell::new(None) }; }
 
-/// The owner waiting for the first prompt of the execution this thread's launch creates; `None`
-/// leaves the launch's own first prompt as it is.
 #[cfg(unix)]
 pub fn launch_hook() -> Option<LaunchHook> {
     LAUNCH.with(|hook| hook.borrow_mut().take())
 }
 
-/// Refuses a write that is not the created execution's first prompt while an owner waits for it.
 #[cfg(unix)]
 pub(crate) fn launch_refuses_live() -> Result<(), String> {
     match LAUNCH.with(|hook| hook.borrow().is_some()) {
@@ -272,19 +243,16 @@ pub fn install_launch(hook: LaunchHook) -> LaunchGuard {
     LaunchGuard
 }
 
-/// Records the execution a restart greeting's launch is about to create, before its row or pane.
 #[cfg(unix)]
 pub type Successor = Box<dyn Fn(&str) -> Result<(), String> + Send>;
 #[cfg(unix)]
 thread_local! { static SUCCESSOR: RefCell<Option<Successor>> = const { RefCell::new(None) }; }
 
-/// Asks `record` on every launch of this thread until the launch guard drops.
 #[cfg(unix)]
 pub fn install_successor(record: Successor) {
     SUCCESSOR.with(|slot| *slot.borrow_mut() = Some(record));
 }
 
-/// Records `nonce` as the successor of the greeting this thread launches; other launches pass.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn record_successor_for_test(nonce: &str) -> Result<(), String> {
     record_successor(nonce)
@@ -302,7 +270,6 @@ pub(crate) fn record_successor(nonce: &str) -> Result<(), String> {
 pub struct LaunchGuard;
 #[cfg(unix)]
 impl LaunchGuard {
-    /// A driver that ended well without handing its first prompt over wrote nothing owned.
     pub fn finish<E>(self, driven: Result<(), E>, not_owned: impl FnOnce() -> E) -> Result<(), E> {
         match driven {
             Ok(()) if LAUNCH.with(|hook| hook.borrow().is_some()) => Err(not_owned()),
@@ -369,7 +336,6 @@ pub fn capture_owner_scope<R>(
     let result = submission_fence::with_scope(Some(scope.clone()), || {
         guarded_outcome::with_owner(Some(scope.clone()), run)
     });
-    // A stop that took the writer's gate outranks any refusal recorded before it.
     let known_before =
         scope.known_before.load(Ordering::SeqCst) && !scope.stopped.load(Ordering::SeqCst);
     let proof = (!scope.allowed.load(Ordering::SeqCst)
@@ -468,7 +434,6 @@ impl NotSentProof {
         &self.reason
     }
 
-    /// Whether a Herdr user stop, not a refusal, kept every key back.
     pub fn herdr_user_stop(&self) -> bool {
         self.herdr_stop
     }
@@ -488,7 +453,6 @@ impl NotSentProof {
     }
 }
 
-/// Reads the staged policy before an input entry can change custody.
 pub fn pre_key_hold_enabled(channel: u64) -> bool {
     #[cfg(all(any(test, feature = "test-support"), unix))]
     if let Some(enabled) = PRE_KEY_HOLD_TEST_SETTINGS
@@ -515,7 +479,6 @@ static PRE_KEY_HOLD_TEST_SETTINGS: std::sync::LazyLock<
     Mutex<std::collections::HashMap<u64, crate::config::RuntimeSettingsConfig>>,
 > = std::sync::LazyLock::new(Mutex::default);
 
-/// Enables the staged policy for one test channel, including its actor and leaf threads.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn force_pre_key_hold_for_test(channel: u64) -> impl Drop {
     struct Reset(u64);

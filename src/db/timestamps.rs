@@ -1,8 +1,6 @@
 use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
 
-// Offsetless legacy timestamps use this host's local wall clock.
-// Reject ambiguous or nonexistent local times instead of guessing an instant.
 pub(crate) fn parse_timestamp(value: &str) -> Result<DateTime<Utc>> {
     parse_timestamp_in_timezone(value, &Local)
 }

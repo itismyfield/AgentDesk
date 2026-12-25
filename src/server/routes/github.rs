@@ -199,7 +199,6 @@ fn unsupported_issue_create_error(features: &[&str]) -> String {
     )
 }
 
-/// POST /api/github/issues/create
 pub async fn create_issue(
     State(state): State<AppState>,
     Json(body): Json<CreateIssueBody>,
@@ -273,7 +272,6 @@ pub async fn create_issue(
             "rendered_body": issue_body,
             "validation_warnings": validation_warnings,
             "issue_format_version": ISSUE_FORMAT_VERSION,
-            // deprecated alias kept for transition; remove after clients migrate
             "pmd_format_version": ISSUE_FORMAT_VERSION,
         });
         if let (Some(reply), Value::Object(extra)) = (reply.as_object_mut(), extra) {
@@ -325,7 +323,6 @@ pub async fn create_issue(
                 "issue_creation_mode": result.mode,
                 "announcement_sync": result.announcement,
                 "issue_format_version": ISSUE_FORMAT_VERSION,
-                // deprecated alias kept for transition; remove after clients migrate
                 "pmd_format_version": ISSUE_FORMAT_VERSION,
             })),
         )),
@@ -655,7 +652,6 @@ fn database_error(error: impl std::fmt::Display) -> AppError {
     AppError::database(error.to_string())
 }
 
-/// POST /api/github/repos/:owner/:repo/sync
 pub async fn sync_repo(
     State(state): State<AppState>,
     Path((owner, repo)): Path<(String, String)>,

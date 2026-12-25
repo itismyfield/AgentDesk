@@ -1,5 +1,3 @@
-//! Extra CLI auth-profile catalog + isolated vendor login.
-
 use crate::services::provider::ProviderRuntimeExt;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -49,7 +47,6 @@ pub struct PrimaryProfileBody {
 
 pub(super) use super::respond::present as deserialize_auth_profile_patch;
 
-/// GET /api/provider-auth-profiles
 pub async fn list_provider_auth_profiles(
     State(state): State<AppState>,
 ) -> AppResult<(StatusCode, Json<ProviderAuthProfilesResponse>)> {
@@ -215,7 +212,6 @@ pub struct ProviderProfileRemovedResponse {
     credentials_retained: bool,
 }
 
-/// PUT /api/provider-auth-profiles/{provider}/primary
 pub async fn set_primary_profile(
     Path(provider): Path<String>,
     Json(body): Json<PrimaryProfileBody>,
@@ -232,7 +228,6 @@ pub async fn set_primary_profile(
     }))
 }
 
-/// POST /api/provider-auth-profiles/{provider}/login-start
 pub async fn login_start(
     Path(provider): Path<String>,
     body: Option<Json<LoginStartBody>>,
@@ -284,7 +279,6 @@ pub async fn login_start(
     }))
 }
 
-/// POST /api/provider-auth-profiles/{provider}/login-complete
 pub async fn login_complete(
     Path(provider): Path<String>,
     Json(body): Json<LoginCompleteBody>,
@@ -346,11 +340,6 @@ pub async fn login_complete(
     }))
 }
 
-/// DELETE /api/provider-auth-profiles/{provider}/{profile_id}
-///
-/// Unlinks a named account from org.yaml. This deliberately retains the
-/// profile's credential directory; deleting credentials needs an explicit,
-/// separate operator action and must never be the side effect of an UI ×.
 pub async fn remove_profile(
     Path((provider, profile_id)): Path<(String, String)>,
 ) -> AppResult<Json<ProviderProfileRemovedResponse>> {
@@ -372,7 +361,6 @@ pub async fn remove_profile(
     }))
 }
 
-/// PATCH /api/agents/{id} auth_profile helper used by agents_crud.
 pub fn apply_agent_auth_profile_patch(
     agent_id: &str,
     auth_profile: &Value,
@@ -469,8 +457,6 @@ fn spawn_login_tmux(
     Ok(())
 }
 
-/// Only an auth-only tmux login session is killed or created here; a session another
-/// host's marker claims is refused before any profile or tmux change.
 fn refuse_non_auth_target(session: &str) -> Result<(), AppError> {
     let refusal = crate::services::session_host::operation_policy::auth_login_refusal;
     match refusal(session) {

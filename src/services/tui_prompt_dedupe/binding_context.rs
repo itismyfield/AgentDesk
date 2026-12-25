@@ -1,5 +1,3 @@
-//! Immutable launch evidence; binding authority remains with the runtime binding.
-
 use crate::services::claude_tui::hook_output_guard::configured_claude_projects_root;
 use crate::services::session_host;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -133,7 +131,6 @@ pub(crate) fn stored_spawn_nonce(tmux: &str) -> SpawnNonceMarker {
     SpawnNonceMarker::Absent
 }
 
-// Hook capture reads this value without consulting mutable markers.
 pub(crate) const CONTEXT_ENV: &str = "AGENTDESK_BINDING_CONTEXT";
 pub const BINDING_HEADER: &str = "x-agentdesk-binding-context";
 const CONTEXT_LIMIT: u64 = 16 * 1024;
@@ -178,7 +175,6 @@ impl HookBindingEnvelope {
             let path = env(CONTEXT_ENV).ok_or(AbsentReason::EnvUnset)?;
             checked_context(Path::new(&path), provider)
         };
-        // Overlong observations are unavailable evidence, keeping the encoded header bounded.
         let observed = |key| {
             env(key)
                 .and_then(|s| s.into_string().ok())
@@ -210,8 +206,6 @@ impl HookBindingEnvelope {
     }
 }
 
-/// The context file a provider's environment names, as a hook trusts it: readable, named
-/// after its own nonce, for `provider`, schema 1.
 fn checked_context(path: &Path, provider: &str) -> Result<BindingContext, AbsentReason> {
     let ctx = read_hook_context(path).map_err(|error| match error.kind() {
         io::ErrorKind::InvalidData => AbsentReason::Corrupt,
@@ -229,7 +223,6 @@ fn checked_context(path: &Path, provider: &str) -> Result<BindingContext, Absent
     Ok(ctx)
 }
 
-/// Execution `nonce`'s own context, read from its own path under the hook's rules.
 pub fn execution_context(provider: &str, nonce: &str) -> Result<BindingContext, String> {
     if let Some(record) = session_host::adopted::by_nonce(provider, nonce) {
         let adoption = record.external();
@@ -262,8 +255,6 @@ fn current_runtime_owner() -> String {
     session_host::current_tmux_owner_marker()
 }
 
-/// Execution `nonce`'s context when `env_path`, as a provider's environment holds it, is
-/// exactly that execution's own context path.
 pub(crate) fn context_names_execution(
     provider: &str,
     nonce: &str,
@@ -338,7 +329,6 @@ impl PreparedIncarnation {
         Self::prepare_at(provider, tmux, channel_id, expected, resume, root)
     }
 
-    /// Records `provider_root` as the source root the launched child will write under.
     pub fn prepare_at(
         provider: &str,
         tmux: &str,
@@ -358,7 +348,6 @@ impl PreparedIncarnation {
         )
     }
 
-    /// Pins the exact argv digest and source policy before immutable publication.
     pub fn prepare_pinned(
         provider: &str,
         tmux: &str,
@@ -452,7 +441,6 @@ fn read_context(path: &Path) -> io::Result<BindingContext> {
     serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)
 }
 
-/// `fresh` or `resume` as recorded when execution `nonce` was prepared.
 pub(crate) fn launch_mode(provider: &str, nonce: &str) -> Option<String> {
     let context = read_context(&context_path(provider, nonce).ok()?).ok()?;
     (context.execution_nonce == nonce).then_some(context.launch_mode)
@@ -514,7 +502,6 @@ fn sweep(provider: &str, now: DateTime<Utc>, budget: usize) {
         {
             continue;
         }
-        // Retired executions may still own delivery evidence.
         if ctx.retains_delivery_context() {
             continue;
         }

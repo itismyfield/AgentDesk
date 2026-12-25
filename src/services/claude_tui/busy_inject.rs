@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 
 pub use crate::services::tui_input::busy_inject::MAX_INPUT_BYTES;
 
-/// Why nothing reached the pane; the caller may queue the input instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Veto {
     InvalidInput,
@@ -46,18 +45,15 @@ pub struct Request<'a> {
     pub transcript: &'a Path,
     pub source: &'a str,
     pub author: &'a str,
-    /// The author's name as Discord shows it.
     pub name: &'a str,
     pub nonce: &'a str,
     pub text: &'a str,
 }
 
-/// A fresh 8-hex nonce that names this input in the transcript.
 pub fn fresh_nonce() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..8].to_string()
 }
 
-/// The header line keeps the first character off `/`, `!` and `#` and names the person.
 pub use crate::services::tui_input::human_frame::plain_inject as frame;
 
 pub(super) fn transcript_submission(
@@ -104,8 +100,6 @@ pub(super) fn transcript_submission(
     None
 }
 
-/// Text and non-text presence in an enqueue, queued command or non-meta user prompt.
-/// Extra non-text blocks prevent an exact frame receipt even when its text matches.
 fn human_input_text(record: &serde_json::Value) -> Option<(String, bool)> {
     if record.get("isSidechain").and_then(|v| v.as_bool()) == Some(true) {
         return None;
@@ -168,8 +162,6 @@ pub(crate) fn confirm_sent(
     )
 }
 
-/// Polls the transcript after `offset` until `deadline` for the submission carrying `nonce`:
-/// only the exact `text`, bare or in one paste block, is a receipt; another body is contaminated.
 pub fn await_receipt(
     (transcript, offset, nonce, text): (&Path, u64, &str, &str),
     deadline: Instant,

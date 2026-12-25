@@ -1,5 +1,3 @@
-//! Token usage receipt: JSONL log parsing, cost calculation, and HTML rendering.
-
 use crate::domain::provider::{SessionFile, provider_catalog};
 use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
@@ -13,15 +11,12 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::SystemTime;
 use std::{cmp, fs};
 
-// ── Public types ───────────────────────────────────────────────
-
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct ReceiptData {
     pub period_label: String,
     pub period_start: String,
     pub period_end: String,
-    /// When the logs were scanned (RFC 3339, local offset).
     pub generated_at: String,
     pub models: Vec<ModelLineItem>,
     pub subtotal: f64,
@@ -139,8 +134,6 @@ pub struct TokenAnalyticsPeriodSpec<'a> {
     pub period_label: &'a str,
     pub start: DateTime<Utc>,
 }
-
-// ── Internal types ─────────────────────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FileStamp {
@@ -423,8 +416,6 @@ struct AntigravityStep<'a> {
     output_tokens: u64,
 }
 
-// ── Pricing table ──────────────────────────────────────────────
-
 type PricingTable = [(&'static [&'static str], f64, f64, f64)];
 
 const GPT_PRICING: &PricingTable = &[
@@ -610,11 +601,6 @@ fn shorten_model(model: &str) -> String {
     }
 }
 
-// ── Agent name extraction ──────────────────────────────────────
-
-/// Build a map from paths → agent names by scanning:
-/// 1. `~/.adk/*/workspaces/` — canonical workspace directories
-/// 2. `~/.adk/*/worktrees/`  — git worktrees, resolved to parent workspace via `.git` file
 fn build_workspace_map(home: &Path) -> HashMap<PathBuf, String> {
     let mut map = HashMap::new();
     let adk = home.join(".adk");
@@ -624,7 +610,6 @@ fn build_workspace_map(home: &Path) -> HashMap<PathBuf, String> {
     for entry in entries.flatten() {
         let env_dir = entry.path();
 
-        // 1. Workspace directories
         let ws_dir = env_dir.join("workspaces");
         if ws_dir.is_dir() {
             if let Ok(ws_entries) = fs::read_dir(&ws_dir) {
@@ -643,8 +628,6 @@ fn build_workspace_map(home: &Path) -> HashMap<PathBuf, String> {
             }
         }
 
-        // 2. Worktree directories — resolve to parent workspace via .git file
-        //    .git file contains: gitdir: /.../.adk/.../workspaces/{agent}/.git/worktrees/{name}
         let wt_dir = env_dir.join("worktrees");
         if wt_dir.is_dir() {
             if let Ok(wt_entries) = fs::read_dir(&wt_dir) {
@@ -655,7 +638,6 @@ fn build_workspace_map(home: &Path) -> HashMap<PathBuf, String> {
                     }
                     let git_file = wt_path.join(".git");
                     if let Ok(content) = fs::read_to_string(&git_file) {
-                        // Parse: "gitdir: .../workspaces/{agent}/.git/worktrees/..."
                         if let Some(gitdir) = content.trim().strip_prefix("gitdir: ") {
                             let gp = Path::new(gitdir);
                             for (i, comp) in gp.components().enumerate() {
@@ -681,16 +663,6 @@ fn build_workspace_map(home: &Path) -> HashMap<PathBuf, String> {
     map
 }
 
-/// Extract agent name from a JSONL file path (Claude) or cwd (any provider).
-///
-/// Resolution order:
-/// 1. Claude file path: encoded workspace dir always contains `workspaces-{name}`
-/// 2. cwd path: match against known workspace/worktree paths from filesystem
-///    (build_workspace_map resolves worktrees → parent workspace via .git file)
-/// 3. cwd path: check `workspaces/` path marker (worktrees excluded — their
-///    directory names are ephemeral and don't correspond to agent names)
-/// 4. cwd path: find git repo root and use its directory name as project label
-/// 5. Fallback to provider name
 fn resolve_agent_from_cwd(cwd: &str, ws_map: &HashMap<PathBuf, String>) -> Option<String> {
     let cwd_path = Path::new(cwd);
 
@@ -746,7 +718,6 @@ fn resolve_agent(
     cwd_cache: &mut HashMap<String, Option<String>>,
     default: &str,
 ) -> String {
-    // 1. Claude JSONL file path: encoded workspace dir always contains `workspaces-{name}`
     for ancestor in file_path.ancestors() {
         if let Some(name) = ancestor.file_name().and_then(|n| n.to_str()) {
             if name.starts_with('-') && name.contains("workspaces-") {
@@ -770,8 +741,6 @@ fn resolve_agent(
 
     default.into()
 }
-
-// ── File discovery ─────────────────────────────────────────────
 
 fn find_jsonl(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();

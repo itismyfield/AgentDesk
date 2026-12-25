@@ -1,10 +1,7 @@
-//! `/api/health` response assembly for the registry and standalone arms.
 use super::dashboard_response::PublicHealthResponse;
 use super::db_collection::{self, Initial};
 use super::*;
 
-/// Build combined DB + Discord provider health: a redacted summary for public
-/// callers, full diagnostics for authenticated/local detail callers.
 pub(super) async fn health_response(state: &AppState, detailed: bool) -> Response {
     let deadline = db_collection::deadline();
     let Some(registry) = state.health_registry.as_ref() else {
@@ -12,7 +9,6 @@ pub(super) async fn health_response(state: &AppState, detailed: bool) -> Respons
         return assemble(state, detailed, initial, None, Default::default()).await;
     };
     let snapshot = async {
-        // The mailbox reads end by the same deadline as the database reads.
         RegistrySnapshot::Live(Box::new(
             registry.health_snapshot_by(detailed, deadline).await,
         ))
@@ -49,8 +45,6 @@ impl RegistrySnapshot {
     }
 }
 
-/// The registry arm; `snapshot` runs alongside the initial reads, then the late reads use
-/// whatever time it left before `deadline`.
 pub(super) async fn registry_response(
     state: &AppState,
     registry: &health::HealthRegistry,
@@ -107,14 +101,11 @@ async fn assemble(
     agy_readiness: std::collections::HashMap<u64, Result<(), &'static str>>,
 ) -> Response {
     let server_up = matches!(initial.server_up, Ok(true));
-    // A SELECT 1 still pending at the deadline is `db_slow`, not a failed database.
     let db_unavailable = !server_up && initial.server_up.is_ok();
     let late_timed_out = snapshot
         .as_ref()
         .is_some_and(|(_, (_, _, late))| late.timed_out());
     let db_slow = initial.timed_out() || late_timed_out;
-    // ENOSPC silently breaks inflight state writes and tool buffers, so surface free
-    // disk on the runtime partition for the dashboard and `agentdesk doctor` to warn on.
     let disk_probe_path =
         crate::config::runtime_root().unwrap_or_else(|| std::path::PathBuf::from("/"));
     let disk_snapshot = disk_monitor::probe(&disk_probe_path);
@@ -192,8 +183,6 @@ async fn assemble(
     if let Some((cluster_standby, configured_runner, expected_standby, standby_without_gateway)) =
         role
     {
-        // Startup doctor findings are boot diagnostics, not runtime health; a separate
-        // startup axis keeps them from blocking gates that read runtime health.
         let live_deferred_hooks = json["deferred_hooks"].as_u64().unwrap_or(0);
         let (doctor_failed, doctor_warned) =
             crate::cli::doctor::startup::latest_startup_doctor_effective_counts(
@@ -201,8 +190,6 @@ async fn assemble(
             );
         startup_reasons = Some(startup_doctor_count_reasons(doctor_failed, doctor_warned));
 
-        // A standby without a gateway is relay-dead even while HTTP and the worker heartbeat are
-        // live, so it never reads as healthy unless the node is configured as a runner.
         let mut node_role_expected_reasons = Vec::new();
         if expected_standby {
             node_role_expected_reasons.push(serde_json::json!("gateway_standby"));
@@ -366,8 +353,6 @@ fn attach_test_instance(
     }
 }
 
-/// Random once per process, so a changed value proves the server restarted.
-/// Detail-only: `public_health_json` does not allowlist it.
 fn boot_incarnation() -> &'static str {
     &crate::services::process_boot::initialize().id
 }

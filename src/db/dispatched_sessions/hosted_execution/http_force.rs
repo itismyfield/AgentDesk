@@ -10,7 +10,6 @@ pub fn placed_execution(
     (record.location.is_some() && owner_matches_row(&record.owner, identity)).then_some(*record)
 }
 
-/// The row's active dispatch; a missing row is an error, never an idle one.
 pub async fn active_dispatch_pg(pool: &PgPool, session_id: i64) -> Result<Option<String>, String> {
     sqlx::query_scalar("SELECT active_dispatch_id FROM sessions WHERE id = $1")
         .bind(session_id)
@@ -19,8 +18,6 @@ pub async fn active_dispatch_pg(pool: &PgPool, session_id: i64) -> Result<Option
         .map_err(|error| format!("load active dispatch: {error}"))
 }
 
-/// Disconnects the row only while it records `record` retired, field by field, with `dispatch` or,
-/// once its cancel cleared it, none active; `keep_provider_session` keeps the session id to resume.
 pub async fn disconnect_retired_pg(
     pool: &PgPool,
     session_id: i64,
@@ -61,8 +58,6 @@ pub async fn disconnect_retired_pg(
     Ok(updated.rows_affected() == 1)
 }
 
-/// Forgets the provider session selector only while the row records `record` retired, field by
-/// field; `Ok(false)` means the row moved on, so no other execution's selector is touched.
 pub async fn clear_retired_selector_pg(
     pool: &PgPool,
     session_id: i64,

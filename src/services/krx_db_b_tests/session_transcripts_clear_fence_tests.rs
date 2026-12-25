@@ -11,7 +11,7 @@ async fn sa2_own_clear_and_midturn_clear_pg() {
             .await
             .expect("own clear");
         let fence = capture_channel_clear_fence(Some(&pool), "200").await;
-        let mut item = entry("discord:200:9001", "200", 0); // Synthetic snowflake predates own clear.
+        let mut item = entry("discord:200:9001", "200", 0);
         item.assistant_message = response;
         assert!(
             persist_turn_db_with_clear_fence_for_test(Some(&pool), item, Some(fence.clone()))

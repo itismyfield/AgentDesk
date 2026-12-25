@@ -1,10 +1,8 @@
-//! Engine crate built from the files in place; the parent re-exports each module under its old path.
 #![recursion_limit = "256"]
 #![deny(clippy::drop_non_drop)]
 #![deny(clippy::await_holding_lock)]
 #![deny(clippy::mistyped_literal_suffixes)]
 #![deny(clippy::correctness)]
-// The parent's crate-wide style/complexity debt list, carried with the modules it covered.
 #![allow(
     clippy::assertions_on_constants,
     clippy::bind_instead_of_map,
@@ -73,7 +71,6 @@
     clippy::useless_format
 )]
 
-// Lower modules under the paths the engine sources name them by.
 pub(crate) use adk_runtime::config;
 pub(crate) use adk_runtime::config_live_reload;
 pub(crate) use adk_runtime::credential;
@@ -93,7 +90,6 @@ pub mod app_state;
 pub mod github;
 pub mod ui;
 
-// The scoped `dead_code` allows below moved here from the parent's `mod` lines unchanged.
 pub mod services {
     pub(crate) use adk_runtime::services::agent_protocol;
     pub(crate) use adk_runtime::services::agy_acp;
@@ -172,7 +168,6 @@ pub mod services {
         pub mod tmux_error_detect;
     }
 
-    // Keep the original module paths for tests moved from the root binary.
     #[cfg(test)]
     #[path = "."]
     mod krx_config_tests {
@@ -225,7 +220,6 @@ mod launch {
     }
 }
 
-// Marks this binary's test process before libtest starts threads, as the parent does for its own.
 #[cfg(test)]
 #[path = "config/runtime_root_guard/test_process.rs"]
 mod test_process;

@@ -1,6 +1,3 @@
-//! Herdr admission kill switch: `ADK_HERDR_ADMISSION`, read once, and a stop file that, once
-//! seen, keeps admission stopped until restart. It only stops new Herdr work; nothing is torn down.
-
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,11 +8,8 @@ const STOP_FILE: [&str; 2] = ["herdr", "admission-off"];
 enum_labels!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum StopCause {
-        /// The environment switch disables admission.
         Env => "env",
-        /// The stop file exists now or existed earlier in this process.
         File => "file",
-        /// The stop file could not be checked (no runtime root, permission error).
         ProbeError => "probe_error",
         ApprovalSnapshot => "approval_snapshot_unavailable",
     }
@@ -30,7 +24,6 @@ pub struct Admission {
 }
 
 impl Admission {
-    /// A resolved environment switch decides admission independently of the stop file.
     pub fn new(enabled: bool, stop_file: Option<PathBuf>) -> Self {
         Self {
             env_stopped: !enabled,
@@ -44,7 +37,6 @@ impl Admission {
         Self::new(enabled, stop_file())
     }
 
-    /// Admits only while no switch stops. A seen stop file latches; a failed check stops this call only.
     pub(crate) fn check(&self) -> Result<(), StopCause> {
         if self.env_stopped {
             return Err(StopCause::Env);
@@ -66,7 +58,6 @@ impl Admission {
     }
 }
 
-/// `<runtime_root>/herdr/admission-off`; `None` without a runtime root.
 pub(crate) fn stop_file_path() -> Option<PathBuf> {
     crate::config::runtime_root()
         .map(|root| STOP_FILE.iter().fold(root, |path, part| path.join(part)))
@@ -74,7 +65,6 @@ pub(crate) fn stop_file_path() -> Option<PathBuf> {
 
 static PROCESS: OnceLock<Admission> = OnceLock::new();
 
-/// The process switch, built on first use: only a configured channel's judgement reaches it.
 pub fn check() -> Result<(), StopCause> {
     if crate::config::session_hosts::with_boot_migration(|metadata| {
         metadata.is_some_and(|metadata| metadata.admission_stopped())
@@ -95,7 +85,6 @@ thread_local! {
     static FORCED: std::cell::RefCell<Option<std::sync::Arc<Admission>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Replaces the process switch on this thread until dropped.
 #[cfg(any(test, feature = "test-support"))]
 pub struct ForcedAdmission(Option<std::sync::Arc<Admission>>);
 

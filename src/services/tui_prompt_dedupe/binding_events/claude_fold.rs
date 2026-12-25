@@ -1,6 +1,3 @@
-//! The Claude sessions one pane moved through in the execution its records name. Only
-//! `Writer::apply` folds it, so a reloaded writer and the live one hold the same history.
-
 use crate::services::tui_o::shadow::{SourceId, capture::same_file};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -79,7 +76,6 @@ impl BindingContext {
         })
     }
 
-    /// Clear preserves the transcript. An unknown or existing file may still owe delivery.
     pub(crate) fn missing_claude_transcript(&self, native: &str, path: &std::path::Path) -> bool {
         self.provider_root.as_deref().is_some_and(|root| {
             crate::services::claude_tui::source_verify::is_top_level_transcript(root, path, native)
@@ -88,31 +84,21 @@ impl BindingContext {
     }
 }
 
-/// Left sessions kept per execution; past it the history is marked incomplete instead.
 const LEFT_LIMIT: usize = 1024;
 
-/// A verified pin and the commit time of the record that pinned it.
 type Pin = (Option<super::SourceId>, Option<DateTime<Utc>>);
 
-/// How one Claude record moves its pane, judged before it applies; the writer's waiting Pending
-/// and the fold both follow this one judgment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Step {
-    /// A hook adopted another session: a waiting Pending it does not resolve is superseded.
     Switch,
-    /// A hook naming the session the pane already has; it is no transition.
     Confirm,
-    /// The Resolved of the Pending the writer waits on.
     Resolve,
     Reclaim,
-    /// A record no hook produced: a registration, restore or stat.
     Observe,
     Await,
     Audit,
 }
 
-/// Whether a prompt naming `session` outlived the waiting Pending of another session: a prompt is
-/// published only while Claude holds its session, so the waiting one was left before it.
 pub(super) fn reclaims(
     provider: &str,
     event: Option<&str>,
@@ -333,7 +319,6 @@ pub(super) fn judged_since_at(
         .collect())
 }
 
-/// Reads the committed hook verification evidence in one pass for a thread takeover.
 pub(crate) fn verified_claude_sources(channel: u64) -> io::Result<Vec<BindingEvent>> {
     let Some(path) = log_path(channel)? else {
         return Ok(Vec::new());
@@ -353,7 +338,6 @@ pub(crate) fn verified_claude_sources(channel: u64) -> io::Result<Vec<BindingEve
         .collect())
 }
 
-/// Whether a hook-verified record or a published resume frontier of this channel names `native`.
 #[cfg(unix)]
 pub(crate) fn names_session(channel: u64, native: &str) -> io::Result<bool> {
     let bound = |event: &BindingEvent| {
@@ -374,7 +358,6 @@ pub(crate) fn names_source(event: &BindingEvent, session: &str, source: &SourceI
         if bound.session_id == source.session_id && same_file(bound, source))
 }
 
-/// Observes only a fold already published by the writer; never reloads, repairs or syncs a log.
 pub(crate) fn published_claude_history(
     channel: u64,
     session: &str,
@@ -394,11 +377,9 @@ pub(crate) fn published_claude_history(
 pub(super) struct ClaudeFold {
     nonce: Option<String>,
     history: SourceHistory,
-    /// Seq of the Pending record behind `history.awaiting`.
     awaiting_seq: Option<u64>,
 }
 
-/// The current execution's stat identity, only while no verified pin or other waiting session owns it.
 pub fn unverified_current_source(
     channel_id: u64,
     tmux_session: &str,
@@ -431,7 +412,6 @@ pub fn unverified_current_source(
 }
 
 impl ClaudeFold {
-    /// `tainted`: an unreadable line or seq gap came right before this record.
     pub(super) fn apply(
         &mut self,
         record: &BindingEvent,
@@ -473,7 +453,6 @@ impl ClaudeFold {
                 source,
             } => (source, self.awaiting_seq == Some(*pending_seq)),
         };
-        // A pin carries the commit time of its own record, never a visit's or a move's.
         let pin = (
             verified.then(|| source.clone()),
             verified.then_some(record.committed_at),
@@ -490,7 +469,6 @@ impl ClaudeFold {
             }
             return;
         }
-        // A Resolved of a Pending already superseded counts from its own time.
         match step {
             Step::Switch | Step::Resolve if hooked => self.adopt(session, pin, at, at),
             Step::Confirm => self.confirm(session, pin, at),
@@ -505,7 +483,6 @@ impl ClaudeFold {
         }
     }
 
-    /// A hook naming the session the pane already has: it pins it and dates the visit if undated.
     fn confirm(&mut self, session: &str, pin: Pin, at: DateTime<Utc>) {
         if self.current_is(session) {
             let current = self.history.current.as_mut().expect("current checked");
@@ -524,7 +501,6 @@ impl ClaudeFold {
         }
     }
 
-    /// The pane moved to `session` at `since`: the current and waiting sessions are left then.
     fn adopt(&mut self, session: &str, pin: Pin, since: DateTime<Utc>, seen: DateTime<Utc>) {
         if let Some(current) = self.history.current.take().filter(|c| c.session != session) {
             self.leave(current.session, (current.pin, current.pinned_at), since);
@@ -538,7 +514,6 @@ impl ClaudeFold {
         self.history.current = Some(visit(session, pin, Some(since), seen));
     }
 
-    /// A record no hook proved: it names the current session without making a left one.
     fn observe(&mut self, session: &str, pin: Pin, seen: DateTime<Utc>) {
         if self.current_is(session) {
             let current = self.history.current.as_mut().expect("current checked");
@@ -567,12 +542,10 @@ impl ClaudeFold {
         (self.history.current.as_ref()).is_some_and(|current| current.session == session)
     }
 
-    /// A later record found an unreadable line or seq gap before it: nothing here is complete.
     pub(super) fn taint(&mut self) {
         self.history.complete = false;
     }
 
-    /// The history as execution `nonce` sees it; another execution's sessions are not its own.
     pub(super) fn history(&self, nonce: Option<&str>, tainted: bool) -> SourceHistory {
         if self.nonce.as_deref() == nonce {
             return self.history.clone();
@@ -583,8 +556,6 @@ impl ClaudeFold {
         }
     }
 
-    /// Whether the writer's waiting Pending is the one this fold awaits, when both are of its
-    /// execution.
     pub(super) fn awaits(&self, pending: Option<&BindingEvent>) -> bool {
         let ours =
             pending.filter(|p| p.execution_nonce.is_some() && p.execution_nonce == self.nonce);

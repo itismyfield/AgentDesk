@@ -1,9 +1,5 @@
-//! Platform startup resource limits.
-
 use crate::services::skills_manifest_audit::{audit_skill_manifest_agents, manifest_audit_request};
 
-/// Keeps macOS allocator diagnostics, which dyld already applied to this process, out of every
-/// child it spawns. Runs first in startup, while dcserver is still single-threaded.
 #[cfg(unix)]
 fn drop_child_env() {
     for key in ["MallocStackLogging", "MallocStackLoggingNoCompact"] {
@@ -12,9 +8,6 @@ fn drop_child_env() {
     }
 }
 
-/// Raise the process file-descriptor soft limit toward `desired`, clamped to
-/// the inherited hard limit. Best-effort: logs and continues on failure so the
-/// server never refuses to start over an rlimit tweak.
 #[cfg(unix)]
 pub(super) fn raise_fd_soft_limit(desired: u64) {
     drop_child_env();
@@ -30,18 +23,11 @@ pub(super) fn raise_fd_soft_limit(desired: u64) {
             return;
         }
         let hard = lim.rlim_max;
-        // rlim_max can be RLIM_INFINITY; cap the request at `desired` either way.
         let hard_capped = if hard == libc::RLIM_INFINITY {
             desired as libc::rlim_t
         } else {
             std::cmp::min(desired as libc::rlim_t, hard)
         };
-        // macOS rejects setrlimit(RLIMIT_NOFILE) with EINVAL when the requested
-        // soft limit exceeds the kernel per-process ceiling (OPEN_MAX, surfaced
-        // via sysconf(_SC_OPEN_MAX), itself derived from kern.maxfilesperproc).
-        // A tmux-inherited soft=256 with an "unlimited" hard limit would push
-        // target=16384 past that ceiling and silently leave the limit at 256.
-        // Clamp to the kernel cap so the raise actually takes effect.
         #[cfg(target_os = "macos")]
         let target = {
             let open_max = libc::sysconf(libc::_SC_OPEN_MAX);
@@ -54,7 +40,7 @@ pub(super) fn raise_fd_soft_limit(desired: u64) {
         #[cfg(not(target_os = "macos"))]
         let target = hard_capped;
         if lim.rlim_cur >= target {
-            return; // already at or above target
+            return;
         }
         let new_lim = libc::rlimit {
             rlim_cur: target,
@@ -158,7 +144,6 @@ fn spawn_skill_manifest_audit_once(
     inspect: impl std::future::Future<Output = Option<String>> + Send + 'static,
     emit: impl FnOnce(String) + Send + 'static,
 ) {
-    // Scheduling is process-once and never awaits disk or database work on the boot path.
     once.call_once(|| {
         tokio::spawn(async move {
             if let Some(message) = inspect.await {

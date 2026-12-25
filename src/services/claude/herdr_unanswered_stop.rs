@@ -1,6 +1,3 @@
-//! A Herdr Claude turn a delivered stop met before any reply: Claude Code puts the input back in
-//! the composer and records no interrupt marker, so the turn's own records never end it.
-
 use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
 use crate::services::session_host::agentdesk_temp_dir;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -8,18 +5,14 @@ use std::time::Duration;
 
 use crate::services::provider::cancel_token_claude_interrupt::HerdrInterruptState;
 
-/// How long after its Escape an unanswered turn is read as stopped; a reply in the window keeps it.
 pub const QUIET: Duration = Duration::from_secs(10);
 
-/// The turn's first own record and the prompt it recorded, when nothing answered it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unanswered {
     pub start: u64,
     pub prompt: Option<String>,
 }
 
-/// From the first record stamped at or after the input to `len`: the turn while it holds at most
-/// its own prompt and no reply, tool, result, interrupt or second prompt. A torn record is none.
 pub fn read(
     file: &mut std::fs::File,
     submitted_at: chrono::DateTime<chrono::Utc>,
@@ -63,7 +56,6 @@ pub fn read(
     turn
 }
 
-/// `Some(true)` for a record that leaves the turn unanswered; a first prompt is kept in `prompt`.
 fn quiet_record(record: &serde_json::Value, prompt: &mut Option<String>) -> Option<bool> {
     let row = ClaudeRecord::new(record);
     match row.kind {
@@ -83,7 +75,6 @@ fn quiet_record(record: &serde_json::Value, prompt: &mut Option<String>) -> Opti
     }
 }
 
-/// A user record's typed text; a tool result is no prompt and reads as `None`.
 fn prompt_text(content: &serde_json::Value) -> Option<String> {
     match content {
         serde_json::Value::String(text) => Some(text.clone()),
@@ -101,8 +92,6 @@ fn prompt_text(content: &serde_json::Value) -> Option<String> {
     }
 }
 
-/// Whether this turn's stop Escape left at least [`QUIET`] ago and the transcript, read whole to
-/// `read_to`, still holds the turn unanswered from `start`.
 pub fn settles(state: &HerdrInterruptState, transcript: &str, start: u64, read_to: u64) -> bool {
     let sent = state.stop_sent.get();
     if !sent.is_some_and(|sent| sent.elapsed() >= QUIET) {
@@ -127,8 +116,6 @@ pub struct Settlement {
 
 type SettledMap = std::collections::HashMap<std::path::PathBuf, Settlement>;
 
-/// Admitted unanswered stops by transcript. Its lock is held across each disk write, so memory
-/// and disk change together and a late write never lands over a newer one.
 static SETTLED: std::sync::LazyLock<std::sync::Mutex<SettledMap>> =
     std::sync::LazyLock::new(Default::default);
 
@@ -149,7 +136,6 @@ fn file_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
     }
 }
 
-/// The settlement kept beside the session files, so a restarted daemon still reads it.
 pub fn record_file(key: &std::path::Path) -> std::path::PathBuf {
     use sha2::{Digest, Sha256};
     let digest = format!("{:x}", Sha256::digest(key.as_os_str().as_encoded_bytes()));
@@ -157,7 +143,6 @@ pub fn record_file(key: &std::path::Path) -> std::path::PathBuf {
     std::path::Path::new(&dir).join(format!("claude-unanswered-stop-{}.json", &digest[..32]))
 }
 
-/// Writes the settlement, or with `None` a record that no settlement stands.
 fn store(key: &std::path::Path, settled: Option<&Settlement>) -> Result<(), String> {
     let body = match settled {
         Some(settled) => serde_json::json!({"path": key, "dev": settled.file.0,
@@ -186,8 +171,6 @@ fn load(key: &std::path::Path) -> Option<Settlement> {
     })
 }
 
-/// Ends the settlement `expected`, read before its turn was seen to move on. A newer settlement
-/// recorded meanwhile is the current one and stays, in memory and on disk.
 fn forget(key: &std::path::Path, expected: &Settlement) {
     let mut map = settled_map();
     let on_disk = || load(key);
@@ -199,12 +182,9 @@ fn forget(key: &std::path::Path, expected: &Settlement) {
         return;
     }
     map.remove(key);
-    // A cleared record that did not land leaves the old one, which its own turn ends again.
     let _ = store(key, None);
 }
 
-/// Admission took a stop that met its turn unanswered at `end` of `file`. A failed disk write never
-/// costs the abort: the settlement still stands in memory. Readiness then spends that turn's fence.
 #[cfg(any(test, feature = "test-support"))]
 pub fn record_settled(path: &std::path::Path, file: (u64, u64), end: u64) -> Settlement {
     let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
@@ -217,21 +197,16 @@ pub fn record_settled(path: &std::path::Path, file: (u64, u64), end: u64) -> Set
     settled
 }
 
-/// What the transcript holds after a settled stop's end.
 enum After {
     Quiet,
-    /// A record not yet written whole: nothing is decided until it is.
     Torn,
     Turn,
 }
 
-/// The settled stop's end while the same file holds after it only records that start no turn;
-/// a completed prompt, reply or result after it ends the settlement for good.
 pub fn settled_end(path: &std::path::Path) -> Option<u64> {
     settled(path).map(|settled| settled.end)
 }
 
-/// The standing settlement of `path`, kept in memory or, after a restart, on disk.
 pub fn settled(path: &std::path::Path) -> Option<Settlement> {
     let key = std::fs::canonicalize(path).ok()?;
     let settled = {
@@ -274,7 +249,6 @@ pub fn settled(path: &std::path::Path) -> Option<Settlement> {
     }
 }
 
-/// A record after a settled stop that belongs to a turn; unparsable text counts as one.
 fn starts_turn(line: &str) -> bool {
     if line.trim().is_empty() {
         return false;
@@ -290,7 +264,6 @@ fn starts_turn(line: &str) -> bool {
     }
 }
 
-/// A Claude transcript's turn state, read as idle while a settled stop is its last turn.
 pub fn or_idle(
     path: &std::path::Path,
     read: fn(&std::path::Path) -> crate::services::tui_turn_state::TuiTurnState,
@@ -371,8 +344,6 @@ mod tests {
         }
     }
 
-    /// After a stop settled an unanswered turn, readiness and both turn-state readers see the
-    /// session idle, and the first and second inputs each go in through the composer wait.
     #[test]
     fn a_settled_unanswered_stop_lets_the_next_inputs_through() {
         use serde_json::json;
@@ -402,7 +373,6 @@ mod tests {
         let reply = json!({"type":"assistant","message":{"content":"done"}});
         let end = json!({"type":"system","subtype":"turn_duration"});
         append(&path, &[reply.clone(), end.clone()]);
-        // The stopped turn's own input took the composer and left only its prompt behind.
         assert_eq!(
             run_ready(logical, &path, &target, &plan, None),
             InputRun::Applied
@@ -423,7 +393,6 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         let meta = std::fs::metadata(&path).unwrap();
         record_settled(&path, (meta.dev(), meta.ino()), meta.len());
-        // A daemon restart loses what it held in memory; the settlement still stands.
         settled_map().clear();
         assert_eq!(observe_claude_jsonl_turn_state(&path), TuiTurnState::Idle);
         assert_eq!(
@@ -438,7 +407,6 @@ mod tests {
         );
         assert_eq!(rig.sends().len(), sends + 2, "the first input goes in");
 
-        // Its prompt ends the settlement; its reply makes room for the second input.
         append(&path, &[prompt]);
         assert_eq!(settled_end(&path), None);
         assert_eq!(
@@ -454,8 +422,6 @@ mod tests {
         wait.with(|budget| budget.set(None));
     }
 
-    /// A housekeeping record still being written after a settled stop leaves the settlement in
-    /// place; only a completed record that starts a turn ends it, on disk as well.
     #[test]
     fn a_torn_record_after_a_settled_stop_never_ends_the_settlement() {
         use std::os::unix::fs::MetadataExt;
@@ -491,8 +457,6 @@ mod tests {
         assert_eq!(settled_end(&path), None, "the disk record went with it");
     }
 
-    /// A later turn's settlement outlives a late end of the earlier one: an observer that read
-    /// turn A and only then ends it never erases turn B's settlement, in memory or on disk.
     #[test]
     fn a_late_end_of_an_earlier_settlement_never_erases_a_later_one() {
         use std::os::unix::fs::MetadataExt;

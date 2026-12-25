@@ -86,8 +86,6 @@ async fn assert_occupied(pool: &PgPool, key: &str) {
     assert!(!idle_cleanup_session_is_unoccupied(pool, key).await);
 }
 
-// The trigger pauses after the mutation has locked its parent row. Waiting on
-// PostgreSQL's lock graph fixes the interleaving without scheduler sleeps.
 async fn install_parent_update_gate(pool: &PgPool, parent_id: i64, old_count: i32) {
     sqlx::query(
         "CREATE FUNCTION background_parent_gate() RETURNS trigger LANGUAGE plpgsql AS $$

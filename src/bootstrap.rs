@@ -38,17 +38,12 @@ pub(crate) fn initialize() -> Result<BootstrapState> {
         loaded.config
     };
 
-    // #1699: install the prompt-manifest retention snapshot so write-time
-    // truncation in `db::prompt_manifests::save_prompt_manifest_pg` reflects
-    // the operator-chosen `agentdesk.yaml` policy. Set-once; restart required
-    // to change retention bounds.
     crate::db::prompt_manifests::install_retention_config(config.prompt_manifest_retention.clone());
     crate::services::provider_hosting::install_provider_hosting_config(&config);
 
     Ok(BootstrapState { config })
 }
 
-/// Static config errors abort boot; migration refusal is carried by the selected hosts.
 pub(crate) fn install_boot_snapshots(
     config: &crate::config::Config,
     selection: crate::config::session_hosts::migration::HostsBootSelection,
@@ -206,7 +201,6 @@ pub(crate) async fn prepare_and_install_boot_snapshots(
         .map_err(anyhow::Error::msg)
 }
 
-/// The dcserver preserves its static-validation failure contract before starting HTTP or intake.
 pub(crate) async fn prepare_dcserver_boot(
     config: &crate::config::Config,
     pool: &sqlx::PgPool,

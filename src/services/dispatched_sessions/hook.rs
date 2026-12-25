@@ -56,11 +56,6 @@ async fn hook_session_pg<R>(
         AppError::bad_request(format!("invalid canonical session identity: {error:?}"))
     })?;
 
-    // #2045 Finding 7 (P2): the upsert helper now reports whether the row
-    // was inserted in this transaction (`xmax = 0` RETURNING). The earlier
-    // pattern of "SELECT exists, then upsert" raced under cluster hand-off
-    // and could broadcast `dispatched_session_new` twice for the same
-    // session_key — once per concurrent webhook.
     let params = dispatched_sessions_db::HookSessionUpsert {
         session_key: &body.session_key,
         instance_id,
@@ -72,11 +67,6 @@ async fn hook_session_pg<R>(
         tokens,
         cwd: body.cwd.as_deref(),
         thread_channel_id: thread_channel_id.as_deref(),
-        // #3207 (part 2) P0: persist the unique channel id so worktree reuse
-        // can require an exact channel match. Prefer the explicit channel id
-        // from the hook body; fall back to the resolved thread channel id so
-        // thread sessions (which set `thread_channel_id` but may omit
-        // `channel_id`) still scope correctly.
         channel_id: body
             .channel_id
             .as_deref()
@@ -184,7 +174,6 @@ async fn hook_session_pg<R>(
     }
 }
 
-/// DB upsert 오류를 HTTP 응답 오류로 옮긴다. 충돌은 409, 저장 오류는 Database code의 500이다.
 fn hook_session_upsert_error_to_app_error(error: HookSessionUpsertError) -> AppError {
     match error {
         HookSessionUpsertError::Conflict(conflict) => AppError::conflict(conflict.into_message()),

@@ -186,7 +186,6 @@ fn publish_atomic_file(path: &Path, bytes: &[u8], label: &str) -> Result<(), Str
         })
     })();
     if result.is_err() {
-        // After rename only the temporary name may be cleaned up, never the destination.
         let _ = std::fs::remove_file(&temp_path);
     }
     result
@@ -472,8 +471,6 @@ pub(super) fn enqueue_ordered_hook_relay_request_with_binding(
 
 pub(super) fn start_ordered_hook_relay_worker(queue_dir: &Path) -> Result<(), String> {
     let Some(worker_probe) = lock_relay_queue_file(&queue_dir.join("worker.lock"), true)? else {
-        // The active helper normally observes this request; the endpoint recovery
-        // owner and synchronous response reprobe cover its narrow idle-exit race.
         return Ok(());
     };
     drop(worker_probe);
@@ -603,8 +600,6 @@ fn run_ordered_hook_relay_worker(request: OrderedHookRelayWorkerRequest) -> Resu
             }
             continue;
         }
-        // A head the receiver keeps answering 425 waits out its backoff, unless a caller waits on
-        // this queue: then the head is resent every interval so the caller's reply is not held.
         let held = backoff.holds(&request_paths[0], Instant::now());
         if held && !windows.any_open(&request_paths, Utc::now()) {
             std::thread::sleep(RELAY_IN_FLIGHT_RETRY_INTERVAL);
@@ -688,7 +683,6 @@ enum OrderedHookRelayProcessOutcome {
     Completed,
     Quarantine(String),
     Retry,
-    /// The receiver answered 425: the same request is resent after the head's backoff.
     TooEarly,
 }
 
@@ -721,7 +715,6 @@ fn process_ordered_hook_relay_request(
     }
     let respond_by =
         (request.response.as_ref()).map(|r| respond_by(request.published_at, r.timeout_millis));
-    // Past `respond_by` the caller has stopped waiting, so the hook is sent as a plain observation.
     if let Some(response) =
         (request.response.as_ref()).filter(|_| may_publish(respond_by, Utc::now()))
     {
@@ -882,7 +875,6 @@ struct OrderedHookRelayScanStats {
     active_queue_count: usize,
 }
 
-/// One recovery pass; `collect` also prunes and retires each idle queue's garbage.
 fn scan_ordered_hook_relay_queues(
     runtime_root: &Path,
     collect: bool,
@@ -1020,8 +1012,6 @@ mod tests {
         accept_relay_request, not_a_relay, read_relay_request,
     };
 
-    /// How long a wait for something that must happen polls before failing: a hang detector, not a
-    /// bound of the contract, so a slow runner only makes a broken build fail later.
     const LIVENESS: Duration = Duration::from_secs(10);
 
     thread_local! {
@@ -1045,8 +1035,6 @@ mod tests {
         static SYNCED_TEMPS: std::cell::RefCell<Option<Vec<(u64, bool)>>> = const { std::cell::RefCell::new(None) };
     }
 
-    /// While armed, records the temp file's length and whether its temp name still exists each
-    /// time its own `sync_all` runs. Unarmed, it adds no I/O to the real sync.
     pub(super) struct SyncProbe<'a>(pub(super) &'a mut std::fs::File, pub(super) &'a Path);
 
     impl std::io::Write for SyncProbe<'_> {
@@ -1165,15 +1153,6 @@ mod tests {
                     }
                     Err(error) => panic!("accept test relay: {error}"),
                 };
-                // #5185: the listener is non-blocking so `accept` can poll, and
-                // on BSD-derived platforms the accepted socket inherits
-                // O_NONBLOCK from it. A non-blocking socket ignores
-                // `set_read_timeout` and returns `WouldBlock` the moment the
-                // client has not yet written, which the `expect` below turned
-                // into a panic on this thread; the test then observed
-                // `Disconnected` on `request_tx` rather than its own assertion.
-                // Restore blocking mode explicitly so the read timeout is the
-                // thing that bounds the wait.
                 socket
                     .set_nonblocking(false)
                     .expect("restore blocking mode on accepted socket");
@@ -1625,7 +1604,6 @@ mod tests {
         let mut buffer = [0u8; 4096];
         loop {
             let read = socket.read(&mut buffer).await.expect("read proxy request");
-            // A connection that is not a relay ends here; the caller's task holds that panic.
             assert!(read > 0 || !encoded.is_empty(), "not a relay request");
             assert!(read > 0, "worker closed before proxy request body");
             encoded.extend_from_slice(&buffer[..read]);
@@ -1659,7 +1637,6 @@ mod tests {
         })
     }
 
-    /// Hands one worker request to the receiver router: `(request id, path, status, body)`.
     #[cfg(unix)]
     async fn forward_actual_request(
         socket: &mut tokio::net::TcpStream,

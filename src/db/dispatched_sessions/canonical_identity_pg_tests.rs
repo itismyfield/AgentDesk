@@ -869,8 +869,6 @@ async fn set_identity(pool: &PgPool, key: &str, channel_id: &str) {
     .unwrap();
 }
 
-/// One row per record kind, each on its own canonical channel unless the name says it
-/// has no identity; `None` leaves the record NULL (legacy).
 fn retention_rows(prefix: &str, base: &str) -> Vec<(String, Option<String>, Option<Value>)> {
     let names = [
         "a-legacy",
@@ -893,7 +891,6 @@ fn retention_rows(prefix: &str, base: &str) -> Vec<(String, Option<String>, Opti
             "d-bound" => Some(wire(&record(&owner, "n1", HostedState::Bound))),
             "e-future" => Some(future_schema(&owner)),
             "f-json-null" => Some(Value::Null),
-            // Passes the coarse SQL check; only the full decode sees the unknown field.
             "g-retired-extra" => {
                 retired["lease"] = json!(1);
                 Some(retired)
@@ -1075,7 +1072,6 @@ async fn hosted_execution_cas_writes_only_the_observed_value_and_nonce_pg() {
     assert_eq!(raw_of(&pool, key).await, Some(wire(&pending(&owner, "n1"))));
 
     let fresh = observe(&pool, key).await;
-    // Evidence the record could not read back as its own is refused before any write.
     let mut foreign_nonce = evidence.clone();
     foreign_nonce.binding_nonce = "n2".into();
     let mut zero_pid = evidence.clone();
@@ -1102,7 +1098,6 @@ async fn hosted_execution_cas_writes_only_the_observed_value_and_nonce_pg() {
         record_launch_evidence_pg(&pool, &fresh, &owner, "n1", loc.clone(), evidence.clone());
     assert_eq!(filled.await, Ok(Written));
 
-    // Stored launch evidence is never replaced by a later observation.
     let recorded = observe(&pool, key).await;
     let before = raw_of(&pool, key).await;
     let replaced = expected("n1", 200);
@@ -1137,7 +1132,6 @@ async fn hosted_execution_cas_writes_only_the_observed_value_and_nonce_pg() {
         Ok(Written)
     );
 
-    // The old incarnation's retire, stale or freshly observed, leaves the new Bound.
     let bound_n2 = raw_of(&pool, key).await;
     assert_eq!(retire_pg(&pool, &bound_n1, &owner, "n1").await, Ok(Stale));
     let fresh_n2 = observe(&pool, key).await;
@@ -1158,7 +1152,6 @@ async fn hosted_execution_cas_writes_only_the_observed_value_and_nonce_pg() {
     );
     assert_eq!(raw_of(&pool, key).await, Some(future_schema(&owner)));
 
-    // A legacy row without canonical identity never receives a record.
     insert_session(&pool, "claude/legacy-only", "idle", None).await;
     let legacy_only = observe(&pool, "claude/legacy-only").await;
     let refused = install_pending_pg(&pool, &legacy_only, pending(&owner, "n4")).await;
@@ -1168,7 +1161,6 @@ async fn hosted_execution_cas_writes_only_the_observed_value_and_nonce_pg() {
     db.drop().await;
 }
 
-/// Waits until a statement from another connection matching `pattern` blocks on a lock.
 async fn await_lock_wait(pool: &PgPool, pattern: &str) {
     let waiting = async {
         loop {
@@ -1192,7 +1184,6 @@ async fn await_lock_wait(pool: &PgPool, pattern: &str) {
         .unwrap_or_else(|_| panic!("no statement blocked on a lock: {pattern}"));
 }
 
-/// The same record with its schema spelled `1.0`: jsonb-equal, but it decodes as Unknown.
 fn respelled(raw: Value) -> Value {
     let mut raw = raw;
     raw["schema"] = json!(1.0);
@@ -1223,7 +1214,6 @@ async fn hosted_execution_explicit_delete_judges_markers_before_the_row_lock_pg(
     let marker = session_host::session_temp_path(&name("traced"), "host_kind");
     std::fs::write(marker, "herdr").unwrap();
 
-    // A traced row is refused while another session still holds its row lock.
     let mut lock = pool.begin().await.unwrap();
     sqlx::query("SELECT id FROM sessions WHERE session_key = $1 FOR UPDATE")
         .bind(key("traced"))
@@ -1239,7 +1229,6 @@ async fn hosted_execution_explicit_delete_judges_markers_before_the_row_lock_pg(
     assert!(traced.is_err_and(|error| error.contains("hosted execution")));
     lock.rollback().await.unwrap();
 
-    // A row judged deletable is deleted only if it still reads as judged under the lock.
     for (index, n) in ["unchanged", "other-owner", "respelled"]
         .into_iter()
         .enumerate()
@@ -1367,7 +1356,6 @@ async fn canonical_identity_foreign_handoff_insufficient_evidence_stays_divergen
     let pool = test_db.migrate().await;
     let channel = "1111111111111111412";
     let live = "claude/discord_0123456789abcdef/mac-book:AgentDesk-claude-current";
-    // Both rows live, one terminal spelled twice, or no live row stay refused.
     for (status, old_host, old_tmux, live_status) in [
         ("idle", "mac-mini", "old", "idle"),
         ("idle", "mac-book", "old", "idle"),
@@ -1529,7 +1517,6 @@ async fn canonical_identity_foreign_handoff_resolver_and_hook_converge_pg() {
                 .unwrap();
             assert_eq!(resolved, live);
         }
-        // Repeated tuple lookups must keep the new owner beside the released shell.
         let again = crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
             &pool,
             None,
@@ -1614,7 +1601,6 @@ async fn canonical_identity_same_host_rename_handoff_converges_and_refuses_reviv
         let converged = actor_pin_session_snapshot(&pool, live).await;
         assert_eq!(converged["identity_kind"], "discord_channel");
 
-        // The old-name tmux coming back must not reclaim the identity from the live row.
         let mut revived = params(old, channel);
         revived.status = "working";
         let error = upsert_hook_session_with_identity_pg(&pool, revived, Some(identity(channel)))
@@ -1687,7 +1673,6 @@ async fn assert_concurrent_identity_promotion(
     .await
     .expect("race pool must admit two simultaneous transactions");
     let mut barrier = control_pool.begin().await.unwrap();
-    // Hold only the identity fence so neither call can hide behind a shared locator.
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
         .bind(crate::db::dispatched_session_canonical_identity::advisory_lock_namespace_for_test())
         .bind(format!("identity:discord_channel:claude:{TOKEN}:{channel}"))
@@ -2263,8 +2248,6 @@ async fn exact_host_end_ignores_stale_turn_metadata_but_keeps_another_dispatch_p
     db.drop().await;
 }
 
-/// A late active hook on a row whose execution was retired and disconnected leaves it ended; a turn
-/// start under a new nonce reopens it, and a row whose execution is pending again takes writes.
 #[cfg(unix)]
 #[tokio::test]
 async fn retired_row_refuses_late_active_hooks_until_a_new_turn_pg() {

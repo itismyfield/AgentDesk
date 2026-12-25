@@ -1,12 +1,3 @@
-//! Cross-process lock for idempotent Discord thread creation.
-//!
-//! Unix uses a protected per-euid directory plus `flock`; after acquiring the
-//! lock it pins the pathname back to the opened device/inode. Windows uses a
-//! kernel named mutex instead of a pathname: the `Global` object name is keyed
-//! by the current token SID, and creation supplies a protected owner-only DACL.
-//! This keeps one namespace for service and interactive processes of the same
-//! account across sessions, without trusting mutable environment variables.
-
 #[cfg(unix)]
 use std::fs;
 #[cfg(unix)]
@@ -31,9 +22,6 @@ impl Drop for ThreadCreateFileLock {
         if let Some(owner) = self.owner.take()
             && let Err(err) = owner.release()
         {
-            // Drop cannot return an error, but a failed release must be
-            // operator-visible: silently continuing would make the next CLI
-            // invocation appear to hang behind a leaked mutex.
             eprintln!("ERROR: release thread-create Windows mutex: {err}");
         }
     }
@@ -41,9 +29,6 @@ impl Drop for ThreadCreateFileLock {
 
 #[cfg(unix)]
 pub(crate) fn lock_root() -> Result<PathBuf, String> {
-    // A fixed OS temp root plus effective UID makes all AgentDesk processes
-    // for one Unix account converge even when TMPDIR or AGENTDESK_ROOT_DIR
-    // differs. /tmp's sticky bit protects the per-UID directory name.
     let system_temp = fs::canonicalize("/tmp")
         .map_err(|err| format!("resolve canonical system temp directory /tmp: {err}"))?;
     Ok(
@@ -139,9 +124,6 @@ fn acquire_unix(lock_name: &str) -> Result<ThreadCreateFileLock, String> {
     file.lock()
         .map_err(|err| format!("lock thread-create key {}: {err}", path.display()))?;
 
-    // The 0700, current-euid-owned parent excludes other Unix principals. Pin
-    // the post-lock pathname to the opened object so a temp cleaner or a race
-    // before flock cannot leave this process locking an unlinked old inode.
     verify_locked_path_identity(&path, &file)?;
     Ok(ThreadCreateFileLock { file })
 }
@@ -345,9 +327,6 @@ pub(crate) mod windows {
             thread::sleep(Duration::from_millis(5));
         }
         if !handle.is_finished() {
-            // Dropping the JoinHandle detaches instead of allowing Drop to
-            // block forever. The release acknowledgement above was already
-            // bounded and is the authoritative ownership result.
             return Err("mutex owner thread did not finish after release acknowledgement".into());
         }
         handle
@@ -369,9 +348,6 @@ pub(crate) mod windows {
 
     struct CurrentUserSid {
         text: String,
-        // GetTokenInformation writes pointer-aligned TOKEN_USER data. A
-        // Vec<u8> only promises byte alignment and would make the cast below
-        // undefined even though common allocators happen to over-align it.
         token_user: Vec<usize>,
     }
 
@@ -456,12 +432,6 @@ pub(crate) mod windows {
     }
 
     fn owner_only_security_descriptor(sid: &str) -> Result<LocalAllocation, String> {
-        // O:<sid> pins ownership. D:P protects inheritance and grants exactly
-        // GenericAll to that SID. The explicit medium mandatory label lets an
-        // elevated service and a normal interactive token of the same SID
-        // converge while excluding low-integrity sandbox processes. A
-        // pre-created object owned by another SID is rejected below even if
-        // its DACL tries to grant this process access.
         let sddl = wide_null(&format!("O:{sid}D:P(A;;GA;;;{sid})S:(ML;;NW;;;ME)"));
         let mut descriptor = ptr::null_mut();
         if unsafe {
@@ -607,9 +577,6 @@ pub(crate) mod windows {
                     return;
                 }
 
-                // Disconnection is also a release request: if guard
-                // construction or an async caller is cancelled, the owner
-                // thread must not retain the mutex indefinitely.
                 let _ = release_requests.recv();
                 let result = release_and_close_on_owner_thread(handle);
                 let _ = release_result_tx.send(result);

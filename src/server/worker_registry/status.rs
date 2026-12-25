@@ -1,5 +1,3 @@
-//! Runtime status, lifecycle counters, and leader-epoch observation.
-
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -46,7 +44,6 @@ pub(crate) fn leader_only_worker_status_json() -> serde_json::Value {
         "worker_local_unexpected_terminal_signal_count": WORKER_LOCAL_UNEXPECTED_TERMINAL_SIGNAL_COUNT.load(Ordering::Acquire),
         "last_worker_local_terminal_signal": last_worker_local_signal,
         "worker_local_recovery": super::super::worker_recovery::recovery_runtime_json(),
-        // Backward-compatible aliases for clients deployed before #4515.
         "worker_local_loop_owned_terminal_signal_count": WORKER_LOCAL_TERMINAL_SIGNAL_COUNT.load(Ordering::Acquire),
         "worker_local_loop_owned_unexpected_terminal_signal_count": WORKER_LOCAL_UNEXPECTED_TERMINAL_SIGNAL_COUNT.load(Ordering::Acquire),
         "last_worker_local_loop_owned_terminal_signal": last_worker_local_signal,

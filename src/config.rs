@@ -9,7 +9,6 @@ pub mod decisions;
 mod runtime_settings;
 pub mod runtime_validation;
 pub use runtime_settings::{ProviderConfig, RuntimeSettingsConfig, default_provider_tui_hosting};
-/// Runtime-validation fixtures for the tests mounted in the root test host.
 #[cfg(any(test, feature = "test-support"))]
 pub use runtime_validation::test_support as runtime_validation_fixtures;
 
@@ -66,13 +65,10 @@ pub use server_surface::{BrowserGuardMode, ServerConfig};
 pub mod workspaces;
 pub use workspaces::{JudgeEval, ProjectsConfig, WorkspaceConfig};
 
-/// The last validated daemon config; absent until boot installs it.
-/// This read never loads a file or installs fallback defaults.
 pub fn snapshot() -> Option<std::sync::Arc<Config>> {
     crate::config_live_reload::current()
 }
 
-/// Boot preparation and standalone CLI keep their existing loader until LIVE is published.
 pub fn runtime_config() -> Config {
     snapshot()
         .map(|config| (*config).clone())
@@ -139,7 +135,6 @@ pub struct Config {
     pub prompt_manifest_retention: PromptManifestRetentionConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tui_o: Option<crate::services::tui_o::shadow::tap::TuiOConfig>,
-    /// Channels run on a Herdr endpoint; restart-required, empty by default.
     #[serde(default, skip_serializing_if = "is_default")]
     pub session_hosts: SessionHostsConfig,
     #[serde(
@@ -156,8 +151,6 @@ pub struct Config {
     pub projects: ProjectsConfig,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub workspaces: BTreeMap<String, WorkspaceConfig>,
-    /// Validated file edits update the snapshot when true (default); false keeps the boot value.
-    /// Failed edits/watchers retain the last value; `reload_classes::FIELDS` lists when fields act.
     #[serde(default = "default_true")]
     pub config_hot_reload: bool,
 }
@@ -300,13 +293,8 @@ intake_routing:
     }
 }
 
-/// A conservative bound that stays within chrono's duration and UTC datetime
-/// ranges while remaining far above any operational sweep TTL.
 pub const MAX_INTAKE_SWEEP_CUTOFF_SECS: u64 = i64::MAX as u64 / 1_000_000_000;
-/// Gives startup recovery and session restoration two minutes before the first
-/// intake-delivery sweep. This matches the sibling session-GC startup delay.
 pub const INTAKE_DELIVERY_SWEEP_INITIAL_DELAY_SECS: u64 = 120;
-/// Bounds each intake-delivery settlement transaction's PostgreSQL lock wait.
 pub const INTAKE_DELIVERY_SWEEP_LOCK_TIMEOUT_SECS: u64 = 3;
 
 #[cfg(test)]
@@ -337,7 +325,6 @@ mod runtime_hook_registry_config_tests {
         assert_eq!(reparsed.providers, parsed.providers);
     }
 
-    // Deployed YAML may still carry retired keys at several levels.
     #[test]
     fn retired_voice_keys_load_on_parse() {
         let dir = tempfile::tempdir().unwrap();
@@ -389,9 +376,6 @@ mod runtime_hook_registry_config_tests {
     }
 }
 
-/// Compile-time defaults loaded from the project-root `defaults.json`.
-/// This is the single source of truth for port/host values shared across
-/// Rust, Vite, and shell scripts.
 mod compiled_defaults {
     use serde::Deserialize;
 
@@ -423,28 +407,20 @@ fn default_cluster_heartbeat_interval_secs() -> u64 {
 pub fn default_cluster_lease_ttl_secs() -> u64 {
     30
 }
-/// #4351. Covers `deploy-release.sh` restarting the local node then SSH-deploying
-/// a peer; a dead preferred node only delays the gateway by this much.
 fn default_gateway_yield_grace_secs() -> u64 {
     90
 }
 
-/// Build a localhost API URL: `http://{loopback}:{port}{path}`.
-/// Use this for all self-referencing HTTP calls instead of hardcoding 127.0.0.1.
 pub fn local_api_url(port: u16, path: &str) -> String {
     format!("http://{}:{}{}", ServerConfig::loopback(), port, path)
 }
 
-/// Returns the loopback address from defaults (e.g. "127.0.0.1").
 pub fn loopback() -> String {
     ServerConfig::loopback()
 }
 
 mod runtime_root_guard;
 
-/// Canonical runtime root; tests default to a process-local temporary directory.
-/// All code that needs the AgentDesk root directory MUST call this function
-/// instead of reimplementing the resolution logic.
 pub fn runtime_root() -> Option<std::path::PathBuf> {
     runtime_root_guard::resolve(dirs::home_dir)
 }
@@ -479,13 +455,8 @@ mod routine_config_unit_tests {
 
     #[test]
     fn stale_paused_knobs_default_to_disabled_alert_preserving_prior_behavior() {
-        // Omitting the new field must leave the stale-paused alert disabled (0)
-        // so the tick loop never enters the block — i.e. existing deployments
-        // behave exactly as before (#3564).
         let config: RoutinesConfig = serde_json::from_str("{}").expect("empty routines config");
         assert_eq!(config.stale_paused_alert_secs, 0);
-        // The dedupe TTL still defaults to a non-spammy once-per-day window so
-        // that, once the alert is enabled, it cannot flood the channel.
         assert_eq!(config.stale_paused_alert_ttl_secs, 24 * 60 * 60);
         assert_eq!(config, RoutinesConfig::default());
     }
@@ -494,17 +465,11 @@ mod routine_config_unit_tests {
     fn database_foreground_reserve_default_is_consistent_across_paths() {
         use super::database_values::default_database_foreground_reserve;
 
-        // #3651: the `Config::default()` path (used when no config file exists)
-        // and the serde-deserialization path (used for an on-disk config) must
-        // agree on the foreground reserve. A derived `Default` would give 0 here
-        // and silently disable the backpressure in the no-config-file path.
         assert_eq!(DatabaseConfig::default().foreground_reserve, 6);
         assert_eq!(default_database_foreground_reserve(), 6);
 
         let from_empty: DatabaseConfig = serde_json::from_str("{}").expect("empty database config");
         assert_eq!(from_empty.foreground_reserve, 6);
-        // The hand-written Default must match a fully-defaulted deserialization
-        // for every field, not just the reserve.
         assert_eq!(from_empty, DatabaseConfig::default());
     }
 }
@@ -778,8 +743,6 @@ mod secret_bearing_config_file_tests {
     }
 }
 
-/// Load config gracefully from [`resolved_config_path`]; invalid or missing files use the
-/// live snapshot or defaults.
 pub fn load_graceful() -> Config {
     let path = resolved_config_path();
     let path_display = path.display().to_string();

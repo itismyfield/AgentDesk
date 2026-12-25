@@ -186,7 +186,6 @@ pub fn subscribe_hook_events() -> broadcast::Receiver<HookEvent> {
     HOOK_SERVER_STATE.subscribe()
 }
 
-/// Publishes `event` to the live hook subscribers as the receiver would.
 #[cfg(any(test, feature = "test-support"))]
 pub fn publish_hook_event_for_tests(event: HookEvent) {
     let _ = HOOK_SERVER_STATE.event_tx.send(event);
@@ -338,7 +337,6 @@ async fn receive_hook(
     }
     let command_session_id = query.session_id.as_deref().and_then(non_empty_string);
     let observed_payload_session_id = payload_session_id(&payload);
-    // Persist-before-ACK: nothing below may run for a hook whose binding evidence is not durable.
     let ingress = observation_ingress::observe_binding_hook(
         &provider,
         &event,
@@ -382,17 +380,12 @@ async fn receive_hook(
             return finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
         }
     }
-    // The sender stopped waiting: a late reply or wake-up would reach the next turn instead.
     if relay_receipts::reply_window_closed(&headers, Utc::now()) {
         tracing::info!(provider, event, ?ingress, "late hook observed detached");
         let body = json!({ "ok": true, "provider": provider, "event": event, "detached": true,
             "binding_observation": format!("{ingress:?}") });
         return finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
     }
-    // Keep the launch-time query UUID as the hook wait/routing identity while
-    // it is registered; replacing it would strand callers already waiting on
-    // that stable key. After restart or a partial artifact cutover, fall back
-    // to the registered payload UUID so stale settings cannot strand events.
     let command_is_registered = command_session_id.as_deref().is_some_and(|session_id| {
         crate::services::tui_prompt_dedupe::provider_session_is_registered(&provider, session_id)
     });
@@ -599,43 +592,11 @@ fn finish_hook_receipt(
     (status, Json(body))
 }
 
-/// Returns `true` when the JSON payload carries no event-specific information
-/// beyond the identifier fields already encoded in the receive URL.
-///
-/// The provider TUI hooks (Claude UserPromptSubmit, Codex completion echo,
-/// etc.) frequently fire with a body that only re-states `session_id` /
-/// `sessionId` / `provider` / `event` / empty arrays. The receive_hook path
-/// already extracts session_id from the query string, so these copies add
-/// pure noise to the broadcast bus and (downstream) to any persisted
-/// telemetry.
-///
-/// Definition of "noise":
-/// * Empty JSON object `{}` or `null`.
-/// * Array (any size — the issue specifically calls out empty `attachments`
-///   arrays as bloat).
-/// * Object whose every value is one of:
-///     - Null
-///     - Empty string after trim
-///     - Empty array
-///     - Empty object
-///     - A copy of `session_id`, `sessionId`, `provider`, `event`,
-///       `event_name`, `kind`, `type` (identifier echoes — already routed)
-///
-/// Anything that contains a non-empty primitive field, a non-empty nested
-/// object, or a non-empty array of non-identifier items is kept.
 pub(crate) fn is_informational_empty_payload(payload: &Value) -> bool {
     match payload {
         Value::Null => true,
         Value::Object(map) if map.is_empty() => true,
-        Value::Array(_) => {
-            // Top-level arrays are uncommon for TUI hooks; treat as noise
-            // because the relay CLI already converts empty stdin to `{}`,
-            // so a top-level array can only come from the rare provider
-            // that intentionally sends a list. Even then, an empty list
-            // adds no broadcast value. A non-empty list with structured
-            // entries is rare; if it appears in production we'll revisit.
-            payload.as_array().is_some_and(Vec::is_empty)
-        }
+        Value::Array(_) => payload.as_array().is_some_and(Vec::is_empty),
         Value::Object(map) => map.iter().all(|(key, value)| is_noise_field(key, value)),
         _ => false,
     }
@@ -707,11 +668,6 @@ pub(crate) mod tests {
     use axum::http::{Method, Request};
     use tower::ServiceExt;
 
-    /// Issue #2665: a non-Stop hook with an informationally-empty body must
-    /// NOT be published on the broadcast bus. The HTTP response stays 202 so
-    /// the relay CLI cannot observe the drop (fire-and-forget contract). We
-    /// use a short receive timeout because the broadcast channel has no
-    /// natural sentinel — silence is the success signal.
     #[tokio::test]
     async fn receiver_drops_empty_payload_for_non_stop_event() {
         for (uri, payload, expected, stop_session) in [
@@ -760,8 +716,6 @@ pub(crate) mod tests {
             }
         }
     }
-
-    // -------- #2665 empty-payload filter --------
 
     #[test]
     fn published_endpoint_remains_stable_until_replaced_guard_drops() {

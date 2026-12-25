@@ -1,5 +1,3 @@
-//! The live reader and terminal replay's timestamp record boundary.
-
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::sync::Arc;
@@ -20,8 +18,6 @@ pub(super) fn eligible(line: &str, submitted_at: &chrono::DateTime<chrono::Utc>)
     chrono::DateTime::parse_from_rfc3339(stamp).is_ok_and(|stamp| stamp >= *submitted_at)
 }
 
-/// No offset is committed until a whole stamped record exists; metadata and a growing record
-/// retain their raw byte positions while the file catches up with the submitted input.
 pub(super) fn wait(
     transcript: &str,
     fallback: u64,

@@ -46,7 +46,6 @@ pub fn manual_compaction() -> Vec<Value> {
         .collect()
 }
 
-/// A synthetic idle compaction: boundary, summary and re-attachments, then `tail`.
 pub fn compacted_tail() -> Vec<Value> {
     let mut records = vec![
         json!({"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}}),
@@ -67,8 +66,6 @@ pub fn compacted_tail() -> Vec<Value> {
     records
 }
 
-/// Record kinds and line lengths measured from a real idle compaction after a relay Stop, from the
-/// completed reply on; every body here is synthetic filler.
 const MEASURED: &str = "reply:3942 stop:855 system/stop_hook_summary:1083 system/turn_duration:471
     last-prompt:279 ai-title:115 mode:82 permission-mode:114 repl-mode:87 session-owner:186
     atis-latch:82 derived-from:184 data-flow-records:263 system/compact_boundary:1526
@@ -78,7 +75,6 @@ const MEASURED: &str = "reply:3942 stop:855 system/stop_hook_summary:1083 system
     start:917 system/informational:658 last-prompt:279 ai-title:115 mode:82 permission-mode:114
     repl-mode:87 session-owner:186 atis-latch:82 data-flow-records:192 cost-state:864";
 
-/// `MEASURED` as records of `native`, each padded to its measured length.
 pub fn measured_compaction_tail(native: &str) -> Vec<Value> {
     let quiet = r#"{"suppressOutput":true}"#;
     let hook = |event: &str, name: &str, id: &str| {
@@ -192,14 +188,12 @@ fn a_compaction_hides_the_terminal_beneath_it_until_its_notice_closes_it() {
     let (mut closed, torn) = (false, tempfile::NamedTempFile::new().unwrap());
     for record in compacted_tail() {
         if records.len() > 2 && !closed {
-            // The next record half-written after the boundary is the compaction still running.
             let text: String = records.iter().map(|record| format!("{record}\n")).collect();
             std::fs::write(torn.path(), text + &record.to_string()[..4]).unwrap();
             let state = observe_claude_jsonl_turn_state(torn.path());
             assert_ne!(state, TuiTurnState::Idle, "torn after {}", records.len());
         }
         closed |= record["subtype"] == "informational";
-        // A session-state block would end the walk before the compaction; leave it out.
         if record["type"] != "permission-mode" {
             records.push(record);
         }
@@ -213,7 +207,6 @@ fn a_compaction_hides_the_terminal_beneath_it_until_its_notice_closes_it() {
     }
 }
 
-/// `compacted_tail` with `extra` inside its bracket, right after the summary.
 fn bracketed(extra: Value) -> Vec<Value> {
     let mut records = [vec![end_turn()], compacted_tail()].concat();
     records.insert(3, extra);

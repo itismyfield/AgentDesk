@@ -1,5 +1,3 @@
-//! Versioned, secret-free registry state; decoding never consults current agent registrations.
-
 use serde::{Deserialize, Serialize};
 
 use super::{BootSessionHosts, SessionHostsConfig, configured_assignments};
@@ -20,7 +18,6 @@ impl Projection {
         for endpoint in hosts.herdr.endpoints.values_mut() {
             endpoint.execution_node = endpoint.execution_node.trim().to_owned();
         }
-        // Approvals store resolved assignments independently of the current roster.
         hosts.herdr.default_endpoint = None;
         for (host, section) in [
             (HostKind::HerdrCore, &mut hosts.herdr_core),

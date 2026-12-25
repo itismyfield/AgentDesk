@@ -1,5 +1,3 @@
-//! Runtime-scoped metadata for tmux producers, independent of session-name parsing.
-
 use crate::domain::session_identity::managed::ManagedIdentity;
 use sha2::{Digest, Sha256};
 

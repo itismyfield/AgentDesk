@@ -1,5 +1,3 @@
-//! Seed of the shared base crate, built from the files in place.
-//! The parent re-exports each module, so `crate::domain::…` and `crate::utils::…` paths keep resolving.
 #![deny(clippy::drop_non_drop)]
 #![deny(clippy::await_holding_lock)]
 #![deny(clippy::mistyped_literal_suffixes)]
