@@ -70,13 +70,13 @@ pub fn configure_onboarding_core(config: &mut Config, provider: &str) -> Option<
         return Some(());
     }
     let (kind, socket_path) = crate::services::session_host::registry::onboarding_core()?;
-    let node = config
-        .cluster
-        .instance_id
-        .clone()
-        .or_else(|| std::env::var("AGENTDESK_INSTANCE_ID").ok())
-        .map(|id| id.trim().to_owned())
-        .filter(|id| !id.is_empty())
+    let env = std::env::var("AGENTDESK_INSTANCE_ID").ok();
+    let node = [config.cluster.instance_id.as_deref(), env.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|id| !id.is_empty())
+        .map(str::to_owned)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let core = config.session_hosts.core_mut(kind)?;
     let key = core

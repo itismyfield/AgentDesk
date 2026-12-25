@@ -2180,8 +2180,8 @@ mod role_map_retirement_tests {
             assert_eq!(endpoint.host, host);
             assert_eq!(endpoint.socket_path, socket);
             assert_eq!(
-                session_hosts::local_node(),
-                Some(endpoint.execution_node.clone())
+                session_hosts::local_node().unwrap(),
+                endpoint.execution_node
             );
             endpoint
         };
@@ -2234,10 +2234,8 @@ mod role_map_retirement_tests {
         let no_hc = root.path().join("not-installed.sock");
         let _no_hc = root.set_value("HC_SOCKET", no_hc.to_str().unwrap());
         let reopened = read(&cli(&cli_dir, true));
-        assert_eq!(
-            reopened.session_hosts.herdr_core,
-            saved.session_hosts.herdr_core
-        );
+        let core = &reopened.session_hosts.herdr_core;
+        assert_eq!(core, &saved.session_hosts.herdr_core);
         assert_eq!(reopened.runtime.herdr_turn_enabled, Some(false));
         assert_eq!(reopened.cluster.instance_id, saved.cluster.instance_id);
         assert_eq!(check(&reopened, cli_id, HostKind::HerdrCore, &hc), old);
