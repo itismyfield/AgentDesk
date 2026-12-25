@@ -36,6 +36,11 @@ def load_assertions(bots):
     finally:module.OUR_BOT_ID, module.PROVIDER_BOT_IDS = previous
 
 
+def reply_prompt(marker, instance_id=None):
+    dispatch = f'DISPATCH:{instance_id}\n' if instance_id else ''
+    return f'{dispatch}Do not use any tools. Reply directly in this chat with only this exact text: {marker}'
+
+
 def observation_seconds(manifest, provider='claude', *, lifecycle=False):
     if lifecycle and provider in ('claude', 'codex'):
         return MAX_OBSERVE_SECONDS
@@ -267,7 +272,7 @@ def run_agy(admitted, deadline, client_factory, summary):
     marker = "ADK_ACP_" + guid
     after = scenario.snowflake_at(time.time())
     summary.update(status="UNEVALUABLE(completion)", transmission_attempts=1, transmissions=None)
-    reply = scenario.deliver(base, "antigravity", f"Reply with exactly: {marker}", author, guid, deadline)
+    reply = scenario.deliver(base, "antigravity", reply_prompt(marker), author, guid, deadline)
     message = snowflake(scenario.turn_message(reply, channel))
     summary.update(message_id=message, transmissions=1)
     return observe_agy(manifest, deadline, client, summary, message, marker, after)
@@ -338,7 +343,7 @@ def run_home_phase(admitted, deadline, client_factory, summary, phase):
                 st = os.fstat(log.fileno())
             save(phase + "-claim", {"pid":run["pid"]}, strict=True)
             summary.update(transmission_attempts=1, transmissions=None)
-            message = client.send_command(channel, "Reply with exactly: " + marker)
+            message = client.send_command(channel, reply_prompt(marker))
             save(name, {"pid":run["pid"], "message":message, "marker":marker, "after":after,
                         "log":[st.st_dev, st.st_ino, st.st_size]})
             summary["transmissions"] = 1
@@ -370,7 +375,7 @@ def run_home_phase(admitted, deadline, client_factory, summary, phase):
                      if f"intake_stage: intake_stage msg_id={message} stage=auth " in line
                      and " result=allowed_automation" in line), None)
         if (auth is None or post["pid"] != run["pid"] or len(rows) != 1 or rows[0].get("id") != message
-                or rows[0].get("channel_id") != channel or rows[0].get("content") != "Reply with exactly: " + marker
+                or rows[0].get("channel_id") != channel or rows[0].get("content") != reply_prompt(marker)
                 or rows[0].get("webhook_id") is not None
                 or rows[0].get("author",{}).get("id") != command or rows[0]["author"].get("bot") is not True
                 or turn_state(manifest, int(message)) is not None
@@ -507,7 +512,7 @@ def finish_thread_lifecycle(summary, client, assertions, manifest, provider, tar
             prompt = '!' + name
         else:
             marker = 'ADK_INSTANCE_' + uuid.uuid4().hex
-            prompt = f"DISPATCH:{manifest['instance_id']}\nReply with exactly: {marker}"
+            prompt = reply_prompt(marker, manifest['instance_id'])
             step['api_session_key'] = None
             if name == 'followup_turn':
                 step['same_session'] = None
@@ -626,14 +631,14 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
                 target = client.create_thread(parent)
                 summary.update(thread_id=target, transmissions=1)
             marker = 'ADK_INSTANCE_'+uuid.uuid4().hex
-            prompt = f'Reply with exactly: {marker}'
+            prompt = reply_prompt(marker, instance_id)
             if busy_wake:
-                prompt = f'Post {marker} as a progress update, then run a 20 second timer with a tool before finishing.'
+                prompt = f'DISPATCH:{instance_id}\nPost {marker} as a progress update, then run a 20 second timer with a tool before finishing.'
                 second = 'ADK_WAKE_'+uuid.uuid4().hex
             offset = log.seek(0, os.SEEK_END) if log else log_end(manifest)
             start = datetime.now(timezone.utc)
             summary['transmission_attempts'] += 1
-            message = client.send_prompt(target, f'DISPATCH:{instance_id}\n{prompt}')
+            message = client.send_prompt(target, prompt)
             summary.update(message_id=message, transmissions=summary['transmission_attempts'])
             if first is not None:
                 first['in'] = message
