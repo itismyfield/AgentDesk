@@ -4,6 +4,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::domain::tool_summary::code_mode::viewed_images;
 use crate::services::discord::outbound::image_format::{self, Rejected};
 use crate::services::tui_o::shadow::ShadowProvider;
 
@@ -71,6 +72,40 @@ pub(crate) fn extract(provider: ShadowProvider, record: &Value) -> Vec<ToolImage
             })
     });
     images.collect()
+}
+
+pub(crate) fn opened_paths(provider: ShadowProvider, record: &Value) -> Vec<(&str, Vec<String>)> {
+    let path = |input: &Value, field| str_at(input, field).map(str::to_owned);
+    match provider {
+        ShadowProvider::Claude => {
+            let items = record.pointer("/message/content").and_then(Value::as_array);
+            let calls = items.into_iter().flatten().filter(|item| {
+                str_at(item, "type") == Some("tool_use") && str_at(item, "name") == Some("Read")
+            });
+            calls
+                .filter_map(|call| {
+                    let path = path(call.get("input")?, "file_path")?;
+                    Some((str_at(call, "id")?, vec![path]))
+                })
+                .collect()
+        }
+        ShadowProvider::Codex => {
+            let call = record.get("payload").unwrap_or(&Value::Null);
+            let paths = match (str_at(call, "type"), str_at(call, "name")) {
+                (Some("function_call"), Some("view_image")) => str_at(call, "arguments")
+                    .and_then(|input| path(&serde_json::from_str::<Value>(input).ok()?, "path"))
+                    .into_iter()
+                    .collect(),
+                (Some("custom_tool_call"), Some("exec")) => {
+                    str_at(call, "input").map_or_else(Vec::new, viewed_images)
+                }
+                _ => return Vec::new(),
+            };
+            let id = str_at(call, "call_id");
+            id.map(|id| (id, paths)).into_iter().collect()
+        }
+        ShadowProvider::Antigravity => Vec::new(),
+    }
 }
 
 fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
