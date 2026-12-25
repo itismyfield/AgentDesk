@@ -54,22 +54,10 @@ fn effective_model_display(
     display_model_value(effective_model)
 }
 
-pub(super) fn has_pending_model_change(
-    pending_model: Option<&str>,
-    override_model: Option<&str>,
-) -> bool {
-    match pending_model {
-        None => false,
-        Some(value) if is_default_picker_value(value) => override_model.is_some(),
-        Some(pending) => {
-            !override_model.is_some_and(|current| current.eq_ignore_ascii_case(pending))
-        }
-    }
-}
-
 fn build_model_picker_runtime_status(
     pending_model: Option<&str>,
     override_model: Option<&str>,
+    replaces_own_effort: bool,
     notice: Option<&str>,
 ) -> String {
     if let Some(notice) = notice {
@@ -84,7 +72,11 @@ fn build_model_picker_runtime_status(
         Some(value)
             if override_model.is_some_and(|current| current.eq_ignore_ascii_case(value)) =>
         {
-            "현재 오버라이드 유지".to_string()
+            if replaces_own_effort {
+                "저장하면 저장된 effort를 지우고 모델 이름의 등급을 씁니다".to_string()
+            } else {
+                "현재 오버라이드 유지".to_string()
+            }
         }
         Some(value) => format!("`{}` 저장 대기", display_model_value(value)),
         None if override_model.is_some() => "채널 오버라이드 적용 중".to_string(),
@@ -98,6 +90,7 @@ pub(super) fn build_model_picker_summary_lines(
     effective_source: &str,
     pending_model: Option<&str>,
     override_model: Option<&str>,
+    replaces_own_effort: bool,
     notice: Option<&str>,
 ) -> [String; 3] {
     [
@@ -108,7 +101,12 @@ pub(super) fn build_model_picker_summary_lines(
         ),
         format!(
             "현재 작업 상태 : {}",
-            build_model_picker_runtime_status(pending_model, override_model, notice)
+            build_model_picker_runtime_status(
+                pending_model,
+                override_model,
+                replaces_own_effort,
+                notice
+            )
         ),
     ]
 }

@@ -80,6 +80,9 @@ fn build_slash_help_messages(
     lines.extend(provider_limits(provider).map(str::to_string));
     lines.extend([String::new(), "**Slash Commands**".to_string()]);
     for command in commands {
+        if command.name == "terminal" && !provider.supports_tui_hosting() {
+            continue;
+        }
         let path = format!("/{}", command.name);
         let mut line = slash_help_line(&path, command.description.as_deref());
         if let Some(scope) = session_command_scope(&command.name) {
