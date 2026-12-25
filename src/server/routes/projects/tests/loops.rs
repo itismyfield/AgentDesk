@@ -233,30 +233,36 @@ async fn a_global_stop_plans_no_run_and_calls_no_tool_until_resume_pg() {
 }
 
 #[tokio::test]
-async fn a_global_stop_does_not_reprompt_a_cancelled_project_turn_on_resume_pg() {
+async fn a_cancelled_project_turn_is_asked_once_for_its_result_and_only_after_resume_pg() {
     let mut world = World::open().await;
     let server = world.serve(SOON);
     world.project("code", thread()).await;
-    world.add("code", "fix", "초안").await;
-    let turn = world.turn().await;
-    world
-        .until(&turn.run(), "run", |run| run["state"] == "started")
-        .await;
-    global_stop::stop(&world.site.pool, None).await.unwrap();
-    world
-        .finish_turn(&turn, crate::db::turns::TerminalOutcome::Cancelled)
-        .await;
-    global_stop::resume(&world.site.pool).await.unwrap();
-    let decided = |run: &Value| {
-        run["outcome"].is_string()
-            || run["evidence"]["turn_id"]
-                .as_str()
-                .is_some_and(|id| id != turn.origin)
-    };
-    let run = world.until(&turn.run(), "run", decided).await;
-    assert_eq!(run["outcome"], "stopped", "{run}");
-    assert_eq!(world.trace("code", "fix", "failed").await, ["make stopped"]);
-    assert!(world.quiet());
+    for (id, stopped) in [("quota", false), ("stopped", true)] {
+        world.add("code", id, "초안").await;
+        let turn = world.turn().await;
+        let started = |run: &Value| run["state"] == "started";
+        world.until(&turn.run(), "run", started).await;
+        if stopped {
+            global_stop::stop(&world.site.pool, None).await.unwrap();
+        }
+        world
+            .finish_turn(&turn, crate::db::turns::TerminalOutcome::Cancelled)
+            .await;
+        if stopped {
+            assert!(world.quiet());
+            global_stop::resume(&world.site.pool).await.unwrap();
+        }
+        let decided = |run: &Value| run["outcome"].is_string() || run["evidence"]["asked"] == true;
+        let run = world.until(&turn.run(), "run", decided).await;
+        assert!(run["outcome"].is_null(), "{run}");
+        let asked = world.turn().await;
+        assert_eq!(asked.channel, turn.channel);
+        assert_ne!(asked.origin, turn.origin);
+        assert!(asked.prompt.starts_with("결과를 받지 못했습니다"));
+        world.write(&asked).await;
+        assert_eq!(world.steps("code", id).await, PASSED);
+        assert!(world.quiet());
+    }
     world.close(server).await;
 }
 
