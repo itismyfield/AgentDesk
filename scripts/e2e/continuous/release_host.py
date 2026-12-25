@@ -120,11 +120,12 @@ def agy_tick(config_path, config, now):
         return {"status": "DEFERRED_DEPLOY"}
     settings = agy_driver.settings(config_path, config, channel_id)
     channel_lock.private_dir(settings["state_dir"])
-    supervised = (read_json(state / "status.json", {}).get("heartbeat_at") or 0) >= now
+    previous = read_json(state / "status.json", {}).get("heartbeat_at") or 0
+    supervised = previous >= now
     with publication.keepalive(state, config, None) if supervised else contextlib.nullcontext():
         result = runner.tick(config_path, now, overrides={**config, **settings})
     if supervised:
-        publication.heartbeat(state, config, max(now, time.time()) if result.get("run_id") else now)
+        publication.heartbeat(state, config, max(previous, time.time()) if result.get("run_id") else previous)
     return result
 
 
