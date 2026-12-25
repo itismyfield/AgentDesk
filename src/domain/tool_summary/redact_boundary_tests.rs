@@ -138,3 +138,31 @@ fn secrets_with_slashes_stay_masked() {
         );
     }
 }
+
+#[test]
+fn read_paths_are_masked_before_separators_are_normalized() {
+    for (path, expected) in [
+        (
+            concat!(r"/tmp/line\nsk-", "ant-fixture0001abc"),
+            r"…/line/n\*\*\*",
+        ),
+        (
+            concat!(r"/tmp/color\u001b[31msk-", "ant-fixture0001abc"),
+            r"…/color/u001b\[31m\*\*\*",
+        ),
+        (
+            concat!(r"/tmp/line\nBearer ", "fixture0001abc"),
+            r"…/line/nBearer \*\*\*",
+        ),
+        (
+            r"C:\risk-assessment\task-notification",
+            "…/risk-assessment/task-notification",
+        ),
+    ] {
+        let input = serde_json::json!({"file_path":path}).to_string();
+        assert_eq!(
+            super::safe_tool_summary("Read", &input, None).as_deref(),
+            Some(expected)
+        );
+    }
+}

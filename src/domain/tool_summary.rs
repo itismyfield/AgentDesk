@@ -799,17 +799,20 @@ fn path_summary(raw: &str, cwd: Option<&str>, show: fn(&str) -> Option<String>) 
     if raw.is_empty() || raw.contains(['\n', '\r', '\0', '%']) {
         return None;
     }
-    let path = normalized(raw);
-    let absolute = path.starts_with('/') || path.as_bytes().get(1) == Some(&b':');
-    let cwd = cwd.map(normalized);
-    let resolved = if !absolute {
-        cwd.as_ref()
-            .map(|cwd| normalized(&format!("{cwd}/{path}")))
-            .unwrap_or_else(|| path.clone())
-    } else {
-        path.clone()
+    let masked = |path: &str| {
+        let masked = redact_token_prefixes(path);
+        let masked = crate::domain::tool_text::redact_sensitive_for_placeholder(&masked);
+        normalized(&crate::utils::redact::redact_known_secrets(&masked))
     };
-    if private_path(raw) || private_path(&resolved) {
+    let path = masked(raw);
+    let absolute = path.starts_with('/') || path.as_bytes().get(1) == Some(&b':');
+    let private_base = !absolute && cwd.is_some_and(private_path);
+    let cwd = cwd.map(masked);
+    let resolved = match &cwd {
+        Some(cwd) if !absolute => normalized(&format!("{cwd}/{path}")),
+        _ => path.clone(),
+    };
+    if private_path(raw) || private_base {
         return Some("[비공개 파일]".into());
     }
     let relative = cwd.as_ref().and_then(|cwd| {
