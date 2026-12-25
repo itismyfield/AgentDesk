@@ -116,14 +116,12 @@ async fn learned_remote_owner(deps: &IntakeDeps<'_>, provider: &str, channel: u6
     let (Some(pool), Some(local)) = (deps.shared.pg_pool.as_ref(), snapshot.configured_id()) else {
         return false;
     };
-    let read = execution::read_observation(pool, provider, channel, local, || Ok(false));
-    match tokio::time::timeout(std::time::Duration::from_secs(3), read).await {
-        Ok(Err(error)) if error.remote_owner.is_some() => {
-            snapshot.suspend_execution_observation(channel, error);
-            true
-        }
-        _ => false,
-    }
+    let read = execution::read_observation(pool, provider, channel, local, || Ok(false)).await;
+    let Some(error) = read.err().filter(|error| error.remote_owner.is_some()) else {
+        return false;
+    };
+    snapshot.suspend_execution_observation(channel, error);
+    true
 }
 
 fn leave_unread(remote: intake_route::RemoteWriter) -> IntakeAdmission {
