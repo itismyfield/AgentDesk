@@ -2294,7 +2294,7 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
                 assistant_message: "",
                 events: &events,
                 duration_ms: None,
-                turn_started_at_millis: None,
+                turn_started_at_millis: Some(1_704_067_200_000),
             },
             &[],
             true,
