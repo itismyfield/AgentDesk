@@ -1133,42 +1133,90 @@ fn a_codex_first_turn_exit_keeps_its_session_for_the_next_message_pg() {
     assert_eq!(herdr.saved_session(), Some(session));
 }
 
+impl Herdr {
+    fn clear_snapshot(
+        &self,
+        nonce: &str,
+    ) -> crate::db::dispatched_sessions::rotation_selector::SelectorSnapshot {
+        use crate::db::dispatched_sessions::rotation_selector::capture_selector_pg;
+        self.rt.block_on(async {
+            let HostedLookup::Found(row) = load(&self.pool, &self.owner).await else {
+                panic!("canonical row");
+            };
+            capture_selector_pg(
+                &self.pool,
+                row.session_id(),
+                "claude",
+                &self.owner.discord_token_hash,
+                CHANNEL,
+                Some((nonce, None)),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        })
+    }
+
+    fn select(&self, session: &str) {
+        self.rt.block_on(async {
+            sqlx::query(
+                "UPDATE sessions SET claude_session_id = $2, raw_provider_session_id = $2
+                 WHERE channel_id = $1",
+            )
+            .bind(CHANNEL)
+            .bind(session)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        });
+    }
+}
+
 #[test]
-fn a_clear_captured_before_the_launch_bound_still_clears_its_session_pg() {
-    use crate::db::dispatched_sessions::rotation_selector::{
-        SelectorClear, capture_selector_pg, clear_selector_pg,
-    };
+fn a_clear_captured_before_the_launch_bound_clears_only_its_own_session_pg() {
+    use crate::db::dispatched_sessions::rotation_selector::{SelectorClear, clear_selector_pg};
     let herdr = &mut Herdr::new("clear-across-bind");
     let session = uuid();
     let nonce = herdr.launch(&session);
-    let snapshot = herdr.rt.block_on(async {
-        let HostedLookup::Found(row) = load(&herdr.pool, &herdr.owner).await else {
-            panic!("canonical row");
-        };
-        capture_selector_pg(
-            &herdr.pool,
-            row.session_id(),
-            "claude",
-            &herdr.owner.discord_token_hash,
-            CHANNEL,
-            Some((&nonce, None)),
-        )
-        .await
-        .unwrap()
-        .unwrap()
-    });
+    let snapshot = herdr.clear_snapshot(&nonce);
     herdr.ingress.transcript(&session);
     let reader = herdr.pane(&nonce, |_| {});
     assert!(matches!(
         herdr.launched(&nonce, &session, &reader),
         HerdrSourceAttach::Published { bound: true, .. }
     ));
+    let other = uuid();
+    herdr.select(&other);
+    let clear = || {
+        herdr.rt.block_on(clear_selector_pg(
+            &herdr.pool,
+            &snapshot,
+            uuid::Uuid::new_v4(),
+        ))
+    };
+    assert_eq!(clear(), Ok(SelectorClear::Changed));
+    assert_eq!(herdr.saved_session(), Some(other));
+    herdr.select(&session);
+    assert_eq!(clear(), Ok(SelectorClear::Cleared));
+    assert_eq!(herdr.saved_session(), None);
+}
+
+#[test]
+fn a_launch_bound_after_its_clear_never_brings_the_session_back_pg() {
+    use crate::db::dispatched_sessions::rotation_selector::{SelectorClear, clear_selector_pg};
+    let herdr = &mut Herdr::new("clear-before-bind");
+    let session = uuid();
+    let nonce = herdr.launch(&session);
+    let snapshot = herdr.clear_snapshot(&nonce);
     let cleared = herdr.rt.block_on(clear_selector_pg(
         &herdr.pool,
         &snapshot,
         uuid::Uuid::new_v4(),
     ));
     assert_eq!(cleared, Ok(SelectorClear::Cleared));
+    herdr.ingress.transcript(&session);
+    let reader = herdr.pane(&nonce, |_| {});
+    herdr.launched(&nonce, &session, &reader);
     assert_eq!(herdr.saved_session(), None);
 }
 
