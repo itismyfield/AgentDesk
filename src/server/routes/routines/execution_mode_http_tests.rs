@@ -1230,6 +1230,89 @@ mod placement {
     }
 
     #[tokio::test]
+    async fn scheduled_slot_waits_for_its_reconciled_owner_before_claim_pg() {
+        use std::sync::atomic::Ordering;
+
+        let _live = crate::config_live_reload::test_live_guard(
+            crate::config::test_env_lock::acquire_shared_test_env_lock(),
+        );
+        let f = Fixture::new("8484051").await;
+        let config = serde_json::from_value(json!({
+            "server": {},
+            "cluster": {"enabled": true, "instance_id": "mac-b", "gateway_preferred_instance_id": "mac-b"}
+        })).unwrap();
+        crate::config_live_reload::install(config);
+        sqlx::query("UPDATE worker_nodes SET process_id=$1, last_heartbeat_at=NOW(), effective_role=CASE WHEN instance_id='mac-b' THEN 'hub' ELSE 'worker' END")
+            .bind(i64::from(std::process::id())).execute(&f.pool).await.unwrap();
+        sqlx::raw_sql("UPDATE agents SET discord_channel_cc=discord_channel_id, default_execution_node_id=NULL WHERE id='custody-agent';
+             INSERT INTO agents (id, name, provider, discord_channel_cc) VALUES ('ready-agent', 'ready', 'claude', '8484052')")
+            .execute(&f.pool).await.unwrap();
+        let registry = HealthRegistry::new();
+        register_inject_runtime(&registry, &[8484052], None).await;
+        let owner = register_inject_runtime(&registry, &[8484051], None).await;
+        let gateway =
+            crate::services::discord::routine_gateway_for_test(&f.pool, &owner.token_hash).await;
+        let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
+            Arc::new(f.pool.clone()),
+            "Asia/Seoul",
+            1024,
+        );
+        let standalone =
+            crate::services::cluster::node_registry::bootstrap(&Default::default(), None).await;
+        for (id, node) in [
+            ("channel", standalone),
+            ("thread", ClusterRuntime::test_node("mac-b", true)),
+        ] {
+            let insert = async |routine: &str, agent: &str| {
+                sqlx::query("INSERT INTO routines (id, agent_id, name, script_ref, execution_mode, status, next_due_at) VALUES ($1, $2, $1, 'run.js', $3, 'enabled', '2000-01-01')")
+                    .bind(routine).bind(agent).bind(id)
+                    .execute(&f.pool).await.unwrap();
+            };
+            insert(id, "custody-agent").await;
+            let due = store.get_routine(id).await.unwrap().unwrap();
+            let claim = || {
+                store.claim_placed_due_runs(1, |candidate| {
+                    is_local_routine(&store, &node, Some(&registry), candidate)
+                })
+            };
+            for (done, restarting) in [(false, false), (true, true)] {
+                owner.restart.reconcile_done.store(done, Ordering::Release);
+                owner
+                    .restart
+                    .restart_pending
+                    .store(restarting, Ordering::Release);
+                assert!(
+                    claim().await.unwrap().is_empty(),
+                    "{id}: {done}/{restarting}"
+                );
+                assert_eq!(store.get_routine(id).await.unwrap().unwrap(), due);
+                assert!(store.list_runs(id, 2).await.unwrap().is_empty());
+                if !done {
+                    let peer = format!("{id}-peer");
+                    insert(&peer, "ready-agent").await;
+                    let claimed = claim().await.unwrap();
+                    assert_eq!(claimed.len(), 1);
+                    assert_eq!(claimed[0].routine_id, peer);
+                }
+            }
+            owner
+                .restart
+                .restart_pending
+                .store(false, Ordering::Release);
+            let claimed = claim().await.unwrap();
+            assert_eq!(claimed.len(), 1);
+            assert_eq!(claimed[0].routine_id, id);
+            assert!(claim().await.unwrap().is_empty());
+            let runs = store.list_runs(id, 2).await.unwrap();
+            assert_eq!(runs.len(), 1);
+            assert_eq!(runs[0].id, claimed[0].run_id);
+            assert_eq!(runs[0].status, "running");
+        }
+        gateway.unlock().await.unwrap();
+        f.finish().await;
+    }
+
+    #[tokio::test]
     async fn every_node_leaves_a_routine_waiting_off_its_channel_home_pg() {
         let _live = crate::config_live_reload::test_live_guard(
             crate::config::test_env_lock::acquire_shared_test_env_lock(),
