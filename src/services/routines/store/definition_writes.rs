@@ -7,7 +7,7 @@ use super::super::{
 use super::{
     DateTime, ExecutionDefinition, NewRoutine, ProviderChoice, Result, RoutineLifecycle,
     RoutinePatch, RoutineRecord, RoutineStore, Utc, Uuid, anyhow, json, next_due_on,
-    normalize_optional_text, validate_routine_schedule,
+    normalize_optional_text, source_message_channel, validate_routine_schedule,
 };
 
 impl RoutineStore {
@@ -45,6 +45,9 @@ impl RoutineStore {
         hook_token_sha256: Option<&str>,
         lifecycle: RoutineLifecycle,
     ) -> Result<RoutineRecord> {
+        if let Some(url) = new_routine.source_message_url.as_deref() {
+            source_message_channel(url)?;
+        }
         if execution.is_some() {
             new_routine.execution_strategy = "fresh".to_string();
         }
@@ -88,9 +91,9 @@ impl RoutineStore {
                 schedule, next_due_at, checkpoint, discord_thread_id, timeout_secs,
                 fallback_agent_id, max_retries, execution_mode, runner,
                 headless_failure_notice_limit, provider, model, wake_on_check, one_shot, expires_at, post_prompt,
-                requester_user_id, requester_agent_id, requester_channel_id
+                requester_user_id, requester_agent_id, requester_channel_id, source_message_url
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
             RETURNING "#,
             routine_columns!()
         ))
@@ -119,6 +122,7 @@ impl RoutineStore {
         .bind(lifecycle.requester.user_id)
         .bind(lifecycle.requester.agent_id)
         .bind(lifecycle.requester.channel_id)
+        .bind(new_routine.source_message_url)
         .fetch_one(&*self.pool)
         .await
         .map_err(|e| map_definition_write_error("attach routine", e))
@@ -129,6 +133,9 @@ impl RoutineStore {
         routine_id: &str,
         patch: RoutinePatch,
     ) -> Result<Option<RoutineRecord>> {
+        if let Some(Some(url)) = patch.source_message_url.as_ref() {
+            source_message_channel(url)?;
+        }
         if let Some(strategy) = patch.execution_strategy.as_deref() {
             validate_execution_strategy(strategy)?;
         }
@@ -179,6 +186,7 @@ impl RoutineStore {
                               ELSE COALESCE($19, runner) END,
                 headless_failure_notice_limit = COALESCE($20, headless_failure_notice_limit),
                 post_prompt = COALESCE($25, post_prompt),
+                source_message_url = CASE WHEN $26 THEN $27 ELSE source_message_url END,
                 updated_at = NOW()
             WHERE id = $1
               AND status <> 'detached'
@@ -215,6 +223,8 @@ impl RoutineStore {
         .bind(choice.as_ref().and_then(|choice| choice.provider.clone()))
         .bind(choice.and_then(|choice| choice.model))
         .bind(patch.post_prompt)
+        .bind(patch.source_message_url.is_some())
+        .bind(patch.source_message_url.flatten())
         .fetch_optional(&*self.pool)
         .await
         .map_err(|e| map_definition_write_error(format!("patch routine {routine_id}"), e))

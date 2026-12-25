@@ -317,7 +317,30 @@ describe("RoutinesTimelineWidget pause and resume", () => {
   }
 
   it("draws the 24-hour window and the seven-day board with one now line each and no Korean in English", async () => {
-    await mountEnglish([{ ...routine("rt-en", "enabled"), agent_id: "personal-alpha" }, { ...routine("rt-off", "paused") }]);
+    const threadUrl = "https://discord.com/channels/123456789012345/123456789012346";
+    const sourceUrl = "https://discord.com/channels/1/2/18446744073709551615";
+    api.getDiscordChannelInfo.mockResolvedValue({ guild_id: "123456789012345" });
+    await mountEnglish([
+      { ...routine("rt-en", "enabled"), agent_id: "personal-alpha", discord_thread_id: "123456789012346", source_message_url: sourceUrl },
+      { ...routine("rt-off", "paused"), discord_thread_id: "123456789012349" },
+      ...[
+        "https://evil.example/channels/1/2/3",
+        "https://discord.com/channels/0/2/3",
+        "https://discord.com/channels/1/02/3",
+        "https://discord.com/channels/1/2/18446744073709551616",
+        "https://discord.com/channels/1/2/3\n",
+      ].map((source_message_url, index) => ({ ...routine(`rt-invalid-${index}`, "paused"), source_message_url })),
+    ]);
+    const threadLink = container.querySelector<HTMLAnchorElement>("[data-testid='routine-thread-rt-en']");
+    const sourceLink = container.querySelector<HTMLAnchorElement>("[data-testid='routine-source-rt-en']");
+    expect(threadLink?.href).toBe(threadUrl);
+    expect(threadLink?.getAttribute("aria-label")).toBe("Open rt-en Discord thread");
+    expect(sourceLink?.href).toBe(sourceUrl);
+    expect(sourceLink?.getAttribute("aria-label")).toBe("Open rt-en original Discord message");
+    expect(sourceLink?.rel).toBe("noopener noreferrer");
+    expect(container.querySelector("[data-testid='routine-source-rt-off']")).toBeNull();
+    expect(container.querySelector("[data-testid='routine-thread-rt-off']")?.getAttribute("aria-label")).toBe("Open rt-off Discord thread");
+    expect(container.querySelectorAll("[data-testid^='routine-source-rt-invalid-']")).toHaveLength(0);
 
     expect(timeline().dataset.testid).toBe("routines-run-window");
     expect(timeline().querySelectorAll("[data-timeline-row]")).toHaveLength(1);
@@ -335,6 +358,12 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     expect(line()).toHaveLength(1);
     expect(line()[0].style.left).toBe("5.952%");
     expect(timeline().textContent).not.toMatch(/[가-힣]/);
+
+    await act(async () => container.querySelector<HTMLButtonElement>("[data-row='rt-en']")!.click());
+    await flush();
+    expect(document.querySelector<HTMLAnchorElement>("[data-testid='routine-thread-link']")?.href).toBe(threadUrl);
+    expect(document.querySelector("[data-testid='routine-thread-link']")?.textContent).toBe("Open Discord thread");
+    expect(document.querySelector<HTMLAnchorElement>("[data-testid='routine-source-link']")?.href).toBe(sourceUrl);
   });
 
   it("shows a run that is due on a later day on that day only", async () => {

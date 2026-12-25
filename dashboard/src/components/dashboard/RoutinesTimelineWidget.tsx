@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CalendarDays, MessageSquare, Play, RefreshCw } from "lucide-react";
+import { CalendarDays, FileText, MessageSquare, Play, RefreshCw } from "lucide-react";
 import { getDiscordChannelInfo, getRoutineRuns, getRoutines, pauseRoutine, resumeRoutine, type RoutineRecord, type RoutineRunRecord } from "../../api";
 import { request } from "../../api/httpClient";
 import { runNowResponse } from "../../api/routines";
@@ -10,7 +10,7 @@ import { SegmentedControl } from "../../kit/free/segmented-control-clean";
 import { Switch } from "../../kit/free/switch-clean";
 import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import { useNow } from "../../lib/useNow";
-import { formatDiscordWebUrl, isDiscordSnowflake } from "../agent-manager/discord-routing";
+import { formatDiscordWebUrl, isDiscordSnowflake, normalizeDiscordMessageUrl } from "../agent-manager/discord-routing";
 import { Cap, CardSkeleton, InspSection, Num, ROW_HOVER_CLASS, SectionCard, SELECTED_ROW_STYLE, StatusDot, type DotTone } from "../common/KitPrimitives";
 import { Drawer } from "../common/overlay/Drawer";
 import { useToast } from "../common/overlay/ToastProvider";
@@ -282,6 +282,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
                 const title = describeRoutinePurpose(routine, t), schedule = describeRoutineSchedule(routine.schedule, language);
                 const nextText = !enabled ? statusLabel(routine, t) : due != null ? formatScheduleAbsolute(due, now, localeTag, t) : m("예정 없음", "Not scheduled");
                 const relative = enabled && due != null ? formatRelative(due, localeTag, now) : null, latest = runSummaryLabel(routine.last_run, t), threadUrl = threadUrlFor(routine);
+                const sourceUrl = normalizeDiscordMessageUrl(routine.source_message_url);
                 const nextPhrase = enabled && due != null ? `${m("다음", "next", "次回", "下次")} ${nextText}` : nextText;
                 const rowLabel = `${title} (${routine.name}), ${schedule}, ${nextPhrase}${latest ? `, ${latest}` : ""}`;
                 const runningNow = runningIds.has(routine.id) || Boolean(routine.in_flight_run_id), switchLocked = isRoutineClosed(routine) || (routine.status !== "enabled" && routine.status !== "paused"), switchPending = pendingIds.has(routine.id);
@@ -306,6 +307,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
                     <div className="ml-auto flex shrink-0 items-center">
                       <Button size="sm" variant="ghost" icon={<Play size={14} aria-hidden />} loading={runningIds.has(routine.id)} disabled={!enabled || runningNow || routine.wake_on_check} className="min-h-11! min-w-11! shrink-0" data-testid={`routine-run-now-${routine.id}`} title={m("지금 실행", "Run now", "今すぐ実行", "立即运行")} aria-label={m(`${routine.name} 지금 실행`, `Run ${routine.name} now`)} onClick={() => void runNow(routine)} />
                       {threadUrl ? <a href={threadUrl} target="_blank" rel="noreferrer" data-testid={`routine-thread-${routine.id}`} aria-label={m(`${routine.name} 디스코드 스레드 열기`, `Open ${routine.name} Discord thread`)} className="inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] @max-[36rem]/routine-list:hidden"><MessageSquare size={16} aria-hidden /></a> : null}
+                      {sourceUrl ? <a href={sourceUrl} target="_blank" rel="noopener noreferrer" data-testid={`routine-source-${routine.id}`} aria-label={m(`${routine.name} 디스코드 원본 메시지 열기`, `Open ${routine.name} original Discord message`, `${routine.name} の Discord 元メッセージを開く`, `打开 ${routine.name} 的 Discord 原始消息`)} title={m("디스코드 원본 메시지", "Original Discord message", "Discord 元メッセージ", "Discord 原始消息")} className="inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] @max-[36rem]/routine-list:hidden"><FileText size={16} aria-hidden /></a> : null}
                       <span className="inline-flex size-11 shrink-0 items-center justify-center">
                         <Switch size="sm" checked={enabled} disabled={switchLocked || switchPending} aria-busy={switchPending || undefined} aria-label={switchLabel} data-testid={`routine-switch-${routine.id}`} onChange={() => void toggleRoutine(routine.id)} />
                       </span>
