@@ -24,8 +24,6 @@ async fn rows(pool: &PgPool) -> i64 {
         .unwrap()
 }
 
-// The key names one whole request: any other scope, source set, owner, agent, side input or
-// text under it conflicts, while a provider spelling or provenance difference reuses it.
 #[tokio::test(flavor = "current_thread")]
 async fn register_compares_the_whole_request_identity_pg() {
     let fixture = TestPostgresDb::create().await;
@@ -67,8 +65,6 @@ async fn register_compares_the_whole_request_identity_pg() {
     fixture.drop().await;
 }
 
-// Registration is one transaction: a lost commit acknowledgement is unknown, never a receipt,
-// and a write refused before commit leaves no row behind.
 #[tokio::test(flavor = "current_thread")]
 async fn register_reports_a_lost_commit_as_unknown_pg() {
     let fixture = TestPostgresDb::create().await;
@@ -107,7 +103,6 @@ async fn register_reports_a_lost_commit_as_unknown_pg() {
     fixture.drop().await;
 }
 
-// Concurrent registrations of one key all reuse the first receipt; none is fenced or duplicated.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn same_key_registrations_serialise_and_reuse_one_receipt_pg() {
     let fixture = TestPostgresDb::create().await;

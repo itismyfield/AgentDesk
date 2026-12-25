@@ -448,6 +448,9 @@ async fn agent_diag_legacy_row_omits_retired_tmux_probe_pg() {
     );
     assert_eq!(body["status"], "turn_active", "{body}");
     assert!(body["tmux_relay_adoption"].is_null(), "{body}");
+    for retired in ["hook_registry", "hook_unclaimed_stop"] {
+        assert!(body.get(retired).is_none(), "{retired}: {body}");
+    }
     assert_eq!(tmux.take_calls(), Vec::<String>::new(), "no tmux call");
     db.drop().await;
 }

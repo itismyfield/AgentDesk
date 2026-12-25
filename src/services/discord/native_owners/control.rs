@@ -1,18 +1,29 @@
 use std::sync::Arc;
 
 use super::{ChannelOwner, ChannelOwners};
+use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, ControlFence, NativeControlKind, NativeControlPermit,
     NativeControlResult,
 };
 use adk_runtime::services::provider::CancelToken;
+use serde_json::json;
 
 pub(in crate::services::discord) enum Authority {
     Ordinary,
     AlreadyRequested,
     Settled,
     Claimed(Box<Claim>),
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::services::discord) enum ControlTurn<'a> {
+    Live(&'a Arc<CancelToken>),
+    Restarted {
+        execution: &'a HostedExecution,
+        turn_nonce: Option<&'a str>,
+    },
 }
 
 pub(in crate::services::discord) struct Claim {
@@ -63,7 +74,7 @@ pub(in crate::services::discord) async fn begin_end<C>(
     begin(
         owners,
         channel,
-        token,
+        ControlTurn::Live(token),
         NativeControlKind::Terminate,
         mailbox,
     )
@@ -73,16 +84,16 @@ pub(in crate::services::discord) async fn begin_end<C>(
 pub(in crate::services::discord) async fn begin<C>(
     owners: Option<&ChannelOwners<C>>,
     channel: u64,
-    token: &Arc<CancelToken>,
+    turn: ControlTurn<'_>,
     kind: NativeControlKind,
     mailbox: impl Fn() -> Option<ChannelMailboxHandle>,
 ) -> Result<Authority, String> {
     let Some(owners) = owners else {
         return Ok(Authority::Ordinary);
     };
-    let Some(nonce) = token.turn_nonce() else {
+    if matches!(turn, ControlTurn::Live(token) if token.turn_nonce().is_none()) {
         return Ok(Authority::Ordinary);
-    };
+    }
     let Some(store) = owners.existing(channel).await? else {
         return Ok(Authority::Ordinary);
     };
@@ -91,11 +102,12 @@ pub(in crate::services::discord) async fn begin<C>(
         .try_snapshot()
         .await
         .map_err(|e| format!("{e:?}"))?;
-    if !snapshot
-        .cancel_token
-        .as_ref()
-        .is_some_and(|active| Arc::ptr_eq(active, token))
-    {
+    let current = match (turn, &snapshot.cancel_token) {
+        (ControlTurn::Live(token), Some(active)) => Arc::ptr_eq(active, token),
+        (ControlTurn::Restarted { .. }, None) => true,
+        _ => false,
+    };
+    if !current {
         return Err("native control actor superseded".into());
     }
     let mut state = store.lock().await;
@@ -103,17 +115,31 @@ pub(in crate::services::discord) async fn begin<C>(
         .settlement()
         .attempts()
         .filter_map(|(id, candidate)| {
-            let episode = candidate.attribution.as_ref()?.owning_episode.as_ref()?;
-            (episode.turn_nonce == nonce
-                && snapshot.active_user_message_id.map(|id| id.get())
-                    == Some(episode.user_message_id)
-                && !matches!(
-                    candidate.phase,
-                    AttemptPhase::Retired { .. }
-                        | AttemptPhase::NotSent { .. }
-                        | AttemptPhase::Abandoned { .. }
-                ))
-            .then_some((id.clone(), candidate.phase.unresolved()))
+            let attribution = candidate.attribution.as_ref()?;
+            let episode = attribution.owning_episode.as_ref()?;
+            let held = match turn {
+                ControlTurn::Live(token) => {
+                    token.turn_nonce() == Some(episode.turn_nonce.as_str())
+                        && snapshot.active_user_message_id.map(|id| id.get())
+                            == Some(episode.user_message_id)
+                        && !matches!(
+                            candidate.phase,
+                            AttemptPhase::Retired { .. }
+                                | AttemptPhase::NotSent { .. }
+                                | AttemptPhase::Abandoned { .. }
+                        )
+                }
+                ControlTurn::Restarted {
+                    execution,
+                    turn_nonce,
+                } => {
+                    turn_nonce == Some(episode.turn_nonce.as_str())
+                        && execution.holds_target(&json!(attribution.key.attempt.target))
+                        && candidate.phase.may_have_sent()
+                        && candidate.phase.unresolved()
+                }
+            };
+            held.then_some((id.clone(), candidate.phase.unresolved()))
         })
         .collect();
     let id = match matches.as_slice() {
