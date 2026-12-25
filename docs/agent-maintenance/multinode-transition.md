@@ -336,8 +336,7 @@ A nonterminal provider runs as a process rather than starting a terminal session
   `src/services/mcp_config.rs` (`provider_has_mcp_server`,
   `provider_has_memento_mcp`, `sync_codex_mcp_servers`). Discord checks MCP
   capability in `src/services/discord/router/message_handler/intake_turn.rs`
-  (`handle_text_message`) and
-  `src/services/discord/router/message_handler/headless_turn.rs`. Memento MCP
+  (`TurnStart::prepare`). Memento MCP
   sessions are cached and retried in `src/services/memory/memento.rs`
   (`initialize_session`, `capture_session_id`).
 - legacy_modules: none.
@@ -442,7 +441,7 @@ A nonterminal provider runs as a process rather than starting a terminal session
 - Current anchors: `worker_nodes` stores `labels` and `capabilities` through
   `src/services/cluster/node_registry.rs`; provider execution context carries node-local details in
   `src/services/discord/router/message_handler/intake_turn.rs`
-  (`handle_text_message`); MCP capability checks are local in
+  (`TurnStart::launch`); MCP capability checks are local in
   `src/services/mcp_config.rs` (`provider_has_mcp_server`); Herdr reattachment checks the recorded execution on its owning node.
 - `intake_worker.features` advertises versioned request protocols. A preserving
   request (`preserve_on_cancel=true`) requires `preserve_on_cancel_v1`; a
