@@ -883,10 +883,6 @@ impl ChannelMailboxRegistry {
         })
     }
 
-    pub fn global_recovery_done(channel_id: ChannelId) -> Option<Arc<RecoveryDoneSignal>> {
-        Self::global_handle(channel_id).map(|handle| handle.recovery_done)
-    }
-
     pub fn turn_finished(&self, channel_id: ChannelId) -> Arc<TurnFinishedSignal> {
         turn_finished_signal(channel_id)
     }
@@ -6579,13 +6575,15 @@ mod recovery_done_signal_tests {
         let registry = ChannelMailboxRegistry::default();
         let channel_id = ChannelId::new(99_443);
         let signal = registry.recovery_done(channel_id);
-        let resolved =
-            ChannelMailboxRegistry::global_recovery_done(channel_id).expect("global signal");
+        let resolved = ChannelMailboxRegistry::global_handle(channel_id).expect("global handle");
         // Identity check via mark_done propagation: marking one wakes
         // the other if they point to the same underlying Arc.
         signal.mark_done();
-        tokio::time::timeout(std::time::Duration::from_millis(50), resolved.wait())
-            .await
-            .expect("global_recovery_done should resolve to the same Arc");
+        tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            resolved.recovery_done().wait(),
+        )
+        .await
+        .expect("the global handle should carry the same recovery signal");
     }
 }
