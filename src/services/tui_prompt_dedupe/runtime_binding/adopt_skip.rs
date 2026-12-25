@@ -305,6 +305,7 @@ fn withhold_current(executions: &mut HerdrExecutions, logical: &str, nonce: Opti
 
 /// Execution `nonce` left `logical` for tmux: its listing ends, so the pane's hooks and watcher
 /// read as tmux again. A newer execution listed there stays.
+#[cfg(any(test, feature = "test-support"))]
 pub fn release_herdr_execution(logical: &str, nonce: &str) {
     change_hold(logical, |executions| {
         if executions
