@@ -49,7 +49,10 @@ async function respond({ method, path, body }: Call): Promise<Reply> {
     server.revision += 1;
     return [200, { dry_run: false, revision: server.revision, new_definition_items: 0, old_definition_items: 1 }];
   }
-  return [200, { pipeline: { id: "r", project_id: "p1", revision: server.revision, definition: { release_after: "merge", stages: server.stages }, actor: "소유자", reason: "", created_at: "2026-12-20T00:00:00Z" } }];
+  const written = (revision: number) => ({ id: `r${revision}`, project_id: "p1", revision, actor: "소유자", reason: `이유 ${revision}`, created_at: "2026-12-20T00:00:00Z" });
+  if (url.endsWith("/revisions")) return [200, { revisions: [written(server.revision), written(1)] }];
+  if (url.endsWith("/revisions/1")) return [200, { pipeline: { ...written(1), definition: { stages: [{ id: "old", name: "옛 단계", run: { tool: "land_pr" } }] } } }];
+  return [200, { pipeline: { ...written(server.revision), definition: { release_after: "merge", stages: server.stages } } }];
 }
 
 const settle = (ms = 10) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
@@ -172,6 +175,19 @@ it("shows the new definition when someone else saved first", async () => {
   expect([...container.querySelectorAll<HTMLInputElement>("[data-stage-id] input")].map((input) => input.value)).toEqual(["다른 사람이 바꾼 이름", "리뷰"]);
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("저장하지 않았어요");
   expect(button("저장").disabled).toBe(true);
+});
+
+it("opens an earlier definition from the history without touching the current one", async () => {
+  await tab("파이프라인");
+  await settle();
+  await act(async () => button("1번째 정의").click());
+  await settle();
+  const opened = document.querySelector('[data-testid="pipeline-revision"]')!;
+  expect(opened.textContent).toContain("이유 1");
+  expect(opened.textContent).toContain("옛 단계");
+  expect(opened.textContent).toContain("land_pr");
+  expect([...container.querySelectorAll<HTMLInputElement>("[data-stage-id] input")].map((input) => input.value)).toEqual(["구현", "리뷰"]);
+  expect(calls.every((call) => call.method === "GET")).toBe(true);
 });
 
 it("keeps the board usable when one task cannot be read", async () => {

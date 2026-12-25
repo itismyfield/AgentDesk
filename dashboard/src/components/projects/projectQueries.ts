@@ -1,6 +1,6 @@
 import { queryOptions, useQueries, useQuery, type QueryClient } from "@tanstack/react-query";
 import {
-  getPipeline, getProject, getProjectItem, isMissing, listFinishedItems, listProjects, listStageItems, listUsers, listWaitingItems, listWorkspaces,
+  getPipeline, getPipelineRevision, getProject, getProjectItem, isMissing, listFinishedItems, listPipelineRevisions, listProjects, listStageItems, listUsers, listWaitingItems, listWorkspaces,
   type Project, type ProjectItem,
 } from "../../api/projects";
 import { FAILED_READ_RETRY_MS } from "../../lib/liveChanges";
@@ -91,6 +91,8 @@ export const useUsers = () => useQuery({ queryKey: USERS_KEY, queryFn: ({ signal
 export const useProject = (id: string) => useQuery(projectOptions(id));
 export const useProjectItem = (id: string, item: string) => useQuery({ queryKey: itemKey(id, item), queryFn: () => getProjectItem(id, item), ...LIVE });
 export const usePipeline = (id: string) => useQuery({ queryKey: pipelineKey(id), queryFn: ({ signal }) => getPipeline(id, signal), ...LIVE });
+export const usePipelineRevisions = (id: string) => useQuery({ queryKey: [...pipelineKey(id), "revisions"], queryFn: ({ signal }) => listPipelineRevisions(id, signal), ...LIVE });
+export const usePipelineRevision = (id: string, revision: number) => useQuery({ queryKey: [...pipelineKey(id), "revisions", revision], queryFn: ({ signal }) => getPipelineRevision(id, revision, signal), ...LIVE });
 
 export interface WaitingItem {
   project: Pick<Project, "id" | "name">;

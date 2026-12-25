@@ -24,7 +24,7 @@ interface Draft {
 const isStage = (value: unknown): value is Stage => typeof value === "object" && value !== null
   && typeof (value as Stage).id === "string" && typeof (value as Stage).name === "string";
 
-function stagesOf(pipeline: Pipeline): Stage[] | null {
+export function stagesOf(pipeline: Pipeline): Stage[] | null {
   const stages = (pipeline.definition as { stages?: unknown } | undefined)?.stages;
   return Array.isArray(stages) && stages.every(isStage) ? stages : null;
 }

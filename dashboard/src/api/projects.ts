@@ -30,6 +30,12 @@ export const listWorkspaces = async (signal?: AbortSignal) =>
 export const listUsers = async (signal?: AbortSignal) =>
   (await request("/api/users", { ...QUIET, signal }, "UserListResponse")).users;
 
+export const createUser = (body: Pick<DashboardUser, "name" | "color"> & { discord_user_id: string }) =>
+  request("/api/users", { ...QUIET, method: "POST", body: JSON.stringify(body) }, "UserResponse");
+
+export const updateUser = (id: string, expected_revision: number, change: Partial<Pick<DashboardUser, "name" | "color">>) =>
+  request(`/api/users/${encodeURIComponent(id)}`, { ...QUIET, method: "PATCH", body: JSON.stringify({ ...change, expected_revision }) }, "UserResponse");
+
 export const listProjects = (signal?: AbortSignal) => everyPage(async (cursor) => {
   const query = new URLSearchParams({ limit: PAGE, ...(cursor && { cursor }) });
   const page = await request(`/api/projects?${query}`, { ...QUIET, signal }, "ProjectListResponse");
@@ -59,6 +65,12 @@ export const getProjectItem = async (id: string, item: string) =>
 
 export const getPipeline = async (id: string, signal?: AbortSignal) =>
   (await request(`${at(id)}/pipeline`, { ...QUIET, signal }, "PipelineResponse")).pipeline;
+
+export const listPipelineRevisions = async (id: string, signal?: AbortSignal) =>
+  (await request(`${at(id)}/pipeline/revisions`, { ...QUIET, signal }, "PipelineRevisionsResponse")).revisions;
+
+export const getPipelineRevision = async (id: string, revision: number, signal?: AbortSignal) =>
+  (await request(`${at(id)}/pipeline/revisions/${revision}`, { ...QUIET, signal }, "PipelineResponse")).pipeline;
 
 export const savePipeline = (id: string, body: { definition: unknown; expected_revision: number; reason: string }) =>
   request(`${at(id)}/pipeline`, { ...QUIET, method: "PUT", body: JSON.stringify(body) }, "PipelineSaveResponse");
