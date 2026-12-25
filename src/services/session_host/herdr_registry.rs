@@ -358,14 +358,11 @@ impl HerdrRegistry {
             .ok_or("herdr_idle_cleanup_requires_core")
     }
 
-    #[cfg(unix)]
     pub(crate) fn listed_workspaces(&self) -> Option<Vec<super::herdr::model::HerdrWorkspace>> {
-        use super::herdr_gate::residue::snapshot_on;
-        let listed = self.endpoints.iter().map(|entry| {
-            let witness = entry.transport.server_witness().ok()?;
-            let snapshot = snapshot_on(&entry.transport, &witness, &Default::default());
-            snapshot.ok()?.workspaces
-        });
+        let listed = self
+            .endpoints
+            .iter()
+            .map(|entry| entry.host.listed_workspaces());
         listed.collect::<Option<Vec<_>>>().map(|all| all.concat())
     }
 
