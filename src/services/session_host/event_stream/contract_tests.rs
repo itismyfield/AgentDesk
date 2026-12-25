@@ -537,3 +537,27 @@ fn a_program_that_fails_at_once_leaves_no_rex_session() {
     );
     assert!(!core.world().sessions[0].live);
 }
+
+#[test]
+fn an_exit_rex_told_before_its_first_status_answer_ends_the_stream() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let rex = dir.path().join("rex");
+    let exit = r#"{"type":"session_event","payload":{"event":{"type":"block_event","payload":{"block_id":"block:0","name":"child_exited","payload":{"exit_code":1}}}}}"#;
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *' events '*) echo '{exit}'; exec sleep 9;; esac\nsleep 0.3\necho '{{\"records\":[]}}'\n"
+    );
+    std::fs::write(&rex, script).unwrap();
+    std::fs::set_permissions(&rex, PermissionsExt::from_mode(0o755)).unwrap();
+    let host = RexHost::new(rex, dir.path().join("core.sock"));
+    let session = HostSessionRef {
+        kind: HostKind::Rex,
+        name: "session:0|block:0",
+    };
+    let mut stream = host.subscribe_osc_events(session).unwrap();
+    let ended = next(&mut stream);
+    assert!(
+        matches!(ended, Ok(Some(HostOscEvent::Exited { .. }))),
+        "{ended:?}"
+    );
+}

@@ -350,12 +350,16 @@ impl World {
             "com.superlogical.terminal.program_resume_records" => {
                 let index = block(field("block_id"))?;
                 let session = &self.sessions[index];
-                let record = |trusted: bool, id: &str| {
+                let [program, resume] = session.resumes;
+                let record = |source: &str, trusted: bool, command: [&str; 3]| {
                     json!({"owner": "tui", "cwd": session.cwd, "chosen": true, "trusted": trusted,
-                        "command": [session.resumes[0], session.resumes[1], id]})
+                        "source": source, "command": command})
                 };
-                let own = record(true, &session.conversation);
-                Ok(json!({"records": [record(false, "planted"), own]}))
+                Ok(json!({"records": [
+                    record("detected", true, [program, "--model", "fresh"]),
+                    record("reported", false, [program, resume, "planted"]),
+                    record("reported", true, [program, resume, &session.conversation]),
+                ]}))
             }
             _ => Err((3, "method_not_found")),
         }
