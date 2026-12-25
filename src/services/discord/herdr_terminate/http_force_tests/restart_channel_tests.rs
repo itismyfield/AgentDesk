@@ -2038,6 +2038,28 @@ fn told_once(discord: &discord_mock::DiscordMockState) {
     );
 }
 
+async fn writer_check(node: &Node) -> bool {
+    use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
+    let provider = match node.shared.provider {
+        ProviderKind::Codex => ShadowProvider::Codex,
+        _ => ShadowProvider::Claude,
+    };
+    let bindings = Arc::new(ChannelBindingLog::new(CHANNEL, provider));
+    let port = active_supply::port(CHANNEL, node.shared.clone(), bindings);
+    let owed = port.inner.retry_pending();
+    if owed {
+        port.inner.retry().await;
+    }
+    owed
+}
+
+async fn writer_settles(node: &Node) {
+    until("the writer's own check leaves nothing owed", async || {
+        !writer_check(node).await
+    })
+    .await;
+}
+
 async fn queue_fault(
     mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
     fault: Fault,
@@ -2089,7 +2111,7 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fai
         let launched = Arc::new(Mutex::new(Vec::new()));
         complete_launches(launched.clone());
         owner_pass(&node).await;
-        active_supply::retry_channels(&node.shared).await;
+        assert!(writer_check(&node).await);
         assert_eq!(
             prior_of(&node, 900_812_830).await,
             Ok(SeedStatus::Queued),
@@ -2105,7 +2127,7 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fai
             launched.lock().unwrap().len() >= 2 && items(&node).await.is_empty()
         })
         .await;
-        active_supply::retry_channels(&node.shared).await;
+        writer_settles(&node).await;
         assert_eq!(*launched.lock().unwrap(), [GREETING, "later"]);
         told_once(&discord);
         assert!(
@@ -2221,7 +2243,7 @@ fn recover_terminal(test: &str, recovery: Recovery) {
         complete_launches(launched.clone());
         let expected = match recovery {
             Recovery::Periodic => {
-                active_supply::retry_channels(&node.shared).await;
+                assert!(writer_check(&node).await);
                 assert_eq!(items(&node).await, ["later"]);
                 assert!(launched.lock().unwrap().is_empty());
                 discord.allow_channel(CHANNEL);
@@ -2235,7 +2257,7 @@ fn recover_terminal(test: &str, recovery: Recovery) {
             }
             Recovery::Boot | Recovery::Disconnect => {
                 discord.allow_channel(CHANNEL);
-                active_supply::retry_channels(&node.shared).await;
+                writer_settles(&node).await;
                 vec!["earlier"]
             }
         };
@@ -2243,7 +2265,7 @@ fn recover_terminal(test: &str, recovery: Recovery) {
             launched.lock().unwrap().len() >= expected.len() && items(&node).await.is_empty()
         })
         .await;
-        active_supply::retry_channels(&node.shared).await;
+        writer_settles(&node).await;
         assert_eq!(*launched.lock().unwrap(), expected);
         told_once(&discord);
         assert!(
