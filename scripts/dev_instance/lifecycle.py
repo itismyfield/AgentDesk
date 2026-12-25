@@ -342,7 +342,8 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
                                                   agy_acp_restart_once=agy_acp_restart_once, bots=bots)
                     return result
                 except _VerificationRefused as error:
-                    raise InstanceError(str(error) or "runtime witness verification refused") from None
+                    raise InstanceError(f"runtime witness verification refused: {error}" if str(error)
+                                        else "runtime witness verification refused") from None
                 finally:
                     if observed is not None and result.get("status") != "STOPPED":
                         discord_rest.archive_created_threads(manifest, observed)
@@ -435,9 +436,8 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
                 publication = publish_runtime(Path(manifest['root']), 'runtime/instance-run.json',
                                               run_record, expected_identity=publication,
                                               live_sockets=runtime_sockets)
-            except (InstanceError, OSError):
-                # Keep a witness refusal separate from legacy control-channel uncertainty.
-                raise _VerificationRefused from None
+            except (InstanceError, OSError) as error:
+                raise _VerificationRefused(str(error)) from None
 
     def request_signal_stop():
         try:
