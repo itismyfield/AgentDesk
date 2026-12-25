@@ -573,7 +573,7 @@ host_parity:
     herdr: O writer 수용을 확인하고 launch. 자식 surface의 O 선택·복원은 스레드 행에서 확인
     verdict: 같음
     owner: 'O-ready 활성 직접 채널의 출력 계약. 자식·복원 검증 #8118/#7651/#8120'
-    evidence: '`src/services/tui_o/channel_policy.rs:74`, `src/services/tui_o/cutover/channel_gate.rs:242`, `src/services/discord/runtime_bootstrap/owner_execution.rs:70`'
+    evidence: '`src/services/tui_o/channel_policy.rs:74`, `src/services/tui_o/cutover/channel_gate.rs:181`, `src/services/discord/runtime_bootstrap/owner_execution.rs:70`'
   - feature_id: message-delivery
     scope: API `turn/start`·`turn/deliver` 직접 채널
     tmux: owner 시작·queue

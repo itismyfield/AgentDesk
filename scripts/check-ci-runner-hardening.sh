@@ -29,6 +29,7 @@ readonly RUNNER_MEMORY_STEPS_JSON='{
 
 pr_workflow=".github/workflows/ci-pr.yml"
 main_workflow=".github/workflows/ci-main.yml"
+main_build_workflow=".github/workflows/ci-main-build.yml"
 warm_workflow=".github/workflows/ci-windows-cache-warm.yml"
 nightly_workflow=".github/workflows/ci-nightly.yml"
 sccache_action=".github/actions/sccache-or-nothing/action.yml"
@@ -36,16 +37,16 @@ sccache_action=".github/actions/sccache-or-nothing/action.yml"
 early_helper_pins=()
 verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 
-verify_helper_hash scripts/ci/actions_supply_chain.rb cfd177ec0d0c7e984366f58ec97362a2b98d414ea2543521c5d37e15418f30a5 || exit 1
+verify_helper_hash scripts/ci/actions_supply_chain.rb bcfe03e2ea87426e95ea2c49d225571b3d18ab1bd2c3d2474a8669013a565f6b || exit 1
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 66dc5c7c693903f15b6a039d8948cb63262568a7042c53eb913da94aaa2eba85 || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 25e0e916ffd9aac6e642603b9ba9fa4d19010112d9f5a2fe6b5b44f96f1a9405 || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py 9d1a586dbb3c033831b9f9799a2ee4d7d2d7fd119e3b3fc7972eae59de99bd27 || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py d7d7297ea02c4a6bb0ae48bfcb3c816d35b35bd1bad4ff1f74fb4bbc76559c87 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh c5bb4f10d6b2038167a50130d66aa04d1b1c9f503d9544eeff28976c4e13cd8f || exit 1
 verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 88b1cee72e6e25bafd82411f4439708c13e9bd1212136d2ceb4415a03ff5cab7 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 865ee35d6938884bb723dfb601060c551812c2cfb2ec26be8830eb21f3832f8b || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
-verify_helper_hash scripts/ci/nextest_base_rerun.py 465dffc37adf5aeaa384864c320efb7f942d512f7205709058519934bfebfeb5 || exit 1
+verify_helper_hash scripts/ci/nextest_base_rerun.py 7565ae00fd37f7e5c72c7b8f738736f224a29c8d40dfd0ca4ec87dc3c27fb0df || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 66a73f6b3cca1208f6e0c96f5620db97a743f415671fd16f2dafbd9d3db44e89 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py a4e039d1c55bafbb6b4582b41f904db9310adfdd8c2d9d2708609f9c92eb7638 || exit 1
 verify_helper_hash scripts/ci/runner-memory.sh b01e2b057f4e6c6b0536977592c914cc31d03dd1b1c71df0732b1c21f42b50f2 || exit 1
@@ -60,14 +61,14 @@ fi
 if ! ruby - \
   "$pr_workflow" "$main_workflow" "$warm_workflow" "$nightly_workflow" "$sccache_action" \
   "$RUNNER_MEMORY_STEPS_JSON" "$REQUIRED_CHECKS_JSON" "$REQUIRED_CHECK_MIRROR_SHA256" \
-  "$WSL_RUST_BUILD_RUNNER" \
+  "$WSL_RUST_BUILD_RUNNER" "$main_build_workflow" \
   "${early_helper_pins[@]}" <<'RUBY'
 require "yaml"
 require "json"
 require "digest"
 
 pr_workflow, main_workflow, warm_workflow, nightly_workflow, sccache_action = ARGV.shift(5)
-runner_memory_steps_json, required_checks_json, required_check_mirror_sha256, wsl_rust_build_runner = ARGV.shift(4)
+runner_memory_steps_json, required_checks_json, required_check_mirror_sha256, wsl_rust_build_runner, main_build_workflow = ARGV.shift(5)
 early_helper_pins = ARGV.dup
 
 def helper_hash_error(helper, expected)
@@ -1250,7 +1251,7 @@ def hosted_runner?(runner, job)
   end
 end
 
-def validate_workflow_job_policy(path, main_path, pr_path, wsl_rust_build_runner)
+def validate_workflow_job_policy(path, main_path, pr_path, build_path, wsl_rust_build_runner)
 begin
   # Workflow aliases are intentionally unsupported. Rejecting them keeps every
   # audited job definition local and explicit instead of expanding YAML graphs.
@@ -1283,7 +1284,7 @@ jobs.each do |job_id, job|
     PrNextestWiring::SCRIPTS_RUNNER
   elsif path == pr_path && PrNextestWiring::WORKER_JOBS.include?(job_id)
     PrNextestWiring::WORKER_RUNNER
-  elsif job_id == "rust_build" && [main_path, pr_path].include?(path)
+  elsif job_id == "rust_build" && [main_path, pr_path, build_path].include?(path)
     wsl_rust_build_runner
   end
   next if job.is_a?(Hash) && allowed_runner && job["runs-on"] == allowed_runner
@@ -1432,7 +1433,7 @@ end
 
 run_script.call(
   "scripts/ci/preinstalled_tools_wiring.rb",
-  [pr_workflow, main_workflow],
+  [pr_workflow, main_workflow, main_build_workflow],
   "self-hosted install-action steps must sit behind a matching preinstalled-tool check",
 )
 run_check.call("runner memory observers must retain their exact step shapes, jobs and boundaries") do
@@ -1487,7 +1488,7 @@ end
 
 workflows.each do |workflow|
   run_check.call("#{workflow} violates hosted runner or job ID policy") do
-    validate_workflow_job_policy(workflow, main_workflow, pr_workflow, wsl_rust_build_runner)
+    validate_workflow_job_policy(workflow, main_workflow, pr_workflow, main_build_workflow, wsl_rust_build_runner)
   end
 end
 run_check.call("#{pr_workflow} must publish the required check only from the required_contexts judge") do

@@ -794,7 +794,8 @@ run_triage() {
     .repository.full_name == $repo and .workflow_run.head_repository.full_name == $repo and
     .action == "completed" and .workflow_run.status == "completed" and
     .workflow_run.head_branch == "main" and
-    ((.workflow_run.name == "CI Main" and .workflow_run.event == "push") or
+    ((.workflow_run.name == "CI Main" and
+      (.workflow_run.event == "push" or .workflow_run.event == "workflow_dispatch")) or
      (.workflow_run.name == "CI Nightly" and
       (.workflow_run.event == "schedule" or .workflow_run.event == "workflow_dispatch")))
   ' "$event_path" >/dev/null; then

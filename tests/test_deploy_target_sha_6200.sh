@@ -164,6 +164,38 @@ for conclusions in "cancelled" "failure" "" "$(printf 'cancelled\nfailure')"; do
     run_gate "remote freshness: target CI Main '${conclusions//$'\n'/,}' is not green" 1 "has no successful CI Main run" \
         _check_repo_remote_freshness
 done
+GH_STUB_RUNS="$TMP_ROOT/gh-runs"
+cat >"$GH_STUB_RUNS" <<EOF
+ci-main-build.yml $SHA_A success
+ci-main-build.yml $SHA_B success
+ci-main.yml $SHA_B failure
+ci-main-build.yml $SHA_C success
+ci-main.yml $SHA_C success
+EOF
+candidate_gate() {
+    # shellcheck disable=SC2329
+    gh() {
+        local workflow="" commit=""
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --workflow) workflow="$2" ;;
+                --commit) commit="$2" ;;
+            esac
+            shift
+        done
+        awk -v w="$workflow" -v c="$commit" '(w == "" || $1 == w) && $2 == c { print $3 }' "$GH_STUB_RUNS"
+    }
+    _check_repo_remote_freshness
+}
+for candidate in "$SHA_A 1 has no successful CI Main run" "$SHA_B 1 has no successful CI Main run" \
+    "$SHA_C 0 CI Main: success"; do
+    read -r DEPLOY_TARGET_SHA expected_rc expected_text <<<"$candidate"
+    leader_at "$DEPLOY_TARGET_SHA"
+    run_gate "candidate $DEPLOY_TARGET_SHA with separate build and full runs" "$expected_rc" "$expected_text" \
+        candidate_gate
+done
+leader_at "$SHA_B"
+DEPLOY_TARGET_SHA="$SHA_B"
 GH_STUB_CONCLUSIONS="success"
 GH_STUB_FAIL=1
 run_gate "remote freshness: CI Main status cannot be queried" 1 "could not query CI Main" \
