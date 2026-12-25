@@ -209,6 +209,22 @@ impl HttpStart {
         })
     }
 
+    pub(crate) fn turn_id(&self) -> String {
+        self.reservation.inner.turn_id(self.reservation.channel_id)
+    }
+
+    pub(crate) async fn hold(&self) -> Option<crate::domain::human_input::ExternalHold> {
+        let channel = self.reservation.channel_id;
+        self.reservation.inner.hold(&self.shared, channel).await
+    }
+
+    pub(crate) async fn has_waiting_input(&self) -> bool {
+        let mailbox = self.shared.mailbox(self.reservation.channel_id);
+        mailbox.try_snapshot().await.map_or(true, |snapshot| {
+            snapshot.queue_depth() > 0 || snapshot.pending_user_dispatch.is_some()
+        })
+    }
+
     pub(crate) async fn previous(
         &self,
         pool: &sqlx::PgPool,

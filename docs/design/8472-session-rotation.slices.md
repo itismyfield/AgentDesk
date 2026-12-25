@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed server/routes/transcript_rotation.rs services/turn_orchestrator/queued_head/v2/rotation.rs v2/rotation.rs v2_types/rotation.rs db/transcript_rotation_requests.rs -->
 <!-- doc-path-refs: removed src/db/dispatched_sessions/rebind_override.rs -->
 <!-- doc-path-refs: removed src/engine/ops/exec_ops.rs -->
 <!-- doc-path-refs: removed src/services/claude/tui_session_launch/prepared.rs src/services/claude_compact_trigger.rs src/services/turn_orchestrator/policy_close.rs -->

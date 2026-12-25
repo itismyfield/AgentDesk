@@ -64,6 +64,7 @@ enum ServerWorkerId {
     RemoteAgentMailbox,
     Reminders,
     DelegationResultCards,
+    SessionRotation,
     WsBatchFlusher,
     RoutineRuntime,
     RoutineExecution,
@@ -210,7 +211,7 @@ macro_rules! worker_spec {
     };
 }
 
-pub(crate) const WORKER_SPECS: [WorkerSpec; 14] = [
+pub(crate) const WORKER_SPECS: [WorkerSpec; 15] = [
     worker_spec!(
         GithubSync => "github_sync_loop", "github_sync_loop", 10;
         "Periodically sync enabled GitHub repos into the local tracker";
@@ -257,6 +258,13 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 14] = [
         "Stage one message_outbox result card in the requesting channel for each ended delegation";
         "message_outbox rows keyed delegation-result:<origin> and tracing logs";
         "Reads committed receipts on startup, PostgreSQL notification and reconnect, with a 60-second fallback";
+    ),
+    worker_spec!(
+        SessionRotation => "session_rotation_loop", "routes::agents_turn_target::rotation::advance::run", 43;
+        "Clear a channel after its running turn ends and start the kept new_session handoff";
+        "kv_meta rows keyed session-rotation:<channel>:<origin> and tracing logs";
+        "Reads this node's kept handoffs at boot, on each deferred request and every two seconds while one waits";
+        execution_scope: WorkerExecutionScope::WorkerLocal,
     ),
     worker_spec!(
         RoutineRuntime => "routine-runtime", "routine_upkeep_loop", 55;
@@ -947,6 +955,17 @@ mod leader_takeover_tests {
                 WorkerRestartPolicy::LoopOwned,
                 WorkerShutdownPolicy::RuntimeShutdown,
                 WorkerExecutionScope::LeaderOnly,
+            ),
+            (
+                ServerWorkerId::SessionRotation,
+                "session_rotation_loop",
+                "routes::agents_turn_target::rotation::advance::run",
+                43,
+                WorkerStartStage::AfterBootReconcile,
+                WorkerKind::TokioTask,
+                WorkerRestartPolicy::LoopOwned,
+                WorkerShutdownPolicy::RuntimeShutdown,
+                WorkerExecutionScope::WorkerLocal,
             ),
             (
                 ServerWorkerId::RoutineRuntime,
