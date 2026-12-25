@@ -10,6 +10,8 @@ use super::definition::{
 };
 use crate::domain::decision_options::AskOption;
 
+pub const TOOL_INTENT: &str = "tool_intent";
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -328,6 +330,12 @@ impl Run {
     pub fn chose(&self, choice: &str) -> bool {
         let verdict = self.verdict.as_ref();
         verdict.is_some_and(|verdict| verdict.choice.as_deref() == Some(choice))
+    }
+
+    pub fn external_action(&self) -> bool {
+        matches!(&self.executor, Executor::Tool(_))
+            && self.started_at.is_some()
+            && self.handle.is_some()
     }
 
     pub fn agent(&self) -> Option<&Candidate> {
