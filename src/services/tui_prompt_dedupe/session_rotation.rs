@@ -173,6 +173,7 @@ pub fn hook_adopted_claude_session_id(tmux_session_name: &str) -> Option<String>
 ///
 /// Only for genuine pane death / mirror eviction. The settle path must NEVER
 /// call this — that coupling is the exact defect the two-store split removes.
+#[cfg(any(test, feature = "test-support"))]
 pub fn forget_hook_adopted_claude_session_id(tmux_session_name: &str) -> bool {
     lock_adopted_sessions()
         .remove(tmux_session_name.trim())

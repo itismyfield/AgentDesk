@@ -1123,6 +1123,7 @@ async fn only_confirmed_originals_retry_after_receipt_and_restart() {
         messages: [101, 102].into(),
         stopped: false,
     };
+    assert!(store.delivery_event(Committed(run.clone())).await.is_err());
     store.delivery_event(Import(run.clone())).await.unwrap();
     assert!(store.pending_reactions().is_empty());
     assert!(store.delivery_event(Ack(run.clone(), 101)).await.is_err());
@@ -1134,9 +1135,19 @@ async fn only_confirmed_originals_retry_after_receipt_and_restart() {
     assert_eq!(restored.pending_reactions(), [(run.clone(), 102)]);
     let mut changed = run.clone();
     changed.messages.insert(103);
-    assert!(restored.delivery_event(Committed(changed)).await.is_err());
+    assert!(
+        restored
+            .delivery_event(Committed(changed.clone()))
+            .await
+            .is_err()
+    );
     fixtures::commit(&mut restored, fixtures::planned("next", 104)).unwrap();
-    restored.delivery_event(Ack(run, 102)).await.unwrap();
+    restored.delivery_event(Import(run.clone())).await.unwrap();
+    restored
+        .delivery_event(Ack(run.clone(), 102))
+        .await
+        .unwrap();
+    assert!(restored.delivery_event(Committed(changed)).await.is_err());
     assert!(restored.pending_reactions().is_empty());
 }
 
