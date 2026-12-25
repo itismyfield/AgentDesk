@@ -203,6 +203,7 @@ pub struct OStore {
 }
 
 impl OStore {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn open_if_enabled(config: &StoreConfig, runtime_root: &Path) -> io::Result<Option<Self>> {
         Self::open_for_writer(config, runtime_root, |_| true)
     }
@@ -369,6 +370,7 @@ impl OStore {
         Ok(init.map(|init| init.origin).unwrap_or_default())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     /// Lays out the channel and an empty ledger, then publishes `init` exactly once.
     /// An era channel is never initialized again, even when its `init` is gone.
     pub(crate) fn init_channel(
@@ -379,6 +381,7 @@ impl OStore {
         self.init_channel_as(init, InitOrigin::Fresh, scope)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     /// As `init_channel`, recording `origin`; a `Fresh` init keeps its old bytes.
     pub(crate) fn init_channel_as(
         &self,
@@ -446,6 +449,7 @@ impl OStore {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     /// First writer start: initializes only channels still lacking `init`, then seals `o_era` once.
     /// A sealed era is returned unchanged; a damaged pre-era `init` stops the switch.
     pub(crate) fn begin_era(
