@@ -297,7 +297,6 @@ impl QueuePersistenceContext {
 pub struct HydratePendingQueueResult {
     pub absorbed: usize,
     pub queue_len_after: usize,
-    pub restored_override: Option<ChannelId>,
     pub persistence_error: Option<String>,
 }
 
@@ -821,10 +820,9 @@ impl ChannelMailboxHandle {
     pub async fn merge_restored_dispatch_marker(
         &self,
         marker: Intervention,
-        restored_override: Option<ChannelId>,
         persistence: QueuePersistenceContext,
     ) -> HydratePendingQueueResult {
-        self.merge_restored_dispatch_marker_or_refused(marker, restored_override, persistence)
+        self.merge_restored_dispatch_marker_or_refused(marker, persistence)
             .await
             .unwrap_or_default()
     }
@@ -886,10 +884,6 @@ impl ChannelMailboxRegistry {
         })
     }
 
-    pub fn global_recovery_done(channel_id: ChannelId) -> Option<Arc<RecoveryDoneSignal>> {
-        Self::global_handle(channel_id).map(|handle| handle.recovery_done)
-    }
-
     pub fn turn_finished(&self, channel_id: ChannelId) -> Arc<TurnFinishedSignal> {
         turn_finished_signal(channel_id)
     }
@@ -898,7 +892,6 @@ impl ChannelMailboxRegistry {
         &self,
         provider: &ProviderKind,
         token_hash: &str,
-        dispatch_role_overrides: &dashmap::DashMap<ChannelId, ChannelId>,
     ) -> RestartDrainAllResult {
         let handles: Vec<_> = self
             .handles
@@ -908,13 +901,7 @@ impl ChannelMailboxRegistry {
         let mut queued_total = 0usize;
         let mut persistence_errors = Vec::new();
         for (channel_id, handle) in handles {
-            let persistence = QueuePersistenceContext::new(
-                provider,
-                token_hash,
-                dispatch_role_overrides
-                    .get(&channel_id)
-                    .map(|override_id| override_id.value().get()),
-            );
+            let persistence = QueuePersistenceContext::new(provider, token_hash, None);
             let result = handle.restart_drain(persistence).await;
             queued_total += result.queued_count;
             if let Some(error) = result.persistence_error {
@@ -1122,7 +1109,6 @@ enum ChannelMailboxMsg {
     },
     MergeRestoredDispatchMarker {
         marker: Intervention,
-        restored_override: Option<ChannelId>,
         persistence: QueuePersistenceContext,
         reply: closed_verdict::VerdictReply<HydratePendingQueueResult>,
     },
@@ -2050,25 +2036,16 @@ fn input_mailbox_step(
             persistence,
             reply,
         } => {
-            // #3864: merge SIGTERM-restored disk items into the live
-            // queue in ONE serialized actor step (read + dedup-merge +
-            // persist). Immune to the lost-enqueue race the old
-            // out-of-actor snapshot→build→`ReplaceQueue` RMW suffered:
-            // a live reconcile-window `Enqueue` is serialized before
-            // or after this merge, never overwritten by it. override =
-            // None — dispatch_role_overrides are restored separately,
-            // before the restore loop (see recovery_flush).
             let result = merge_restored_queue_items(&mut state, channel_id, items, persistence);
             let _ = reply.send(result);
         }
         ChannelMailboxMsg::MergeRestoredDispatchMarker {
             mut marker,
-            mut restored_override,
             persistence,
             reply,
         } => {
             state.last_persistence = Some(persistence.clone());
-            let Some((current_marker, current_override)) = load_channel_pending_dispatch_marker(
+            let Some((current_marker, _)) = load_channel_pending_dispatch_marker(
                 &persistence.provider,
                 &persistence.token_hash,
                 channel_id,
@@ -2076,7 +2053,6 @@ fn input_mailbox_step(
                 let _ = reply.send(HydratePendingQueueResult {
                     absorbed: 0,
                     queue_len_after: state.intervention_queue.len(),
-                    restored_override,
                     persistence_error: None,
                 });
                 return state;
@@ -2085,18 +2061,15 @@ fn input_mailbox_step(
                 let _ = reply.send(HydratePendingQueueResult {
                     absorbed: 0,
                     queue_len_after: state.intervention_queue.len(),
-                    restored_override,
                     persistence_error: None,
                 });
                 return state;
             }
             marker = current_marker;
-            restored_override = current_override.or(restored_override);
             if state.pending_user_dispatch.is_some() {
                 let _ = reply.send(HydratePendingQueueResult {
                     absorbed: 0,
                     queue_len_after: state.intervention_queue.len(),
-                    restored_override,
                     persistence_error: None,
                 });
                 return state;
@@ -2106,17 +2079,11 @@ fn input_mailbox_step(
                 let _ = reply.send(absorbed);
                 return state;
             }
-            let mut effective_persistence = persistence.clone();
-            if effective_persistence.dispatch_role_override.is_none() {
-                effective_persistence.dispatch_role_override =
-                    restored_override.map(|channel| channel.get());
-            }
             let result = merge_pending_dispatch_marker_into_state(
                 &mut state,
                 channel_id,
                 marker,
-                effective_persistence,
-                restored_override,
+                persistence,
                 "merge_restored_dispatch_marker",
             );
             let _ = reply.send(result);
@@ -4960,11 +4927,7 @@ mod persistence_tests {
             let registry = ChannelMailboxRegistry::default();
             let handle = registry.handle(channel_id);
             let result = handle
-                .merge_restored_dispatch_marker(
-                    markers[0].intervention.clone(),
-                    markers[0].restored_override,
-                    persistence,
-                )
+                .merge_restored_dispatch_marker(markers[0].intervention.clone(), persistence)
                 .await;
 
             assert_eq!(result.absorbed, 1);
@@ -5003,11 +4966,7 @@ mod persistence_tests {
             let registry = ChannelMailboxRegistry::default();
             let handle = registry.handle(channel_id);
             let result = handle
-                .merge_restored_dispatch_marker(
-                    markers[0].intervention.clone(),
-                    markers[0].restored_override,
-                    persistence,
-                )
+                .merge_restored_dispatch_marker(markers[0].intervention.clone(), persistence)
                 .await;
 
             assert_eq!(result.absorbed, 0);
@@ -5053,11 +5012,7 @@ mod persistence_tests {
             let registry = ChannelMailboxRegistry::default();
             let handle = registry.handle(channel_id);
             let result = handle
-                .merge_restored_dispatch_marker(
-                    markers[0].intervention.clone(),
-                    markers[0].restored_override,
-                    persistence,
-                )
+                .merge_restored_dispatch_marker(markers[0].intervention.clone(), persistence)
                 .await;
 
             assert_eq!(result.absorbed, 0);
@@ -5138,11 +5093,7 @@ mod persistence_tests {
             let markers = load_pending_dispatch_markers(&provider, token_hash);
 
             let result = handle
-                .merge_restored_dispatch_marker(
-                    markers[0].intervention.clone(),
-                    markers[0].restored_override,
-                    persistence,
-                )
+                .merge_restored_dispatch_marker(markers[0].intervention.clone(), persistence)
                 .await;
 
             assert_eq!(result.absorbed, 0);
@@ -5181,11 +5132,7 @@ mod persistence_tests {
             let markers = load_pending_dispatch_markers(&provider, token_hash);
 
             let result = handle
-                .merge_restored_dispatch_marker(
-                    markers[0].intervention.clone(),
-                    markers[0].restored_override,
-                    persistence,
-                )
+                .merge_restored_dispatch_marker(markers[0].intervention.clone(), persistence)
                 .await;
 
             assert_eq!(result.absorbed, 0);
@@ -5225,11 +5172,7 @@ mod persistence_tests {
             let markers = load_pending_dispatch_markers(&provider, token_hash);
 
             let result = handle
-                .merge_restored_dispatch_marker(
-                    markers[0].intervention.clone(),
-                    markers[0].restored_override,
-                    persistence,
-                )
+                .merge_restored_dispatch_marker(markers[0].intervention.clone(), persistence)
                 .await;
 
             assert_eq!(result.absorbed, 0);
@@ -5266,11 +5209,7 @@ mod persistence_tests {
             let markers = load_pending_dispatch_markers(&provider, token_hash);
 
             let result = handle
-                .merge_restored_dispatch_marker(
-                    markers[0].intervention.clone(),
-                    markers[0].restored_override,
-                    persistence,
-                )
+                .merge_restored_dispatch_marker(markers[0].intervention.clone(), persistence)
                 .await;
 
             assert_eq!(result.absorbed, 0);
@@ -5889,7 +5828,7 @@ mod persistence_tests {
 
             let purge = handle.purge_queue(persistence.clone(), false).await;
             let hydrate = handle.hydrate_pending_queue_from_disk(persistence).await;
-            let (boot_queues, _) = load_pending_queues(&provider, token_hash);
+            let boot_queues = load_pending_queues(&provider, token_hash);
             let boot_markers = load_pending_dispatch_markers(&provider, token_hash);
 
             assert_eq!(
@@ -5993,7 +5932,7 @@ mod persistence_tests {
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert!(saved[0].author_is_bot);
 
-        let (loaded, _) = load_pending_queues(&provider, token_hash);
+        let loaded = load_pending_queues(&provider, token_hash);
         assert!(loaded[&channel_id][0].author_is_bot);
     }
 
@@ -6023,7 +5962,7 @@ mod persistence_tests {
         let saved = read_saved_items(tmp.path(), &provider, token_hash, channel_id);
         assert_eq!(saved[0].pending_uploads, intervention.pending_uploads);
 
-        let (loaded, _) = load_pending_queues(&provider, token_hash);
+        let loaded = load_pending_queues(&provider, token_hash);
         assert_eq!(
             loaded[&channel_id][0].pending_uploads, intervention.pending_uploads,
             "queued attachment-only turns must carry their own upload context"
@@ -6078,7 +6017,7 @@ mod persistence_tests {
             72
         );
 
-        let (loaded, _) = load_pending_queues(&provider, token_hash);
+        let loaded = load_pending_queues(&provider, token_hash);
         let loaded_sources = loaded[&channel_id][0].source_message_queued_generations();
         assert_eq!(
             loaded_sources
@@ -6123,7 +6062,7 @@ mod persistence_tests {
         ]);
         std::fs::write(&path, serde_json::to_string_pretty(&legacy).unwrap()).unwrap();
 
-        let (loaded, _) = load_pending_queues(&provider, token_hash);
+        let loaded = load_pending_queues(&provider, token_hash);
         let loaded_sources = loaded[&channel_id][0].source_message_queued_generations();
         assert_eq!(
             loaded_sources
@@ -6159,9 +6098,7 @@ mod persistence_tests {
         std::fs::remove_dir_all(tmp.path().join("runtime")).unwrap();
         std::fs::write(tmp.path().join("runtime"), "not-a-directory").unwrap();
 
-        let drain = registry
-            .restart_drain_all(&provider, token_hash, &dashmap::DashMap::new())
-            .await;
+        let drain = registry.restart_drain_all(&provider, token_hash).await;
 
         assert_eq!(drain.queued_count, 0);
         assert_eq!(drain.persistence_errors.len(), 1);
@@ -6554,13 +6491,15 @@ mod recovery_done_signal_tests {
         let registry = ChannelMailboxRegistry::default();
         let channel_id = ChannelId::new(99_443);
         let signal = registry.recovery_done(channel_id);
-        let resolved =
-            ChannelMailboxRegistry::global_recovery_done(channel_id).expect("global signal");
+        let resolved = ChannelMailboxRegistry::global_handle(channel_id).expect("global handle");
         // Identity check via mark_done propagation: marking one wakes
         // the other if they point to the same underlying Arc.
         signal.mark_done();
-        tokio::time::timeout(std::time::Duration::from_millis(50), resolved.wait())
-            .await
-            .expect("global_recovery_done should resolve to the same Arc");
+        tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            resolved.recovery_done().wait(),
+        )
+        .await
+        .expect("the global handle should carry the same recovery signal");
     }
 }

@@ -1296,9 +1296,7 @@ async fn regression_3164_adder_identity_equals_remover_identity_on_thread_target
     let _root = scoped_runtime_root();
     let reconciler = TurnViewReconciler::default();
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let parent = ChannelId::new(100_000_000_000_201);
     let thread = ChannelId::new(100_000_000_000_202);
-    shared.dispatch.thread_parents.insert(parent, thread);
     let target = TurnViewTarget::intake_user_message(thread, MessageId::new(100_000_000_000_203));
     clear_persisted(target);
     let owner = owner(7, "tui");
@@ -1804,12 +1802,12 @@ async fn permanent_failure_deletes_persisted_pending_and_stays_cold() {
 }
 
 #[tokio::test]
-async fn dispatch_parent_retry_transient_keeps_persisted_pending_and_retries() {
+async fn thread_parent_retry_transient_keeps_persisted_pending_and_retries() {
     let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let target = target_with(100_000_000_000_621, 100_000_000_000_622);
     clear_persisted(target);
-    let owner = owner(33, "dispatch-parent-transient");
+    let owner = owner(33, "thread-parent-transient");
     let starter = TurnViewReconciler::default();
     starter
         .note_state(

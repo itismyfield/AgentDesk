@@ -149,7 +149,7 @@ pub async fn settle<P: DiscordPort>(
     payload: &str,
     earlier_same_payload: bool,
     proof_ids: &[u64],
-) -> Verdict {
+) -> (Verdict, bool) {
     settle_filtered(
         port,
         channel,
@@ -171,25 +171,31 @@ pub(crate) async fn settle_filtered<P: DiscordPort>(
     earlier_same_payload: bool,
     proof_ids: &[u64],
     excluded: impl Fn(&SeenMessage) -> bool,
-) -> Verdict {
+) -> (Verdict, bool) {
     let (first_look, last_look) = port.settlement_look_delays();
     let looks = async {
         tokio::time::sleep(first_look).await;
-        if let Ok(seen) = scan(port, channel, anchor, payload, &excluded).await
+        let first = scan(port, channel, anchor, payload, &excluded).await;
+        if let Ok(seen) = &first
             && let Some(verdict) = judge(&seen.exact, earlier_same_payload)
         {
-            return verdict;
+            return (verdict, false);
         }
         tokio::time::sleep(last_look - first_look).await;
-        match scan(port, channel, anchor, payload, &excluded).await {
+        let verdict = match scan(port, channel, anchor, payload, &excluded).await {
             Err(reason) => Verdict::Unresolved(reason),
             Ok(seen) => match judge(&seen.exact, earlier_same_payload) {
                 Some(verdict) => verdict,
                 None => absent(port, channel, &seen, proof_ids).await,
             },
-        }
+        };
+        let blocked = first.is_err() || matches!(verdict, Verdict::Unresolved(_));
+        (verdict, blocked)
     };
-    let late = |_| Verdict::Unresolved(format!("settlement exceeded {SETTLE_DEADLINE:?}"));
+    let late = |_| {
+        let reason = format!("settlement exceeded {SETTLE_DEADLINE:?}");
+        (Verdict::Unresolved(reason), true)
+    };
     tokio::time::timeout(SETTLE_DEADLINE, looks)
         .await
         .unwrap_or_else(late)
@@ -203,12 +209,13 @@ pub(super) async fn settle_notice<P: DiscordPort>(
     earlier_same_payload: bool,
     proof_ids: &[u64],
     notices: &NoticeState,
-) -> Verdict {
+) -> (Verdict, bool) {
     if !matches!(
         notices.migration.as_ref().map(|snapshot| &snapshot.history),
         Some(MigrationHistory::Fixed { .. })
     ) {
-        return Verdict::Unresolved("legacy notice history is unavailable".into());
+        let reason = "legacy notice history is unavailable".into();
+        return (Verdict::Unresolved(reason), true);
     }
     settle_filtered(
         port,

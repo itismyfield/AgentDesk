@@ -190,7 +190,7 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
     .unwrap()
     .unwrap();
     assert_eq!(bound.origin_id, GUID);
-    let (stored, _) = crate::services::turn_orchestrator::load_pending_queues(
+    let stored = crate::services::turn_orchestrator::load_pending_queues(
         &ProviderKind::Antigravity,
         fixture.shared.queue_fixture_parts().1,
     );

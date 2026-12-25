@@ -105,7 +105,6 @@ fn legacy_shapes_migrate_once_without_inventing_provenance() {
             parse_snapshot(&migrated).is_err(),
             "{shape}: old reader refuses V2"
         );
-        assert!(compat::require_legacy_write(&file).is_err());
         assert!(
             adopt(&file, channel + 1).is_err(),
             "{shape}: namespace is explicit"

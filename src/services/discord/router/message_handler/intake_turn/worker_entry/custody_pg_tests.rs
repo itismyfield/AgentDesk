@@ -462,3 +462,106 @@ async fn adopted_thread_input_runs_once_on_its_own_node_pg() {
     assert!(stopped.is_empty(), "inputs never ran: {stopped:?}");
     f.finish().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn adopted_first_input_reaches_its_pane_on_a_node_without_login_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::external::{AdoptRow, adopt_external_pg};
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::cluster::intake_router_hook::{
+        IntakeRouterDecision, IntakeRoutingMode, owner_record::snapshot::tests::Fixture,
+        pg_tests::ctx_for_channel, try_route_intake,
+    };
+    use crate::services::discord::adk_session::build_namespaced_session_key;
+    use crate::services::herdr_admission::{Admission, force_for_test as force_admission};
+    use crate::services::herdr_launch::{force_writer_accepts, o_store_for_test};
+    use crate::services::provider::ProviderKind::Claude;
+    use crate::services::session_host::{
+        adopted, herdr_registry,
+        herdr_socket_rig_tests::{HerdrRig, PANE},
+    };
+
+    const PARENT: &str = "826500";
+    const THREAD: u64 = 826_701;
+    const NODE: &str = "mac-b";
+    let runtime = RuntimeRoot::new();
+    let f = Fixture::new(PARENT).await;
+    let pool = &f.pool;
+    sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{execution_readiness,providers,claude,credential_profiles,default}','false') WHERE instance_id=$1")
+        .bind(NODE).execute(pool).await.unwrap();
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let raw = THREAD.to_string();
+    let sid = uuid::Uuid::new_v4().to_string();
+    let transcript = runtime.root.path().join(format!("{sid}.jsonl"));
+    std::fs::write(&transcript, "{}\n").unwrap();
+
+    let rig = HerdrRig::start();
+    rig.show_panes(&[PANE]);
+    let _registry = rig.registry_as_on_this_thread(NODE, "herdr.default", "agentdesk");
+    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[]);
+    let _admission = force_admission(Admission::new(
+        true,
+        Some(runtime.root.path().join("no-stop")),
+    ));
+    let _switch = crate::services::turn_host::force_switch_for_test(Some(true));
+
+    let mut owner = test_support::owner(&raw);
+    owner.owner_node = NODE.into();
+    owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
+    owner.discord_token_hash = shared.token_hash.clone();
+    owner.logical_key = Claude.build_tmux_session_name(&format!("ops-t{raw}"));
+    let bound = test_support::record(&owner, &format!("{THREAD:032}"), HostedState::Bound);
+    let mut record = test_support::externally_owned(&bound, &transcript, &sid);
+    let location = record.location.as_mut().unwrap();
+    location.execution_node = NODE.into();
+    location.socket_addr = rig.socket().display().to_string();
+    location.pane_id = PANE.into();
+    let session_key = build_namespaced_session_key(&shared.token_hash, &Claude, &owner.logical_key);
+    let row = AdoptRow {
+        session_key: &session_key,
+        agent_id: None,
+        cwd: "/work",
+        record: &record,
+    };
+    adopt_external_pg(pool, row, async { Ok(()) })
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, &raw);
+    ctx.leader_instance_id = "mac-a";
+    ctx.node_override_instance_id = Some("mac-a");
+    ctx.policy_channel_id = PARENT;
+    let routed = try_route_intake(pool, &ctx).await;
+    assert!(
+        matches!(&routed, IntakeRouterDecision::Forwarded { target_instance_id, .. } if target_instance_id == NODE),
+        "{routed:?}"
+    );
+
+    assert!(adopted::register(
+        record.clone(),
+        herdr_registry::adopted_pane,
+        pool
+    ));
+    let (store, era) = o_store_for_test(&crate::config::runtime_root().unwrap(), &[THREAD]);
+    let mut seeded = store.open_channel(&era, THREAD).unwrap().unwrap();
+    seeded.set_binding_checkpoint(1).unwrap();
+    let _owned =
+        crate::services::tui_o::cutover::test_override::force_channels(&[(THREAD, ClaudeTui)]);
+    let _writer = force_writer_accepts(Some(true));
+    let channel = ChannelId::new(THREAD);
+    let admitted = super::super::host_refusal::admitted_owner_uploads(
+        &Arc::new(serenity::Http::new("fixture")),
+        &shared,
+        (&Claude, None),
+        (channel, channel, true),
+        None,
+        (Vec::new(), None),
+    )
+    .await;
+    adopted::forget(&record.execution_nonce);
+    assert!(matches!(admitted, Ok(Some(_))), "{admitted:?}");
+    f.finish().await;
+}

@@ -475,9 +475,9 @@ from pathlib import Path
 import sys
 source, output, mutation = sys.argv[1:]
 replacements = {
-    'wait_bypass': ('if recovery_gap=$(_post_deploy_smoke_wait_for_startup_recovery); then', 'if recovery_gap=""; then'),
+    'wait_bypass': ('recovery_gap=$(_post_deploy_smoke_wait_for_startup_recovery) &&', 'recovery_gap="" &&'),
     'fresh_snapshot_bypass': ('if [ "$recovery_confirmed" = "true" ]; then', 'if [ "$recovery_confirmed" = "true" ]; then\n        POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY="$POST_DEPLOY_SMOKE_TMP_DIR/recovery-health-detail.json"'),
-    'wedge_bypass': ('if ! _post_deploy_smoke_check_wedges; then', 'if ! :; then'),
+    'wedge_bypass': ('_post_deploy_smoke_check_wedges || failed=1', ': || failed=1'),
     'deadline_bypass': ('[ "$((SECONDS - started))" -lt "$budget" ] || break', ':'),
 }
 before, after = replacements[mutation]

@@ -1,7 +1,7 @@
 //! For these arms an empty answer reads as "nothing to do", so a [`VerdictReply`] lets callers tell
 //! a purge-closed (or dead) actor's refusal apart and stop before any follow-up.
 
-use poise::serenity_prelude::{ChannelId, MessageId};
+use poise::serenity_prelude::MessageId;
 use tokio::sync::oneshot;
 
 use super::clear_channel::ActivePolicy;
@@ -132,12 +132,10 @@ impl ChannelMailboxHandle {
     pub async fn merge_restored_dispatch_marker_or_refused(
         &self,
         marker: Intervention,
-        restored_override: Option<ChannelId>,
         persistence: QueuePersistenceContext,
     ) -> Result<HydratePendingQueueResult, MailboxRefusal> {
         self.request_verdict(|reply| ChannelMailboxMsg::MergeRestoredDispatchMarker {
             marker,
-            restored_override,
             persistence,
             reply,
         })

@@ -61,54 +61,6 @@ impl ChannelMailboxState {
 }
 
 impl ChannelMailboxHandle {
-    /// Recovery re-mint: the actor refuses an episode that did not start after
-    /// its last exact release in the same step as the claim, so no release can
-    /// land between check and mint.
-    pub async fn try_start_turn_unless_released(
-        &self,
-        cancel_token: Arc<CancelToken>,
-        request_owner: UserId,
-        user_message_id: MessageId,
-        persistence: QueuePersistenceContext,
-    ) -> TryStartTurnResult {
-        let episode = cancel_token.turn_nonce().map(str::to_owned);
-        self.try_start_turn_adopting(
-            cancel_token,
-            request_owner,
-            user_message_id,
-            ActiveTurnKind::UserOrAgent,
-            episode,
-            persistence,
-        )
-        .await
-    }
-
-    /// Re-adoption of a persisted episode under a possibly different token:
-    /// the fence judges `episode_nonce`, the installed token is what starts.
-    pub async fn try_start_turn_adopting(
-        &self,
-        cancel_token: Arc<CancelToken>,
-        request_owner: UserId,
-        user_message_id: MessageId,
-        turn_kind: ActiveTurnKind,
-        episode_nonce: Option<String>,
-        persistence: QueuePersistenceContext,
-    ) -> TryStartTurnResult {
-        self.request(|reply| ChannelMailboxMsg::TryStartTurn {
-            cancel_token,
-            request_owner,
-            user_message_id,
-            turn_kind,
-            admission_order: TurnAdmissionOrder::Immediate,
-            fence_episode: Some(episode_nonce),
-            owner_front: None,
-            persistence: Some(persistence),
-            reply,
-        })
-        .await
-        .unwrap_or_default()
-    }
-
     async fn request_finish_if_matches(&self, request: FinishIfMatches) -> FinishTurnResult {
         self.request(|reply| ChannelMailboxMsg::FinishTurnIfMatches {
             request: Box::new(request),

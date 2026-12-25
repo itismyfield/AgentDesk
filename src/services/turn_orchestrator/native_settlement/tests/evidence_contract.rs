@@ -203,7 +203,7 @@ fn handle_for(ticket: &native::Ticket, end: u64) -> SourceHandle {
     handle
 }
 
-fn stored_interrupt() -> (Settlement, Settlement, [u64; 2], native::Shared) {
+fn stored_interrupt() -> (Settlement, Settlement, [u64; 2], [Barrier; 2]) {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().join("runtime");
     std::fs::create_dir_all(&root).unwrap();
@@ -232,6 +232,7 @@ fn stored_interrupt() -> (Settlement, Settlement, [u64; 2], native::Shared) {
         "through": end, "registrations_fingerprint": stamp
     })).unwrap();
     assert!(history.record_native_barrier(&barrier).unwrap());
+    let prompt = Barrier::foreign(barrier.clone()).unwrap();
     let pending = history.native_settlement(NS, ticket).unwrap();
     let binding = SourceBinding {
         channel_id: ticket.channel_id,
@@ -278,13 +279,17 @@ fn stored_interrupt() -> (Settlement, Settlement, [u64; 2], native::Shared) {
         let mut forged = outcome.clone();
         let mut proof = forged.extra.remove("native_proof").unwrap();
         *proof.pointer_mut(path).unwrap() = value;
+        let evidence = serde_json::from_value(proof.clone()).unwrap();
+        assert!(prompt.verified_interrupt(&evidence).is_none(), "{path}");
         forged.extra.insert("native_proof".into(), proof);
         assert!(saved.admits_native(NS, &forged).is_err(), "{path}");
-        let mut corrupt = saved.clone();
-        corrupt.outcome = Some(forged);
-        assert!(Barrier::from_stored(NS, &corrupt).is_err(), "{path}");
     }
-    (pending, saved, [own, end], registrations[0].clone())
+    let mut unproven = json!(proof);
+    unproven["supersedes"].take();
+    let unproven = serde_json::from_value(unproven).unwrap();
+    assert!(prompt.verified_interrupt(&unproven).is_none());
+    let superseded = Barrier::Superseded(prompt.verified_interrupt(proof).unwrap());
+    (pending, saved, [own, end], [prompt, superseded])
 }
 
 fn receipted(
@@ -342,13 +347,12 @@ fn commit(owner: &mut ChannelSettlement, id: &AttemptId, cmd: Command) -> Result
 
 #[test]
 fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
-    let (pending, saved, [own, end], _) = stored_interrupt();
+    let (pending, saved, [own, end], [prompt, barrier]) = stored_interrupt();
     let outcome = saved.outcome.as_ref().unwrap();
     assert!(pending.outcome.is_none());
     assert!(!saved.ticket.source.as_ref().unwrap().transcript.exists());
     assert!(saved.barrier(NS).is_err());
     assert!(saved.admits_native(NS, outcome).is_err());
-    let barrier = Barrier::from_stored(NS, &saved).unwrap().unwrap();
     let Barrier::Superseded(proof @ Supersession::ForeignInterrupt(_)) = &barrier else {
         panic!("stored interrupt must settle without a transcript")
     };
@@ -362,20 +366,6 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
     };
     let cancelled = cancelled([own, end]).unwrap();
 
-    let mut corrupt = pending.clone();
-    corrupt.ticket.source.as_mut().unwrap().offset = 1;
-    let mut forged = original.clone();
-    forged["ticket"] = json!(corrupt.ticket);
-    corrupt
-        .extra
-        .insert("foreign_prompt_barrier".into(), forged);
-    assert!(Barrier::from_stored(NS, &corrupt).is_err());
-    let mut unproven = saved.clone();
-    let proof = unproven.outcome.as_mut().unwrap();
-    proof.extra.remove("native_proof");
-    assert!(Barrier::from_stored(NS, &unproven).is_err());
-
-    let prompt = Barrier::from_stored(NS, &pending).unwrap().unwrap();
     assert_eq!(json!(prompt)["ForeignPrompt"], original);
     let (mut blocked, id, _) = receipted(&pending.ticket, [own, end]);
     commit(&mut blocked, &id, RecordBarrier(prompt.clone())).unwrap();
@@ -419,7 +409,7 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
 
 #[test]
 fn owned_closer_requires_native_receipt_and_preserves_its_cancelled_range() {
-    let (_, saved, range @ [own, end], _) = stored_interrupt();
+    let (_, saved, range @ [own, end], [_, foreign]) = stored_interrupt();
     let by = native_id("other");
     let input = saved.ticket.channel_id + 2;
     for (execution, elsewhere) in [("run", true), ("other-run", false), ("run", false)] {
@@ -438,8 +428,7 @@ fn owned_closer_requires_native_receipt_and_preserves_its_cancelled_range() {
             assert_eq!(channel.committed, before);
             continue;
         }
-        let foreign = Barrier::from_stored(NS, &saved).unwrap().unwrap();
-        let result = commit(&mut channel, &id, RecordBarrier(foreign));
+        let result = commit(&mut channel, &id, RecordBarrier(foreign.clone()));
         assert_eq!(result, Err(UnprovenSupersession));
         let close = CommitSuperseded {
             proof,
@@ -486,9 +475,7 @@ fn check_originals(store: &ChannelStore, id: &AttemptId, key: &AttemptRef) {
     let episode = attribution.owning_episode.as_ref().unwrap();
     assert_eq!(episode.generation, 91);
     assert_eq!(episode.extra.get("origin"), Some(json!({"id":17})));
-    for input in [42, 43] {
-        assert!(!store.settlement().input_not_sent(input));
-    }
+    assert!(!matches!(held.phase, AttemptPhase::NotSent { .. }));
 }
 
 type CommitResult = Result<Option<u64>, StoreError>;
@@ -958,8 +945,9 @@ async fn p4_uncertain_reservation_cannot_be_reissued_without_key_history() {
     drop(store);
     let mut store = open_native(&root, channel);
     assert_eq!(store.settlement().attempt(&id), Some(&before));
-    assert!(store.has_pending_recovery());
-    assert_eq!(before.attribution.unwrap().followers[0].primary, 43);
+    let attribution = before.attribution.unwrap();
+    assert!(attribution.planned_epoch < store.settlement().epoch());
+    assert_eq!(attribution.followers[0].primary, 43);
     rejected_replays(&root, channel, &mut store, KeyAlreadyIssued).await;
 }
 
@@ -1135,6 +1123,7 @@ async fn only_confirmed_originals_retry_after_receipt_and_restart() {
         messages: [101, 102].into(),
         stopped: false,
     };
+    assert!(store.delivery_event(Committed(run.clone())).await.is_err());
     store.delivery_event(Import(run.clone())).await.unwrap();
     assert!(store.pending_reactions().is_empty());
     assert!(store.delivery_event(Ack(run.clone(), 101)).await.is_err());
@@ -1146,9 +1135,19 @@ async fn only_confirmed_originals_retry_after_receipt_and_restart() {
     assert_eq!(restored.pending_reactions(), [(run.clone(), 102)]);
     let mut changed = run.clone();
     changed.messages.insert(103);
-    assert!(restored.delivery_event(Committed(changed)).await.is_err());
+    assert!(
+        restored
+            .delivery_event(Committed(changed.clone()))
+            .await
+            .is_err()
+    );
     fixtures::commit(&mut restored, fixtures::planned("next", 104)).unwrap();
-    restored.delivery_event(Ack(run, 102)).await.unwrap();
+    restored.delivery_event(Import(run.clone())).await.unwrap();
+    restored
+        .delivery_event(Ack(run.clone(), 102))
+        .await
+        .unwrap();
+    assert!(restored.delivery_event(Committed(changed)).await.is_err());
     assert!(restored.pending_reactions().is_empty());
 }
 

@@ -236,6 +236,10 @@ async fn assemble(
     if let Some(report) = config_audit_report {
         json["config_audit"] = report;
     }
+    #[cfg(unix)]
+    if detailed {
+        super::runtime_profile::attach_session_cores(&mut json).await;
+    }
     let agy = |channel: u64| {
         agy_readiness
             .get(&channel)

@@ -10,7 +10,10 @@ use std::sync::LazyLock;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension};
 
+use super::rpc::{AUTH_REQUIRED, RpcError};
 use super::session_files::{managed_path, open_read_only};
+use super::wire::StopReason;
+use crate::domain::provider_error::FailureCause;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use regex::Regex;
@@ -42,6 +45,8 @@ static INVALID_THINKING_SIGNATURE: LazyLock<Regex> = LazyLock::new(|| {
         r"\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)",
     )
 });
+static SAFETY_BLOCKED: LazyLock<Regex> =
+    LazyLock::new(|| re(r"response attempt was blocked by content safety filters"));
 static RESET_TIMESTAMP: LazyLock<Regex> =
     LazyLock::new(|| re(r#"\bquotaResetTimeStamp"?\s*:\s*"?([^\s\]",}]+)"#));
 static RESET_DELAY: LazyLock<Regex> = LazyLock::new(|| {
@@ -72,6 +77,7 @@ pub enum FailureClass {
     UsageLimit,
     ProviderError,
     PermissionError,
+    SafetyBlock,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +119,26 @@ impl TurnFailure {
             disposition: Disposition::Reusable,
             resume_with: None,
         }
+    }
+
+    pub(crate) fn cause(&self) -> FailureCause {
+        let code = self.code.as_deref().unwrap_or_default();
+        match self.class {
+            FailureClass::UsageLimit => FailureCause::Limit,
+            FailureClass::PermissionError => FailureCause::Authentication,
+            FailureClass::SafetyBlock => FailureCause::Safety,
+            _ if self.disposition == Disposition::Broken => FailureCause::Conversation,
+            _ if code == UNAUTHENTICATED || code.starts_with("401") => FailureCause::Authentication,
+            _ if self.retryable || code == "NOT_FOUND" || code.starts_with("404") => {
+                FailureCause::Model
+            }
+            _ => FailureCause::Other,
+        }
+    }
+
+    pub(crate) fn resets(&self) -> Option<DateTime<Utc>> {
+        let at = DateTime::parse_from_rfc3339(self.reset_at.as_deref()?).ok()?;
+        Some(at.to_utc())
     }
 }
 
@@ -255,16 +281,30 @@ fn verification_required(text: &str) -> Option<Option<String>> {
 }
 
 pub(super) const INLINE_MEDIA: &str = "INLINE_MEDIA_BUDGET_EXCEEDED";
+const UNAUTHENTICATED: &str = "UNAUTHENTICATED";
 
 pub(super) fn prompt_failure(
     baseline: Option<&PromptBaseline>,
-    result: Result<&super::wire::StopReason, &str>,
+    result: Result<&StopReason, &RpcError>,
+    ended: Option<DateTime<Utc>>,
 ) -> Option<TurnFailure> {
     let step = baseline.and_then(|before| read_prompt_step(before, None));
     match result {
-        Ok(stop) if stop.completed() => turn_failure("end_turn", step.as_ref(), None),
+        Ok(stop) if stop.completed() => turn_failure("end_turn", step.as_ref(), ended),
+        Ok(StopReason::Refusal) => turn_failure("refusal", step.as_ref(), ended),
         Ok(_) => None,
-        Err(message) => media_failure(message, step.is_some_and(|step| step.reached_model)),
+        Err(error) => {
+            let reached_model = step.is_some_and(|step| step.reached_model);
+            media_failure(&error.message, reached_model).or_else(|| {
+                (error.code == AUTH_REQUIRED).then(|| TurnFailure {
+                    code: Some(UNAUTHENTICATED.into()),
+                    ..TurnFailure::new(
+                        FailureClass::PermissionError,
+                        "Sign in to the provider, then retry this turn.",
+                    )
+                })
+            })
+        }
     }
 }
 
@@ -343,6 +383,12 @@ pub fn turn_failure(
     }
     if let Some(failure) = media_failure(&text, step.is_some_and(|s| s.reached_model)) {
         return Some(failure);
+    }
+    if SAFETY_BLOCKED.is_match(&text) {
+        return Some(TurnFailure::new(
+            FailureClass::SafetyBlock,
+            "Antigravity's content safety filters blocked this response.",
+        ));
     }
     let Some((http, message, status)) = api else {
         return Some(TurnFailure::new(

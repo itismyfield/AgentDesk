@@ -75,7 +75,6 @@ credential은 stdin만 받는다. 운영 credential을 복사하지 않는다. �
 | `codex_bot_token` | `Test-Codex` |
 | `command_bot_token` | `Test-Announce` |
 | `notify_bot_token` | `Test-Notify` |
-| `antigravity_bot_token`(agy 프로필) | `Test-Antigravity` |
 
 필드 라벨은 한글('자격 증명')이지만 CLI가 한글 라벨을 거부하므로 필드 ID `credential`로 읽는다.
 값은 화면·로그·인자·파일에 남기지 않고 stdin 파이프로만 넘긴다.
@@ -87,7 +86,7 @@ scripts/dev-instance.sh validate --instance <uuid> --require-credentials
 
 허용 파일명은 `claude_bot_token`, `codex_bot_token`,
 `command_bot_token`, `notify_bot_token`이다. live admission과 `validate --require-credentials`는
-claude·codex·command·notify 네 credential(agy 프로필은 antigravity·command·notify 세 개)을
+claude·codex·command·notify 네 credential을
 서로 다른 값으로 요구한다.
 PATH 첫 디렉터리의 레인 바이너리 `agentdesk dev-instance credential-write`가 stdin을
 받아 기존 Rust `write_secret_file`의 공유 정책·저장 코어로 쓴다. 디렉터리0700/
@@ -198,33 +197,6 @@ python3 -m scripts.dev_instance.driver --instance <uuid> --provider claude --inp
 `thread_id` 또는 `channel_id`를 구분한다. Herdr 부모 직접 입력 시
 `herdr_launch_log`에는 성공 로그 한 줄에서 경로·프로세스 정보를 뺀 발췌가 남는다.
 tmux 부모에서는 이 필드가 `null`이다. 응답이 없으면 어느 쪽도 `OBSERVED`가 아니다.
-
-## Antigravity ACP 시험 인스턴스
-
-`agy-acp` 프로필은 `agy-headless`와 같은 Test-Antigravity 앱과 `driver` 역할,
-`--agy-login` 전용 로그인 홈을 사용한다. live admission은 `antigravity_bot_token`,
-`command_bot_token`, `notify_bot_token`을 인증하고, `gemini_api_key`는 선택 사항이다.
-
-`agy-acp`에는 별도의 Discord 시험 채널 ID 하나를 선언하고 `features.tui_writer`를
-`true`로 지정한다. `features.env`의 채널 목록은 이 시험 채널의 부분집합으로 둔다.
-생성된 `config/agentdesk.yaml`은 `agy_acp.enabled: true`와 시험 채널 하나의 writer
-선택을 담는다. `config/org.yaml`도 같은 채널을 Antigravity 시험 에이전트에 연결한다.
-
-헤드리스 인스턴스와 다른 UUID 및 비어 있는 API·PG 포트를 지정해 준비한다.
-예시 포트는 시험 풀에서 실제로 비어 있는 서로 다른 값으로 선택한다.
-
-```sh
-scripts/dev-instance.sh prepare /absolute/clean/worktree \
-  --profile /absolute/agy-acp-profile.json --agy-login \
-  --instance "$ACP_INSTANCE_ID" --api-port "$ACP_API_PORT" --pg-port "$ACP_PG_PORT"
-scripts/dev-instance.sh validate --instance "$ACP_INSTANCE_ID"
-```
-
-PG 데이터·소켓·DB·role은 인스턴스별로 선언된다. 턴 증거는
-`<instance root>/o_store/<test channel>/agy-delivery/<input message id>.json`이다.
-`recorded.terminal.Done.body`의 응답 마커와 `ended: Complete`를 확인하며,
-`recorded.terminal: Failed`는 실패로 판정한다. `ended: Footer`만으로는 완료가 아니다.
-`DECLARATION_VALID`와 `live_ready: false`는 선언 검증 결과다.
 
 ## 호스트 선언과 기동 전 경계
 
@@ -411,8 +383,8 @@ runtime 파일의 내용·상대 위치, 조회 인자를 합친 SHA256이다. �
 * `MEASURED`의 `activation_ns`는 일반 조회, 일반·선점 전 fence, owner facts와 해제 시간을 합친다.
   `facts.activation`은 이 순서로 열린 intake와 외부 세션 수를 기록하고 fence가 있는 세 행에는
   대기 본문 수도 기록한다. 지정한 세대의 active owner가 필요하다.
-* `decode_ns`는 known을 통한 최초 디코딩 또는 캐시 조회와 탐색, `owned_ns`와 `append_ns`는
-  두 store 복제, `notice_ns`는 세션별 선택 시간이다. `facts.history`에는 owned, append, receipt,
+* `decode_ns`는 known을 통한 최초 디코딩 또는 캐시 조회와 탐색, `owned_ns`는
+  store 복제, `notice_ns`는 세션별 선택 시간이다. `facts.history`에는 owned, append, receipt,
   event 수와 세션별 notice 수가 담긴다. passive만 남기고 실제 경로와 파일 식별자는 무력화한다.
 * `queue_ns`는 일반·빈 토큰 경로의 제품 reader 조회 시간이다. `facts.queue`는 요청 순서대로
   `Accepted`, `Owed`, `None`을 담는다. 판독 오류는 `UNEVALUABLE`이다.

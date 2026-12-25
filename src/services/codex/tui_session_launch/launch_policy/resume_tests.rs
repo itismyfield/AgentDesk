@@ -17,7 +17,6 @@ fn launchable() -> CodexHerdrLaunchable {
             failure_kind: None,
             exec_path: None,
         },
-        policy: "legacy",
     }
 }
 

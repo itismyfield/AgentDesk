@@ -1,10 +1,8 @@
-//! Metadata comparison only: native IDs are not ADK turn/lease or launch proof.
 use super::*;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
 use std::io::{BufRead, BufReader, Read};
 
 enum_labels!(
-    /// Which Codex front end a launch expects the rollout header to name.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum CodexRolloutSource {
         Cli => "cli",
@@ -19,7 +17,6 @@ pub enum CodexHookSourceRoute {
     RolloutIndex,
 }
 
-/// One Codex hook's claim: native session id, optional rollout path, launch mode.
 #[derive(Debug, Clone, Copy)]
 pub struct CodexHookSourceClaim<'a> {
     pub session_id: &'a str,
@@ -53,7 +50,6 @@ pub enum CodexHookSourceRejection {
 }
 
 impl CodexHookSourceRejection {
-    /// A retry hint only; none of these outcomes is ever an accepted source.
     pub(crate) fn may_resolve_later(&self) -> bool {
         matches!(
             self,
@@ -72,7 +68,6 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Accepts a hook's rollout only when its file name, root, header id and source all agree.
 pub fn verify_codex_hook_source(
     sessions_root: &Path,
     claim: &CodexHookSourceClaim<'_>,
@@ -141,7 +136,6 @@ fn rollout_file_name_matches(path: &Path, suffix: &str) -> bool {
         .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(suffix))
 }
 
-/// Resolves symlinks and requires the resolved file to keep the rollout name and stay under root.
 fn rooted_rollout(
     root: &Path,
     path: &Path,
@@ -173,10 +167,8 @@ fn path_identity(path: &Path) -> SourceFileIdentity {
     SourceFileIdentity::Unavailable
 }
 
-// Real 0.157.1 headers are about 23 KiB; a longer unterminated line is not a header.
 const FIRST_RECORD_BYTES: u64 = 1024 * 1024;
 
-/// Judges only the first record: unfinished is retryable, a finished non-header is final.
 fn first_record_session_meta(
     file: &std::fs::File,
 ) -> Result<
@@ -264,7 +256,6 @@ fn verify_rollout(
         });
     }
     before_identity();
-    // The header came from this descriptor; the path must still resolve, inside root, to it.
     let current = rooted_rollout(&root, path, suffix)?;
     if current != canonical || path_identity(&current) != identity {
         return Err(Reject::RolloutReplaced);
@@ -276,132 +267,6 @@ fn verify_rollout(
         route: CodexHookSourceRoute::PayloadPath,
         created_at,
     })
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CodexSourceMode {
-    Legacy,
-    Shadow,
-    Invalid,
-}
-
-impl CodexSourceMode {
-    pub(crate) fn parse(value: Option<&str>) -> Self {
-        match value {
-            None | Some("legacy") => Self::Legacy,
-            Some("shadow") => Self::Shadow,
-            _ => Self::Invalid,
-        }
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn herdr_launch_policy(self) -> Result<&'static str, &'static str> {
-        match self {
-            Self::Legacy => Ok("legacy"),
-            Self::Shadow => Ok("shadow"),
-            Self::Invalid => Err("SourceModeInvalid"),
-        }
-    }
-}
-
-/// Validated once at startup; no active nonce or new launch reparses mutable env.
-pub fn codex_source_mode_snapshot() -> CodexSourceMode {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(mode) = SOURCE_MODE_TEST.with(|mode| mode.get()) {
-        return mode;
-    }
-    static MODE: std::sync::OnceLock<CodexSourceMode> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| {
-        let value = std::env::var_os("AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE");
-        let mode = CodexSourceMode::parse(value.as_ref().map(|v| v.to_str().unwrap_or("invalid")));
-        tracing::info!(
-            ?mode,
-            eligible = matches!(mode, CodexSourceMode::Legacy | CodexSourceMode::Shadow),
-            "Codex source-mode startup snapshot"
-        );
-        mode
-    })
-}
-#[cfg(any(test, feature = "test-support"))]
-thread_local! { pub static SOURCE_MODE_TEST: std::cell::Cell<Option<CodexSourceMode>> = const { std::cell::Cell::new(None) }; }
-
-/// Checks the actual argv bytes; missing or malformed digests never qualify a UPS.
-pub(crate) fn first_prompt_matches(expected: Option<&str>, prompt: &Value) -> bool {
-    use sha2::{Digest, Sha256};
-    let (Some(hex), Some(prompt)) = (
-        expected.and_then(|s| s.strip_prefix("sha256:")),
-        prompt.as_str(),
-    ) else {
-        return false;
-    };
-    hex.len() == 64
-        && hex
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        && hex == format!("{:x}", Sha256::digest(prompt.as_bytes()))
-}
-
-pub(crate) struct CodexFirstProof<'a> {
-    pub captured: &'a crate::services::tui_prompt_dedupe::binding_context::BindingContext,
-    pub prepared: &'a crate::services::tui_prompt_dedupe::binding_context::BindingContext,
-    pub current_nonce: Option<&'a str>,
-    pub verified_fresh_spawn: bool,
-    pub no_prior_claim_or_transition: bool,
-    pub event: &'a str,
-    pub source: Option<&'a str>,
-    pub prompt: &'a Value,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum CodexFirstProofRejection {
-    Context,
-    Ineligible,
-    Native(CodexHookSourceRejection),
-}
-impl CodexFirstProofRejection {
-    pub(crate) fn verdict(&self) -> &'static str {
-        match self {
-            Self::Ineligible => "ineligible",
-            Self::Native(error) if error.may_resolve_later() => "pending",
-            _ => "rejected",
-        }
-    }
-}
-
-/// Read-only initial-parent qualification, not publication or delivery authority.
-pub(crate) fn codex_first_proof_candidate(
-    launch: &CodexFirstProof<'_>,
-    claim: &CodexHookSourceClaim<'_>,
-) -> Result<VerifiedCodexHookSource, CodexFirstProofRejection> {
-    crate::services::tui_prompt_dedupe::binding_context::codex_context_candidate(
-        launch.captured,
-        launch.prepared,
-        launch.current_nonce,
-    )
-    .map_err(|_| CodexFirstProofRejection::Context)?;
-    if !launch.verified_fresh_spawn
-        || !launch.no_prior_claim_or_transition
-        || launch.prepared.launch_mode != "fresh"
-        || launch.prepared.expected_native_session_id.is_some()
-        || !matches!(launch.prepared.source_policy.as_deref(), Some("shadow"))
-        || claim.expected_source != CodexRolloutSource::Cli
-        || !match launch.event {
-            "SessionStart" => launch.source == Some("startup"),
-            "UserPromptSubmit" => first_prompt_matches(
-                launch.prepared.first_prompt_digest.as_deref(),
-                launch.prompt,
-            ),
-            _ => false,
-        }
-    {
-        return Err(CodexFirstProofRejection::Ineligible);
-    }
-    let root = launch
-        .prepared
-        .provider_root
-        .as_deref()
-        .ok_or(CodexFirstProofRejection::Context)?;
-    verify_codex_hook_source(root, claim).map_err(CodexFirstProofRejection::Native)
 }
 
 #[cfg(test)]

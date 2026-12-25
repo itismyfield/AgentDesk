@@ -4,7 +4,7 @@
 use std::sync::PoisonError;
 
 use super::super::BootChannels;
-use super::ChildEntries;
+use super::{ChildEntries, ChildEntry};
 use crate::services::tui_o::store::OStore;
 use crate::services::tui_o::store::thread_children::ChildLifecycle;
 
@@ -77,6 +77,19 @@ impl ChildEntries {
     }
 }
 
+impl ChildEntry {
+    fn retirement_ticket(&self, channel: u64) -> Option<RetirementTicket> {
+        let life = self.life;
+        (life.phase == Phase::Active && matches!(self.read(), Some(Ok(_)))).then_some(
+            RetirementTicket {
+                channel,
+                generation: life.generation,
+                epoch: life.epoch,
+            },
+        )
+    }
+}
+
 impl BootChannels {
     fn with_life<R>(&self, channel: u64, change: impl FnOnce(&mut Lifecycle) -> R) -> Option<R> {
         let mut entries = self
@@ -108,15 +121,18 @@ impl BootChannels {
             .entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let entry = entries.get(&channel)?;
-        let life = entry.life;
-        (life.phase == Phase::Active && matches!(entry.read(), Some(Ok(_)))).then_some(
-            RetirementTicket {
-                channel,
-                generation: life.generation,
-                epoch: life.epoch,
-            },
-        )
+        entries.get(&channel)?.retirement_ticket(channel)
+    }
+
+    pub(crate) fn unused_child_tickets(&self) -> Vec<RetirementTicket> {
+        self.children
+            .entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(_, entry)| entry.life.epoch == 0)
+            .filter_map(|(&channel, entry)| entry.retirement_ticket(channel))
+            .collect()
     }
 
     /// Takes the child's transition only for the generation and epoch the ticket pinned.

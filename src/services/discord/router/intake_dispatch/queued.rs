@@ -683,9 +683,8 @@ mod tests {
             &provider, token_hash, channel_id, &queue, None,
         )
         .expect("persist merged queue");
-        let (restored, failures) =
+        let restored =
             crate::services::turn_orchestrator::load_pending_queues(&provider, token_hash);
-        assert!(failures.is_empty());
         let restored = &restored[&channel_id][0];
         assert_eq!(restored.message_id, merged_head_b);
         assert_eq!(restored.source_message_ids, vec![source_a, merged_head_b]);

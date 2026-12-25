@@ -304,7 +304,7 @@ fn a_settle_rewatches_the_whole_restored_queue() {
     .unwrap();
     let mut restore = held(c, q);
     restore.queue = None;
-    restore.marker = Some((marker, None));
+    restore.marker = Some(marker);
     runtime().block_on(async {
         let report = settle_once(&shared, &ProviderKind::Claude, &mut restore).await;
         assert!(report.settled);

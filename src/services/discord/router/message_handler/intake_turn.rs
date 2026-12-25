@@ -212,17 +212,11 @@ pub(super) async fn handle_text_message(
                                 None => ch_name_api.or_else(|| super::super::super::adk_session::registered_channel_fallback_name(channel_id, &provider)),
                             };
 
-                            // Check worktree: always use worktree for thread sessions,
-                            // or when conflict detected with another session on same path.
-                            // Use both dispatch_thread_parents (for reused threads) AND Discord API
-                            // thread detection (for first-turn in newly created threads where
-                            // dispatch_thread_parents hasn't been populated yet).
                             let (wt_info, provider_isolation_applied) = {
-                                let is_thread =
-                                    shared.dispatch.thread_parents.contains_key(&channel_id)
-                                        || super::super::super::resolve_thread_parent(http, channel_id)
-                                            .await
-                                            .is_some();
+                                let is_thread = early_thread_parent.is_some()
+                                    || super::super::super::resolve_thread_parent(http, channel_id)
+                                        .await
+                                        .is_some();
                                 let data = shared.core.lock().await;
                                 let conflict =
                                     detect_worktree_conflict(&data.sessions, &canonical, channel_id);
@@ -370,13 +364,27 @@ pub(super) async fn handle_text_message(
             };
         let add_turn_pending = !super::super::super::is_internal_message_id(user_msg_id);
 
-        let route = adk_thread::resolve(shared, channel_id, queued);
+        let route = queued.unwrap_or(adk_thread::Route { target: channel_id, parent: None, role: None });
         let final_thread_parent = super::super::super::resolve_thread_parent(http, channel_id).await;
-        let Some(resolved_role_binding) = adk_thread::turn_binding(
-            deps, route, final_thread_parent.as_ref(),
+        let resolved_role_binding = match adk_thread::turn_binding(
+            deps, (channel_id, route), final_thread_parent.as_ref(),
             (&mut pending_uploads, taken),
-        ).await else {
-            return pre_admission_control::handled_locally(owner).await;
+        ).await {
+            Ok(binding) => binding,
+            Err(adk_thread::Mismatch::RejectFront) => {
+                return pre_admission_control::handled_locally(owner).await;
+            }
+            Err(adk_thread::Mismatch::KeepFront(reason)) => {
+                #[cfg(unix)]
+                if let Some(owner) = owner {
+                    owner.defer_before_submit(&reason);
+                    return Ok(IntakeExecution::Executed);
+                }
+                if _queued_drain {
+                    return Err(host_refusal::hold_queued_uploads(pending_uploads));
+                }
+                return Err(reason.into());
+            }
         };
         let Some(intake_runtime_transition) = runtime_transition::acquire_after_redirect_or_requeue(
             (http, shared, token, &provider),
@@ -634,11 +642,6 @@ pub(super) async fn handle_text_message(
             memento_context_loaded = false;
             session_strategy_reason = previous_provider_session::EXPIRED;
         }
-        // The claim owns the route: publish it before this turn can be observed.
-        if started {
-            adk_thread::publish(&route, shared, &provider);
-        }
-
         // #3813 Phase 1a: intake latency span anchor (turn claimed; observation-only
         // — see latency_spans.rs). Never `.log()`'d on the early returns below.
         let mut intake_latency = super::latency_spans::IntakeLatencySpans::turn_claimed();
@@ -706,8 +709,6 @@ pub(super) async fn handle_text_message(
         let reply_context = prepared_prompt.rendered.clone();
 
         crate::services::discord::increment_global_active(shared, "intake_after_mailbox_slot");
-        let claim_started = std::time::Instant::now();
-        shared.turn_start_times.insert(channel_id, claim_started);
         log_session_strategy_diagnostic(
             channel_id,
             &provider,
@@ -771,13 +772,10 @@ pub(super) async fn handle_text_message(
             Ok(uploads) => uploads,
             Err(error) => {
                 use crate::services::discord::mailbox_finish::{release_unstarted_turn, unwind_unstarted_turn};
-                let unwound = if _queued_drain && owner.is_none() {
-                    release_unstarted_turn(shared, channel_id, &cancel_token).await.is_some()
+                if _queued_drain && owner.is_none() {
+                    release_unstarted_turn(shared, channel_id, &cancel_token).await;
                 } else {
-                    unwind_unstarted_turn(shared, channel_id, &cancel_token).await
-                };
-                if unwound {
-                    shared.turn_start_times.remove_if(&channel_id, |_, at| *at == claim_started);
+                    unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
                 }
                 crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_current_if_attempt_matches(
                     shared, http, channel_id, user_msg_id, _turn_start_attempt, "attachment_prepare_failed",
@@ -807,7 +805,6 @@ pub(super) async fn handle_text_message(
                 session.and_then(|s| s.category_name.as_deref()),
                 &provider,
                 false,
-                final_thread_parent.is_some(),
             )
         };
         // Claude keeps SAK in the system prompt for prefix-cache stability.
@@ -884,7 +881,8 @@ pub(super) async fn handle_text_message(
             Some(&current_path),
         );
         let adk_thread_channel_id =
-            adk_thread::resolve_channel_id(adk_session_name.as_deref(), shared, channel_id);
+            adk_session_name.as_deref().and_then(super::super::super::adk_session::parse_thread_channel_id_from_name)
+            .or_else(|| final_thread_parent.as_ref().map(|_| channel_id.get()));
         post_adk_session_status_for_channel(
             shared,
             channel_id,
@@ -915,6 +913,10 @@ pub(super) async fn handle_text_message(
         turn.source_message_ids = source_message_ids.into_iter().map(MessageId::get).collect();
         turn.busy_followup_retry_user_msg_id = busy_followup_retry_user_msg_id.get();
         turn.turn_nonce = cancel_token.turn_nonce().map(str::to_owned);
+        #[cfg(unix)]
+        {
+            turn.agent_id = crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::turn_role(shared.pg_pool.as_ref(), channel_id, channel_name.as_deref(), adk_session_key.as_deref()).await.agent_id;
+        }
         turn.channel_name = channel_name.clone();
         turn.session_id = session_id.clone();
         turn.tmux_session_name = tmux_session_name

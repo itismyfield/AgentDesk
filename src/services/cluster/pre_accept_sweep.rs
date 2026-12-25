@@ -66,16 +66,13 @@ fn select_target_index(
 ) -> Result<Option<usize>, sqlx::Error> {
     let requirements = ExecutionRequirements::parse(source.execution_requirements.clone())
         .map_err(sqlx::Error::Protocol)?;
-    let auth_profile = super::readiness::expected_auth_profile(
-        &source.provider,
-        &source.channel_id,
-        &source.agent_id,
-    );
+    let auth_profile = super::readiness::input_auth_profile(source);
     let selected = targets.iter().position(|node| {
         requirements.intake_reasons(node).is_empty()
             && (source.attachment_refs.as_array().is_some_and(Vec::is_empty)
                 || crate::domain::cluster_policy::supports_attachment_transfer(node))
-            && super::readiness::evaluate_declared(node, &source.provider, &auth_profile).eligible
+            && super::readiness::evaluate_declared(node, &source.provider, auth_profile.as_deref())
+                .eligible
     });
     Ok(selected.filter(|index| targets[*index]["instance_id"].as_str().is_some()))
 }

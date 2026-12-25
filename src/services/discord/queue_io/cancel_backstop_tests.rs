@@ -20,7 +20,7 @@ mod waiting_input_cancel {
     use crate::services::provider::CancelToken;
     use crate::services::turn_orchestrator::queued_head::v2::Owner;
     use crate::services::turn_orchestrator::{
-        ActiveTurnKind, pending_queue_item_to_intervention, v2_queue,
+        ActiveTurnKind, TurnAdmissionOrder, pending_queue_item_to_intervention, v2_queue,
     };
     use axum::http::StatusCode;
 
@@ -66,8 +66,15 @@ mod waiting_input_cancel {
         let token = Arc::new(CancelToken::new());
         let (owner, active) = (UserId::new(7), MessageId::new(ACTIVE));
         let kind = ActiveTurnKind::UserOrAgent;
-        let start =
-            handle.try_start_turn_adopting(token.clone(), owner, active, kind, None, persistence);
+        let order = TurnAdmissionOrder::Immediate;
+        let start = handle.try_start_turn_kinded_with_persistence(
+            token.clone(),
+            owner,
+            active,
+            kind,
+            order,
+            persistence,
+        );
         assert!(start.await.started);
         for (n, &(author, id, bot)) in items.iter().enumerate() {
             let item = serde_json::from_value(serde_json::json!({"author_id": author,

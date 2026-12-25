@@ -207,6 +207,16 @@ impl Trace {
         );
     }
 
+    pub(super) fn stale_backlog(&self, excluded: usize) {
+        if excluded > 0 {
+            let summary = ReplaySummary {
+                excluded,
+                ..ReplaySummary::default()
+            };
+            self.replay("stale_backlog", 0, summary, 0);
+        }
+    }
+
     pub(super) fn resume_replay(&self, mut replay: ResumeReplay, summary: Option<ReplaySummary>) {
         let finished = Instant::now();
         let elapsed = finished.duration_since(replay.started);

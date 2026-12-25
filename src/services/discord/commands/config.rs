@@ -6,12 +6,11 @@ use poise::serenity_prelude as serenity;
 
 use super::super::e2e_control::is_e2e_channel;
 use super::super::model_catalog::{
-    SOURCE_DISPATCH_ROLE, SOURCE_PROVIDER_DEFAULT, SOURCE_ROLE_MAP, SOURCE_RUNTIME_OVERRIDE,
-    is_default_picker_value,
+    SOURCE_PROVIDER_DEFAULT, SOURCE_ROLE_MAP, SOURCE_RUNTIME_OVERRIDE, is_default_picker_value,
 };
 use super::super::settings::{
-    RoleBinding, SettingsChannel, direct_role_binding, load_last_session_path_async,
-    resolve_role_binding, save_bot_settings,
+    RoleBinding, SettingsChannel, load_last_session_path_async, resolve_role_binding,
+    save_bot_settings,
 };
 use super::super::{Context, Error, SharedData, check_auth, check_owner};
 use super::model_ui::{
@@ -71,30 +70,15 @@ pub(in crate::services::discord) struct EffectiveModelSnapshot {
 
 fn resolve_effective_model(
     override_model: Option<&str>,
-    dispatch_role_model: Option<&str>,
     role_model: Option<&str>,
 ) -> (String, &'static str) {
     if let Some(model) = override_model {
         (model.to_string(), SOURCE_RUNTIME_OVERRIDE)
-    } else if let Some(model) = dispatch_role_model {
-        (model.to_string(), SOURCE_DISPATCH_ROLE)
     } else if let Some(model) = role_model {
         (model.to_string(), SOURCE_ROLE_MAP)
     } else {
         ("default".to_string(), SOURCE_PROVIDER_DEFAULT)
     }
-}
-
-fn resolve_dispatch_role_model(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) -> Option<String> {
-    let override_channel = shared
-        .dispatch
-        .role_overrides
-        .get(&channel_id)
-        .map(|value| *value)?;
-    direct_role_binding(override_channel, None).and_then(|binding| binding.model)
 }
 
 pub(in crate::services::discord) async fn effective_provider_for_channel(
@@ -110,13 +94,7 @@ pub(in crate::services::discord) async fn effective_provider_for_channel(
             .and_then(|session| session.channel_name.clone())
     };
     let channel_name = session_channel_name.as_deref().or(channel_name_hint);
-    shared
-        .dispatch
-        .role_overrides
-        .get(&channel_id)
-        .map(|value| *value)
-        .and_then(|override_channel| direct_role_binding(override_channel, None))
-        .or_else(|| resolve_role_binding(&SettingsChannel::of(channel_id, channel_name)))
+    resolve_role_binding(&SettingsChannel::of(channel_id, channel_name))
         .and_then(|binding| binding.provider)
         .unwrap_or_else(|| provider.clone())
 }
@@ -199,8 +177,7 @@ async fn channel_launch_settings(
 ) -> ChannelLaunchSettings {
     let (name, _) = effort::session_facts(shared, channel).await;
     let binding = resolve_role_binding(&SettingsChannel::of(channel, name.as_deref()));
-    let dispatch = resolve_dispatch_role_model(shared, channel);
-    launch_settings(shared, channel, binding.as_ref(), dispatch).await
+    launch_settings(shared, channel, binding.as_ref()).await
 }
 
 pub(in crate::services::discord) async fn turn_launch_settings(
@@ -208,7 +185,7 @@ pub(in crate::services::discord) async fn turn_launch_settings(
     channel: serenity::ChannelId,
     binding: Option<&RoleBinding>,
 ) -> ChannelLaunchSettings {
-    launch_settings(shared, channel, binding, None).await
+    launch_settings(shared, channel, binding).await
 }
 
 fn ignores_saved_settings(
@@ -222,7 +199,6 @@ async fn launch_settings(
     shared: &Arc<SharedData>,
     channel: serenity::ChannelId,
     binding: Option<&RoleBinding>,
-    dispatch_role_model: Option<String>,
 ) -> ChannelLaunchSettings {
     let role_model = binding.and_then(|role| role.model.clone());
     let yaml_effort = binding.and_then(|role| role.reasoning_effort.clone());
@@ -242,9 +218,7 @@ async fn launch_settings(
             level(channel).or_else(|| parent.and_then(level)),
         )
     };
-    let resolve = |saved: Option<&str>| {
-        resolve_effective_model(saved, dispatch_role_model.as_deref(), role_model.as_deref())
-    };
+    let resolve = |saved: Option<&str>| resolve_effective_model(saved, role_model.as_deref());
     let (effective, source) = resolve(override_model.as_deref().or(inherited_model.as_deref()));
     let (default_model, default_source) = resolve(inherited_model.as_deref());
 

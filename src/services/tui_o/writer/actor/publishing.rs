@@ -41,6 +41,7 @@ where
     if let Some(anchors) = sources.reply_anchors() {
         writer.attach_reply_anchors(anchors);
     }
+    writer.judge_stale_with(Arc::clone(&bindings));
     let owed = VecDeque::new();
     let mut actor = Actor {
         replay_deferred: false,
@@ -130,7 +131,9 @@ where
         if !needs_work {
             let serial = actor.writer.store().ledger().next_serial();
             actor.repost_if_ready(sources_resumed).await;
-            if actor.writer.store().ledger().next_serial() != serial {
+            if actor.writer.store().ledger().next_serial() != serial
+                || actor.writer.stale_backlog.is_some()
+            {
                 hold = Some("reposted");
                 progress.publish(actor.progress());
             }
@@ -220,6 +223,9 @@ where
             .writer
             .retry_local_with_boot_hold(now, boot_backlog.is_some())
             .await;
+        if sources_resumed {
+            actor.exclude_released_backlog();
+        }
         actor.refilter_after_open();
         let observe_drain = sources_resumed && !actor.owed.is_empty() && !observed_first_drain;
         observed_first_drain |= observe_drain;
@@ -230,7 +236,7 @@ where
                 writer::diagnostics::drain_piece(piece, "local_retry", None);
             }
         }
-        let notice_pending = sources_resumed
+        let backlog_settled = sources_resumed
             && !actor.writer.has_local_retry()
             && actor.writer.boot_capture_ready()
             && !actor.owes_boot_progress()
@@ -239,8 +245,8 @@ where
                 .cards
                 .as_ref()
                 .is_none_or(|cards| cards.post_deadline().is_none());
-        if notice_pending && actor.writer.deliver_stale_notice(provider).await {
-            actor.writer.stale_backlog = None;
+        if backlog_settled && let Some(boot) = actor.writer.stale_backlog.take() {
+            actor.writer.boot.stale_backlog(boot.excluded);
         }
         if let Some(drain) = drain {
             let prepared = actor
@@ -356,8 +362,8 @@ where
             Some("debt")
         } else if position.unsealed {
             Some("unsealed")
-        } else if notice_pending && actor.writer.stale_backlog.is_some() {
-            Some("stale_notice")
+        } else if actor.writer.stale_backlog.is_some() {
+            Some("stale_backlog")
         } else if actor.replay_deferred {
             Some("replay_deferred")
         } else if !actor.sources.quiescent_for_stamp() {
@@ -370,6 +376,31 @@ where
 }
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
+    pub(super) fn exclude_released_backlog(&mut self) {
+        if !std::mem::take(&mut self.writer.confirmation_released) || self.writer.is_stopped() {
+            return;
+        }
+        if let Err(alarm) = self.sources.follow(&mut self.writer) {
+            self.writer.stop(alarm);
+            return;
+        }
+        let owed = self
+            .owed
+            .iter()
+            .filter_map(|item| self.deriver.owed_coord(item));
+        let owed: std::collections::HashSet<_> = owed.map(|coord| coord.source).collect();
+        let provider = self.deriver.provider();
+        let released = self
+            .writer
+            .released_backlog(provider, &|source| owed.contains(source));
+        if let Some(mut released) = released {
+            if let Some(prior) = self.writer.stale_backlog.take() {
+                released.absorb(prior);
+            }
+            self.writer.stale_backlog = Some(released);
+        }
+    }
+
     fn owes_boot_progress(&self) -> bool {
         let Some(boot) = &self.writer.stale_backlog else {
             return false;
@@ -416,6 +447,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             && !self.writer.has_local_retry()
         {
             self.writer.repost_turn().await;
+        }
+        if resumed {
+            self.exclude_released_backlog();
         }
     }
 }

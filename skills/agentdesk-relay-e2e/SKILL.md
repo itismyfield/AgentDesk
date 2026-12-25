@@ -19,7 +19,7 @@ python3 scripts/e2e/run_tui_relay.py \
   --filter E-1 --no-reset-before-each --required-coverage-class live
 ```
 
-- 드라이버 셀은 `claude-herdr`, `codex-herdr` 두 개다. 별도 격리 Antigravity 검증은 `docs/design/i8297/agy-e2e.md`를 따른다.
+- 드라이버 셀은 `claude-herdr`, `codex-herdr` 두 개다. Antigravity는 Herdr 없이 `antigravity-acp` 셀로 돌리며 E-65·E-66만 지원한다. 이때 `--herdr-endpoint`를 뺀다.
 - 두 셀을 함께 확인할 때는 워커 채널 밖에서 `scripts/e2e/run_multi_provider_matrix.py`를 쓴다. 전용 인스턴스의 `--config`, `--base-url`, `--queue-runtime-root`, `--herdr-endpoint`를 맞춘다.
 - 첫 검증에는 `--dry-run`으로 시나리오 선택을 확인한다. 실제 실행은 전용 셀의 유휴 상태를 확인한 뒤 한다. 초기화가 필요한 시나리오는 `--no-reset-before-each`를 빼기 전에 초기화 범위를 확인한다. 재시작·취소·세션 초기화 시나리오는 격리 환경과 명시적 승인이 없으면 실행하지 않는다.
 

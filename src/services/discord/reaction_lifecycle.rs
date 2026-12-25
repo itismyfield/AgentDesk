@@ -2,7 +2,6 @@ use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
 
-use super::SharedData;
 use crate::logging::intake_stage::{Reaction, defer_reaction};
 use std::time::Instant;
 
@@ -10,33 +9,6 @@ pub use crate::services::tui_input::input_key::is_real_discord_message_id_value;
 
 pub fn is_real_discord_message_id(message_id: serenity::MessageId) -> bool {
     is_real_discord_message_id_value(message_id.get())
-}
-
-pub(in crate::services::discord) fn reaction_target_channel_from_thread_parents<I>(
-    channel_id: ChannelId,
-    thread_parents: I,
-) -> ChannelId
-where
-    I: IntoIterator<Item = (ChannelId, ChannelId)>,
-{
-    thread_parents
-        .into_iter()
-        .find_map(|(parent, thread)| (thread == channel_id).then_some(parent))
-        .unwrap_or(channel_id)
-}
-
-pub(in crate::services::discord) fn reaction_target_channel_for_shared(
-    shared: &SharedData,
-    channel_id: ChannelId,
-) -> ChannelId {
-    reaction_target_channel_from_thread_parents(
-        channel_id,
-        shared
-            .dispatch
-            .thread_parents
-            .iter()
-            .map(|entry| (*entry.key(), *entry.value())),
-    )
 }
 
 #[derive(Clone, Copy)]
@@ -95,18 +67,6 @@ impl ReactionLifecycleError {
             message: format!(
                 "{}; parent-channel retry in {} failed: {}",
                 self, parent_channel_id, second
-            ),
-            status,
-            discord_code: second.discord_code,
-        }
-    }
-
-    fn with_dispatch_parent_retry_error(self, target_channel_id: ChannelId, second: Self) -> Self {
-        let status = parent_retry_failure_status(self.status, second.status);
-        Self {
-            message: format!(
-                "{}; dispatch-parent retry in {} failed: {}",
-                self, target_channel_id, second
             ),
             status,
             discord_code: second.discord_code,
@@ -207,7 +167,10 @@ async fn thread_parent_channel_from_http(
             | serenity::ChannelType::PublicThread
             | serenity::ChannelType::PrivateThread
     );
-    is_thread.then_some(channel.parent_id).flatten()
+    (channel.id == channel_id && is_thread)
+        .then_some(channel.parent_id)
+        .flatten()
+        .filter(|parent| *parent != channel_id)
 }
 
 pub(in crate::services::discord) async fn try_reaction_raw_once_on_channel_detailed(
@@ -229,7 +192,7 @@ pub(in crate::services::discord) async fn try_reaction_raw_once_on_channel_detai
     apply_reaction_action_detailed(http, at, request).await
 }
 
-async fn try_reaction_raw_on_channel_detailed(
+pub(in crate::services::discord) async fn try_reaction_raw_on_channel_detailed(
     http: &serenity::Http,
     channel_id: ChannelId,
     message_id: serenity::MessageId,
@@ -284,55 +247,6 @@ async fn try_reaction_raw_on_channel_detailed(
     }
 }
 
-pub(in crate::services::discord) async fn try_reaction_raw_with_shared_detailed(
-    http: &serenity::Http,
-    shared: &SharedData,
-    channel_id: ChannelId,
-    message_id: serenity::MessageId,
-    request: ReactionRequest,
-) -> Result<(), ReactionLifecycleError> {
-    let target_channel_id = reaction_target_channel_for_shared(shared, channel_id);
-    if target_channel_id == channel_id {
-        return try_reaction_raw_on_channel_detailed(http, channel_id, message_id, request).await;
-    }
-
-    match try_reaction_raw_once_on_channel_detailed(
-        http,
-        (channel_id, channel_id, message_id),
-        request,
-    )
-    .await
-    {
-        Ok(()) => Ok(()),
-        Err(first_error) => {
-            request.record(
-                (channel_id, target_channel_id, message_id),
-                "reaction_parent_lookup",
-                "recorded_parent",
-                None,
-            );
-            tracing::debug!(
-                channel_id = channel_id.get(),
-                target_channel = target_channel_id.get(),
-                message = message_id.get(),
-                emoji = %request.emoji,
-                action = request.label(),
-                error = %first_error,
-                "discord reaction retrying against dispatch thread parent channel"
-            );
-            try_reaction_raw_once_on_channel_detailed(
-                http,
-                (channel_id, target_channel_id, message_id),
-                request,
-            )
-            .await
-            .map_err(|second_error| {
-                first_error.with_dispatch_parent_retry_error(target_channel_id, second_error)
-            })
-        }
-    }
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) async fn try_add_reaction_raw_detailed(
     http: &serenity::Http,
@@ -357,28 +271,8 @@ pub(in crate::services::discord) async fn try_add_reaction_raw_detailed(
 mod tests {
     use poise::serenity_prelude::{ChannelId, MessageId};
 
-    #[test]
-    fn dispatch_thread_reaction_targets_parent_channel() {
-        let parent = ChannelId::new(123_450_000_000_000_001);
-        let thread = ChannelId::new(123_450_000_000_000_002);
-        let other_parent = ChannelId::new(123_450_000_000_000_003);
-        let other_thread = ChannelId::new(123_450_000_000_000_004);
-
-        let target = super::reaction_target_channel_from_thread_parents(
-            thread,
-            [(other_parent, other_thread), (parent, thread)],
-        );
-
-        assert_eq!(target, parent);
-        assert_eq!(
-            super::reaction_target_channel_from_thread_parents(parent, [(parent, thread)]),
-            parent,
-            "non-thread parent channels must stay unchanged"
-        );
-    }
-
     #[tokio::test]
-    async fn intake_start_retries_the_dispatch_parent_without_channel_lookup() {
+    async fn intake_start_retries_the_verified_discord_thread_parent() {
         use crate::services::discord::{
             make_shared_data_for_tests,
             test_fixtures::discord_http::MockDiscord,
@@ -392,13 +286,17 @@ mod tests {
         let parent = ChannelId::new(940_000_000_009_106);
         let thread = ChannelId::new(parent.get() + 1);
         let message = MessageId::new(parent.get() + 2);
-        shared.dispatch.thread_parents.insert(parent, thread);
         let calls = Arc::new(Mutex::new(Vec::new()));
         let seen = calls.clone();
         let discord = await_within(
             MockDiscord::start_with(Arc::new(move |method, path| {
                 seen.lock().unwrap().push(format!("{method} {path}"));
-                Some(if path.contains(&format!("/channels/{thread}/")) {
+                Some(if method == "GET" && path.ends_with(&format!("/channels/{thread}")) {
+                    (
+                        200,
+                        serde_json::json!({"id":thread.to_string(),"guild_id":"1","type":11,"name":"test-thread","parent_id":parent.to_string()}),
+                    )
+                } else if path.contains(&format!("/channels/{thread}/")) {
                     (
                         403,
                         serde_json::json!({"code": 50013, "message": "Missing Permissions"}),
@@ -425,11 +323,15 @@ mod tests {
         .await;
         assert_eq!(
             *calls.lock().unwrap(),
-            [thread, parent].map(|channel| {
+            [
                 format!(
-                    "PUT /api/v10/channels/{channel}/messages/{message}/reactions/%E2%8F%B3/@me"
-                )
-            })
+                    "PUT /api/v10/channels/{thread}/messages/{message}/reactions/%E2%8F%B3/@me"
+                ),
+                format!("GET /api/v10/channels/{thread}"),
+                format!(
+                    "PUT /api/v10/channels/{parent}/messages/{message}/reactions/%E2%8F%B3/@me"
+                ),
+            ]
         );
         assert!(delivered);
     }

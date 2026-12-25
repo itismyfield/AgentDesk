@@ -12,14 +12,14 @@ use crate::domain::provider_error::{FailureEvidence, claude_failure};
 use crate::services::codex_tui::rollout_index::summary_context;
 use crate::services::tui_o::shadow::capture::same_file;
 use crate::services::tui_o::shadow::{
-    ShadowProvider, SourceId, TURN_SUMMARY_SUFFIX, UnitKey, UnitKeyRef, UnitKind,
+    CODEX_BODYLESS_ABORT_VERSION, ShadowProvider, SourceId, TURN_SUMMARY_SUFFIX, UnitKey,
+    UnitKeyRef, UnitKind,
 };
 use crate::services::tui_prompt_dedupe::{
     binding_context::verified_codex_execution_root, binding_events as p5,
 };
 use crate::services::turn_summary_line::{
-    Footer, Model, Outcome, claude_quota_reset, codex_terminal_notice, quota, recovery, render,
-    reset_notice,
+    Footer, Model, Outcome, codex_terminal_notice, quota, recovery, render, reset_notice,
 };
 
 use super::translate::Thoughts;
@@ -59,7 +59,6 @@ struct Turn {
     context_window: Option<u64>,
     codex_model: Option<summary_context::CodexModel>,
     failure: Option<FailureEvidence>,
-    limit_reset: Option<DateTime<Utc>>,
 }
 
 fn codex_footer_root(
@@ -71,38 +70,20 @@ fn codex_footer_root(
     if &origin.record.source != source || origin.binding_seq == 0 {
         return None;
     }
-    let mut exact = false;
-    for event in p5::records_strict(channel).ok()?.ok()? {
-        let (bound, seq) = match &event.new {
-            p5::BindingTarget::Source(bound) if same_file(bound, source) => {
-                (Some(bound), event.seq)
-            }
-            p5::BindingTarget::Resolved {
-                source: bound,
-                pending_seq,
-            } if same_file(bound, source) => (Some(bound), *pending_seq),
-            p5::BindingTarget::Pending {
-                payload_session_id, ..
-            } if payload_session_id == &source.session_id => (None, event.seq),
-            _ => continue,
-        };
-        if event.channel_id != channel
-            || event.provider != "codex"
-            || event.tmux_session != origin.logical_session
-            || event.execution_nonce.as_deref() != Some(origin.execution_nonce.as_str())
-        {
-            return None;
+    let records = p5::records_strict(channel).ok()?.ok()?;
+    let current = records.iter().rev().find(|event| match &event.new {
+        p5::BindingTarget::Source(bound) | p5::BindingTarget::Resolved { source: bound, .. } => {
+            same_file(bound, source)
         }
-        exact |=
-            bound == Some(source) && (event.seq == origin.binding_seq || seq == origin.binding_seq);
-    }
-    if !exact {
-        return None;
-    }
+        p5::BindingTarget::Pending {
+            payload_session_id, ..
+        } => payload_session_id == &source.session_id,
+        p5::BindingTarget::Rejected { .. } => false,
+    })?;
     verified_codex_execution_root(
         channel,
         &source.path,
-        (&origin.logical_session, &origin.execution_nonce),
+        (&current.tmux_session, current.execution_nonce.as_deref()?),
         started,
     )
 }
@@ -199,7 +180,6 @@ impl TurnSummaryRun {
                 .and_then(Value::as_u64),
             codex_model,
             failure: None,
-            limit_reset: None,
         });
     }
 
@@ -247,10 +227,6 @@ impl TurnSummaryRun {
         }
         if value["isSidechain"] != true {
             turn.failure = claude_failure(value);
-            turn.limit_reset = turn
-                .failure
-                .filter(|failure| failure.limit() == Some(true))
-                .and_then(|_| claude_quota_reset(value, timestamp(value)));
         }
         if let Some(usage) = value
             .pointer("/message/usage")
@@ -408,14 +384,29 @@ impl TurnSummaryRun {
                 reply: None,
             })];
         }
-        let Some(mut key) = turn.first.filter(|_| turn.eligible) else {
-            return Vec::new();
-        };
         let cancelled = match self.provider {
             ShadowProvider::Claude => value.get("type").and_then(Value::as_str) == Some("user"),
             ShadowProvider::Codex => {
                 value.pointer("/payload/type").and_then(Value::as_str) == Some("turn_aborted")
             }
+        };
+        let key = match turn.first {
+            Some(first) => turn.eligible.then_some(first),
+            None => id
+                .filter(|_| {
+                    self.provider == ShadowProvider::Codex
+                        && cancelled
+                        && version >= CODEX_BODYLESS_ABORT_VERSION
+                })
+                .map(|id| UnitKey {
+                    channel_id: self.channel,
+                    provider: self.provider,
+                    native_key: id.to_owned(),
+                    kind: UnitKind::Tool,
+                }),
+        };
+        let Some(mut key) = key else {
+            return Vec::new();
         };
         let closing = (self.provider == ShadowProvider::Claude)
             .then(|| claude_failure(value))
@@ -468,7 +459,8 @@ impl TurnSummaryRun {
                 .session_id
                 .as_deref()
                 .or_else(|| value.get("sessionId").and_then(Value::as_str));
-            let logical_session = (completed && session_id.is_some())
+            let needs_quota = completed || outcome == Outcome::AccountLimited;
+            let logical_session = (needs_quota && session_id.is_some())
                 .then(logical_session)
                 .flatten();
             quota::snapshot(
@@ -477,7 +469,7 @@ impl TurnSummaryRun {
                 turn.started.map(quota::Selected::Before),
                 session_id,
                 logical_session.as_deref(),
-                completed,
+                needs_quota,
             )
         });
         let quota = if self.provider == ShadowProvider::Codex
@@ -516,7 +508,7 @@ impl TurnSummaryRun {
             },
         );
         if outcome == Outcome::AccountLimited
-            && let Some(reset) = turn.limit_reset
+            && let Some(reset) = quota.and_then(quota::Quota::limit_reset)
         {
             payload.push_str(&reset_notice(reset));
         }

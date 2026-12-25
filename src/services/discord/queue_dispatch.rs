@@ -28,9 +28,9 @@ type DispatchLeaseHandle = Arc<crate::services::turn_orchestrator::DispatchLease
 pub fn persistence_context(
     shared: &SharedData,
     provider: &ProviderKind,
-    channel_id: ChannelId,
+    _: ChannelId,
 ) -> crate::services::turn_orchestrator::QueuePersistenceContext {
-    shared.queue_persistence_context(provider, channel_id)
+    shared.queue_persistence_context(provider)
 }
 
 pub(super) fn log_kickoff_rejected_restore(provider: &ProviderKind, channel_id: ChannelId) {

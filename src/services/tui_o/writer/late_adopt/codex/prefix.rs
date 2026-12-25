@@ -1,13 +1,9 @@
 use std::io::Read;
 
-use serde_json::Value;
-use sha2::{Digest, Sha256};
-
 use crate::services::codex_tui::rollout_index::strict_parent_session;
 use crate::services::tui_o::shadow::capture::{file_identity, stat};
-use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify};
-use crate::services::tui_o::shadow::{MAX_READ_BYTES, ShadowProvider, SourceId};
-use crate::services::tui_prompt_dedupe::is_codex_context_record;
+use crate::services::tui_o::shadow::{MAX_READ_BYTES, SourceId};
+use crate::services::tui_o::writer::codex_adoption::Parse;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::services::tui_o::writer::late_adopt) enum Verdict {
@@ -15,7 +11,6 @@ pub(in crate::services::tui_o::writer::late_adopt) enum Verdict {
     Eligible(Prefix),
     /// The file ends inside a record or could not be read; the same rollout is judged again.
     Wait(String),
-    /// The rollout holds unsupported output, another turn or input, or an unjudgeable record.
     Refuse(String),
 }
 
@@ -29,40 +24,37 @@ pub(in crate::services::tui_o::writer::late_adopt) struct Prefix {
 }
 
 pub(super) fn judge(source: &SourceId) -> Verdict {
-    judged(source).unwrap_or_else(|verdict| verdict)
-}
-
-fn judged(source: &SourceId) -> Result<Verdict, Verdict> {
-    let bytes = read(source)?;
-    let complete = bytes
-        .iter()
-        .rposition(|b| *b == b'\n')
-        .map_or(0, |at| at + 1);
-    let mut turn = Turn::default();
-    let mut start = 0;
-    for line in bytes[..complete].split_inclusive(|b| *b == b'\n') {
-        let end = start + line.len() as u64;
-        turn.read(line, (start, end)).map_err(Verdict::Refuse)?;
-        start = end;
+    let shown = source.path.display();
+    if stat::path(&source.path).is_ok_and(|meta| meta.len() > MAX_READ_BYTES) {
+        return Verdict::Refuse(format!(
+            "source {shown} holds more than {MAX_READ_BYTES} bytes"
+        ));
     }
-    if !turn.meta {
-        return Err(Verdict::Wait("no session_meta yet".into()));
+    let scanned = match source.scan_rollout(MAX_READ_BYTES) {
+        Ok(scanned) => scanned,
+        Err(detail) => return Verdict::Wait(detail),
+    };
+    if scanned.file.1 != source.ino {
+        return Verdict::Refuse(format!("source {shown} was replaced"));
     }
-    if complete != bytes.len() {
-        return Err(Verdict::Wait("the rollout ends inside a record".into()));
+    let prompt_end = match scanned.unanswered_prompt_end() {
+        Ok(prompt_end) => prompt_end,
+        Err(detail) => return Verdict::Refuse(detail),
+    };
+    if scanned.len == 0 || scanned.prefix != Parse::Strict {
+        return Verdict::Wait("the rollout has no session_meta or ends inside a record".into());
     }
-    // A failed read waits; a header that does not prove the bound session refuses the rollout.
-    strict_parent_session(&source.path, &source.session_id).map_err(|error| {
-        match error.kind() {
-            std::io::ErrorKind::Other => Verdict::Refuse(error.to_string()),
-            _ => Verdict::Wait(error.to_string()),
+    match strict_parent_session(&source.path, &source.session_id) {
+        Ok(()) => Verdict::Eligible(Prefix {
+            len: scanned.len,
+            sha256: scanned.hash,
+            prompt_end,
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::Other => {
+            Verdict::Refuse(error.to_string())
         }
-    })?;
-    Ok(Verdict::Eligible(Prefix {
-        len: bytes.len() as u64,
-        sha256: hex::encode(Sha256::digest(&bytes)),
-        prompt_end: turn.prompt.map(|prompt| prompt.end),
-    }))
+        Err(error) => Verdict::Wait(error.to_string()),
+    }
 }
 
 pub(in crate::services::tui_o::writer::late_adopt) fn read(
@@ -91,129 +83,6 @@ pub(in crate::services::tui_o::writer::late_adopt) fn read_identity(
             "source {shown} holds more than {MAX_READ_BYTES} bytes"
         ))),
         _ => Ok(bytes),
-    }
-}
-
-#[derive(Default)]
-struct Turn {
-    meta: bool,
-    /// The turn opener's native id, once one was read.
-    opener: Option<Option<String>>,
-    prompt: Option<Prompt>,
-    /// Which mirror kinds already repeated the prompt.
-    mirrored: [bool; 2],
-}
-
-struct Prompt {
-    text: String,
-    end: u64,
-}
-
-impl Turn {
-    /// Reads one complete line; an error names why the rollout is refused.
-    fn read(&mut self, line: &[u8], (at, end): (u64, u64)) -> Result<(), String> {
-        if line.iter().all(u8::is_ascii_whitespace) {
-            return Ok(());
-        }
-        let value = serde_json::from_slice::<Value>(line).ok();
-        let value = value
-            .filter(Value::is_object)
-            .ok_or_else(|| format!("malformed record at {at}"))?;
-        let session = value["type"] == "session_meta";
-        match (session, std::mem::replace(&mut self.meta, true)) {
-            (true, false) => return Ok(()),
-            (true, true) => return Err(format!("a second session_meta at {at}")),
-            (false, false) => return Err(format!("record at {at} precedes the session_meta")),
-            (false, true) => {}
-        }
-        if let Some(mirror) = Mirror::of(&value) {
-            return self.mirror(mirror, at);
-        }
-        for fact in classify(ShadowProvider::Codex, &value) {
-            match fact {
-                RecordFact::TurnStart(id) if self.opener.is_none() => self.opener = Some(id),
-                // Codex's context items before the prompt are not it; Legacy never relays them.
-                RecordFact::Prompt(..)
-                    if self.prompt.is_none() && is_codex_context_record(&value["payload"]) => {}
-                RecordFact::Prompt(_, text) if self.prompt.is_none() => {
-                    self.prompt = Some(Prompt { text, end });
-                }
-                RecordFact::Unit(_, _, UnitContent::Thinking(_)) => {}
-                RecordFact::TurnStart(_) => return Err(format!("a second turn opener at {at}")),
-                RecordFact::Prompt(..) => return Err(format!("a second user prompt at {at}")),
-                other => return Err(format!("{} at {at}", output(&other))),
-            }
-        }
-        Ok(())
-    }
-
-    /// A mirror must follow the prompt it repeats, once per kind, with its text and its turn.
-    fn mirror(&mut self, mirror: Mirror, at: u64) -> Result<(), String> {
-        let Some(prompt) = &self.prompt else {
-            return Err(format!("user input at {at} before any prompt"));
-        };
-        if std::mem::replace(&mut self.mirrored[mirror.kind], true) {
-            return Err(format!("a second user input at {at}"));
-        }
-        if mirror.text.as_deref() != Some(prompt.text.as_str()) {
-            return Err(format!("user input at {at} is not the first prompt"));
-        }
-        let opener = self.opener.as_ref().and_then(Option::as_deref);
-        match (mirror.turn.as_deref(), opener) {
-            (Some(turn), Some(open)) if turn == open => Ok(()),
-            (None, _) if !mirror.named => Ok(()),
-            _ => Err(format!("user input at {at} has no matching turn")),
-        }
-    }
-}
-
-/// A record that repeats a user prompt; the classifier yields nothing for it.
-struct Mirror {
-    kind: usize,
-    text: Option<String>,
-    turn: Option<String>,
-    /// Whether this kind always names its turn.
-    named: bool,
-}
-
-impl Mirror {
-    fn of(value: &Value) -> Option<Self> {
-        let payload = &value["payload"];
-        let turn = payload["turn_id"].as_str().map(str::to_owned);
-        match (value["type"].as_str(), payload["type"].as_str()) {
-            (Some("event_msg"), Some("user_message")) => Some(Self {
-                kind: 0,
-                text: payload["message"].as_str().map(str::to_owned),
-                turn,
-                named: false,
-            }),
-            (Some("event_msg"), Some("item_completed"))
-                if payload["item"]["type"] == "UserMessage" =>
-            {
-                let parts = payload["item"]["content"].as_array();
-                let texts = parts.map(|parts| {
-                    let texts = parts.iter().filter_map(|part| part["text"].as_str());
-                    texts.collect::<Vec<_>>().join("\n")
-                });
-                Some(Self {
-                    kind: 1,
-                    text: texts,
-                    turn,
-                    named: true,
-                })
-            }
-            _ => None,
-        }
-    }
-}
-
-fn output(fact: &RecordFact) -> &'static str {
-    match fact {
-        RecordFact::Unit(..) => "an output unit",
-        RecordFact::Announced(..) => "an announced output",
-        RecordFact::Blocked(_) => "an output without identity",
-        RecordFact::Idle(_) => "a turn end",
-        _ => "an assistant row",
     }
 }
 
