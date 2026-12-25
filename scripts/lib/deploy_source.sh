@@ -213,7 +213,6 @@ _verify_deploy_target_ci_green() {
         exit 1
     fi
     # shellcheck disable=SC2034
-    DEPLOY_CI_GREEN_SHA="$DEPLOY_TARGET_SHA"
     echo "▸ Deploy target CI Main: success"
 }
 

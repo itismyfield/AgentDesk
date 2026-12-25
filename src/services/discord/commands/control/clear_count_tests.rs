@@ -318,8 +318,101 @@ async fn clear_reply_never_counts_the_running_turns_absorbed_source() {
 
         let report = clear(&shared, channel).await;
 
-        let expected = format!("대기 메시지 {waiting}건을 비웠어요.");
-        assert_eq!(count_line(&report), expected, "waiting={waiting}");
+        let reply = report.reply();
+        let counted = reply.contains("대기 메시지 1건을 비웠어요.");
+        assert_eq!(counted, waiting == 1, "waiting={waiting}: {reply}");
+        assert_eq!(reply.contains("대기 메시지"), waiting == 1, "{reply}");
+    }
+}
+
+#[tokio::test]
+async fn clear_reply_leaves_retained_inputs_out_of_the_waiting_count() {
+    use crate::services::turn_orchestrator::native_settlement::{
+        ChannelSettlement, ClearAck, ClearEvent, ClearFence, ClearTargets, SelectorExpectation,
+        SettlementEvent,
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = make_shared_data_for_tests();
+    let persistence = QueuePersistenceContext::new(&PROVIDER, &shared.token_hash, None);
+    for (n, waiting) in [(0u64, 0u64), (1, 1)] {
+        let channel = ChannelId::new(1_479_671_305_340_000_000 + n);
+        seed_session(&shared, channel).await;
+        let id = |k: u64| channel.get() + 10 + k;
+        let item = |k: u64| {
+            serde_json::json!({"author_id":7,"message_id":id(k),"channel_id":channel.get(),
+                "queued_generation":5,"source_message_ids":[id(k)],"text":format!("input {k}")})
+        };
+        let retained = |k: u64| {
+            serde_json::json!({"input":{"identity":{"primary":id(k),"queued_generation":5,
+                    "sources":[{"message_id":id(k),"queued_generation":5}]},
+                "original":item(k),"phase":"unknown","attempt":null,"payload":null,
+                "confirmation_deadline_ms":null},"disposition":"opaque_unsent",
+                "reason":{"kind":"unconfirmed"},"notice":{"kind":"unconfirmed","enqueued":false}})
+        };
+        let snapshot = serde_json::json!({"version":2,"head_injection":null,
+            "items":(0..waiting).map(|k| item(9 + k)).collect::<Vec<_>>(),
+            "retained_inputs":[retained(1), retained(2), retained(3)],
+            "terminal_identities":[]});
+        let (path, namespace) =
+            crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        let mailbox = shared.mailbox(channel);
+        mailbox.v2_adopt(path.clone(), namespace).await.unwrap();
+
+        let context = persistence.clone();
+        let (queue, settled) = mailbox
+            .v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("no V2 owner")?;
+                owner.capture_native_clear(&context, channel, |_| true)
+            })
+            .await
+            .unwrap();
+        let mut settlement = ChannelSettlement::new(channel.get(), 1, Default::default());
+        let targets = ClearTargets {
+            originals: queue.originals(),
+            settled,
+            markers: queue.markers(),
+            ..Default::default()
+        };
+        let fence = ClearFence {
+            request: uuid::Uuid::new_v4(),
+            epoch: settlement.epoch(),
+            revision: settlement.revision(),
+            episode: None,
+            targets: targets.clone(),
+            selector: SelectorExpectation::VerifiedAbsent,
+            queue: Some(queue),
+            host: None,
+        };
+        assert_eq!(targets.originals.len() as u64, 3 + waiting);
+        let mut confirm = |event| {
+            let revision = settlement.apply(1, event).unwrap().unwrap();
+            assert!(settlement.commit_ack(revision));
+            settlement.clear_permit().unwrap()
+        };
+        let permit = confirm(SettlementEvent::Clear(ClearEvent::Fence(Box::new(fence))));
+        confirm(SettlementEvent::Clear(ClearEvent::Ack(
+            permit,
+            ClearAck::Removed(targets),
+        )));
+        let native = ClearReport::from_native(settlement.clear_fence().unwrap());
+        let mailbox_clear = clear(&shared, channel).await;
+
+        let after: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(after["items"], serde_json::json!([]));
+        assert_eq!(after["retained_inputs"], serde_json::json!([]));
+        for (route, report) in [("native", native), ("mailbox", mailbox_clear)] {
+            let reply = report.reply();
+            let counted = reply.contains("대기 메시지 1건을 비웠어요.");
+            assert_eq!(counted, waiting == 1, "{route}, waiting={waiting}: {reply}");
+            assert_eq!(
+                reply.contains("대기 메시지"),
+                waiting == 1,
+                "{route}: {reply}"
+            );
+        }
     }
 }
 

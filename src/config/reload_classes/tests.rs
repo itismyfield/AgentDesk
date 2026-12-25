@@ -350,6 +350,17 @@ fn retired_cluster_keys_keep_existing_yaml_parseable() {
 }
 
 #[test]
+fn removed_unread_keys_keep_existing_yaml_parseable() {
+    let config: Config = serde_yaml::from_str(
+        "server: {}\nreview_mcp_allowlist: [memento]\nonboarding:\n  provider_options: [codex]\n  \
+         default_provider: codex\nmemory:\n  file: {sam_path: old/sam, ltm_root: kept/ltm}\n",
+    )
+    .unwrap();
+    assert_eq!(config.onboarding.default_provider.as_deref(), Some("codex"));
+    assert_eq!(config.memory.unwrap().file.ltm_root, "kept/ltm");
+}
+
+#[test]
 fn generated_doc_matches_the_table() {
     let doc = std::path::Path::new(crate::runtime_layout::REPO_ROOT)
         .join("docs/config-reload-classes.md");
@@ -394,7 +405,6 @@ fn memory_config_types_preserve_yaml_defaults() {
         file.sak_path,
         "memories/shared-agent-knowledge/shared_knowledge.md"
     );
-    assert_eq!(file.sam_path, "memories/shared-agent-memory");
     assert_eq!(file.ltm_root, "memories/long-term");
     assert_eq!(memory.mcp, mcp);
     assert!(mcp.endpoint.is_empty());

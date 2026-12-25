@@ -337,8 +337,7 @@ mod retired_selector {
 
             let report = seeded.clear().await;
 
-            let cleared = format!("{SESSION_CLEARED_RESPONSE}\n대기 메시지 0건을 비웠어요.");
-            assert_eq!(report.reply(), cleared, "{report:?}");
+            assert_eq!(report.reply(), SESSION_CLEARED_RESPONSE, "{report:?}");
             assert_eq!(herdr::row(&seeded.pool, &seeded.key).await, retired());
             assert!(seeded.take_clear_flag().await, "the clear set its flag");
             assert_eq!(seeded.selected().await, None, "the next input starts fresh");
@@ -408,8 +407,7 @@ mod retired_selector {
 
             let report = seeded.clear().await;
 
-            let cleared = format!("{SESSION_CLEARED_RESPONSE}\n대기 메시지 0건을 비웠어요.");
-            assert_eq!(report.reply(), cleared, "{report:?}");
+            assert_eq!(report.reply(), SESSION_CLEARED_RESPONSE, "{report:?}");
             seeded.assert_ends(&["confirmed_clear"]);
             assert!(rig.writes().is_empty(), "the restored shell is not closed");
             assert_eq!(herdr::row(&seeded.pool, &seeded.key).await, retired());
@@ -468,9 +466,7 @@ mod retired_selector {
                 .reply();
 
             assert!(
-                reply.starts_with(
-                    "대화는 초기화했어요.\n대기 메시지 0건을 비웠어요.\n이전 Herdr 실행"
-                ),
+                reply.starts_with("대화는 초기화했어요.\n이전 Herdr 실행"),
                 "{reply}"
             );
             assert!(!reply.contains("Herdr execution is admitted"), "{reply}");

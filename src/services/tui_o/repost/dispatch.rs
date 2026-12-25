@@ -267,7 +267,7 @@ impl Started {
             DispatchEnd::Sent(report) => match &report.outcome {
                 WireOutcome::Created(_) => AttemptResult::Created,
                 WireOutcome::Refused(_) => AttemptResult::Rejected,
-                WireOutcome::Throttled | WireOutcome::Unsent(_) => AttemptResult::NotSent,
+                WireOutcome::Throttled(_) | WireOutcome::Unsent(_) => AttemptResult::NotSent,
                 WireOutcome::Withheld(_) | WireOutcome::Uncertain(_) | WireOutcome::TimedOut => {
                     AttemptResult::Uncertain
                 }
@@ -297,7 +297,7 @@ impl Started {
             let (outcome, message_id, warn) = match &report.outcome {
                 WireOutcome::Created(created) => ("created", Some(created.id), false),
                 WireOutcome::Refused(_) => ("refused", None, true),
-                WireOutcome::Throttled => ("throttled", None, true),
+                WireOutcome::Throttled(_) => ("throttled", None, true),
                 WireOutcome::Uncertain(_) => ("uncertain", None, false),
                 WireOutcome::Withheld(_) => ("withheld", None, false),
                 WireOutcome::Unsent(_) => ("unsent", None, false),

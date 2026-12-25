@@ -126,6 +126,8 @@
 # Python ReplayEvidencePrivacyTest::* | removed | #7651: 옛 중계의 재생 증거 발급 모듈이 삭제됐다. 복구 증거의 같은 비공개 규칙은 RecoveryEvidencePrivacyTest가 유지한다.
 # Python RowIndependenceDetectionTest::* | removed | #7651: 도달성 코드가 inflight 행을 읽지 않는지 보던 검사가 행 모듈과 함께 사라졌다.
 # Python ThirdFileReExportTest::* | removed | #7651: 도달성 코드가 inflight 행을 읽지 않는지 보던 검사가 행 모듈과 함께 사라졌다.
+# Vitest agentSecondaryLine > shows the real name under an alias and the other-language name otherwise | removed | #10202: 저장되지 않던 에이전트 별명을 삭제했다. 다른 언어 이름 표시는 shows the other-language name이 검사한다.
+# Vitest filterAgents > matches search against name, name_ko and alias | removed | #10202: 저장되지 않던 에이전트 별명을 삭제했다. 이름 검색은 matches search against name and name_ko가 검사한다.
 # Vitest settings catalog > lets the Claude-only compact value go back to following the shared one | removed | #7651: Claude 자동 압축 설정이 삭제됐다. 기본값으로 되돌리기는 resets a config value to its baseline이 검사한다.
 # Python ReachabilityChangeSurface (tests/test_reachability_change_surface.py) | removed | #9307: the reachability tree the gate watched is deleted.
 # Python ReachabilityCanonicalEquivalence (tests/test_reachability_canonical_equivalence.py) | removed | #9307: the reachability tree the lint watched is deleted.
@@ -1950,6 +1952,7 @@ adk-runtime services::tui_o::writer::owed::tests::verified::verified_replay_rele
 adk-runtime services::tui_o::writer::tests::actor::restart_notice::the_actor_posts_a_recorded_restart_notice_once_across_a_restart | removed | #8487: The synthetic restart-notice intent had no product producer, and its sender was removed. Real incomplete-response delivery and per-message expiry replies remain.
 adk-runtime services::tui_o::writer::tests::actor::rotation::recovery_tests::reader_owner_tests::verified_restart_leaves_out_sources_earlier_executions_bound_in_the_pane | removed | #9307: 삭제한 verified 증명 발급을 통해 이전 실행의 내부 리더 수를 고정했다.
 adk-runtime services::tui_o::writer::tests::actor::rotation::retire_tests::transition_actor_tests::* | removed | #10394: 호출자 없는 옛 o_transition 자동 정리 및 전용 요청·감사 쓰기 경로 삭제
+adk-runtime services::tui_o::writer::tests::actor::tool_cards::a_card_edit_waits_for_an_open_post_and_ends_with_an_unsent_one | removed | i7651-audit-f1-f5-f6-writer-boundaries-fx-fx-fx (landing train): test removed by the item, justification row restored at assembly
 adk-runtime services::tui_o::writer::tests::codex_launch_cause::unproven_contexts_never_promote_discovery_to_startup | removed | #7651: 시작 원인을 옛 중계의 바인딩 등록으로 넘기던 경로를 삭제했다. 원인 판정은 tui_o writer의 바인딩 기록 시험이 지킨다.
 adk-runtime services::tui_o::writer::tool_cards::known_tests::posted_tool_card_records_each_member_key | removed | [platform=windows] #8705: Enabled OStore requires durable directory fsync, which Windows cannot provide; the receipt test remains on Unix.
 adk-runtime services::tui_o::writer::tool_images::turns_tests::late_image_call_turn_survives_closed_opener_gc_and_restart | removed | #10161: 제품 호출 0인 tool image 의무·늦은 확인 함수 삭제에 따른 전용 시험

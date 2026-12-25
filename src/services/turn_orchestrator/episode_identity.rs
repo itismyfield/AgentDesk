@@ -455,7 +455,7 @@ impl ChannelMailboxState {
             pending_user_dispatch_source_ids: self.pending_user_dispatch_source_ids.clone(),
             active_absorbed_source_ids: self.active_absorbed_source_ids.clone(),
             claim_observation: self.claim_log.observation(),
-            pending_user_dispatch_since: self.pending_user_dispatch_since,
+            pending_user_dispatch_orphaned_at: self.pending_user_dispatch_orphaned_at,
             pending_user_dispatch_lease_held_by_caller: self
                 .pending_user_dispatch_lease
                 .as_ref()
