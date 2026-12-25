@@ -212,7 +212,6 @@ class CellFixture(unittest.TestCase):
             "credentials": {name: fixture_credential_ref(name) for name in
                             ("antigravity_bot_token", "command_bot_token", "notify_bot_token", "gemini_api_key")}}))
 
-
     def deploy_binary(self, source=HEAD, content=b"deployed"):
         """The installed release binary beside the source record its deploy sealed."""
         self.enterContext(mock.patch.object(Path, "home", return_value=self.root))
@@ -345,6 +344,10 @@ class DeployRequests(CellFixture):
         self.assertEqual(done.returncode, 0)
         self.assertIn("E-65=FAIL", done.stdout)
         self.assertIn("deploy-s1", done.stdout)
+        self.save(True)
+        profile = (self.root / "profile").read_text().replace('"ADK_BUSY_INJECT_DISCORD_CHANNELS": [], ', "")
+        (self.root / "profile").write_text(profile)
+        self.assertIn('"reason": "missing feature flags"', self.hook(self.config).stdout)
         self.assertEqual(launchctl_log.read_text().splitlines(), calls)
 
 
