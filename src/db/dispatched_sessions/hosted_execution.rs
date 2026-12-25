@@ -548,6 +548,11 @@ pub async fn bind_published_source_pg(
     {
         return Ok(HostedCasOutcome::Stale);
     }
+    if let Some((session, ..)) = source {
+        super::rotation_selector::set_selector(&mut *tx, observed.session_id, session)
+            .await
+            .map_err(database)?;
+    }
     tx.commit().await.map_err(database)?;
     Ok(HostedCasOutcome::Written)
 }
