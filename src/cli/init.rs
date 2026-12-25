@@ -1036,7 +1036,7 @@ mod tests {
                     "- 먼저 제안하는 강도는 “낮음”입니다.",
                 ][..],
             ),
-            ([""; 5], &[]),
+            ([""; 5], &[][..]),
         ] {
             let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
             init::PrimaryBot {
