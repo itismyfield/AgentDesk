@@ -1,4 +1,4 @@
-"""One runner tick: off check first, then deploy inbox or due rotation, channel lock, budget, run.
+"""One runner tick: off check first, then deploy inbox or due agy run, channel lock, budget, run.
 
 Off (the default) returns DISABLED before any lock, directory or state IO. Under the lock a run
 reserves budget, executes runnable occurrences through the configured driver with the inherited
@@ -34,7 +34,7 @@ def load_config(path):
 
 
 def settings(config):
-    """Validate the fields a run needs; periodic and full-run choices stay null until measured."""
+    """Validate the fields a run needs; only an Antigravity cell has a period of its own."""
     state = config.get("state_dir")
     if not isinstance(state, str) or not os.path.isabs(state):
         raise ValueError("state_dir must be an absolute path")
@@ -43,10 +43,10 @@ def settings(config):
     interval = config.get("rotation_interval_s")
     if interval is not None and (type(interval) is not int or interval <= 0):
         raise ValueError("rotation_interval_s must be null or a positive integer")
+    if cell is None and interval is not None:
+        raise ValueError("rotation_interval_s needs an Antigravity cell; the deploy smoke uses core_interval_s")
     if cell is not None and (interval is None or interval > budget.WINDOW_S):
         raise ValueError("agy rotation must be due at least once per day")
-    if config.get("daily_full_at") is not None:
-        raise ValueError("daily_full_at stays null: the full census run is not part of this runner")
     tick_interval = config.get("tick_interval_s", 60)
     if type(tick_interval) not in (int, float) or not math.isfinite(tick_interval) or tick_interval <= 0:
         raise ValueError("tick_interval_s must be positive")
@@ -124,37 +124,32 @@ def _abandon_orphans(state, run_id, config=None):
                 _record(state, row, applied=True)
 
 
-def _selection(state, config, request):
+def _selection(state, config):
     cursor, cell = plan.cursor(state), plan.agy_cell(config)
     if cell is not None:
         rows = plan.agy_occurrences(cell)
         for row in rows:
             row["assertions_expected"] = config.get("required_assertions", {}).get(row["scenario"], [])
             row["key"] = summary.occurrence_key(row)
-        return cursor, "R1", "default", rows, {"agy": (config.get("reservation") or {}).get("R1", {}).get("agy")}
+        return cursor, "R1", rows, {"agy": (config.get("reservation") or {}).get("R1", {}).get("agy")}
     manifest = plan.load(Path(config["manifest"]) if config.get("manifest") else plan.MANIFEST)
-    if request["kind"] == "deploy":
-        bundle, profile, rows = "P", "default", plan.deploy_occurrences(manifest)
-    else:
-        steps = plan.rotation(manifest)
-        bundle, cell, profile = steps[cursor["index"] % len(steps)]
-        rows = plan.step_occurrences(manifest, bundle, cell, profile)
+    rows = plan.deploy_occurrences(manifest)
     for row in rows:
         contract = config.get("occurrence_contracts", {}).get(row["scenario"], {})
         for key, value in contract.items():
             row.setdefault(key, value)
         row["assertions_expected"] = config.get("required_assertions", {}).get(row["scenario"], [])
-        row["key"] = summary.occurrence_key(row, profile)
+        row["key"] = summary.occurrence_key(row)
         blocked = plan.gate(manifest, row, config["capabilities"])
         if blocked:
             row.update(status=blocked[0], reason=blocked[1])
-    amounts = {row["cell"].split("-")[0]: (config.get("reservation") or {}).get(bundle, {}).get(row["cell"].split("-")[0])
+    amounts = {row["cell"].split("-")[0]: (config.get("reservation") or {}).get("P", {}).get(row["cell"].split("-")[0])
                for row in rows if "status" not in row}
-    return cursor, bundle, profile, rows, amounts
+    return cursor, "P", rows, amounts
 
 
-def _preflight(state, config, request, now, recovering=False, prune=False):
-    amounts = _selection(state, config, request)[-1]
+def _preflight(state, config, now, recovering=False, prune=False):
+    amounts = _selection(state, config)[-1]
     if refused := budget.configured(config.get("budget") or {}, amounts):
         return refused
     paused = budget.active_pauses(state, now, prune)
@@ -166,9 +161,9 @@ def _preflight(state, config, request, now, recovering=False, prune=False):
     return None
 
 
-def _deferred(state, config, request, now, reason, run_id=None):
+def _deferred(state, config, now, reason, run_id=None):
     if (state / "status.json").is_file():
-        amounts = _selection(state, config, request)[-1]
+        amounts = _selection(state, config)[-1]
         if budget.configured(config.get("budget") or {}, amounts) is None:
             publication.heartbeat(state, config, now)
     result = {"status": "DEFERRED_BUDGET", "reason": reason}
@@ -296,9 +291,9 @@ def _finish_agy(lease, state, config, record, row, amounts):
 
 
 def _run(lease, state, config, request, run_id, now):
-    cursor, bundle, profile, rows, amounts = _selection(state, config, request)
+    cursor, bundle, rows, amounts = _selection(state, config)
     runnable = [row for row in rows if "status" not in row]
-    record = {"schema_version": 1, "run_id": run_id, "request": request, "bundle": bundle, "profile": profile,
+    record = {"schema_version": 1, "run_id": run_id, "request": request, "bundle": bundle, "profile": "default",
               "cursor_index": cursor["index"], "started_at": now, "budget_day": budget.day(now),
               "lease_key": lease.key, "occurrences": rows, "expected": [row["key"] for row in rows],
               "assertion_contract": config.get("required_assertions", {}),
@@ -349,7 +344,7 @@ def _run(lease, state, config, request, run_id, now):
             measured[provider]["over_budget"] = True
     usage = {}
     for provider in amounts:
-        mine = [row for row in rows if row.get("cell", "") and row["cell"].startswith(provider + "-") and "elapsed_s" in row]
+        mine = [row for row in rows if row["cell"].startswith(provider + "-") and "elapsed_s" in row]
         usage[provider] = {field: sum(row["usage"][field] for row in mine)
                           if mine and all(type(row.get("usage", {}).get(field)) is int and row["usage"][field] >= 0 for row in mine)
                           else None for field in summary.USAGE}
@@ -372,14 +367,12 @@ def tick(config_path, now=None, overrides=None):
     recovery = any(row.get("result") == "RUNNING" or (row.get("completed_at") is not None and not row.get("applied"))
                    for row in (read_json(p, {}) for p in (state / "runs").glob("*.json")))
     if request is None and not recovery:
-        # The idle heartbeat needs a measured budget for what this config runs: the rotation, else the core bundle.
-        core_only = config.get("rotation_interval_s") is None and config.get("core_interval_s") is not None
-        amounts = _selection(state, config, {"kind": "deploy" if core_only else "scheduled"})[-1]
+        amounts = _selection(state, config)[-1]
         if budget.configured(config.get("budget") or {}, amounts) is None:
             publication.heartbeat(state, config, now)
         return {"status": "NOT_DUE"}
-    if refused := _preflight(state, config, request or {"kind": "scheduled"}, now, recovering=recovery):
-        return _deferred(state, config, request or {"kind": "scheduled"}, now, refused)
+    if refused := _preflight(state, config, now, recovering=recovery):
+        return _deferred(state, config, now, refused)
     run_id = str(uuid.uuid4())
     try:
         lease = channel_lock.acquire(state, config["resource"])
@@ -393,8 +386,8 @@ def tick(config_path, now=None, overrides=None):
             publication.heartbeat(state, config, now)
             return {"status": "NOT_DUE"}
         # Expired pauses are dropped only under the lock, so a concurrent settle is never overwritten.
-        if refused := _preflight(state, config, request, now, prune=True):
-            return _deferred(state, config, request, now, refused, run_id)
+        if refused := _preflight(state, config, now, prune=True):
+            return _deferred(state, config, now, refused, run_id)
         record = _run(lease, state, config, request, run_id, now)
         return {"status": record["result"], "run_id": run_id}
 

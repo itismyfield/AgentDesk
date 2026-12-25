@@ -580,6 +580,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/agy_acp/relay/recorded_turn.rs`
 - `src/services/agy_acp/relay/tests/streams.rs`
 - `src/services/claude/herdr_turn.rs`
+- `src/services/claude/herdr_turn/handoff.rs`
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`
 - `src/services/codex/herdr_turn.rs`
 - `src/services/discord/commands/restart/herdr.rs`
