@@ -548,6 +548,35 @@ pub fn reconnect_unless_pending(
     row: &HostedObservation,
 ) -> (Reconnect, Option<RootReplacedCandidate>) {
     if record.state == HostedState::Pending {
+        use crate::services::claude::herdr_turn::load;
+        use crate::services::tui_prompt_dedupe as dedupe;
+        let logical = &record.owner.logical_key;
+        if record.owner.provider == "codex"
+            && record.location.is_some()
+            && let Ok(channel) = record.owner.channel_id.parse::<u64>()
+            && channel != 0
+            && !dedupe::herdr_execution_listed(logical)
+            && let Ok(Some(event)) = dedupe::binding_events::latest_logged_read(channel, logical)
+            && matches!(
+                event.new,
+                dedupe::binding_events::BindingTarget::Pending { .. }
+            )
+            && matches!(runtime.block_on(load(pool, &record.owner)), HostedLookup::Found(current) if current == *row)
+        {
+            let order = dedupe::herdr_listing_order(logical);
+            if let Ok(_listed) = order.try_lock() {
+                crate::services::session_host::try_with_tmux_source_authority(
+                    logical,
+                    |authority| {
+                        dedupe::restore_pending_codex_herdr_source(
+                            authority,
+                            channel,
+                            &record.execution_nonce,
+                        );
+                    },
+                );
+            }
+        }
         return (Reconnect::Pending, None);
     }
     runtime.block_on(reconnect_row(shared, pool, record, row, None))
