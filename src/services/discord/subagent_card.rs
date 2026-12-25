@@ -85,19 +85,15 @@ fn relay_output(row: &Value, pending: &mut VecDeque<Output>) {
     }
 }
 
-fn is_rejection(error: &serenity::Error) -> bool {
-    matches!(error,
-        serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
-        if response.status_code.is_client_error() && response.status_code.as_u16() != 429
-    )
-}
-
 impl Relay {
     async fn relay(&mut self, http: &serenity::Http, limit: usize) {
         self.deferred = match self.flush(http, limit).await {
             Ok(more) => more,
             Err(error) => {
-                let terminal = is_rejection(&error);
+                let terminal = matches!(&error,
+                    serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
+                    if response.status_code.is_client_error() && response.status_code.as_u16() != 429
+                );
                 tracing::warn!(%error, terminal, "background subagent relay failed");
                 if terminal && let Some(thread) = self.channel.take() {
                     self.tools.clear();
@@ -292,7 +288,7 @@ fn observe_tail(
                 .as_ref()
                 .is_some_and(|token| *token != owner.token_hash);
             if changed {
-                tail.hand_over();
+                (tail.token_hash, tail.recovered) = (None, None);
             }
             tail.token_hash
                 .get_or_insert_with(|| owner.token_hash.clone());
@@ -315,13 +311,13 @@ pub(super) struct Tail {
     token_hash: Option<String>,
     invocations: HashMap<String, String>,
     agents: HashMap<String, Agent>,
+    closing: Vec<Running>,
     completed_notice_ids: HashSet<String>,
     recovered: Option<Vec<RecordedCard>>,
 }
 
 struct Agent {
     http: Arc<serenity::Http>,
-    handed_over: bool,
     description: String,
     thread: ThreadBinding,
     running: Option<Running>,
@@ -359,6 +355,8 @@ impl View {
 }
 
 struct Running {
+    http: Arc<serenity::Http>,
+    unpublished: bool,
     source: SubagentSource,
     channel: ChannelId,
     message: MessageId,
@@ -407,20 +405,14 @@ impl Tail {
         self.apply_batch(http, channel, path, batch).await
     }
 
-    fn hand_over(&mut self) {
-        self.token_hash = None;
-        self.recovered = None;
-        for agent in self.agents.values_mut() {
-            agent.handed_over = true;
-        }
-    }
-
     fn has_running(&self) -> bool {
         self.recovered
             .as_ref()
             .is_some_and(|cards| !cards.is_empty())
+            || !self.closing.is_empty()
             || self.agents.values().any(|agent| {
                 agent.running.is_some()
+                    || agent.early.as_ref().is_some_and(|run| run.unpublished)
                     || agent.final_flush
                     || agent.thread.try_lock().is_ok_and(|relay| relay.deferred)
             })
@@ -438,6 +430,46 @@ impl Tail {
     }
 
     async fn apply_batch(
+        &mut self,
+        http: &Arc<serenity::Http>,
+        channel: ChannelId,
+        path: &Path,
+        batch: Batch,
+    ) -> serenity::Result<()> {
+        let consumed = self.consume(http, channel, path, batch).await;
+        let published = self.publish().await;
+        consumed.and(published)
+    }
+
+    async fn publish(&mut self) -> serenity::Result<()> {
+        let mut result = Ok(());
+        let mut index = 0;
+        while let Some(run) = self.closing.get_mut(index) {
+            if let Err(error) = run.publish().await {
+                result = result.and(Err(error));
+                index += 1;
+            } else {
+                run.forget();
+                self.closing.remove(index);
+            }
+        }
+        for agent in self.agents.values_mut() {
+            for slot in [&mut agent.running, &mut agent.early] {
+                let Some(run) = slot else { continue };
+                match run.publish().await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        run.forget();
+                        *slot = None;
+                    }
+                    Err(error) => result = result.and(Err(error)),
+                }
+            }
+        }
+        result
+    }
+
+    async fn consume(
         &mut self,
         http: &Arc<serenity::Http>,
         channel: ChannelId,
@@ -486,7 +518,6 @@ impl Tail {
                 }
                 let child = self.agents.entry(agent.clone()).or_insert_with(|| Agent {
                     http: http.clone(),
-                    handed_over: false,
                     description: String::new(),
                     running: None,
                     early: None,
@@ -501,12 +532,10 @@ impl Tail {
                 });
                 child.refresh(path, &agent).await?;
                 if resumed && child.running.is_some() {
-                    child.finish("알 수 없음", None, true).await?;
+                    self.closing.extend(child.finish("알 수 없음", None).await);
                 }
                 if child.running.is_none() {
-                    if let Some(run) = child.early.take() {
-                        run.forget();
-                    }
+                    self.closing.extend(child.early.take());
                     let description = if description.is_none() && child.description.is_empty() {
                         let (path, agent) = (path.to_owned(), agent.clone());
                         tokio::task::spawn_blocking(move || child_description(&path, &agent))
@@ -520,7 +549,7 @@ impl Tail {
                         child.description = super::session_notice::preview(&description);
                     }
                     let (destination, message, view) = child.post(http, channel, at).await?;
-                    (child.http, child.handed_over) = (http.clone(), false);
+                    child.http = http.clone();
                     let source = SubagentSource {
                         parent: path.to_owned(),
                         origin: Some(channel.get()),
@@ -531,6 +560,8 @@ impl Tail {
                         launched: at,
                     };
                     let run = Running {
+                        http: http.clone(),
+                        unpublished: false,
                         source,
                         channel: destination,
                         message,
@@ -576,11 +607,11 @@ impl Tail {
                     return Ok(());
                 }
                 if waiting {
-                    return child.wait().await;
+                    child.wait().await;
+                    return Ok(());
                 }
-                child
-                    .finish(terminal_status(success, stopped), summary, true)
-                    .await?;
+                let finished = child.finish(terminal_status(success, stopped), summary);
+                self.closing.extend(finished.await);
                 self.completed_notice_ids.extend(notice_uuid);
             }
         }
@@ -589,22 +620,20 @@ impl Tail {
 }
 
 impl Running {
-    async fn show(
-        &self,
-        http: &serenity::Http,
-        handed_over: bool,
-        status: &'static str,
-        detail: String,
-    ) -> serenity::Result<bool> {
+    async fn show(&mut self, status: &'static str, detail: String) {
         let mut view = self.view.lock().await;
         (view.status, view.detail) = (status, detail);
-        match view.edit(http, (self.channel, self.message)).await {
-            Err(error) if handed_over && is_rejection(&error) => {
-                tracing::warn!(%error, "previous owner can no longer edit its subagent card");
-                Ok(false)
-            }
-            shown => shown,
+        self.unpublished = true;
+    }
+
+    async fn publish(&mut self) -> serenity::Result<bool> {
+        if !self.unpublished {
+            return Ok(true);
         }
+        let view = self.view.lock().await;
+        let exists = view.edit(&self.http, (self.channel, self.message)).await?;
+        self.unpublished = false;
+        Ok(exists)
     }
 
     fn forget(&self) {
@@ -646,9 +675,7 @@ impl Agent {
             .map_err(std::io::Error::other)?;
             run.child = child;
             if let Some(success) = status {
-                return self
-                    .finish(terminal_status(success, false), None, false)
-                    .await;
+                self.early = self.finish(terminal_status(success, false), None).await;
             }
         }
         Ok(())
@@ -658,41 +685,25 @@ impl Agent {
         &mut self,
         status: &'static str,
         summary: Option<SubagentSummary>,
-        confirmed: bool,
-    ) -> serenity::Result<()> {
-        if let Some(run) = self.running.as_ref().or(self.early.as_ref()) {
-            let summary = run.source.closing_summary(summary, Utc::now());
-            let detail = render_subagent_usage(&summary).unwrap_or_default();
-            let exists = run
-                .show(&self.http, self.handed_over, status, detail)
-                .await?;
-            if confirmed || !exists {
-                run.forget();
-                self.running = None;
-                self.early = None;
-            } else {
-                self.early = self.running.take();
-            }
-            self.final_flush = true;
-        }
-        Ok(())
+    ) -> Option<Running> {
+        let mut run = self.running.take().or_else(|| self.early.take())?;
+        let summary = run.source.closing_summary(summary, Utc::now());
+        let detail = render_subagent_usage(&summary).unwrap_or_default();
+        run.show(status, detail).await;
+        self.final_flush = true;
+        Some(run)
     }
 
-    async fn wait(&mut self) -> serenity::Result<()> {
-        let Some(run) = self.running.as_mut().or(self.early.as_mut()) else {
-            return Ok(());
+    async fn wait(&mut self) {
+        let Some(mut run) = self.running.take().or_else(|| self.early.take()) else {
+            return;
         };
-        let detail = started(run.source.launched);
-        if run
-            .show(&self.http, self.handed_over, SUBAGENT_WAITING, detail)
-            .await?
-        {
-            run.record();
-            run.native = None;
-            run.source.resumed = false;
-            self.running = self.running.take().or_else(|| self.early.take());
-        }
-        Ok(())
+        run.show(SUBAGENT_WAITING, started(run.source.launched))
+            .await;
+        run.record();
+        run.native = None;
+        run.source.resumed = false;
+        self.running = Some(run);
     }
 
     async fn post(
