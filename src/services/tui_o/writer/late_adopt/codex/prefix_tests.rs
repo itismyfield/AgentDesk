@@ -83,3 +83,11 @@ fn a_reasoning_summary_leaves_the_rollout_eligible() {
     lines.push(thought);
     assert_eq!(eligible_prompt_end(&lines), prompt_end);
 }
+
+#[test]
+fn an_answered_rollout_whose_turn_is_still_open_is_refused() {
+    let c = captured();
+    let answered = after_meta(&[&c[1], &c[2], &c[3], &c[4], &c[8]]);
+    let verdict = judge(&rollout(&answered, "").source);
+    assert!(matches!(verdict, Verdict::Refuse(_)), "{verdict:?}");
+}
