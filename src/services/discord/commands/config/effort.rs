@@ -1,4 +1,4 @@
-use super::super::effort_capability::for_model;
+use super::super::effort_capability::{DEFAULT_EFFORT, for_model};
 use super::provider_settings::{ProviderSettingsExt, session_endpoint};
 use super::*;
 use crate::services::discord::model_catalog::effort::LEVELS as EFFORT_LEVELS;
@@ -40,25 +40,27 @@ pub(super) fn check_saved_model(
     channel: serenity::ChannelId,
     provider: &ProviderKind,
     (model, cwd): (Option<&str>, Option<&std::path::Path>),
-) -> io::Result<()> {
-    if let Some(level) = settings
+    resetting: bool,
+) -> io::Result<bool> {
+    let Some(level) = settings
         .channel_effort_levels
         .get(&channel.to_string())
-        .filter(|level| {
-            level.as_str() == "ultra"
-                || matches!(provider, ProviderKind::Codex)
-                    && EFFORT_LEVELS.contains(&level.as_str())
-        })
-    {
-        for_model(provider, model, channel, cwd)
-            .supports(level)
-            .map_err(|reason| {
-                io::Error::other(format!(
-                    "{level}가 저장된 채널의 모델을 바꾸지 않았습니다: {reason}"
-                ))
-            })?;
+        .filter(|level| EFFORT_LEVELS.contains(&level.as_str()))
+    else {
+        return Ok(false);
+    };
+    let capability = for_model(provider, model, channel, cwd);
+    if resetting {
+        return Ok(matches!(capability.compatible(level), Ok(false)));
     }
-    Ok(())
+    if level == "ultra" || matches!(provider, ProviderKind::Codex) {
+        capability.supports(level).map_err(|reason| {
+            io::Error::other(format!(
+                "{level}가 저장된 채널의 모델을 바꾸지 않았습니다: {reason}"
+            ))
+        })?;
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -105,19 +107,20 @@ pub(in crate::services::discord) async fn channel_effort_level(
     })
 }
 
-async fn host_refusal(
+async fn check_entry(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: serenity::ChannelId,
-) -> Option<String> {
+) -> io::Result<()> {
+    shared.check_settings_owner(provider, channel).await?;
     let hosted = provider.supports_tui_hosting();
     if !hosted || session_endpoint(shared, provider, channel).await.is_some() {
-        return None;
+        return Ok(());
     }
-    Some(format!(
+    Err(io::Error::other(format!(
         "/effort는 세션 호스트가 있는 {} TUI 채널에서만 저장할 수 있습니다.",
         provider.display_name()
-    ))
+    )))
 }
 
 /// Reads what `/effort` takes on this channel, the one answer behind its suggestions and its
@@ -128,20 +131,15 @@ async fn read_entry_capability<T: Send + 'static>(
     channel: serenity::ChannelId,
     read: impl FnOnce(&super::super::effort_capability::Capability) -> T + Send + 'static,
 ) -> Result<T, String> {
-    use super::super::effort_capability::refused;
-    if let Err(error) = shared.check_settings_owner(provider, channel).await {
-        return Ok(read(&refused(error.to_string())));
-    }
+    check_entry(shared, provider, channel)
+        .await
+        .map_err(|err| err.to_string())?;
     let model = resolve_model_for_turn(shared, channel, provider).await;
     let (_, cwd) = session_facts(shared, channel).await;
-    let refusal = host_refusal(shared, provider, channel).await;
 
     let provider = provider.clone();
     tokio::task::spawn_blocking(move || {
-        let capability = match refusal {
-            Some(reason) => refused(reason),
-            None => for_model(&provider, model.as_deref(), channel, cwd.as_deref()),
-        };
+        let capability = for_model(&provider, model.as_deref(), channel, cwd.as_deref());
         read(&capability)
     })
     .await
@@ -170,7 +168,12 @@ pub(in crate::services::discord) async fn validate_effort_entry(
     channel: serenity::ChannelId,
     given: &str,
 ) -> Result<&'static str, String> {
-    // Text that is no level is never echoed back into the channel.
+    if given.trim() == DEFAULT_EFFORT {
+        check_entry(shared, provider, channel)
+            .await
+            .map_err(|err| err.to_string())?;
+        return Ok(DEFAULT_EFFORT);
+    }
     let level = EFFORT_LEVELS
         .into_iter()
         .find(|level| *level == given.trim())
@@ -189,40 +192,45 @@ pub(in crate::services::discord) async fn update_channel_effort(
     provider: &ProviderKind,
     level: &str,
 ) -> io::Result<bool> {
-    shared.check_settings_owner(provider, channel).await?;
-    if let Some(reason) = host_refusal(shared, provider, channel).await {
-        return Err(io::Error::other(reason));
-    }
-    if !EFFORT_LEVELS.contains(&level) {
-        return Err(io::Error::other(format!(
-            "지원하지 않는 effort 값입니다: {level}"
-        )));
-    }
+    check_entry(shared, provider, channel).await?;
     let (name, cwd) = session_facts(shared, channel).await;
     let mut settings = shared.settings.write().await;
-    let explicit = shared
-        .overrides
-        .model_overrides
-        .get(&channel)
-        .map(|value| value.clone());
-    let model = model_for_write(
-        shared,
-        provider,
-        channel,
-        name.as_deref(),
-        explicit.as_deref(),
-    );
-    for_model(provider, model.as_deref(), channel, cwd.as_deref())
-        .supports(level)
-        .map_err(io::Error::other)?;
     let key = channel.to_string();
-    if settings.channel_effort_levels.get(&key).map(String::as_str) == Some(level) {
-        return Ok(false);
-    }
     let mut candidate = settings.clone();
-    candidate
-        .channel_effort_levels
-        .insert(key.clone(), level.to_string());
+    if level == DEFAULT_EFFORT {
+        if candidate.channel_effort_levels.remove(&key).is_none() {
+            return Ok(false);
+        }
+    } else {
+        if !EFFORT_LEVELS.contains(&level) {
+            return Err(io::Error::other(format!(
+                "지원하지 않는 effort 값입니다: {level}"
+            )));
+        }
+        let explicit = shared
+            .overrides
+            .model_overrides
+            .get(&channel)
+            .map(|value| value.clone());
+        let model = model_for_write(
+            shared,
+            provider,
+            channel,
+            name.as_deref(),
+            explicit.as_deref(),
+        );
+        for_model(provider, model.as_deref(), channel, cwd.as_deref())
+            .supports(level)
+            .map_err(io::Error::other)?;
+        if candidate
+            .channel_effort_levels
+            .insert(key, level.to_string())
+            .as_deref()
+            == Some(level)
+        {
+            return Ok(false);
+        }
+    }
     candidate.try_save_bot_settings(token)?;
     *settings = candidate;
     Ok(true)

@@ -162,6 +162,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             Some(ReplyRef::Fixed(anchor)) => return Ok(Some(*anchor)),
             _ => return Ok(None),
         };
+        let can_reply =
+            can_reply && piece.unit_key.kind == UnitKind::Body && !piece.payload.trim().is_empty();
         let Some(anchors) = &self.reply_anchors else {
             return Ok(None);
         };
@@ -173,7 +175,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     Step::LeaseBusy,
                 ));
             }
-            Reply::Unbound => return Ok(None),
+            Reply::Unbound { cause, turn } => {
+                let unanchored = Some((coord.source.clone(), turn));
+                if can_reply && self.unanchored != unanchored {
+                    self.unanchored = unanchored;
+                    tracing::info!(channel = self.channel, cause, range = ?coord.range,
+                        "[tui_o] reply unanchored");
+                }
+                return Ok(None);
+            }
             Reply::To {
                 binding,
                 record: false,
@@ -203,7 +213,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         }
         // Only the first body piece after each input, the opener included, replies to it; tool
         // cards, tail lines and later text post plain.
-        if !can_reply || piece.unit_key.kind != UnitKind::Body || piece.payload.trim().is_empty() {
+        if !can_reply {
             return Ok(None);
         }
         let ledger = self.store.ledger();

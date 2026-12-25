@@ -52,7 +52,7 @@ fn model_picker_save_result_response(
     }
 }
 
-async fn persist_model_picker_notice(
+pub(super) async fn persist_model_picker_notice(
     shared: &std::sync::Arc<super::SharedData>,
     token: &str,
     channel: serenity::ChannelId,
@@ -63,30 +63,21 @@ async fn persist_model_picker_notice(
     if next.is_some() && super::e2e_control::is_e2e_channel(channel) {
         return Ok("E2E 채널의 모델은 채널 설정 파일에서 지정합니다.".into());
     }
-    let changed = match &next {
-        Some(model)
-            if super::commands::would_channel_model_override_change(
-                shared,
-                channel,
-                model.as_deref(),
-            ) =>
-        {
-            super::commands::update_channel_model_override(
-                shared,
-                token,
-                channel,
-                provider,
-                model.clone(),
-            )
-            .await?
-        }
-        Some(_) => false,
-        None => false,
-    };
-    if !changed {
+    let Some(model) = next else {
         return Ok(model_picker_no_change_notice());
-    }
-    let saved = next.as_ref().and_then(|model| model.as_deref());
+    };
+    let Some(change) = super::commands::update_channel_model_override(
+        shared,
+        token,
+        channel,
+        provider,
+        model.clone(),
+    )
+    .await?
+    else {
+        return Ok(model_picker_no_change_notice());
+    };
+    let saved = model.as_deref();
     let key = channel.get().to_string();
     let relaunch = shared
         .settings
@@ -94,7 +85,7 @@ async fn persist_model_picker_notice(
         .await
         .channel_relaunch_pending
         .contains(&key);
-    Ok(model_picker_change_notice(
+    let mut notice = model_picker_change_notice(
         provider,
         saved,
         relaunch,
@@ -102,7 +93,13 @@ async fn persist_model_picker_notice(
             .overrides
             .model_session_reset_pending
             .contains(&channel),
-    ))
+    );
+    if change.effort_reset {
+        notice.push_str(
+            "\n기본 모델이 저장된 effort를 지원하지 않아 effort도 기본값으로 되돌렸습니다.",
+        );
+    }
+    Ok(notice)
 }
 
 fn model_picker_change_notice(
