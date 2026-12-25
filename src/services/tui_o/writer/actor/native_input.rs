@@ -23,7 +23,6 @@ pub type Terminal = Result<super::super::input_facts::native::terminal::RawWitne
 pub enum ReceiptReply {
     Recorded,
     Contested,
-    Unbound,
 }
 
 #[cfg(unix)]
