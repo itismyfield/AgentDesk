@@ -521,7 +521,7 @@ async fn persist_native_turn_pg_on(
                 "UPDATE session_transcripts SET
                      session_key = $2,
                      channel_id = $3,
-                     agent_id = COALESCE($4, agent_id),
+                     agent_id = COALESCE(agent_id, $4),
                      provider = $5,
                      user_message = $6,
                      assistant_message = $7,

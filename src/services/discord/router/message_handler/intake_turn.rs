@@ -694,8 +694,6 @@ pub(super) async fn handle_text_message(
         let reply_context = prepared_prompt.rendered.clone();
 
         crate::services::discord::increment_global_active(shared, "intake_after_mailbox_slot");
-        let claim_started = std::time::Instant::now();
-        shared.turn_start_times.insert(channel_id, claim_started);
         log_session_strategy_diagnostic(
             channel_id,
             &provider,
@@ -758,9 +756,7 @@ pub(super) async fn handle_text_message(
         let materialized_uploads = match super::input_payload::prepare_uploads(&pending_uploads, shared.pg_pool.as_ref()).await {
             Ok(uploads) => uploads,
             Err(error) => {
-                if crate::services::discord::mailbox_finish::unwind_unstarted_turn(shared, channel_id, &cancel_token).await {
-                    shared.turn_start_times.remove_if(&channel_id, |_, at| *at == claim_started);
-                }
+                crate::services::discord::mailbox_finish::unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
                 crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_current_if_attempt_matches(
                     shared, http, channel_id, user_msg_id, _turn_start_attempt, "attachment_prepare_failed",
                 ).await;
@@ -897,6 +893,7 @@ pub(super) async fn handle_text_message(
         turn.source_message_ids = source_message_ids.into_iter().map(MessageId::get).collect();
         turn.busy_followup_retry_user_msg_id = busy_followup_retry_user_msg_id.get();
         turn.turn_nonce = cancel_token.turn_nonce().map(str::to_owned);
+        turn.agent_id = role_binding.as_ref().map(|binding| binding.role_id.clone());
         turn.channel_name = channel_name.clone();
         turn.session_id = session_id.clone();
         turn.tmux_session_name = tmux_session_name

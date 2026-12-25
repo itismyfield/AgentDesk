@@ -6,7 +6,7 @@ use tracing::Instrument;
 use super::cleanup::schedule_input_reaction;
 use super::execution_context::ExecutionContext;
 use super::terminal_handler::native_supply::native_completion::{
-    CompletionPayload, classifier_refusal, post_terminal_idle,
+    CompletionPayload, NativeEnd, classifier_refusal, post_terminal_idle,
 };
 use super::terminal_handler::withdrawal_notice_expired;
 use super::{Arc, ChannelId, SharedData, TurnKey};
@@ -38,6 +38,8 @@ pub fn port_for_tests(
 struct CapturedProof {
     evidence: Evidence,
     transcript_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transcript_version: Option<crate::db::session_transcripts::NativeTranscriptRevision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,12 +162,13 @@ pub fn capture_evidence(
             }
         }
     };
-    let transcript_digest = (disposition.ran() && attribution.owning_episode.is_some())
+    let captured = (disposition.ran() && attribution.owning_episode.is_some())
         .then(|| CompletionPayload::capture_digest(evidence))
         .flatten();
     let proof = CapturedProof {
         evidence: evidence.clone(),
-        transcript_digest,
+        transcript_digest: captured.as_ref().map(|(digest, _)| digest.clone()),
+        source_digest: captured.and_then(|(_, digest)| digest),
         transcript_version,
         classifier_view: None,
     };
@@ -552,7 +555,7 @@ impl<'a> NativeEffectPorts<'a> {
                     let source = proof.evidence.ticket.source.as_ref();
                     let session = source.map(|source| source.session_id.clone());
                     let payload =
-                        CompletionPayload::replay(proof.evidence, proof.transcript_digest).await;
+                        CompletionPayload::replay(proof.evidence, proof.transcript_digest, proof.source_digest).await;
                     Some((payload, session, proof.transcript_version))
                 } else {
                     None
@@ -571,7 +574,7 @@ impl<'a> NativeEffectPorts<'a> {
                 .instrument(crate::logging::pg_census::path("native_completion.receipt"))
                 .await?;
                 let usage =
-                    if let Some((payload, session, revision)) = completion.filter(|_| !ended) {
+                    if let Some((payload, session, revision)) = completion {
                         let session = session.ok_or("native transcript source not captured")?;
                         payload
                             .persist_exact(
@@ -579,10 +582,10 @@ impl<'a> NativeEffectPorts<'a> {
                                 &turn,
                                 owner.map(|value| (value, claim.attempt())),
                                 revision.as_ref(),
-                                &session,
+                                NativeEnd {session: &session, outcome: terminal_outcome(claim.outcome().disposition), retired_host: ended},
                             )
                             .await?;
-                        payload.usage
+                        if ended { Default::default() } else { payload.usage }
                     } else {
                         Default::default()
                     };
