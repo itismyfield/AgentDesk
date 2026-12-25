@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/server/routes/transcript_rotation.rs src/services/turn_orchestrator/queued_head/v2/rotation.rs src/db/transcript_rotation_requests.rs -->
 <!-- doc-path-refs: removed src/db/dispatched_sessions/rebind_override.rs -->
 <!-- doc-path-refs: removed src/engine/ops/exec_ops.rs -->
 <!-- doc-path-refs: removed src/services/claude/tui_session_launch/prepared.rs src/services/claude_compact_trigger.rs -->
@@ -5,6 +6,7 @@
 <!-- doc-path-refs: removed src/services/claude_tui/tui_relay.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/mod.rs -->
 
+- 폐기(#9747): 이 설계의 접수 코드·설정·표는 쓰이지 않아 삭제했다. 회전은 `turn/start`의 `new_session`이 진행 중 턴이 끝난 뒤 클리어하고 인수인계 글로 시작한다.
 - 상태: 설계 4판 확정(독립 리뷰 rv-i8472-d4 P0 0·P1 0·P2 5). 구현 전. 제품 코드·상태 차트 모형은 이 문서로 바뀌지 않았다.
 - 관련 이슈: [#8472](https://github.com/itismyfield/AgentDesk/issues/8472). 코드 기준 `59a4a5d6576a8517e72f0fbd1bd96a1a42d719f2`.
 - 상태 차트: [docs/statecharts/session-rotation/](../statecharts/session-rotation/) — 현재 파일은 구판 모형이다. 4판 모형·cfg·차트는 §12의 명세대로 구현 레인이 갱신한다.
