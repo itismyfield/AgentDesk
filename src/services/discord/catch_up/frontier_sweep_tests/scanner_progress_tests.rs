@@ -617,7 +617,7 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
     db.drop().await;
 }
 
-fn gateway(
+pub(super) fn gateway(
     channels: &[(ChannelId, Option<MessageId>)],
     threads: &[(ChannelId, Option<MessageId>)],
 ) -> serenity::cache::Cache {
@@ -764,4 +764,41 @@ async fn restart_rescans_when_progress_is_damaged_a_retry_is_owed_or_the_last_bo
 
     assert_eq!(fetched(&api), HashSet::from([damaged, owed, limited]));
     assert_eq!(accepted(&api), [missed.get()]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_fully_read_quiet_channel_is_read_again_only_after_a_new_message() {
+    let [trimmed, emptied, blank] = [1, 2, 3].map(|n| ChannelId::new(8_620_300 + n));
+    let all = [trimmed, emptied, blank];
+    let (mut fx, first, last) = settled_channels(ProviderKind::Claude, &[trimmed]).await;
+    fx.seed_checkpoint(emptied, first);
+    fx.seed_checkpoint(blank, first);
+    let deleted = id(3, 60);
+    let history = [own_reply(trimmed, first), own_reply(trimmed, last)];
+    let quiet = gateway(
+        &[(trimmed, Some(deleted)), (blank, None)],
+        &[(emptied, Some(deleted))],
+    );
+    for expected in [HashSet::from(all), HashSet::new()] {
+        let api = StrictApi::new(&fx.shared).with_history(trimmed, history.to_vec());
+        boot(&fx, &api, &quiet).await;
+        assert_eq!(fetched(&api), expected);
+        assert!(accepted(&api).is_empty());
+        fx.restart().await;
+    }
+
+    let missed = [id(4, 40), id(5, 30), id(6, 20)];
+    let mut api = StrictApi::new(&fx.shared).with_history(trimmed, history.to_vec());
+    for (channel, message) in all.into_iter().zip(missed) {
+        api = api.with_history(channel, vec![human(channel, message)]);
+    }
+    let moved = gateway(
+        &[(trimmed, Some(missed[0])), (blank, Some(missed[2]))],
+        &[(emptied, Some(missed[1]))],
+    );
+    boot(&fx, &api, &moved).await;
+
+    let mut inputs = accepted(&api);
+    inputs.sort_unstable();
+    assert_eq!(inputs, missed.map(MessageId::get));
 }
