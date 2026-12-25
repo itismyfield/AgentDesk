@@ -23,7 +23,7 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 struct MaintenanceJob {
     name: &'static str,
     every: Duration,
-    startup_stagger: Duration,
+    startup_stagger: Option<Duration>,
     scope: WorkerExecutionScope,
     persist_runs: bool,
     run: Box<dyn Fn(PgPool) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>,
@@ -42,7 +42,7 @@ where
     MaintenanceJob {
         name,
         every,
-        startup_stagger: Duration::from_secs(startup_stagger_secs),
+        startup_stagger: Some(Duration::from_secs(startup_stagger_secs)),
         scope,
         persist_runs: true,
         run: Box::new(move |pool| Box::pin(run(pool))),
@@ -161,17 +161,21 @@ fn job_table(retention: crate::config::PromptManifestRetentionConfig) -> Vec<Mai
         job("tui_o_nightly_replay", DAY, 0, WorkerLocal, |_| {
             nightly_replay::run(nightly_replay::configured_claude_projects_root())
         }),
-        job(
-            "rate_limit.codex_footer_quota",
-            super::rate_limit_sync::backoff::RATE_LIMIT_SYNC_BASE_INTERVAL,
-            0,
-            WorkerLocal,
-            |pool| async move {
-                crate::services::turn_summary_line::quota::publish_shared_profile_quotas(&pool)
-                    .await
-                    .map_err(Into::into)
-            },
-        ),
+        MaintenanceJob {
+            persist_runs: false,
+            startup_stagger: None,
+            ..job(
+                "rate_limit.codex_footer_quota",
+                super::rate_limit_sync::backoff::RATE_LIMIT_SYNC_BASE_INTERVAL,
+                0,
+                WorkerLocal,
+                |pool| async move {
+                    crate::services::turn_summary_line::quota::publish_shared_profile_quotas(&pool)
+                        .await
+                        .map_err(Into::into)
+                },
+            )
+        },
         job(
             "storage.project_files",
             DAY,
@@ -444,7 +448,10 @@ fn startup_next_run(
         .unwrap_or_else(|| {
             let index = u32::try_from(index).unwrap_or(u32::MAX);
             let stagger = EXTRA_STAGGER_PER_JOB.saturating_mul(index);
-            add_duration(now, job.startup_stagger.saturating_add(stagger))
+            let delay = job
+                .startup_stagger
+                .map_or(job.every, |start| start.saturating_add(stagger));
+            add_duration(now, delay)
         })
 }
 
@@ -687,6 +694,61 @@ mod registry_membership_tests {
         pool.close().await;
         db.drop().await;
         assert!(writes.is_empty(), "idle audit wrote kv_meta: {writes:?}");
+    }
+
+    #[tokio::test]
+    async fn worker_refreshes_quota_without_persisting_run_records_pg() {
+        use crate::services::turn_summary_line::quota::codex_exhausted_reset;
+
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (index, mut quota) = job_table(Default::default())
+            .into_iter()
+            .enumerate()
+            .find(|(_, job)| job.scope == WorkerLocal && job.name == "rate_limit.codex_footer_quota")
+            .unwrap();
+        let now = Utc::now();
+        let reset = now.timestamp() + 3_600;
+        let profile = "worker-quota-no-run-record";
+        let data = serde_json::json!({"buckets": [
+            {"name": "5h", "used": 100, "limit": 100, "reset": reset}
+        ]});
+        sqlx::query(
+            "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
+             VALUES ('codex', $1, $2, $3)",
+        )
+        .bind(profile)
+        .bind(data.to_string())
+        .bind(now.timestamp())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let first = startup_next_run(&quota, None, now, index);
+        let interval = quota.every;
+        quota.every = Duration::ZERO;
+        run_scheduler_loop(
+            &pool,
+            std::slice::from_ref(&quota),
+            WorkerLocal,
+            "quota-fixture",
+            &pool,
+            Some(1),
+        )
+        .await;
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM kv_meta WHERE starts_with(key, 'maintenance_job:rate_limit.codex_footer_quota:')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let published = codex_exhausted_reset(profile, now, |id| id == profile);
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(published.map(|at| at.timestamp()), Some(reset));
+        assert_eq!(stored, 0);
+        assert_eq!(interval, Duration::from_secs(120));
+        assert!(first <= add_duration(now, interval));
     }
 
     #[tokio::test]
