@@ -1949,8 +1949,17 @@ async fn first_inputs_of_a_thread_adopted_on_another_node_are_routed_in_order_pg
             .execute(&pool)
             .await
             .unwrap();
-            enum Adoption { DuringAdmission, ReadUnavailable, Before, AfterHold }
-            for (thread, timing) in [(73_369_594, Adoption::DuringAdmission), (73_369_595, Adoption::ReadUnavailable), (73_369_592, Adoption::Before), (73_369_593, Adoption::AfterHold)] {
+            use crate::services::discord::{queue_io::input_owner::ingress, runtime_store};
+            enum Adoption { DuringAdmission, ReadUnavailable, Before, AfterHold, LeaseUnavailable }
+            for (thread, timing, v2) in [
+                (73_369_593, Adoption::AfterHold, false),
+                (73_369_596, Adoption::AfterHold, true),
+                (73_369_594, Adoption::DuringAdmission, false),
+                (73_369_595, Adoption::ReadUnavailable, false),
+                (73_369_592, Adoption::Before, false),
+                (73_369_597, Adoption::LeaseUnavailable, false),
+            ] {
+                let _generation = v2.then(|| runtime_store::allocate_and_publish_process_generation_for_tests(true));
                 let channel = serenity::ChannelId::new(thread);
                 f.gateway_posts.add_thread(thread, f.channel);
                 f.shared.settings.write().await.allowed_channel_ids.push(thread);
@@ -1996,11 +2005,21 @@ async fn first_inputs_of_a_thread_adopted_on_another_node_are_routed_in_order_pg
                 if matches!(timing, Adoption::DuringAdmission) {
                     during_preflight(adopt_on_remote_node(f, thread), deliver_gateway(f, &event(inputs[0]))).await;
                     deliver_gateway(f, &event(inputs[1])).await;
-                } else if matches!(timing, Adoption::AfterHold) {
-                    deliver_gateway(f, &event(inputs[0])).await;
-                    assert!(routed_inputs(&pool, thread).await.is_empty());
+                } else if matches!(timing, Adoption::LeaseUnavailable) {
                     adopt_on_remote_node(f, thread).await;
+                    f.global.uncertain_for_test();
+                    deliver_gateway(f, &event(inputs[0])).await;
+                    f.global.reacquired().unwrap();
                     deliver_gateway(f, &event(inputs[1])).await;
+                } else if matches!(timing, Adoption::AfterHold) {
+                    ingress::ADOPTS.scope(v2, async {
+                        deliver_gateway(f, &event(inputs[0])).await;
+                        let held = crate::services::discord::mailbox_snapshot(&f.shared, channel).await;
+                        assert_eq!(held.v2_queue.is_some(), v2);
+                        assert!(routed_inputs(&pool, thread).await.is_empty());
+                        adopt_on_remote_node(f, thread).await;
+                        deliver_gateway(f, &event(inputs[1])).await;
+                    }).await;
                     crate::services::discord::runtime_bootstrap::owner_execution::refresh(
                         &provider,
                         Some(&pool),
@@ -2028,7 +2047,8 @@ async fn first_inputs_of_a_thread_adopted_on_another_node_are_routed_in_order_pg
                     async || {
                         let mailbox =
                             crate::services::discord::mailbox_snapshot(&f.shared, channel).await;
-                        (mailbox.intervention_queue.is_empty()
+                        (mailbox.pending_user_dispatch.is_none()
+                            && mailbox.intervention_queue.is_empty()
                             && mailbox
                                 .v2_queue
                                 .is_none_or(|(depth, held)| depth == 0 && !held))
