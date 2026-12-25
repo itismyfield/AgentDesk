@@ -259,6 +259,7 @@ mod tests {
                 .unwrap();
             assert!(exec.contains("--dangerously-bypass-hook-trust"));
             assert!(exec.contains("--no-daemon"));
+            assert!(!exec.contains("tui.animations"));
             assert!(exec.contains("hooks"));
             assert!(!exec.contains("prompt must not enter launch argv"));
             assert!(

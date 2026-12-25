@@ -148,8 +148,10 @@ pub fn codex(
         Ok(false)
     };
     let launcher = || place.starter(None, None);
-    let ran =
-        codex_turn::execute_on::<CoreExecution>(turn, child, ports, sender, &launcher, &pending);
+    let still = registry::input_waits_for_still_screen(kind);
+    let ran = codex_turn::execute_on::<CoreExecution>(
+        turn, child, ports, sender, &launcher, &pending, still,
+    );
     place.settle();
     ran
 }

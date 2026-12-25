@@ -64,6 +64,9 @@ pub fn codex_tui_option_args(options: &CodexLaunchOptions) -> Vec<String> {
         "-c".to_string(),
         "model_reasoning_summary=detailed".to_string(),
     ]);
+    if options.still_screen {
+        args.extend(["-c".to_string(), "tui.animations=false".to_string()]);
+    }
     append_codex_sandbox_args(&mut args, options.readonly_mode);
     if let Some(session_id) = options.resume_session_id.as_deref() {
         args.push(session_id.to_string());
