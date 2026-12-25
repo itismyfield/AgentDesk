@@ -96,7 +96,7 @@ Written(owner) ==
        ELSE recovery.current = FirstTurn
 
 Publish(source, state, fenced) ==
-    /\ source = recovery.current \/ ~fenced
+    /\ source = recovery.current \/ (~fenced /\ source[2] # recovery.current[2])
     /\ recovery' = [recovery EXCEPT !.source = source, !.state = state]
 
 ObserveTurn(fenced) ==
@@ -112,13 +112,13 @@ ObserveTurn(fenced) ==
        \/ /\ recovery.current \in NextTurns
           /\ Publish(FirstTurn, "done", fenced)
 
-TurnSpec(fenced) ==
+TurnInit ==
     /\ Init
     /\ recovery = [current |-> <<0, 0, 0>>, source |-> <<0, 0, 0>>, state |-> "unknown"]
-    /\ [][(Next /\ UNCHANGED recovery) \/ ObserveTurn(fenced)]_<<vars,recovery>>
 
-CurrentRelay == TurnSpec(TRUE)
-StaleRelay == TurnSpec(FALSE)
+TurnNext(fenced) == (Next /\ UNCHANGED recovery) \/ ObserveTurn(fenced)
+CurrentRelay == TurnInit /\ [][TurnNext(TRUE)]_<<vars,recovery>>
+StaleRelay == TurnInit /\ [][TurnNext(FALSE)]_<<vars,recovery>>
 OnlyCurrentTurnVisible == recovery.source = recovery.current
 
 CutoverRelayInit ==
