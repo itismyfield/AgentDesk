@@ -8,12 +8,14 @@ import type { Agent, DispatchedSession } from "../../types";
 
 const mocks = vi.hoisted(() => ({
   page: vi.fn(),
+  live: vi.fn(),
   record: vi.fn(),
   sessions: { current: undefined as { live: unknown[] } | undefined },
 }));
 vi.mock("../../api/agentActivity", async (original) => ({
   ...(await original<object>()),
   getAgentConversation: mocks.page,
+  getLiveConversation: mocks.live,
   getAgentTurnRecord: mocks.record,
 }));
 vi.mock("./useAgentDetailData", async (original) => ({
@@ -24,7 +26,7 @@ vi.mock("./useAgentDetailData", async (original) => ({
 }));
 
 import AgentConversation from "./AgentConversation";
-import { sessionsActivity, withNewest, workingSessions } from "./agentConversationModel";
+import { withNewest, workingSessions } from "./agentConversationModel";
 
 const ko = (text: string) => text;
 const agent = { id: "ada", name: "Ada", name_ko: "아다" } as Agent;
@@ -53,7 +55,7 @@ const render = () => act(async () => {
 });
 const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const requests = () => container.querySelectorAll("[data-turn]").length;
-const order = () => [...container.querySelectorAll<HTMLElement>("[data-turn]")].map((row) => Number(row.dataset.turn));
+const order = () => [...container.querySelectorAll<HTMLElement>("[data-turn]")].map((row) => Number(row.dataset.turn?.slice(1)));
 const log = () => container.querySelector<HTMLElement>('[data-testid="agent-conversation-log"]')!;
 const button = (text: RegExp) => [...container.querySelectorAll("button")].find((node) => text.test(node.textContent ?? ""));
 
@@ -67,6 +69,7 @@ beforeEach(() => {
     observe() { intersect.push(this.run); }
     disconnect() { intersect = intersect.filter((run) => run !== this.run); }
   });
+  mocks.live.mockReset().mockResolvedValue({ turns: [], sources: { session_node: { status: "unavailable" } } });
   mocks.sessions.current = { live: [session()] };
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   container = document.body.appendChild(document.createElement("div"));
@@ -81,6 +84,13 @@ afterEach(() => {
   vi.restoreAllMocks();
   mocks.page.mockReset();
   mocks.record.mockReset();
+});
+
+const notifyTurn = (running = false, agent_id = "ada") => act(async () => {
+  window.dispatchEvent(new CustomEvent("pcd-ws-event", { detail: {
+    type: "dashboard_changed", payload: { topic: "turn", id: "t13", hint: { agent_id, channel_id: MAIN.channel_id, running } },
+  } }));
+  await vi.advanceTimersByTimeAsync(1);
 });
 
 const reachTop = () => act(async () => { intersect.forEach((run) => run()); await vi.advanceTimersByTimeAsync(0); });
@@ -123,13 +133,13 @@ describe("AgentConversation", () => {
     expect(log().scrollTop).toBe(540);
   });
 
-  it("reads new turns only when the agent's sessions change, and counts them for a reader further up", async () => {
+  it("reads new turns only on save, and counts them for a reader further up", async () => {
     vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(2_000);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
     mocks.page.mockResolvedValue(page(span(12, 3)));
     await render();
     await settle(60_000);
-    expect(mocks.page).toHaveBeenCalledTimes(3);
+    expect(mocks.page).toHaveBeenCalledTimes(1);
     mocks.page.mockReset().mockResolvedValueOnce(page(span(12, 3))).mockResolvedValue(page(span(14, 5)));
 
     log().scrollTop = 0;
@@ -139,13 +149,13 @@ describe("AgentConversation", () => {
     mocks.sessions.current = { live: [session({ status_raw: "turn_active", session_info: "새 요청" })] };
     await render();
     expect(container.textContent).toContain("작업 중");
-    expect(container.textContent).toContain("새 요청");
+    expect(container.textContent).not.toContain("새 요청");
     mocks.sessions.current = { live: [session({ last_seen_at: NOON + 1 })] };
     await render();
-    await settle(2_000);
+    await notifyTurn();
     await settle(1);
     expect(order().at(-1)).toBe(12);
-    await settle(10_000);
+    await notifyTurn();
     await settle(1);
     expect(asked()).toEqual([{ limit: 10, channelId: null, before: null }, { limit: 10, channelId: null, before: null }]);
     await settle(60_000);
@@ -161,7 +171,7 @@ describe("AgentConversation", () => {
     await settle();
     mocks.sessions.current = { live: [session({ last_seen_at: NOON + 1 })] };
     await render();
-    await settle(2_000);
+    await notifyTurn();
     await settle(1);
     expect(order()).toEqual([31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
     await reachTop();
@@ -177,7 +187,7 @@ describe("AgentConversation", () => {
     expect(separators().map((node) => node.closest("[data-turn]"))).toEqual([null]);
     await reachTop();
     expect(separators()).toHaveLength(1);
-    expect(separators()[0].nextElementSibling?.getAttribute("data-turn")).toBe("1");
+    expect(separators()[0].nextElementSibling?.getAttribute("data-turn")).toBe("t1");
   });
 
   it("reads a turn's tool calls only once it is opened", async () => {
@@ -212,7 +222,7 @@ describe("AgentConversation", () => {
 
     mocks.sessions.current = { live: [session({ last_seen_at: NOON + 1 })] };
     await render();
-    await settle(2_000);
+    await notifyTurn();
     await settle(1);
     expect(order().at(-1)).toBe(13);
 
@@ -230,7 +240,7 @@ describe("following the agent's sessions", () => {
     mocks.sessions.current = { live: [session({ status_raw: "turn_active", session_info: "첫 요청" })] };
     await render();
     expect(container.textContent).toContain("작업 중");
-    expect(container.textContent).toContain("첫 요청");
+    expect(container.textContent).not.toContain("첫 요청");
   });
 
   it("shows a turn that ended before the agent's sessions were first read", async () => {
@@ -241,21 +251,74 @@ describe("following the agent's sessions", () => {
     expect(order().at(-1)).toBe(12);
     mocks.sessions.current = { live: [session()] };
     await render();
-    await settle(2_000);
+    await notifyTurn();
     await settle(1);
     expect(order().at(-1)).toBe(13);
   });
 
-  it("does not see a change while the same request keeps running", () => {
-    const running = session({ status_raw: "turn_active" });
-    expect(sessionsActivity([{ ...running, last_seen_at: NOON + 30_000 }], NOON)).toBe(sessionsActivity([running], NOON));
-    expect(sessionsActivity([{ ...running, session_info: "다음 요청" }], NOON)).not.toBe(sessionsActivity([running], NOON));
-    expect(sessionsActivity([session({ last_seen_at: NOON + 1 })], NOON)).not.toBe(sessionsActivity([session()], NOON));
+  it("appends tool deltas, replaces snapshots and swaps in the saved answer by turn id", async () => {
+    const tool = { kind: "tool_use", tool_name: "Read", content: "", is_error: false };
+    const live = (revision: number, partial: boolean) => ({
+      sources: { session_node: { status: "ok" } },
+      turns: [{ ...turn(13), id: 0, status: "running", revision, partial, events: [tool], assistant_message: `진행 ${revision}` }],
+    });
+    mocks.live.mockResolvedValueOnce(live(7, false)).mockResolvedValueOnce(live(8, true)).mockResolvedValueOnce(live(9, false));
+    mocks.page.mockResolvedValueOnce(page([])).mockResolvedValue(page([turn(13)]));
+    await render();
+    await settle();
+    expect(log().textContent).toContain("진행 7");
+    expect(button(/도구 1개/)).toBeTruthy();
+    await notifyTurn(true, "other");
+    await settle(60_000);
+    expect(mocks.live).toHaveBeenCalledTimes(1);
+    await notifyTurn(true);
+    expect(mocks.live).toHaveBeenLastCalledWith("ada", MAIN.channel_id, 7, expect.anything());
+    expect(log().textContent).toContain("진행 8");
+    expect(button(/도구 2개/)).toBeTruthy();
+    await notifyTurn(true);
+    expect(button(/도구 1개/)).toBeTruthy();
+    expect(mocks.page).toHaveBeenCalledTimes(1);
+    await notifyTurn();
+    await settle();
+    expect(order()).toEqual([13]);
+    expect(log().textContent).toContain("답 13");
+    expect(log().textContent).not.toContain("작업 중");
   });
 
-  it("sees the end of work the session picked up again by itself", () => {
-    const resumed = session({ status: "turn_active", status_raw: "idle" });
-    expect(sessionsActivity([session()], NOON)).not.toBe(sessionsActivity([resumed], NOON));
+  it("keeps concurrent channels ordered and shows working for an unavailable channel", async () => {
+    const first = { ...turn(13), id: 0, status: "running", revision: 7, partial: false };
+    const second = { ...first, turn_id: "t14", channel_id: THREAD.channel_id, created_at: turn(14).created_at };
+    const sources = { session_node: { status: "ok" } };
+    mocks.page.mockResolvedValue(page([]));
+    mocks.sessions.current = { live: [session({ status_raw: "turn_active" })] };
+    mocks.live.mockResolvedValueOnce({ sources, turns: [first, second] })
+      .mockResolvedValueOnce({ sources, turns: [{ ...first, revision: 8, partial: true }] });
+    await render();
+    await settle();
+    await notifyTurn(true);
+    expect(order()).toEqual([13, 14]);
+    await notifyTurn(true);
+    expect(order()).toEqual([14]);
+    expect(log().querySelector('ul[aria-label="작업 중"]')).toBeTruthy();
+  });
+
+  it("keeps the live bubble mounted until the saved page arrives", async () => {
+    let resolve!: (page: ConversationPage) => void;
+    const saved = new Promise<ConversationPage>((done) => { resolve = done; });
+    mocks.page.mockResolvedValueOnce(page([])).mockReturnValueOnce(saved);
+    mocks.live.mockResolvedValueOnce({
+      sources: { session_node: { status: "ok" } },
+      turns: [{ ...turn(13), id: 0, status: "running", revision: 3, partial: false }],
+    });
+    await render();
+    await settle();
+    const row = log().querySelector("[data-turn]");
+    await notifyTurn();
+    expect(log().querySelector("[data-turn]")).toBe(row);
+    resolve(page([turn(13, { assistant_message: "저장된 답변" })]));
+    await settle();
+    expect(log().querySelector("[data-turn]")).toBe(row);
+    expect(log().textContent).toContain("저장된 답변");
   });
 
   it("keeps every turn it has shown as new ones arrive one by one", () => {

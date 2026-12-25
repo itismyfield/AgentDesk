@@ -200,7 +200,8 @@ pub(crate) async fn admit_queued_intake(
         IntakeAdmission::Local(permit) => Some(permit),
         IntakeAdmission::Forwarded { .. } | IntakeAdmission::SkippedDuplicate => None,
         IntakeAdmission::Blocked { reason } if super::queue_discards(&reason) => {
-            super::notice::notify_blocked_intake(deps, &submission, &reason, None).await;
+            let notice = super::BlockedNotice::Refused(None);
+            super::notify_blocked_intake(deps, &submission, &reason, notice).await;
             let _ = retire(&dispatch_lease, &submission.provider).await;
             return QueuedAdmissionDisposition::RejectedNonPortableAttachment;
         }
