@@ -539,7 +539,7 @@ class NightlyTriage(unittest.TestCase):
 
     def test_main_recovery_ignores_canonical_nightly_issue(self):
         self.passing()
-        self.payload["workflow_run"].update(name="CI Main", event="push",
+        self.payload["workflow_run"].update(name="CI Main", event="workflow_dispatch",
             html_url=f"https://github.com/{REPO}/actions/runs/200")
         self.seed()
         data = self.load()
@@ -572,7 +572,8 @@ class NightlyWorkflow(unittest.TestCase):
         passed = event(); passed["workflow_run"]["conclusion"] = "success"
         cases = [(event(), False, True), (passed, False, True)]
         for name, upstream, main, night in [("CI Nightly", "workflow_dispatch", False, True),
-                ("CI Main", "push", True, False), ("CI Main", "schedule", False, False),
+                ("CI Main", "push", True, False), ("CI Main", "workflow_dispatch", True, False),
+                ("CI Main Build", "push", False, False), ("CI Main", "schedule", False, False),
                 ("CI Nightly", "push", False, False), ("CI Nightly", "pull_request", False, False)]:
             payload = event(); payload["workflow_run"].update(name=name, event=upstream)
             cases.append((payload, main, night))

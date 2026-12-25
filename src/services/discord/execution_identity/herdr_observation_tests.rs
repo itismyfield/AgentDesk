@@ -18,7 +18,7 @@ fn unchanged(stored: &HostedExecution) -> HerdrCurrentExecution {
         binding_nonce: Some(stored.execution_nonce.clone()),
         root: Some(evidence.root),
         provider_process: Some(evidence.provider_process),
-        marker: HerdrMarkerEvidence::Herdr,
+        marker: HerdrMarkerEvidence::Recorded,
     }
 }
 

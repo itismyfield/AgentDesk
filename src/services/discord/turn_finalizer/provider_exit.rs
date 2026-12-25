@@ -4,11 +4,10 @@ use crate::domain::human_input::native_source::Ticket;
 use crate::domain::provider::ProviderKind;
 use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
 use crate::services::codex::herdr_turn::restart_intent;
-use crate::services::discord::herdr_terminate::{read_end, retire_confirmed};
+use crate::services::discord::herdr_terminate::{ended_as, retire_confirmed};
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::queue_io::{resume_intent, retained_notice};
 use crate::services::discord::session_transition::SessionTransitionLease;
-use crate::services::session_host::herdr_endpoints;
 use crate::services::tui_o::writer::host::no_debt;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, OriginalGroup,
@@ -29,10 +28,7 @@ pub(super) async fn end_exited(
     let Ok(_transition) = SessionTransitionLease::try_acquire(shared, channel) else {
         return Ok(None);
     };
-    let Some(target) = herdr_endpoints().target(record) else {
-        return Ok(None);
-    };
-    let Ok(herdr_event) = read_end(target, record.clone()).await else {
+    let Ok(herdr_event) = ended_as(record.clone()).await else {
         return Ok(None);
     };
     let mailbox = shared.mailbox(channel);

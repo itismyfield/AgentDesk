@@ -126,6 +126,9 @@ pub(in crate::services::discord) async fn handle_event(
     match event {
         serenity::FullEvent::InteractionCreate { interaction } => scope_intake_reads(false, async {
             if let Some(modal)=interaction.as_modal_submit().filter(|m|m.guild_id.is_some()){
+                if !component_events::interaction_allowed(ctx, data, modal.channel_id, modal.channel.as_ref()).await {
+                    return Ok(());
+                }
                 return super::super::chat_cards::modal_submit(ctx,modal,data).await;
             }
             if let Some(component) = interaction.as_message_component()
@@ -137,6 +140,11 @@ pub(in crate::services::discord) async fn handle_event(
                 .as_message_component()
                 .filter(|component| component.guild_id.is_some())
             {
+                if !component_events::interaction_allowed(ctx, data, component.channel_id, component.channel.as_ref()).await
+                    && !super::super::decisions::discussion::owned(component, &data.shared).await
+                {
+                    return Ok(());
+                }
                 if super::message_handler::handle_refusal_choice(ctx, component, data).await?
                     || component_events::handle_component_if_applicable(ctx, component, data).await?
                 {

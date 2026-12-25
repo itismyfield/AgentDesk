@@ -16,7 +16,12 @@ CONFIG = ("src/config/session_hosts.rs", "src/config/session_hosts/")
 INVENTORY = (*CONFIG, "src/services/session_host/herdr_registry.rs",
              "src/services/session_host/herdr/managed_config/maintenance.rs",
              "src/services/session_host/herdr/policy/diagnostics.rs")
+HOST_POLICY_OWNED = ("src/services/session_host.rs", "src/services/session_host/", "src/config/",
+                     "src/domain/")
 RULES = {
+    "HostKind": {"accessor": "HostKind", "owned_paths": HOST_POLICY_OWNED},
+    "is_hosted": {"accessor": "is_hosted", "owned_paths": HOST_POLICY_OWNED},
+    "herdr_endpoints": {"accessor": "herdr_endpoints", "owned_paths": INVENTORY},
     "herdr_endpoint": {"accessor": "herdr_endpoint", "owned_paths": INVENTORY},
     "herdr_configured_for_tui_launch": {"accessor": "herdr_configured_for_tui_launch",
         "owned_paths": ("src/services/herdr_launch.rs", "src/services/herdr_launch/")},
@@ -76,7 +81,11 @@ def _sites(path, text, production, *, module=(), exports=None):
         scope, function = metadata[i]
         names = resolve(names, scope, aliases, module=module, exports=exports)
         accessor = names[-1]
+        if accessor == "registry" and "herdr_registry" in names:
+            accessor = "herdr_endpoints"
         rule = accessor if accessor in RULES and accessor != "boot_channels" else None
+        if names[-2:-1] == ["HostKind"]:
+            rule = "HostKind"
         if rule is None and accessor != "channels":
             continue
         method = values[max(0, start - 1):start] == ["."]
@@ -95,6 +104,8 @@ def _sites(path, text, production, *, module=(), exports=None):
         opening = call_arguments(values, i)
         end = matched[opening] + 1 if opening is not None else i + 1
         normalized = [("accessor", rule)]
+        if names[-2:-1] == ["HostKind"]:
+            normalized.append(("variant", accessor))
         if method:
             normalized.extend((t.kind, t.value) for t in ts[receiver:start])
         normalized.extend((t.kind, t.value) for t in ts[i + 1:end])
@@ -134,7 +145,7 @@ def scan(repo):
         module = min(inventory.modules[path])
         exports.update(exports_for(ts, metadata, aliases, module))
         views[path] = (ts, aliases, module)
-    names = {config["accessor"] for config in RULES.values()}
+    names = {"herdr_registry", *(config["accessor"] for config in RULES.values())}
     for key, target in exports.items():
         if resolve(target, (), {}, exports=exports)[-1] in names:
             names.add(key[-1])

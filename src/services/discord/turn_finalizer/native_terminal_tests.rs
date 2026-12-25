@@ -826,7 +826,7 @@ async fn released_by_its_writer(shared: &Arc<SharedData>, channel: ChannelId) {
     .unwrap();
 }
 
-struct NextCodexLaunch(Option<crate::services::codex::herdr_turn::restart_intent::EffortResume>);
+struct NextCodexLaunch(Option<crate::domain::host_observation::EffortResume>);
 
 impl crate::services::codex::herdr_turn::CodexHerdrPorts for NextCodexLaunch {
     fn launch_host(&self) -> Option<Arc<dyn crate::services::herdr_launch::HerdrLaunchHost>> {
@@ -858,7 +858,7 @@ impl crate::services::codex::herdr_turn::CodexHerdrPorts for NextCodexLaunch {
 
     fn effort_resume(
         &self,
-    ) -> Result<Option<crate::services::codex::herdr_turn::restart_intent::EffortResume>, String>
+    ) -> Result<Option<crate::domain::host_observation::EffortResume>, String>
     {
         Ok(self.0.clone())
     }

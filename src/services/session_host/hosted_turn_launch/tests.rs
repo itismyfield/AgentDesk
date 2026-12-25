@@ -1,0 +1,1218 @@
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, mpsc};
+
+use axum::http::HeaderMap;
+use chrono::Utc;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::sync::broadcast;
+use tokio::task::block_in_place;
+
+use super::*;
+use crate::config::session_hosts::{ForcedSessionHosts, force_config_for_test};
+use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard};
+use crate::db::dispatched_sessions::hosted_execution::bind_published_source_pg;
+use crate::db::dispatched_sessions::hosted_execution::test_support::{TOKEN, owner};
+use crate::db::session_transcripts::{
+    RecentContextBoundary, RecentContextBoundaryKind, record_recent_context_boundary,
+};
+use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::host_observation::EffortResume;
+use crate::domain::provider_auth_profile::ProviderAuthOverlay;
+use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::claude::herdr_turn::{AttachRequest, ChildExecution, Confirmed, child};
+use crate::services::claude_tui::hook_server::{
+    self, HookEndpointGuard, HookEvent, HookEventKind, observation_ingress,
+};
+use crate::services::claude_tui::owner_input::{CreatedSubmit, install_launch};
+use crate::services::claude_tui::readiness;
+use crate::services::claude_tui::transcript_tail::claude_transcript_path;
+use crate::services::codex::herdr_turn::restart_intent;
+use crate::services::discord::runtime_store::channel_prefs::terminals;
+use crate::services::discord::session_transition::{
+    SessionTransitionHost, SessionTransitionLocks, UnplacedLease,
+};
+use crate::services::herdr_admission::{Admission, ForcedAdmission, force_for_test};
+use crate::services::herdr_launch::{
+    HerdrLaunchHost, OwnerPort, force_writer_accepts, o_store_for_test, o_writer_ready,
+};
+use crate::services::session_host::registry::session_core_rig_tests::{
+    CoreSession, FakeCore, World, boot_config,
+};
+use crate::services::session_host::surface_policy::{
+    ForcedRelation, Relation, force_relation_for_test,
+};
+use crate::services::session_host::thread_host::{begin_switch, note_live};
+use crate::services::session_host::{session_temp_path, with_tmux_source_authority};
+use crate::services::tui_o::cutover::test_override::force_channels;
+use crate::services::tui_o::shadow::capture::file_identity;
+use crate::services::tui_o::store::spool::{Cursor, source_key};
+use crate::services::tui_prompt_dedupe::binding_context::{
+    BINDING_HEADER, BindingContext, CapturedContext, HookBindingEnvelope,
+};
+use crate::services::tui_prompt_dedupe::binding_events::{
+    self as events, BindingTarget, HookSignal, SourceId,
+};
+use crate::services::tui_prompt_dedupe::{self as dedupe};
+use crate::services::turn_host::{ExecutionMode, HerdrTurnPlan, TurnHost, for_observation_in_mode};
+
+pub const NODE: &str = "test-node";
+const PROMPT: &str = "첫 질문 @/tmp/a.txt";
+const CORES: [HostKind; 2] = [HostKind::HerdrCore, HostKind::Rex];
+
+pub struct Rig {
+    pub channel: u64,
+    parent: Option<(u64, ForcedRelation)>,
+    pub provider: ProviderKind,
+    pub pool: PgPool,
+    owner: HostedOwner,
+    cores: [FakeCore; 2],
+    home: PathBuf,
+    opens_early: bool,
+    model: Option<&'static str>,
+    effort: Option<&'static str>,
+    fast: Option<bool>,
+    resumes: Mutex<Option<EffortResume>>,
+    locks: SessionTransitionLocks,
+    hooks: broadcast::Sender<HookEvent>,
+    _endpoint: HookEndpointGuard,
+    _forced: (ForcedSessionHosts, ForcedAdmission, Vec<TestEnvVarGuard>),
+    _db: TestPostgresDb,
+    root: TestRuntimeRootGuard,
+}
+
+impl Rig {
+    pub async fn start(host: HostKind, provider: ProviderKind, channel: u64) -> Self {
+        Self::open(host, provider, channel, None).await
+    }
+
+    pub async fn open(
+        host: HostKind,
+        provider: ProviderKind,
+        channel: u64,
+        parent: Option<u64>,
+    ) -> Self {
+        let configured = parent.unwrap_or(channel).to_string();
+        let root = TestRuntimeRootGuard::new();
+        events::set_test_root(Some(root.path()));
+        readiness::initialize();
+        let home = root.path().join("home");
+        std::fs::create_dir_all(home.join("sessions")).unwrap();
+        let cli = |name: &str, script: &str| {
+            let path = root.path().join(name);
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, PermissionsExt::from_mode(0o700)).unwrap();
+            path
+        };
+        let claude = cli("claude", "#!/bin/sh\necho '2.1.0 (Claude Code)'\n");
+        let codex = "#!/bin/sh\n[ \"$1\" = --version ] && echo 'codex-cli 0.160.0' ||\n\
+            echo '--dangerously-bypass-hook-trust --no-daemon'\n";
+        let codex = cli("codex", codex);
+        let set = TestEnvVarGuard::set_path_after_shared_test_env_lock;
+        let environment = vec![
+            set("AGENTDESK_CLAUDE_PATH", &claude),
+            set("AGENTDESK_CODEX_PATH", &codex),
+            set("CODEX_HOME", &home),
+            set("AGENTDESK_CODEX_DIRECT_TUI_HOOKS", "1".as_ref()),
+        ];
+        let cores = CORES.map(|kind| FakeCore::start_in(kind, root.path()));
+        for core in &cores {
+            core.world().pid = Some(std::process::id());
+        }
+        let [hc, rex] = &cores;
+        let boot = boot_config((NODE, &configured, &provider), host, &[hc, rex]);
+        let forced = (
+            force_config_for_test(&boot),
+            force_for_test(Admission::new(
+                true,
+                Some(root.path().join("admission-off")),
+            )),
+            environment,
+        );
+        let db = TestPostgresDb::create().await;
+        let owner = HostedOwner {
+            provider: provider.as_str().into(),
+            logical_key: format!("AgentDesk-{}-{channel}", provider.as_str()),
+            runtime_root: root.path().display().to_string(),
+            ..owner(&channel.to_string())
+        };
+        let relation = |parent| {
+            (
+                parent,
+                force_relation_for_test(channel, Relation::Child { parent }),
+            )
+        };
+        let rig = Self {
+            channel,
+            parent: parent.map(relation),
+            provider,
+            pool: db.connect_and_migrate().await,
+            owner,
+            cores,
+            home,
+            opens_early: false,
+            model: None,
+            effort: None,
+            fast: None,
+            resumes: Mutex::default(),
+            locks: SessionTransitionLocks::default(),
+            hooks: broadcast::channel(16).0,
+            _endpoint: hook_server::publish_hook_endpoint("http://127.0.0.1:9".into()),
+            _forced: forced,
+            _db: db,
+            root,
+        };
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, identity_kind,
+                                   discord_token_hash, channel_id)
+             VALUES ($1, $2, 'idle', 'discord_channel', $3, $4)",
+        )
+        .bind(rig.session_key())
+        .bind(rig.provider.as_str())
+        .bind(TOKEN)
+        .bind(channel.to_string())
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+        rig
+    }
+
+    pub fn session_key(&self) -> String {
+        let (provider, logical) = (self.provider.as_str(), &self.owner.logical_key);
+        format!("{provider}/{TOKEN}/{NODE}:{logical}")
+    }
+
+    fn typed(&self) -> String {
+        let end = if self.provider == ProviderKind::Codex {
+            " "
+        } else {
+            ""
+        };
+        format!("{PROMPT}{end}")
+    }
+
+    pub fn core(&self, kind: HostKind) -> &FakeCore {
+        &self.cores[usize::from(kind == HostKind::Rex)]
+    }
+
+    fn ready_writer(&self) -> impl Sized + use<> {
+        let (store, era) = o_store_for_test(self.root.path(), &[self.channel]);
+        let mut own = store.open_channel(&era, self.channel).unwrap().unwrap();
+        own.set_binding_checkpoint(1).unwrap();
+        let kind = RuntimeHandoffKind::ClaudeTui;
+        let channels = force_channels(&[(self.channel, kind)]);
+        let accepts = force_writer_accepts(Some(true));
+        assert!(o_writer_ready(self.channel, kind));
+        (channels, accepts)
+    }
+
+    pub fn answers(&self) {
+        for core in &self.cores {
+            let (starts, takes) = (Program::of(self), Program::of(self));
+            core.world().program(
+                move |session| starts.start(session),
+                move |session| takes.take(session),
+            );
+        }
+    }
+
+    pub fn swallows(&self) {
+        for core in &self.cores {
+            let starts = Program::of(self);
+            core.world()
+                .program(move |session| starts.start(session), |_| {});
+        }
+    }
+
+    fn lose_temp_files(&self) {
+        let known = PathBuf::from(session_temp_path(&self.owner.logical_key, "any"));
+        for file in std::fs::read_dir(known.parent().unwrap()).unwrap() {
+            let file = file.unwrap();
+            if (file.file_name().to_string_lossy()).contains(&self.owner.logical_key) {
+                std::fs::remove_file(file.path()).unwrap();
+            }
+        }
+    }
+
+    pub fn row(&self) -> HostedObservation {
+        let read = load(&self.pool, &self.owner);
+        match block_in_place(|| Handle::current().block_on(read)) {
+            HostedLookup::Found(row) => row,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub fn record(&self) -> HostedExecution {
+        match self.row().record {
+            HostedRecord::Known(record) => *record,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub fn conversation(&self) -> String {
+        let read = events::binding_events_since(self.channel, 0).unwrap();
+        let held = read.iter().rev().find_map(|event| match &event.new {
+            BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => {
+                Some(source.session_id.clone())
+            }
+            _ => None,
+        });
+        held.expect("a logged source")
+    }
+
+    pub fn end(&self, kind: HostKind) {
+        let running = |it: &&mut CoreSession| it.live;
+        let mut world = self.core(kind).world();
+        world.sessions.iter_mut().find(running).unwrap().end(None);
+        drop(world);
+        let row = self.row();
+        let retired = registry::retire(&self.pool, &row, Scope::Ended);
+        block_in_place(|| Handle::current().block_on(retired)).unwrap();
+    }
+
+    fn stop_before_the_prompt(&self, kind: HostKind) -> HostedExecution {
+        let cancel = Arc::new(CancelToken::new());
+        let (starts, stop) = (Program::of(self), Arc::clone(&cancel));
+        self.core(kind).world().on_create = Some(Box::new(move |session| {
+            starts.start(session);
+            stop.cancelled.store(true, Ordering::Relaxed);
+        }));
+        let stopped = self.turn_with(cancel);
+        self.answers();
+        let left = self.record();
+        let placed = left.location.is_some();
+        assert_eq!(
+            (left.state, placed),
+            (HostedState::Pending, true),
+            "{stopped:?}"
+        );
+        assert_eq!(taken(&self.core(kind).world()), [(true, 0)]);
+        left
+    }
+
+    pub fn turn(&self) -> Result<(), String> {
+        self.turn_with(Arc::new(CancelToken::new()))
+    }
+
+    pub fn greeting(&self) -> Result<(), String> {
+        restart_intent::scope(Some("restart-operation".into()), || self.turn())
+    }
+
+    fn turn_with(&self, cancel: Arc<CancelToken>) -> Result<(), String> {
+        let key = self.session_key();
+        let (provider, mode) = (&self.provider, ExecutionMode::Interactive);
+        let judge =
+            for_observation_in_mode(Some(&self.pool), provider, self.channel, Some(&key), mode);
+        let plan = match block_in_place(|| Handle::current().block_on(judge)) {
+            TurnHost::Hosted(plan) => plan,
+            TurnHost::Refused(refusal) => return Err(refusal.to_string()),
+            other => panic!("{other:?}"),
+        };
+        let HerdrTurnPlan {
+            host: kind,
+            endpoint,
+            row: observed,
+            ..
+        } = *plan;
+        let row = observed.as_ref().map(|row| &row.record);
+        let runs = matches!(row, Some(HostedRecord::Known(record))
+            if record.state != HostedState::Retired);
+        let child = self.parent.as_ref().filter(|_| !runs).map(|(parent, _)| {
+            let (row, ready) = (Ok(observed.clone()), |_, _| true);
+            ChildLaunchPlan::issue(&self.owner, &endpoint, *parent, &row, None, |_| None, ready)
+                .unwrap()
+        });
+        let (sender, _received) = mpsc::channel();
+        let (pool, owner, channel_id) = (&self.pool, self.owner.clone(), self.channel);
+        let working_dir = self.home.to_str().unwrap();
+        let claude_turn = HerdrTurn {
+            pool,
+            owner: owner.clone(),
+            channel_id,
+            endpoint: endpoint.clone(),
+            row,
+            prompt: PROMPT,
+            working_dir,
+            session_id: None,
+            force_fresh: false,
+            system_prompt: None,
+            model: self.model,
+            effort: self.effort,
+            fast_mode: None,
+            hook_endpoint: Some("http://127.0.0.1:9".into()),
+            cancel: Some(Arc::clone(&cancel)),
+        };
+        let codex_turn = CodexHerdrTurn {
+            pool,
+            owner,
+            channel_id,
+            endpoint,
+            row,
+            prompt: PROMPT,
+            working_dir,
+            system_prompt: None,
+            allowed_tools: &[],
+            model: self.model,
+            effort: None,
+            fast_mode: self.fast,
+            compact_token_limit: None,
+            cancel: Some(cancel),
+            bootstrap: false,
+        };
+        block_in_place(|| match self.provider {
+            ProviderKind::Codex => codex(codex_turn, kind, child, self, sender),
+            _ => claude(claude_turn, kind, child, self, sender),
+        })
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        end_switch(self.channel, false);
+        note_live(self.channel, None);
+        events::set_test_root(None);
+    }
+}
+
+struct Program {
+    provider: ProviderKind,
+    channel: u64,
+    root: PathBuf,
+    home: PathBuf,
+    opens_early: bool,
+    hooks: broadcast::Sender<HookEvent>,
+}
+
+impl Program {
+    fn of(rig: &Rig) -> Self {
+        Self {
+            provider: rig.provider.clone(),
+            channel: rig.channel,
+            root: rig.root.path().to_owned(),
+            home: rig.home.clone(),
+            opens_early: rig.opens_early,
+            hooks: rig.hooks.clone(),
+        }
+    }
+
+    fn context(&self, session: &CoreSession) -> BindingContext {
+        execution_context(self.provider.as_str(), &session.key).unwrap()
+    }
+
+    fn envelope(&self, session: &CoreSession) -> HookBindingEnvelope {
+        HookBindingEnvelope {
+            context: CapturedContext::Captured(self.context(session).into()),
+            observed: Default::default(),
+        }
+    }
+
+    fn start(&self, session: &mut CoreSession) {
+        events::set_test_root(Some(&self.root));
+        if self.provider == ProviderKind::Claude {
+            let context = self.context(session);
+            let id = context.expected_native_session_id.clone().unwrap();
+            session.conversation.clone_from(&id);
+            session.resumes = ["claude", "--resume"];
+            let path = claude_transcript_path(&self.home, &id, Some(&self.home)).unwrap();
+            if self.opens_early {
+                append(&path, &[json!({"type": "system", "subtype": "init"})]);
+            }
+            let payload = json!({"source": context.launch_mode.replace("fresh", "startup"),
+                "session_id": id, "transcript_path": path});
+            let envelope = self.envelope(session).encode().unwrap();
+            let headers = HeaderMap::from_iter([(
+                BINDING_HEADER.parse().unwrap(),
+                envelope.parse().unwrap(),
+            )]);
+            let judge = observation_ingress::observe_binding_hook;
+            let start = ("SessionStart", Some(id.as_str()));
+            let judged = judge("claude", start.0, start.1, start.1, &payload, &headers);
+            assert!(!judged.refused_for_test(), "{judged:?}");
+            let event = HookEvent {
+                provider: "claude".into(),
+                kind: HookEventKind::SessionStart,
+                payload,
+                session_id: id,
+                original_context: Some(context),
+                ..Default::default()
+            };
+            readiness::note_hook(
+                &event.provider,
+                &event.kind,
+                &event.session_id,
+                &event.payload,
+                event.original_context.as_ref(),
+                Some(event.received_at),
+                false,
+            );
+            let _ = self.hooks.send(event);
+        }
+        session.report("idle");
+    }
+
+    fn take(&self, session: &mut CoreSession) {
+        events::set_test_root(Some(&self.root));
+        let prompt = session.typed.last().cloned().unwrap_or_default();
+        match self.provider {
+            ProviderKind::Codex => self.answer_as_codex(session),
+            _ => {
+                let id = self.context(session).expected_native_session_id.unwrap();
+                let path = claude_transcript_path(&self.home, &id, Some(&self.home)).unwrap();
+                let user = json!({"type": "user", "sessionId": id, "timestamp": Utc::now(),
+                    "message": {"role": "user", "content": prompt}});
+                let answer = json!({"type": "result", "sessionId": id, "result": "답"});
+                append(&path, &[user, answer]);
+                self.read_by_o(id, path);
+            }
+        }
+        session.report("working");
+        session.report("idle");
+    }
+
+    fn read_by_o(&self, session_id: String, path: PathBuf) {
+        let file = std::fs::metadata(&path).unwrap();
+        let prefix_hash = format!("{:x}", Sha256::digest(std::fs::read(&path).unwrap()));
+        let (dev, ino) = file_identity(&file);
+        let cursor = Cursor {
+            source: SourceId {
+                session_id,
+                path,
+                dev,
+                ino,
+            },
+            captured_through: file.len(),
+            prefix_hash,
+            retired: false,
+            transition_cleanup: None,
+        };
+        let store = self.root.join("o_store").join(self.channel.to_string());
+        let cursors = store.join("cursor");
+        std::fs::create_dir_all(&cursors).unwrap();
+        let name = format!("{}.json", source_key(&cursor.source));
+        std::fs::write(cursors.join(name), serde_json::to_vec(&cursor).unwrap()).unwrap();
+    }
+
+    fn answer_as_codex(&self, session: &mut CoreSession) {
+        let (context, now) = (self.context(session), Utc::now());
+        let fresh = || format!("019e660d-4859-7522-9cee-{}", &session.key[..12]);
+        let id = context.expected_native_session_id.unwrap_or_else(fresh);
+        session.conversation.clone_from(&id);
+        let day = self
+            .home
+            .canonicalize()
+            .unwrap()
+            .join("sessions/2026/12/24");
+        let path = day.join(format!("rollout-2026-12-24T07-00-00-{id}.jsonl"));
+        if !path.exists() {
+            let header = json!({"timestamp": now, "type": "session_meta", "payload": {
+                "id": id, "timestamp": now, "source": "cli", "cwd": self.home,
+                "originator": "codex_cli_rs"}});
+            append(&path, &[header]);
+        }
+        if session.typed.len() == 1 {
+            let hook = HookSignal {
+                event: "session_start".into(),
+                source: Some(context.launch_mode.replace("fresh", "startup")),
+                transcript_path: Some(path.display().to_string()),
+                received_at: now,
+                published_at: None,
+            };
+            let envelope = self.envelope(session);
+            let observed = dedupe::observe_codex_herdr_hook(&id, &hook, Some(&envelope));
+            assert!(observed.is_some(), "the execution is not registered");
+        }
+        let typed = session.typed.last().cloned().unwrap_or_default();
+        if let Some(chosen) = typed.strip_prefix("/model ") {
+            let (model, speed) = chosen.split_once(' ').unwrap_or((chosen, ""));
+            let tier = ["default", "priority"][usize::from(speed == "--speed=fast")];
+            let settings = json!({"model": model, "service_tier": tier});
+            let applied = json!({"type": "thread_settings_applied", "thread_settings": settings});
+            append(&path, &[json!({"type": "event_msg", "payload": applied})]);
+            return self.read_by_o(id, path);
+        }
+        let turn = session.typed.len().to_string();
+        append(
+            &path,
+            &[
+                json!({"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}}),
+                json!({"type": "event_msg", "payload": {"type": "task_complete",
+                    "turn_id": turn, "last_agent_message": "답"}}),
+            ],
+        );
+        self.read_by_o(id, path);
+    }
+}
+
+fn append(path: &Path, lines: &[Value]) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut file = std::fs::OpenOptions::new();
+    let mut file = file.create(true).append(true).open(path).unwrap();
+    for line in lines {
+        writeln!(file, "{line}").unwrap();
+    }
+}
+
+const OWNER_PORT: OwnerPort = OwnerPort {
+    close_unrecorded: |_, _| panic!("the core closes its own unrecorded sessions"),
+    retire_bound: |pool, row, authority| {
+        Box::pin(async move {
+            assert!(authority.enabled());
+            let HostedRecord::Known(record) = &row.record else {
+                panic!("{row:?}")
+            };
+            CoreExecution::of(record).unwrap().close().unwrap();
+            registry::retire(pool, row, Scope::Ended).await.unwrap();
+            Ok(())
+        })
+    },
+};
+
+impl SessionTransitionHost for Rig {
+    fn transition_locks(&self) -> &SessionTransitionLocks {
+        &self.locks
+    }
+
+    fn transition_token_hash(&self) -> &str {
+        TOKEN
+    }
+}
+
+impl HerdrTurnPorts for Rig {
+    fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
+        panic!("a session core's turn asks Herdr for nothing")
+    }
+
+    fn hook_events(&self) -> broadcast::Receiver<HookEvent> {
+        self.hooks.subscribe()
+    }
+
+    fn attach(&self, request: &AttachRequest<'_>) -> Result<bool, String> {
+        assert!((request.confirmed)());
+        let logical = &request.owner.logical_key;
+        dedupe::register_tmux_channel(logical, self.channel);
+        let source = observation_ingress::tests::claude;
+        let binding = source(request.transcript, request.session_id);
+        let publish = dedupe::register_launched_tmux_runtime_binding_under_source_authority;
+        assert!(with_tmux_source_authority(logical, |a| publish(a, binding)));
+        dedupe::admit_herdr_execution(logical, &request.record.execution_nonce);
+        Ok(false)
+    }
+
+    fn confirm_bound(
+        &self,
+        _: &HostedOwner,
+        record: &HostedExecution,
+        confirmed: Confirmed<'_>,
+    ) -> Result<(), String> {
+        let gone = || format!("{} is gone", record.execution_nonce);
+        confirmed().then_some(()).ok_or_else(gone)
+    }
+
+    fn auth_overlay(&self, _: &str) -> Result<ProviderAuthOverlay, String> {
+        let mut overlay = ProviderAuthOverlay::default_for(ProviderKind::Claude);
+        overlay.home = Some(self.home.clone());
+        Ok(overlay)
+    }
+
+    fn owner_port(&self) -> OwnerPort {
+        OWNER_PORT
+    }
+
+    fn child(
+        &self,
+        turn: &HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<Option<Arc<dyn ChildExecution>>, String> {
+        match execution_context("claude", nonce)?.launch_mode.as_str() {
+            "resume" => child::of(turn, nonce),
+            _ => Ok(None),
+        }
+    }
+}
+
+impl CodexHerdrPorts for Rig {
+    fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
+        panic!("a session core's turn asks Herdr for nothing")
+    }
+
+    fn attach(
+        &self,
+        owner: &HostedOwner,
+        record: &HostedExecution,
+        source: &SourceId,
+        confirmed: Confirmed<'_>,
+    ) -> Result<bool, String> {
+        assert!(confirmed());
+        let (id, file) = (source.session_id.as_str(), (source.dev, source.ino));
+        let (row, nonce) = (self.row(), &record.execution_nonce);
+        let proof = Some((id, source.path.as_path(), file));
+        let bound = bind_published_source_pg(&self.pool, &row, owner, nonce, proof);
+        Ok(Handle::current().block_on(bound) == Ok(HostedCasOutcome::Written))
+    }
+
+    fn confirm_bound(
+        &self,
+        owner: &HostedOwner,
+        record: &HostedExecution,
+        confirmed: Confirmed<'_>,
+    ) -> Result<(), String> {
+        HerdrTurnPorts::confirm_bound(self, owner, record, confirmed)
+    }
+
+    fn unplaced_lease(&self, _: &HostedOwner) -> Result<UnplacedLease, String> {
+        UnplacedLease::try_acquire(self, self.channel.into()).map_err(|_| "busy".into())
+    }
+
+    fn save_settings_resume(
+        &self,
+        record: &HostedExecution,
+        native_session: String,
+    ) -> Result<String, String> {
+        let operation = "settings".to_owned();
+        *self.resumes.lock().unwrap() = Some(EffortResume {
+            operation: operation.clone(),
+            native_session,
+            retired_nonce: record.execution_nonce.clone(),
+            required: true,
+        });
+        Ok(operation)
+    }
+
+    fn effort_resume(&self) -> Result<Option<EffortResume>, String> {
+        Ok(self.resumes.lock().unwrap().clone())
+    }
+
+    fn owner_port(&self) -> OwnerPort {
+        OWNER_PORT
+    }
+}
+
+fn creates(world: &World) -> usize {
+    let create = |call: &&String| matches!(call.as_str(), "terminal.run" | "session.create");
+    world.calls.iter().filter(create).count()
+}
+
+fn everywhere(first: u64) -> impl Iterator<Item = (HostKind, ProviderKind, u64)> {
+    let on = |provider: ProviderKind| CORES.map(|kind| (kind, provider.clone()));
+    let all = on(ProviderKind::Claude)
+        .into_iter()
+        .chain(on(ProviderKind::Codex));
+    all.zip(first..)
+        .map(|((kind, provider), channel)| (kind, provider, channel))
+}
+
+fn taken(world: &World) -> Vec<(bool, usize)> {
+    let session = |it: &CoreSession| (it.live, it.typed.len());
+    world.sessions.iter().map(session).collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
+    for (kind, provider, channel) in everywhere(7_583_101) {
+        for parent in [None, Some(7_583_100)] {
+            let case = format!("{kind:?} {provider:?} under {parent:?}");
+            let rig = Rig::open(kind, provider.clone(), channel, parent).await;
+            rig.answers();
+            assert_eq!(rig.turn(), Ok(()), "{case}");
+            let record = rig.record();
+            assert_eq!(record.state, HostedState::Bound, "{case}");
+            let at = record.location.unwrap();
+            let name = format!("adk-{channel}");
+            assert_eq!(
+                (at.host.as_str(), &at.named_session),
+                (kind.as_str(), &name)
+            );
+            assert_eq!(record.expected.unwrap().root.pid, std::process::id());
+            {
+                let world = rig.core(kind).world();
+                let [session] = &world.sessions[..] else {
+                    panic!("{case}: one session")
+                };
+                assert_eq!((creates(&world), &session.name), (1, &name), "{case}");
+                assert_eq!(session.key, record.execution_nonce);
+                assert_eq!(session.typed, [rig.typed()], "{case}");
+                assert_eq!(session.argv[0], "/bin/sh");
+                assert!(session.argv[2].as_str().unwrap().starts_with("exec "));
+                assert_eq!(session.cwd, rig.home.to_str().unwrap());
+                assert!(session.env["PATH"].is_string());
+                if kind == HostKind::HerdrCore {
+                    let mut labels = json!({"adk_op": record.execution_nonce,
+                        "adk_provider": provider.as_str(), "adk_channel": channel.to_string(),
+                        "adk_logical": rig.owner.logical_key});
+                    if let Some(parent) = parent {
+                        labels["adk_parent"] = json!(parent.to_string());
+                    }
+                    assert_eq!(session.labels, labels, "{case}");
+                }
+            }
+            assert_eq!(rig.turn(), Ok(()), "{case}: a later prompt");
+            assert_eq!(rig.record().execution_nonce, record.execution_nonce);
+            let world = rig.core(kind).world();
+            assert_eq!(
+                (taken(&world), creates(&world)),
+                (vec![(true, 2)], 1),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_first_prompt_its_session_lost_goes_to_the_next_session_once() {
+    let (claude, codex) = (ProviderKind::Claude, ProviderKind::Codex);
+    let parent = Some(7_583_110);
+    for (kind, provider, channel, parent, early) in [
+        (HostKind::HerdrCore, &claude, 7_583_111, None, false),
+        (HostKind::Rex, &codex, 7_583_112, None, false),
+        (HostKind::Rex, &claude, 7_583_113, None, true),
+        (HostKind::HerdrCore, &claude, 7_583_114, parent, true),
+    ] {
+        let case = format!("{provider:?} under {parent:?}, transcript first: {early}");
+        let mut rig = Rig::open(kind, provider.clone(), channel, parent).await;
+        rig.opens_early = early;
+        rig.swallows();
+        assert!(rig.turn().is_err(), "{case}: nothing was delivered");
+        assert_eq!(rig.record().state, HostedState::Retired, "{case}");
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        assert_eq!(rig.record().state, HostedState::Bound, "{case}");
+        let world = rig.core(kind).world();
+        assert_eq!(taken(&world), [(false, 1), (true, 1)], "{case}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_conversation_goes_on_after_a_session_that_lost_its_first_prompt() {
+    for (kind, channel) in CORES.into_iter().zip(7_583_161..) {
+        let rig = Rig::start(kind, ProviderKind::Claude, channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        let conversation = rig.conversation();
+        rig.end(kind);
+        rig.swallows();
+        assert!(rig.turn().is_err(), "{kind:?}: nothing was delivered");
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        assert_eq!(rig.conversation(), conversation, "{kind:?}");
+        let world = rig.core(kind).world();
+        assert_eq!(
+            taken(&world),
+            [(false, 1), (false, 1), (true, 1)],
+            "{kind:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_create_whose_reply_was_lost_leaves_one_session_with_the_prompt() {
+    for (kind, provider, channel) in everywhere(7_583_121) {
+        let rig = Rig::start(kind, provider.clone(), channel).await;
+        rig.answers();
+        rig.core(kind).world().lose_reply = true;
+        assert_eq!(rig.turn(), Ok(()), "{kind:?} {provider:?}");
+        assert_eq!(
+            taken(&rig.core(kind).world()),
+            [(true, 1)],
+            "{kind:?} {provider:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_its_launch_never_recorded_is_closed_before_the_next_one_starts() {
+    for (kind, provider, channel) in everywhere(7_583_131) {
+        let case = format!("{kind:?} {provider:?}");
+        let rig = Rig::start(kind, provider, channel).await;
+        rig.answers();
+        rig.core(kind).world().crash = true;
+        assert!(rig.turn().is_err(), "{case}: its core is down");
+        let left = rig.record();
+        assert_eq!(
+            (left.state, left.location),
+            (HostedState::Pending, None),
+            "{case}"
+        );
+        assert!(rig.turn().is_err(), "{case}: nobody can say what it left");
+        assert_eq!(rig.record().execution_nonce, left.execution_nonce, "{case}");
+        rig.lose_temp_files();
+        rig.core(kind).world().down = false;
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        assert_eq!(
+            taken(&rig.core(kind).world()),
+            [(false, 0), (true, 1)],
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_leaves_the_session_another_launch_opened_under_the_same_label() {
+    let rig = Rig::start(HostKind::Rex, ProviderKind::Claude, 7_583_136).await;
+    rig.answers();
+    let rex = rig.core(HostKind::Rex);
+    rex.world().crash = true;
+    assert!(rig.turn().is_err(), "its core is down");
+    rex.world().down = false;
+    rex.world().sessions[0].key = "foreign".into();
+    rex.world().sessions[0].labels = json!("foreign");
+    assert_eq!(rig.turn(), Ok(()));
+    assert!(rex.world().sessions[0].live, "another launch's session");
+    let world = rex.world();
+    let ours = (world.sessions.iter()).filter(|it| it.live && it.key != "foreign");
+    let typed: Vec<_> = ours.map(|it| it.typed.clone()).collect();
+    assert_eq!(typed, [[PROMPT]]);
+    assert_eq!(world.sessions.len(), 2, "looking for it opened a session");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_session_attached_again_that_loses_its_first_prompt_is_not_delivered() {
+    for (kind, channel) in CORES.into_iter().zip(7_583_145..) {
+        let rig = Rig::start(kind, ProviderKind::Claude, channel).await;
+        rig.stop_before_the_prompt(kind);
+        rig.swallows();
+        assert!(rig.turn().is_err(), "{kind:?}: no turn began");
+        assert_eq!(taken(&rig.core(kind).world()), [(false, 1)], "{kind:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_session_that_took_no_prompt_is_attached_again_once_its_start_is_logged() {
+    for (kind, channel) in CORES.into_iter().zip(7_583_141..) {
+        let rig = Rig::start(kind, ProviderKind::Claude, channel).await;
+        let left = rig.stop_before_the_prompt(kind);
+        let log = events::log_path(channel).unwrap().unwrap();
+        let logged = std::fs::read(&log).unwrap();
+        std::fs::remove_file(&log).unwrap();
+        events::forget_channel_for_tests(channel);
+        let refused = rig.turn().unwrap_err();
+        assert!(
+            refused.contains("logged no start yet"),
+            "{kind:?}: {refused}"
+        );
+        assert_eq!(taken(&rig.core(kind).world()), [(true, 0)], "{kind:?}");
+        std::fs::write(&log, logged).unwrap();
+        events::forget_channel_for_tests(channel);
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        let now = rig.record();
+        assert_eq!(
+            (now.state, now.execution_nonce),
+            (HostedState::Bound, left.execution_nonce)
+        );
+        assert_eq!(taken(&rig.core(kind).world()), [(true, 1)], "{kind:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_session_that_took_no_prompt_is_replaced_unless_it_works() {
+    for (kind, channel) in CORES.into_iter().zip(7_583_151..) {
+        let rig = Rig::start(kind, ProviderKind::Codex, channel).await;
+        rig.stop_before_the_prompt(kind);
+        rig.core(kind).world().sessions[0].report("working");
+        let refused = rig.turn().unwrap_err();
+        assert!(
+            refused.contains("works but sent no hook"),
+            "{kind:?}: {refused}"
+        );
+        assert_eq!(taken(&rig.core(kind).world()), [(true, 0)], "{kind:?}");
+        rig.core(kind).world().sessions[0].report("idle");
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        assert_eq!(
+            taken(&rig.core(kind).world()),
+            [(false, 0), (true, 1)],
+            "{kind:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_session_that_took_its_prompt_unseen_is_bound_and_not_prompted_again() {
+    for (kind, channel) in CORES.into_iter().zip(7_583_161..) {
+        let rig = Rig::start(kind, ProviderKind::Codex, channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        let unseen = "UPDATE sessions SET hosted_execution =
+                          jsonb_set(hosted_execution, '{state}', '\"pending\"')";
+        sqlx::query(unseen).execute(&rig.pool).await.unwrap();
+        let refused = rig.turn().unwrap_err();
+        assert!(
+            refused.contains("already took a prompt; bound now: true"),
+            "{refused}"
+        );
+        assert_eq!(rig.record().state, HostedState::Bound, "{kind:?}");
+        assert_eq!(taken(&rig.core(kind).world()), [(true, 1)], "{kind:?}");
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        assert_eq!(taken(&rig.core(kind).world()), [(true, 2)], "{kind:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_that_ended_by_itself_is_retired_and_only_claude_resumes_it_unasked() {
+    for (kind, provider, channel) in everywhere(7_583_171) {
+        let case = format!("{kind:?} {provider:?}");
+        let resumes = provider == ProviderKind::Claude;
+        let rig = Rig::start(kind, provider, channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        let conversation = rig.conversation();
+        rig.core(kind).world().sessions[0].end(Some(0));
+        assert!(rig.turn().is_err(), "{case}: nothing runs to type into");
+        assert_eq!(rig.record().state, HostedState::Retired, "{case}");
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        assert_eq!(rig.conversation() == conversation, resumes, "{case}");
+        assert_eq!(
+            taken(&rig.core(kind).world()),
+            [(false, 1), (true, 1)],
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_model_changed_on_a_live_session_applies_to_the_next_turn_of_the_conversation() {
+    for (kind, channel) in CORES.into_iter().zip(7_583_231..) {
+        let mut rig = Rig::start(kind, ProviderKind::Codex, channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        let conversation = rig.conversation();
+        (rig.model, rig.fast) = (Some("gpt-5.5"), Some(true));
+        for typed in [3, 4] {
+            assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+            let world = rig.core(kind).world();
+            assert_eq!(taken(&world), [(true, typed)], "{kind:?}");
+            let command = "/model gpt-5.5 --speed=fast";
+            assert_eq!(world.sessions[0].typed[1], command, "{kind:?}");
+        }
+        rig.model = None;
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}: the default model");
+        assert_eq!(rig.conversation(), conversation, "{kind:?}");
+        let sessions = taken(&rig.core(kind).world());
+        assert_eq!(sessions, [(false, 4), (true, 1)], "{kind:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_model_changed_on_a_resting_session_applies_to_the_next_turn_of_the_conversation()
+{
+    let under = |parent, first| CORES.into_iter().zip(first..).map(move |it| (it, parent));
+    let threads = under(Some(7_583_240), 7_583_243);
+    for ((kind, channel), parent) in under(None, 7_583_241).chain(threads) {
+        let case = format!("{kind:?} under {parent:?}");
+        let mut rig = Rig::open(kind, ProviderKind::Claude, channel, parent).await;
+        let _writer = rig.ready_writer();
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        let conversation = rig.conversation();
+        rig.model = Some("opus");
+        rig.core(kind).world().sessions[0].status = Some("working");
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        assert_eq!(taken(&rig.core(kind).world()), [(true, 2)], "{case}: busy");
+
+        rig.core(kind).world().sessions[0].status = Some("idle");
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        assert_eq!(rig.conversation(), conversation, "{case}");
+        let sessions = [(false, 2), (true, 1)];
+        assert_eq!(taken(&rig.core(kind).world()), sessions, "{case}");
+        let script = session_temp_path(&rig.owner.logical_key, "claude-tui.sh");
+        let script = std::fs::read_to_string(script).unwrap();
+        assert!(script.contains("--model"), "{case}: {script}");
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        let sessions = [(false, 2), (true, 2)];
+        assert_eq!(
+            taken(&rig.core(kind).world()),
+            sessions,
+            "{case}: the same model"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_ultra_effort_chosen_on_a_resting_session_restarts_its_conversation() {
+    for (kind, channel) in CORES.into_iter().zip(7_583_261..) {
+        let mut rig = Rig::start(kind, ProviderKind::Claude, channel).await;
+        let _writer = rig.ready_writer();
+        rig.answers();
+        rig.effort = Some("high");
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        let conversation = rig.conversation();
+        for (effort, sessions) in [
+            ("ultra", vec![(false, 1), (true, 1)]),
+            ("ultra", vec![(false, 1), (true, 2)]),
+            ("high", vec![(false, 1), (false, 2), (true, 1)]),
+            ("max", vec![(false, 1), (false, 2), (true, 2)]),
+        ] {
+            rig.effort = Some(effort);
+            assert_eq!(rig.turn(), Ok(()), "{kind:?} {effort}");
+            assert_eq!(
+                taken(&rig.core(kind).world()),
+                sessions,
+                "{kind:?} {effort}"
+            );
+            assert_eq!(rig.conversation(), conversation, "{kind:?} {effort}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_first_prompt_whose_hook_was_refused_is_not_a_started_turn() {
+    for (kind, channel) in CORES.into_iter().zip(7_583_251..) {
+        let rig = Rig::start(kind, ProviderKind::Codex, channel).await;
+        let (root, logical) = (rig.root.path().to_owned(), rig.owner.logical_key.clone());
+        rig.core(kind).world().on_input = Some(Box::new(move |_| {
+            events::set_test_root(Some(&root));
+            let refused = events::Proposal {
+                channel_id: channel,
+                provider: "codex",
+                tmux_session: &logical,
+                session_id: Some("other"),
+                path: "/nowhere",
+                replaced: None,
+                cause: events::CauseSource::Launch,
+                hook: None,
+            };
+            assert!(events::record_rejected(&refused, "not its own").unwrap());
+        }));
+        assert!(rig.turn().is_err(), "{kind:?}");
+        assert_eq!(taken(&rig.core(kind).world()), [(false, 1)], "{kind:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_conversation_outlives_restart_launches_that_took_no_prompt_until_a_clear() {
+    for (kind, channel) in CORES.into_iter().zip(7_583_221..) {
+        let rig = Rig::start(kind, ProviderKind::Codex, channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        let conversation = rig.conversation();
+        let refused_greeting = || {
+            rig.end(kind);
+            rig.core(kind).reachable(false);
+            assert!(rig.greeting().is_err(), "{kind:?}: its core is away");
+            rig.core(kind).reachable(true);
+            assert_eq!(rig.record().state, HostedState::Retired, "{kind:?}");
+        };
+        refused_greeting();
+        rig.swallows();
+        assert!(rig.turn().is_err(), "{kind:?}: its first prompt was lost");
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        assert_eq!(rig.conversation(), conversation, "{kind:?}");
+
+        refused_greeting();
+        let clear = RecentContextBoundary {
+            kind: RecentContextBoundaryKind::Cleared,
+            previous_session: None,
+        };
+        let id = channel.to_string();
+        let cleared = record_recent_context_boundary(Some(&rig.pool), &id, &clear);
+        cleared.await.unwrap();
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        assert_ne!(rig.conversation(), conversation, "{kind:?}: a clear");
+        assert_eq!(
+            taken(&rig.core(kind).world()),
+            [(false, 1), (false, 1), (false, 1), (true, 1)],
+            "{kind:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_live_on_another_core_refuses_the_turn_and_settles_no_switch() {
+    let rig = Rig::start(HostKind::HerdrCore, ProviderKind::Claude, 7_583_181).await;
+    rig.answers();
+    assert_eq!(rig.turn(), Ok(()));
+    begin_switch(rig.channel, HostKind::Rex, None);
+    let refused = rig.turn().unwrap_err();
+    assert!(
+        refused.contains("still runs on herdr_core; /terminal moves it"),
+        "{refused}"
+    );
+    assert_eq!(taken(&rig.core(HostKind::HerdrCore).world()), [(true, 1)]);
+    assert_eq!(creates(&rig.core(HostKind::Rex).world()), 0);
+    assert_eq!(switching(rig.channel), Some(HostKind::Rex));
+    assert!(terminals(&rig.pool).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_is_saved_once_the_same_conversation_is_bound_on_the_other_core() {
+    for (kind, provider, channel) in everywhere(7_583_191) {
+        let case = format!("{kind:?} {provider:?}");
+        let other = CORES[usize::from(kind == CORES[0])];
+        let rig = Rig::start(kind, provider, channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        let conversation = rig.conversation();
+        rig.end(kind);
+        begin_switch(channel, other, None);
+        assert_eq!(rig.greeting(), Ok(()), "{case}");
+        let record = rig.record();
+        let at = record.location.unwrap();
+        assert_eq!(
+            (record.state, at.host.as_str()),
+            (HostedState::Bound, other.as_str())
+        );
+        assert_eq!(rig.conversation(), conversation, "{case}");
+        assert_eq!(switching(channel), None, "{case}");
+        let saved = [(channel, other.as_str().to_owned())];
+        assert_eq!(terminals(&rig.pool).await.unwrap(), saved.into(), "{case}");
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        assert_eq!(taken(&rig.core(other).world()), [(true, 2)], "{case}");
+        assert_eq!(taken(&rig.core(kind).world()), [(false, 1)], "{case}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_whose_core_opens_nothing_is_dropped_and_the_old_core_goes_on() {
+    for (kind, provider, channel) in everywhere(7_583_201) {
+        let case = format!("{kind:?} {provider:?}");
+        let other = CORES[usize::from(kind == CORES[0])];
+        let rig = Rig::start(kind, provider, channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        let conversation = rig.conversation();
+        rig.end(kind);
+        begin_switch(channel, other, None);
+        rig.core(other).reachable(false);
+        assert!(rig.greeting().is_err(), "{case}");
+        assert_eq!(switching(channel), None, "{case}");
+        assert!(terminals(&rig.pool).await.unwrap().is_empty(), "{case}");
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        assert_eq!(rig.conversation(), conversation, "{case}");
+        assert_eq!(
+            taken(&rig.core(kind).world()),
+            [(false, 1), (true, 1)],
+            "{case}"
+        );
+        assert!(rig.core(other).world().sessions.is_empty(), "{case}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_queue_owner_submits_the_first_prompt_of_the_session_its_turn_created() {
+    for (kind, provider, channel) in everywhere(7_583_211) {
+        let case = format!("{kind:?} {provider:?}");
+        let rig = Rig::start(kind, provider, channel).await;
+        rig.answers();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let note = Arc::clone(&seen);
+        let hook = move |lineage, target: Value, _: Value, pane, submit: CreatedSubmit| {
+            let nonce = target["execution_nonce"].as_str().unwrap().to_owned();
+            note.lock().unwrap().push((lineage, nonce, pane));
+            submit(PROMPT.into()).map_err(SubmissionError::into_legacy)
+        };
+        let guard = install_launch(Box::new(hook));
+        let driven = guard.finish(rig.turn(), || "the owner was not asked".to_owned());
+        assert_eq!(driven, Ok(()), "{case}");
+        let record = rig.record();
+        let writer = CoreExecution::of(&record).unwrap().writer();
+        let asked = (Lineage::Created, record.execution_nonce, Some(writer));
+        assert_eq!(*seen.lock().unwrap(), [asked], "{case}");
+        assert_eq!(
+            rig.core(kind).world().sessions[0].typed,
+            [rig.typed()],
+            "{case}"
+        );
+    }
+}

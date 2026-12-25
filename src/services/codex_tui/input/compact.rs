@@ -4,7 +4,7 @@ use super::TuiInputAction;
 use crate::services::claude_tui::host_input::{CurrentPane, InputRun, Protocol, writer};
 use crate::services::claude_tui::input::compact::Outcome;
 use crate::services::codex_tui::busy_inject::{NativeEnd, read_native_end};
-use crate::services::codex_tui::signal;
+use crate::services::codex_tui::signal::CodexPane;
 use crate::services::session_host::{AuthorizedHostTarget, HerdrTarget};
 use crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session;
 
@@ -47,6 +47,6 @@ pub fn send(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Ou
 fn between_turns(pane: &HerdrTarget, logical: &str) -> bool {
     runtime_binding_for_tmux_session(logical).is_some_and(|source| {
         let rollout = Path::new(&source.output_path);
-        signal::admit(pane, rollout).is_ok() && read_native_end(rollout) != NativeEnd::Open
+        pane.admit(rollout).is_ok() && read_native_end(rollout) != NativeEnd::Open
     })
 }

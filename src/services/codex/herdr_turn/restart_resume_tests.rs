@@ -1,13 +1,13 @@
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner};
+use crate::domain::host_observation::EffortResume;
 use crate::services::codex::herdr_turn::*;
 use crate::services::herdr_launch::{HerdrLaunchEndpoint, HerdrLaunchHost};
-use crate::services::session_host::HerdrTarget;
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 use std::path::Path;
 use std::sync::Arc;
 
 /// Ports that launch nothing; `0` is the effort resume the channel's owner holds.
-struct Owed(Result<Option<restart_intent::EffortResume>, String>);
+struct Owed(Result<Option<EffortResume>, String>);
 
 impl CodexHerdrPorts for Owed {
     fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
@@ -18,7 +18,7 @@ impl CodexHerdrPorts for Owed {
         _: &HostedOwner,
         _: &HostedExecution,
         _: &SourceId,
-        _: &HerdrTarget,
+        _: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<bool, String> {
         Err("no attach".into())
     }
@@ -26,7 +26,7 @@ impl CodexHerdrPorts for Owed {
         &self,
         _: &HostedOwner,
         _: &HostedExecution,
-        _: &HerdrTarget,
+        _: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<(), String> {
         Err("no bound".into())
     }
@@ -34,7 +34,7 @@ impl CodexHerdrPorts for Owed {
         crate::services::discord::HERDR_OWNER_PORT
     }
     #[cfg(unix)]
-    fn effort_resume(&self) -> Result<Option<restart_intent::EffortResume>, String> {
+    fn effort_resume(&self) -> Result<Option<EffortResume>, String> {
         self.0.clone()
     }
 }
@@ -99,6 +99,7 @@ mod greeting {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedExecution, HostedOwner, HostedRecord, HostedState, SourceRef,
     };
+    use crate::domain::host_observation::EffortResume;
     use crate::services::claude_tui::hook_server::{
         adoption_retry::DurableKind, observation_ingress::IngressOutcome,
     };
@@ -366,7 +367,7 @@ mod greeting {
     pub(super) fn launch_owing(
         row: &HostedRecord,
         greeting: bool,
-        effort: Option<restart_intent::EffortResume>,
+        effort: Option<EffortResume>,
     ) -> Result<HerdrLaunch, String> {
         let _bindings = BindingRoot::enter(&crate::config::runtime_root().unwrap());
         let pool = sqlx::postgres::PgPoolOptions::new()

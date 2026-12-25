@@ -15,7 +15,7 @@ use crate::services::tui_prompt_dedupe::{
 const SETTLE_WAIT: Duration = RECEIPT.saturating_add(Duration::from_secs(1));
 
 #[derive(Debug)]
-pub(super) struct Own {
+pub(crate) struct Own {
     record: HoldRecord,
     text: String,
 }
@@ -98,7 +98,7 @@ pub(super) fn admit_next(
     let receipt = |held: &HoldRecord| match row.state {
         HostedState::Pending => first_prompt_source(held).is_some_and(|source| {
             ports
-                .attach(&turn.owner, row, &source, &target)
+                .attach(&turn.owner, row, &source, &|| target.execution_confirmed())
                 .unwrap_or_else(|error| {
                     tracing::warn!(logical, %error, "herdr turn: delivered codex prompt not bound");
                     false
@@ -109,7 +109,8 @@ pub(super) fn admit_next(
     };
     let submitted = matches!(hold_record::read(nonce)?,
         Some(Held::V2(held)) if held.submitted());
-    let settles = submitted && (row.state == HostedState::Bound || !hook_logged(turn, nonce)?);
+    let settles = submitted
+        && (row.state == HostedState::Bound || !hook_logged(turn.channel_id, logical, nonce)?);
     let notice = ports
         .hold_notice()
         .filter(|_| settles)
