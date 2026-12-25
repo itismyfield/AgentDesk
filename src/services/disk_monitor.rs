@@ -1,9 +1,3 @@
-//! Free-disk-space probe for the AgentDesk runtime root.
-//!
-//! On ENOSPC, dcserver/claude/tmux fail to write state without any visible error, so free
-//! bytes are surfaced through `/health` and a warning log to warn before the cliff.
-//! A `None` probe (non-Unix, syscall failure) means "unknown", not "low".
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -11,8 +5,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// attachment burst between 30 s ticks, not a guarantee that one tick cannot exhaust it.
 pub const LOW_DISK_THRESHOLD_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 
-/// Seconds the "disk full" warning repeats after an ENOSPC fault, so a transient cause
-/// (a build that briefly hit the cliff) is still visible to the operator.
 pub const ENOSPC_BANNER_LINGER_SECS: u64 = 5 * 60;
 
 /// Process-global last ENOSPC timestamp (Unix epoch seconds, 0 = never).
@@ -128,8 +120,6 @@ fn unix_statvfs(path: &Path) -> Option<DiskSpaceSnapshot> {
     })
 }
 
-/// Build a one-line operator-facing warning string from a probe + ENOSPC
-/// state. Returns `None` when neither signal warrants a warning.
 pub fn banner_text(snapshot: Option<DiskSpaceSnapshot>) -> Option<String> {
     let recent = enospc_recent();
     let low = snapshot.is_some_and(|s| s.is_low());

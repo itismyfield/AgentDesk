@@ -69,8 +69,6 @@ pub(crate) fn category_to_group(category: &str) -> &'static str {
         "campaigns" | "projects" | "queue" | "routines" => "automation",
         // config — settings, onboarding, knowledge, source-of-truth, skills, memory
         "settings" | "onboarding" | "skills" | "memory" => "config",
-        // observability — analytics, metrics, events, slo, diagnostics,
-        // stats, health, auth
         "analytics" | "cluster" | "stats" | "health" | "auth" => "observability",
         // internal — debug, testing, internal endpoints, docs discovery
         "internal" | "docs" => "internal",
