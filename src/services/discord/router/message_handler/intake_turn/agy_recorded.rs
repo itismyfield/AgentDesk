@@ -463,7 +463,7 @@ impl Start {
                     state.channel_id,
                 );
             }
-            return Err(HeadlessTurnStartError::Conflict(error.to_string()));
+            return Err(error.into());
         }
         super::intake_turn::replay_start::defer_unsettled_setup(
             http, shared, state, cancel, elapsed, error,
@@ -1641,7 +1641,7 @@ mod tests {
             if spawn_failed {
                 let spec = launch.dir().parent().unwrap().join("spec.json");
                 assert!(
-                    crate::services::agy_acp::relay::launch::serve(&spec)
+                    crate::services::agy_acp::relay::launch::serve(&spec, |_, _| {})
                         .await
                         .is_err()
                 );

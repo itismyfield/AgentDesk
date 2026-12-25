@@ -93,6 +93,9 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(packaging.git(other.root, "rev-parse", "HEAD"), head)
         self.assertEqual(packaging.git(other.root, "show", f"HEAD:{asset}"), original)
 
+    def ignore_private_files(self):
+        (self.root / ".git/info/exclude").write_text("/agentdesk.yaml\n/routines/operator-local.yaml\n/dashboard/dist/\n")
+
     def binary(self, system):
         path = Path(self.temp.name) / f"binary-{system}"
         if system == "windows":
@@ -144,8 +147,7 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(len((self.output / "checksums.txt").read_text().splitlines()), 3)
 
     def test_packaged_source_provenance_requires_matching_ci_and_binary(self):
-        (self.root / ".git/info/exclude").write_text(
-            "/agentdesk.yaml\n/routines/operator-local.yaml\n/dashboard/dist/\n")
+        self.ignore_private_files()
         head = packaging.git(self.root, "rev-parse", "HEAD").strip()
         lock = hashlib.sha256(subprocess.check_output(
             ["git", "--no-replace-objects", "-C", str(self.root), "show", f"{head}:Cargo.lock"],
@@ -200,6 +202,22 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(verification.verify_archive(archive, head, "1.2.3", allow_dirty=True, profile="release-fast"), target)
         with self.assertRaisesRegex(ValueError, "build profile"):
             verification.verify_archive(archive, head, "1.2.3", allow_dirty=True, profile="release")
+
+    def test_verify_release_cli_publishes_checksums_only_for_intact_archives(self):
+        self.ignore_private_files()
+        command = [sys.executable, str(ROOT / "scripts/verify_release_artifacts.py"), str(self.output),
+                   "--commit", packaging.git(self.root, "rev-parse", "HEAD").strip(), "--version", "1.2.3"]
+        for target, system in [("x86_64-pc-windows-msvc", "windows"), ("x86_64-unknown-linux-gnu", "linux")]:
+            archive = packaging.package(self.root, self.binary(system), target, self.output)
+            command += ["--target", target]
+        checksums = self.output / "checksums.txt"
+        intact, expected = archive.read_bytes(), checksums.read_bytes()
+        checksums.unlink()
+        for content, outcome in [(intact + b"corrupt", (1, True, False)), (intact, (0, False, True))]:
+            archive.write_bytes(content)
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertEqual((result.returncode, "archive checksum mismatch" in result.stderr, checksums.exists()), outcome)
+        self.assertEqual(checksums.read_bytes(), expected)
 
     def test_dashboard_exclusion_is_explicit_and_missing_dashboard_fails(self):
         binary = self.binary("windows")
