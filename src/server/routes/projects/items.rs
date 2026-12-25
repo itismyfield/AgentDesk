@@ -18,7 +18,7 @@ use crate::db::projects::items::{self, ItemInput};
 use crate::db::projects::missing;
 use crate::db::projects::moving::{self, Move};
 use crate::db::projects::runs::{self, Asked};
-use crate::db::projects::waiting::{self, Hold};
+use crate::db::projects::waiting::Hold;
 use crate::domain::pipeline::Run;
 use crate::error::AppResult;
 
@@ -147,7 +147,8 @@ pub async fn hold(
 ) -> AppResult<Json<ProjectItemResponse>> {
     let body = strict_body(body)?;
     let (at, expected) = ((&*id, &*item), body.expected_item_revision);
-    let held = waiting::hold(&scope.pool, at, expected, body.waiting, &actor).await;
+    let workspaces = &scope.config.workspaces;
+    let held = control::hold(&scope.pool, workspaces, at, expected, body.waiting, &actor).await;
     held.map_err(error)?;
     Ok(Json(ProjectItemResponse {
         item: view(&scope, &id, &item).await?,

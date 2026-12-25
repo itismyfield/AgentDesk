@@ -137,6 +137,9 @@ pub struct Waiting {
     reason: String,
     text: String,
     decision_request_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    condition: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -206,7 +209,7 @@ macro_rules! listed {
                      WHEN a.request_id IS NOT NULL THEN jsonb_build_object(
                          'reason', 'approval', 'text', a.title, 'decision_request_id', a.request_id)
                      WHEN i.hold_reason IS NOT NULL THEN jsonb_build_object(
-                         'reason', i.hold_reason, 'text', i.hold_text) END AS waiting
+                         'reason', i.hold_reason, 'text', i.hold_text, 'condition', i.hold_condition) END AS waiting
                  FROM project_items i LEFT JOIN approvals a ON a.item_uid = i.uid) ",
             $rest
         )

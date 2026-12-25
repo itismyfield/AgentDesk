@@ -333,6 +333,7 @@ impl Flow {
             owners: &BTreeMap::new(),
             only: None,
             seat: true,
+            files_available: true,
             load: &self.load,
         });
         self.check(&plan);
