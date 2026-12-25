@@ -69,6 +69,11 @@ fn external_thread_http_start_and_deliver_use_live_child_pg() {
     let hosting = HostingFixture::new();
     let intake = Intake::new_thread(&fx, &started, THREAD_PARENT);
     hosting.install();
+    let guide = crate::config::runtime_root()
+        .unwrap()
+        .join("prompts/agentdesk-runtime-guide.md");
+    std::fs::create_dir_all(guide.parent().unwrap()).unwrap();
+    std::fs::write(guide, "Thread guide.").unwrap();
     let heads = answer_input(&fx, &intake, &started);
     intake.runtime.block_on(async {
         let app = thread_app(&fx, &intake).await;
@@ -120,6 +125,42 @@ fn external_thread_http_start_and_deliver_use_live_child_pg() {
                     .reconcile_done
                     .store(true, Ordering::Release);
             }
+        }
+        let recorded = async || -> Vec<(String, Option<String>, Option<String>, bool)> {
+            sqlx::query_as(
+                "SELECT t.channel_id, t.thread_id, t.thread_title,
+                        EXISTS (SELECT 1 FROM prompt_manifest_layers l
+                                 WHERE l.manifest_id = m.id
+                                   AND l.layer_name = 'agentdesk_runtime_guide')
+                   FROM turns t JOIN prompt_manifests m USING (turn_id)
+                  WHERE t.duration_ms IS NOT NULL
+                    AND array_to_string(t.consumed_origin_ids, ' ') LIKE '%external-thread-%'",
+            )
+            .fetch_all(&fx.pool)
+            .await
+            .unwrap()
+        };
+        let rows = tokio::time::timeout(LIMIT, async {
+            loop {
+                let rows = recorded().await;
+                if rows.len() == cases.len() {
+                    break rows;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("thread turns recorded");
+        for row in rows {
+            assert_eq!(
+                row,
+                (
+                    THREAD_PARENT.to_string(),
+                    Some(CHANNEL.to_string()),
+                    Some("busy-thread".into()),
+                    true
+                )
+            );
         }
         assert!(intake.posts.to(THREAD_PARENT).is_empty());
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
