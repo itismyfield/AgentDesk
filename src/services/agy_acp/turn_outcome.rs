@@ -46,7 +46,7 @@ static INVALID_THINKING_SIGNATURE: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 static SAFETY_BLOCKED: LazyLock<Regex> =
-    LazyLock::new(|| re(r"\bresponse attempt was blocked by content safety filters\b"));
+    LazyLock::new(|| re(r"response attempt was blocked by content safety filters"));
 static RESET_TIMESTAMP: LazyLock<Regex> =
     LazyLock::new(|| re(r#"\bquotaResetTimeStamp"?\s*:\s*"?([^\s\]",}]+)"#));
 static RESET_DELAY: LazyLock<Regex> = LazyLock::new(|| {
