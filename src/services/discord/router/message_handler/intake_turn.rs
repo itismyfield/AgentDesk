@@ -768,8 +768,6 @@ pub(super) async fn handle_text_message(
             }
         };
         let context_prompt = TurnContext {
-            provider: &provider,
-            session_id: session_id.as_deref(),
             uploads: &materialized_uploads.records,
             trigger: None,
             reply: reply_context.as_deref(),

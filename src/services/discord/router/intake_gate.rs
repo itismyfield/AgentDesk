@@ -608,7 +608,6 @@ pub(in crate::services::discord) async fn handle_event(
                     (has_reply_boundary, reply_context)
                 };
             let merge_consecutive = false;
-            // A busy Claude TUI pane takes any admitted text before intake queues or starts it.
             let live = busy_inject::LiveText {
                 channel_id,
                 message: new_message,
