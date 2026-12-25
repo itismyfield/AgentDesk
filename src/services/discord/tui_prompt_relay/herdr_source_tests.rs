@@ -182,6 +182,10 @@ impl Herdr {
     /// Launches `session` through the production Herdr launch, with the Claude TUI's own
     /// settings and script preparation; returns the execution nonce.
     pub(crate) fn launch(&mut self, session: &str) -> String {
+        self.launch_with_root(session, None)
+    }
+
+    fn launch_with_root(&mut self, session: &str, root: Option<PathBuf>) -> String {
         let mut evidence = expected("unused", 100);
         evidence.binding_provider.clone_from(&self.owner.provider);
         self.launch_on(
@@ -197,7 +201,7 @@ impl Herdr {
                 pane_id: PANE,
                 evidence,
             },
-            None,
+            root,
         )
     }
 
@@ -888,6 +892,10 @@ fn an_observed_prompt_names_its_channel_only_while_a_host_is_configured_pg() {
 
 fn attach_codex(herdr: &mut Herdr, session: &str) -> (String, SourceId, Pane) {
     let nonce = herdr.launch(session);
+    bind_codex(herdr, session, nonce)
+}
+
+fn bind_codex(herdr: &Herdr, session: &str, nonce: String) -> (String, SourceId, Pane) {
     let rollout = herdr.ingress.path(session);
     std::fs::write(&rollout, b"").unwrap();
     let (channel, logical) = (herdr.channel, herdr.logical().to_owned());
@@ -921,6 +929,89 @@ fn attach_codex(herdr: &mut Herdr, session: &str) -> (String, SourceId, Pane) {
         "{attached:?}"
     );
     (nonce, source, reader)
+}
+
+#[test]
+fn codex_restart_resolves_a_late_rollout_on_the_source_tick_pg() {
+    use crate::services::discord::recovery_engine::herdr_reader::reconnect_unless_pending;
+    use dedupe::binding_context::{self, CapturedContext, HookBindingEnvelope};
+    for bound in [false, true] {
+        let runtime = || {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap()
+        };
+        let mut herdr = Herdr::with_provider("pending-tick", runtime(), &ProviderKind::Codex);
+        let root = herdr.ingress.path("sessions");
+        std::fs::create_dir_all(&root).unwrap();
+        let session = uuid();
+        let initial = if bound { uuid() } else { session.clone() };
+        let nonce = herdr.launch_with_root(&initial, Some(root.clone()));
+        let logical = herdr.logical();
+        if bound {
+            bind_codex(&herdr, &initial, nonce.clone());
+        } else {
+            dedupe::register_codex_herdr_placeholder(logical, herdr.channel);
+        }
+        let path = root.join(format!("rollout-2026-11-13T10-00-00-{session}.jsonl"));
+        let hook = binding_events::HookSignal {
+            event: "session_start".into(),
+            source: Some(if bound { "clear" } else { "startup" }.into()),
+            transcript_path: Some(path.display().to_string()),
+            received_at: chrono::Utc::now(),
+            published_at: None,
+        };
+        let context = binding_context::execution_context("codex", &nonce).unwrap();
+        let envelope = HookBindingEnvelope {
+            context: CapturedContext::Captured(context.into()),
+            observed: Default::default(),
+        };
+        dedupe::observe_codex_herdr_hook(&session, &hook, Some(&envelope)).unwrap();
+        let pending = herdr.log().pop().unwrap();
+        assert!(matches!(pending.new, BindingTarget::Pending { .. }));
+        let HostedLookup::Found(row) = herdr.rt.block_on(load(&herdr.pool, &herdr.owner)) else {
+            panic!("missing launch")
+        };
+        let HostedRecord::Known(record) = &row.record else {
+            panic!("missing execution")
+        };
+        dedupe::release_herdr_execution(logical, &nonce);
+        dedupe::reset_state_for_tests();
+        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+        if bound {
+            herdr.rt.block_on(attach_restarted_herdr_source(
+                &herdr.pool,
+                &row,
+                herdr.channel,
+                &herdr.pane(&nonce, |_| {}),
+            ));
+        } else {
+            reconnect_unless_pending(herdr.rt.handle(), &herdr.pool, record, &shared, &row);
+        }
+        let header = json!({"type":"session_meta","payload":{
+            "id":session,"source":"cli","cwd":root,"originator":"codex_cli_rs"}});
+        std::fs::write(&path, format!("{header}\n")).unwrap();
+        let log = binding_events::test_root();
+        let tick = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(move || binding_events::set_test_root(log.as_deref()))
+            .build()
+            .unwrap();
+        tick.block_on(super::super::source_tick::codex_source_phase(
+            &shared,
+            &mut tokio::time::Instant::now(),
+        ));
+        assert!(
+            matches!(herdr.log().pop().unwrap().new,
+            BindingTarget::Resolved { pending_seq, source }
+            if pending_seq == pending.seq && source.session_id == session),
+            "bound={bound}"
+        );
+        assert_eq!(herdr.bound().unwrap().session_id, Some(session));
+        dedupe::release_herdr_execution(logical, &nonce);
+    }
 }
 
 struct Relaunch {
