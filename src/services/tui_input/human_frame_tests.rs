@@ -51,7 +51,6 @@ fn literal_chunk_boundary_counts_unicode_characters() {
     }
 }
 
-/// Two attempts of one text differ by their tag, and only an untagged header reads as the relay's.
 #[test]
 fn a_tagged_busy_frame_is_no_relay_evidence() {
     use crate::services::tui_prompt_dedupe::is_discord_relayed_user_prompt as relayed;

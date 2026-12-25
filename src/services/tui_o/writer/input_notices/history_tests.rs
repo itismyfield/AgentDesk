@@ -25,8 +25,6 @@ fn an_unrecorded_tagged_header_in_typed_input_keeps_its_notice() {
     );
 }
 
-/// A typed old or tagged header quoting an idle one keeps its notice, evidence and direct turn;
-/// only the first `[User:` header decides.
 #[test]
 fn a_quoted_idle_header_after_another_header_keeps_the_notice() {
     use crate::services::tui_prompt_dedupe::{PromptObservation, observe_codex_prompt_in_turn_at};

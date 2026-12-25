@@ -277,7 +277,6 @@ impl Frame {
 }
 
 impl Settlement {
-    /// The stored barrier, only while its raw value is exactly the known shape.
     pub(crate) fn known_barrier(&self, namespace: &str) -> Result<Option<Barrier>, String> {
         let Some(barrier) = self.barrier(namespace)? else {
             return Ok(None);
@@ -286,7 +285,6 @@ impl Settlement {
         Ok((self.extra.get("foreign_prompt_barrier") == Some(raw)).then_some(barrier))
     }
 
-    /// A native result crosses the barrier stored now only as its exact interrupt supersession.
     pub fn admits_native(&self, namespace: &str, outcome: &Outcome) -> Result<(), String> {
         let proof = outcome.extra.get("native_proof").unwrap_or_default();
         if !self.extra.contains_key("foreign_prompt_barrier") && proof["supersedes"].is_null() {

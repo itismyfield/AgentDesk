@@ -1,4 +1,3 @@
-//! Where a registration's rows may lie in its transcript.
 use super::*;
 
 pub(super) fn absorbed_hashes(value: &Value) -> Option<Vec<String>> {
@@ -37,7 +36,6 @@ impl Window {
         self.start <= offset
     }
 
-    /// `enqueues` indexes every enqueue fact of `records` by its body hashes.
     pub(super) fn unique_enqueue(
         &self,
         records: &[Fact],

@@ -1,4 +1,3 @@
-//! The prepared attempt a frame is pasted under, and the evidence types its settlement keeps.
 use super::*;
 use serde_json::{Value, json};
 

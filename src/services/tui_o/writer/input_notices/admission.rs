@@ -22,7 +22,6 @@ mod refusal {
     #[derive(Debug, PartialEq, Eq)]
     pub enum NoticeRefusal {
         Busy,
-        /// The channel record does not prove ownership yet.
         OwnershipPending,
         Withheld(String),
         Store(String),
@@ -365,7 +364,6 @@ fn exclude<R>(
 const RETRY_FIRST: Duration = Duration::from_secs(5);
 const RETRY_LIMIT: Duration = Duration::from_secs(60);
 
-/// The wait before the retry that follows `repeats` retries with unchanged dependencies.
 fn retry_delay(repeats: u32) -> Duration {
     RETRY_FIRST
         .saturating_mul(1 << repeats.min(4))
@@ -388,12 +386,9 @@ struct Kept {
     dependencies: Dependencies,
     revision: u64,
     retry: Option<Instant>,
-    /// Retries already spent on these same dependencies and revision.
     repeats: u32,
 }
 
-/// Pending work is revisited only after an observable dependency change or a bounded retry; a
-/// retry that finds the same dependencies again waits twice as long, up to a minute.
 #[derive(Default)]
 pub(crate) struct WorkCache {
     records: HashMap<RecordId, Kept>,
@@ -435,8 +430,6 @@ impl WorkCache {
         selected
     }
 
-    /// Whether [`Self::select`] would pick nothing now: each unsettled record waits on its retry or
-    /// on a dependency that has not changed. Reads stamps only and keeps no state.
     pub(crate) fn waiting(&self, store: &ChannelStore) -> bool {
         self.survey(store).into_iter().all(|(id, deps, revision)| {
             self.records.get(id).is_some_and(|kept| {
@@ -447,7 +440,6 @@ impl WorkCache {
         })
     }
 
-    /// Each unsettled record with its dependencies as they are now and its revision.
     fn survey<'s>(&self, store: &'s ChannelStore) -> Vec<(&'s RecordId, Dependencies, u64)> {
         let state = store.ledger().input_notices();
         let mut open = state

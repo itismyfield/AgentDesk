@@ -230,8 +230,6 @@ fn extract_claude_transcript_entry_id(json: &Value, message: &Value) -> Option<S
         .map(str::to_string)
 }
 
-/// Whether the first `[User: ` header, after any prepended or collapsed context, is AgentDesk's own
-/// untagged idle relay header `<name> (ID: <digits>)]`.
 pub(crate) fn is_discord_relayed_user_prompt(prompt: &str) -> bool {
     let Some(user_at) = prompt.find("[User: ") else {
         return false;

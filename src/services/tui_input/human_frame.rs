@@ -1,5 +1,3 @@
-//! Injected input uses the idle user header plus its attempt's nonce, ` · <nonce>]`.
-
 use crate::utils::format::normalize_line_separators;
 
 pub mod history;

@@ -1,4 +1,3 @@
-//! Identities of frames whose visible bytes are the ordinary user prompt.
 use crate::services::tui_o::shadow::capture::{file_identity, stat};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

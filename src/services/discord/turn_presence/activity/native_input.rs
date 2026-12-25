@@ -1,4 +1,3 @@
-//! How recently a native source was written.
 use super::InputFacts;
 use std::time::{Instant, SystemTime};
 
