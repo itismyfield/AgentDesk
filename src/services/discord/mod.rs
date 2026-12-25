@@ -162,15 +162,14 @@ pub(in crate::services::discord) use mailbox_finish::mailbox_finish_cancelled_tu
 pub(in crate::services::discord) use mailbox_finish::mailbox_finish_turn;
 #[cfg(test)]
 pub(in crate::services::discord) use mailbox_finish::mailbox_finish_turn_if_matches;
-#[cfg(test)]
-pub(in crate::services::discord) use mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before;
 pub(in crate::services::discord) use mailbox_finish::{
     MailboxLookup, mailbox_clear_channel, mailbox_clear_recovery_marker,
     mailbox_finish_cancelled_turn_on, mailbox_finish_judged_turn, unavailable_finish_turn_result,
 };
 pub(in crate::services::discord) use mailbox_probe::{
-    mailbox_has_active_turn, mailbox_has_blocking_active_turn,
-    mailbox_has_blocking_active_turn_or_unreachable,
+    channel_runs_turn, mailbox_has_active_turn, mailbox_has_blocking_active_turn,
+    mailbox_has_blocking_active_turn_or_unreachable, observed_channel_turn, settled_turn_channels,
+    settled_turn_channels_by, settlement_holds_turn_or_unreadable,
 };
 // #3038 S1: re-export the extracted cluster type so the `SharedData` field
 // declaration and constructor literals reference it without a module-qualified
@@ -237,7 +236,7 @@ use session_status_hook::{
     post_canonical as post_adk_session_status_with_canonical_identity,
     post_channel_turn as post_adk_session_status_for_channel,
 };
-use settings::{channel_upload_dir, cleanup_old_uploads, load_bot_settings, resolve_role_binding};
+use settings::{channel_upload_dir, cleanup_old_uploads, direct_role_binding, load_bot_settings};
 pub(super) use skills_scan::scan_skills;
 
 pub(crate) use prompt_builder::{DispatchProfile, PromptProfiles};
@@ -263,7 +262,7 @@ pub(in crate::services::discord) use turn_admission::{
 };
 // #2047 Finding 5 — expose the role-map resolver so HTTP channel lookups can deny channels that are
 // not registered with this AgentDesk instance.
-pub(crate) use settings::resolve_role_binding as resolve_channel_role_binding;
+pub(crate) use settings::direct_role_binding as direct_channel_role_binding;
 
 use adk_discord::services::discord::bot_runtime;
 pub(super) use bot_runtime::Context;

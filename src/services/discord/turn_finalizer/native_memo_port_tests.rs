@@ -391,7 +391,8 @@ mod ticketless_run {
     use super::OwnedRuntimeRoot;
     use crate::db::test_postgres_db::TestPostgresDb;
     use adk_runtime::services::transcript_view::{
-        TranscriptCursor, TranscriptEventsMode, TranscriptListOptions, list_transcripts_page_pg,
+        TranscriptCursor, TranscriptEventsMode, TranscriptListOptions, get_transcript_pg,
+        list_transcripts_page_pg, list_transcripts_pg,
     };
     use chrono::{DateTime, SubsecRound, Utc};
     use serde_json::{Value, json};
@@ -781,6 +782,48 @@ mod ticketless_run {
         }
         let newest_first: Vec<_> = rows.iter().rev().map(|row| row.0.clone()).collect();
         assert_eq!(listed, newest_first);
+        rig.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_run_without_a_discord_input_reports_its_tokens_pg() {
+        let rig = Rig::new().await;
+        let (pool, dir) = (rig.pool.clone(), rig.root.join("runtime"));
+        let shared = rig.boot(1);
+        let channel = 10_376_024;
+        let (fixture, mut script, _) =
+            joined_turn(&shared, &pool, &dir, (channel, channel + 1)).await;
+        script.own();
+        script.notice("notice");
+        for (id, output) in [("first", 40), ("second", 2)] {
+            script.row(json!({
+                "type":"assistant", "uuid":id, "apiBlockIndex":0,
+                "message":{"id":id, "role":"assistant", "stop_reason":"end_turn",
+                    "content":[{"type":"text", "text":id}],
+                    "usage":{"input_tokens":7, "cache_creation_input_tokens":11,
+                        "cache_read_input_tokens":13, "output_tokens":output}}
+            }));
+        }
+        script.close();
+        let mut capture = SupplyCapture::new(&fixture, &dir.join("writer"), true);
+        let turn = format!("claude-run:{channel}:notice");
+        poll_until_stored(&mut capture, &shared, &pool, &turn).await;
+
+        let mut views = list_transcripts_pg(&pool, AGENT, 10, None).await.unwrap();
+        views.retain(|view| view.turn_id == turn);
+        views.extend(get_transcript_pg(&pool, AGENT, &turn).await.unwrap());
+        let tokens: Vec<_> = views
+            .iter()
+            .map(|view| {
+                (
+                    view.input_tokens,
+                    view.cache_create_tokens,
+                    view.cache_read_tokens,
+                    view.output_tokens,
+                )
+            })
+            .collect();
+        assert_eq!(tokens, [(Some(7), Some(11), Some(13), Some(42)); 2]);
         rig.close().await;
     }
 

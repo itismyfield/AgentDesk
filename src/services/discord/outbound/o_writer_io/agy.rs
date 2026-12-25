@@ -376,7 +376,7 @@ pub mod projection {
                 ApiFrictionRecordContext, extract_api_friction_reports, store_api_friction_reports,
             };
             use crate::services::discord::metrics::recovered_turn_duration_ms;
-            use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::{measure_completion, note_last_turn, record_completion, record_effects};
+            use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::{measure_completion, note_last_turn, record_completion, record_effects, turn_role};
             let channel = lease.key.destination.get();
             let id = lease.key.id.get();
             let pool = self
@@ -435,13 +435,20 @@ pub mod projection {
                 cleaned => Some(cleaned),
             };
             let events = metadata.events(outcome, body);
-            if let Some(row) = source
+            let sourced = match source {
+                Some(row) => {
+                    let name = row.channel_name.as_deref();
+                    let key = Some(row.session_key.as_str());
+                    Some((
+                        row,
+                        turn_role(Some(pool), ChannelId::new(channel), name, key).await,
+                    ))
+                }
+                None => None,
+            };
+            if let Some((row, role)) = &sourced
                 && let Some(events) = &events
             {
-                let binding = crate::services::channel_roles::resolve_role_binding(
-                    ChannelId::new(channel),
-                    row.channel_name.as_deref(),
-                );
                 let channel_text = channel.to_string();
                 let expected = capture_native_transcript_revision(pool, &turn, &channel_text)
                     .await
@@ -452,7 +459,7 @@ pub mod projection {
                         turn_id: &turn,
                         session_key: Some(&row.session_key),
                         channel_id: Some(&channel_text),
-                        agent_id: binding.as_ref().map(|binding| binding.role_id.as_str()),
+                        agent_id: role.agent_id.as_deref(),
                         provider: Some(ProviderKind::Antigravity.as_str()),
                         user_message: &row.user_text,
                         assistant_message: body.unwrap_or_default(),
@@ -498,9 +505,11 @@ pub mod projection {
                         .await;
                 }
             }
-            let completed = match source {
-                Some(row) => {
-                    Some(completed_turn(pool, &self.0.token_hash, lease, execution, row).await)
+            let completed = match sourced {
+                Some((row, role)) => {
+                    let token_hash = &self.0.token_hash;
+                    let ended = completed_turn(pool, token_hash, lease, execution, row).await;
+                    Some((ended, role))
                 }
                 None => None,
             };
@@ -512,7 +521,7 @@ pub mod projection {
             .map_err(|error| error.to_string())?;
             let mut pending = Vec::new();
             let (mut measured, mut recorded) = (None, None);
-            if let Some(ended) = &completed {
+            if let Some((ended, role)) = &completed {
                 let context = ApiFrictionRecordContext {
                     channel_id: channel,
                     session_key: ended.session_key.as_deref(),
@@ -527,8 +536,9 @@ pub mod projection {
                 }
                 if let Some(measured) = measured.filter(|measured| measured.first) {
                     let finished = (outcome, measured.duration_ms);
-                    recorded =
-                        Some(record_completion(&mut tx, &self.0.provider, ended, finished).await?);
+                    recorded = Some(
+                        record_completion(&mut tx, &self.0.provider, ended, role, finished).await?,
+                    );
                 }
             }
             tx.commit().await.map_err(|error| error.to_string())?;
@@ -541,10 +551,11 @@ pub mod projection {
             let settled = owner
                 .receipt_committed(&self.0, awaits_receipt.then_some(delivery))
                 .await;
-            if let Some(ended) = completed {
+            if let Some((ended, role)) = completed {
                 let memory = Box::pin(record_effects(
                     &self.0,
                     &ended,
+                    &role,
                     None,
                     (friction, pending),
                     events.as_deref().unwrap_or_default(),

@@ -20,7 +20,6 @@ pub struct AgentDiagSession {
     pub runtime_channel_id: Option<String>,
     pub created_at: Option<DateTime<Utc>>,
     pub cwd: Option<String>,
-    pub provider_session_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -81,8 +80,7 @@ pub async fn find_diag_session_pg(
                 COALESCE(s.active_children, 0) AS active_children,
                 s.thread_channel_id::TEXT AS thread_channel_id,
                 s.created_at,
-                s.cwd,
-                COALESCE(s.raw_provider_session_id, s.claude_session_id) AS provider_session_id
+                s.cwd
            FROM sessions s
            LEFT JOIN agents a ON a.id = s.agent_id
           WHERE s.agent_id = $1
