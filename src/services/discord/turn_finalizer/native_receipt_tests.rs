@@ -129,6 +129,21 @@ async fn active_owner(shared: &SharedData, channel: u64) -> EffectOwner {
         .unwrap()
 }
 
+async fn reactions_drained(owner: &EffectOwner) {
+    poll_within(
+        async || {
+            let owed = owner.lock().await.pending_reactions();
+            owed.is_empty()
+                .then_some(())
+                .ok_or_else(|| format!("owed reactions: {owed:?}"))
+        },
+        WAIT_CAP,
+        "the finished turn drains its own reactions",
+    )
+    .await
+    .unwrap();
+}
+
 async fn retired(owner: &EffectOwner, id: &AttemptId, expected: ResultKind) {
     let store = owner.lock().await;
     assert!(matches!(
@@ -367,7 +382,6 @@ async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
         )
         .await
         .unwrap();
-        crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
         assert_eq!(observed(), settled);
     }
 
@@ -635,7 +649,7 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
     ];
     expected.sort();
     assert_eq!(saved, vec![(expected, Some("completed".into()))]);
-    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
+    reactions_drained(&owner).await;
     let joined = shared
         .turn_view_reconciler
         .ops()
@@ -1712,7 +1726,7 @@ async fn codex_rollout_completes_and_marks_the_original_input_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 940_000_000_008_705;
-    let (shared, f, _id, _owner) = codex_primary(&pool, &root, channel).await;
+    let (shared, f, _id, owner) = codex_primary(&pool, &root, channel).await;
     shared
         .turn_view_reconciler
         .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
@@ -1720,7 +1734,7 @@ async fn codex_rollout_completes_and_marks_the_original_input_pg() {
     codex_rollout(&f);
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     native_poll(&mut capture, &shared).await;
-    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
+    reactions_drained(&owner).await;
     let saved = receipts(&pool, turn).await;
     let completed = shared
         .turn_view_reconciler
@@ -1754,7 +1768,6 @@ async fn a_codex_exit_whose_row_the_next_input_replaced_posts_one_notice_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedCasOutcome, HostedRecord, retire_pg,
     };
-    use crate::services::discord::turn_finalizer::active_supply::retry_channels;
 
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
@@ -1788,7 +1801,6 @@ async fn a_codex_exit_whose_row_the_next_input_replaced_posts_one_notice_pg() {
     crate::services::tui_o::writer::host::drained(channel, WAIT_CAP)
         .await
         .unwrap();
-    retry_channels(&shared).await;
     assert!(notices().await.is_empty(), "a live provider ends no turn");
 
     let row = hosted_row(&shared, &pool, channel).await;
@@ -1800,8 +1812,7 @@ async fn a_codex_exit_whose_row_the_next_input_replaced_posts_one_notice_pg() {
         Ok(HostedCasOutcome::Written)
     );
     install_next_execution(&shared, &pool, channel).await;
-    retry_channels(&shared).await;
-    retry_channels(&shared).await;
+    super::terminal::settled_by_its_writer(&owner, &id).await;
     finish_writer().await;
     let notices = notices().await;
     assert_eq!(notices.len(), 1, "{notices:?}");
@@ -1933,7 +1944,6 @@ async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
             matches!(refused, Some(HerdrStop::Refused(_))),
             "{refused:?}"
         );
-        crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
         for message in originals {
             assert_eq!(
                 hourglass_and_stop(&shared, channel, message),
@@ -1992,7 +2002,6 @@ async fn an_interrupted_codex_turn_marks_its_original_stopped_pg() {
         .turn_view_reconciler
         .queue_test_deliveries(vec![TurnViewDelivery::Delivered, TurnViewDelivery::Failed]);
     native_poll(&mut capture, &shared).await;
-    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
     shows_stopped(&shared, channel, channel + 1).await;
     retired(&owner, &id, ResultKind::Cancelled).await;
     pool.close().await;
