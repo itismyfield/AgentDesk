@@ -20,9 +20,9 @@ roles:
     - {lane: lane_mac, provider: codex, model: gpt-6.3-astra, effort: high}
     - {lane: lane_mac, provider: antigravity, model: gemini-4-neon-high, effort: high}
   verifier:
-    - {agent: project-agentdesk, provider: claude}
-    - {agent: project-agentdesk, provider: codex}
-    - {agent: project-agentdesk, provider: antigravity}
+    - {lane: lane_mac, provider: claude, model: claude-opus-5-6, effort: high}
+    - {lane: lane_wsl, provider: codex, model: gpt-6.3-astra, effort: high}
+    - {lane: lane_mac, provider: antigravity, model: gemini-4-neon-high, effort: high}
   triage:
     - {agent: project-agentdesk, provider: claude}
 stages:
@@ -128,7 +128,7 @@ stages:
     name: 일감별 검증
     judges: deploy
     needs: [merge]
-    run: {agent: verifier, brief: "배포된 커밋에서 완료 기준을 하나씩 확인하고 로그·API·화면 근거를 남긴다."}
+    run: {agent: verifier, brief: "merge의 main_commit과 deploy의 rollout으로 실제 배포 커밋을 확인한 뒤 완료 기준을 하나씩 확인하고 로그·API·화면 근거를 남긴다. 일치 여부를 확인할 수 없거나 아직 배포되지 않았으면 not_deployed로 돌려보낸다."}
     criteria: acceptance
     on_fail: {default: implement, not_deployed: deploy}
     timeout_min: 120

@@ -298,7 +298,7 @@ waits for its own turn: its receipt would have to ride the running turn's inflig
 for deletion.
 
 | `owner_input.rs:879-898` `late_probe`: `Ready` only with no active mailbox turn and no inflight row carrying the attempt's own nonce; a lookup error is `Unknown` | `prov \in {"mailbox","row","none"}` (`AttemptReleases`, `AttemptRowClears`); `WatchSees` wakes a native hold only once `prov = "none"` (mutant `lateNoUnwindWait`: before); `DriveMeetsUnwind` spends a wake that meets the unwind |
-| `headless_turn.rs:527-533`, `:548-553` the fresh and snapshot binding clear, deferred by `:554-565` to after the late read | not modelled: it only decides which transcript the late read resolves (see the out-of-scope lines) |
+| `Selection::settle` in `intake_turn.rs`: the fresh and snapshot binding clear, deferred to `Selection::resume` after the late read | not modelled: it only decides which transcript the late read resolves (see the out-of-scope lines) |
 
 | Config | Before (main) | After |
 |---|---|---|

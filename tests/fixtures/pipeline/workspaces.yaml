@@ -19,7 +19,7 @@ workspaces:
       paid_skip: {argv: [paid_skip.sh], measures: [skip], paid: {usd: 0.01}}
       land_pr: {argv: [land_pr.sh], resource: land, fail_classes: [conflict]}
       land_pr_batch: {argv: [land_pr.sh, --batch], resource: land, batch_max: 8, batch_wait_s: 600, fail_classes: [conflict]}
-      ci_status: {argv: [ci_status.sh], measures: [required_failed, required_missing, required_skipped, tests_executed], fail_classes: [rebuild, runner, common]}
+      ci_status: {argv: [ci_status.sh], measures: [required_failed, required_missing, required_skipped, tests_executed, ci_failure_evidence], fail_classes: [rebuild, runner, common]}
       merge_pr: {argv: [merge_pr.sh], resource: land, fail_classes: [conflict]}
       deploy_release: {argv: [deploy_release.sh], resource: release_deploy, fail_classes: [main_red]}
       close_issue: {argv: [close_issue.sh]}
