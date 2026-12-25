@@ -136,17 +136,3 @@ pub(in crate::services::discord) async fn cmd_resume(
 
     Ok(())
 }
-
-/// /pwd — Show current working directory
-#[poise::command(slash_command, rename = "pwd")]
-pub(in crate::services::discord) async fn cmd_pwd(ctx: Context<'_>) -> Result<(), Error> {
-    let user_id = ctx.author().id;
-    let user_name = &ctx.author().name;
-    if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
-        return Ok(());
-    }
-
-    log_command_received!(ctx.channel_id().get(), user_name, "/pwd");
-
-    super::pwd::run_pwd(ctx).await
-}

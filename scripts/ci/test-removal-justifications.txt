@@ -14,6 +14,7 @@
 # Python FastCheckCiWiringTests.test_cross_os_derived_selectors_match_source | removed | #9549: 선택자 목록의 문자열·순서 일치는 실제 소비자 누락을 뜻하지 않으며 전체 소스와 릴레이 소비자의 Windows 선택 시험은 유지한다.
 # Python ExitBranchTests.test_ci_below_baseline_fails | removed | #9549: 감소를 거절하는 옛 CI 계약 대신 기존 시험이 감소 NOTE와 초과 FAIL을 각각 검증한다.
 # Python MessageOutboxInsertAuditTests.test_circuit_authority_fixture_is_allowed | removed | #9307: 허용하던 펜스 시험 파일을 삭제해 예외도 없앴다.
+# Python InstanceDeclarationTests.test_shared_profiles_that_still_carry_the_retired_capacity_switch_load | removed | #9307: 옛 키 허용을 폐기하고 test_profiles_reject_inline_secrets_external_overrides_and_channel_wildcards에서 불리언 값도 거절하는지 검증한다.
 # Shell test_deploy_rollback_health_4348 > single relay reason is deploy-ready | removed | keep-essential-tests-1202 (#8476): relay-only readiness already covers the allow rule across multiple reasons.
 # Shell test_deploy_rollback_health_4348 > #5736 predicate boundaries | removed | keep-essential-tests-1202 (#8476): readiness covers relay-only, mixed, and malformed relay reasons at the deploy boundary.
 # Vitest discord-routing > parses tmux-backed session keys into channel names | removed | keep-essential-tests-1202 (#8476): dispatch fallback covers session-key parsing at the dashboard boundary.
@@ -150,8 +151,8 @@
 # Python InstanceDeclarationTests.test_down_removes_an_agy_acp_root_written_before_its_owner_declaration | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
 # Python InstanceDeclarationTests.test_down_removes_legacy_agy_model_roots_and_rejects_tampered_model | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
 # Python InstanceDeclarationTests.test_only_recorded_acp_declares_an_isolated_standby | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
-# Python InstanceDeclarationTests.test_shared_profiles_that_still_carry_the_retired_capacity_switch_load | removed | #9307: 옛 키 허용을 폐기하고 test_profiles_reject_inline_secrets_external_overrides_and_channel_wildcards에서 불리언 값도 거절하는지 검증한다.
 # Python InstanceDownTests.test_down_unlinks_the_agy_log_alias_before_its_target | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python InstanceEnvironmentCliTests.test_monitoring_posts_and_deletes_only_at_the_declared_api | removed | #10202: Renamed to test_api_writes_go_only_to_the_declared_api. 삭제한 monitoring 경로 대신 중립 경로로 같은 격리 경계를 확인한다.
 # Python InstanceLiveFilesTests.test_agy_log_link_refuses_a_lexically_valid_but_unsafe_destination | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
 # Python InstanceLiveFilesTests.test_publication_accepts_only_the_exact_relative_agy_log_link | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
 # Python StopCommand::* | removed | #8120: 답하는 중 멈춤과 온 글은 test_agy_daily의 Driver 시험으로 옮겼다. 재시작 확인은 운영 서버를 재시작하지 않으므로 삭제했다.
@@ -2109,6 +2110,7 @@ agentdesk cli::client::health_compare_tests::cluster_lease_ttl_secs_handles_miss
 agentdesk cli::client::health_compare_tests::render_machine_compare_table_uses_only_registered_rows | removed | #10202: machine-compare CLI 전용 노드 비교 표 삭제
 agentdesk cli::doctor::mailbox::tests::live_tmux_process_or_dispatch_still_suppresses_the_busy_mailbox_finding | removed | #9307: Renamed to live_tmux_or_process_still_suppresses_the_busy_mailbox_finding. 항상 비어 있던 dispatch 근거를 지우고 tmux·process 근거는 그대로 확인한다.
 agentdesk cli::doctor::orchestrator::observation_tests::doctor_ignores_retired_rows_without_requesting_repair_pg | removed | #7651: the test wrote an inflight row and checked that doctor ignores it; the row type is deleted
+agentdesk config::test_instance::api_boundary_tests::instance_api_and_monitoring_stay_on_receipt_endpoint | removed | #10202: Renamed to instance_api_stays_on_receipt_endpoint. 삭제한 monitoring 경로 대신 중립 경로로 같은 격리 경계를 확인한다.
 agentdesk ke_services_test_host::claude_first_input::b1_owned_launch_passes_writer_source_across_the_owner_callback | removed | #8705: 이전 tmux callback 기반 writer source lane 대신 ROOT claude_herdr_first_input::cold_herdr_thread_first_reservation_pg가 첫 실제 Herdr 전송 전에 같은 native session/path/nonce를 P5 Pending으로 관측하고, 파일 확인 전에는 bind하지 않으며 정확한 source 도착 후에만 같은 canonical 행을 Bound로 전환하는 것을 검증.
 agentdesk ke_services_test_host::claude_first_input::cold_claude_submit_returns_before_missing_source_and_keeps_payload_once | removed | #8705: tmux 프레임 대신 같은 ROOT의 claude_herdr_first_input::cold_herdr_submit_returns_before_source_and_emits_init_before_one_paste_enter가 실제 Herdr pending source에서 반환, Init 순서, 정확한 본문 한 번과 Enter 한 번을 검증.
 agentdesk ke_services_test_host::claude_first_input::owned_first_prompt_keeps_its_ticket_for_the_observer | removed | #8705: 은퇴한 tmux owner ticket 어댑터는 제거. ROOT claude_herdr_first_input::cold_herdr_submit_returns_before_source_and_emits_init_before_one_paste_enter가 실제 owner 범위에서 payload commit이 먼저 이루어지고 observer가 같은 offset 0 ticket을 받으며 한 번만 전송함을 검증.
@@ -2327,6 +2329,7 @@ agentdesk services::discord::commands::inspect::tests::latest_turn_skips_removed
 agentdesk services::discord::commands::inspect::tests::prompt::privileged_prompt_report_can_show_full_adk_body | removed | Refs #10202: The removed inspect prompt renderer owned the privileged rendering variant.
 agentdesk services::discord::commands::inspect::tests::prompt::prompt_report_uses_adk_preview_and_only_redacted_user_preview | removed | Refs #10202: Retired inspect prompt rendering is no longer reachable; /system-prompt and the prompt audit API remain separate.
 agentdesk services::discord::commands::response_wording_tests::owner_error_detail_is_folded_and_markdown_safe | removed | #7651: the owner error wording had only hub callers and is deleted
+agentdesk services::discord::commands::session::resume_key_tests::skill_pwd_restores_configured_workspace_before_replying | removed | #10202: 쓰임이 없는 /pwd 명령과 /skill pwd 처리를 삭제해 대상 동작이 없다.
 agentdesk services::discord::commands::stop::tests::a2b_committed_terminal_protects_only_its_exact_episode | removed | #7651: 중단이 살려 두던 종결 턴 행을 삭제했다. 정확한 턴만 멈추는 규칙은 judged_stop 시험이 지킨다.
 agentdesk services::discord::commands::text_commands::clear_refusal_reply_tests::a_text_clear_of_an_unconfirmed_tmux_host_runs_and_ends_the_session_pg | removed | #8705 T3: Replaced by a_text_clear_of_an_unconfigured_channel_runs_and_warns_pg; no tmux host is left to end.
 agentdesk services::discord::commands::tool_call::tests::thinking_on_off_and_status_are_independent_of_tool_cards_on_acp | removed | i10907-thinking-all-providers-fx (landing train): test removed by the item, justification row restored at assembly
@@ -2669,6 +2672,9 @@ agentdesk services::discord::health::turn_deliver::inject_tests::the_switch_open
 agentdesk services::discord::health::turn_deliver::inject_tests::turn_mode_reading::* | removed | #8705 T3: Retired tmux transcript-only paste path; Herdr requires the bound pane and native activity.
 agentdesk services::discord::health::turn_deliver::inject_tests::waiting_input_clear_audits_a_named_v1_handback_after_a_paste_veto_pg | removed | #8705 T3: Retired tmux direct-write fixture; keep Bound Herdr socket effects, owner proof and no-fallback regression.
 agentdesk services::discord::health::turn_deliver::tests::an_owner_channel_skips_the_pane_injection | removed | #9307 a1: 건너뛸 붙여넣기 단계(DeliveryPorts::try_inject)를 삭제했다.
+agentdesk services::discord::monitoring_status::tests::monitoring_description_p2_allowed_mentions_preserve_rendered_text | removed | #10202: 모니터링 배너 삭제로 대상이 없다. 멘션 차단은 outbound 경로 시험이 유지한다.
+agentdesk services::discord::monitoring_status::tests::monitoring_status_classifies_discord_rejections_and_preserves_detail | removed | #10202: 모니터링 배너 전송 client 삭제. 같은 오류 분류는 transport_observation_tests와 production_nonce_tests가 확인한다.
+agentdesk services::discord::monitoring_status::tests::monitoring_store_render_posts_and_edits_one_inline_provider_surface | removed | #10202: 모니터링 배너의 게시·수정·삭제 화면을 삭제해 대상이 없다.
 agentdesk services::discord::org_writer::krx_discord_root_tests::tui_o_exact_submission::* | removed | #9307 시험 전용 입력 시도 증명 삭제.
 agentdesk services::discord::org_writer::krx_discord_root_unix_tests::replay_policy_recovery::existing_withheld_current_owner_restores_without_a_local_root_proof_pg | removed | #10161: 제품 호출 0인 recovery hold·snapshot 봉인 함수 삭제에 따른 전용 시험
 agentdesk services::discord::org_writer::krx_discord_root_unix_tests::replay_policy_recovery::sealed_snapshot_retains_the_original_root_lock_after_loader_handle_drop_pg | removed | #10161: 제품 호출 0인 recovery hold·snapshot 봉인 함수 삭제에 따른 전용 시험
