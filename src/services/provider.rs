@@ -219,8 +219,6 @@ impl CancelToken {
             Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
         };
-        // PID dispatch shares this lock. Preserve a newer registration even when its PID
-        // number matches a delayed owner's already-reaped child.
         let status = child.try_wait()?;
         if status.is_some()
             && self.child_pid_generation.load(Ordering::Relaxed) == generation
