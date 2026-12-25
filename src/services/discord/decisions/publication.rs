@@ -11,7 +11,7 @@ use crate::db::decisions::discussion;
 use crate::db::decisions::requests::{self, Lifecycle, PublicationOutcome, RequestRow};
 use crate::services::discord::{DiscordBotSettings, Error, SharedData, decision_forums};
 
-pub(super) const BUTTON: &str = "decision:";
+pub(crate) const BUTTON: &str = "decision:";
 const FORUM_NAME: &str = "decision";
 
 #[derive(Clone, Copy)]

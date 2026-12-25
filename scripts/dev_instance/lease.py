@@ -1,4 +1,4 @@
-"""Close-only kernel leases: one fixed file per instance pool and one per test bot set, shared across hosts."""
+"""Close-only kernel leases: one fixed file per channel seat and one per bot and channel set, shared across hosts."""
 
 import errno
 import fcntl
@@ -22,6 +22,8 @@ HOST_ENV = "AGENTDESK_TEST_LEASE_HOST"
 HOST_FILE = ".lease-host"
 SHARED_POOL = "~/.adk/dev/instances"
 HOLDER_READY_S = 20
+SECOND_SEAT_FREE_BYTES = 8 << 30
+MEMORY_INFO = Path("/proc/meminfo")
 HOLDER = """
 import fcntl, os, select, sys
 pool = os.path.expanduser(sys.argv[1])
@@ -32,13 +34,26 @@ try:
 except BlockingIOError:
     os.write(1, b"BUSY\\n")
     sys.exit()
+start = os.open(os.path.join(pool, sys.argv[3]), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+fcntl.flock(start, fcntl.LOCK_EX)
 os.write(1, b"HELD\\n")
 while True:
-    if not select.select([0], [], [], 15)[0]:
+    if not select.select([0], [], [], 5 if start else 15)[0]:
         os.write(1, b".")
+        start = start and os.close(start)
     elif not os.read(0, 1):
         break
 """
+
+
+def seat_key(channels):
+    return "" if sys.platform == "darwin" else hashlib.sha256(",".join(sorted(channels)).encode()).hexdigest()[:16]
+
+
+def seat_file(name, channels):
+    stem, kind = name.rsplit(".", 1)
+    key = seat_key(channels)
+    return f"{stem}.seat-{key}.{kind}" if key else name
 
 
 class LeaseBusy(InstanceError):
@@ -53,8 +68,8 @@ def _private_file(metadata):
 
 
 class LeaseHandle:
-    def __init__(self, root, instance_id, parent_fd, fd):
-        self.root, self.instance_id = root, instance_id
+    def __init__(self, root, instance_id, name, parent_fd, fd):
+        self.root, self.instance_id, self.name = root, instance_id, name
         self.parent_fd, self.fd = parent_fd, fd
         self.parent_identity = os.fstat(parent_fd)
         self.identity = os.fstat(fd)
@@ -71,7 +86,7 @@ class LeaseHandle:
             raise InstanceError("lease is closed")
         parent = os.stat(self.root.parent, follow_symlinks=False)
         descriptor = os.fstat(self.fd)
-        leaf = os.stat(LEASE_NAME, dir_fd=self.parent_fd, follow_symlinks=False)
+        leaf = os.stat(self.name, dir_fd=self.parent_fd, follow_symlinks=False)
         if (not stat.S_ISDIR(parent.st_mode) or stat.S_IMODE(parent.st_mode) != 0o700
                 or parent.st_uid != os.geteuid()
                 or (parent.st_dev, parent.st_ino) != (self.parent_identity.st_dev, self.parent_identity.st_ino)
@@ -125,8 +140,8 @@ class LeaseHandle:
         self.close()
 
 
-def open_candidate(root, instance_id):
-    root = Path(root)
+def open_candidate(root, instance_id, channels):
+    root, name = Path(root), seat_file(LEASE_NAME, channels)
     if root != instance_root(root.parent, instance_id):
         raise InstanceError("lease instance root mismatch")
     parent_fd = _open_dir(root.parent)
@@ -135,11 +150,11 @@ def open_candidate(root, instance_id):
         parent = os.fstat(parent_fd)
         if stat.S_IMODE(parent.st_mode) != 0o700 or parent.st_uid != os.geteuid():
             raise InstanceError("instance pool must be private")
-        fd = os.open(LEASE_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+        fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
                      0o600, dir_fd=parent_fd)
         if fd < 3 or not _private_file(os.fstat(fd)):
             raise InstanceError("invalid fixed lease file")
-        handle = LeaseHandle(root, instance_id, parent_fd, fd)
+        handle = LeaseHandle(root, instance_id, name, parent_fd, fd)
         handle._verify_path()
         return handle
     except BaseException:
@@ -149,13 +164,28 @@ def open_candidate(root, instance_id):
         raise
 
 
-def acquire(root, instance_id):
-    handle = open_candidate(root, instance_id)
+def acquire(root, instance_id, channels):
+    handle = open_candidate(root, instance_id, channels)
     try:
         return handle.lock()
     except BaseException:
         handle.close()
         raise
+
+
+def admit_memory(owner):
+    if not sys.platform.startswith("linux"):
+        return
+    available = re.search(r"^MemAvailable:\s+(\d+) kB$", MEMORY_INFO.read_text(), re.M)
+    if available and int(available[1]) << 10 > SECOND_SEAT_FREE_BYTES:
+        return
+    for path in owner.root.parent.glob(".gateway.seat-*.lease"):
+        if path.name != owner.name:
+            with open(path, "rb") as other:
+                try:
+                    fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise LeaseBusy(errno.ENOMEM) from None
 
 
 def lease_host(pool, ambient):
@@ -198,15 +228,16 @@ class BotLease:
         self.close()
 
 
-def acquire_bots(pool, bots, ambient):
-    digest = hashlib.sha256(json.dumps(bots, sort_keys=True).encode()).hexdigest()[:16]
-    name, host = f".gateway.{digest}.lease", lease_host(pool, ambient)
+def acquire_bots(pool, bots, channels, ambient):
+    digest = lambda value: hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:16]
+    names = f".gateway.{digest([bots, sorted(channels)])}.lease", f".gateway.{digest(bots)}.start"
+    host = lease_host(pool, ambient)
     if host is None:
-        command = [sys.executable, "-I", "-c", HOLDER, str(pool), name]
+        command = [sys.executable, "-I", "-c", HOLDER, str(pool), *names]
     else:
         command = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ControlPath=none",
                    "-o", "ServerAliveInterval=15", host,
-                   shlex.join(["python3", "-I", "-c", HOLDER, SHARED_POOL, name])]
+                   shlex.join(["python3", "-I", "-c", HOLDER, SHARED_POOL, *names])]
     link, remote = socket.socketpair()
     with remote:
         try:

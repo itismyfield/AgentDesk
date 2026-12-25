@@ -49,6 +49,16 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
         return Ok(true);
     }
     tracing::info!(channel_id = %ctx.channel_id(), provider = ctx.data().provider.as_str(), command = %ctx.command().name, "CMD-GUARD: rejecting slash command");
+    let binding = match &route {
+        Route::Rejected(channel) => channel.binding,
+        _ => {
+            session_runtime::interaction_binding(ctx.channel_id(), app.interaction.channel.as_ref())
+                .unwrap_or(ctx.channel_id())
+        }
+    };
+    if !settings::bot_settings_allow_channel(&*ctx.data().shared.settings.read().await, binding) {
+        return Ok(false);
+    }
     match app.interaction_type {
         poise::CommandInteractionType::Autocomplete => {
             app.interaction

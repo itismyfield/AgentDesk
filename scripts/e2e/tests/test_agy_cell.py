@@ -745,7 +745,7 @@ class AgyRotation(CellFixture):
         pool, uuid = self.root / "instances", "00000000-0000-4000-8000-000000000001"
         pool.mkdir(mode=0o700)
         write_json(config["state_dir"] / "instance.json", {"instance_id": uuid})
-        with pool_lease.acquire(pool / uuid, uuid):
+        with pool_lease.acquire(pool / uuid, uuid, [CHANNEL]):
             self.assertFalse(instance.pool_idle(config, pool))
         self.assertTrue(instance.pool_idle(config, pool))
 
