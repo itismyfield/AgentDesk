@@ -413,6 +413,34 @@ fn exercise_owner_receipt(instance: &'static TestInstance) {
         read_json(&instance.root.join("runtime/herdr-owner.json")).unwrap(),
         value
     );
+    drop(guard);
+    let mut first = begin_herdr_create(&endpoint, &witness, &label, &instance.root)
+        .unwrap()
+        .unwrap();
+    std::thread::scope(|scope| {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (endpoint, witness, label) = (&endpoint, &witness, &label);
+        let waiter = scope.spawn(move || {
+            entered_tx.send(()).unwrap();
+            let mut second = begin_herdr_create(endpoint, witness, label, &instance.root)
+                .unwrap()
+                .unwrap();
+            second.record_created("w4", "w4:p1").unwrap();
+            done_tx.send(()).unwrap();
+        });
+        entered_rx.recv().unwrap();
+        assert_eq!(
+            done_rx.recv_timeout(std::time::Duration::from_millis(100)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        first.record_created("w3", "w3:p1").unwrap();
+        drop(first);
+        waiter.join().unwrap();
+        done_rx.try_recv().unwrap();
+    });
+    let receipt = owned_herdr(socket).unwrap().unwrap();
+    assert!(receipt.contains_pane("w3:p1") && receipt.contains_pane("w4:p1"));
 }
 
 #[test]
