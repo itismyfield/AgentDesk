@@ -1,5 +1,7 @@
 use std::cell::RefCell;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
 use sqlx::PgPool;
@@ -164,6 +166,7 @@ struct Place<'a> {
     kind: HostKind,
     endpoint: &'a HerdrLaunchEndpoint,
     runtime: Handle,
+    used: Arc<AtomicBool>,
 }
 
 enum Made {
@@ -185,6 +188,7 @@ impl<'a> Place<'a> {
             kind,
             endpoint,
             runtime: Handle::try_current().map_err(|error| error.to_string())?,
+            used: Arc::default(),
         })
     }
 
@@ -228,7 +232,10 @@ impl<'a> Place<'a> {
                 "only {} can tell what the last launch left",
                 launch.as_ref().map_or(HERDR_HOST, |launch| &launch.host)
             )),
-            _ => Ok(Some(record)),
+            _ => {
+                self.used.store(true, Ordering::Relaxed);
+                Ok(Some(record))
+            }
         }
     }
 
@@ -308,7 +315,10 @@ impl<'a> Place<'a> {
             labels: &labels,
         };
         let made = match reserved.checked.begin_effect() {
-            Ok(_permit) => make(host, &spec),
+            Ok(_permit) => {
+                self.used.store(true, Ordering::Relaxed);
+                make(host, &spec)
+            }
             Err(why) => Made::Nothing(why),
         };
         let unclear = |detail: String| {
@@ -433,9 +443,9 @@ impl<'a> Place<'a> {
             return;
         }
         let committed = match state {
-            HostedState::Retired => false,
+            HostedState::Retired if self.used.load(Ordering::Relaxed) => false,
             HostedState::Bound if self.holds(record) && self.carried(record) => true,
-            HostedState::Bound | HostedState::Pending => return,
+            _ => return,
         };
         let saved = committed.then_some(self.kind.as_str());
         let ended = end_terminal_move(self.pool, self.channel, saved);
