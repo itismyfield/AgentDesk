@@ -99,18 +99,23 @@ pub(in crate::services::discord) fn for_model(
                 "",
             );
             match home {
-                Ok(home) => codex(
+                Ok(home) => listed(
                     super::super::model_catalog::effort::codex_supported_efforts(
                         model,
                         home.as_deref(),
                     ),
                 ),
-                Err(_) => codex(Err(
+                Err(_) => listed(Err(
                     "Codex 실행 계정을 확정하지 못해 effort 지원을 확인하지 못했습니다.".into(),
                 )),
             }
         }
-        _ => refused("/effort는 Claude와 Codex TUI 채널에서만 지원합니다.".into()),
+        ProviderKind::Antigravity => listed(
+            super::super::model_catalog::effort::agy_supported_efforts(model, channel.get()),
+        ),
+        ProviderKind::Unsupported(_) => {
+            refused("/effort를 지원하지 않는 provider 채널입니다.".into())
+        }
     }
 }
 
@@ -122,7 +127,7 @@ fn claude(ultra: impl Fn() -> Result<bool, String> + Send + 'static) -> Capabili
     }
 }
 
-fn codex(efforts: Result<Vec<String>, String>) -> Capability {
+fn listed(efforts: Result<Vec<String>, String>) -> Capability {
     match efforts {
         Ok(levels) => Capability {
             levels,
