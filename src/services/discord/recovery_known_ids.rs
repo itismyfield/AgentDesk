@@ -16,9 +16,7 @@
 use poise::serenity_prelude as serenity;
 use serenity::MessageId;
 
-use crate::services::turn_orchestrator::{
-    ChannelMailboxSnapshot, PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER,
-};
+use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 
 /// Which of the three sources answered for a known id.
 ///
@@ -73,36 +71,15 @@ pub fn queued_message_ids(snapshot: &ChannelMailboxSnapshot) -> std::collections
 /// True when the mailbox still holds a LIVE dequeue→claim reservation, i.e. a
 /// message that has already left `intervention_queue` but has not yet been
 /// stamped onto `active_user_message_id` by `try_start_turn`.
-///
-/// #5191: tracks the orphan predicate in `dispatch_reservation.rs` — a
-/// reservation counts as live while its lease is still held OR it is younger
-/// than [`PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER`]. An abandoned (orphaned)
-/// reservation deliberately reads as NOT live so a leaked marker can never
-/// suppress recovery of a genuinely unanswered message.
-///
-/// Two deliberate divergences from `pending_dispatch_lease_is_orphaned`, both
-/// resolving toward RECOVERY (a false `Recover` costs a duplicate; a false
-/// suppression costs a lost message, so the asymmetry is intentional):
-///
-/// - the canonical predicate also requires `cancel_token.is_none()`. Omitted
-///   here because a live `cancel_token` implies `active_user_message_id` is
-///   set, and [`recovery_known_arms_and_ids`] already covers that id.
-/// - a reservation with no `since` timestamp reads as NOT live here, while the
-///   canonical predicate treats a missing timestamp as age 0. The setter always
-///   writes both, so this only fires on a state we believe unreachable.
-///
-/// Returns the primary id AND every id the reserved head absorbed by merging,
-/// mirroring the union [`queued_message_ids`] applies while the entry is still
-/// queued.
 fn live_pending_dispatch_message_ids(snapshot: &ChannelMailboxSnapshot) -> Vec<MessageId> {
     let Some(reserved_id) = snapshot.pending_user_dispatch else {
         return Vec::new();
     };
-    let Some(reserved_at) = snapshot.pending_user_dispatch_since else {
+    let Some(orphaned_at) = snapshot.pending_user_dispatch_orphaned_at else {
         return Vec::new();
     };
     let live = snapshot.pending_user_dispatch_lease_held_by_caller
-        || reserved_at.elapsed() < PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER;
+        || std::time::Instant::now() < orphaned_at;
     if !live {
         return Vec::new();
     }
@@ -165,7 +142,8 @@ pub fn recovery_known_arms_and_ids(
 
 #[cfg(test)]
 mod recovery_known_message_ids_tests {
-    use std::time::{Duration, Instant};
+    use crate::services::turn_orchestrator::PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER;
+    use std::time::Instant;
 
     use super::*;
 
@@ -192,22 +170,26 @@ mod recovery_known_message_ids_tests {
         }
     }
 
+    fn live_until() -> Instant {
+        Instant::now() + PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER
+    }
+
     fn snapshot_with_reservation(
-        since: Option<Instant>,
+        orphaned_at: Option<Instant>,
         lease_held: bool,
     ) -> ChannelMailboxSnapshot {
-        snapshot_with_reservation_sources(since, lease_held, Vec::new())
+        snapshot_with_reservation_sources(orphaned_at, lease_held, Vec::new())
     }
 
     fn snapshot_with_reservation_sources(
-        since: Option<Instant>,
+        orphaned_at: Option<Instant>,
         lease_held: bool,
         source_ids: Vec<MessageId>,
     ) -> ChannelMailboxSnapshot {
         ChannelMailboxSnapshot {
             pending_user_dispatch: Some(MessageId::new(RESERVED)),
             pending_user_dispatch_source_ids: source_ids,
-            pending_user_dispatch_since: since,
+            pending_user_dispatch_orphaned_at: orphaned_at,
             pending_user_dispatch_lease_held_by_caller: lease_held,
             ..ChannelMailboxSnapshot::default()
         }
@@ -218,16 +200,13 @@ mod recovery_known_message_ids_tests {
     /// scan recovers it a second time and one user message runs two turns.
     #[test]
     fn live_dequeue_to_claim_reservation_is_known() {
-        let snapshot = snapshot_with_reservation(Some(Instant::now()), false);
+        let snapshot = snapshot_with_reservation(Some(live_until()), false);
         assert!(recovery_known_message_ids(&snapshot).contains(&RESERVED));
     }
 
     #[test]
     fn held_lease_keeps_reservation_known_past_the_orphan_window() {
-        let since = Instant::now()
-            .checked_sub(PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER * 3)
-            .expect("instant in range");
-        let snapshot = snapshot_with_reservation(Some(since), true);
+        let snapshot = snapshot_with_reservation(Some(Instant::now()), true);
         assert!(recovery_known_message_ids(&snapshot).contains(&RESERVED));
     }
 
@@ -235,10 +214,7 @@ mod recovery_known_message_ids_tests {
     /// falls back to `Recover` so a genuinely unanswered message is never lost.
     #[test]
     fn orphaned_reservation_does_not_suppress_recovery() {
-        let since = Instant::now()
-            .checked_sub(PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER + Duration::from_secs(1))
-            .expect("instant in range");
-        let snapshot = snapshot_with_reservation(Some(since), false);
+        let snapshot = snapshot_with_reservation(Some(Instant::now()), false);
         assert!(!recovery_known_message_ids(&snapshot).contains(&RESERVED));
     }
 
@@ -255,7 +231,7 @@ mod recovery_known_message_ids_tests {
     #[test]
     fn live_reservation_covers_merged_source_ids_not_just_the_primary() {
         let snapshot = snapshot_with_reservation_sources(
-            Some(Instant::now()),
+            Some(live_until()),
             false,
             vec![MessageId::new(MERGED_SOURCE), MessageId::new(RESERVED)],
         );
@@ -278,7 +254,7 @@ mod recovery_known_message_ids_tests {
             intervention_queue: vec![queued_intervention(QUEUED)],
             active_user_message_id: Some(MessageId::new(ACTIVE)),
             pending_user_dispatch: Some(MessageId::new(RESERVED)),
-            pending_user_dispatch_since: Some(Instant::now()),
+            pending_user_dispatch_orphaned_at: Some(live_until()),
             ..ChannelMailboxSnapshot::default()
         };
         let arms = recovery_known_id_arms(&snapshot);
@@ -330,11 +306,8 @@ mod recovery_known_message_ids_tests {
     /// must not suppress them either.
     #[test]
     fn orphaned_reservation_does_not_suppress_merged_source_ids() {
-        let since = Instant::now()
-            .checked_sub(PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER + Duration::from_secs(1))
-            .expect("instant in range");
         let snapshot = snapshot_with_reservation_sources(
-            since.into(),
+            Some(Instant::now()),
             false,
             vec![MessageId::new(MERGED_SOURCE)],
         );

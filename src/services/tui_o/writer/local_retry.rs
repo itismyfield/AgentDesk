@@ -19,6 +19,7 @@ pub const LOCAL_RETRY_DELAY: Duration = Duration::from_secs(30);
 pub struct Pending {
     pub root_serial: u64,
     pub piece: PieceWork,
+    pub mark: LocalRetryMark,
     pub due: DateTime<Utc>,
 }
 
@@ -29,7 +30,7 @@ pub fn pending(ledger: &LedgerState) -> Option<Pending> {
 }
 
 fn pending_at(ledger: &LedgerState, serial: u64) -> Option<Pending> {
-    let (root, due) = ledger.retry_root(serial, LOCAL_RETRY_DELAY)?;
+    let (root, mark, due) = ledger.retry_root(serial, LOCAL_RETRY_DELAY)?;
     Some(Pending {
         root_serial: serial,
         piece: PieceWork {
@@ -41,6 +42,7 @@ fn pending_at(ledger: &LedgerState, serial: u64) -> Option<Pending> {
             notice_origin: root.notice_origin.clone(),
             reply: ledger.reply_to(serial).map(ReplyRef::Fixed),
         },
+        mark,
         due,
     })
 }
@@ -110,14 +112,12 @@ pub(super) fn may_prepare(
     mark: Option<&LocalRetryMark>,
 ) -> bool {
     let check = |root: Option<&Pending>| match (mark, root) {
-        (Some(LocalRetryMark::Attempt { root_serial }), Some(candidate)) => {
-            *root_serial == candidate.root_serial && candidate.piece == *piece
-        }
+        (Some(mark), Some(candidate)) => *mark == candidate.mark && candidate.piece == *piece,
         (Some(LocalRetryMark::Attempt { .. }), None) | (_, Some(_)) => false,
         (_, None) => true,
     };
     if notice_selection::is_notice(piece) {
-        return check(notice_selection::for_notice(store.ledger(), piece, mark).as_ref());
+        return check(notice_selection::for_notice(store.ledger(), piece).as_ref());
     }
     with_selection(store, cycle, |selection, ledger| {
         check(selection.body(ledger))
@@ -142,7 +142,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         ledger
             .budget_roots(0)
             .filter_map(|serial| ledger.retry_root(serial, LOCAL_RETRY_DELAY))
-            .any(|(root, _)| root.unit_key.card_last_member().is_some())
+            .any(|(root, _, _)| root.unit_key.card_last_member().is_some())
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -206,10 +206,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 }
                 return Step::LeaseBusy;
             }
-            let mark = LocalRetryMark::Attempt {
-                root_serial: root.root_serial,
-            };
-            let step = self.send_piece(&root.piece, Some(mark), None, None).await;
+            let step = self
+                .send_piece(&root.piece, Some(root.mark), None, None)
+                .await;
             if notice && matches!(step, Step::Withheld | Step::LeaseBusy) {
                 continue;
             }

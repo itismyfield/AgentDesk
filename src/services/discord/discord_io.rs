@@ -68,41 +68,33 @@ pub async fn check_owner(user_id: UserId, shared: &Arc<SharedData>) -> bool {
 
 /// Rate limit helper — ensures minimum 1s gap between API calls per channel
 pub async fn rate_limit_wait(shared: &SharedData, channel_id: ChannelId) {
-    let min_gap = tokio::time::Duration::from_millis(1000);
-    let sleep_until = {
-        let now = tokio::time::Instant::now();
-        let default_ts = now - tokio::time::Duration::from_secs(10);
-        let last_ts = shared
-            .api_timestamps
-            .get(&channel_id)
-            .map(|r| *r.value())
-            .unwrap_or(default_ts);
-        let earliest_next = last_ts + min_gap;
-        let target = if earliest_next > now {
-            earliest_next
-        } else {
-            now
-        };
-        shared.api_timestamps.insert(channel_id, target);
-
-        // Amortize sweep cost by running every ~256 calls; remove any
-        // entry whose target is more than 10 minutes in the past
-        // (effectively idle channels we will not rate-limit again any
-        // time soon — when they do reappear `insert` re-creates them).
-        {
-            static GC_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let count = GC_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if count % 256 == 0 {
-                let gc_cutoff = now - tokio::time::Duration::from_secs(600);
-                shared
-                    .api_timestamps
-                    .retain(|_, last_target| *last_target > gc_cutoff);
-            }
-        }
-
-        target
-    };
+    static GC_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = tokio::time::Instant::now();
+    let sleep_until = reserve_api_slot(&shared.api_timestamps, channel_id, now);
+    if GC_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 256 == 0 {
+        forget_idle_api_slots(&shared.api_timestamps, now);
+    }
     tokio::time::sleep_until(sleep_until).await;
+}
+
+type ApiSlots = dashmap::DashMap<ChannelId, tokio::time::Instant>;
+
+fn reserve_api_slot(
+    slots: &ApiSlots,
+    channel_id: ChannelId,
+    now: tokio::time::Instant,
+) -> tokio::time::Instant {
+    let min_gap = tokio::time::Duration::from_secs(1);
+    let target = slots
+        .get(&channel_id)
+        .map_or(now, |last| (*last + min_gap).max(now));
+    slots.insert(channel_id, target);
+    target
+}
+
+fn forget_idle_api_slots(slots: &ApiSlots, now: tokio::time::Instant) {
+    let idle_after = tokio::time::Duration::from_secs(600);
+    slots.retain(|_, last| now.saturating_duration_since(*last) < idle_after);
 }
 
 /// Send a file to a Discord channel (called from CLI --discord-sendfile)
@@ -242,6 +234,34 @@ mod tests {
             case.allow_all_users,
             case.user_listed
         )
+    }
+
+    fn oldest_instant() -> tokio::time::Instant {
+        let mut oldest = tokio::time::Instant::now();
+        let mut step = std::time::Duration::MAX;
+        while !step.is_zero() {
+            match oldest.checked_sub(step) {
+                Some(earlier) => oldest = earlier,
+                None => step /= 2,
+            }
+        }
+        oldest
+    }
+
+    #[test]
+    fn api_slots_are_reserved_and_forgotten_right_after_host_boot() {
+        let second = std::time::Duration::from_secs(1);
+        let boot = oldest_instant();
+        assert!(boot.checked_sub(second).is_none());
+        let slots = ApiSlots::new();
+        let (busy, idle) = (ChannelId::new(6_082_001), ChannelId::new(6_082_002));
+        assert_eq!(reserve_api_slot(&slots, busy, boot), boot);
+        assert_eq!(reserve_api_slot(&slots, busy, boot), boot + second);
+        assert_eq!(reserve_api_slot(&slots, idle, boot), boot);
+        forget_idle_api_slots(&slots, boot);
+        assert_eq!(slots.len(), 2);
+        forget_idle_api_slots(&slots, boot + second * 600);
+        assert!(slots.contains_key(&busy) && !slots.contains_key(&idle));
     }
 
     #[test]

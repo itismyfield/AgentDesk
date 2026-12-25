@@ -581,7 +581,10 @@ async fn resume_inner(
                         let next = pin.clone();
                         tokio::task::spawn_blocking(move || {
                             verify_resume_target(&next)?;
-                            check_age(&next, false).map(drop)
+                            check_age(&next, false)?;
+                            std::fs::File::open(&next.source.path)
+                                .and_then(|file| file.set_modified(std::time::SystemTime::now()))
+                                .map_err(|error| HostedResumeError::Filesystem(error.to_string()))
                         })
                         .await
                         .map_err(|error| HostedResumeError::Filesystem(error.to_string()))??;
