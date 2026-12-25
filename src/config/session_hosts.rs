@@ -65,7 +65,7 @@ pub fn configure_onboarding_core(config: &mut Config, provider: &str) -> Option<
     {
         return Some(());
     }
-    let assigned = configured_assignments(&config.session_hosts).ok()?;
+    let assigned = configured_assignments(&normalized(config).ok()?.session_hosts).ok()?;
     if assigned.default.is_some() {
         return Some(());
     }
