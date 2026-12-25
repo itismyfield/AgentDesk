@@ -1,6 +1,7 @@
 //! Reader counting after a later execution in the same pane replaced the source's writer.
 
 use super::*;
+use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::writer::ReaderConfig;
 
 /// Hops through `ids`, gives each event the pane and execution nonce `run` names for its seq,
@@ -151,6 +152,64 @@ fn codex_ended_execution_pending_leaves_only_current_reader_counted() {
 #[test]
 fn codex_same_execution_pending_keeps_both_readers_counted() {
     assert_eq!(codex_count_after_pending("current"), 2);
+}
+
+#[test]
+fn codex_channel_reset_five_times_counts_one_reader_on_every_restart() {
+    for parent in [None, Some((812810, RuntimeHandoffKind::CodexTui))] {
+        codex_reset_five_times(parent);
+    }
+}
+
+fn codex_reset_five_times(parent: Option<(u64, RuntimeHandoffKind)>) {
+    let (harness, ids, bindings) = fixture_for_parent(6, parent);
+    for (seq, pair) in (2..).zip(ids.windows(2)) {
+        bindings.commit(hop(seq, &pair[0], &pair[1]));
+    }
+    for event in bindings.events.lock().unwrap().iter_mut() {
+        event.provider = ShadowProvider::Codex;
+        event.execution_nonce = format!("execution-{}", event.seq);
+    }
+    for source in &ids {
+        append(&source.path, &body(&source.session_id, "captured"));
+    }
+    {
+        let (mut sources, mut writer, mut deriver, mut owed) =
+            resume_codex(&harness, bindings.clone());
+        for _ in &ids {
+            sources
+                .capture(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
+        }
+        let mut unproven = writer.store().rotation().unwrap();
+        for next in unproven.successors.values_mut() {
+            next.replaced_by = None;
+        }
+        writer.store().write_rotation(&unproven).unwrap();
+    }
+    assert_restart_counts(&harness, bindings, ShadowProvider::Codex);
+}
+
+#[test]
+fn claude_channel_reset_five_times_counts_one_reader_on_every_restart() {
+    for parent in [None, Some((812810, RuntimeHandoffKind::ClaudeTui))] {
+        let (harness, ids, bindings) = fixture_for_parent(6, parent);
+        executions(&harness, &bindings, &ids, |seq| {
+            ("claude", format!("execution-{seq}"))
+        });
+        assert_restart_counts(&harness, bindings, ShadowProvider::Claude);
+    }
+}
+
+fn assert_restart_counts(harness: &Harness, bindings: Arc<FakeBindings>, provider: ShadowProvider) {
+    for restart in 1..=3 {
+        let (_, (_, health, counts), _) = restarted_as(harness, bindings.clone(), provider, None);
+        let counts = counts.lock().unwrap();
+        assert!(!counts.is_empty(), "restart {restart}");
+        assert!(counts.iter().all(|count| *count == 1), "{counts:?}");
+        let alarm = format!("tui_o:too_many_readers:{CHANNEL}");
+        assert!(!active(&health).contains(&alarm), "restart {restart}");
+    }
 }
 
 #[test]

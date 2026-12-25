@@ -86,6 +86,32 @@ fn named_before(
     })
 }
 
+pub(crate) fn pending_hook(
+    channel: u64,
+    tmux: &str,
+    nonce: &str,
+) -> io::Result<Option<(String, HookSignal)>> {
+    let latest = latest_logged_read(channel, tmux)?.filter(|event| {
+        event.provider == "codex" && event.execution_nonce.as_deref() == Some(nonce)
+    });
+    Ok(latest.and_then(|event| match event.new {
+        BindingTarget::Pending {
+            payload_session_id,
+            payload_transcript_path,
+        } => Some((
+            payload_session_id,
+            HookSignal {
+                event: event.evidence.hook_event.unwrap_or_default(),
+                source: None,
+                transcript_path: payload_transcript_path,
+                received_at: event.evidence.received_at,
+                published_at: None,
+            },
+        )),
+        _ => None,
+    }))
+}
+
 pub(crate) fn superseded(context: &BindingContext, session: &str) -> io::Result<bool> {
     let events = history(
         context.channel_id.unwrap_or_default(),

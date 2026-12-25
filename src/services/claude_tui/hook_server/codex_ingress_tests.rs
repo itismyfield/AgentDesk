@@ -261,6 +261,23 @@ fn codex_clear_fixture_binds_the_verified_rollout_and_preserves_repeat_cursor() 
 }
 
 #[test]
+fn tmux_clear_binds_a_late_rollout_without_another_hook() {
+    let h = Harness::new();
+    assert_eq!(h.hook().0, 202);
+    let pending = h.events().pop().unwrap();
+    assert!(matches!(pending.new, BindingTarget::Pending { .. }));
+    write(&h.path, &h.header);
+    dedupe::resolve_pending_codex_sources();
+    assert_eq!(
+        h.binding().session_id.as_deref(),
+        h.payload["session_id"].as_str()
+    );
+    assert!(matches!(h.events().pop().unwrap().new,
+        BindingTarget::Resolved { pending_seq, source }
+        if pending_seq == pending.seq && source.path == h.path));
+}
+
+#[test]
 fn codex_retryable_claims_are_durable_pending_even_when_a_file_exists() {
     let h = Harness::new();
     let original = h.binding();
