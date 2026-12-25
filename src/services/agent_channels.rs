@@ -1,5 +1,3 @@
-//! Live provider selection after channel bindings have been loaded.
-
 #[path = "session_evidence.rs"]
 pub mod session_evidence;
 
