@@ -3246,6 +3246,25 @@ pub(in crate::services::discord) async fn steered_pair(
     target: Value,
     answered: &str,
 ) {
+    steered_group(
+        shared,
+        root,
+        channel,
+        target,
+        answered,
+        &["earlier", "later"],
+    )
+    .await;
+}
+
+pub(in crate::services::discord) async fn steered_group(
+    shared: &Arc<SharedData>,
+    root: &Path,
+    channel: u64,
+    target: Value,
+    answered: &str,
+    bodies: &[&str],
+) {
     let codex = shared.provider == ProviderKind::Codex;
     let path = root.join("runtime/steered.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -3269,7 +3288,8 @@ pub(in crate::services::discord) async fn steered_pair(
         binding_watermark: None,
     };
     let mut joins = vec![];
-    for (n, body) in [(2, "earlier"), (3, "later")] {
+    for (offset, &body) in bodies.iter().enumerate() {
+        let n = offset as u64 + 2;
         let (id, key) = reserve_receipt(shared, channel, channel + n, &source, body, false).await;
         r3_keyed(shared, channel, &id, &key).await;
         busy_rows(&mut file, codex, if body == answered { 2 } else { 3 }, body);
@@ -3494,6 +3514,68 @@ async fn switch_after_the_turn_ended(codex: bool, end: &str, received: bool) {
     db.drop().await;
 }
 
+#[derive(Default)]
+struct ReturnedMarkerGate {
+    armed: std::sync::atomic::AtomicBool,
+    first: std::sync::atomic::AtomicU64,
+    entered: tokio::sync::Notify,
+    other: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    calls: std::sync::Mutex<Vec<(u64, axum::http::Method, String)>>,
+}
+
+async fn gate_returned_markers(
+    shared: &SharedData,
+    channel: u64,
+) -> (Arc<ReturnedMarkerGate>, tokio::task::JoinHandle<()>) {
+    use axum::http::{Method, StatusCode, Uri};
+    let gate = Arc::new(ReturnedMarkerGate::default());
+    let observed = gate.clone();
+    let app = axum::Router::new().fallback(move |method: Method, uri: Uri| {
+        let observed = observed.clone();
+        async move {
+            if observed.armed.load(Ordering::SeqCst)
+                && let Some((message, reaction)) =
+                    [channel + 3, channel + 4].into_iter().find_map(|message| {
+                        let (_, rest) = uri
+                            .path()
+                            .split_once(&format!("/messages/{message}/reactions/"))?;
+                        Some((message, rest.split('/').next()?.to_ascii_uppercase()))
+                    })
+            {
+                observed
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .push((message, method.clone(), reaction.clone()));
+                if method == Method::DELETE && reaction == "%E2%8F%B3" {
+                    if observed
+                        .first
+                        .compare_exchange(0, message, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        observed.entered.notify_one();
+                        observed.release.notified().await;
+                    } else if observed.first.load(Ordering::SeqCst) != message {
+                        observed.other.notify_one();
+                    }
+                }
+            }
+            StatusCode::NO_CONTENT
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    shared.turn_view_reconciler.use_test_reaction_http(Arc::new(
+        poise::serenity_prelude::HttpBuilder::new("marker-fixture")
+            .proxy(proxy)
+            .ratelimiter_disabled(true)
+            .build(),
+    ));
+    (gate, server)
+}
+
 async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
     use super::native_redesign_red::r3_reserve_at;
     use crate::services::discord::queue_io::input_owner::restart_seed::{
@@ -3523,9 +3605,14 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
     } else {
         codex_primary(&pool, &root, channel).await
     };
-    shared
-        .turn_view_reconciler
-        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    let marker_gate = if !codex && !crash && !torn {
+        Some(gate_returned_markers(&shared, channel).await)
+    } else {
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+        None
+    };
     let _active = b2b_active(&f, &shared).await;
     let mut source = f.ticket.source.clone().unwrap();
     if codex {
@@ -3613,8 +3700,50 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
             .await
             .unwrap();
     }
-    for _ in 0..2 {
-        settle_restart(&shared, cid, nonce, &reply).await.unwrap();
+    for pass in 0..2 {
+        let settled = settle_restart(&shared, cid, nonce, &reply);
+        if pass == 0
+            && let Some((gate, _)) = &marker_gate
+        {
+            gate.armed.store(true, Ordering::SeqCst);
+            let release = async {
+                adk_test_support::test_support::wait::await_within(
+                    gate.entered.notified(),
+                    WAIT_CAP,
+                )
+                .await;
+                let overlap = tokio::time::timeout(WAIT_CAP, gate.other.notified()).await;
+                gate.release.notify_one();
+                overlap
+            };
+            let (result, overlap) = tokio::join!(settled, release);
+            gate.armed.store(false, Ordering::SeqCst);
+            result.unwrap();
+            assert!(
+                overlap.is_ok(),
+                "the other hourglass deletion must enter before releasing the blocked reply"
+            );
+            use axum::http::Method;
+            let calls = gate.calls.lock().unwrap();
+            for message in [channel + 3, channel + 4] {
+                let ops: Vec<_> = calls
+                    .iter()
+                    .filter(|(id, _, _)| *id == message)
+                    .map(|(_, method, reaction)| (method.clone(), reaction.as_str()))
+                    .collect();
+                assert_eq!(
+                    ops,
+                    [
+                        (Method::DELETE, "%E2%8F%B3"),
+                        (Method::DELETE, "%E2%9E%95"),
+                        (Method::DELETE, "%F0%9F%94%84"),
+                        (Method::PUT, "%F0%9F%93%AC"),
+                    ]
+                );
+            }
+        } else {
+            settled.await.unwrap();
+        }
     }
     let (expected_queue, expected_notices) = if torn {
         (
@@ -3656,6 +3785,9 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
             .await
             .unwrap()
     );
+    if let Some((_, server)) = marker_gate {
+        server.abort();
+    }
     set_process_generation_for_tests(None);
     pool.close().await;
     db.drop().await;
