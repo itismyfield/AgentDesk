@@ -584,6 +584,13 @@ fn action(surface: &Surface, node: &Value) -> Result<Value, SurfaceError> {
             }
             context.insert(key.clone(), surface.resolve(value)?.clone());
         }
+    } else if surface.publication
+        && surface
+            .nodes
+            .iter()
+            .any(|node| matches!(node["component"].as_str(), Some("ChoicePicker" | "Select")))
+    {
+        context = surface.model.as_object().cloned().unwrap_or_default();
     }
     let mut action = json!({"surfaceId": surface.id, "sourceComponentId": node["id"], "name": text(&event["name"])?, "context": context});
     if let Some(message) = event.get("userMessage") {
