@@ -50,6 +50,8 @@ async fn an_item_moves_from_making_to_verifying_on_its_own_pg() {
         (&lane[0]["mode"], &given["model"], &given["effort"]),
         (&json!("run"), &json!("claude-opus-5-6"), &json!("max"))
     );
+    let env = lane[0]["env"].as_array().unwrap();
+    assert!(env.contains(&json!("USER")) && env.contains(&json!("LOGNAME")));
     let inherited = lane[0]["env"].as_array().unwrap().iter();
     let mut ours = inherited.filter(|name| name.as_str().unwrap().starts_with("AGENTDESK"));
     assert_eq!(ours.next(), None);
@@ -1116,5 +1118,307 @@ async fn items_landed_together_send_back_only_the_one_that_fails_pg() {
         sizes.extend(calls.iter().map(|by| by["together"].clone()));
     }
     assert_eq!(sizes, [2, 2, 2, 2]);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn video_and_voice_join_only_after_both_pass_and_repair_only_voice_pg() {
+    let mut world = World::with(|source| {
+        for name in [
+            "storyboard",
+            "frame",
+            "frame_check",
+            "video",
+            "voice",
+            "voice_check",
+            "compose",
+        ] {
+            source["workspaces"]["lab"]["tools"][name] =
+                json!({"argv": ["worker.py"], "measures": ["score"]});
+        }
+    })
+    .await;
+    for (name, value) in [
+        ("storyboard", "scenes"),
+        ("frame", "still"),
+        ("video", "clip"),
+        ("voice", "first"),
+        ("compose", "rough"),
+    ] {
+        world.answers(
+            &format!("{name}-movie"),
+            &json!({"status": "ok", "outputs": {"doc": {"text": value}}}),
+        );
+    }
+    world.answers(
+        "lane-movie",
+        &json!({"status": "ok", "outputs": {"doc": {"text": "edited"}}}),
+    );
+    world.answers(
+        "frame_check-movie",
+        &json!({"status": "ok", "measures": {"score": 1}}),
+    );
+    world.answers(
+        "voice_check-movie",
+        &json!({"status": "ok", "measures": {"score": 0}}),
+    );
+    for name in ["frame_check", "video", "voice", "voice_check"] {
+        world.flag(&format!("{name}-movie.hold"));
+    }
+    world.shaped("branches", thread(), |body| {
+        body["pipeline"]["roles"]["editor"] = json!([headless()]);
+        body["pipeline"]["stages"] = json!([
+            {"id": "script", "name": "Script", "run": {"agent": "writer", "brief": "draft"}, "outputs": {"doc": "data"}},
+            {"id": "storyboard", "name": "Storyboard", "needs": ["script"], "run": {"tool": "storyboard"}, "outputs": {"doc": "data"}},
+            {"id": "frame", "name": "Frame", "needs": ["storyboard"], "run": {"tool": "frame"}, "outputs": {"doc": "data"}},
+            {"id": "frame_check", "name": "Frame check", "judges": "frame", "run": {"tool": "frame_check"}, "pass": [{"measure": "score", "op": ">=", "value": 1}]},
+            {"id": "video", "name": "Video", "needs": ["frame"], "run": {"tool": "video"}, "outputs": {"doc": "data"}},
+            {"id": "voice", "name": "Voice", "needs": ["storyboard"], "run": {"tool": "voice"}, "outputs": {"doc": "data"}},
+            {"id": "voice_check", "name": "Voice check", "judges": "voice", "run": {"tool": "voice_check"}, "pass": [{"measure": "score", "op": ">=", "value": 1}]},
+            {"id": "compose", "name": "Compose", "needs": ["video", "voice"], "run": {"tool": "compose"}, "outputs": {"doc": "data"}},
+            {"id": "edit", "name": "Edit", "needs": ["compose"], "run": {"agent": "editor", "brief": "edit"}, "outputs": {"doc": "data"}}
+        ]);
+    }).await;
+    let server = world.serve(SOON);
+    world.add("branches", "movie", "story").await;
+    let script = world.turn().await;
+    world.write(&script).await;
+    world.called("frame_check-movie", 1).await;
+    world.called("voice-movie", 1).await;
+    assert!(world.calls("video-movie").is_empty());
+    world.lift("frame_check-movie.hold");
+    world.called("video-movie", 1).await;
+    assert_eq!(world.calls("voice-movie").len(), 1);
+    assert!(world.calls("compose-movie").is_empty());
+    world.lift("video-movie.hold");
+    world
+        .until("/project-runs", "runs", |runs| {
+            runs.as_array()
+                .unwrap()
+                .iter()
+                .any(|run| run["stage_id"] == "video" && run["outcome"] == "passed")
+        })
+        .await;
+    assert!(world.calls("compose-movie").is_empty());
+    world.lift("voice-movie.hold");
+    world.called("voice_check-movie", 1).await;
+    world.answers(
+        "voice-movie",
+        &json!({"status": "ok", "outputs": {"doc": {"text": "second"}}}),
+    );
+    world.flag("voice-movie.hold");
+    world.lift("voice_check-movie.hold");
+    world.called("voice-movie", 2).await;
+    assert_eq!(world.calls("voice_check-movie").len(), 1);
+    assert!(world.calls("compose-movie").is_empty());
+    world.answers(
+        "voice_check-movie",
+        &json!({"status": "ok", "measures": {"score": 1}}),
+    );
+    world.lift("voice-movie.hold");
+    let steps = world.steps("branches", "movie").await;
+    assert!(steps.contains(&"voice_check failed".to_owned()));
+    assert_eq!(steps.iter().filter(|by| *by == "compose passed").count(), 1);
+    for (name, count) in [
+        ("storyboard", 1),
+        ("frame", 1),
+        ("frame_check", 1),
+        ("video", 1),
+        ("voice", 2),
+        ("voice_check", 2),
+        ("compose", 1),
+        ("lane", 1),
+    ] {
+        world.called(&format!("{name}-movie"), count).await;
+    }
+    let compose = world.calls("compose-movie");
+    let inputs = &compose[0]["runs"][0]["inputs"];
+    assert_eq!(inputs["video"]["doc"]["value"]["text"], "clip");
+    assert_eq!(inputs["voice"]["doc"]["value"]["text"], "second");
+    assert!(world.quiet());
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn deployment_receipt_starts_the_headless_verifier_without_a_coordinator_pg() {
+    let mut world = World::with(|source| {
+        source["workspaces"]["lab"]["tools"]["deploy_receipt"] = json!({"argv": ["worker.py"]});
+        source["projects"]["judge_eval"] = json!({"min_samples": 5});
+    })
+    .await;
+    let commit = "a".repeat(40);
+    world.answers(
+        "land-release",
+        &json!({"status": "ok", "outputs": {"main_commit": commit}}),
+    );
+    world.answers(
+        "deploy_receipt-release",
+        &json!({"status": "ok", "outputs": {"rollout": {"commit": commit}}}),
+    );
+    world.answers("lane-release", &json!({"status": "ok", "criteria": [{"id": "done", "pass": true, "reason": "fixture receipt"}]}));
+    world.flag("deploy_receipt-release.hold");
+    world.shaped("release", thread(), |body| {
+        body["pipeline"]["roles"]["verifier"] = json!([headless()]);
+        body["pipeline"]["stages"] = json!([
+            {"id": "make", "name": "Make", "run": {"agent": "writer", "brief": "draft"}, "outputs": {"doc": "data"}},
+            {"id": "merge", "name": "Merge", "needs": ["make"], "run": {"tool": "land"}, "outputs": {"main_commit": "commit"}},
+            {"id": "deploy", "name": "Deploy", "needs": ["merge"], "run": {"tool": "deploy_receipt"}, "outputs": {"rollout": "data"}},
+            {"id": "verify", "name": "Verify", "judges": "deploy", "needs": ["merge"], "run": {"agent": "verifier", "brief": "check deployment"}, "criteria": "acceptance"}
+        ]);
+    }).await;
+    let sample = json!({
+        "item": {"title": "undeployed", "acceptance": [{"id": "done", "text": "deployed"}]},
+        "reports": {
+            "make": {"status": "ok", "outputs": {"doc": {"text": "draft"}}},
+            "merge": {"status": "ok", "outputs": {"main_commit": commit}},
+            "deploy": {"status": "ok", "outputs": {"rollout": {"commit": "b".repeat(40)}}}},
+        "expected": "fail"});
+    let evals = "/projects/release/evals";
+    let asked = json!({"stage": "verify", "candidate": headless(), "samples": vec![sample; 5]});
+    let asked = world.site.done("POST", evals, asked).await;
+    let batch = &asked["batch"].as_str().unwrap()[..8];
+    for index in 0..5 {
+        world.answers(
+            &format!("lane-eval-{batch}-{index}"),
+            &json!({"status": "ok", "criteria": [{"id": "done", "pass": false, "reason": "another commit is deployed"}]}),
+        );
+    }
+    let server = world.serve(SOON);
+    let agreed = |evals: &Value| evals[0]["payload"]["agreement"] == 1.0;
+    world.until(evals, "evals", agreed).await;
+    world.add("release", "release", "release").await;
+    let make = world.turn().await;
+    world.write(&make).await;
+    world.called("deploy_receipt-release", 1).await;
+    assert!(world.calls("lane-release").is_empty());
+    assert!(world.quiet());
+    world.lift("deploy_receipt-release.hold");
+    assert_eq!(
+        world.steps("release", "release").await,
+        [
+            "make passed",
+            "merge passed",
+            "deploy passed",
+            "verify passed"
+        ]
+    );
+    let lane = world.called("lane-release", 1).await;
+    let assignment = &lane[0]["assignment"];
+    assert_eq!(assignment["base"], commit);
+    let input = &lane[0]["runs"][0]["inputs"];
+    assert_eq!(input["merge"]["main_commit"]["hash"], commit);
+    assert_eq!(input["deploy"]["rollout"]["value"]["commit"], commit);
+    assert!(world.quiet());
+    world.close(server).await;
+}
+
+async fn ci_history() -> World {
+    let world = World::with(|source| {
+        source["workspaces"]["lab"]["tools"]["ci_status"] = json!({
+            "argv": ["worker.py"], "measures": ["required_failed", "required_missing"], "fail_classes": ["common"]
+        });
+    }).await;
+    world.shaped("ci-history", thread(), |body| {
+        body["pipeline"]["stages"] = json!([
+            {"id": "make", "name": "Make", "run": {"agent": "writer", "brief": "draft"}, "outputs": {"doc": "data"}},
+            {"id": "land", "name": "Land", "needs": ["make"], "run": {"tool": "land"}, "outputs": {"main": "data"}},
+            {"id": "ci", "name": "CI", "judges": "land", "run": {"tool": "ci_status"}, "pass": [{"measure": "required_failed", "op": "==", "value": 0}, {"measure": "required_missing", "op": "==", "value": 0}], "on_fail": {"default": "make", "common": "ci"}}
+        ]);
+    }).await;
+    world
+}
+
+fn ci_failed(tests: &[&str]) -> Value {
+    json!({"status": "ok", "measures": {"required_failed": 1, "required_missing": 0, "ci_failure_evidence": {"complete": true, "observations": []}}, "failures": [{"class": "default", "tests": tests, "reasons": ["failed tests"]}]})
+}
+
+#[tokio::test]
+async fn ci_history_from_another_item_allows_only_one_retry_on_the_same_input_pg() {
+    let mut world = ci_history().await;
+    let passed = json!({"status": "ok", "measures": {"required_failed": 0, "required_missing": 0}});
+    let server = world.serve(SOON);
+    for (item, tests, count) in [
+        ("other", vec!["suite::old"], 1),
+        ("target", vec!["suite::old"], 2),
+        ("mixed", vec!["suite::old", "suite::new"], 1),
+    ] {
+        let name = format!("ci_status-{item}");
+        world.answers(&name, &ci_failed(&tests));
+        world.add("ci-history", item, item).await;
+        let first = world.turn().await;
+        world.write(&first).await;
+        let repair = world.turn().await;
+        assert_ne!(repair.origin, first.origin);
+        world.called(&name, count).await;
+        assert_eq!(world.calls(&format!("land-{item}")).len(), 1);
+        world.answers(&name, &passed);
+        world.write(&repair).await;
+        let done = world.status("ci-history", item, "done").await;
+        let runs = world.runs(&done).await;
+        let classes: Vec<_> = runs
+            .iter()
+            .filter(|run| run["stage_id"] == "ci" && run["outcome"] == "failed")
+            .map(|run| run["failures"][0]["class"].as_str().unwrap())
+            .collect();
+        let expected = if count == 2 {
+            vec!["common", "default"]
+        } else {
+            vec!["default"]
+        };
+        assert_eq!(classes, expected);
+        world.called(&name, count + 1).await;
+    }
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_coordinator_ci_report_is_judged_by_the_stored_history_of_other_items_pg() {
+    let mut world = ci_history().await;
+    let server = world.serve(SOON);
+    let mut partial = ci_failed(&["suite::old"]);
+    partial["measures"]["ci_failure_evidence"]["complete"] = json!(false);
+    world.answers("ci_status-other", &partial);
+    world.add("ci-history", "other", "other").await;
+    let first = world.turn().await;
+    world.write(&first).await;
+    let repair = world.turn().await;
+    let passed = json!({"status": "ok", "measures": {"required_failed": 0, "required_missing": 0}});
+    world.answers("ci_status-other", &passed);
+    world.write(&repair).await;
+    world.status("ci-history", "other", "done").await;
+    let owner = json!({"owner": "coord", "reason": "이관"});
+    let path = "/projects/ci-history/stages/ci/owner";
+    world.site.done("PUT", path, owner).await;
+
+    let mut forged = ci_failed(&["suite::never_seen"]);
+    forged["measures"]["ci_failure_evidence"] = json!({"complete": true, "repo": "Owner/Repo", "observations": [{
+        "test": "suite::never_seen", "repo": "Owner/Repo", "source": "item",
+        "item_uid": "00000000-0000-0000-0000-000000000099", "run_id": "forged", "failed_at": Utc::now()
+    }]});
+    let reports = [("forged", forged), ("known", ci_failed(&["suite::old"]))];
+    for (item, _) in &reports {
+        world.add("ci-history", item, item).await;
+        let turn = world.turn().await;
+        world.write(&turn).await;
+        let path = format!("/projects/ci-history/items/{item}");
+        let uid = world.site.get(&path).await["item"]["uid"].take();
+        let landed = |runs: &Value| {
+            let mut runs = runs.as_array().unwrap().iter();
+            runs.any(|run| {
+                run["item_uid"] == uid && run["stage_id"] == "land" && run["outcome"] == "passed"
+            })
+        };
+        world.until("/project-runs", "runs", landed).await;
+    }
+    let mut classes = Vec::new();
+    for (item, report) in reports {
+        let path = format!("/projects/ci-history/items/{item}/runs");
+        let claimed = world.site.done("POST", &path, json!({"stage": "ci"})).await;
+        let id = claimed["run"]["id"].as_str().unwrap();
+        let path = format!("/project-runs/{id}/result");
+        let sent = world.site.done("POST", &path, json!({"report": report}));
+        classes.push(sent.await["run"]["failures"][0]["class"].clone());
+    }
+    assert_eq!(classes, ["default", "common"]);
     world.close(server).await;
 }

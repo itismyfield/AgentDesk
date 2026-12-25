@@ -1621,11 +1621,9 @@ async fn codex_primary(
     (shared, fixture, id, owner)
 }
 
-fn codex_rollout(f: &Fixture) -> (u64, u64) {
-    let source = f.ticket.source.as_ref().unwrap();
-    let mut file = File::create(&source.transcript).unwrap();
+fn codex_prompt(file: &mut File, session: &str) -> u64 {
     for row in [
-        json!({"type":"session_meta","payload":{"id":source.session_id}}),
+        json!({"type":"session_meta","payload":{"id":session}}),
         json!({"type":"event_msg","timestamp":"2026-12-05T03:00:00.250Z",
             "payload":{"type":"task_started","turn_id":"one"}}),
         json!({"type":"turn_context","payload":{"turn_id":"one","model":"gpt-native"}}),
@@ -1637,6 +1635,13 @@ fn codex_rollout(f: &Fixture) -> (u64, u64) {
         "internal_chat_message_metadata_passthrough":{"turn_id":"one"},
         "content":[{"type":"input_text","text":FRAME}]}});
     writeln!(file, "{prompt}").unwrap();
+    start
+}
+
+fn codex_rollout(f: &Fixture) -> (u64, u64) {
+    let source = f.ticket.source.as_ref().unwrap();
+    let mut file = File::create(&source.transcript).unwrap();
+    let start = codex_prompt(&mut file, &source.session_id);
     let end = file.metadata().unwrap().len();
     for row in [
         json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"one",
@@ -2687,6 +2692,257 @@ async fn records_owned_metadata_once_after_restart(cases: &[(u64, ProviderKind, 
         stop_shared(shared).await;
     }
     drop(config_guard);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn restart_replays_busy_inputs_after_the_greeting_once_pg() {
+    for codex in [false, true] {
+        switch_busy_inputs(codex, false, false).await;
+    }
+}
+
+#[tokio::test]
+async fn restart_recovers_a_return_committed_before_the_queue_write_pg() {
+    switch_busy_inputs(false, true, false).await;
+}
+
+#[tokio::test]
+async fn restart_with_a_torn_transcript_replies_once_without_replay_pg() {
+    switch_busy_inputs(false, false, true).await;
+}
+
+fn busy_rows(file: &mut File, codex: bool, n: u64, body: &str) {
+    if codex {
+        let row = json!({"type":"response_item","payload":{"type":"message","role":"user",
+            "internal_chat_message_metadata_passthrough":{"turn_id":"one"},
+            "content":[{"type":"input_text","text":body}]}});
+        writeln!(file, "{row}").unwrap();
+        if n == 2 {
+            let row = json!({"type":"response_item","payload":{"type":"reasoning","summary":[]}});
+            writeln!(file, "{row}").unwrap();
+        }
+    } else if n == 2 {
+        absorption_before_close(file, body);
+    } else if n == 3 {
+        let row = json!({"type":"queue-operation","operation":"enqueue","sessionId":"native",
+            "content":body});
+        writeln!(file, "{row}").unwrap();
+        writeln!(file, "{}", answer("original-turn", "still working")).unwrap();
+    }
+}
+
+pub(in crate::services::discord) async fn steered_pair(
+    shared: &Arc<SharedData>,
+    root: &Path,
+    channel: u64,
+    target: Value,
+    answered: &str,
+) {
+    let codex = shared.provider == ProviderKind::Codex;
+    let path = root.join("runtime/steered.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let transcript = path.with_extension("jsonl");
+    let mut file = File::create(&transcript).unwrap();
+    if codex {
+        codex_prompt(&mut file, "native");
+    } else {
+        let started = answer("answer", "the native answer");
+        writeln!(file, "{}\n{started}", user("own", FRAME)).unwrap();
+    }
+    let metadata = file.metadata().unwrap();
+    let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(&metadata);
+    let source = crate::domain::human_input::native_source::Source {
+        target,
+        provider: shared.provider.as_str().into(),
+        session_id: "native".into(),
+        transcript,
+        file: [dev, ino],
+        offset: metadata.len(),
+        binding_watermark: None,
+    };
+    let mut joins = vec![];
+    for (n, body) in [(2, "earlier"), (3, "later")] {
+        let (id, key) = reserve_receipt(shared, channel, channel + n, &source, body, false).await;
+        r3_keyed(shared, channel, &id, &key).await;
+        busy_rows(&mut file, codex, if body == answered { 2 } else { 3 }, body);
+        joins.push(id);
+    }
+    if codex {
+        let owner = active_owner(shared, channel).await;
+        let fixture = receipt_fixture(&owner, &joins[0], &path).await;
+        let mut capture = SupplyCapture::new(&fixture, &root.join("writer"), true);
+        native_poll(&mut capture, shared).await;
+        for id in joins {
+            assert!(!owned_receipts(&owner, &id).await.is_empty());
+        }
+    }
+}
+
+async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
+    use super::native_redesign_red::r3_reserve_at;
+    use crate::services::discord::queue_io::input_owner::restart_seed::{
+        Admitted, PROMPT, Seed, Target,
+    };
+    use crate::services::discord::runtime_store::{
+        allocate_process_generation, set_process_generation_for_tests,
+    };
+    use crate::services::discord::turn_finalizer::active_supply::settle_restart;
+    use crate::services::turn_orchestrator::{
+        queued_head::v2::Fault, restart_operation::Operation,
+    };
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    set_process_generation_for_tests(None);
+    assert_ne!(allocate_process_generation(), 0);
+    let root = runtime.path().canonicalize().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 940_000_000_007_583;
+    let cid = ChannelId::new(channel);
+    let authority = (!codex)
+        .then(|| adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap());
+    let (mut shared, f, _, mut owner) = if let Some(authority) = &authority {
+        let shared = r3_boot(&root, authority, &pool, 1);
+        let (f, id, owner) = registered_primary(&shared, &root, channel, "dlg:7583:busy").await;
+        (shared, f, id, owner)
+    } else {
+        codex_primary(&pool, &root, channel).await
+    };
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    let _active = b2b_active(&f, &shared).await;
+    let mut source = f.ticket.source.clone().unwrap();
+    if codex {
+        let (_, end) = codex_rollout(&f);
+        File::options()
+            .write(true)
+            .open(&source.transcript)
+            .unwrap()
+            .set_len(end)
+            .unwrap();
+    } else {
+        primary_rows(&f, false);
+    }
+    let mut file = File::options()
+        .append(true)
+        .open(&source.transcript)
+        .unwrap();
+    let mut joins = vec![];
+    source.offset = file.metadata().unwrap().len();
+    for (n, body) in [(2, "earlier"), (3, "later"), (4, "last")] {
+        let (id, key) = reserve_receipt(&shared, channel, channel + n, &source, body, false).await;
+        r3_keyed(&shared, channel, &id, &key).await;
+        busy_rows(&mut file, codex, n, body);
+        if codex {
+            joins.push(id);
+        }
+    }
+    if codex {
+        let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+        native_poll(&mut capture, &shared).await;
+        for id in joins {
+            assert!(!owned_receipts(&owner, &id).await.is_empty());
+        }
+    }
+    let operation = Operation::new(
+        shared.provider.as_str(),
+        &shared.token_hash,
+        channel,
+        "move",
+    )
+    .unwrap();
+    let mut mailbox = shared.mailbox(cid);
+    let mut seed = Seed::of(&mailbox, &operation).await.unwrap();
+    let nonce = source.target["execution_nonce"].as_str().unwrap();
+    let target = Target {
+        nonce: Some(nonce),
+        dispatch: None,
+    };
+    assert!(matches!(
+        seed.admit(&mailbox, ("/terminal", "user"), target).await,
+        Admitted::Created
+    ));
+    if torn {
+        file.write_all(b"{").unwrap();
+    }
+    let notices = std::sync::Mutex::new(Vec::<u64>::new());
+    let reply = |id: u64| {
+        notices.lock().unwrap().push(id);
+        std::future::ready(Ok::<(), String>(()))
+    };
+    if crash {
+        mailbox
+            .v2_request(|slot| {
+                slot.as_mut().unwrap().fault = Fault::Before;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(settle_restart(&shared, cid, nonce, &reply).await.is_err());
+        drop(owner);
+        drop(mailbox);
+        stop_shared(shared).await;
+        shared = r3_boot(&root, authority.as_ref().unwrap(), &pool, 2);
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+        owner = active_owner(&shared, channel).await;
+        mailbox = shared.mailbox(cid);
+        let persistence = shared.queue_persistence_context(&shared.provider);
+        mailbox.v2_ensure_channel(&persistence, cid).await.unwrap();
+        owner
+            .lock()
+            .await
+            .recover_no_first_keys(&mailbox)
+            .await
+            .unwrap();
+    }
+    for _ in 0..2 {
+        settle_restart(&shared, cid, nonce, &reply).await.unwrap();
+    }
+    let (expected_queue, expected_notices) = if torn {
+        (
+            vec![(operation.seed_identity().0, PROMPT)],
+            vec![channel + 2, channel + 3, channel + 4],
+        )
+    } else {
+        (
+            vec![
+                (operation.seed_identity().0, PROMPT),
+                (channel + 3, "later"),
+                (channel + 4, "last"),
+            ],
+            vec![channel + 2],
+        )
+    };
+    let mut replied = notices.into_inner().unwrap();
+    replied.sort_unstable();
+    assert_eq!(replied, expected_notices);
+    let mut next = source.clone();
+    next.target["execution_nonce"] = json!("successor");
+    for (i, (message, expected)) in expected_queue.into_iter().enumerate() {
+        let (id, key) = r3_reserve_at(
+            &shared,
+            channel,
+            (message, expected, None),
+            &format!("new-{i}"),
+            &next,
+            false,
+            false,
+        )
+        .await;
+        r3_keyed(&shared, channel, &id, &key).await;
+        assert_eq!(key.identity.primary, message);
+    }
+    assert!(
+        mailbox
+            .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.is_empty()))
+            .await
+            .unwrap()
+    );
+    set_process_generation_for_tests(None);
     pool.close().await;
     db.drop().await;
 }
