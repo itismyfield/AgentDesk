@@ -238,7 +238,7 @@ use session_status_hook::{
     post_canonical as post_adk_session_status_with_canonical_identity,
     post_channel_turn as post_adk_session_status_for_channel,
 };
-use settings::{channel_upload_dir, cleanup_old_uploads, load_bot_settings, resolve_role_binding};
+use settings::{channel_upload_dir, cleanup_old_uploads, direct_role_binding, load_bot_settings};
 pub(super) use skills_scan::scan_skills;
 
 pub(crate) use prompt_builder::{DispatchProfile, PromptProfiles};
@@ -264,7 +264,7 @@ pub(in crate::services::discord) use turn_admission::{
 };
 // #2047 Finding 5 — expose the role-map resolver so HTTP channel lookups can deny channels that are
 // not registered with this AgentDesk instance.
-pub(crate) use settings::resolve_role_binding as resolve_channel_role_binding;
+pub(crate) use settings::direct_role_binding as direct_channel_role_binding;
 
 use adk_discord::services::discord::bot_runtime;
 pub(super) use bot_runtime::Context;

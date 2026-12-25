@@ -10,7 +10,6 @@ mod footer_only_marker;
 mod gateway;
 mod inline_delivery;
 mod response_chunks;
-mod retired_metadata;
 mod store;
 mod terminal_identity;
 // Background-child completions from transcript task notifications, re-imported by `tui_prompt_relay`.
@@ -254,7 +253,6 @@ pub use gateway::{
     CardBot, CardDeliveryClients, CardPostReconcile, DiscordTaskCardTransport, TaskCardTransport,
     TaskCardTransportError,
 };
-use retired_metadata::clean_known_card;
 
 use self::store::{CardClaim, ClaimedCard};
 
@@ -375,45 +373,40 @@ async fn ensure_card<T: TaskCardTransport>(
     let preferred = clients.for_event(event).ok_or_else(|| {
         CardEnsureError::Transient("required task surface bot is unavailable".to_string())
     })?;
-    let outcome = 'delivered: {
-        for attempt in 0..20 {
-            let claim = store::claim_event(pool, event, &preferred.key)
-                .await
-                .map_err(CardEnsureError::Store)?;
-            match claim {
-                CardClaim::Existing {
+    for attempt in 0..20 {
+        let claim = store::claim_event(pool, event, &preferred.key)
+            .await
+            .map_err(CardEnsureError::Store)?;
+        match claim {
+            CardClaim::Existing {
+                message_id,
+                bot_key,
+            } => {
+                return Ok(CardEnsureOutcome {
                     message_id,
                     bot_key,
-                } => {
-                    break 'delivered CardEnsureOutcome {
-                        message_id,
-                        bot_key,
-                        disposition: CardDisposition::Existing,
-                    };
+                    disposition: CardDisposition::Existing,
+                });
+            }
+            CardClaim::Owned(claimed) => {
+                let pending_other_monitor = event.payload.is_monitor() && claimed.monitor.is_none();
+                let outcome = deliver_claim(pool, clients, transport, event, *claimed).await?;
+                if pending_other_monitor {
+                    continue;
                 }
-                CardClaim::Owned(claimed) => {
-                    let pending_other_monitor =
-                        event.payload.is_monitor() && claimed.monitor.is_none();
-                    let outcome = deliver_claim(pool, clients, transport, event, *claimed).await?;
-                    if pending_other_monitor {
-                        continue;
-                    }
-                    break 'delivered outcome;
-                }
-                CardClaim::Busy { .. } if attempt < 19 => {
-                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                }
-                CardClaim::Busy { bot_key } => {
-                    return Err(CardEnsureError::Busy(format!(
-                        "another worker owns the card lease (bot={bot_key})"
-                    )));
-                }
+                return Ok(outcome);
+            }
+            CardClaim::Busy { .. } if attempt < 19 => {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            CardClaim::Busy { bot_key } => {
+                return Err(CardEnsureError::Busy(format!(
+                    "another worker owns the card lease (bot={bot_key})"
+                )));
             }
         }
-        unreachable!("bounded card lease loop returns on its last attempt")
-    };
-    clean_known_card(pool, clients, transport, event, &outcome).await;
-    Ok(outcome)
+    }
+    unreachable!("bounded card lease loop returns on its last attempt")
 }
 
 fn map_transport_error(error: TaskCardTransportError) -> CardEnsureError {
