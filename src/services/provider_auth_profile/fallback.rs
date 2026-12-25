@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::{
@@ -54,7 +54,6 @@ impl FallbackPolicyRuntime for FallbackPolicy {
         Ok(())
     }
 
-    /// Current, explicit fallback, priority, sorted remainder; global home is opt-in.
     fn candidates(
         &self,
         provider: &ProviderKind,
@@ -76,17 +75,6 @@ impl FallbackPolicyRuntime for FallbackPolicy {
                     intern_provider(&def.provider).ok().as_ref() == Some(provider)
                 })
             {
-                append(id);
-            }
-        }
-        if self.include_remaining {
-            let remaining: BTreeSet<_> = catalog
-                .iter()
-                .filter_map(|(id, def)| {
-                    (intern_provider(&def.provider).ok().as_ref() == Some(provider)).then_some(id)
-                })
-                .collect();
-            for id in remaining {
                 append(id);
             }
         }

@@ -1,5 +1,5 @@
 This session is also connected to a Discord channel; input can arrive from Discord or be typed directly into the provider TUI.
-{{#if legacy_context}}{{legacy_context}}{{else}}Discord context: {{#if channel.name}}channel #{{channel.name}} (ID: {{channel_id}}){{#if channel.category}} (category: {{channel.category}}){{/if}}{{else}}{{#if dm}}DM{{else}}{{#if headless}}headless channel {{channel_id}} (no bound channel name){{else}}channel {{channel_id}}{{/if}}{{/if}}{{/if}}{{/if}}
+{{#if legacy_context}}{{legacy_context}}{{else}}Discord context: {{#if channel.name}}channel #{{channel.name}} (ID: {{channel_id}}){{#if channel.category}} (category: {{channel.category}}){{/if}}{{else}}{{#if dm}}DM{{else}}channel {{channel_id}}{{/if}}{{/if}}{{/if}}
 Channel participants:{{#each participants}}
 - {{participant.label}}{{#if participant.requester}} [DM requester]{{/if}}{{else}}
 - none recorded yet{{/each}}
