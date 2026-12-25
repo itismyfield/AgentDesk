@@ -685,7 +685,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/discord/turn_stop/process_table.rs`(삭제됨; 당시 45행) | `pane_foreground_is_provider_wrapper` | 관찰 → `pane_pid` | 아니오 · T |
 | [pre-T3 codex tui restore L409](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/codex_tui_restore.rs#L409) | `codex_resume_session_id_from_tmux_pane` | 관찰 → `pane_pid` | 아니오 · T |
 | `src/services/herdr_launch/runtime_marker.rs:102` | `clear_owned` | 관찰 → `session_presence` | 아니오 · T |
-| `src/services/provider.rs:807` | `tmux_session_fallback_ready_for_input` | 관찰 → `capture_pane` | 아니오 · T |
+| [pre-T3 provider L803](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/provider.rs#L803) | `tmux_session_fallback_ready_for_input` | 관찰 → `capture_pane` | 아니오 · T |
 | [pre-T3 termination audit L183](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/termination_audit.rs#L183) | `record_termination_for_tmux` | 관찰 → `capture_pane` | 아니오 · T |
 | [당시 tmux common L347](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/tmux_common.rs#L347) | `sniff_background_agent_pending` | 관찰 → `capture_pane` | 아니오 · T |
 | [pre-T3 tmux turn liveness L106](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tmux_turn_liveness.rs#L106) | `provider_session_is_proven_idle_under_authority` | 관찰 → `capture_pane_timeout` | 아니오 · T |
@@ -702,7 +702,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/turn_lifecycle.rs:421` | `stop_turn_with_policy` | 관찰 → `has_session` | 아니오 · T |
 | `src/services/turn_lifecycle.rs:511` | `stop_turn_with_policy` | 관찰 → `has_session` | 아니오 · T |
 | `src/services/turn_lifecycle.rs:515` | `stop_turn_with_policy` | 관찰 → `has_session` | 아니오 · T |
-| `src/services/turn_lifecycle.rs:546` | `stop_turn_with_policy` | 관찰 → `has_session` | 아니오 · T |
+| [pre-T3 turn lifecycle L546](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/turn_lifecycle.rs#L546) | `stop_turn_with_policy` | 관찰 → `has_session` | 아니오 · T |
 
 ### 2. tmux 수동 대조: 어댑터·별칭·제어 스트림·실행 도구
 
@@ -761,7 +761,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | [pre-T3 tmux L83](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/host_input/busy/tmux.rs#L83) | `loads` | 입력 → `load_busy_text` | 예 · create/submit 위임 |
 | [pre-T3 tmux L85](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/host_input/busy/tmux.rs#L85) | `loads` | 버퍼 정리 → `discard_busy_buffer` | 아니오 · T |
 | [당시 작업 공간 신뢰 메뉴 판독](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/input/draft_hold.rs#L170) | `confirm_workspace_trust` | 관찰 → `capture_bounded` | 아니오 · T |
-| `src/services/codex.rs:946` | `cleanup_existing_codex_tui_session` | 종료 → `kill` | 아니오 · T |
+| [pre-T3 codex L944](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex.rs#L944) | `cleanup_existing_codex_tui_session` | 종료 → `kill` | 아니오 · T |
 | `src/services/codex.rs` | `resolve_codex_tui_tail_result` | 종료 → `kill` | 아니오 · T |
 | [pre-T3 first input L110](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch/first_input.rs#L110) | `create` | 생성 → `create_session` | 예 · create/submit 위임 |
 | [pre-T3 first input L186](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch/first_input.rs#L186) | `spawn_owned` | 생성 → `create_session` | 예 · create/submit 위임 |

@@ -1,5 +1,3 @@
-//! Claim an id-ordered prefix holding at most one image, keeping the existing lease.
-
 use crate::domain::bot_role::UtilityBotRole;
 use crate::server::*;
 use crate::services::cluster::intake_router_hook::owner_record::event as routing;

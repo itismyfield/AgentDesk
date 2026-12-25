@@ -1,5 +1,3 @@
-//! The dispatch-gate block when the kv read that carries its persisted overrides is cut.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,8 +22,6 @@ async fn detail_body(app: &axum::Router) -> Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
-/// A persisted danger override of 77: a stalled or failed kv read shows no fallback setting or
-/// source as effective and keeps the counters; a successful read shows its value and layer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn health_gate_kv_timeout_does_not_report_fallback_as_effective() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -76,7 +72,6 @@ async fn health_gate_kv_timeout_does_not_report_fallback_as_effective() {
         "{read}"
     );
 
-    // A successful read without the row is no override: the fallback is shown with its layer.
     sqlx::query("DELETE FROM kv_meta WHERE key = 'runtime-config'")
         .execute(&seed)
         .await
@@ -90,7 +85,6 @@ async fn health_gate_kv_timeout_does_not_report_fallback_as_effective() {
         );
     }
 
-    // A read that fails at once leaves the override unknown, exactly like a cut read.
     pool.close().await;
     let failed = detail_body(&app).await;
     let gate = &failed["rate_limit_dispatch_gate"];

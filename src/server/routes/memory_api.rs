@@ -1,13 +1,3 @@
-//! Two backends:
-//! * `Memento` — reuses the existing `MementoBackend` to call the local
-//!   memento MCP server. Requires a runtime-configured memento endpoint +
-//!   access key env var, and a memento MCP entry in the agent MCP config.
-//! * `Local` — PostgreSQL-backed `local_memory` table with LIKE-based recall.
-//!   Used as the default fallback when memento is not available or when
-//!   `ADK_FORCE_LOCAL_MEMORY=1` is set.
-//!
-//! Auto-selection is performed per request by [`detect_memory_backend`].
-
 use axum::{Json, extract::State, http::StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -18,10 +8,7 @@ use super::respond::{Reply, ok, trimmed_nonempty};
 use crate::error::{AppError, AppResult};
 use crate::services::memory::MementoRememberRequest;
 
-// ── Backend detection ────────────────────────────────────────────
-
 enum_labels!(
-    /// Resolved backend selection for a single `/api/memory/*` request.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum MemoryBackend {
         Memento => "memento",
@@ -30,12 +17,6 @@ enum_labels!(
     fn as_str(self) -> &'static str
 );
 
-/// Decide which backend to use for a `/api/memory/*` request.
-///
-/// Priority:
-/// 1. `ADK_FORCE_LOCAL_MEMORY=1` → always Local (testing / escape hatch).
-/// 2. Memento runtime config is active → Memento.
-/// 3. Otherwise → Local.
 pub(crate) fn detect_memory_backend() -> MemoryBackend {
     if crate::utils::env_flag("ADK_FORCE_LOCAL_MEMORY", false) {
         return MemoryBackend::Local;
@@ -48,8 +29,6 @@ pub(crate) fn detect_memory_backend() -> MemoryBackend {
         MemoryBackend::Local
     }
 }
-
-// ── Request / response bodies ────────────────────────────────────
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -75,9 +54,6 @@ pub struct RememberBody {
     pub keywords: Option<Vec<String>>,
 }
 
-// ── Handlers ─────────────────────────────────────────────────────
-
-/// POST /api/memory/recall
 pub async fn memory_recall(
     State(state): State<AppState>,
     Json(body): Json<RecallBody>,
@@ -99,7 +75,6 @@ pub async fn memory_recall(
     })))
 }
 
-/// POST /api/memory/remember
 pub async fn memory_remember(
     State(state): State<AppState>,
     Json(body): Json<RememberBody>,
@@ -122,9 +97,6 @@ pub async fn memory_remember(
         }
         match memento_remember(&body).await {
             Ok(()) => {
-                // Memento does not surface a public fragment ID via its
-                // current `remember` wrapper, so we return an opaque
-                // backend-qualified token to satisfy the API contract.
                 let id = format!("memento:{}", body.topic.trim());
                 return Ok(ok(json!({
                     "id": id,
@@ -187,8 +159,6 @@ fn memento_recall_unsupported() -> Reply {
         })),
     )
 }
-
-// ── Local backend (PostgreSQL) ───────────────────────────────────
 
 async fn local_recall_pg(state: &AppState, body: &RecallBody) -> Result<Vec<Value>, String> {
     let pool = local_pool(state)?;
@@ -296,14 +266,10 @@ fn local_pool(state: &AppState) -> Result<&sqlx::PgPool, String> {
 
 async fn memento_remember(body: &RememberBody) -> Result<(), String> {
     let base = crate::services::channel_roles::memory_settings_for_binding(None);
-    // Force memento regardless of the resolved binding default, since the
-    // caller explicitly selected memento via backend detection.
     let settings = crate::domain::memory::ResolvedMemorySettings {
         backend: crate::domain::memory::MemoryBackendKind::Memento,
         ..base
     };
-    // The trait object does not expose `remember` directly — only the
-    // concrete `MementoBackend` does. Build it explicitly for this call.
     let memento = crate::services::memory::MementoBackend::new(settings);
 
     let request = MementoRememberRequest {
@@ -321,8 +287,6 @@ async fn memento_remember(body: &RememberBody) -> Result<(), String> {
 
     memento.remember(request).await.map(|_| ())
 }
-
-// ── Tests ────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod request_body_tests {

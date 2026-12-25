@@ -389,7 +389,6 @@ async fn tailnet_read_and_control_route_matrix_pg() {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let reads = ["/api/health/detail", "/api/doctor/startup/latest"];
-    // Valid extractor bodies let each request reach the handler's access gate.
     let controls = [
         (
             "/api/doctor/stale-mailbox/repair",
@@ -432,7 +431,6 @@ async fn tailnet_read_and_control_route_matrix_pg() {
                     }))
                 {
                     let mut req = request(method, path, peer, body);
-                    // Spoofed forwarding headers must never turn a LAN/scoped peer into tailnet.
                     req.headers_mut()
                         .insert("x-forwarded-for", "100.64.0.7".parse().unwrap());
                     req.headers_mut()
@@ -458,7 +456,6 @@ async fn tailnet_read_and_control_route_matrix_pg() {
             }
         }
     }
-    // A loopback bind retains the pre-existing read-access exception.
     let app = app(root.path(), pool.clone(), None, "127.0.0.1");
     for path in reads {
         let response = app
@@ -570,7 +567,6 @@ async fn api_gzip_sse_and_conditional_response_matrix_pg() {
             }
         }
     }
-    // No API handler currently emits SSE; exercise its streaming body with the same default layer.
     let stream = Router::new()
         .route(
             "/sse",
@@ -592,7 +588,6 @@ async fn api_gzip_sse_and_conditional_response_matrix_pg() {
     fixture.drop().await;
 }
 
-/// `GET /api/telemetry/latency-range` aggregation contract.
 mod telemetry_latency_range {
     use chrono::{DateTime, Duration, Utc};
     use serde_json::Value;
@@ -683,7 +678,6 @@ mod telemetry_latency_range {
                     let as_of: DateTime<Utc> =
                         serde_json::from_value(body["as_of"].clone()).unwrap();
                     let end = as_of.duration_trunc(hour).unwrap();
-                    // The requests may cross into the next hour after the rows are seeded.
                     assert!(end == anchor || end == anchor + hour);
                     let start = end - hour * hours;
                     assert_eq!(body["window_start"], serde_json::json!(start));
@@ -1054,7 +1048,6 @@ mod agent_telemetry {
     }
 }
 
-/// Route contract without Postgres: every case pins the status and the whole JSON body.
 mod pg_less_contracts {
     use super::*;
     use serde_json::Value;

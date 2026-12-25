@@ -1,4 +1,3 @@
-//! Org document storage preserves unknown fields and the existing write lock/publication steps.
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};

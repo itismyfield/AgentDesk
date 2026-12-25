@@ -171,7 +171,6 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
             .0;
         assert_eq!(body.raw_provider_session_id.as_deref(), Some(native_id));
     }
-    // Stopping the live turn must not resurrect the ended legacy key's native ID.
     crate::services::agents::query::mark_session_disconnected_pg(&pool, &key).await;
     let body = get(State(state.clone()), Path("evidence-agent".into()))
         .await

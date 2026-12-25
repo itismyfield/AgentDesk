@@ -1,6 +1,3 @@
-//! The one resolver for which `agentdesk.yaml` a process reads and writes. The first
-//! existing candidate wins; one that then fails to load never hands over to the next.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -15,14 +12,11 @@ use crate::runtime_layout::config_file_path;
 pub(crate) mod selection;
 use selection::{explicit_env, resolve_with, search};
 
-/// Canonical declaration path without consulting process state during instance initialization.
 pub(crate) use selection::config_file_path as canonical_config_path;
 
 #[cfg(test)]
 const EXPLICIT_ENV: &str = "AGENTDESK_CONFIG";
 
-/// The file `load`, `load_graceful` and the config watcher use: `$AGENTDESK_CONFIG`,
-/// the runtime root, the working directory, then `~/.adk/release`.
 pub fn resolved_config_path() -> PathBuf {
     resolve_with_policy(
         HomePolicy::current(),
@@ -46,15 +40,11 @@ fn resolve_with_policy(
     )
 }
 
-/// The config file of `root`. `$AGENTDESK_CONFIG` applies only when `root` is this
-/// process's runtime root, so work on another root never reads the process's file.
 pub fn config_path_in(root: &Path) -> PathBuf {
     let explicit = explicit_env().filter(|_| super::runtime_root().as_deref() == Some(root));
     search(explicit, &[root.to_path_buf()]).unwrap_or_else(|| config_file_path(root))
 }
 
-/// Loads `path`: `Ok(None)` when it is absent, and an error when it exists but fails to
-/// load. Some callers poll, so each broken file version is warned about once.
 pub fn load_config_file(path: &Path) -> Result<Option<Config>> {
     if !path.is_file() {
         return Ok(None);
@@ -64,7 +54,6 @@ pub fn load_config_file(path: &Path) -> Result<Option<Config>> {
         .inspect_err(|error| warn_unloadable(path, format_args!("{error:#}")))
 }
 
-/// One WARN per file version for a resolved config file that failed to load.
 pub fn warn_unloadable(path: &Path, error: std::fmt::Arguments<'_>) {
     if first_failure_of_this_version(path) {
         tracing::warn!(
@@ -83,8 +72,6 @@ fn first_failure_of_this_version(path: &Path) -> bool {
     warned.insert(path.to_path_buf(), modified) != Some(modified)
 }
 
-/// The runtime root's config file (or `$AGENTDESK_CONFIG`) with its path; `None` when
-/// it is absent or fails to load.
 pub fn load_runtime_config_file() -> Option<(Config, PathBuf)> {
     let path = config_path_in(&super::runtime_root()?);
     let config = load_config_file(&path).ok()??;

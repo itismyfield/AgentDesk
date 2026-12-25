@@ -252,7 +252,6 @@ pub async fn complete_native_metadata(
 }
 
 enum_labels!(
-    /// How an execution actually ended; a hand-off or retry that keeps the execution is not one.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum TerminalOutcome {
@@ -264,7 +263,6 @@ enum_labels!(
     pub fn as_str(self) -> &'static str
 );
 
-/// The receipt an execution leaves on its `turns` row, independent of any answer text.
 pub struct TurnReceipt<'a> {
     pub turn_id: &'a str,
     pub channel_id: &'a str,
@@ -277,8 +275,6 @@ pub struct TurnReceipt<'a> {
     pub confirmed_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// Commits the receipt before returning. The first terminal wins and origins accumulate, so a
-/// repeated or concurrent write for the same execution changes nothing it already recorded.
 pub async fn record_turn_receipt(pool: &PgPool, receipt: &TurnReceipt<'_>) -> Result<()> {
     let mut conn = pool.acquire().await?;
     record_turn_receipt_pg(&mut conn, receipt).await
@@ -314,7 +310,6 @@ pub(crate) async fn record_turn_receipt_checked(
     if turn_id.is_empty() || channel_id.is_empty() {
         return Err(anyhow!("turn receipt needs a turn_id and a channel_id"));
     }
-    // A row needs a start instant; an unreadable one falls back to the terminal instant.
     let session_key = normalized_opt(receipt.session_key);
     let started_at =
         normalized_opt(receipt.started_at).and_then(|value| parse_timestamp(&value).ok());
@@ -411,7 +406,6 @@ pub async fn measure_turn_receipt(
     .await
 }
 
-/// A committed terminal receipt naming one origin.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct OriginReceipt {
     pub provider: Option<String>,
@@ -422,8 +416,6 @@ pub struct OriginReceipt {
     pub terminal_confirmed_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// The terminal receipt of the execution that consumed `origin_id` for this agent, whether the
-/// row is still in `turns` or retention already moved it to `turns_archive`.
 pub async fn find_origin_receipt(
     pool: &PgPool,
     origin_id: &str,
@@ -472,15 +464,12 @@ async fn origin_receipt(
     .map_err(|e| anyhow!("read turn receipt failed: {e}"))
 }
 
-/// Whether `turn_id` committed a `completed` terminal, still in `turns` or moved to the archive.
-/// A delivered input also counts when it was merged or completed on a later attempt.
 pub async fn turn_completed(pool: &PgPool, turn_id: &str) -> Result<bool> {
     Ok(!find_completed_turn_ids(pool, &[turn_id], true)
         .await?
         .is_empty())
 }
 
-/// For catch-up, only a receipt carrying proof of Discord delivery can settle an input.
 pub async fn delivered_discord_turn_ids(pool: &PgPool, turn_ids: &[&str]) -> Result<Vec<String>> {
     find_completed_turn_ids(pool, turn_ids, false).await
 }
@@ -539,7 +528,6 @@ pub fn discord_turn_id(channel_id: u64, message_id: u64) -> String {
     format!("discord:{channel_id}:{message_id}")
 }
 
-/// The `dlg:` prefix is reserved for server-minted origins at public ingress.
 pub fn discord_delivery_origin(channel_id: u64, message_id: u64) -> String {
     delivery_origin(&discord_turn_id(channel_id, message_id))
 }

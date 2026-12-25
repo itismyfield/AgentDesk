@@ -1,8 +1,3 @@
-//! Platform abstraction layer.
-//!
-//! Provides traits for OS-specific operations (binary lookup, process dump,
-//! shell execution) so the rest of the codebase can be platform-agnostic.
-
 pub mod binary_resolver;
 mod dump_tool;
 pub mod network;

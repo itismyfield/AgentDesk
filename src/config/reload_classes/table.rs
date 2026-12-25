@@ -1,6 +1,3 @@
-//! The canonical per-field reload table. `docs/config-reload-classes.md` is
-//! rendered from it; `tests.rs` fails when a config field is missing here.
-
 use super::ReloadClass::{Live, Restart, SeededAtBoot};
 use super::{Detect, FieldReload, custom, detect, row};
 

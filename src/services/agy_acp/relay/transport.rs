@@ -1,6 +1,3 @@
-//! A controller owns only its connection. Incomplete frames and unanswered requests
-//! can be resolved against the prefix after the next attachment's Barrier.
-
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -563,7 +560,6 @@ impl Controller {
     }
 
     async fn exchange(&mut self, req: Request) -> io::Result<Reply> {
-        // Cancellation, a partial write or a lost ACK consumes this connection.
         let mut socket = self
             .socket
             .take()

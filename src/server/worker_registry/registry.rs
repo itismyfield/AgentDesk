@@ -1,5 +1,3 @@
-//! Worker construction, startup staging, and supervision loops.
-
 use super::*;
 
 #[cfg(unix)]
@@ -186,9 +184,6 @@ impl SupervisedWorkerRegistry {
                         if shutdown.load(Ordering::Acquire) {
                             break;
                         }
-                        // Build the Sleep future inside `block_on` so the Tokio
-                        // reactor handle is in scope. Constructing it outside
-                        // panics with "there is no reactor running".
                         rt.block_on(async {
                             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                         });

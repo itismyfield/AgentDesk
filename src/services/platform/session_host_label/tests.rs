@@ -93,7 +93,6 @@ fn concurrent_processes_first_label_agree() {
         let path = std::path::PathBuf::from(std::env::var_os("ADK_LABEL_RACE_PATH").unwrap());
         let label = load_label(&path, "MacBook-Pro-14").unwrap();
         assert_eq!(label, "MacBook-Pro-14");
-        // Every reader names the fixture file; ordinary test calls never persist a label.
         let readers: Vec<_> = (0..4)
             .map(|_| {
                 let path = path.clone();

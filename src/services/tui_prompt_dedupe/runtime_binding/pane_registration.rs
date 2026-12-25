@@ -7,7 +7,6 @@ use crate::services::tui_prompt_dedupe::binding_context::{
 };
 use std::collections::HashSet;
 
-/// Purges expired entries and drops the restore scope of a binding that just expired.
 pub(super) fn purge_expired_under_authority(
     state: &mut TuiPromptDedupeState,
     authority: &TmuxSourceAuthority<'_>,
@@ -70,8 +69,6 @@ pub fn register_claude_pane_under_source_authority(
     registered
 }
 
-/// A restart's restore of a Codex pane's logged `source`, for a caller holding its source
-/// authority: published only while the path still names that file, and nothing new is logged.
 pub fn register_restored_codex_pane_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     channel: u64,
@@ -219,7 +216,6 @@ fn finish_under_authority(key: &Pane, ok: bool) {
     let mut failed = FAILED_PANES.lock().unwrap_or_else(|p| p.into_inner());
     match binding_context::observe_spawn_nonce_marker(tmux) {
         SpawnNonceMarker::Known(current) if key.1.as_deref() != Some(current.as_str()) => {
-            // A confirmed replacement retires only the captured incarnation.
             failed.remove(key);
             return;
         }
@@ -247,7 +243,6 @@ fn finish_under_authority(key: &Pane, ok: bool) {
             .is_none_or(|m| m.value == tmux)
     });
     if ready {
-        // Cached commands stay newer than the launch selector for existing hook waiters.
         for alias in
             std::iter::once(&pane.launch)
                 .chain(pane.aliases.iter().filter(|alias| {

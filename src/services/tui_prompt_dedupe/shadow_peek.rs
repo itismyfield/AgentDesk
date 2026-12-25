@@ -1,11 +1,8 @@
-//! Read-only binding access for observers that must neither purge relay state nor wait on it.
-
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BindingPeekBusy;
 
-/// Paths held by runtime readers. Pruning must defer if publication holds the state lock.
 pub(crate) fn try_peek_transcript_paths() -> Result<Vec<std::path::PathBuf>, BindingPeekBusy> {
     let state = STATE.try_lock().map_err(|_| BindingPeekBusy)?;
     Ok(state
@@ -28,7 +25,6 @@ pub(crate) fn try_peek_transcript_paths() -> Result<Vec<std::path::PathBuf>, Bin
         .collect())
 }
 
-/// Copies a live binding without purging state; lock contention is distinct from absence.
 pub(crate) fn try_peek_tmux_runtime_binding(
     tmux_session_name: &str,
 ) -> Result<Option<TuiRuntimeBinding>, BindingPeekBusy> {
@@ -44,7 +40,6 @@ pub(crate) fn try_peek_tmux_runtime_binding(
         .map(|entry| entry.value.clone()))
 }
 
-/// Preserves the observer's optional lookup when the shared state cannot be locked.
 pub fn peek_tmux_runtime_binding(tmux_session_name: &str) -> Option<TuiRuntimeBinding> {
     try_peek_tmux_runtime_binding(tmux_session_name)
         .ok()

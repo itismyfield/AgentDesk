@@ -322,7 +322,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E57 | 기존 src/server/routes/agents_turn_deliver.rs:136, :226; src/server/routes/agents.rs:660 | 일반 text trim 전 검증된 decision raw 경로. OpinionRawPreserved의 API 경계 |
 | E58 | 기존 src/services/discord/router/message_handler/headless_turn.rs:54, :711 | prompt.trim 및 sanitize_user_input 대조. 승인된 opinion만 raw body 유지 child로 호출 교체 |
 | E59 | 기존 src/services/discord/router/message_handler/intake_turn.rs:762 | non-owner/일반 drain prompt sanitizer. PG 승인 event 복원 후 같은 raw 정책 |
-| E60 | 기존 src/services/tui_input/human_frame.rs:97, :99, :109; src/services/discord/router/response_format.rs:161 | idle/CRLF 정규화·plain_inject·author wrapper 경계. 일반 형식 유지, 승인 의견 원문 정책만 분리 |
+| E60 | 기존 src/services/tui_input/human_frame.rs:36, :42, :71; src/services/discord/router/response_format.rs:161 | idle/CRLF 정규화·plain_inject·author wrapper 경계. 일반 형식 유지, 승인 의견 원문 정책만 분리 |
 | E61 | 기존 src/services/discord/health/turn_deliver/inject/queued_reconcile.rs:374; src/ui/ai_screen.rs:43 | receipt frame 재구성도 전송한 raw 정책과 일치. 일반 sanitizer를 전역 삭제하지 않음 |
 | N35 | 확장 src/services/discord/decisions/opinion.rs:NEW validated_raw_payload | 원본/hash/승인 provenance 유지. 분류용 trim과 전달 문자열 분리 |
 | N36 | 확장 src/services/tui_input/human_frame.rs:NEW preserved_decision_body | 실제 idle/busy/receipt 모두 같은 원문 frame 정책. metadata 자기 선언만으로 우회 불가 |

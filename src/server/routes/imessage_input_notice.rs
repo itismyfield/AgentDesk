@@ -1,4 +1,3 @@
-//! Accepted iMessage input uses the existing durable outbox; display parsing never rejects input.
 use crate::domain::bot_role::UtilityBotRole;
 
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};

@@ -96,8 +96,6 @@ pub(in crate::services::decision_gate) async fn load(
     }
 }
 
-/// # Safety
-/// Call only on the initial single-threaded binary path, before starting children.
 pub unsafe fn capture_initial_keys() -> [Option<SecretString>; 2] {
     unsafe { initial_env::take() }.map(|key| key.and_then(SecretString::new))
 }

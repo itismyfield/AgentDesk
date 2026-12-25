@@ -1,5 +1,3 @@
-//! Durable custody of Discord audit metadata while the audit sink is unavailable.
-
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -71,8 +69,6 @@ fn should_spill_without_retry(error: &sqlx::Error) -> bool {
     }
 }
 
-/// Persists a pre-post intent in the local spool while keeping it hidden from
-/// background recovery until the live send finishes or the process exits.
 pub async fn record_intent(pool: &PgPool, event: Event<'_>) -> io::Result<PrePostIntent> {
     let layout = spool_layout(pool)?;
     let record = make_spooled_event(&event);
@@ -87,7 +83,6 @@ pub async fn record_intent(pool: &PgPool, event: Event<'_>) -> io::Result<PrePos
     })
 }
 
-/// Writes directly to `audit_logs`, spilling to the durable local spool on failure.
 pub async fn stage(pool: &PgPool, event: Event<'_>) -> Result<StageOutcome, String> {
     let record = make_spooled_event(&event);
     let first_error = match stage_row(pool, &record, None).await {
@@ -97,8 +92,6 @@ pub async fn stage(pool: &PgPool, event: Event<'_>) -> Result<StageOutcome, Stri
     let final_error = if should_spill_without_retry(&first_error) {
         first_error
     } else {
-        // The first statement may have committed before the connection failed.
-        // Reuse the same event key so the retry cannot replace its actor or target.
         tracing::warn!(event_key = event.key, error = %first_error, "retrying Discord audit write");
         match stage_row(pool, &record, None).await {
             Ok(()) => return Ok(StageOutcome::Staged),
@@ -173,7 +166,6 @@ async fn stage_row(
     match tokio::time::timeout(STAGE_TIMEOUT, write).await {
         Ok(result) => result,
         Err(error) => {
-            // A stalled response can leave unread messages on the connection.
             if let Some(mut connection) = connection {
                 connection.close_on_drop();
             }
@@ -182,7 +174,6 @@ async fn stage_row(
     }
 }
 
-/// Replays locally spooled Discord audit events and orphaned pre-post intents into `audit_logs`.
 pub async fn publish_pending(pool: &PgPool, key: Option<&str>) -> Result<(), sqlx::Error> {
     let Ok(layout) = spool_layout(pool) else {
         return Ok(());
@@ -202,7 +193,6 @@ pub async fn publish_pending(pool: &PgPool, key: Option<&str>) -> Result<(), sql
 }
 
 fn spool_db_hash(pool: &PgPool) -> u64 {
-    // SQLx resolves the URL and PG defaults; PostgreSQL uses the login name if dbname is absent.
     let options = pool.connect_options();
     let db_name = options
         .get_database()
@@ -268,7 +258,6 @@ fn write_atomic_spool_file(dir: &Path, stem: &str, line: &str) -> io::Result<(Pa
         .read(true)
         .write(true)
         .open(&tmp_path)?;
-    // Take ownership before the rename makes the file visible to a recovery worker.
     tmp.try_lock().map_err(io::Error::from)?;
     writeln!(tmp, "{line}")?;
     tmp.sync_all()?;
@@ -419,7 +408,6 @@ fn read_atomic_spool_file(path: &Path) -> io::Result<Option<(fs::File, Vec<Spool
         Err(fs::TryLockError::WouldBlock) => return Ok(None),
         Err(fs::TryLockError::Error(error)) => return Err(error),
     }
-    // The previous owner may have retired the path between open and lock.
     if !path.try_exists()? {
         return Ok(None);
     }

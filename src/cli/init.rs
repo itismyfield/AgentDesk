@@ -17,8 +17,6 @@ use super::args::EmitLaunchdPlistArgs;
 use super::{args::LaunchdPlistFlavorArg, dcserver};
 use crate::services::provider::ProviderKind;
 
-// ── Discord REST helpers ───────────────────────────────────────────
-
 #[derive(serde::Deserialize)]
 struct DiscordUser {
     username: String,
@@ -52,8 +50,6 @@ async fn discord_get<T: serde::de::DeserializeOwned>(
     }
     resp.json().await.map_err(|e| format!("Parse error: {}", e))
 }
-
-// ── Interactive helpers ────────────────────────────────────────────
 
 fn prompt_line(msg: &str) -> String {
     print!("{}", msg);
@@ -291,11 +287,7 @@ fn ensure_global_agentdesk_cli(home: &Path) -> Result<PathBuf, String> {
     Ok(wrapper_path)
 }
 
-// ── Template definitions ───────────────────────────────────────────
-
 fn default_shared_prompt() -> &'static str {
-    // Profile markers (`<!-- profile: full -->` / `review-lite` / `headless`) gate
-    // sections per dispatch type — see settings::content::load_shared_prompt_for_profile.
     r#"<!-- profile: all -->
 ## Communication
 - Respond in the user's language.
@@ -336,8 +328,6 @@ fn default_agent_prompt(role_id: &str) -> String {
         role_id, role_id
     )
 }
-
-// ── Launchd plist ──────────────────────────────────────────────────
 
 #[cfg(target_os = "macos")]
 fn launchd_path_env(home: &Path) -> String {
@@ -586,8 +576,6 @@ fn prompt_postgres_config(
     );
     database
 }
-
-// ── Main init flow ─────────────────────────────────────────────────
 
 pub fn handle_init(reconfigure: bool) {
     let root = crate::config::runtime_root().unwrap_or_else(|| {
@@ -1353,7 +1341,6 @@ fn install_service(_home: &Path, agentdesk_bin: &Path, _reconfigure: bool) -> Re
             .status();
         match status {
             Ok(s) if s.success() => {
-                // Configure NSSM log routing
                 let stdout_log = logs_dir.join("dcserver.stdout.log");
                 let stderr_log = logs_dir.join("dcserver.stderr.log");
                 let _ = std::process::Command::new("nssm")

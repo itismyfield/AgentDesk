@@ -97,7 +97,6 @@ mod memory {
     }
 }
 
-/// Set `AGENTDESK_MALLOC_RELIEF=0` to disable macOS 10-minute `malloc_zone_pressure_relief` (enabled by default).
 pub const MALLOC_RELIEF_ENV: &str = "AGENTDESK_MALLOC_RELIEF";
 #[cfg(target_os = "macos")]
 const MALLOC_RELIEF_INTERVAL_SECS: u64 = 600;
@@ -122,8 +121,6 @@ pub fn initialize() -> &'static Boot {
     })
 }
 
-/// Schedule the memory samples of one server process: the boot sample ten minutes after boot,
-/// then periodic samples at fifteen and sixty minutes and every hour after that.
 pub fn schedule_memory_sample() {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
@@ -175,15 +172,12 @@ pub fn schedule_memory_sample() {
     }
 }
 
-/// `Gauge` kinds, in the order the memory samples report them.
 pub mod cache {
     pub const NATIVE_SOURCES: usize = 0;
 }
 
-/// Entries and estimated bytes summed over the live gauges of each cache kind.
 static TOTALS: [[AtomicUsize; 2]; 1] = [const { [const { AtomicUsize::new(0) }; 2] }; 1];
 
-/// One cache's last reported entries and estimated bytes; dropping it withdraws them.
 #[derive(Default)]
 pub struct Gauge<const KIND: usize>([AtomicUsize; 2]);
 

@@ -1,6 +1,3 @@
-//! A Claude channel the O writer hosts keeps its output across a host restart and a hook source
-//! switch with Legacy's idle body task never started in the process.
-
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::shadow::ShadowProvider;
@@ -12,7 +9,6 @@ use crate::services::tui_o::writer::host::{self, Custody, HostIo, HostParts, Rea
 
 const CHANNEL: u64 = 7_530;
 
-/// The gateway stand-in of the host tests, reading the channel's real binding log.
 struct LoggedHost(Arc<TestHost>);
 
 impl HostIo for LoggedHost {
@@ -76,7 +72,6 @@ fn a_restarted_o_writer_sends_owed_once_and_follows_a_hook_switch_without_legacy
     let ingress = Ingress::new();
     let race = RegistrationRace::new(root.path(), CHANNEL);
     let (a_path, b_path) = (race.a_path.clone(), race.b_path.clone());
-    // A new pane: its launch transcript holds no bytes yet, so O activates without Legacy.
     std::fs::write(&a_path, b"").unwrap();
     race.restore(&a_path);
     let bound = || dedupe::runtime_binding_for_tmux_session(&race.tmux).and_then(|b| b.session_id);
@@ -117,14 +112,12 @@ fn a_restarted_o_writer_sends_owed_once_and_follows_a_hook_switch_without_legacy
     polls(3);
     assert_eq!(posts(), [a], "A is sent before the restart");
 
-    // B lands while the gate is lost, so it is still owed when dcserver restarts.
     gate.lost();
     append(&a_path, &body("m2", b));
     polls(3);
     assert_eq!(posts(), [a], "B waits while the gate is lost");
     tasks.iter().for_each(tokio::task::JoinHandle::abort);
     polls(2);
-    // The restarted process lost the pane's binding; the restart pass registers it again.
     gate.acquired();
     dedupe::reset_state_for_tests();
     dedupe::clear_claude_session_rotation(&race.tmux);
@@ -148,7 +141,6 @@ fn a_restarted_o_writer_sends_owed_once_and_follows_a_hook_switch_without_legacy
         "[B:once] the owed body goes once after the restart"
     );
 
-    // The pane's /clear reaches the real hook ingress and moves the binding to a new session.
     let switched = ingress.claude_hook("SessionStart", &race.a, &race.payload, Some(&uuid()));
     assert_eq!(switched, 202, "the clear hook is durable");
     assert_eq!(bound(), Some(race.b.clone()), "the hook moved the binding");

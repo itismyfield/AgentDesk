@@ -1,5 +1,3 @@
-//! Per-test PostgreSQL database fixture.
-
 pub struct DispatchPostgresTestDb {
     _lock: crate::db::postgres::PostgresTestLifecycleGuard,
     admin_url: String,
@@ -9,11 +7,9 @@ pub struct DispatchPostgresTestDb {
     dropped: bool,
 }
 
-/// Bounds the unwind-path drop so a dead PG server cannot turn a failed test into a hang.
 const UNWIND_DROP_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl Drop for DispatchPostgresTestDb {
-    /// A panicking test never reaches `drop().await`; drop its database here, while P is still held.
     fn drop(&mut self) {
         if self.dropped || !std::thread::panicking() {
             return;
@@ -24,7 +20,6 @@ impl Drop for DispatchPostgresTestDb {
             format!("{} unwind", self.label),
         );
         let (done_tx, done_rx) = std::sync::mpsc::channel();
-        // Own thread and runtime: the panicking thread may be inside a runtime that cannot block_on.
         let spawned = std::thread::Builder::new()
             .name(format!("unwind drop {database_name}"))
             .spawn(move || {
@@ -53,7 +48,6 @@ impl Drop for DispatchPostgresTestDb {
 }
 
 impl DispatchPostgresTestDb {
-    /// Keeps the legacy Option adapter while treating unavailable PostgreSQL as a fixture failure.
     pub async fn try_create(prefix: &str, label: &str) -> Option<Self> {
         Some(Self::create(prefix, label).await)
     }

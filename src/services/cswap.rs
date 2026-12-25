@@ -97,7 +97,6 @@ pub struct ClaudeAccount {
     pub usage_status: Option<String>,
     pub usage: Option<ClaudeAccountUsage>,
     pub usage_fetched_at: Option<String>,
-    // cswap 0.17+ emits fractional seconds (e.g. 5.4) — must stay f64 (#4126).
     pub usage_age_seconds: Option<f64>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -853,9 +852,6 @@ mod tests {
 
     #[test]
     fn list_payload_accepts_fractional_usage_age_seconds_4126() {
-        // Shape observed from cswap 0.17.1 `--list --json` on a host with
-        // registered accounts: usageAgeSeconds is fractional (5.4), which the
-        // original u64 field rejected and turned every list call into a 502.
         let raw = r#"{
             "schemaVersion": 1,
             "activeAccountNumber": 3,

@@ -256,8 +256,6 @@ fn herdr_claude_composer_waits_from_busy_to_ready_before_exactly_one_submit() {
     assert!(!rig.requests().iter().any(|r| r["method"] == "pane.read"));
 }
 
-// A Herdr execution relaunched with `--resume` idles at its composer over whatever its old
-// transcript ends with; its own SessionStart admits the first queued input before any new turn.
 #[test]
 fn a_resumed_execution_takes_its_first_input_before_any_new_turn_ends() {
     use crate::services::claude_tui::{hook_server::HookEventKind, readiness};
@@ -330,7 +328,6 @@ fn a_resumed_execution_takes_its_first_input_before_any_new_turn_ends() {
             Some(chrono::Utc::now()),
             false,
         );
-        // The launch's attach names the resumed transcript; the resume then adds its own metadata.
         tui_prompt_dedupe::register_tmux_runtime_binding(
             &logical,
             TuiRuntimeBinding {
@@ -385,8 +382,6 @@ fn a_current_terminal_authorizes_one_input_without_a_capture() {
     assert_eq!((result, submissions), (InputRun::Applied, 1));
 }
 
-// The daemon restarted under a pane launched before it; nothing after the last hard
-// terminal and no Start of this run. The transcript supplies readiness.
 #[test]
 fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
     use crate::services::claude_tui::readiness;
@@ -411,7 +406,6 @@ fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
         let root = tempfile::tempdir().unwrap();
         let _root = crate::config::set_agentdesk_root_for_test(root.path());
         readiness::initialize();
-        // Stamped after the clock starts, as the daemon boots before any launch.
         let created_at = if older { old } else { chrono::Utc::now() };
         let rig = HerdrRig::start();
         let _registry = rig.registry_on_this_thread();
@@ -578,7 +572,6 @@ fn a_held_first_input_names_its_wait_and_a_lost_older_source_settles() {
                     relay_last_offset: None,
                 },
             );
-            // The restart floor is set; an internal turn after it proves the source again.
             assert!(
                 readiness::observe(&logical, Some(&path)).is_none(),
                 "{name}: floor"
@@ -604,7 +597,6 @@ fn a_held_first_input_names_its_wait_and_a_lost_older_source_settles() {
         };
         assert_eq!(result, InputRun::Refused(refused), "{name}");
         assert!(rig.sends().is_empty(), "{name}: no key");
-        // The hold detail names the cause the operator log never could.
         if let InputRun::Refused(Waits(cause)) = result {
             assert!(
                 format!("{result:?}").contains(&format!("{cause:?}")),

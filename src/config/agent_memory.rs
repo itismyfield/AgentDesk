@@ -22,7 +22,6 @@ pub struct AgentDef {
     pub kind: Option<AgentKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub o_home: Option<String>,
-    /// Shared Memento workspace; absent or blank retains the legacy cwd scope.
     #[serde(
         default,
         deserialize_with = "deserialize_memory_group",
@@ -37,7 +36,6 @@ pub struct AgentDef {
     pub claude: AgentClaudeConfig,
     #[serde(default, skip_serializing_if = "AgentChannels::is_empty")]
     pub channels: AgentChannels,
-    /// Peer discovery terms, separate from `keywords`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peer_keywords: Vec<String>,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -45,12 +43,6 @@ pub struct AgentDef {
     #[serde(default, skip_serializing_if = "is_default")]
     pub link_previews: bool,
     pub avatar_emoji: Option<String>,
-    /// Cluster intake node-affinity labels (#3667). When set and non-empty,
-    /// intake for this agent's channels is routed to an online worker node whose
-    /// labels satisfy this list; `Some([])` means no preference (intake stays on
-    /// the leader). `None` (key absent from yaml) leaves any existing DB value
-    /// untouched on sync, so an out-of-band label is never wiped. Maps to the
-    /// `agents.preferred_intake_node_labels` JSONB column.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_intake_node_labels: Option<Vec<String>>,
 }
@@ -61,11 +53,9 @@ pub struct AgentClaudeConfig {
     pub code_mode: bool,
 }
 
-/// `memory.shared_knowledge_injection`: whether the SAK file goes into agent prompts.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum SharedKnowledgeInjection {
-    /// Inject only when the agents lack the Memento MCP.
     #[default]
     Auto,
     On,
@@ -135,15 +125,12 @@ impl Config {
         }
     }
 
-    /// Memento is available when the MCP catalog handed to agents (yaml, or the
-    /// default server added when `MEMENTO_ACCESS_KEY` is set) names `memento` with a URL.
     pub(crate) fn memento_available(&self) -> bool {
         self.mcp_servers
             .iter()
             .any(|(name, server)| name.trim() == "memento" && !server.url.trim().is_empty())
     }
 
-    /// The SAK file is the memory fallback for deployments without Memento.
     pub fn shared_knowledge_injection_enabled(&self) -> bool {
         match self.memory.as_ref().map(|m| m.shared_knowledge_injection) {
             Some(SharedKnowledgeInjection::On) => true,

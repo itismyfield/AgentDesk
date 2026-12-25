@@ -26,16 +26,12 @@ use taxonomy::{canonical_category, is_canonical_category, subcategory_summaries}
 const OK: StatusCode = StatusCode::OK;
 const NOT_FOUND: StatusCode = StatusCode::NOT_FOUND;
 
-// Category: ops
-
 #[derive(Debug, Default, Deserialize)]
 pub struct ApiDocsQuery {
     pub format: Option<String>,
     pub category: Option<String>,
 }
 
-/// GET /api/docs — the group hierarchy with its `guides` index, `?format=flat` for every
-/// endpoint, or `?category=` for one category's endpoints.
 pub async fn api_docs(Query(query): Query<ApiDocsQuery>) -> Reply {
     let endpoints = all_endpoints();
     if query
@@ -82,8 +78,6 @@ pub async fn api_docs(Query(query): Query<ApiDocsQuery>) -> Reply {
     ok(json!({"groups": groups, "guides": guide_index()}))
 }
 
-/// Core logic for the single-segment docs route, shared between the HTTP
-/// handler and the in-process CLI helper. Returns `(status, headers, body)`.
 fn resolve_docs_segment(segment: &str, flat: bool) -> (StatusCode, HeaderMap, Value) {
     if segment == "api-friction-markers" {
         return (OK, HeaderMap::new(), api_friction_markers_body());
@@ -95,7 +89,6 @@ fn resolve_docs_segment(segment: &str, flat: bool) -> (StatusCode, HeaderMap, Va
         return (OK, HeaderMap::new(), body);
     }
 
-    // Backward compat: legacy flat category route.
     let canonical = if is_canonical_category(segment) {
         Some(segment)
     } else {
@@ -130,7 +123,6 @@ fn resolve_docs_segment(segment: &str, flat: bool) -> (StatusCode, HeaderMap, Va
         return unknown();
     }
 
-    // Only the flat `/api/docs/<category>` URL shape is retired, never the API itself.
     let mut headers = HeaderMap::new();
     let group_for_category = category_to_group(segment);
     let canonical_path = format!("/api/docs/{group_for_category}/{segment}");
@@ -166,19 +158,6 @@ fn resolve_docs_segment(segment: &str, flat: bool) -> (StatusCode, HeaderMap, Va
     )
 }
 
-/// GET /api/docs/{group_or_category}
-///
-/// Group names take precedence; summaries list categories and their canonical paths.
-/// Name collisions also expose `name_collision.next_request` for category details.
-///
-/// Backward-compatible fallback: if the segment matches a legacy category name
-/// (e.g. `admin`, `queue`, `dispatches`, `ops`, or a fine-grained sub-category
-/// like `reviews`), returns the old category-detail shape with an
-/// `X-Deprecated` header pointing at the new route. The body carries a
-/// structured `deprecation` marker (`kind: "docs_route"`, `api_status:
-/// "active"`) — this signals only that the flat docs *URL shape* is retired,
-/// NOT that the category's API is deprecated (#3900). Callers should migrate to
-/// `GET /api/docs/{group}/{category}`.
 pub async fn api_docs_group_or_category(
     Path(segment): Path<String>,
     Query(query): Query<ApiDocsQuery>,
@@ -191,17 +170,11 @@ pub async fn api_docs_group_or_category(
     (status, headers, Json(body))
 }
 
-/// Back-compat shim for the in-process CLI `cmd_docs` path. Routes a single
-/// category name through the legacy branch and returns the body with the
-/// resolved status. Headers (including `X-Deprecated`) are dropped because
-/// the CLI prints JSON only.
 pub async fn api_docs_category(Path(category): Path<String>) -> Reply {
     let (status, _headers, body) = resolve_docs_segment(&category, false);
     (status, Json(body))
 }
 
-/// GET /api/docs/{group}/{category} — endpoints for one fine-grained
-/// category nested under a specific group.
 pub async fn api_docs_group_category(Path((group, category)): Path<(String, String)>) -> Reply {
     if !GROUP_NAMES.contains(&group.as_str()) {
         return error(NOT_FOUND, format!("unknown docs group: {group}"));

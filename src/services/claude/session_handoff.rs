@@ -3,8 +3,6 @@ use std::path::Path;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::file_identity;
 
-/// The transcript source a resume of `session_id` continues under Claude home `home` (the
-/// daemon's when `None`); `None` only when the file is certainly absent, never for a failed read.
 pub fn transcript_file(
     working_dir: &Path,
     session_id: &str,
@@ -30,8 +28,6 @@ pub fn transcript_file(
     }
 }
 
-/// Whether the channel's O writer would continue a stored cursor on `source`'s file, as its own
-/// bind names it, rather than read it anew; a store that cannot be read answers nothing.
 pub fn o_reads(channel: u64, source: &SourceId) -> Result<bool, String> {
     resume_offset(channel, source).map(|offset| offset.is_some())
 }
@@ -48,7 +44,6 @@ pub(super) fn resume_offset(channel: u64, source: &SourceId) -> Result<Option<u6
         .map_err(|error| format!("O cursor of {path}: {error}"))
 }
 
-/// The SessionStart of execution `nonce` resuming `session_id`, by its own launch context.
 pub(crate) fn resumed_start(
     event: &crate::services::claude_tui::hook_server::HookEvent,
     session_id: &str,

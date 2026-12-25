@@ -1,5 +1,3 @@
-//! Session identity evidence without stale cleanup, liveness probes, or events.
-
 use super::AppState;
 use crate::{
     db::session_evidence::SessionEvidence,

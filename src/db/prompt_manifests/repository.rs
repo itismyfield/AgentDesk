@@ -95,11 +95,6 @@ async fn save_prompt_manifest_pg(pool: &PgPool, manifest: &PromptManifest) -> Re
             return Err(anyhow!("prompt manifest layer_name is required"));
         }
 
-        // Apply the per-layer byte cap at write-time using the process-wide
-        // retention config. This catches layers built via the legacy
-        // `from_content` (no retention) and call sites that mutate
-        // `full_content` after construction. `content_sha256` is preserved
-        // (we never recompute the hash on the truncated body).
         let cap = retention_for_write
             .filter(|cfg| cfg.enabled)
             .and_then(|cfg| cfg.cap_for(layer.content_visibility.kind()));

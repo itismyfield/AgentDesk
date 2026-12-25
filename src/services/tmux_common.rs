@@ -31,10 +31,6 @@ pub(crate) const TMUX_CHANNEL_TEMP_EXT: &str = "channel";
 const TMUX_AUTH_PROFILE_TEMP_EXT: &str = "auth_profile";
 const CLAUDE_SESSION_AUTH_TEMP_EXT: &str = "auth_session";
 
-/// Delete all known session temp files for the given tmux session.
-/// Idempotent — missing files are not errors. Hits both the new persistent
-/// location and the legacy `/tmp/` location so cleanup is total regardless
-/// of where the wrapper originally wrote.
 pub fn cleanup_session_temp_files_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     session_name: &str,
@@ -45,7 +41,6 @@ pub fn cleanup_session_temp_files_under_source_authority(
     if authority.session() != session_name {
         return Err("runtime hint cleanup source differs".into());
     }
-    // All extensions we ever allocate under the session prefix.
     const EXTS: &[&str] = &[
         "jsonl",
         "input",
@@ -55,7 +50,6 @@ pub fn cleanup_session_temp_files_under_source_authority(
         "generation",
         TMUX_AUTH_PROFILE_TEMP_EXT,
         CLAUDE_SESSION_AUTH_TEMP_EXT,
-        // Remove the old spawn nonce so a failed respawn cannot inherit its instance key.
         "spawn_nonce",
         "exit_reason",
         TMUX_RUNTIME_KIND_TEMP_EXT,
@@ -82,12 +76,10 @@ pub fn cleanup_session_temp_files_under_source_authority(
     Ok(())
 }
 
-/// Path to the durable Discord channel binding for a tmux session.
 pub fn tmux_channel_path(tmux_session_name: &str) -> String {
     session_temp_path(tmux_session_name, TMUX_CHANNEL_TEMP_EXT)
 }
 
-/// Persist the Discord channel owning a tmux session across dcserver restarts.
 #[cfg(any(test, feature = "test-support"))]
 pub fn write_tmux_channel_binding(tmux_session_name: &str, channel_id: u64) -> Result<(), String> {
     with_tmux_source_authority(tmux_session_name, |authority| {
@@ -123,7 +115,6 @@ fn write_tmux_channel_binding_with_name(
         .map_err(|e| format!("Failed to write tmux channel binding: {e}"))
 }
 
-/// Read a durable Discord channel binding for a surviving tmux session.
 pub fn read_tmux_channel_binding(tmux_session_name: &str) -> Option<u64> {
     std::fs::read_to_string(tmux_channel_path(tmux_session_name))
         .ok()
@@ -168,12 +159,6 @@ mod channel_binding_tests {
 
     #[test]
     fn channel_binding_round_trips_for_restart_recovery() {
-        // `set_agentdesk_root_for_test` holds `shared_test_env_lock` for the
-        // lifetime of the guard and restores `AGENTDESK_ROOT_DIR` on drop, so
-        // `runtime_root` stays fixed between the write and the read below. The
-        // held lock is what fixes this test, not the tempdir alone: a sibling
-        // that swaps the ambient root is what used to delete the path out from
-        // under it. Do not narrow this to a variant that skips the lock.
         let runtime_root = tempfile::tempdir().expect("tempdir");
         let _root_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
 

@@ -1,5 +1,3 @@
-//! Typed submission stops and preparation holds reach the attempt's owner through nested adapters.
-
 use super::host_input::InputRun;
 use super::input::PreparationHold;
 use std::cell::RefCell;
@@ -74,7 +72,6 @@ pub fn capture_preparation_value<T>(
         }
         result
     });
-    // The inner scope already notified its owner; carry only the captured disposition outward.
     if let Some(run) = scope.result {
         OWNER.with(|slot| {
             if let Some(parent) = slot.borrow_mut().as_mut() {

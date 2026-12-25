@@ -91,7 +91,6 @@ async fn wait_for_outbox_batch(wake: impl std::future::Future<Output = ()>, dead
     }
 }
 
-/// One claim/deliver/settle cycle with the production delivery; returns the rows claimed.
 pub(crate) async fn drain_message_outbox_once(
     pg_pool: &Arc<PgPool>,
     health_registry: &Arc<HealthRegistry>,

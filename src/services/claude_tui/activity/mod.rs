@@ -1,4 +1,3 @@
-//! Source-scoped observation only. Input, queue, stop and close owners retain every effect.
 mod background;
 pub mod events;
 pub mod processes;
@@ -72,7 +71,6 @@ const SOURCE_LIMIT: usize = 256;
 fn entry<'a>(entries: &'a mut HashMap<Source, Entry>, source: &Source) -> Option<&'a mut Entry> {
     entries.retain(|old, _| old.session != source.session || old == source);
     if entries.len() >= SOURCE_LIMIT && !entries.contains_key(source) {
-        // A fully replayed terminal can be rebuilt from the pinned file before accepting any Pre.
         entries.retain(|key, entry| {
             entry.frame.as_ref().is_none_or(|frame| {
                 !frame.caught_up()
@@ -232,7 +230,6 @@ impl Snapshot {
             release_stop: None,
         }
     }
-    /// Presence checks the same source and collector revision after the bounded read.
     pub fn current(&self) -> bool {
         let Some(source) = &self.source else {
             return false;
@@ -255,7 +252,6 @@ impl Snapshot {
             .is_some_and(|entry| entry.revision == self.revision && entry.turn == self.turn)
     }
 
-    /// Watch holders must not wait on authority or a collector that is waiting on authority.
     pub fn try_current(&self) -> bool {
         self.try_current_with(|_| true)
     }

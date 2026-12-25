@@ -1,11 +1,7 @@
-//! `agentdesk herdr probe-user-default`: one read-only next-restart check of the execution user's
-//! own herdr server, before any AgentDesk config, database or server is involved.
-
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
 
-/// Prints the same reason/action JSON health shows; exit 0 means the check ran, not that it passed.
 pub(super) fn run(
     socket: Option<PathBuf>,
     home: Option<OsString>,
@@ -14,7 +10,6 @@ pub(super) fn run(
     let home = home.map(PathBuf::from);
     let socket = match socket {
         Some(socket) => socket,
-        // The socket a local user_default endpoint resolves when its socket_path is omitted.
         None => home
             .clone()
             .ok_or("HOME is unset; pass --socket")?

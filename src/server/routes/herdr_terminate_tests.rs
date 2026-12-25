@@ -1,6 +1,3 @@
-//! The operator terminate route's admission: who may call it, its refusal order and the switch
-//! read before any IO, through the real API router and a real loopback listener.
-
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -22,7 +19,6 @@ const REMOTE: &str = "100.64.0.5:1234";
 const TOKEN: &str = "t0k";
 const ADOPT: &str = "/sessions/adopt-external";
 
-/// The API router with its auth middleware, `token` as the server's configured token.
 pub(crate) fn app(
     token: Option<&str>,
     registry: Option<Arc<HealthRegistry>>,
@@ -41,7 +37,6 @@ fn config(token: Option<&str>) -> crate::config::Config {
     config
 }
 
-/// The state behind a router built here without the auth middleware.
 fn state(token: Option<&str>, pool: sqlx::PgPool) -> crate::server::routes::AppState {
     let broadcast_tx = crate::eventbus::new_broadcast();
     crate::server::routes::AppState {
@@ -54,8 +49,6 @@ fn state(token: Option<&str>, pool: sqlx::PgPool) -> crate::server::routes::AppS
     }
 }
 
-// With the switch off, every authorized request is the same typed 409 whatever its body or
-// dependencies, and neither the route nor the adapter reads PG or the runtime registry.
 #[test]
 fn act_route_switch_off_refuses_before_any_read() {
     if !in_child(concat!(
@@ -106,8 +99,6 @@ fn act_route_switch_off_refuses_before_any_read() {
     });
 }
 
-// A remote peer, even with the operator Bearer, and a loopback browser page are refused before
-// the switch; an adapter reached on the closed pool would answer 409 `refused` instead.
 #[test]
 fn act_route_non_loopback_peer_or_browser_origin_refused() {
     if !in_child(concat!(
@@ -226,7 +217,6 @@ async fn a_tokenless_forward_is_taken_only_from_a_registered_node_pg() {
     db.drop().await;
 }
 
-/// Request headers, then the status and `result` the route must answer.
 type Case<'a> = (&'a [(&'a str, &'a str)], u16, Option<&'a str>);
 
 async fn serve(app: Router) -> SocketAddr {
@@ -237,7 +227,6 @@ async fn serve(app: Router) -> SocketAddr {
     addr
 }
 
-/// One POST over a real loopback connection, as the CLI or a browser would send it.
 async fn http(addr: SocketAddr, headers: &[(&str, &str)]) -> (u16, Value) {
     http_to(addr, "/herdr/terminate", headers).await
 }
@@ -264,8 +253,6 @@ async fn http_to(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> (u16
     (status, serde_json::from_str(reply).unwrap_or(Value::Null))
 }
 
-// With a token only the operator Bearer reaches the switch (a loopback Referer is refused);
-// without one a loopback peer does, and a route outside the auth middleware admits nobody.
 #[test]
 fn act_route_token_mode_requires_server_admin() {
     if !in_child(concat!(

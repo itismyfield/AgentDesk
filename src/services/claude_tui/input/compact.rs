@@ -1,4 +1,3 @@
-//! Submit the local Claude command using the input adapter for its pinned execution.
 use super::{PromptReadinessKind, TuiInputAction};
 use crate::services::claude_tui::{
     composer_lock,

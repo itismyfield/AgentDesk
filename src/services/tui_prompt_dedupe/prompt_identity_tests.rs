@@ -1,8 +1,6 @@
 use super::super::*;
 use super::*;
 
-/// A Claude input quoting a Codex `!cmd` record is a person's input: its transcript row yields
-/// the prompt and its hook publishes it.
 #[test]
 fn claude_input_quoting_a_codex_shell_record_is_observed() {
     const QUOTED: &str = "<user_shell_command>\n<command>\nls\n</command>\n<result>\nok\n</result>\n</user_shell_command>";

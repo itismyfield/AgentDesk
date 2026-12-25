@@ -44,8 +44,6 @@ pub(super) fn is_environment_context_prompt(prompt: &str) -> bool {
     prompt.starts_with("<environment_context>") && prompt.ends_with("</environment_context>")
 }
 
-/// Codex's AGENTS.md text: its header line, a blank line, one `<INSTRUCTIONS>` block, then at most
-/// its environment block. Anything else around it is typed input and stays a prompt.
 pub(super) fn is_codex_agents_md_prompt(prompt: &str) -> bool {
     let Some((header, rest)) = prompt.trim().split_once('\n') else {
         return false;

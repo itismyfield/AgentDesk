@@ -1,4 +1,3 @@
-//! The generated settings and argv are the launch contract; no provider CLI starts.
 use super::*;
 
 fn with_launch(check: impl FnOnce(&mut ClaudeTuiLaunchConfig)) {

@@ -14,7 +14,6 @@ pub(super) fn unprocessable(message: String) -> AppError {
     )
 }
 
-/// A concurrent writer can still trip the definition CHECKs after the API checks passed.
 pub(super) fn definition_store_error(error: anyhow::Error) -> AppError {
     if is_definition_constraint_violation(&error) {
         return AppError::conflict(error.to_string());
@@ -22,7 +21,6 @@ pub(super) fn definition_store_error(error: anyhow::Error) -> AppError {
     store_error(error)
 }
 
-/// A routine record with its explicit/effective execution definition beside it.
 pub(super) async fn routine_view(store: &RoutineStore, routine: RoutineRecord) -> AppResult<Value> {
     let execution = store
         .load_execution_definitions(std::slice::from_ref(&routine.id))

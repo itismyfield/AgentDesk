@@ -1,5 +1,3 @@
-//! Record what a cancel removed from the queue; only proved non-removal earns a positive verdict.
-
 use std::collections::HashSet;
 
 use poise::serenity_prelude::{ChannelId, MessageId};
@@ -11,16 +9,11 @@ use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, Intervention,
 };
 
-/// `relay_dead_letter.kind` for a queued user message a cancel removed.
 pub(crate) const KIND_CANCEL_QUEUE_DISCARD: &str = "cancel_queue_discard";
 
-/// The channel queue as it stood immediately before a cancel ran, when it could
-/// be read at all.
 #[derive(Clone, Debug, Default)]
 pub struct CancelQueueCapture {
     items: Vec<Intervention>,
-    /// False when the channel or its mailbox could not be read. Unobservable is
-    /// the unmeasured case, never a measured-empty queue.
     observed: bool,
 }
 
@@ -36,7 +29,6 @@ pub struct PurgeCounts {
     pub disk_files_removed: usize,
     pub(crate) own_files_removed: Option<usize>,
     pub queue_len_after: Option<usize>,
-    /// Why the actor kept its queue instead of purging it; `None` when it gave no such reason.
     pub refused_reason: Option<String>,
 }
 
@@ -61,21 +53,15 @@ pub(crate) fn disk_queue_lost(before: Option<bool>, after: Option<bool>) -> Opti
     before.zip(after).map(|(before, after)| before && !after)
 }
 
-/// What the guard managed to record about the items the cancel removed.
 #[derive(Clone, Debug, Default)]
 pub struct CancelQueueLoss {
     pub dead_lettered_message_ids: Vec<u64>,
-    /// Removed with no durable record anywhere. Non-empty is the contract
-    /// violation itself.
     pub(crate) unpreserved_message_ids: Vec<u64>,
-    /// Depth of the channel queue after the cancel; `None` when the mailbox never answered.
     pub queue_depth_after: Option<usize>,
-    /// True only when observed queues and the removal witness prove that nothing was removed.
     pub(crate) proved_nothing_removed: bool,
 }
 
 impl CancelQueueLoss {
-    /// Unrecorded loss is false; only proved non-removal is true, and all other cases are unknown.
     pub fn loss_recorded(&self) -> Option<bool> {
         if !self.unpreserved_message_ids.is_empty() {
             return Some(false);
@@ -84,11 +70,6 @@ impl CancelQueueLoss {
     }
 }
 
-/// Read the channel's queued interventions before the cancel touches them.
-///
-/// An unresolvable channel or mailbox yields an *unobserved* capture, which the
-/// record below refuses to call complete: absence of a reading is not a reading
-/// of absence.
 pub async fn capture_queue_before_cancel(target: &TurnLifecycleTarget) -> CancelQueueCapture {
     let Some(channel_id) = target.channel_id else {
         return CancelQueueCapture::default();
@@ -99,7 +80,6 @@ pub async fn capture_queue_before_cancel(target: &TurnLifecycleTarget) -> Cancel
     capture_queue_before_cancel_on(&handle).await
 }
 
-/// [`capture_queue_before_cancel`] on `handle`, the actor a caller already holds.
 pub async fn capture_queue_before_cancel_on(handle: &ChannelMailboxHandle) -> CancelQueueCapture {
     match handle.try_snapshot().await {
         Ok(snapshot) => CancelQueueCapture {
@@ -110,7 +90,6 @@ pub async fn capture_queue_before_cancel_on(handle: &ChannelMailboxHandle) -> Ca
     }
 }
 
-/// Record captured losses after the last mutation; the witness bounds positive verdicts to no removal.
 pub async fn record_queue_loss_after_cancel(
     target: &TurnLifecycleTarget,
     capture: &CancelQueueCapture,
@@ -149,7 +128,6 @@ async fn record_queue_loss(
     if capture.is_empty() {
         return outcome;
     }
-    // Unreachable with a non-empty capture, which always resolved a channel.
     let Some(channel_id) = target.channel_id else {
         return outcome;
     };
@@ -158,7 +136,6 @@ async fn record_queue_loss(
         Some(handle) => handle.try_snapshot().await.ok(),
         None => None,
     };
-    // An unread post-cancel queue proves nothing kept, so the cancel gets no verdict.
     outcome.proved_nothing_removed &= snapshot.is_some();
     outcome.queue_depth_after = snapshot
         .as_ref()
@@ -190,7 +167,6 @@ async fn record_queue_loss(
     outcome
 }
 
-/// Records each input an explicit queued-input cancel removed; returns the IDs left without a row.
 pub async fn record_cancelled_inputs(
     pool: Option<&PgPool>,
     channel_id: ChannelId,
@@ -210,8 +186,6 @@ pub async fn record_cancelled_inputs(
     unrecorded
 }
 
-/// Records each item a purge actually removed; the queue read afterwards only measures depth, so
-/// input queued after the purge never hides a removal. Only a `complete` empty receipt proves none.
 #[cfg(unix)]
 pub(crate) async fn record_purge_receipt_on(
     handle: &ChannelMailboxHandle,
@@ -250,7 +224,6 @@ static PRE_RECORD_PROBE_FOR_TESTS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<ChannelId, PreRecordProbe>>,
 > = std::sync::LazyLock::new(Default::default);
 
-/// Runs `probe` once when a purge receipt of `channel` is about to be recorded.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn set_pre_record_probe_for_test(channel: ChannelId, probe: PreRecordProbe) {
     PRE_RECORD_PROBE_FOR_TESTS
@@ -267,11 +240,6 @@ async fn run_pre_record_probe_for_test(channel: ChannelId) {
     }
 }
 
-/// Every place a captured message can legitimately be after the cancel. The
-/// queue is only one of them: an item between dequeue and claim sits in
-/// `pending_user_dispatch`, and the one the turn already took is
-/// `active_user_message_id`. Both left the queue on purpose, so recording
-/// either as lost would be a false loss report.
 fn kept_message_ids(
     queued: &[Intervention],
     dispatching: &[MessageId],
@@ -285,8 +253,6 @@ fn kept_message_ids(
         .collect()
 }
 
-/// Returns whether the row actually landed in the durable sink. Decided by the
-/// write, not by the pool: a spawned INSERT that fails records nothing.
 async fn dead_letter(
     pool: Option<&PgPool>,
     channel_id: u64,
@@ -313,8 +279,6 @@ async fn dead_letter(
     recorded.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// A silent removal is the defect; both branches here are removals, so the only
-/// thing not logged is a cancel that took nothing.
 fn report(target: &TurnLifecycleTarget, outcome: &CancelQueueLoss, reason: &'static str) {
     let channel_id = target
         .channel_id
@@ -477,8 +441,6 @@ mod tests {
         capture.items.iter().map(|i| i.message_id.get()).collect()
     }
 
-    /// Every test drives the same entry point with no pool, so a removal it
-    /// cannot record lands in `unpreserved` where the assertions can see it.
     async fn record(
         target: &TurnLifecycleTarget,
         capture: &CancelQueueCapture,
@@ -496,9 +458,6 @@ mod tests {
         .await
     }
 
-    /// Replaces the removed restore test. It protected the detection of what a
-    /// cancel took; the same fixture now asserts that what it took is named
-    /// rather than put back.
     #[tokio::test]
     async fn records_the_queued_message_a_cancel_removed() {
         let temp = tempfile::tempdir().unwrap();
@@ -534,10 +493,6 @@ mod tests {
         );
     }
 
-    /// Replaces the live-anchor test. That one proved the guard declined to
-    /// rewrite an anchored mailbox; this proves the guard never writes to a
-    /// mailbox at all, which is the same protection promoted from a branch
-    /// condition to a structural property.
     #[tokio::test]
     async fn the_guard_never_writes_to_the_mailbox() {
         let temp = tempfile::tempdir().unwrap();
@@ -567,8 +522,6 @@ mod tests {
         assert_eq!(outcome.unpreserved_message_ids, vec![9_002]);
     }
 
-    /// A message the turn actually took is not a loss, so naming it as one
-    /// would be a false report.
     #[tokio::test]
     async fn the_promoted_message_is_not_recorded_as_lost() {
         let temp = tempfile::tempdir().unwrap();
@@ -610,7 +563,6 @@ mod tests {
         drop(token);
     }
 
-    /// Nothing removed means nothing to record.
     #[tokio::test]
     async fn an_intact_queue_is_left_alone() {
         let temp = tempfile::tempdir().unwrap();
@@ -653,8 +605,6 @@ mod tests {
         );
     }
 
-    /// The union is the whole guard against a false loss report, so it is
-    /// tested as what it is: three inputs, one set. No actor loop required.
     #[test]
     fn kept_ids_cover_the_queue_the_dispatch_window_and_the_running_turn() {
         assert_eq!(
@@ -668,8 +618,6 @@ mod tests {
         );
     }
 
-    /// A queue the cancel could never read is the unmeasured case, so the
-    /// response must not answer the question at all.
     #[tokio::test]
     async fn an_unreadable_queue_reports_no_verdict() {
         let unknown = target(ChannelId::new(5_176_305));
@@ -681,9 +629,6 @@ mod tests {
         );
     }
 
-    /// The guard reads only the in-memory queue. A disk-backed queue file that
-    /// disappeared across the cancel is a removal it cannot enumerate, so an
-    /// empty in-memory capture is not evidence that nothing was taken.
     #[tokio::test]
     async fn a_disk_only_removal_is_not_reported_as_recorded() {
         let temp = tempfile::tempdir().unwrap();
@@ -719,7 +664,6 @@ mod tests {
         ),
     ];
 
-    /// A mailbox that exists but never answers is unread, not an empty queue.
     #[tokio::test]
     async fn a_dead_mailbox_capture_reports_no_verdict() {
         for (offset, (kind, kill)) in DEAD_MAILBOXES.into_iter().enumerate() {
@@ -740,8 +684,6 @@ mod tests {
         }
     }
 
-    /// The mailbox dies between capture and record: nothing is provably kept, and an
-    /// unrecorded removal still reports `false` rather than hiding behind the unread queue.
     #[tokio::test]
     async fn a_mailbox_that_dies_after_capture_keeps_nothing_and_still_reports_failure() {
         let temp = tempfile::tempdir().unwrap();

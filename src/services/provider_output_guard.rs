@@ -1,9 +1,3 @@
-//! Provider-aware guard for assistant prose crossing an AgentDesk boundary.
-//!
-//! Claude harness control data is never redacted in place. The whole response
-//! or streaming frame is classified so callers can pass it unchanged, hold it
-//! without advancing delivery state, or replace it with a static safe body.
-
 use pulldown_cmark::{Event, Options, Parser, Tag};
 
 use crate::services::provider::ProviderKind;

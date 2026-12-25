@@ -1,17 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Free-byte threshold for "low": a warning margin meant to leave room for a cargo build or
-/// attachment burst between 30 s ticks, not a guarantee that one tick cannot exhaust it.
 pub const LOW_DISK_THRESHOLD_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 
 pub const ENOSPC_BANNER_LINGER_SECS: u64 = 5 * 60;
 
-/// Process-global last ENOSPC timestamp (Unix epoch seconds, 0 = never).
 static LAST_ENOSPC_EPOCH_SECS: AtomicU64 = AtomicU64::new(0);
 
-/// Mark that a write just failed with ENOSPC. Global so runtime_store call sites need no
-/// context handle to reach the monitoring tick.
 pub fn record_enospc_now() {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -20,7 +15,6 @@ pub fn record_enospc_now() {
     LAST_ENOSPC_EPOCH_SECS.store(now, Ordering::Relaxed);
 }
 
-/// Preserve the atomic-write error text and disk observation for non-Discord writers.
 pub(crate) fn atomic_write_error(failure: crate::domain::atomic_write::NotPublished) -> String {
     let prefix = failure.stage.prefix();
     let error = failure.error;
@@ -37,8 +31,6 @@ pub(crate) fn atomic_write_error(failure: crate::domain::atomic_write::NotPublis
     }
 }
 
-/// Seconds since the most recent recorded ENOSPC, or `None` if no fault has
-/// ever been recorded in this process.
 pub fn seconds_since_last_enospc() -> Option<u64> {
     let last = LAST_ENOSPC_EPOCH_SECS.load(Ordering::Relaxed);
     if last == 0 {
@@ -51,17 +43,13 @@ pub fn seconds_since_last_enospc() -> Option<u64> {
     Some(now.saturating_sub(last))
 }
 
-/// True when an ENOSPC fault was recorded within the linger window.
 pub fn enospc_recent() -> bool {
     seconds_since_last_enospc().is_some_and(|elapsed| elapsed <= ENOSPC_BANNER_LINGER_SECS)
 }
 
-/// Snapshot of free-space metrics for the runtime partition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DiskSpaceSnapshot {
-    /// Free bytes available to a non-root process.
     pub free_bytes: u64,
-    /// Total bytes on the partition.
     pub total_bytes: u64,
 }
 
@@ -79,9 +67,6 @@ impl DiskSpaceSnapshot {
     }
 }
 
-/// Probe free space for the partition that hosts `path`.
-///
-/// Returns `None` on non-Unix builds or if the syscall fails.
 pub fn probe(path: &Path) -> Option<DiskSpaceSnapshot> {
     #[cfg(unix)]
     {
@@ -149,7 +134,6 @@ fn format_bytes_gib(bytes: u64) -> String {
     }
 }
 
-/// Spawn a 30 s tick that runs [`run_disk_monitor_tick_once`].
 pub fn spawn_disk_monitor_tick(probe_path: PathBuf) {
     use tokio::time::{Duration, interval};
 

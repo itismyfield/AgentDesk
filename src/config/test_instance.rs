@@ -624,7 +624,6 @@ mod owner {
 #[cfg(unix)]
 pub(crate) use owner::{begin_herdr_create, owned_herdr, validate_herdr_create_target};
 
-// Test seams over private declaration readers, for the instance tests in the root test host.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub const MARKER_FOR_TEST: &str = MARKER;
 
@@ -650,7 +649,6 @@ pub mod tests;
 #[path = "test_instance/login_test_support.rs"]
 pub mod login_test_support;
 
-/// Fixtures upper-crate tests reuse (KRX-TS); the unit tests in `tests` import them.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 #[path = "test_instance/test_support.rs"]
 pub mod test_support;

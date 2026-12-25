@@ -1,6 +1,3 @@
-//! A Claude turn on a Herdr pane behind the default-off `runtime.herdr_turn_enabled` switch: one
-//! gated prompt after SessionStart, never resent or relaunched; an unclear send holds later ones.
-
 pub mod first_input;
 pub mod handoff;
 pub mod hold_record;
@@ -153,13 +150,11 @@ impl HerdrLaunchHost for Boot<'_> {
     }
 }
 
-/// The boot registry's launch host, on its endpoints only.
 pub fn boot_launch_host() -> Option<Arc<dyn HerdrLaunchHost>> {
     let host = herdr_endpoints().launch_host()?;
     Some(Arc::new(Boot(host)))
 }
 
-/// One turn; `row` is the record the turn host read for the channel's sessions row.
 #[derive(Clone)]
 pub struct HerdrTurn<'a> {
     pub pool: &'a PgPool,
@@ -169,15 +164,12 @@ pub struct HerdrTurn<'a> {
     pub row: Option<&'a HostedRecord>,
     pub prompt: &'a str,
     pub working_dir: &'a str,
-    /// The channel's provider session a launch resumes; `force_fresh` or none starts a new one.
     pub session_id: Option<&'a str>,
     pub force_fresh: bool,
     pub system_prompt: Option<&'a str>,
     pub model: Option<&'a str>,
-    /// The saved ultra choice takes effect when a Herdr pane starts.
     pub effort: Option<&'a str>,
     pub fast_mode: Option<bool>,
-    /// The hook receiver a launch reports to; only a launch needs it.
     pub hook_endpoint: Option<String>,
     pub cancel: Option<Arc<CancelToken>>,
 }
@@ -192,38 +184,31 @@ pub struct AttachRequest<'a> {
     pub confirmed: Confirmed<'a>,
 }
 
-/// What a turn takes from its caller: launch host, hook events and the source reconcile.
 pub trait HerdrTurnPorts {
     fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>>;
     fn hook_events(&self) -> broadcast::Receiver<HookEvent>;
-    /// `Ok(bound)` once the launched source is published; `Err` attached nothing.
     fn attach(&self, request: &AttachRequest<'_>) -> Result<bool, String>;
-    /// `Ok` only while the reconcile reads the Bound execution as a match.
     fn confirm_bound(
         &self,
         owner: &HostedOwner,
         record: &HostedExecution,
         confirmed: Confirmed<'_>,
     ) -> Result<(), String>;
-    /// The account and home a launch on `logical` runs under.
     fn auth_overlay(&self, logical: &str) -> Result<ProviderAuthOverlay, String> {
         crate::services::discord::org_schema::overlay_from_tmux_session(
             ProviderKind::Claude,
             logical,
         )
     }
-    /// The channel's transition lease for resolving `owner`'s unplaced Pending.
     fn unplaced_lease(&self, _owner: &HostedOwner) -> Result<UnplacedLease, String> {
         Err("no channel lease".into())
     }
-    /// The owner runtime's side of this turn's launch and unplaced resolution.
     fn owner_port(&self) -> OwnerPort;
     fn child(
         &self,
         turn: &HerdrTurn<'_>,
         nonce: &str,
     ) -> Result<Option<Arc<dyn ChildExecution>>, String>;
-    /// Posts an input hold's one notice row; without it a hold that needs one is never released.
     fn hold_notice(&self) -> Option<Arc<HoldNotice>> {
         None
     }
@@ -233,7 +218,6 @@ pub trait HerdrTurnPorts {
     }
 }
 
-/// Enqueues the notice of hold `(execution nonce, hold id)`; a repeat returns the same row.
 pub type HoldNotice = dyn Fn(&str, &str) -> Result<i64, String> + Send + Sync;
 
 pub(crate) trait Seat: HostedPane + Sized + 'static {
@@ -282,7 +266,6 @@ pub(crate) use attached::Attached;
 pub use attached::Attached;
 pub use attached::ChildExecution;
 
-/// Defined once here; the uses above name it only inside `herdr_turn` outside test builds.
 mod attached {
     use super::{Arc, HerdrTarget, Path, PathBuf};
 
@@ -298,23 +281,19 @@ mod attached {
         fn seed(&self);
     }
 
-    /// The source a prompt goes to.
     pub struct Attached<T = HerdrTarget> {
         pub(crate) nonce: String,
         pub(super) session_id: String,
         pub(crate) transcript: PathBuf,
         pub(crate) target: T,
         pub(super) bound: bool,
-        /// The new process emitted its own SessionStart(resume) before this attachment.
         pub(super) resumed: bool,
         pub(super) awaiting_clear: bool,
-        /// The record's socket and pane, which the gate fences as `socket#pane`.
         pub(super) physical: Option<(String, String)>,
         pub(super) child: Option<Arc<dyn ChildExecution>>,
     }
 }
 
-/// A test's attached Herdr execution handed to the owner hook on this thread, unobserved.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn owned_prompt_for_tests(
     turn: &HerdrTurn<'_>,
@@ -362,14 +341,11 @@ pub fn observe_cold_prompt_for_tests(
     )
 }
 
-/// The socket and pane the gate of `record` writes to.
 fn physical(record: &HostedExecution) -> Option<(String, String)> {
     let location = record.location.as_ref()?;
     Some((location.socket_addr.clone(), location.pane_id.clone()))
 }
 
-/// A Bound execution keeps the source attached when it launched, or takes the session its own
-/// clear awaits; a restart reattach is not here.
 pub(crate) fn bound_source<T: Seat>(
     turn: &HerdrTurn<'_>,
     ports: &dyn HerdrTurnPorts,
@@ -404,15 +380,11 @@ pub(crate) fn bound_source<T: Seat>(
     })
 }
 
-/// The clear Pending a Bound execution's next prompt goes to.
 pub struct AwaitedClear {
     pub session_id: String,
-    /// The transcript path the Pending's hook named.
     pub transcript: Option<String>,
 }
 
-/// Execution `nonce`'s latest own SessionStart(clear) Pending, when every record after the source
-/// it logged last is such a Pending taken from that source and the canonical fold awaits it.
 pub fn awaited_clear(channel: u64, logical: &str, nonce: &str) -> Option<AwaitedClear> {
     let events = binding_events_since(channel, 0).unwrap_or_default();
     let moved = |event: &BindingEvent| !matches!(event.new, BindingTarget::Rejected { .. });
@@ -447,7 +419,6 @@ pub fn awaited_clear(channel: u64, logical: &str, nonce: &str) -> Option<Awaited
     else {
         return None;
     };
-    // The helper commits a clear only on this same fold's awaited session.
     let (_, history) = claude_history(channel, logical, Some(nonce)).ok()?;
     let awaited = history.awaiting.filter(|_| history.complete)?;
     (awaited.session == *payload_session_id).then(|| AwaitedClear {
@@ -456,8 +427,6 @@ pub fn awaited_clear(channel: u64, logical: &str, nonce: &str) -> Option<Awaited
     })
 }
 
-/// The cleared session of a Bound execution: nothing is attached until its first prompt writes
-/// the transcript, whose registration then resolves the Pending.
 fn cleared_source<T>(
     turn: &HerdrTurn<'_>,
     record: &HostedExecution,
@@ -489,17 +458,14 @@ fn cleared_source<T>(
     })
 }
 
-/// Whether the pane's latest logged record is execution `nonce`'s start of `session_id`.
 pub(crate) fn start_logged(channel: u64, logical: &str, nonce: &str, session_id: &str) -> bool {
     start_log_read(channel, logical, nonce, session_id).unwrap_or(false)
 }
 
-/// The pane's latest logged record that moved it; refusal audits do not.
 fn latest_logged(channel: u64, logical: &str) -> Option<BindingEvent> {
     latest_logged_read(channel, logical).ok().flatten()
 }
 
-/// Where a prompt that may sit unsubmitted in execution `nonce`'s composer is recorded.
 pub fn hold_path(nonce: &str) -> Result<PathBuf, String> {
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     if nonce.is_empty() || !nonce.chars().all(plain) {
@@ -513,19 +479,13 @@ fn holds_dir() -> Result<PathBuf, String> {
     Ok(root.join("runtime/herdr_input_holds"))
 }
 
-/// What releasing an input hold left behind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoldRelease {
-    /// Removed and synced, or there was none.
     Released,
-    /// Removed, but the directory sync failed, so the removal may not survive a crash.
     NotDurable(String),
-    /// The hold is still there.
     Kept(String),
 }
 
-/// Ends execution `nonce`'s hold; an absent hold is already ended. A confirmed retire calls it,
-/// as does a Codex cold start once its launch's own source is bound.
 pub fn release_hold(nonce: &str) -> HoldRelease {
     let (path, removed) = match unlink_hold(nonce) {
         Ok(unlinked) => unlinked,
@@ -540,13 +500,11 @@ pub fn release_hold(nonce: &str) -> HoldRelease {
     }
 }
 
-/// Unlinks the same validated nonce path for ordinary and durable hold release.
 pub(crate) fn unlink_hold(nonce: &str) -> Result<(PathBuf, bool), String> {
     let path = hold_path(nonce)?;
     unlink_path(&path).map(|removed| (path, removed))
 }
 
-/// Removes one hold-owned file; an absent file is already removed.
 pub(crate) fn unlink_path(path: &Path) -> Result<bool, String> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(true),
@@ -555,12 +513,10 @@ pub(crate) fn unlink_path(path: &Path) -> Result<bool, String> {
     }
 }
 
-/// Logs, once per process, every input hold still in flight past its warning age.
 pub fn warn_long_in_flight_holds() {
     hold_resolve::warn_long_in_flight();
 }
 
-/// Each held nonce and when its hold was recorded, from a v1 time or a v2 record.
 pub fn input_holds() -> Result<Vec<(String, Option<String>)>, String> {
     let dir = holds_dir()?;
     let entries = match std::fs::read_dir(&dir) {
@@ -573,7 +529,6 @@ pub fn input_holds() -> Result<Vec<(String, Option<String>)>, String> {
     for entry in entries {
         let entry =
             entry.map_err(|error| format!("herdr turn: input holds unreadable: {error}"))?;
-        // A record being rewritten is no hold of its own.
         if entry.file_name().to_string_lossy().starts_with('.') {
             continue;
         }
@@ -590,7 +545,6 @@ pub fn input_holds() -> Result<Vec<(String, Option<String>)>, String> {
     Ok(holds)
 }
 
-/// Whether an earlier prompt may sit in execution `nonce`'s composer; `Err` when unreadable.
 pub fn input_held(nonce: &str) -> Result<bool, String> {
     match std::fs::symlink_metadata(hold_path(nonce)?) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -601,7 +555,6 @@ pub fn input_held(nonce: &str) -> Result<bool, String> {
     }
 }
 
-/// Refuses the turn while an earlier prompt may sit in the composer; nothing here clears it.
 pub fn not_held(nonce: &str) -> Result<(), String> {
     match input_held(nonce)? {
         false => Ok(()),
@@ -651,7 +604,6 @@ fn launch(
     }
 }
 
-/// The nonce of a launch whose pane is recorded with its evidence; anything else stops the turn.
 pub(crate) fn launched(
     outcome: Result<HerdrLaunchOutcome, crate::services::herdr_launch::HerdrLaunchError>,
 ) -> Result<String, String> {
@@ -683,8 +635,6 @@ fn check_session_start_wait(
     }
 }
 
-/// Waits for execution `nonce`'s SessionStart (a resume for its own `source=resume` start); a wait
-/// that ran out, not one cancelled, is refused as this launch's own timeout.
 fn session_started<T: Seat>(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
@@ -735,7 +685,6 @@ fn session_started<T: Seat>(
     }
 }
 
-/// The gated pane of a stored execution on this node's registered endpoint.
 pub fn gate(record: &HostedExecution) -> Result<HerdrTarget, String> {
     herdr_endpoints()
         .target(record)
@@ -805,7 +754,6 @@ pub(crate) fn resolve_unplaced_for_turn(
     unplaced::resolve_for_turn(runtime, lease, target)
 }
 
-/// Attaches `nonce`'s session; a refused attach sends nothing.
 pub(crate) fn attach<T: Seat>(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
@@ -842,14 +790,11 @@ pub(crate) fn attach<T: Seat>(
     })
 }
 
-/// The Claude home execution `nonce`'s launch wrote its transcripts under.
 fn launch_home(nonce: &str) -> Result<Option<PathBuf>, String> {
     let root = execution_context("claude", nonce)?.provider_root;
     Ok(root.and_then(|root| root.parent().map(Path::to_path_buf)))
 }
 
-/// One gated paste and Enter, then the transcript until the turn ends, then the watcher handoff.
-/// Before its first prompt a cold start has no transcript; the prompt makes it.
 fn prompt_and_read<T: Seat>(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
@@ -883,7 +828,6 @@ fn prompt_and_read<T: Seat>(
     first_input::observe(turn, runtime, submitted, sender, observe)
 }
 
-/// A Herdr Claude turn's provider terminal and the record end the read stopped at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClaudeTurnTerminal {
     pub(crate) start: u64,
@@ -891,12 +835,10 @@ pub(crate) struct ClaudeTurnTerminal {
     pub(crate) end: u64,
     pub(crate) result: String,
     pub(crate) session_id: Option<String>,
-    /// The (dev, ino) of the descriptor the read used.
     pub(crate) file: (u64, u64),
 }
 
 impl ClaudeTurnTerminal {
-    /// The typed frame only bridge admission turns into a terminal; no tmux generation names it.
     fn frame(self, transcript: &str, logical: &str, token: &Arc<CancelToken>) -> StreamMessage {
         StreamMessage::ClaudeTuiTerminalDone {
             result: self.result,
@@ -915,12 +857,9 @@ impl ClaudeTurnTerminal {
     }
 }
 
-/// One Claude turn's records as the Herdr reader and bridge admission judge them alike: a
-/// turn-end record counts only after this turn's own prompt, so an earlier turn's tail ends nothing.
 #[derive(Default)]
 pub struct HerdrTurnLines {
     stream: StreamLineState,
-    /// Output before the prompt or a second prompt before the terminal: another turn's records.
     mixed: bool,
     untracked_notification: bool,
     answered: bool,
@@ -970,7 +909,6 @@ impl HerdrTurnLines {
         process_claude_transcript_line(line, sender, &mut self.stream)
     }
 
-    /// The turn's terminal: its interrupt marker is an abort, a result or turn end a completion.
     pub(crate) fn terminal(&self) -> Option<NativeTerminalKind> {
         let stream = &self.stream;
         stream.submitted_prompt.as_ref()?;
@@ -1042,8 +980,6 @@ pub(crate) fn unsent_child(record: &HostedExecution, parent: u64) -> Result<Unse
     UnsentChild::of(record, parent, took_no_input(record))
 }
 
-/// The row turns Bound once the pane's latest logged source is this execution's, `true` when this
-/// call bound it; until then it stays Pending and the next turn attaches it again.
 async fn bind_once_logged(
     turn: &HerdrTurn<'_>,
     nonce: &str,
@@ -1128,7 +1064,6 @@ pub fn with_input_admission_for_test<T>(
     with_input_admission(send)
 }
 
-/// Admission is checked on every first-input effect, including already attached executions.
 pub(crate) fn with_input_admission<T>(
     send: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {

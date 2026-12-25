@@ -1,11 +1,8 @@
-//! Decision forum cache and create journal, one row per (guild, category).
-
 use sqlx::PgPool;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForumState {
     Ready(String),
-    /// Committed before the single create request; the forum may appear later.
     CreateMayHaveSent,
     Failed(String),
 }
@@ -39,7 +36,6 @@ pub async fn load(
     }))
 }
 
-/// A forum belongs to one category: a ready row takes the forum ID from any older row.
 pub async fn store(
     pool: &PgPool,
     guild_id: u64,

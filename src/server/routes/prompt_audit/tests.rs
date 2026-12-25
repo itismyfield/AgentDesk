@@ -19,7 +19,6 @@ use super::*;
 const CREDENTIALS: &str =
     "Ordinary instructions.\nAPI_TOKEN=fixture-token-value --key fixture-command-value\n";
 
-// Both APIs show what Discord /system-prompt's redact() shows for the same saved row.
 fn assert_same_redaction(body: &[u8], saved: &SessionPrompt) {
     let response: Value = serde_json::from_slice(body).unwrap();
     assert_eq!(response["session_id"], saved.provider_session_id.as_str());
@@ -327,7 +326,6 @@ async fn prompt_audit_http_reuses_system_prompt_redaction_and_checks_binding_pg(
     assert_eq!(response["anchors"][0]["id"], "frag-fixture");
     assert_eq!(response["anchors"][0]["overlap_candidates"], json!([]));
 
-    // Without a saved copy there is no other source to fall back on.
     let (status, bytes) = get(&router, "/api/agents/canon-fixture/prompt-audit", true).await;
     assert_eq!(status, StatusCode::OK);
     let response: Value = serde_json::from_slice(&bytes).unwrap();

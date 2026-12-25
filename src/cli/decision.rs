@@ -1,6 +1,3 @@
-//! `agentdesk decision`: ask the operator a Decision and read it back. The requester capability
-//! is made and cached here before the request leaves; only its hash reaches the server's store.
-
 use clap::{Args, Subcommand};
 use serde_json::Value;
 
@@ -104,8 +101,6 @@ fn answered((status, reply): (u16, Value)) -> Result<(), String> {
     }
 }
 
-/// Caches the capability under the request's own scope and only then sends: a request that left
-/// this host always has its capability on disk, and a retry of the same ask presents the same one.
 fn ask<T>(
     root: &std::path::Path,
     body: &Value,
@@ -116,7 +111,6 @@ fn ask<T>(
     send(&capability)
 }
 
-/// Links the request an ask's answer names to the capability it was asked under.
 fn remember(
     root: &std::path::Path,
     body: &Value,

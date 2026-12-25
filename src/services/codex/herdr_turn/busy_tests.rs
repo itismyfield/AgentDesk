@@ -6,7 +6,6 @@ use serde_json::json;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-/// The open model turn of the captured rollout's first eleven records.
 const T: &str = "01a11d88-ef31-7860-9d48-88926c4b1809";
 
 fn fixture(name: &str) -> String {
@@ -51,7 +50,6 @@ impl crate::services::codex_tui::busy_inject::Ledger for Registered {
     fn withdraw(&self) {}
 }
 
-/// One adapter attempt under an owner scope whose pin, asked by every ready, only counts itself.
 fn attempt(
     rig: &Rig,
     case: usize,

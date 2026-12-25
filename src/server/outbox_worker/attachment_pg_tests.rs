@@ -345,7 +345,6 @@ async fn image_prod_options_and_sent_cleanup_preserve_sentinel_pg() {
     db.drop().await;
 }
 
-/// Enqueues one row per kind (`i` image, `t` text) in id order.
 async fn enqueue_kinds(pool: &PgPool, prefix: &str, kinds: &str) -> Vec<i64> {
     let mut ids = Vec::new();
     for (index, kind) in kinds.chars().enumerate() {

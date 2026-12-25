@@ -7,10 +7,8 @@ use super::{
 };
 
 const GITHUB_SYNC_ADVISORY_LOCK_ID: i64 = 7_801_002;
-// Preserve the target used before the loop moved out of the server module.
 const TRACING_TARGET: &str = "agentdesk::server";
 
-/// Background task that periodically syncs GitHub issues for all registered repos.
 pub(super) async fn github_sync_loop(pg_pool: Arc<PgPool>, interval_minutes: u64) {
     use std::time::Duration;
 

@@ -1,12 +1,5 @@
-//! These are **pure** `Value -> Value` transformers. The caller
-//! (`super::client`) owns HTTP fetching and stdout emission, which keeps this
-//! module free of side effects and trivially unit-testable. Shapes use
-//! `snake_case` keys, carry no ANSI escapes, and never embed human prose inside
-//! values — a script can consume them without re-parsing sentences.
-
 use serde_json::{Value, json};
 
-/// `agentdesk status --json`
 pub(crate) fn status(base_url: &str, health: &Value, sessions: &Value) -> Value {
     let version = health
         .get("version")
@@ -43,9 +36,6 @@ pub(crate) fn status(base_url: &str, health: &Value, sessions: &Value) -> Value 
     })
 }
 
-/// Structured Discord provider health for the `status` JSON payload. Mirrors
-/// the data behind the text one-liner but keeps the connected/offline provider
-/// names as arrays instead of a prose string.
 fn discord_summary(health: &Value) -> Value {
     let Some(providers) = health.get("providers").and_then(Value::as_array) else {
         return json!({
@@ -130,7 +120,6 @@ mod tests {
     #[test]
     fn status_is_tolerant_of_missing_sections() {
         let out = status("u", &json!({}), &json!({}));
-        // Degraded fallback + zeroed tallies, still a valid object.
         assert_eq!(out["server"]["status"], "degraded");
         assert_eq!(out["server"]["version"], "unknown");
         assert_eq!(out["discord"]["available"], false);

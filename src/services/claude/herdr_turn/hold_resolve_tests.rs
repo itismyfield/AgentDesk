@@ -25,7 +25,6 @@ impl Ports for Fake {
     }
 }
 
-/// A hold whose write recorded `outcome` an hour ago, so every window has passed.
 fn hold(nonce: &str, outcome: SendOutcome, transcript: &std::path::Path) -> HoldRecord {
     let ago = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
     let proof = match outcome {
@@ -216,7 +215,6 @@ fn busy_inject_judges_only_its_own_execution_hold() {
     assert_eq!(read("orphan").unwrap(), before);
 }
 
-/// A scan that read a long in-flight hold before a pass warned and released it logs nothing more.
 #[test]
 fn claude_hold_scan_after_a_releasing_pass_warns_once() {
     let root = tempfile::tempdir().unwrap();
@@ -284,7 +282,6 @@ fn an_enter_refused_hold_settles_its_reservation_and_the_next_input_submits_once
     assert_eq!(sends.get(), 1);
 }
 
-// `herdr status` keeps showing the phase an earlier resolve left in a hold.
 #[test]
 fn status_reports_the_cleanup_phase_an_earlier_resolve_recorded() {
     let root = tempfile::tempdir().unwrap();

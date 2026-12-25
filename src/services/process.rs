@@ -20,19 +20,12 @@ use std::time::Duration;
 
 use crate::services::provider::{CancelToken, cancel_requested};
 
-/// Handle returned by [`spawn_simple_cancel_watcher`].
-///
-/// Drop or call [`SimpleCancelWatcher::disarm`] once the child has been
-/// reaped to stop the polling thread. The watcher also snapshots the child
-/// PID identity at spawn time so a late cancel after `wait_with_output` reaps
-/// the child cannot send SIGTERM to a reused PID.
 pub struct SimpleCancelWatcher {
     armed: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl SimpleCancelWatcher {
-    /// Stop polling the cancel token. Idempotent.
     pub fn disarm(self) {}
 }
 
@@ -45,13 +38,6 @@ impl Drop for SimpleCancelWatcher {
     }
 }
 
-/// Spawn a lightweight thread that polls `cancel_token` every ~100ms and
-/// kills the child PID tree once cancellation is observed. Used by simple
-/// (`wait_with_output`-based) CLI call sites that cannot interleave a cancel
-/// check between spawn and wait. See ADR #2175.
-///
-/// If `cancel_token` is `None`, no thread is spawned and the returned handle
-/// is a no-op.
 pub(crate) fn spawn_simple_cancel_watcher(
     cancel_token: Option<Arc<CancelToken>>,
     child_pid: u32,
@@ -129,7 +115,6 @@ pub(crate) fn run_simple_cancellable_command(
     Ok(output)
 }
 
-/// Configure a child command so `kill_pid_tree(child.id())` can clean up descendants.
 pub fn configure_child_process_group(command: &mut Command) {
     #[cfg(unix)]
     {
@@ -175,13 +160,6 @@ pub fn process_is_alive(pid: u32) -> bool {
     }
 }
 
-/// Opaque process-identity snapshot captured at SIGTERM dispatch time.
-///
-/// Used to detect PID reuse between SIGTERM and the 200ms-later SIGKILL
-/// escalation. On Linux this stores the kernel `starttime` jiffies from
-/// `/proc/<pid>/stat`; on macOS it stores the BSD-info start microseconds
-/// from `proc_pidinfo(..PROC_PIDTBSDINFO..)`. On other platforms the
-/// snapshot is `None` and verification is skipped (best-effort).
 #[derive(Debug, Clone, Copy)]
 pub struct ProcessIdentity {
     starttime: Option<u128>,
@@ -196,8 +174,6 @@ pub enum ProcessIdentityProbe {
 }
 
 impl ProcessIdentity {
-    /// Capture identity for `pid` (best-effort; returns an empty snapshot on
-    /// unsupported platforms or if the read fails).
     pub fn capture(pid: u32) -> Self {
         Self {
             starttime: read_process_starttime(pid),
@@ -213,26 +189,10 @@ impl ProcessIdentity {
             .or_else(|| same(self.macos_lstart_hash, read_lstart_hash_macos))
     }
 
-    /// Returns true if the process at `pid` still matches this snapshot's
-    /// identity (fail-closed for #2320).
-    ///
-    /// Three cases:
-    /// 1. No snapshot was captured at all (unsupported platform): return
-    ///    `true` so legacy escalation behaviour is preserved on platforms
-    ///    where we cannot read identity anyway.
-    /// 2. A snapshot exists and the current starttime equals it: `true`.
-    /// 3. A snapshot exists but current starttime is unreadable or differs:
-    ///    `false`. We must fail closed here — proceeding with SIGKILL on a
-    ///    PID we cannot verify is exactly the unsafe path #2320 closes. The
-    ///    target either already exited (SIGKILL is now a no-op or worse, a
-    ///    PID-reuse hit) or its identity has changed.
     pub fn matches(&self, pid: u32) -> bool {
         !self.has_baseline() || self.compare(pid) == Some(true)
     }
 
-    /// Three-state identity probe for replay barriers. Unlike [`Self::matches`],
-    /// an unreadable identity for a still-present PID is `ProbeError`, not
-    /// evidence that the original process exited.
     pub fn probe(&self, pid: u32) -> ProcessIdentityProbe {
         #[cfg(unix)]
         match unix_process_presence(pid) {
@@ -267,17 +227,11 @@ impl ProcessIdentity {
         self.starttime.is_some() || self.macos_lstart_hash.is_some()
     }
 
-    /// Test-only inspector for the captured snapshot. Used to verify that
-    /// the identity reader actually produced a value on supported
-    /// platforms (Linux/macOS) — without this hook, regression tests cannot
-    /// distinguish "captured a real starttime" from "snapshot is empty and
-    /// guard silently disabled".
     #[cfg(any(test, feature = "test-support"))]
     pub fn raw_starttime(&self) -> Option<u128> {
         self.starttime.or(self.macos_lstart_hash)
     }
 
-    /// Test-only synthetic constructor used to pin the mismatch-skip path.
     #[cfg(any(test, feature = "test-support"))]
     pub fn from_raw_for_test(starttime: Option<u128>) -> Self {
         Self {
@@ -302,9 +256,6 @@ pub fn recorded_group_gone(
         && process_group_probe(pgid) == ProcessGroupProbe::Gone
 }
 
-/// Cross-platform starttime reader returning a stable monotonic-ish value
-/// per process. `None` means "cannot determine" (process gone, or platform
-/// not supported).
 fn read_process_starttime(pid: u32) -> Option<u128> {
     #[cfg(target_os = "linux")]
     {
@@ -428,14 +379,6 @@ fn should_escalate_process_group_after_grace(
     }
 }
 
-/// Kill a process tree by PID.
-///
-/// On Unix, sends SIGTERM to the process group (or PID), waits ~200ms, then
-/// escalates to SIGKILL — but only after verifying the PID/PGID leader is
-/// still the same process that received SIGTERM. This identity check closes
-/// the PID-reuse race where the original child exits during the grace
-/// window and the OS recycles its PID for an unrelated process before our
-/// SIGKILL fires. See issue #2320.
 pub fn kill_pid_tree(pid: u32) {
     kill_pid_tree_with_identity(pid, ProcessIdentity::capture(pid));
 }
@@ -472,7 +415,6 @@ fn kill_pid_tree_with_identity(pid: u32, identity: ProcessIdentity) -> bool {
         let ret = libc::kill(-(pid as libc::pid_t), libc::SIGTERM);
         let mut signalled = ret == 0;
         if ret != 0 {
-            // No process group (single PID fallback path).
             signalled = libc::kill(pid as libc::pid_t, libc::SIGTERM) == 0;
             std::thread::sleep(std::time::Duration::from_millis(200));
             if identity.matches(pid) {
@@ -480,12 +422,6 @@ fn kill_pid_tree_with_identity(pid: u32, identity: ProcessIdentity) -> bool {
             }
         } else {
             std::thread::sleep(std::time::Duration::from_millis(200));
-            // If the leader PID still exists, only fire SIGKILL when it still
-            // matches the captured identity. A reused zombie PID is still a
-            // PID-reuse hazard, not proof that the original leader exited. If
-            // the leader PID fully disappeared during the grace window but the
-            // group remains, the group still belongs to the original
-            // cancellation target and needs SIGKILL cleanup.
             let leader_exists =
                 process_is_alive(pid) && pid_has_process_group(pid) && !pid_is_zombie(pid);
             if should_escalate_process_group_after_grace(
@@ -508,8 +444,6 @@ fn kill_pid_tree_with_identity(pid: u32, _identity: ProcessIdentity) -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
-/// Kill a child process and its entire process tree.
-/// On Unix, sends SIGTERM to the process group first, then SIGKILL as fallback.
 pub fn kill_child_tree(child: &mut std::process::Child) {
     kill_pid_tree(child.id());
     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -519,13 +453,10 @@ pub fn kill_child_tree(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-/// Shell-escape a string using single quotes (POSIX safe).
-/// Internal single quotes are replaced with `'\''`.
 pub fn shell_escape(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Get process start time from /proc/[pid]/stat for additional PID validation
 #[cfg(target_os = "linux")]
 fn get_process_starttime(pid: i32) -> Option<u64> {
     let stat_path = format!("/proc/{}/stat", pid);
@@ -632,22 +563,12 @@ mod simple_cancel_watcher_tests {
     #[test]
     fn group_escalation_requires_identity_match_while_leader_pid_exists() {
         assert!(
-            !should_escalate_process_group_after_grace(
-                true,  /* leader_exists */
-                false, /* leader_identity_matches */
-                true,  /* group_exists_after_leader_exit */
-            ),
+            !should_escalate_process_group_after_grace(true, false, true,),
             "an existing leader PID with mismatched identity must not use the leader-exit path"
         );
+        assert!(should_escalate_process_group_after_grace(true, true, false,));
         assert!(should_escalate_process_group_after_grace(
-            true,  /* leader_exists */
-            true,  /* leader_identity_matches */
-            false, /* group_exists_after_leader_exit */
-        ));
-        assert!(should_escalate_process_group_after_grace(
-            false, /* leader_exists */
-            false, /* leader_identity_matches */
-            true,  /* group_exists_after_leader_exit */
+            false, false, true,
         ));
     }
 
@@ -664,10 +585,6 @@ mod simple_cancel_watcher_tests {
         assert_eq!(super::parse_linux_proc_stat_starttime(stat), Some(424242));
     }
 
-    /// #2250: a CancelToken-driven watcher must kill the child process tree
-    /// within ~1s of the token flipping to cancelled. This guards against
-    /// regressions where the watcher loop is wired up but cancellation
-    /// signal does not actually terminate the child.
     #[test]
     fn watcher_kills_sleeping_child_when_token_is_cancelled() {
         let mut command = Command::new("sleep");
@@ -679,12 +596,9 @@ mod simple_cancel_watcher_tests {
         let token = Arc::new(CancelToken::new());
         let watcher = spawn_simple_cancel_watcher(Some(token.clone()), pid);
 
-        // Mid-flight cancel: the spawned watcher must observe this and
-        // SIGTERM the process group within 1-2 seconds.
         let cancel_at = Instant::now();
         token.cancelled.store(true, Ordering::Relaxed);
 
-        // Wait up to 2s for the child to exit (watcher poll = 100ms).
         let status = loop {
             if let Ok(Some(status)) = child.try_wait() {
                 break status;
@@ -699,7 +613,6 @@ mod simple_cancel_watcher_tests {
             std::thread::sleep(Duration::from_millis(50));
         };
 
-        // child was killed by signal, not exit(0)
         assert!(
             !status.success(),
             "expected non-zero exit because watcher killed the child, got {:?}",
@@ -708,27 +621,16 @@ mod simple_cancel_watcher_tests {
         watcher.disarm();
     }
 
-    /// Sanity: when no token is supplied, the watcher must not interfere.
-    /// A None-token watcher should be an inert handle.
     #[test]
     fn watcher_is_noop_without_token() {
         let watcher = spawn_simple_cancel_watcher(None, 0);
         watcher.disarm();
     }
 
-    /// Issue #2335 (d): the Claude simple-cancel path now arms the watcher
-    /// BEFORE writing to stdin. This regression test mirrors the new
-    /// ordering: spawn a child that blocks reading stdin, arm the watcher
-    /// immediately, then trigger cancel BEFORE writing/closing stdin. The
-    /// watcher must reap the child even though stdin never finished — i.e.
-    /// the previous ordering (stdin-then-watcher) would have stalled the
-    /// caller until stdin completion.
     #[test]
     fn watcher_armed_before_stdin_write_honours_immediate_cancel() {
         use std::process::Stdio;
 
-        // `cat` blocks reading stdin and exits on EOF. We never close stdin
-        // here; the watcher must kill the process instead.
         let mut command = Command::new("sh");
         command.args(["-c", "cat > /dev/null"]);
         configure_child_process_group(&mut command);
@@ -740,14 +642,9 @@ mod simple_cancel_watcher_tests {
             .expect("cat should spawn");
         let pid = child.id();
 
-        // ORDERING UNDER TEST: arm the watcher BEFORE the (would-be) stdin
-        // write. Then keep stdin open and cancel; the watcher must reap.
         let token = Arc::new(CancelToken::new());
         let watcher = spawn_simple_cancel_watcher(Some(token.clone()), pid);
 
-        // Hold stdin to simulate the window where the caller has not yet
-        // written or closed the pipe. With the old ordering the watcher
-        // would not exist yet and an immediate cancel would not propagate.
         let _stdin = child.stdin.take();
         let cancel_at = Instant::now();
         token.cancelled.store(true, Ordering::Relaxed);
@@ -829,17 +726,8 @@ mod simple_cancel_watcher_tests {
         let _ = child.wait();
     }
 
-    /// #2250 (Codex review follow-up): when the spawned child has its own
-    /// process group (as codex/claude simple calls now do), the watcher's
-    /// `kill_pid_tree` must reap a grandchild that outlives the direct
-    /// child. This guards against regressions where wrapper / grandchild
-    /// processes leak after cancellation.
     #[test]
     fn watcher_reaps_grandchild_when_child_uses_process_group() {
-        // The parent `sh` exec's into a background `sleep` and a `wait` so
-        // the process group contains both. Killing only the direct PID
-        // would orphan the sleep; only a group kill reaps it within the
-        // assertion window.
         let mut command = Command::new("sh");
         command.args(["-c", "exec sleep 30 & wait"]);
         configure_child_process_group(&mut command);
@@ -848,7 +736,6 @@ mod simple_cancel_watcher_tests {
 
         let token = Arc::new(CancelToken::new());
         let watcher = spawn_simple_cancel_watcher(Some(token.clone()), pid);
-        // Give the wrapper a moment to actually fork the sleep.
         std::thread::sleep(Duration::from_millis(200));
         token.cancelled.store(true, Ordering::Relaxed);
 
@@ -874,12 +761,6 @@ mod simple_cancel_watcher_tests {
         watcher.disarm();
     }
 
-    /// #2320: identity capture must yield a *real, non-empty* snapshot on
-    /// Linux/macOS — otherwise the SIGKILL guard silently disables itself
-    /// and the fix regresses to pre-#2320 behaviour. We assert
-    /// `raw_starttime().is_some()` rather than only `matches()` because
-    /// `matches()` returns `true` on the no-baseline path, which would let
-    /// a broken reader pass the test.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn process_identity_captures_real_starttime_on_supported_platforms() {
@@ -906,10 +787,6 @@ mod simple_cancel_watcher_tests {
         let _ = child.wait();
     }
 
-    /// #2320: when the original child has exited, an identity-bearing
-    /// snapshot must fail closed (`matches() == false`) — `kill_pid_tree`
-    /// relies on this to skip the SIGKILL that would otherwise target a
-    /// potentially recycled PID.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn process_identity_fails_closed_when_pid_no_longer_exists() {
@@ -921,9 +798,7 @@ mod simple_cancel_watcher_tests {
             .expect("true should spawn");
         let pid = child.id();
         let identity = ProcessIdentity::capture(pid);
-        // Reap the child so the kernel releases its PID slot.
         let _ = child.wait();
-        // Spin briefly to ensure the kernel reflects the exit.
         for _ in 0..20 {
             if super::read_process_starttime(pid).is_none() {
                 break;
@@ -937,9 +812,6 @@ mod simple_cancel_watcher_tests {
         );
     }
 
-    /// #2320: a synthetic mismatch must skip the SIGKILL path. Pins the
-    /// recycled-PID safety invariant without depending on a real PID-reuse
-    /// race (which is non-deterministic to provoke in tests).
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn process_identity_mismatch_returns_false_for_live_pid() {
@@ -951,7 +823,6 @@ mod simple_cancel_watcher_tests {
             .expect("sleep should spawn");
         let pid = child.id();
 
-        // Construct a snapshot whose starttime is deliberately wrong.
         let live = ProcessIdentity::capture(pid);
         let bogus =
             ProcessIdentity::from_raw_for_test(live.raw_starttime().map(|s| s.wrapping_add(1)));
@@ -964,10 +835,6 @@ mod simple_cancel_watcher_tests {
         let _ = child.wait();
     }
 
-    /// #2385: SimpleCancelWatcher captures the child identity at spawn time
-    /// and must skip the *initial* SIGTERM when that snapshot no longer
-    /// matches the PID. This pins the PID-reuse guard before any signal is
-    /// sent; #2502 separately covers the post-SIGTERM SIGKILL escalation.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn simple_cancel_identity_guard_skips_initial_sigterm_for_mismatched_pid() {

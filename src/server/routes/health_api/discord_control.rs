@@ -44,9 +44,6 @@ fn discord_control_auth_strength(
     }
 }
 
-/// POST /api/discord/send-to-agent — role_id-based agent routing.
-///
-/// Auth and `ConnectInfo` requirements as for `send_handler`.
 pub async fn send_to_agent_handler(
     State(state): State<AppState>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,

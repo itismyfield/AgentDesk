@@ -39,8 +39,8 @@ Codex 0.179.0과 0.180.0을 Herdr 0.9.5의 pane에서 재었다(Linux, 가짜 �
 
 | 진입점 | 코드 | 이전 | 지금 |
 |---|---|---|---|
-| 새 세션의 첫 글, 소유자 있음 | `codex/herdr_turn/first_input.rs:39` → `:125` `write` | 화면이 빈 입력창으로 읽힐 때까지 15초 | `:155` `await_start`(`codex/herdr_turn.rs:569`)가 제목을 기다림 |
-| 새 세션의 첫 글, 소유자 없음 | `codex/herdr_turn/first_input.rs:20` → `:125` | 위와 같음 | 위와 같음 |
+| 새 세션의 첫 글, 소유자 있음 | `codex/herdr_turn/first_input.rs:35` → `:121` `write` | 화면이 빈 입력창으로 읽힐 때까지 15초 | `:150` `await_start`(`codex/herdr_turn.rs:569`)가 제목을 기다림 |
+| 새 세션의 첫 글, 소유자 없음 | `codex/herdr_turn/first_input.rs:18` → `:121` | 위와 같음 | 위와 같음 |
 | 첫 글을 아직 못 받은 실행에 다시 시도 | `codex/herdr_turn.rs:462` `pending_launch` → 첫 글과 같은 길 | 위와 같음 | 위와 같음. 이미 떠 있으면 제목이 있어 바로 넣음 |
 | 떠 있는 세션의 다음 글, 소유자 있음 | `codex/herdr_turn.rs:800` → `:863` `followup_write` | 화면에서 입력창과 승인 창을 읽음 | `:871` `signal::admit` 한 번 |
 | 떠 있는 세션의 다음 글, 소유자 없음 | `codex/herdr_turn.rs:828` → `:863` | 승인 창 확인 없음 | 위와 같음 |

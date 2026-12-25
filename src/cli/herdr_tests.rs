@@ -1,5 +1,3 @@
-//! `agentdesk herdr` against a PG row and an in-process Herdr server: retire only on a read that
-//! shows the execution ended, its hold released only after the nonce CAS, and a read-only status.
 #![cfg(unix)]
 
 use std::any::Any;
@@ -25,7 +23,6 @@ const TOKEN: &str = "discord_0123456789abcdef";
 const NONCE: &str = "0123456789abcdef0123456789abcdef";
 const OTHER: &str = "fedcba9876543210fedcba9876543210";
 
-/// A Bound execution of `NONCE` on the rig's pane, its row on PG and this node's endpoint.
 struct Node {
     rt: tokio::runtime::Runtime,
     db: Option<crate::db::test_postgres_db::TestPostgresDb>,
@@ -41,7 +38,6 @@ impl Node {
         Self::with(tag, bound)
     }
 
-    /// The execution `record` builds on the rig, in place of the Bound one.
     fn with(tag: &str, record: fn(&HerdrRig, &str) -> HostedExecution) -> Self {
         let root = crate::config::TestRuntimeRootGuard::new();
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -113,7 +109,6 @@ impl Node {
         self.rt.block_on(retire(&self.pool, channel))
     }
 
-    /// Only snapshots and process reads reached the server: nothing was written, closed or killed.
     fn wrote_nothing(&self) -> bool {
         self.rig.requests().iter().all(|request| {
             let method = request["method"].as_str().unwrap_or("");
@@ -169,7 +164,6 @@ fn bound(rig: &HerdrRig, tag: &str) -> HostedExecution {
     }
 }
 
-/// A Pending execution whose pane is recorded but whose launch evidence never came.
 fn unproven(rig: &HerdrRig, tag: &str) -> HostedExecution {
     HostedExecution {
         state: HostedState::Pending,
@@ -191,7 +185,6 @@ fn hold_of(nonce: &str) -> PathBuf {
     root.join("runtime/herdr_input_holds").join(nonce)
 }
 
-/// What an unclear prompt leaves for `nonce`: the hold, recording only its time.
 fn hold(nonce: &str) -> String {
     let at = "2026-10-05T07:00:00+00:00";
     std::fs::create_dir_all(hold_of(nonce).parent().unwrap()).unwrap();
@@ -199,8 +192,6 @@ fn hold(nonce: &str) -> String {
     at.to_string()
 }
 
-// T-R3: anything but a read showing the execution ended leaves the row and holds as they were; a
-// pane gone from a complete snapshot retires it and releases its own hold only, once.
 #[test]
 fn t_r3_retire_needs_a_read_that_shows_the_execution_ended_pg() {
     let node = Node::new("retire");
@@ -226,7 +217,6 @@ fn t_r3_retire_needs_a_read_that_shows_the_execution_ended_pg() {
     );
     unchanged("off-contract snapshot");
 
-    // The recorded root pid now names another process, so it is not proven gone.
     node.rig.show_panes(&[PANE]);
     node.rig.restart_shell(&node.context);
     node.rig.foreground(&[SHELL]);
@@ -251,7 +241,6 @@ fn t_r3_retire_needs_a_read_that_shows_the_execution_ended_pg() {
     assert!(node.wrote_nothing());
 }
 
-// A provider that exited leaves the recorded root shell alone in the pane: that retires too.
 #[test]
 fn a_lone_recorded_root_shell_retires_its_execution_pg() {
     let node = Node::new("exited");
@@ -263,8 +252,6 @@ fn a_lone_recorded_root_shell_retires_its_execution_pg() {
     assert!(node.wrote_nothing());
 }
 
-// A restarted server restored the pane as another shell alone: status reads no process, and
-// retire waits until both recorded processes are proven gone, then releases only its own hold.
 #[test]
 fn retire_root_replaced_both_absent_pg() {
     let node = Node::new("restored");
@@ -290,7 +277,6 @@ fn retire_root_replaced_both_absent_pg() {
     assert!(node.wrote_nothing());
 }
 
-// The row changed between the read and the CAS: the retire is refused and the hold stays.
 #[test]
 fn a_retire_whose_cas_fails_keeps_the_hold_pg() {
     let node = Node::new("stale");
@@ -323,8 +309,6 @@ fn a_retire_whose_cas_fails_keeps_the_hold_pg() {
     assert_eq!(node.row(), after);
 }
 
-// Status shows each row's pane as read and every hold by nonce and time, without a path, and
-// changes nothing.
 #[test]
 fn status_shows_rows_panes_and_holds_without_paths_pg() {
     let channel = CHANNEL.parse::<u64>().unwrap();
@@ -351,8 +335,6 @@ fn status_shows_rows_panes_and_holds_without_paths_pg() {
     assert!(node.wrote_nothing());
 }
 
-// A launch that recorded its pane but no evidence is still read: a complete snapshot without the
-// pane retires it and releases its own hold only.
 #[test]
 fn an_execution_without_launch_evidence_retires_once_a_snapshot_lacks_its_pane_pg() {
     let node = Node::with("unproven-gone", unproven);
@@ -367,8 +349,6 @@ fn an_execution_without_launch_evidence_retires_once_a_snapshot_lacks_its_pane_p
     assert!(node.wrote_nothing());
 }
 
-// Without launch evidence nothing proves a lone shell is the launch's own, so only a missing pane
-// retires: a running provider, a lone shell, an unreadable or incomplete snapshot keep everything.
 #[test]
 fn an_execution_without_launch_evidence_keeps_its_row_while_its_pane_may_run_pg() {
     let node = Node::with("unproven-present", unproven);
@@ -396,8 +376,6 @@ fn an_execution_without_launch_evidence_keeps_its_row_while_its_pane_may_run_pg(
     assert!(node.wrote_nothing());
 }
 
-// A hold the retire could not remove is reported as left, shown under its retired row, and
-// removed by the next retire, which changes nothing else.
 #[test]
 fn a_hold_a_retire_left_is_shown_and_removed_by_the_next_retire_pg() {
     let node = Node::new("left");
@@ -427,8 +405,6 @@ fn a_hold_a_retire_left_is_shown_and_removed_by_the_next_retire_pg() {
 
 const RACE_CHANNEL: u64 = 900_000_000_084_794_002;
 
-// A manual retire inside the close-to-CAS window on the real CLI path: the service reports the
-// stale CAS and settles nothing, and the captured turn waits for the operator's lease release.
 #[test]
 fn m2t_u9_manual_retire_inside_the_terminate_cas_window_pg() {
     use crate::services::discord::herdr_terminate::{
@@ -457,7 +433,6 @@ fn m2t_u9_manual_retire_inside_the_terminate_cas_window_pg() {
         let pool = db.connect_and_migrate().await;
         let shared = crate::services::discord::make_shared_data_for_tests();
         let host = crate::services::platform::hostname_short();
-        // The runtime token hash `make_shared_data_for_tests` gives its shared state.
         let token_hash = "test-token-hash".to_string();
         let session_key = format!("claude/{token_hash}/{host}:AgentDesk-claude-p11-race");
         let state = herdr::HostedState::Bound;
@@ -489,7 +464,6 @@ fn m2t_u9_manual_retire_inside_the_terminate_cas_window_pg() {
             result,
             TerminationResult::Indeterminate("retire CAS stale".into())
         );
-        // The service's close is the one write; the manual retire only read the pane.
         let writes = rig.writes();
         assert!(
             matches!(writes.as_slice(), [(_, pane)] if pane == "w1-1"),
@@ -501,7 +475,6 @@ fn m2t_u9_manual_retire_inside_the_terminate_cas_window_pg() {
             Some((herdr::HostedState::Retired, herdr::EXECUTION.into()))
         );
         assert!(!herdr::held(), "the manual retire released the hold");
-        // Nothing settled the captured turn: it still holds the channel.
         let active = test_turn::active(&shared, channel).await;
         assert!(active.is_some_and(|active| Arc::ptr_eq(&active, &token)));
 

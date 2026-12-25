@@ -1,20 +1,14 @@
-//! Another local program may connect to a test receiver's loopback port (a scanner's `GET /`, an
-//! empty connect); every relay request is a `POST`, so a receiver skips any other connection.
-
 use std::io::Read;
 use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
 const RELAY_METHOD: &[u8] = b"POST ";
 
-/// Whether `head`, the bytes read so far, already differs from every relay request.
 pub(crate) fn not_a_relay(head: &[u8]) -> bool {
     let n = head.len().min(RELAY_METHOD.len());
     head[..n] != RELAY_METHOD[..n]
 }
 
-/// One relay request read to its body's end, or `None` for a connection that is not a relay,
-/// which the caller skips. A relay that ends before its body panics with `ended`.
 pub(crate) fn read_relay_request(socket: &mut impl Read, ended: &str) -> Option<Vec<u8>> {
     let mut request = Vec::new();
     let mut buffer = [0u8; 4096];
@@ -36,8 +30,6 @@ pub(crate) fn read_relay_request(socket: &mut impl Read, ended: &str) -> Option<
     }
 }
 
-/// Accepts on a blocking `listener` until a connection carries a whole relay request, each read
-/// bounded by `read_timeout`.
 pub(crate) fn accept_relay_request(
     listener: &TcpListener,
     read_timeout: Duration,

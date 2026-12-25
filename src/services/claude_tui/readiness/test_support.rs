@@ -1,16 +1,11 @@
-//! Readiness ledger fixtures and the reservation hook upper-crate tests drive (KRX-TS). The unit tests in
-//! `tests` (readiness_tests.rs, clear_tests.rs) re-export them, so their own paths stay as they were.
-
 use super::*;
 use crate::services::tui_prompt_dedupe;
 use std::fs;
 
-/// A resume accepted before start records existed: its restart finds no record to restore from.
 pub fn lose_resume_record(nonce: &str) {
     fs::remove_file(resume_record::record_path(nonce).unwrap()).unwrap();
 }
 
-/// A daemon restart: the ledger forgets `session`, while its files, markers and launch remain.
 pub fn daemon_restart(session: &str) {
     let mut state = ledger();
     state.entries.retain(|source, _| source.session != session);
@@ -35,7 +30,6 @@ pub fn pre_source(session: &str, path: &Path) {
     });
 }
 
-// A process restart forgets volatile readiness without deleting durable hook evidence.
 pub fn forget_session(session: &str) {
     let mut state = ledger();
     state.entries.retain(|source, _| source.session != session);
@@ -43,7 +37,6 @@ pub fn forget_session(session: &str) {
     state.dialogs.remove(session);
 }
 
-// Reproduce the interval after durable certification and before volatile Start publication.
 pub fn restore_bound_start(session: &str, at: DateTime<Utc>) {
     let binding = tui_prompt_dedupe::runtime_binding_for_tmux_session(session).unwrap();
     let nonce = source::nonce(session).flatten().unwrap();

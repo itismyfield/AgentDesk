@@ -9,8 +9,6 @@ use thiserror::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-// `Discord` and `Kanban` complete the API error-category vocabulary; their
-// routes do not yet construct AppError through this enum.
 #[allow(dead_code)]
 pub enum ErrorCode {
     AutoQueue,

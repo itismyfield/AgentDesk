@@ -1,10 +1,7 @@
-//! Plain-notice SQL on the caller's connection: provider rows and the completed plain INSERT.
-
 use serde_json::Value;
 use sqlx::PgConnection;
 use sqlx::postgres::PgRow;
 
-/// Raw rows in server order; the caller decodes them one by one and may stop early.
 pub(crate) async fn provider_rows(
     connection: &mut PgConnection,
     channel: &str,
@@ -20,7 +17,6 @@ pub(crate) async fn provider_rows(
     .await
 }
 
-/// Column values already validated and normalized by the service; stored as given.
 pub(crate) struct PlainRow<'a> {
     pub(crate) target: &'a str,
     pub(crate) content: &'a str,

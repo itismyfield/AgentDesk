@@ -2,7 +2,7 @@
 <!-- doc-path-refs: removed herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end/owner.rs src/services/discord/recovery_engine/herdr_row_end_settle_tests.rs -->
 <!-- doc-path-refs: removed src/services/claude_tui/readiness/compact.rs src/services/claude_tui/readiness/compact/completion.rs -->
 
-설계 기준: `land/batch-1115c` 9b42e53297(#8184 포함). 코드 좌표는 이 커밋 기준이고, 구현 레그에서 더한 새 함수·init 좌표(`observe_restored`, `idle_reading`, `launched_before_start`, `restored_screen_idle`, `dcserver.rs:969`, `evidence.rs:167-181`)만 구현 커밋 기준이다.
+설계 기준: `land/batch-1115c` 9b42e53297(#8184 포함). 코드 좌표는 이 커밋 기준이고, 구현 레그에서 더한 새 함수·init 좌표(`observe_restored`, `idle_reading`, `launched_before_start`, `restored_screen_idle`, `dcserver.rs:669`, `evidence.rs:167-181`)만 구현 커밋 기준이다.
 범위: herdr 경로(`claude/herdr_turn`)만 고친다. tmux·legacy 경로와 공유 `observe()`의 의미는 바꾸지 않는다.
 
 ## #8081 적용 기준 (2026-12-24)
@@ -74,7 +74,7 @@ transcript와 원장(`readiness/mod.rs` 안, 새 함수 `observe_restored`):
 - T2 `tail.end == End::Hard`이고 `tail.activity <= tail.terminal <= floor`, `tail.barrier <= floor`: floor 앞의 마지막 의미 레코드가 hard terminal이고 그 뒤에 활동도 재시작 뒤 `permission-mode`도 없다. 무시 레코드(§5.4)는 `End`를 바꾸지 않는다.
 - T3 공유 observer Idle(`native_idle`, 구현 `readiness/mod.rs:103` `idle_reading`: 공유 observer가 Idle이거나, Unknown이면서 그 이유가 hard terminal 뒤의 `permission-mode`뿐일 때), `entry.pending`·`compact_ticket`·`compact_done` 없음, `entry.start` 거짓, continuation(`blocked`)·unread continuation 없음. 기존 조기 반환(`:104-119`)이 그대로 걸러 준다.
 - T4 incarnation이 재시작보다 오래됐다: `Source.nonce`의 `execution_context.created_at < *STARTED`(구현 `mod.rs:112` `launched_before_start`, 원장 잠금 전에 읽는다). nonce가 없으면 거부한다.
-  `STARTED`는 `dcserver.rs:969` `readiness::initialize()`가 런타임 생성·모든 launch·복구 worker보다 먼저 고정한다. 늦게 고정하면 재시작 직후 복구가 띄운 새 incarnation이 `created_at < STARTED`로 보여 T4를 통과한다.
+  `STARTED`는 `dcserver.rs:669` `readiness::initialize()`가 런타임 생성·모든 launch·복구 worker보다 먼저 고정한다. 늦게 고정하면 재시작 직후 복구가 띄운 새 incarnation이 `created_at < STARTED`로 보여 T4를 통과한다.
   herdr server 재시작·넘김·호스트 재부팅의 새 incarnation은 이 조건으로 빠지고, 기존 Start(resume) 경로를 기다린다(R5).
 - T5 `Stamp` 재확인(기존 `:176`). `Source::current`와 clear 재확인(기존 `:241-243`).
 
@@ -146,7 +146,7 @@ composer::when_idle 루프 (기존)
 | observe(파일 교체·축소) | `:143-154` | floor `(len, now)`, start·compact_done 초기화 | T1에서 제외(at ≠ STARTED) |
 | observe(pending 소비) | `:230-232` | pending 해제 | 변경 없음 |
 | observe_restored | 새 함수 `mod.rs:98`(공유 `evidence(.., restart_ok)`) | 원장 쓰기 없음(proof만) | 새 |
-| 부팅 시각 고정 | `cli/dcserver.rs:969` `readiness::initialize()` | `STARTED` 고정 | 런타임·worker 전으로 옮김(T4) |
+| 부팅 시각 고정 | `cli/dcserver.rs:669` `readiness::initialize()` | `STARTED` 고정 | 런타임·worker 전으로 옮김(T4) |
 | transcript 꼬리 판독 | `readiness/evidence.rs:167-181` | (판독) | 메타 레코드 무시·permission-mode barrier(§5.4) |
 | reserve | `:314-353` | pending·revision | restart proof 재검증 분기 |
 | Reservation::not_sent | `:374-391` | pending 해제, clear release | 변경 없음 |
@@ -157,7 +157,7 @@ composer::when_idle 루프 (기존)
 | note_hook continuing Stop | `:565-577` | continuations, start=false | T3에서 거부(R2) |
 | note_hook 비-continuing Stop | `:578-605` | final_stops, recovery=None(이번 실행 발행분만) | floor가 풀리면 기존 경로 |
 | unread continuation | `:529-543` | unread_continuations | 조기 반환으로 거부 |
-| clear 인증 복원 | `readiness/source/clear.rs:217-245`(`:238-240`) | start=true, recovery=None | 대상 아님(기존 경로) |
+| clear 인증 복원 | `readiness/source/clear.rs:215-241`(`:236-238`) | start=true, recovery=None | 대상 아님(기존 경로) |
 | clear adopt/wakeable | `source/clear.rs:330`, `:355`; `first_input.rs:100-122`, `:151-156` | clear 소비 | awaiting_clear면 restored를 쓰지 않음 |
 | compact 예약·완료 | `readiness/compact.rs:181`; `src/services/claude_tui/readiness/compact/completion.rs`의 `Reservation::compact_submitted`·`Reservation::finish_compact` | compact_ticket, compact_done | T3에서 거부. compact는 restored proof를 쓰지 않음 |
 | herdr 첫 입력 | `claude/herdr_turn/composer.rs:113-167` | (호출자) | observe_restored + S1 |
@@ -208,7 +208,7 @@ composer::when_idle 루프 (기존)
 | herdr server 재시작(dcserver 생존) | 옛 nonce 항목이 남지만 Source가 바뀐다 | 새 nonce, created_at ≥ STARTED | T4로 제외. 새 Start 경로 |
 | 넘김 직후(tmux→herdr, herdr 넘김) | 넘김은 새 launch와 SessionStart를 만든다(`claude/herdr_turn/handoff.rs`) | 새 nonce | 넘김 뒤 dcserver를 재시작하지 않았다면 Start 경로. 넘김 뒤 재시작이면(게임-cc: 12:59 넘김, 15:25 재시작) 그 incarnation은 재시작보다 오래됐으므로 restored 대상 |
 | 넘김 도중 재시작 | `unfinished_handoff` 저널(V2) | 넘김 소유자가 정산 | D2와 같은 single-flight로 첫 입력 전 정산 |
-| 부팅 순서 | `STARTED`는 `dcserver.rs:969` `readiness::initialize()`에서 고정. 그 뒤에 `Runtime::new()`·모든 spawn·launch·복구 worker | 재시작 직후 복구가 띄운 incarnation은 created_at ≥ STARTED | T4로 제외. 구현 당시에는 새 프로세스에서 init→launch가 거부되고 launch→init이 통과하는 순서를 확인했다. |
+| 부팅 순서 | `STARTED`는 `dcserver.rs:669` `readiness::initialize()`에서 고정. 그 뒤에 `Runtime::new()`·모든 spawn·launch·복구 worker | 재시작 직후 복구가 띄운 incarnation은 created_at ≥ STARTED | T4로 제외. 구현 당시에는 새 프로세스에서 init→launch가 거부되고 launch→init이 통과하는 순서를 확인했다. |
 
 ## 7. 인접 경로(같은 상태를 소비)
 

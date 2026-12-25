@@ -1,11 +1,9 @@
-//! A readiness observation follows the current launch and native source, never cwd's newest file.
 use crate::services::tui_prompt_dedupe::{
     self,
     binding_context::{self, SpawnNonceMarker},
 };
 use std::path::{Path, PathBuf};
 
-/// The accepted startup of this launch and transcript, even after its input consumes readiness.
 #[cfg(unix)]
 pub(crate) fn launch_start_hook(
     logical: &str,

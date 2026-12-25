@@ -1,9 +1,6 @@
-//! Read the lifecycle status of an intake handoff.
-
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use sqlx::PgPool;
 
-/// Reads the current lifecycle status without taking transition authority.
 pub(crate) async fn observe_status(
     pool: &PgPool,
     outbox_id: i64,

@@ -10,42 +10,23 @@ use super::retention::{
     horizon_for,
 };
 
-/// Aggregate storage cost for prompt manifests, surfaced on the dashboard via
-/// `GET /api/prompt-manifest/retention`.
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptManifestStorageStats {
-    /// Sum of stored bytes across `full_content` + `redacted_preview` for all
-    /// rows that still carry a body. Excludes rows whose bodies have been
-    /// trimmed by the retention sweeper.
     pub total_stored_bytes: i64,
     pub total_original_bytes: i64,
-    /// Number of layer rows currently flagged `is_truncated`.
     pub truncated_count: i64,
-    /// Total number of manifest rows.
     pub manifest_count: i64,
-    /// Total number of layer rows.
     pub layer_count: i64,
-    /// Created-at of the oldest row that still carries `full_content`. None
-    /// when no rows currently retain full content.
     pub oldest_full_content_at: Option<DateTime<Utc>>,
-    /// `now() - retention_days`. Layer bodies older than this are eligible for
-    /// trim by the sweeper. Surfaced so the dashboard can render the policy.
     pub retention_horizon_at: Option<DateTime<Utc>>,
-    /// Effective retention config snapshot.
     pub retention_days: u32,
     pub per_layer_max_bytes_adk_provided: u64,
     pub per_layer_max_bytes_user_derived: u64,
     pub enabled: bool,
-    /// Retention bounds are installed into a process-wide OnceLock at startup;
-    /// runtime config edits do not change write-time caps until restart.
     pub restart_required_for_config_changes: bool,
-    /// Human-readable point in the process lifecycle when this config is
-    /// captured. Kept flat in the API response for dashboard consumers.
     pub config_applied_at: String,
-    /// Source and semantics of the surfaced retention config.
     pub config_source: String,
-    /// Explicit negative capability so clients do not infer hot reload support.
     pub hot_reload: bool,
 }
 

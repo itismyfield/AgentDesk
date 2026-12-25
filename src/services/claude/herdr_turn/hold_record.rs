@@ -1,4 +1,3 @@
-//! The v2 input hold: what the write that made it knew, never the prompt text itself.
 use super::{InputRun, hold_path};
 use crate::services::claude_tui::host_input::StopCause;
 use serde::{Deserialize, Serialize};
@@ -8,7 +7,6 @@ use std::path::{Path, PathBuf};
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SendOutcome {
-    /// The write has not recorded its result: the paste and the Enter may have gone.
     InFlight,
     EnterRefused,
     CancelledBeforeEnter,
@@ -28,7 +26,6 @@ pub enum UnsentProof {
 #[serde(rename_all = "snake_case")]
 pub enum CleanupPhase {
     None,
-    /// Written by an earlier resolve; this one writes `None` and reports what it reads.
     Clearing,
     Cleared,
 }
@@ -60,10 +57,8 @@ pub struct HoldRecord {
     #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) send_outcome: SendOutcome,
     #[cfg(any(test, feature = "test-support"))]
-    /// When the final outcome was recorded; the windows run from it, else from `recorded_at`.
     pub outcome_at: Option<String>,
     #[cfg(not(any(test, feature = "test-support")))]
-    /// When the final outcome was recorded; the windows run from it, else from `recorded_at`.
     pub(crate) outcome_at: Option<String>,
     #[cfg(any(test, feature = "test-support"))]
     pub unsent_proof: UnsentProof,
@@ -71,7 +66,6 @@ pub struct HoldRecord {
     pub(crate) unsent_proof: UnsentProof,
     pub(crate) cleanup_phase: CleanupPhase,
     pub(crate) cleanup_at: Option<String>,
-    /// The revision of the readiness reservation this process holds for the input, if any.
     pub(crate) reservation: Option<u64>,
     pub(crate) unclear_passes: u32,
     pub(crate) notice_intent_at: Option<String>,
@@ -84,7 +78,6 @@ impl HoldRecord {
     }
 }
 
-/// A hold as read: a pre-deploy v1 file holds only a time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Held {
     V1 {
@@ -98,7 +91,6 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-/// `None` when execution `nonce` holds nothing; a v1 hold's identity is its file content.
 pub fn read(nonce: &str) -> Result<Option<Held>, String> {
     let text = match std::fs::read(hold_path(nonce)?) {
         Ok(text) => text,
@@ -123,7 +115,6 @@ pub fn read(nonce: &str) -> Result<Option<Held>, String> {
     }
 }
 
-/// Temp file, sync, rename, directory sync: a crash leaves the old or the new record whole.
 pub fn write(record: &HoldRecord) -> Result<PathBuf, String> {
     use std::io::Write;
     let path = hold_path(&record.execution_nonce)?;
@@ -142,8 +133,6 @@ pub fn write(record: &HoldRecord) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// The final send outcome and its proof, written once over `in_flight`; `None` when the
-/// composer is as before the run (submitted, or never written) and the hold ends.
 pub(crate) fn outcome(run: &InputRun) -> Option<(SendOutcome, UnsentProof)> {
     let proven = |outcome| Some((outcome, UnsentProof::SendOutcome));
     match run {
@@ -158,7 +147,6 @@ pub(crate) fn outcome(run: &InputRun) -> Option<(SendOutcome, UnsentProof)> {
     }
 }
 
-/// Retries only the directory sync of an unlinked hold; unlinking again would report Released.
 pub(crate) fn ensure_absent_durable(nonce: &str) -> Result<(), String> {
     let path = hold_path(nonce)?;
     if path.exists() {
@@ -167,7 +155,6 @@ pub(crate) fn ensure_absent_durable(nonce: &str) -> Result<(), String> {
     crate::domain::file_sync::fsync_parent_dir(&path).map_err(|error| error.to_string())
 }
 
-/// The status fields of execution `nonce`'s v2 hold; no path or input text. A v1 hold has none.
 pub fn summary(nonce: &str) -> Option<serde_json::Value> {
     let Ok(Some(Held::V2(record))) = read(nonce) else {
         return None;

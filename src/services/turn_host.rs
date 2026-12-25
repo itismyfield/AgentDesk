@@ -80,29 +80,14 @@ impl HerdrTurnPlan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HerdrRefusal {
     HostUnconfigured,
-    /// The row holds a Pending or Bound Herdr execution (`None`: an unreadable record) but the
-    /// channel is not configured.
-    HostedHerdrUnconfigured {
-        state: Option<HostedState>,
-    },
-    ProviderUnsupported {
-        provider: String,
-    },
-    EndpointNotLocal {
-        node: String,
-    },
-    HostedRowUnreadable {
-        detail: String,
-    },
-    AdmissionStopped {
-        cause: StopCause,
-    },
+    HostedHerdrUnconfigured { state: Option<HostedState> },
+    ProviderUnsupported { provider: String },
+    EndpointNotLocal { node: String },
+    HostedRowUnreadable { detail: String },
+    AdmissionStopped { cause: StopCause },
     OWriterNotReady,
     ExecutorNotWired,
-    /// A recorded relay plan names another endpoint or owner than the channel and its row.
-    RecordedPlanHeld {
-        detail: &'static str,
-    },
+    RecordedPlanHeld { detail: &'static str },
 }
 
 impl HerdrRefusal {
@@ -137,11 +122,8 @@ impl std::fmt::Display for HerdrRefusal {
     }
 }
 
-/// The sessions row (`None`: no row yet), or why it could not be read; read before any tmux or
-/// Herdr I/O.
 pub(crate) type RowRead = Result<Option<HostedObservation>, String>;
 
-/// The Herdr execution the row still holds: Pending, Bound or an unreadable record.
 fn herdr_trace(row: &RowRead) -> Option<Option<HostedState>> {
     let Ok(Some(observed)) = row else {
         return None;
@@ -171,8 +153,6 @@ async fn read_planned_row(pool: Option<&PgPool>, session_key: Option<&str>) -> R
     read_row(pool, Some(session_key.ok_or("no planned session key")?)).await
 }
 
-/// Called again right before spawn, after [`refusal_before_turn`]. Admission and O readiness are
-/// read only for a configured channel.
 pub async fn for_turn(
     pool: Option<&PgPool>,
     provider: &ProviderKind,
@@ -211,7 +191,6 @@ pub async fn for_key(
             return unsupported();
         }
     } else {
-        // Synchronous readers of a thread's current execution read this final judgement.
         thread_host::record_judged(
             channel_id,
             provider,
@@ -221,9 +200,6 @@ pub async fn for_key(
     host
 }
 
-/// A thread's recorded execution is the evidence its judgement verified, not the turn's permission:
-/// a refusal after its Bound row matched (`verified_bound`) keeps that pane; any other refusal, or
-/// a return, forgets.
 fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
     match host {
         TurnHost::Hosted(_) => verified_bound.then_some(true),
@@ -249,8 +225,6 @@ pub fn recorded_endpoint(channel: u64, logical_channel: u64) -> Option<HerdrLaun
     session_hosts::recorded_channel_endpoint(channel, logical_channel).map(launch_endpoint)
 }
 
-/// The turn host of `plan`'s turn. Without a recorded relay it is [`for_turn`]'s judgement; with
-/// one, a configured channel is judged on the relay's capability, never as tmux.
 pub async fn for_planned_turn(
     pool: Option<&PgPool>,
     plan: &crate::services::agy_acp::plan::ExecutionPlan,
@@ -271,7 +245,6 @@ pub async fn for_planned_turn(
     host
 }
 
-/// Reads the selected host and its current row without admission or output-writer gates.
 pub async fn for_observation(
     pool: Option<&PgPool>,
     provider: &ProviderKind,
@@ -347,7 +320,6 @@ async fn herdr_session_start_is_cold(plan: &HerdrTurnPlan, owner: Option<&Hosted
         .is_ok_and(|recovery| recovery == HostRecovery::Gone)
 }
 
-/// The turn host, and whether it matched the thread's Bound row at its parent's endpoint.
 async fn resolve(
     pool: Option<&PgPool>,
     provider: &ProviderKind,
@@ -458,7 +430,6 @@ fn unconfigured_turn(provider: &ProviderKind, mode: ExecutionMode, row: RowRead)
     TurnHost::Refused(HerdrRefusal::HostUnconfigured)
 }
 
-/// A checked child can keep its current Herdr pane under its parent's configured endpoint.
 pub(crate) fn is_live_thread_endpoint(
     channel: u64,
     provider: &ProviderKind,
@@ -565,7 +536,6 @@ async fn configured_plan(
     (endpoint, execution): (ChannelEndpoint, bool),
     observed: Option<RowRead>,
 ) -> Result<HerdrTurnPlan, HerdrRefusal> {
-    // Execution checks the provider switch before any read; observation never starts a turn.
     let kind = match provider {
         ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
         ProviderKind::Codex if !execution || registry::takes_turns(endpoint.host, provider) => {
@@ -617,8 +587,6 @@ async fn configured_plan(
     })
 }
 
-/// For a configured relay turn, checks the endpoint, local node, row readability and ownership,
-/// and the admission switch. Output writer readiness is outside this check.
 #[cfg(unix)]
 async fn recorded_turn(
     pool: Option<&PgPool>,
@@ -741,7 +709,6 @@ fn bootstrap_eligible(
     {
         return Err("owner_differs");
     }
-    // A withheld listing of this very execution is what a failed marker write leaves behind.
     match crate::services::tui_prompt_dedupe::herdr_listing(CANARY_TMUX) {
         None => {}
         Some((listed, false)) if listed == record.execution_nonce => {}
@@ -756,7 +723,6 @@ fn bootstrap_eligible(
     writer_refusal(channel).map_or(Ok(()), Err)
 }
 
-/// The owner a turn under `session_key` would write, as the Codex Herdr turn builds it.
 pub fn expected_owner(
     provider: &ProviderKind,
     channel: u64,
@@ -795,21 +761,16 @@ fn hold_released(_nonce: &str) -> bool {
     false
 }
 
-/// Whether a front held on `channel` is watched for the canary bootstrap.
 pub fn bootstrap_watched(provider: &ProviderKind, channel: u64) -> bool {
     *provider == ProviderKind::Codex
         && crate::services::herdr_launch::herdr_canary(channel)
         && herdr_turn_switched_on_for(provider)
 }
 
-/// One read of a held canary front's cause.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeldLook {
-    /// The turn host would now plan the turn, or the channel left the bootstrap path.
     Ready,
-    /// The writer is not ready and no bootstrap may start.
     Wait,
-    /// The row or the admission switch could not be read.
     Unread,
 }
 
@@ -837,7 +798,6 @@ pub async fn held_look(
     }
 }
 
-/// The launch endpoint a channel's configured Herdr endpoint names.
 pub(crate) fn seed_child(
     context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
     channel: u64,

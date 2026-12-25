@@ -1,6 +1,3 @@
-//! Decision requests as an agent asked them: the immutable question, its options and the hash of
-//! the requester's capability. One idempotency key names one request per requester scope.
-
 use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -27,7 +24,6 @@ pub struct CampaignWait {
     pub approve: String,
 }
 
-/// What an ask stores. The capability is only ever its hash here.
 pub struct NewRequest<'a> {
     pub agent_id: &'a str,
     pub logical_channel_id: u64,
@@ -52,13 +48,10 @@ pub struct NewRequest<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Stored {
     Created(Uuid),
-    /// The same key, payload and capability asked before: that request.
     Same(Uuid, Publication),
-    /// The key is held by another payload or another capability.
     Conflict,
 }
 
-/// Stores the request and its options in one transaction, once per idempotency key.
 pub async fn create_once(pool: &PgPool, new: &NewRequest<'_>) -> Result<Stored, sqlx::Error> {
     let mut tx = pool.begin().await?;
     if let Some(request_id) = create_on_tx(&mut tx, new).await? {
@@ -198,8 +191,6 @@ pub struct Publication {
     pub publication_error: Option<String>,
 }
 
-/// Only the caller that inserted the journal may send the first starter POST. The destination
-/// and author stay pinned for reconciliation even if the category mapping or bot changes.
 pub async fn begin_publication(
     pool: &PgPool,
     request_id: Uuid,
@@ -226,15 +217,10 @@ pub async fn begin_publication(
 }
 
 pub enum PublicationOutcome<'a> {
-    Disabled {
-        thread_id: u64,
-        message_id: u64,
-    },
-    /// Discord definitively rejected the POST. An unknown result leaves the journal posting.
+    Disabled { thread_id: u64, message_id: u64 },
     Rejected(&'a str),
 }
 
-/// Records a confirmed outcome without overwriting a previously recorded receipt.
 pub async fn settle_publication(
     pool: &PgPool,
     request_id: Uuid,
@@ -350,8 +336,6 @@ pub struct RequestRow {
     pub moderation_due: bool,
 }
 
-/// The request only when `capability_sha256` is the hash it was asked under; a request of
-/// another requester reads exactly like one that does not exist.
 pub async fn load_owned(
     pool: &PgPool,
     request_id: Uuid,

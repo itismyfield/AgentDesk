@@ -1,5 +1,3 @@
-//! Readiness waits keep their typed evidence through legacy string adapters.
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectPhase {
     BeforePayload,
@@ -12,8 +10,6 @@ pub struct PreparationHold {
     pub reason: &'static str,
     pub phase: EffectPhase,
     pub(crate) detail: String,
-    /// The readiness wait ended idle with nothing in flight: no look clears it, and its kind says
-    /// whether the input is retained or refused for good.
     pub unproven: Option<crate::services::claude_tui::readiness::Unproven>,
 }
 

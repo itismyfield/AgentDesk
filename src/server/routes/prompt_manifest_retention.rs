@@ -1,6 +1,3 @@
-//! `GET /api/prompt-manifest/retention`: storage cost of the prompt manifest tables plus the
-//! boot-time retention policy snapshot. Byte totals count UTF-8 bytes, not characters.
-
 use crate::db::prompt_manifests::PromptManifestStorageStats;
 use axum::Json;
 use axum::{extract::State, http::StatusCode};
@@ -8,7 +5,6 @@ use axum::{extract::State, http::StatusCode};
 use super::AppState;
 use super::respond::{Reply, error, pool_unavailable};
 
-/// GET /api/prompt-manifest/retention
 pub async fn get_retention_status(
     State(state): State<AppState>,
 ) -> Result<Json<PromptManifestStorageStats>, Reply> {

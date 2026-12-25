@@ -1,6 +1,3 @@
-//! A hook that waits for a reply goes through the real queue, worker and receiver: its reply
-//! window ends with the caller's wait, while the observation keeps retrying until durable.
-
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
 
@@ -22,10 +19,8 @@ use crate::services::tui_prompt_dedupe::{
 
 const REPLY_WAIT: Duration = Duration::from_millis(750);
 
-/// `(request id, hook event, status, detached)` of every request the proxy handed over.
 type Seen = Arc<Mutex<Vec<(String, String, u16, bool)>>>;
 
-/// Process-wide state a TQ test owns; taken outside the async body that drives the receiver.
 struct TqLocks {
     _runtime_root: crate::config::TestEnvVarGuard,
     _root: tempfile::TempDir,
@@ -35,7 +30,6 @@ struct TqLocks {
 
 impl TqLocks {
     fn take() -> Self {
-        // The ROOT guard holds the shared env lock, so it comes before `TEST_LOCK` (env -> dedupe).
         let root = tempfile::tempdir().unwrap();
         let runtime_root = crate::config::set_agentdesk_root_for_test(root.path());
         let state = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
@@ -51,8 +45,6 @@ impl TqLocks {
 
 type ReceiverCall = Box<dyn FnOnce() + Send>;
 
-/// A proxy served on a thread and runtime of its own, so a worker's request meets its fixed
-/// budget however the test body's runtime is scheduled.
 struct ReceiverThread {
     endpoint: String,
     calls: Option<tokio::sync::mpsc::UnboundedSender<ReceiverCall>>,
@@ -60,7 +52,6 @@ struct ReceiverThread {
 }
 
 impl ReceiverThread {
-    /// Serves `proxy` with binding events under `log_root`, the log root being set per thread.
     fn spawn<P, F>(log_root: &Path, proxy: P) -> Self
     where
         P: FnOnce(tokio::net::TcpListener) -> F + Send + 'static,
@@ -98,7 +89,6 @@ impl ReceiverThread {
         }
     }
 
-    /// Runs `call` on the receiver's thread, where test hooks the receiver reads per thread live.
     fn run<R: Send + 'static>(&self, call: impl FnOnce() -> R + Send + 'static) -> R {
         let (tx, rx) = std::sync::mpsc::channel();
         let call: ReceiverCall = Box::new(move || drop(tx.send(call())));
@@ -106,8 +96,6 @@ impl ReceiverThread {
         rx.recv().expect("receiver thread alive")
     }
 
-    /// Ends the proxy and its connections, so nothing serves past the test's locks; yields how
-    /// the receiver thread ended.
     fn stop(&mut self) -> std::thread::Result<()> {
         drop(self.calls.take());
         self.thread
@@ -122,7 +110,6 @@ impl Drop for ReceiverThread {
     }
 }
 
-/// Fails the test with the receiver's panic once its state is reset, unless it is failing already.
 fn rethrow_receiver_panic(stopped: std::thread::Result<()>) {
     if let Err(panic) = stopped
         && !std::thread::panicking()
@@ -131,7 +118,6 @@ fn rethrow_receiver_panic(stopped: std::thread::Result<()>) {
     }
 }
 
-/// One pane bound to transcript A, a receiver behind the proxy, and an in-process worker.
 struct Tq {
     _log_root: tempfile::TempDir,
     dir: tempfile::TempDir,
@@ -206,7 +192,6 @@ impl Tq {
         payload
     }
 
-    /// Fails the receiver's binding log appends at `step`, or lets them through on `None`.
     fn fault(&self, step: Option<&'static str>) {
         self.receiver
             .run(move || APPEND_FAULT.with(|fault| fault.set(step)));
@@ -216,8 +201,6 @@ impl Tq {
         enqueue_non_wait(&self.endpoint, "claude", event, &self.a, payload);
     }
 
-    /// Runs the waiting CLI handoff on its own thread, as the provider's hook process would.
-    /// Yields how long the CLI waited, the deadlines its handoff used, and its result.
     fn waiting_cli(
         &self,
         event: &str,
@@ -240,8 +223,6 @@ impl Tq {
         })
     }
 
-    /// Holds the worker lock like a busy worker, so a waiting CLI's request stays in ingress.
-    /// Polled, so a worker that never lets go fails at `LIVENESS` instead of hanging.
     async fn hold_worker_lock(&self) -> RelayQueueFileLock {
         let deadline = Instant::now() + LIVENESS;
         loop {
@@ -257,7 +238,6 @@ impl Tq {
         }
     }
 
-    /// The `event` request the producer published, read while the held worker cannot promote it.
     async fn ingress(&self, event: &str) -> OrderedHookRelayRequest {
         let deadline = Instant::now() + LIVENESS;
         loop {
@@ -278,8 +258,6 @@ impl Tq {
         }
     }
 
-    /// Holds the producer lock like a slow concurrent enqueue, released `hold` after the next
-    /// waiting CLI started, so a late-scheduled CLI thread does not shorten the delay.
     fn delay_producers(&self, hold: Duration) -> std::thread::JoinHandle<()> {
         let lock = self.queue_dir.join("producer.lock");
         let held = lock_relay_queue_file_with_mode(&lock, false, true).unwrap();
@@ -297,8 +275,6 @@ impl Tq {
         })
     }
 
-    /// One entry per request id: a transport retry the receipt ledger answers from its cache is
-    /// the same acceptance, not a second one.
     fn accepted(&self, event: &str) -> Vec<(String, bool)> {
         let seen = self.seen.lock().unwrap();
         let mut hits: Vec<(String, bool)> = Vec::new();
@@ -310,8 +286,6 @@ impl Tq {
         hits
     }
 
-    /// Waits until the worker removed every request, then holds for 100ms: a completed request
-    /// that is sent again shows as a request the proxy saw after the queue drained.
     async fn drained_and_not_resent(&self) {
         self.until("queue drained", |tq| {
             queue_ingress_paths(&tq.queue_dir).unwrap().is_empty()
@@ -331,7 +305,6 @@ impl Tq {
             .count()
     }
 
-    /// Waits up to `LIVENESS`; the caller asserts the outcome so a mutant fails at its assertion.
     async fn settled(&self, mut done: impl FnMut(&Self) -> bool) -> bool {
         let deadline = Instant::now() + LIVENESS;
         while !done(self) && Instant::now() < deadline {
@@ -395,8 +368,6 @@ fn claude(path: &Path, session: &str) -> TuiRuntimeBinding {
 async fn proxy_every_request(listener: tokio::net::TcpListener, app: Router, seen: Seen) {
     while let Ok((mut socket, _)) = listener.accept().await {
         let (app, seen) = (app.clone(), seen.clone());
-        // A worker whose deadline passed before it sent the request panics the forwarder; the
-        // panic ends that connection only, and the worker retries on a new one.
         let _ = tokio::spawn(async move {
             let (request_id, path, status, body) = forward_actual_request(&mut socket, app).await;
             let event = path.split('?').next().unwrap_or_default();
@@ -412,8 +383,6 @@ async fn proxy_every_request(listener: tokio::net::TcpListener, app: Router, see
     }
 }
 
-/// Publishes a non-wait hook for the queue's in-process worker alone: a worker subprocess would
-/// relay on the 2s production budget the harness's worker does not run under.
 fn enqueue_non_wait(endpoint: &str, provider: &str, event: &str, session: &str, payload: Value) {
     let binding = Some(HookBindingEnvelope::capture(provider));
     enqueue_ordered_hook_relay_request_with_binding(
@@ -422,8 +391,6 @@ fn enqueue_non_wait(endpoint: &str, provider: &str, event: &str, session: &str, 
     .unwrap();
 }
 
-/// The production worker, kept alive for the test so no worker subprocess is needed. Its
-/// transport budget is not under test, so a slow runner gets `LIVENESS` instead of the 2s one.
 fn spawn_worker_loop(queue_dir: PathBuf, stop: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         crate::services::claude_tui::hook_relay::WORKER_RELAY_TIMEOUT_FOR_TESTS
@@ -438,8 +405,6 @@ fn spawn_worker_loop(queue_dir: PathBuf, stop: Arc<AtomicBool>) -> std::thread::
     })
 }
 
-/// Joins a stopped worker loop, or leaves one still relaying after a bounded wait, so a stuck
-/// relay cannot hang the test's drop.
 fn release_worker(worker: std::thread::JoinHandle<()>) {
     let deadline = Instant::now() + Duration::from_secs(2);
     while !worker.is_finished() && Instant::now() < deadline {
@@ -471,7 +436,6 @@ async fn join_within<T: Send + 'static>(
     handle.is_finished().then(|| handle.join().unwrap())
 }
 
-/// Pending B is logged, B's file appears, then Stop(B) is refused past the reply window.
 async fn late_stop_after_refusals(tq: &Tq, producer_delay: Duration) {
     tq.non_wait(
         "SessionStart",
@@ -492,8 +456,6 @@ async fn late_stop_after_refusals(tq: &Tq, producer_delay: Duration) {
     let cli = tq.waiting_cli("Stop", tq.payload(&tq.b, json!({})), REPLY_WAIT);
     let request = tq.ingress("Stop").await;
     drop(worker);
-    // The fault outlives the caller's wait, so the Stop is first accepted after the CLI gave up
-    // however slow the runner is; a CLI that waits for the delivery never returns.
     let cli = join_within(cli, LIVENESS).await;
     tq.settled(|tq| tq.refused("Stop") > 0).await;
     tq.fault(None);
@@ -506,8 +468,6 @@ async fn late_stop_after_refusals(tq: &Tq, producer_delay: Duration) {
     let (elapsed, deadlines, result) =
         cli.expect("the CLI waits for the refused Stop past its own wait");
     assert!(elapsed >= REPLY_WAIT, "CLI waited {elapsed:?}");
-    // The window is cut from what the caller's first deadline left at publish, and the caller
-    // keeps that deadline after enqueue; neither side reads when the CLI returned.
     let window = request.response.expect("the waiting Stop asks for a reply");
     let first = deadlines
         .first
@@ -578,7 +538,6 @@ fn a_refused_session_start_keeps_the_later_stop_behind_it_until_both_are_accepte
         );
         tq.until("SessionStart refused", |tq| tq.refused("SessionStart") > 0)
             .await;
-        // SessionStart stays refused until the CLI gave up, so the Stop behind it cannot reply.
         let stop = tq.waiting_cli("Stop", tq.payload(&tq.b, json!({})), REPLY_WAIT);
         let (elapsed, _, result) = join(stop).await;
         tq.fault(None);
@@ -618,8 +577,6 @@ fn a_relay_is_answered_while_the_test_body_blocks_its_runtime_thread() {
         let tq = Tq::new(7_535, "tq-receiver-thread");
         let prompt = json!({ "session_id": tq.a, "prompt": "sent while the body blocks" });
         tq.non_wait("UserPromptSubmit", prompt);
-        // Waits without yielding until the worker finished its only request, any failure marker
-        // written: a proxy this runtime drives would answer nothing before the budget ran out.
         let completed = tq.queue_dir.join("completed-high-water");
         let finished = || read_high_water(&completed).unwrap().unwrap_or(0) >= 1;
         let deadline = Instant::now() + LIVENESS;

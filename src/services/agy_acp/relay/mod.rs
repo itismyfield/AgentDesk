@@ -430,8 +430,6 @@ impl Relay {
         )
     }
 
-    /// Claims a fresh directory under the host's trusted runtime root. A surviving execution's
-    /// endpoint, partial log, or old pipe is never reused by a new pump.
     pub fn create(dir: &Path, header: Header) -> io::Result<Self> {
         let mut log = Journal::create(dir, &header)?;
         #[cfg(unix)]
@@ -794,7 +792,6 @@ async fn pump(
         if frontier.retiring {
             return Ok(());
         }
-        // Only this pump advances this cursor. A wake can coalesce arbitrarily many appends.
         let (next, pending) = tokio::task::spawn_blocking(move || -> io::Result<_> {
             while let Some(entry) = reader.next_until(frontier.end)? {
                 if let Record::Accepted { action, .. } = entry.record {

@@ -1,4 +1,3 @@
-//! A wait's first look at its source, and what the end of its budget makes of it.
 use super::evidence::{self, Stamp};
 use super::source::Source;
 use super::{clear, dialog_open, ledger, observe};
@@ -26,7 +25,6 @@ pub enum WaitCause {
     Dialog,
 }
 
-/// One re-evaluation window, and how many a single wait may open.
 pub const WINDOW: Duration = Duration::from_secs(2);
 const WINDOWS: u8 = 3;
 
@@ -35,7 +33,6 @@ pub struct Watched {
     path: Option<PathBuf>,
     seen: Option<(Source, Option<Stamp>)>,
     started: Option<DateTime<Utc>>,
-    /// Windows this wait opened after its transcript moved.
     windows: u8,
     settle_lost: bool,
 }
@@ -59,15 +56,10 @@ fn start(source: &Source) -> Option<DateTime<Utc>> {
     ledger().starts.get(&key).map(|(at, _)| *at)
 }
 
-/// What a budget that ended without a proof says of its source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expiry {
-    /// Idle with no turn, control or fence open: only new activity can make it ready.
     Unproven(Unproven),
-    /// The same, but its transcript moved: the same wait runs one more short window.
     Requiet,
-    /// A turn, a fence, a clear or another source may still supply the evidence; the cause says
-    /// which, so a hold that never clears names its branch.
     Waits(WaitCause),
 }
 
@@ -82,8 +74,6 @@ impl Watched {
             return Expiry::Waits(WaitCause::Dialog);
         }
         let Some((source, stamp)) = &self.seen else {
-            // For an opted-in caller, an execution older than this run has nothing in flight to
-            // publish a source: retained with its resend ask instead of held for good.
             return match super::source::nonce(&self.session) {
                 Some(Some(nonce)) if self.settle_lost && super::launched_before_run(&nonce) => {
                     Expiry::Unproven(Unproven::Lost)
@@ -109,7 +99,6 @@ impl Watched {
             return Expiry::Waits(WaitCause::StampRace);
         }
         let moved = now != *stamp;
-        // A replaced or shortened file is another history, not metadata after this one.
         if moved
             && stamp.as_ref().is_some_and(|seen| {
                 now.as_ref()
@@ -175,7 +164,6 @@ impl Watched {
     }
 }
 
-/// What of ours is still open on a source. No entry after a look's own observation is nothing.
 pub(super) fn open_cause(entry: Option<&super::Entry>) -> Option<WaitCause> {
     let entry = entry?;
     (entry.pending.is_some() || entry.compact.is_some()).then_some(WaitCause::Pending)

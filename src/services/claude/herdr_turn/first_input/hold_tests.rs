@@ -140,8 +140,6 @@ fn hold_resolve_crash_after_hold_before_first_key_holds_front_then_releases_and_
     drop(root_guard);
 }
 
-/// A hold a restart left in flight, with no later input, still logs its long in-flight warning
-/// once from the periodic Herdr reconnect pass.
 #[test]
 fn restart_left_in_flight_hold_warns_once_without_a_next_input() {
     use crate::services::discord::recovery_engine::herdr_reader::reconnect_restarted_herdr_with_shared;

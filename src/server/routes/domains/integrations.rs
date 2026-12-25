@@ -8,8 +8,6 @@ use super::super::{
     provider_auth_profiles,
 };
 
-// Category: integrations
-
 pub(crate) fn router(state: AppState) -> ApiRouter {
     protected_api_domain(
         Router::new()

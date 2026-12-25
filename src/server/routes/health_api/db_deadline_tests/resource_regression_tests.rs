@@ -1,6 +1,3 @@
-//! Resource counts for the health deadline test: the process's threads as the OS reports them,
-//! and the pool's and the proxy's connections, sampled on one warmed server between requests.
-
 use std::io::{Read, Seek};
 use std::net::SocketAddr;
 use std::process::Command;
@@ -8,24 +5,17 @@ use std::time::Duration;
 
 use super::{Db, http_get, reasons};
 
-/// Set in the rerun process, which runs the test body itself.
 const ALONE: &str = "HEALTH_DB_DEADLINE_RESOURCE_RERUN";
-/// A rerun still running after this is killed and fails the test rather than hanging it.
 const RERUN_LIMIT: Duration = Duration::from_secs(120);
 const SEGMENTS: usize = 3;
 const REQUESTS: usize = 16;
 const MAX_CONNECTIONS: usize = 8;
-/// Blocking threads the runtime may still start lazily after the warm-up; a per-request leak
-/// adds one per request, 16 a segment.
 pub(super) const THREAD_SLACK: usize = 4;
 
-/// In the test's own process, reruns `test` (a full test path) alone in a new process of this
-/// binary and checks that it ran and passed; returns false inside that rerun.
 pub(in crate::server::routes::health_api) fn rerun_alone(test: &str) -> bool {
     if std::env::var_os(ALONE).is_some() {
         return false;
     }
-    // Test names drop the crate segment of the module path.
     let name = test.split_once("::").expect("a full test path").1;
     let mut log = tempfile::tempfile().unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
@@ -92,7 +82,6 @@ pub(super) fn process_threads() -> usize {
     usize::try_from(info.pti_threadnum).expect("a thread count")
 }
 
-/// An unobservable thread count fails the test instead of passing it unmeasured.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(super) fn process_threads() -> usize {
     panic!("no process thread count on this platform")
@@ -106,7 +95,6 @@ struct Sample {
     open: usize,
 }
 
-/// Counts once every pooled connection is idle again.
 async fn sample(db: &Db) -> Sample {
     db.settle().await;
     Sample {
@@ -117,7 +105,6 @@ async fn sample(db: &Db) -> Sample {
     }
 }
 
-/// Public and detail requests in turn, each answered by a database that kept up.
 async fn requests(addr: SocketAddr) {
     for n in 0..REQUESTS {
         let path = if n % 2 == 0 {
@@ -131,8 +118,6 @@ async fn requests(addr: SocketAddr) {
     }
 }
 
-/// After one warm-up round, no round adds a pool connection, an accepted or open proxy
-/// connection, or a process thread per request; the pool may only fill to its size.
 pub(super) async fn repeated_requests_keep_resources(db: &Db, addr: SocketAddr) {
     requests(addr).await;
     let base = sample(db).await;
@@ -150,8 +135,6 @@ pub(super) async fn repeated_requests_keep_resources(db: &Db, addr: SocketAddr) 
     }
 }
 
-/// After cut and cancelled requests the pool may have dropped and reopened connections, but
-/// never holds more than its size open and has every one idle again.
 pub(super) async fn connections_return_after_cuts(db: &Db) {
     let now = sample(db).await;
     assert!(

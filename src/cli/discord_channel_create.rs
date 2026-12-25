@@ -1,5 +1,3 @@
-//! `discord channel-create --kind forum`: the category's Decision forum via the shared resolver.
-
 use poise::serenity_prelude as serenity;
 use serde_json::{Value, json};
 

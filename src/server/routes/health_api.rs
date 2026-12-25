@@ -29,7 +29,6 @@ mod db_deadline_tests;
 mod host_guard_tests;
 #[cfg(all(test, unix))]
 mod presence_unknown_tests;
-/// Disclosure rules for the unauthenticated `/api/health` body.
 mod public_projection;
 mod response;
 mod runtime_profile;
@@ -39,8 +38,6 @@ use runtime_profile::attach_runtime_profile;
 
 const X_AGENTDESK_SOURCE: &str = "x-agentdesk-source";
 
-/// Preserve the long-standing health-control API envelope while centralizing
-/// status, category, and message construction in `AppError`.
 fn legacy_health_error(error: AppError) -> (StatusCode, Json<serde_json::Value>) {
     let status = error.status();
     let mut body = serde_json::json!({"ok": false, "error": error.message()});
@@ -56,8 +53,6 @@ struct StaleMailboxRepairRequest {
     #[serde(default)]
     provider: Option<String>,
     expected_has_cancel_token: Option<bool>,
-    /// When true and the repair fully applied, also unlink the channel's idle
-    /// in-memory mailbox registry entry (no disk/DB mutation).
     #[serde(default)]
     purge: bool,
 }
@@ -83,7 +78,6 @@ pub(super) fn local_or_configured_control_endpoint_allowed(
     matches!(config.server.host.trim(), "127.0.0.1" | "localhost" | "::1")
 }
 
-/// Read handlers also accept direct tailnet socket peers, independently of request headers.
 pub(super) fn read_rejection(
     config: &crate::config::Config,
     peer_addr: SocketAddr,
@@ -271,16 +265,10 @@ fn stale_mailbox_repair_applied(removed_token: bool, session_disconnected_count:
     removed_token || session_disconnected_count > 0
 }
 
-/// Whether the optional mailbox-registry purge may run after a stale-mailbox
-/// repair, and the skip reason to report when it may not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RegistryPurgeDecision {
-    /// `purge` was not requested — report nothing.
     NotRequested,
-    /// Repair fully applied (no residual inflight/session/token evidence) —
-    /// the idle-entry purge may run.
     Run,
-    /// Purge requested but the repair did not fully apply — refuse.
     Skip(&'static str),
 }
 
@@ -305,12 +293,10 @@ fn apply_worker_recovery_reasons(
     }
 }
 
-/// GET /api/health — public safe health summary.
 pub async fn health_handler(State(state): State<AppState>) -> Response {
     response::health_response(&state, false).await
 }
 
-/// GET /api/health/detail — authenticated, local or direct-tailnet detailed health.
 pub async fn health_detail_handler(
     State(state): State<AppState>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
@@ -321,7 +307,6 @@ pub async fn health_detail_handler(
     response::health_response(&state, true).await
 }
 
-/// GET /api/doctor/startup/latest — authenticated, local or direct-tailnet doctor artifact.
 pub async fn startup_doctor_latest_handler(
     State(state): State<AppState>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
@@ -333,7 +318,6 @@ pub async fn startup_doctor_latest_handler(
     Json(crate::cli::doctor::startup::doctor_json(&state.config)).into_response()
 }
 
-/// POST /api/doctor/stale-mailbox/repair — protected/local stale mailbox cleanup.
 pub async fn stale_mailbox_repair_handler(
     State(state): State<AppState>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
@@ -520,7 +504,6 @@ pub async fn stale_mailbox_repair_handler(
                     session_disconnect_error.as_deref(),
                     session_lookup_error.as_deref(),
                 );
-                // Purge only after a full repair; removal rechecks actor idleness.
                 let (registry_entry_removed, registry_purge_skipped_reason) =
                     match registry_purge_decision(request.purge, status) {
                         RegistryPurgeDecision::NotRequested => (false, None),
@@ -569,11 +552,6 @@ pub async fn stale_mailbox_repair_handler(
     .await
 }
 
-/// POST /api/discord/send — agent-to-agent native routing.
-///
-/// Requires `ConnectInfo<SocketAddr>`, which `server::run` provides via
-/// `into_make_service_with_connect_info`. Non-loopback callers must send a bearer token
-/// even inside the protected API domain, so the same-origin dashboard bypass never applies.
 pub async fn send_handler(
     State(state): State<AppState>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,

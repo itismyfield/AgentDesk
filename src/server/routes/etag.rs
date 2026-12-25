@@ -1,16 +1,10 @@
-//! Body ETags for JSON GETs, so a client already holding the body gets 304 instead of the payload.
-
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
-/// Weak ETag shared across content encodings. Sorted serde_json object keys
-/// keep equal values hashing equally.
 pub(crate) fn json_etag(serialized: &str) -> String {
     format!("W/\"{}\"", blake3::hash(serialized.as_bytes()).to_hex())
 }
 
-/// 304 when `If-None-Match` already names `etag` (weak or strong) or `*`, otherwise `full()`.
-/// Both carry the ETag and content-encoding variation headers.
 pub(crate) fn revalidate(
     headers: &HeaderMap,
     etag: &str,

@@ -1,6 +1,3 @@
-//! Browser WebSocket admission uses bounded, expiring, one-use tickets.
-//! The shared server token is accepted only in HTTP Authorization headers.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -18,8 +15,6 @@ struct Ticket {
 
 #[derive(Clone)]
 pub(crate) struct DashboardAccess {
-    // Same boot snapshot as REST auth. A token change requires the existing
-    // server restart, which also invalidates tickets and existing sockets.
     token: Option<Arc<str>>,
     tickets: Arc<Mutex<HashMap<[u8; 32], Ticket>>>,
     browser_guard: Option<super::web_surface::browser_guard::BrowserGuard>,
@@ -34,8 +29,6 @@ impl DashboardAccess {
         }
     }
 
-    /// Same Host allowlist and mode as the HTTP layer, so a socket admitted here
-    /// never targets a Host that layer would reject.
     pub(super) fn with_browser_guard(
         mut self,
         guard: super::web_surface::browser_guard::BrowserGuard,
@@ -94,8 +87,6 @@ impl DashboardAccess {
                 .remove(&key)
                 .is_some_and(|entry| entry.origin == origin && entry.expires > Instant::now());
         }
-        // Native clients may supply Bearer on their upgrade. A browser without
-        // a ticket cannot supply it, and cross-origin browser upgrades are denied.
         if headers.contains_key(header::ORIGIN) && self.request_origin(headers).is_err() {
             return false;
         }
@@ -115,8 +106,6 @@ pub(super) fn ws_token_authorized(expected: Option<&str>, supplied: &str) -> boo
     }
 }
 
-// Pin tickets to the actual request Host and full Origin (scheme + port too).
-// Forwarded headers are not trusted. A TLS proxy must preserve the public Host.
 fn request_origin(headers: &HeaderMap) -> Result<String, StatusCode> {
     let invalid = StatusCode::FORBIDDEN;
     let origin = headers
