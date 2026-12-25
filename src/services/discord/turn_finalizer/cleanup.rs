@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use crate::services::provider::ProviderKind;
-
 use super::TurnKey;
 use crate::services::discord::SharedData;
 
@@ -29,80 +27,6 @@ pub(super) fn schedule_input_reaction(
                 source,
             },
         );
-    }
-}
-
-/// #4024 E19: remove every dispatch-thread parent mapping whose thread points
-/// at `channel_id`, returning the parent channels that lost their mapping.
-///
-/// The parent list is collected during `retain`, and callers must perform any
-/// queue kickoffs only after this function returns. That avoids re-entering the
-/// DashMap while a shard ref from the retain walk is live.
-pub fn collect_and_clear_thread_parents(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::model::id::ChannelId,
-) -> Vec<serenity::model::id::ChannelId> {
-    let mut parents = Vec::new();
-    shared.dispatch.thread_parents.retain(|parent, thread| {
-        let remove = *thread == channel_id;
-        if remove {
-            parents.push(*parent);
-        }
-        !remove
-    });
-    parents
-}
-
-/// #4024 E19: a thread-parent mapping removal is exactly the event that can
-/// strand work queued on the parent channel by ThreadGuard, so pair every
-/// removed parent with an immediate deferred idle-queue kickoff.
-pub fn kickoff_thread_parents_after_finalize(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    parents: Vec<serenity::model::id::ChannelId>,
-) {
-    for parent in parents {
-        crate::services::discord::schedule_deferred_idle_queue_kickoff_immediate(
-            shared.clone(),
-            provider.clone(),
-            parent,
-            "thread finalize parent queue kick",
-        );
-    }
-}
-
-/// #4198: callers snapshot before any yielding release cleanup, then remove
-/// only this value so a same-channel follow-up's replacement survives.
-pub fn snapshot_role_override(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::model::id::ChannelId,
-) -> Option<serenity::model::id::ChannelId> {
-    shared
-        .dispatch
-        .role_overrides
-        .get(&channel_id)
-        .map(|entry| *entry.value())
-}
-
-pub async fn kick_thread_parents_after_turn_release(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: serenity::model::id::ChannelId,
-) {
-    let thread_parent_kickoffs = collect_and_clear_thread_parents(shared, channel_id);
-    kickoff_thread_parents_after_finalize(shared, provider, thread_parent_kickoffs);
-}
-
-pub fn remove_owned_role_override(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::model::id::ChannelId,
-    owned_role_override: Option<serenity::model::id::ChannelId>,
-) {
-    if let Some(owned) = owned_role_override {
-        shared
-            .dispatch
-            .role_overrides
-            .remove_if(&channel_id, |_, current| *current == owned);
     }
 }
 
@@ -176,40 +100,8 @@ mod tests {
     use super::super::{FinalizeOutcome, TurnKey, test_support::with_isolated_runtime_root};
     use super::*;
     use crate::services::discord::make_shared_data_for_tests;
-    use crate::services::provider::CancelToken;
+    use crate::services::provider::{CancelToken, ProviderKind};
     use serenity::model::id::{ChannelId, MessageId, UserId};
-
-    #[test]
-    fn remove_owned_role_override_preserves_replacement_and_removes_owned_value() {
-        let shared = make_shared_data_for_tests();
-        let channel_id = ChannelId::new(4_198_001);
-        let owned = ChannelId::new(4_198_002);
-        let replacement = ChannelId::new(4_198_003);
-
-        shared.dispatch.role_overrides.insert(channel_id, owned);
-        let owned_role_override = snapshot_role_override(&shared, channel_id);
-        shared
-            .dispatch
-            .role_overrides
-            .insert(channel_id, replacement);
-        remove_owned_role_override(&shared, channel_id, owned_role_override);
-        assert!(
-            shared
-                .dispatch
-                .role_overrides
-                .get(&channel_id)
-                .is_some_and(|current| *current == replacement),
-            "cleanup for turn A must not remove turn B's replacement override"
-        );
-
-        shared.dispatch.role_overrides.insert(channel_id, owned);
-        let owned_role_override = snapshot_role_override(&shared, channel_id);
-        remove_owned_role_override(&shared, channel_id, owned_role_override);
-        assert!(
-            !shared.dispatch.role_overrides.contains_key(&channel_id),
-            "cleanup must remove the override when turn A's owned value is still current"
-        );
-    }
 
     #[tokio::test]
     async fn host_termination_clears_its_own_real_input_reaction_once() {

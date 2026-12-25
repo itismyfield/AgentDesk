@@ -26,7 +26,6 @@ pub(in crate::services::discord) fn is_default_picker_value(raw: &str) -> bool {
 
 /// Source labels used in `EffectiveModelSnapshot` and display functions.
 pub(in crate::services::discord) const SOURCE_RUNTIME_OVERRIDE: &str = "runtime override";
-pub(in crate::services::discord) const SOURCE_DISPATCH_ROLE: &str = "dispatch role override";
 pub(in crate::services::discord) const SOURCE_ROLE_MAP: &str = "role-map";
 pub(in crate::services::discord) const SOURCE_PROVIDER_DEFAULT: &str = "provider default";
 

@@ -39,13 +39,6 @@ pub(super) struct ResolvedThreadRoleBinding {
     inherited_parent: Option<ChannelId>,
 }
 impl ResolvedThreadRoleBinding {
-    pub(super) fn direct(role_binding: Option<settings::RoleBinding>) -> Self {
-        Self {
-            role_binding,
-            inherited_parent: None,
-        }
-    }
-
     pub(super) fn memory_channel_id(&self, channel_id: ChannelId) -> ChannelId {
         self.inherited_parent.unwrap_or(channel_id)
     }

@@ -86,7 +86,7 @@ pub(in super::super) async fn route_clear(
             return None;
         }
         let mailbox = shared.mailbox(channel);
-        let persistence = shared.queue_persistence_context(provider, channel);
+        let persistence = shared.queue_persistence_context(provider);
         let held = mailbox
             .v2_check_kept_file(&persistence, channel, |owner| {
                 owner.recover()?;
@@ -253,7 +253,7 @@ async fn settle(
         .as_ref()
         .ok_or("native clear PG unavailable")?;
     let mailbox = shared.mailbox(channel);
-    let persistence = shared.queue_persistence_context(provider, channel);
+    let persistence = shared.queue_persistence_context(provider);
     mailbox.v2_ensure_channel(&persistence, channel).await?;
     let mut state = owner.lock().await;
     if existing_only

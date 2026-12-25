@@ -92,7 +92,6 @@ pub(super) async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &P
 #[derive(Default)]
 struct RestoreBatch {
     queues: HashMap<ChannelId, Vec<Intervention>>,
-    overrides: HashMap<ChannelId, ChannelId>,
     markers: Vec<crate::services::turn_orchestrator::PendingDispatchMarker>,
 }
 
@@ -134,7 +133,7 @@ pub(super) async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &
             load_channel_pending_queue_checked(provider, token, channel)
         };
         let marker = load_channel_pending_dispatch_marker_checked(provider, token, channel);
-        let (Ok((items, route)), Ok(marker)) = (queue, marker) else {
+        let (Ok((items, _)), Ok(marker)) = (queue, marker) else {
             continue;
         };
         let mut sources: Vec<_> = items
@@ -169,14 +168,10 @@ pub(super) async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &
             shared.finish_restart_work(channel, RestartWork::Owner);
         }
         batch.queues.insert(channel, items);
-        if let Some(route) = route {
-            batch.overrides.insert(channel, route);
-        }
-        if let Some((intervention, restored_override)) = marker {
+        if let Some((intervention, _)) = marker {
             batch.markers.push(PendingDispatchMarker {
                 channel_id: channel,
                 intervention,
-                restored_override,
             });
         } else {
             shared.finish_restart_work(channel, RestartWork::Dispatch);
@@ -254,26 +249,16 @@ async fn restore_and_hold(
     let (batch, scope) = match scoped {
         Some((batch, scope)) => (batch, Some(scope)),
         None => {
-            let (queues, overrides) = load_pending_queues(provider, &shared.token_hash);
+            let queues = load_pending_queues(provider, &shared.token_hash);
             let markers = load_pending_dispatch_markers(provider, &shared.token_hash);
-            (
-                RestoreBatch {
-                    queues,
-                    overrides,
-                    markers,
-                },
-                None,
-            )
+            (RestoreBatch { queues, markers }, None)
         }
     };
     let RestoreBatch {
         queues: mut restored_queues,
-        overrides: mut restored_overrides,
         markers: mut restored_dispatch_markers,
     } = batch;
     restored_queues.retain(|channel, _| shared.restart_work_in_scope(*channel, RestartWork::Queue));
-    restored_overrides
-        .retain(|channel, _| shared.restart_work_in_scope(*channel, RestartWork::Queue));
     restored_dispatch_markers
         .retain(|marker| shared.restart_work_in_scope(marker.channel_id, RestartWork::Dispatch));
     let allowed_bot_ids_for_restore: Vec<u64> = {
@@ -283,41 +268,6 @@ async fn restore_and_hold(
     let command_bot_id_for_restore = super::resolve_command_bot_user_id(shared).await;
     // Channels whose merge could not read or write their queue; that input is not discarded.
     let mut held = std::collections::HashMap::new();
-    // P1-1: Restore dispatch_role_overrides from queue snapshots
-    for (thread_channel_id, alt_channel_id) in &restored_overrides {
-        if !matches!(
-            resolve_queued_channel_binding_status(http, provider, *thread_channel_id).await,
-            RuntimeChannelBindingStatus::Owned
-        ) {
-            continue;
-        }
-        shared
-            .dispatch
-            .role_overrides
-            .insert(*thread_channel_id, *alt_channel_id);
-    }
-    for marker in &restored_dispatch_markers {
-        let Some(alt_channel_id) = marker.restored_override else {
-            continue;
-        };
-        if !matches!(
-            resolve_queued_channel_binding_status(http, provider, marker.channel_id).await,
-            RuntimeChannelBindingStatus::Owned
-        ) {
-            continue;
-        }
-        shared
-            .dispatch
-            .role_overrides
-            .insert(marker.channel_id, alt_channel_id);
-    }
-    if !restored_overrides.is_empty() {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] 📋 FLUSH: restored {} dispatch_role_override(s) from queue snapshots",
-            restored_overrides.len()
-        );
-    }
     if !restored_queues.is_empty() {
         let mut added = 0usize;
         let mut skipped_unowned = 0usize;
@@ -413,14 +363,13 @@ async fn restore_and_hold(
                 skipped_sender += 1;
                 continue;
             }
-            let (channel_id, alt) = (marker.channel_id, marker.restored_override);
-            let candidate = (marker.intervention.clone(), alt);
+            let channel_id = marker.channel_id;
+            let candidate = marker.intervention.clone();
             let merge = mailbox_merge_restored_dispatch_marker(
                 shared,
                 provider,
                 channel_id,
                 marker.intervention,
-                alt,
             );
             let result = merge.await;
             if let Some(error) = result.persistence_error {

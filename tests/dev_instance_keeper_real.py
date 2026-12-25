@@ -478,8 +478,8 @@ raise SystemExit(main())
         self.assertEqual(result["facts"]["activation"], [[1, 1], [1, 1, 1], [0, 1, 1], [1, 0, 1]])
         self.assertEqual(result["facts"]["history"], [6816, 3408, 1704, 3408, [3408]])
         self.assertEqual(result["facts"]["queue"], ["Accepted", "Owed", "None", "Accepted"])
-        self.assertEqual(set(result["metrics"]), {"activation_ns", "decode_ns", "owned_ns", "append_ns",
-                                                   "notice_ns", "queue_ns"})
+        self.assertEqual(set(result["metrics"]), {"activation_ns", "decode_ns", "owned_ns", "notice_ns",
+                                                   "queue_ns"})
         after, paired = self.measure(source, before=result)
         self.assertEqual(after["status"], "MEASURED", paired)
         print(paired, end="", flush=True)

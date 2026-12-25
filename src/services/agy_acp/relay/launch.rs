@@ -969,6 +969,12 @@ mod recorded_tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn bodyless_safety_error_step_names_the_safety_block() {
+        recorded_budget("safety").await;
+    }
+
+    #[cfg(unix)]
     async fn recorded_budget(mode: &str) {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir_in("/tmp").unwrap();
@@ -1020,8 +1026,15 @@ for line in sys.stdin:
         if mode.startswith("quota"):
             with sqlite3.connect(folder / (session + ".db")) as db:
                 db.execute("CREATE TABLE steps (idx INTEGER, step_type INTEGER, step_payload BLOB)")
-                db.execute("INSERT INTO steps VALUES (0, 17, ?)", (b"RESOURCE_EXHAUSTED (code 429): limit"
-                    b' {"reason": "QUOTA_EXHAUSTED", "quotaResetTimeStamp": "2026-12-08T00:01:30Z"}',))
+                db.execute("INSERT INTO steps VALUES (0, 17, ?)",
+                    (b"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 145h16m40s",))
+        if mode == "safety":
+            with sqlite3.connect(folder / (session + ".db")) as db:
+                db.execute("CREATE TABLE steps (idx INTEGER, step_type INTEGER, step_payload BLOB)")
+                db.execute("INSERT INTO steps VALUES (0, 17, ?)",
+                    (b"A response attempt was blocked by content safety filters",))
+            print(json.dumps(dict(**response, result=dict(stopReason="end_turn"))))
+            continue
         print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=session,
             update=dict(sessionUpdate="tool_call", toolCallId="exec", kind="execute", title="ls", status="completed")
                 if mode == "quota-tool" else
@@ -1051,7 +1064,8 @@ for line in sys.stdin:
         let progressed = matches!(mode, "output" | "tool" | "usage" | "reached");
         let mut request = relay.request(None);
         let quota = matches!(mode, "quota" | "quota-tool");
-        request.resume = (!quota).then_some("7c9e6679-7425-40de-944b-e07fc1f90ae7");
+        request.resume =
+            (!quota && mode != "safety").then_some("7c9e6679-7425-40de-944b-e07fc1f90ae7");
         if mode == "config" {
             use super::{PromptFailure, prompt_recorded};
             let epoch = gate.acquired();
@@ -1088,16 +1102,27 @@ for line in sys.stdin:
             answered,
         )
         .await;
-        if quota {
+        if quota || mode == "safety" {
             let channel = relay.key.destination.get();
             let states =
                 crate::services::tui_o::store::agy_delivery::survey(root.path(), channel).unwrap();
             let footer = states[0].restore_plan().unwrap().footer.payload;
             assert!(footer.starts_with("-# ⚠️ 오류"), "{footer}");
-            assert!(
-                footer.contains("재설정 시각은 2026-12-08 09:01:30 KST입니다."),
-                "{footer}"
-            );
+            let notice = if quota {
+                let prompt = output::recorded_prompt(dir, header, relay.key)
+                    .unwrap()
+                    .unwrap();
+                let reset = prompt.terminal_at.unwrap() + chrono::Duration::seconds(523_000);
+                reset
+                    .with_timezone(&chrono_tz::Asia::Seoul)
+                    .format("재설정 시각은 %Y-%m-%d %H:%M:%S KST입니다.")
+                    .to_string()
+            } else {
+                "\nAntigravity 안전 검토로 응답이 차단되었어요. 요청 내용을 검토한 뒤 다시 보내 주세요."
+                    .to_owned()
+            };
+            assert!(footer.contains(&notice), "{notice}: {footer}");
+            assert!(!footer.contains("clear"), "{footer}");
             let sealed = serde_json::to_value(&states[0]).unwrap();
             let body = sealed["recorded"]["terminal"]["Done"]["body"].as_str();
             assert_eq!(body, answered.then_some("answer"));

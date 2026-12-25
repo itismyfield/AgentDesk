@@ -32,9 +32,6 @@ impl codex_inject::Ledger for CodexLedger<'_> {
         let withdraw = crate::services::tui_prompt_dedupe::withdraw_injected_steer;
         withdraw("codex", self.session, self.nonce);
     }
-    fn message_id(&self) -> Option<u64> {
-        self.message.map(MessageId::get)
-    }
     fn admitted(&self) {
         self.withdraw();
     }

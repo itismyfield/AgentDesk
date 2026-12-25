@@ -7,19 +7,11 @@ fn history_v2_update_refuses_without_changing_recognition_evidence() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let bytes = br#"{"version":2,"live":[],"passive":[{"attempt":"A","row":"native-A"}]}"#;
     std::fs::write(&path, bytes).unwrap();
-    let applied = std::cell::Cell::new(false);
-    let result = update(|store| {
-        applied.set(true);
-        store.entries.clear();
-        Ok(())
-    });
+    let native = tempfile::NamedTempFile::new().unwrap();
+    let owner = ("claude", "pane", "abcdef12", "7");
     assert!(
-        result.is_err(),
+        v2::seed_old_entry(owner, native.path(), 0, "frame").is_err(),
         "an undecodable V2 history refuses this writer"
-    );
-    assert!(
-        !applied.get(),
-        "the refusal must precede the mutation callback"
     );
     assert_eq!(std::fs::read(path).unwrap(), bytes);
 }

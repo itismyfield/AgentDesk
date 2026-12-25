@@ -265,7 +265,7 @@ async fn recover_channel(
         return Ok(Some(deferred));
     }
     let mailbox = shared.mailbox(channel);
-    let persistence = shared.queue_persistence_context(&shared.provider, channel);
+    let persistence = shared.queue_persistence_context(&shared.provider);
     mailbox.v2_ensure_channel(&persistence, channel).await?;
     let ended = mailbox
         .v2_request(move |slot| {

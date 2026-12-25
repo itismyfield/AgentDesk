@@ -226,13 +226,11 @@ pub(in crate::services::discord) async fn update_channel_model_override(
     if same_model_override(current.as_deref(), next_override.as_deref()) {
         return Ok(false);
     }
-    let role = shared.dispatch.role_overrides.entry(channel_id);
     let model = super::effort::model_for_write(
         shared,
         provider,
         channel_id,
         channel_name.as_deref(),
-        &role,
         next_override.as_deref(),
     );
     let next = (model.as_deref(), cwd.as_deref());

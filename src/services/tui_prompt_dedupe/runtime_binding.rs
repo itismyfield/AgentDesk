@@ -17,13 +17,11 @@ pub use binding_access::{
     runtime_binding_for_tmux_session_under_source_authority, runtime_bindings_for_kind,
     runtime_observation_under_source_authority,
 };
-#[cfg(test)]
-pub(crate) use codex_hook::SHADOW_IO_CALLS;
 #[cfg(unix)]
 pub use codex_hook::codex_delivery_start;
 pub use codex_hook::{
     codex_tui_binding_is_subagent, observe_codex_herdr_hook, observe_codex_hook,
-    observe_codex_shadow, register_codex_herdr_placeholder, register_launched_tmux_runtime_binding,
+    register_codex_herdr_placeholder, register_launched_tmux_runtime_binding,
     register_launched_tmux_runtime_binding_under_source_authority,
 };
 pub mod pane_registration;

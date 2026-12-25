@@ -308,7 +308,6 @@ pub(super) fn merge_pending_dispatch_marker_into_state(
     channel_id: ChannelId,
     marker: Intervention,
     persistence: QueuePersistenceContext,
-    restored_override: Option<ChannelId>,
     operation: &'static str,
 ) -> HydratePendingQueueResult {
     state.last_persistence = Some(persistence.clone());
@@ -316,7 +315,6 @@ pub(super) fn merge_pending_dispatch_marker_into_state(
         return HydratePendingQueueResult {
             absorbed: 0,
             queue_len_after: state.intervention_queue.len(),
-            restored_override,
             persistence_error: None,
         };
     }
@@ -332,7 +330,6 @@ pub(super) fn merge_pending_dispatch_marker_into_state(
         return HydratePendingQueueResult {
             absorbed: 0,
             queue_len_after: state.intervention_queue.len(),
-            restored_override,
             persistence_error: None,
         };
     }
@@ -340,7 +337,6 @@ pub(super) fn merge_pending_dispatch_marker_into_state(
         return HydratePendingQueueResult {
             absorbed: 0,
             queue_len_after: state.intervention_queue.len(),
-            restored_override,
             persistence_error: None,
         };
     }
@@ -353,7 +349,6 @@ pub(super) fn merge_pending_dispatch_marker_into_state(
         return HydratePendingQueueResult {
             absorbed: 0,
             queue_len_after: state.intervention_queue.len(),
-            restored_override,
             persistence_error: Some(error),
         };
     }
@@ -362,7 +357,6 @@ pub(super) fn merge_pending_dispatch_marker_into_state(
     HydratePendingQueueResult {
         absorbed: 1,
         queue_len_after: state.intervention_queue.len(),
-        restored_override,
         persistence_error: None,
     }
 }
@@ -376,22 +370,18 @@ pub(super) fn absorb_disk_queue(
 ) -> HydratePendingQueueResult {
     let loaded = super::queued_head::adopt(state, channel_id, persistence)
         .and_then(|()| load_trusted_queue(state, channel_id, persistence));
-    let (items, over) = match loaded {
+    let (items, _) = match loaded {
         Ok(loaded) => loaded,
         Err(error) => {
             tracing::error!(channel_id = channel_id.get(), error = %error, "pending queue read failed");
             return HydratePendingQueueResult {
                 absorbed: 0,
                 queue_len_after: state.intervention_queue.len(),
-                restored_override: None,
                 persistence_error: Some(error),
             };
         }
     };
-    let mut persistence = persistence.clone();
-    persistence.dispatch_role_override =
-        persistence.dispatch_role_override.or(over.map(|c| c.get()));
-    hydrate_pending_queue_into_state(state, channel_id, items, persistence, over)
+    hydrate_pending_queue_into_state(state, channel_id, items, persistence.clone())
 }
 
 /// Merges boot-restored items, keeping only the sources the queue file holds in this actor step;
@@ -415,7 +405,7 @@ pub(super) fn merge_restored_queue_items(
         }
     };
     let _ = purge_sources_from_queue(&mut items, |_, id| !held.contains(&id));
-    hydrate_pending_queue_into_state(state, channel_id, items, persistence, None)
+    hydrate_pending_queue_into_state(state, channel_id, items, persistence)
 }
 
 /// The disk queue, or an empty one when a clear could not rewrite the file.
@@ -503,7 +493,7 @@ pub(super) fn hydrate_pending_queue_from_disk_if_present(
 ) -> HydratePendingQueueResult {
     let loaded = super::queued_head::adopt(state, channel_id, persistence)
         .and_then(|()| load_trusted_queue(state, channel_id, persistence));
-    let (disk_items, mut restored_override) = match loaded {
+    let (disk_items, _) = match loaded {
         Ok(loaded) => loaded,
         Err(error) => {
             return HydratePendingQueueResult {
@@ -514,31 +504,18 @@ pub(super) fn hydrate_pending_queue_from_disk_if_present(
         }
     };
 
-    let mut effective_persistence = persistence.clone();
-    if effective_persistence.dispatch_role_override.is_none() {
-        effective_persistence.dispatch_role_override =
-            restored_override.map(|channel| channel.get());
-    }
     let mut result = if disk_items.is_empty() {
         HydratePendingQueueResult {
             absorbed: 0,
             queue_len_after: state.intervention_queue.len(),
-            restored_override,
             persistence_error: None,
         }
     } else {
-        hydrate_pending_queue_into_state(
-            state,
-            channel_id,
-            disk_items,
-            effective_persistence.clone(),
-            restored_override,
-        )
+        hydrate_pending_queue_into_state(state, channel_id, disk_items, persistence.clone())
     };
     if result.persistence_error.is_some() || state.pending_user_dispatch.is_some() {
         return result;
     }
-    restored_override = result.restored_override;
     let marker = marker_trusted(state, persistence).then(|| {
         load_channel_pending_dispatch_marker(
             &persistence.provider,
@@ -546,27 +523,18 @@ pub(super) fn hydrate_pending_queue_from_disk_if_present(
             channel_id,
         )
     });
-    let Some((marker, marker_override)) = marker.flatten() else {
+    let Some((marker, _)) = marker.flatten() else {
         return result;
     };
-    if restored_override.is_none() {
-        restored_override = marker_override;
-    }
-    if effective_persistence.dispatch_role_override.is_none() {
-        effective_persistence.dispatch_role_override =
-            restored_override.map(|channel| channel.get());
-    }
     let marker_result = merge_pending_dispatch_marker_into_state(
         state,
         channel_id,
         marker,
-        effective_persistence,
-        restored_override,
+        persistence.clone(),
         "hydrate_pending_dispatch_marker",
     );
     result.absorbed += marker_result.absorbed;
     result.queue_len_after = marker_result.queue_len_after;
-    result.restored_override = marker_result.restored_override;
     result.persistence_error = marker_result.persistence_error;
     result
 }
@@ -601,7 +569,7 @@ pub(super) fn reconcile_pending_dispatch_marker_before_take_next(
             channel_id,
         )
     });
-    let Some((mut marker, marker_override)) = marker.flatten() else {
+    let Some((mut marker, _)) = marker.flatten() else {
         return None;
     };
     if super::clear_fence::refuses(state, &marker) {
@@ -646,16 +614,11 @@ pub(super) fn reconcile_pending_dispatch_marker_before_take_next(
         return None;
     }
 
-    let mut effective_persistence = persistence.clone();
-    if effective_persistence.dispatch_role_override.is_none() {
-        effective_persistence.dispatch_role_override = marker_override.map(|channel| channel.get());
-    }
     let marker_result = merge_pending_dispatch_marker_into_state(
         state,
         channel_id,
         marker,
-        effective_persistence,
-        marker_override,
+        persistence.clone(),
         "take_next_soft_restore_marker",
     );
     if let Some(error) = marker_result.persistence_error {
@@ -775,7 +738,6 @@ mod tests {
             channel_id,
             vec![legacy_merged],
             persistence,
-            None,
         );
 
         assert_eq!(result.absorbed, 1);

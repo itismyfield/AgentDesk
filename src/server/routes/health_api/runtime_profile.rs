@@ -9,6 +9,17 @@ pub(super) fn attach_runtime_profile(json: &mut serde_json::Value, config: &crat
     json["herdr"] = herdr_health(config);
 }
 
+#[cfg(unix)]
+pub(super) async fn attach_session_cores(json: &mut serde_json::Value) {
+    const CONNECT_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+    for core in crate::config::session_hosts::local_cores() {
+        let connect = tokio::net::UnixStream::connect(&core.socket_path);
+        let connected = matches!(tokio::time::timeout(CONNECT_WAIT, connect).await, Ok(Ok(_)));
+        let state = ["unreachable", "reachable"][usize::from(connected)];
+        json["session_cores"][format!("{}/{}", core.host.label(), core.key)] = state.into();
+    }
+}
+
 pub(crate) fn herdr_health(config: &crate::config::Config) -> serde_json::Value {
     use crate::config::session_hosts::{BootSessionHosts, with_boot, with_boot_migration};
 
@@ -240,5 +251,35 @@ mod tests {
             (&health["reconnect"], &health["input_holds"]),
             (&none, &uncounted)
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn health_names_each_local_hc_and_rex_endpoint_that_is_unreachable() {
+        use crate::services::provider::ProviderKind;
+        use crate::services::session_host::HostKind;
+        use crate::services::session_host::registry::session_core_rig_tests::{
+            FakeCore, boot_config,
+        };
+        let cores = async |path| {
+            let mut body = super::super::tests::health_body(path, None).await;
+            body["session_cores"].take()
+        };
+        let [hc, rex] = [HostKind::HerdrCore, HostKind::Rex].map(FakeCore::start);
+        let at = ("mac-mini", "41", &ProviderKind::Codex);
+        let mut config = boot_config(at, HostKind::HerdrCore, &[&hc, &rex]);
+        let mut away = config.session_hosts.rex.endpoints["core"].clone();
+        away.execution_node = "mac-book".into();
+        (config.session_hosts.rex.endpoints).insert("away".into(), away);
+        let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+        let both = json!({"hc/core": "reachable", "rex/core": "reachable"});
+        assert_eq!(cores("/health/detail").await, both);
+        std::fs::remove_file(rex.socket()).unwrap();
+        let one = json!({"hc/core": "reachable", "rex/core": "unreachable"});
+        assert_eq!(cores("/health/detail").await, one);
+        hc.reachable(false);
+        let none = json!({"hc/core": "unreachable", "rex/core": "unreachable"});
+        assert_eq!(cores("/health/detail").await, none);
+        assert_eq!(cores("/health").await, serde_json::Value::Null);
     }
 }

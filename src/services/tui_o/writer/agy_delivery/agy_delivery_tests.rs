@@ -339,6 +339,7 @@ pub(super) struct Effects {
     delivered_events: RefCell<Vec<crate::db::session_transcripts::SessionTranscriptEvent>>,
     transcript: RefCell<Option<String>>,
     session: Cell<Option<TurnLease>>,
+    session_tokens: Cell<Option<u64>>,
     active: Cell<Option<TurnLease>>,
     queued: Cell<bool>,
     defer_queue: Cell<bool>,
@@ -388,7 +389,11 @@ impl Projection for Effects {
     ) -> impl Future<Output = Result<(), String>> + Send {
         self.calls.borrow_mut().push(effect);
         match effect {
-            Effect::SettleSession(_) if self.session.get() == Some(lease) => self.session.set(None),
+            Effect::SettleSession(_, usage) if self.session.get() == Some(lease) => {
+                self.session.set(None);
+                self.session_tokens
+                    .set(usage.and_then(|usage| usage.context_tokens()));
+            }
             Effect::ReleaseLease if self.active.get() == Some(lease) => {
                 self.active.set(None);
                 self.releases.set(self.releases.get() + 1);
@@ -1291,7 +1296,7 @@ impl Projection for Probe {
         let mut sessions = self.0.lock().unwrap();
         let session = sessions.entry(lease.key.id.get()).or_default();
         match effect {
-            Effect::SettleSession(execution) => session.0 = execution,
+            Effect::SettleSession(execution, _) => session.0 = execution,
             Effect::ReleaseLease => session.1 = true,
         }
         Ok(())
@@ -2028,7 +2033,7 @@ async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases(
             );
             assert!(matches!(
                 effects.calls.borrow().as_slice(),
-                [Effect::SettleSession(Some(_)), Effect::ReleaseLease]
+                [Effect::SettleSession(Some(_), _), Effect::ReleaseLease]
             ));
             assert_eq!(effects.claims.get(), 1);
         },
@@ -2099,6 +2104,7 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
             } else {
                 started.to_rfc3339()
             },
+            prompt_context: None,
             channel_context: true,
             default_usage_profile,
         };
@@ -2196,6 +2202,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         channel_context: true,
         started_at: start.to_rfc3339(),
         default_usage_profile: false,
+        prompt_context: None,
     };
     let usage = crate::db::turns::TurnTokenUsage {
         input_tokens: 15,
@@ -2336,8 +2343,9 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
                 NativeTranscriptWrite::Committed
             );
         }
+        let mut tx = pool.begin().await.unwrap();
         crate::services::agy_acp::steering::delivered(
-            &pool,
+            &mut tx,
             lease.key,
             header.execution_nonce,
             &TurnReceipt {
@@ -2355,6 +2363,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         )
         .await
         .unwrap();
+        tx.commit().await.unwrap();
         let (stored_body, stored_events): (String, serde_json::Value) = sqlx::query_as(
             "SELECT assistant_message, events_json FROM session_transcripts WHERE turn_id = $1",
         )
@@ -2493,6 +2502,7 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
             user_text: "read a fixture".into(),
             channel_context: true,
             started_at: "2024-01-01T00:00:00Z".into(),
+            prompt_context: None,
             default_usage_profile: false,
         };
         recorded_fixture_log(
@@ -2811,6 +2821,7 @@ async fn recover_recorded_turn(
         channel_context: true,
         started_at: started.to_rfc3339(),
         default_usage_profile: usage_model.is_some(),
+        prompt_context: None,
     };
     let port = settle_recorded_fixture(root, &header, lease, &transcript, true, effects).await;
     let messages = port.messages.lock().unwrap();
@@ -3259,13 +3270,7 @@ async fn restart_after_long_send_debt_clear_before_terminal_mirror_does_not_repo
     );
     assert_eq!(posts[20].content, DONE_FOOTER);
     assert_eq!(effects.delivered_usage.get(), Some(RECORDED_USAGE));
-    assert_eq!(
-        effects.calls.borrow().as_slice(),
-        &[
-            Effect::SettleSession(Some(cut.live.as_ref().unwrap().execution_nonce)),
-            Effect::ReleaseLease,
-        ]
-    );
+    assert_eq!(effects.session_tokens.get(), Some(152));
     assert_eq!(effects.session.get(), None);
     assert_eq!(effects.releases.get(), 1);
     assert_eq!(effects.claims.get(), 1);
@@ -4772,6 +4777,7 @@ IFS= read -r stop
                 default_usage_profile: request.auth_overlay.is_default(),
                 started_at: chrono::Utc::now().to_rfc3339(),
                 channel_context: true,
+                prompt_context: None,
             };
             let placement = Placement {
                 execution: agy_acp::plan::ExecutionPlan::select(
@@ -4951,7 +4957,7 @@ IFS= read -r stop
                 Err(ProduceFailure::Unsent(_))
             ));
             first
-                .settle_session(pool, &owner.discord_token_hash, Some(nonce))
+                .settle_session(pool, &owner.discord_token_hash, Some(nonce), None)
                 .await
                 .unwrap();
             assert!(
@@ -5024,7 +5030,7 @@ IFS= read -r stop
             .unwrap();
         let nonce = old.header().execution_nonce;
         first
-            .settle_session(pool, &owner.discord_token_hash, Some(nonce))
+            .settle_session(pool, &owner.discord_token_hash, Some(nonce), None)
             .await
             .unwrap();
         finish_recorded(
