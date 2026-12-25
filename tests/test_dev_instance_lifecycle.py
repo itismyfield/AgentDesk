@@ -494,6 +494,29 @@ sys.exit({exit_code})
         self.assertEqual(json.loads((self.root / "child-capture.json").read_text())["argv"], ["dcserver"])
         self.assertEqual(stat.S_IMODE(self.binary.stat().st_mode), 0o775)
 
+    def test_runtime_witness_refusal_reports_the_health_failure_reason(self):
+        from scripts.dev_instance import identity, keeper
+        digest = self.binary_fixture()
+        child = mock.Mock(pid=313131, returncode=0)
+        child.poll.return_value = child.wait.return_value = 0
+        process = mock.Mock()
+        process.wait.return_value = 0
+        ready = {"state": "RUNNING", "sockets": {}}
+        closed = {"state": "STOPPED", "known_resources_closed": True}
+        reason = "runtime exited before health verification"
+        with (
+            mock.patch.object(lifecycle, "initial_frame", return_value=({}, None)),
+            mock.patch.object(identity, "probe", return_value=[]),
+            mock.patch.object(lifecycle, "resource_spec", return_value=({"startup_timeout": 1, "stop_grace": .1}, None)),
+            mock.patch.object(keeper, "launch", return_value=(process, mock.Mock())),
+            mock.patch.object(keeper, "receive", side_effect=[ready, closed]),
+            mock.patch.object(keeper, "send"),
+            mock.patch.object(identity, "wait_health", side_effect=InstanceError(reason)),
+            self.assertRaises(InstanceError) as refused,
+        ):
+            self.supervise(digest, spawn=mock.Mock(return_value=child), resources={})
+        self.assertEqual(str(refused.exception), f"runtime witness verification refused: {reason}")
+
     def test_bounds_and_source_mismatch_refuse_before_spawn_or_lease(self):
         digest = self.binary_fixture()
         variants = [{"max_gateway": 2}, {"max_gateway": True}, {"wall_timeout": 0},
