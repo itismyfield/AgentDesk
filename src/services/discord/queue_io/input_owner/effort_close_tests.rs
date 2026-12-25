@@ -1,6 +1,4 @@
 #![cfg(unix)]
-//! An unsubmitted continuation leaves the owner only together with its intent: a removal that
-//! drops it, or a start that fails before any key, closes the barrier in the same commit.
 use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::services::provider::ProviderKind;
@@ -12,7 +10,6 @@ use serde_json::{Value, json};
 
 const PROMPT: &str = "effort 변경 처리를 위해 세션을 다시 시작했으니 중단된 작업을 이어서 진행하라";
 
-/// A ready continuation queued ahead of waiting user 101, on an adopted owner of `channel`.
 async fn waiting(
     registry: &ChannelMailboxRegistry,
     channel: u64,
@@ -47,7 +44,6 @@ async fn user(handle: &ChannelMailboxHandle, channel: u64, id: u64) {
         .unwrap();
 }
 
-/// Records the ready intent of a cut episode and admits its continuation, as a restart does.
 async fn continuation(
     handle: &ChannelMailboxHandle,
     channel: u64,
@@ -89,7 +85,6 @@ async fn front(handle: &ChannelMailboxHandle) -> Option<u64> {
     read.await.unwrap()
 }
 
-/// The queued message ids and whether the intent is closed, as committed.
 async fn state(handle: &ChannelMailboxHandle) -> (Vec<u64>, bool) {
     let json = snapshot(handle).await;
     let ids = json["items"].as_array().unwrap().iter();
@@ -99,7 +94,6 @@ async fn state(handle: &ChannelMailboxHandle) -> (Vec<u64>, bool) {
     (ids, json["effort_restart"]["cancelled"] == true)
 }
 
-/// The owner a restarted server adopts from the same queue file.
 async fn readopted(
     path: &std::path::Path,
     channel: u64,
@@ -115,8 +109,6 @@ fn ctx() -> QueuePersistenceContext {
     QueuePersistenceContext::new(&ProviderKind::Claude, "effort-close", None)
 }
 
-// A continuation whose launch fails twice before any key stays retained and closes its barrier:
-// B, then D, run, and C is not queued again, also after a restart.
 #[tokio::test]
 async fn a_continuation_that_fails_to_start_twice_is_kept_and_frees_the_queue() {
     let _root = TestRuntimeRootGuard::new();
@@ -161,8 +153,6 @@ async fn a_continuation_that_fails_to_start_twice_is_kept_and_frees_the_queue() 
     assert_eq!(kept.as_array().unwrap().len(), 1, "C stays retained");
 }
 
-// `/clear`, cancel-all and the single cancel of C each close the intent in the commit that drops
-// C, so the next input claims the front, also after a restart.
 #[tokio::test]
 async fn dropping_the_waiting_continuation_closes_its_barrier() {
     let _root = TestRuntimeRootGuard::new();
@@ -209,8 +199,6 @@ async fn dropping_the_waiting_continuation_closes_its_barrier() {
     }
 }
 
-// A protected armed continuation keeps its exact custody through a preserving clear; an unsent
-// reservation is dropped by explicit clear and cannot be reopened by a late ready.
 #[tokio::test]
 async fn an_attempted_continuation_survives_clear() {
     let _root = TestRuntimeRootGuard::new();

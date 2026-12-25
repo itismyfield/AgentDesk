@@ -1,19 +1,15 @@
-//! Ordinary gateway writers retain their detached lifetime across runtime shutdown boundaries.
 use super::*;
 use crate::services::tui_o::cutover;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, binding_reader::source_id_for};
 use crate::services::tui_o::writer::host::{self, HostParts, ManagedWriterHandle, Readiness};
 use std::time::Duration;
-/// Writers started for `channels` under a held gate, each in this root; a channel without a
-/// source panics its host at start, so its end is never confirmed.
 pub(in crate::services::discord::runtime_bootstrap) struct Hosted {
     pub(in crate::services::discord::runtime_bootstrap) _root: tempfile::TempDir,
     pub(in crate::services::discord::runtime_bootstrap) ready: Arc<Readiness>,
     pub(in crate::services::discord::runtime_bootstrap) handles: Vec<ManagedWriterHandle>,
 }
 
-/// Needs the channels forced as candidates on this thread.
 pub(in crate::services::discord::runtime_bootstrap) fn hosted(
     channels: &[u64],
     sourceless: &[u64],
@@ -62,7 +58,6 @@ pub(in crate::services::discord::runtime_bootstrap) async fn eventually(
     done()
 }
 
-// The writer recovers through an enabled store, which Windows refuses without a directory fsync.
 #[cfg(unix)]
 #[test]
 fn ordinary_gateway_writer_starts_detached_and_backend_exit_does_not_join_it() {

@@ -1,4 +1,3 @@
-//! Notice metadata follows the same publication stamp as its activity judgment.
 use super::{Answer, Observed};
 use crate::services::session_host::{legacy_tmp_session_path, persistent_sessions_dir};
 use serde::{Deserialize, Serialize};
@@ -56,7 +55,6 @@ impl NoticeObservation {
     }
 }
 
-// Construct canonical paths without the session path helper's lazy directory creation.
 fn marker_identity(label: &str) -> ExecutionIdentity {
     let tc = legacy_tmp_session_path(label, "spawn_nonce");
     let legacy = PathBuf::from(tc);

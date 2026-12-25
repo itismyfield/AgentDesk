@@ -1,5 +1,3 @@
-//! A restart's greeting: one ticket and original per operation, admitted before the old execution
-//! ends so the owner's next turn launches the successor with it.
 #![cfg(unix)]
 use super::admission::{Admission, AdmissionTicket, admit_reserved};
 use super::drive::FrontClaim;
@@ -19,26 +17,19 @@ pub struct Seed {
 }
 
 pub enum Admitted {
-    /// This request's own greeting is in the owner's durable custody.
     Created,
-    /// A greeting already queued stands for this request too; it is not this request's to withdraw.
     Joined,
-    /// The commit is unconfirmed; the same ticket settles it later.
     Unconfirmed,
-    /// The ticket already names another original or context: nothing may end under it.
     Conflict,
-    /// No greeting can be admitted; the restart goes on without one.
     Refused(String),
 }
 
-/// What the greeting was queued against: the execution to end and the dispatch its row held.
 pub struct Target<'a> {
     pub nonce: Option<&'a str>,
     pub dispatch: Option<&'a str>,
 }
 
 impl Seed {
-    /// The operation alone fixes the ticket and the original; a retry reuses the stored original.
     pub async fn of(mailbox: &ChannelMailboxHandle, operation: &Operation) -> Result<Self, String> {
         let (message, raw) = operation.seed_identity();
         let channel = operation.channel();
@@ -67,8 +58,6 @@ impl Seed {
         mailbox.v2_seed_status(self.ticket.as_str().into()).await
     }
 
-    /// Read before anything is derived from the current row: an operation the owner already
-    /// holds a ticket for is answered from that ticket and ends nothing again.
     pub async fn prior(
         mailbox: &ChannelMailboxHandle,
         operation: &Operation,
@@ -118,14 +107,12 @@ impl Seed {
         }
     }
 
-    /// Takes this request's still queued greeting out with a cancelled receipt.
     pub async fn withdraw(&self, mailbox: &ChannelMailboxHandle) {
         if let Err(error) = mailbox.v2_withdraw_seed(self.ticket.as_str().into()).await {
             tracing::warn!(%error, "restart greeting stays queued for its permit to refuse");
         }
     }
 
-    /// Confirms removal before a clear releases delivery onto a possibly vacant session row.
     pub async fn withdraw_confirmed(&self, mailbox: &ChannelMailboxHandle) -> Result<(), String> {
         if mailbox
             .v2_withdraw_seed(self.ticket.as_str().into())
@@ -142,7 +129,6 @@ impl Seed {
     }
 }
 
-/// The execution and dispatch a stored greeting was queued against.
 pub fn target(context: &serde_json::Value) -> Target<'_> {
     let read = |key: &str| context["metadata"]["restart_seed"][key].as_str();
     Target {
@@ -151,13 +137,10 @@ pub fn target(context: &serde_json::Value) -> Target<'_> {
     }
 }
 
-/// The execution a stored greeting's own launch recorded before creating it.
 pub fn successor_nonce(context: &serde_json::Value) -> Option<&str> {
     context["metadata"]["restart_seed"]["successor_nonce"].as_str()
 }
 
-/// Records the execution the claimed greeting's launch creates, before its row or pane exists;
-/// the launch stops when the owner refuses.
 pub fn successor(mailbox: &ChannelMailboxHandle, claim: &FrontClaim) -> Successor {
     let (mailbox, front, number) = (mailbox.clone(), claim.front().clone(), claim.number());
     Box::new(move |nonce: &str| {
@@ -166,7 +149,6 @@ pub fn successor(mailbox: &ChannelMailboxHandle, claim: &FrontClaim) -> Successo
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
             owner.record_seed_successor((&front, number), &nonce)
         });
-        // The launch asks from inside its own runtime wait; a new thread may wait again.
         let handle = tokio::runtime::Handle::current();
         std::thread::scope(|s| s.spawn(|| handle.block_on(record)).join())
             .map_err(|_| "seed successor record panicked".to_string())?

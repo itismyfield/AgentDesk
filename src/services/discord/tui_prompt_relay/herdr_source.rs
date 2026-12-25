@@ -1,7 +1,3 @@
-//! A Herdr Claude pane's source is registered under its logical key, through the binding log's
-//! append-before-publish path, only for an admitted execution; a refusal withholds hook switches.
-//! A Codex pane's source is the one its own hook published; an attach or restart only confirms it.
-
 use std::cell::RefCell;
 use std::path::Path;
 
@@ -30,7 +26,6 @@ use dedupe::{admit_herdr_execution, runtime_binding_for_tmux_session_under_sourc
 
 pub(in crate::services::discord) use super::super::recovery_engine::herdr_attach::HerdrSourceAttach;
 
-/// The caller's reader, keeping the agent session of the pane read the verdict came from.
 struct Recorded<'a> {
     reader: &'a dyn HerdrExecutionReader,
     agent: RefCell<Option<String>>,
@@ -52,7 +47,6 @@ impl HerdrExecutionReader for Recorded<'_> {
     }
 }
 
-/// The verdict, the row's execution nonce and the agent session Herdr reported for its pane.
 async fn reconcile(
     pool: &PgPool,
     owner: &HostedOwner,
@@ -93,7 +87,6 @@ fn pane_record(channel: u64, logical: &str) -> Option<BindingEvent> {
         .flatten()
 }
 
-/// The source `event` names when execution `nonce` logged it.
 fn source_of(event: &BindingEvent, nonce: &str) -> Option<SourceId> {
     match &event.new {
         _ if event.execution_nonce.as_deref() != Some(nonce) => None,
@@ -104,13 +97,10 @@ fn source_of(event: &BindingEvent, nonce: &str) -> Option<SourceId> {
     }
 }
 
-/// The pane's latest logged source when execution `nonce` logged it; a later Pending or another
-/// execution's record leaves none.
 fn nonce_baseline(channel: u64, logical: &str, nonce: &str) -> Option<SourceId> {
     source_of(&pane_record(channel, logical)?, nonce)
 }
 
-/// Whether execution `nonce`'s own clear Pending awaits its next prompt; no Herdr pane is off unix.
 fn awaits_own_clear(channel: u64, logical: &str, nonce: &str) -> bool {
     crate::services::claude::herdr_turn::awaited_clear(channel, logical, nonce).is_some()
 }
@@ -124,8 +114,6 @@ fn agent_agrees(agent: Option<String>, source: Option<&SourceId>) -> Option<bool
     agent.map(|agent| source.is_some_and(|source| source.session_id == agent))
 }
 
-/// Attaches launch `nonce`'s native session only for its own matched Pending execution; the row turns
-/// Bound once the log names this execution's source, so a cold start or old-source resume waits.
 pub(in crate::services::discord) async fn attach_launched_herdr_source(
     pool: &PgPool,
     owner: &HostedOwner,
@@ -142,19 +130,16 @@ pub(in crate::services::discord) async fn attach_launched_herdr_source(
         HostReconcile::Pending(HerdrExecutionMatch::Match)
             if row_nonce.as_deref() == Some(nonce) => {}
         verdict => {
-            // Only this launch's execution is withheld; a newer one keeps its own gate.
             withhold_herdr_execution(logical, Some(nonce));
             return HerdrSourceAttach::Refused(verdict);
         }
     }
-    // The tmux launch handoff's registration, naming the launched native session.
     let binding = TuiRuntimeBinding::claude(
         transcript.display().to_string(),
         Some(session_id.to_owned()),
         std::fs::metadata(transcript).map_or(0, |meta| meta.len()),
     );
     dedupe::register_tmux_channel(logical, channel);
-    // A termination that chose this execution publishes and binds nothing of it.
     let child = matches!(
         session_host::thread_host::parent_policy(channel),
         session_host::thread_host::PolicyHost::Hosted {
@@ -183,7 +168,6 @@ pub(in crate::services::discord) async fn attach_launched_herdr_source(
         return HerdrSourceAttach::NotPublished;
     }
     admit_herdr_execution(logical, nonce);
-    // A retire or another launch since the reconcile read must not leave this execution admitted.
     let Some((_, observed)) = own_live(load(pool, owner).await, owner, nonce) else {
         withhold_herdr_execution(logical, Some(nonce));
         return HerdrSourceAttach::NotPublished;
@@ -213,8 +197,6 @@ pub(in crate::services::discord) async fn attach_launched_herdr_source(
     }
 }
 
-/// Attaches Codex launch `nonce` to the source its own hook published, while it is the pane's
-/// latest and live one; nothing is published here, so no binding event or cursor moves.
 pub(in crate::services::discord) async fn attach_launched_codex_herdr_source(
     pool: &PgPool,
     owner: &HostedOwner,
@@ -267,7 +249,6 @@ pub(in crate::services::discord) async fn attach_launched_codex_herdr_source(
         return HerdrSourceAttach::NotPublished;
     }
     admit_herdr_execution(logical, nonce);
-    // A retire or another launch since the reconcile read must not leave this execution admitted.
     if !bound_after_admit(pool, owner, nonce, source).await {
         withhold_herdr_execution(logical, Some(nonce));
         return HerdrSourceAttach::NotPublished;
@@ -278,7 +259,6 @@ pub(in crate::services::discord) async fn attach_launched_codex_herdr_source(
     }
 }
 
-/// The row read as `owner`'s execution `nonce` while it is Pending or Bound, with its state.
 fn own_live(
     lookup: HostedLookup,
     owner: &HostedOwner,
@@ -301,8 +281,6 @@ fn own_live(
     matches!(state, HostedState::Pending | HostedState::Bound).then_some((state, observed))
 }
 
-/// Whether the row now holds `owner`'s execution `nonce` Bound, binding it from Pending; a stale
-/// bind counts only when another attach bound this same execution first.
 async fn bound_after_admit(
     pool: &PgPool,
     owner: &HostedOwner,
@@ -331,8 +309,6 @@ async fn bound_after_admit(
     }
 }
 
-/// The binding a restart restores for a Codex source, read from its rollout's current end; no
-/// Herdr pane runs off unix.
 fn codex_restored_binding(logical: &str, source: &SourceId) -> Option<TuiRuntimeBinding> {
     super::rehydration::codex_tui_rehydrated_binding_from_rollout_path(
         logical,
@@ -341,9 +317,6 @@ fn codex_restored_binding(logical: &str, source: &SourceId) -> Option<TuiRuntime
     )
 }
 
-/// Re-attaches a Bound execution after a restart: only a confirmed match restores the source the
-/// log names for that execution, and only while its path still names that same file. A Claude
-/// execution's own pending clear admits input without restoring a source; Codex has no clear.
 pub(in crate::services::discord) async fn attach_restarted_herdr_source(
     pool: &PgPool,
     found: &HostedObservation,

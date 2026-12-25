@@ -786,7 +786,6 @@ mod pre_key {
                 sources: vec![id.to_string()],
                 attempt,
             };
-            // The first input's own record of a composer it found Running: no key reached the pane.
             let leaf: effect::Leaf = Box::new(move |_| {
                 let mut input = state.submission.lock().unwrap();
                 assert!(state.prepare_input(&mut input));
@@ -797,7 +796,6 @@ mod pre_key {
                     "composer running",
                 )))
             });
-            // The owner's claim goes to the pump as the launch hook hands it on.
             let granted = mailbox.v2_request(|slot| {
                 let owner = slot.as_mut().ok_or("owner")?;
                 let front = owner.front().ok_or("front")?;

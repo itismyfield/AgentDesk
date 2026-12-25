@@ -1,6 +1,3 @@
-//! Wrappers whose request reached a purge-closed actor: automatic follow-up stops there, and
-//! accepted work handed back to the channel lands on the successor or is reported unrestored.
-
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -38,8 +35,6 @@ async fn queued_behind_purge<'a, T>(
     wrapper
 }
 
-/// T-E3w — a wrapper whose request the closed actor refused runs no follow-up,
-/// not even the `recovery_done` mark of the actor that refused it.
 #[tokio::test]
 async fn refused_wrapper_request_runs_no_follow_up() {
     let _root = isolated_runtime_root();
@@ -129,7 +124,6 @@ async fn restitution_during_purge_lands_on_the_successor() {
                 .await
                 .enqueued
         );
-        // A merged item is merged only while the file still holds it.
         if matches!(row, Restitution::Hydrate | Restitution::MergeQueueItems) {
             let disk = [queued(QUEUED), queued(OFFERED)];
             save_channel_queue(&provider, &shared.token_hash, channel, &disk, None).unwrap();
@@ -153,8 +147,6 @@ async fn restitution_during_purge_lands_on_the_successor() {
     );
 }
 
-/// A successor's soft take, restart drain and front requeue keep a queue left only on disk,
-/// not rewrite it away.
 #[tokio::test]
 async fn whole_queue_writes_keep_a_disk_only_queue() {
     let _root = isolated_runtime_root();
@@ -189,8 +181,6 @@ async fn whole_queue_writes_keep_a_disk_only_queue() {
     }
 }
 
-/// A queue file that exists but cannot be read (broken JSON, bytes that are not UTF-8) stops the
-/// marker restore, take, drain and requeue with an error, leaving file and memory as they were.
 #[tokio::test]
 async fn unreadable_disk_queue_stops_whole_queue_writes() {
     let _root = isolated_runtime_root();
@@ -267,8 +257,6 @@ async fn unreadable_queue_row(
     }
 }
 
-/// T-E3t — a soft-queue take the closed actor refused says nothing about the
-/// queue, so it must not spend the channel's pending catch-up retry.
 #[tokio::test]
 async fn refused_take_keeps_the_pending_catch_up_retry() {
     let _root = isolated_runtime_root();

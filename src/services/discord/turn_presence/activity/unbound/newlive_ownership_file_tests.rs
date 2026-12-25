@@ -93,7 +93,6 @@ fn a2_owner_nonce_uses_legacy_only_for_missing_canonical_and_keeps_opaque_bytes(
     assert_eq!(std::fs::read(&legacy).unwrap(), b"legacy-opaque");
 }
 
-/// The legacy marker lives in the shared temp dir, so the test removes it itself.
 struct RemoveOnDrop(std::path::PathBuf);
 
 impl Drop for RemoveOnDrop {

@@ -1,5 +1,3 @@
-//! Monitor observations share a leased card; successful edits atomically retain receipts.
-
 use super::super::{TaskCardEvent, content_hash};
 use super::*;
 
@@ -113,7 +111,6 @@ pub(super) async fn claim(
         tx.commit().await.map_err(|e| e.to_string())?;
         return Ok(existing);
     }
-    // Terminal receipts predate Monitor merging and remain authoritative across rollout.
     if let Some(source) = &source {
         let old = sqlx::query("SELECT discord_message_id, bot_key FROM task_notification_terminal_delivery WHERE channel_id=$1 AND provider=$2 AND terminal_delivery_fingerprint=$3")
             .bind(scope.channel_id as i64).bind(&scope.provider).bind(source)
@@ -165,7 +162,6 @@ pub(super) async fn claim(
         .map_err(|e| e.to_string())?;
         inserted = current.is_some();
     }
-    // A concurrent edit can release the old source unique key while INSERT waits.
     if let Some(existing) = receipt(&mut tx, event, &payload)
         .await
         .map_err(|e| e.to_string())?

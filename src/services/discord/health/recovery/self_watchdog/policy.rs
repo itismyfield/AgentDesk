@@ -157,7 +157,6 @@ pub(crate) fn reduce(
     let progress = db_progress(state.previous.as_ref(), &current, policy.db_recent_limit_ms);
     state.previous = Some(current);
     if verdict == HealthVerdict::Responsive {
-        // Only bytes observed within the existing deadline begin a new blackout window.
         if observed_at > deadline {
             return (state, Decision::Exit(Reason::HealthResponseBlackoutLimit));
         }

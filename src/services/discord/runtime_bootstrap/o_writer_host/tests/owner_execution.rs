@@ -568,7 +568,6 @@ async fn owner_cleanup_legacy_port_open_before_management_keeps_scope_pg() {
 #[path = "owner_execution/refresh_tests.rs"]
 mod refresh_tests;
 
-/// A REST client whose bot-identity lookup either succeeds or fails.
 async fn identity_rest(ready: bool) -> (Arc<serenity::Http>, tokio::task::AbortHandle) {
     let app = axum::Router::new().fallback(axum::routing::any(move |uri: axum::http::Uri| async move {
         use axum::response::IntoResponse;

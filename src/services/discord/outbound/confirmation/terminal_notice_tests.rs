@@ -1,9 +1,4 @@
 mod handle_send_contract_tests {
-    //! #3038 Phase A characterization tests — pin the `/api/discord/send`
-    //! body-parsing 400 responses and the legacy `channel_id` fallback /
-    //! `channel:` prefixing behavior of `handle_send` before the health.rs
-    //! directory decomposition. All expectations capture current behavior
-    //! as-is (no seam; empty `HealthRegistry`).
 
     use crate::services::discord::health::HealthRegistry;
     use crate::services::message_outbox::source_registry::SendCallerClass;
@@ -98,9 +93,6 @@ mod handle_send_contract_tests {
     async fn channel_id_fallback_reaches_target_resolution_like_explicit_target() {
         let _runtime_root = TestRuntimeRoot::new();
         let registry = HealthRegistry::new();
-        // Legacy `channel_id` (numeric, no `channel:` prefix) must be accepted
-        // via the fallback + prefixing path and produce the exact same
-        // downstream response as the explicit `target` spelling.
         let (fallback_status, fallback_body) = handle_send(
             &registry,
             None,
@@ -115,9 +107,6 @@ mod handle_send_contract_tests {
         .await;
         assert_eq!(fallback_status, explicit_status);
         assert_eq!(fallback_body, explicit_body);
-        // Both spellings clear target parsing and reach the authorization
-        // ladder: on an empty registry the unmapped channel is rejected by
-        // the role-map gate, not by target parsing.
         assert_eq!(fallback_status, "403 Forbidden");
         assert_eq!(
             fallback_body,

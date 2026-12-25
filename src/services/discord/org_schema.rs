@@ -11,7 +11,6 @@ use crate::services::provider::ProviderKind;
 use crate::services::provider_auth_profile::ProviderAuthProfileDef;
 use crate::utils::format::expand_tilde_string as expand_tilde;
 
-// ─── Compatibility document access ─────────────────────────────────────────
 use crate::services::org_catalog::OrgSchema;
 use crate::services::org_catalog::configured_auth_profile;
 
@@ -125,8 +124,6 @@ fn configured_launch_profile(
         })
 }
 
-/// The configured launch account before fallback routing, validated so a typo never picks an account,
-/// plus the channel and policy fallback routing would apply to it.
 type LaunchParts = (
     crate::services::provider_auth_profile::ProviderAuthOverlay,
     Option<(u64, FallbackPolicy)>,
@@ -317,8 +314,6 @@ pub fn overlay_from_tmux_session(
     )
 }
 
-/// Home the next launch reads, without touching the fallback router or quota record. Intake picks the
-/// agent per message, so a home is promised only when every agent the launch could carry yields it.
 pub fn predicted_launch_home(
     provider: ProviderKind,
     channel_id: Option<u64>,
@@ -359,7 +354,6 @@ fn launch_accounts(
     let schema = loaded.as_ref();
     let empty = HashMap::new();
     let catalog = schema.map_or(&empty, |schema| &schema.profiles);
-    // No agent, an agent outside the schema, and each schema agent cover every launch context.
     let agents = [None, Some("\0unbound")]
         .into_iter()
         .chain(schema.into_iter().flat_map(|schema| {
@@ -372,7 +366,6 @@ fn launch_accounts(
     let mut homes = Vec::new();
     let mut routed = false;
     for agent in agents {
-        // An agent whose account cannot resolve for this provider never launches it, so it adds no home.
         let (primary, route) =
             match launch_overlay_parts(schema, provider, channel_id, agent, catalog) {
                 Ok(resolved) => resolved,
@@ -445,17 +438,13 @@ pub fn org_schema_exists() -> bool {
     org_schema_path().map(|p| p.exists()).unwrap_or(false)
 }
 
-/// Check if a role_id exists in the org schema's agents map.
 pub(crate) fn is_known_agent(role_id: &str) -> Option<bool> {
     let schema = load_org_schema()?;
     Some(schema.agents.contains_key(role_id))
 }
 
-// ─── Resolution functions (mirror role_map.rs API) ──────────────────────────
-
 pub fn load_shared_prompt_path() -> Option<String> {
     let schema = load_org_schema()?;
-    // Explicit shared_prompt > auto-derived from prompts_root/agents/_shared.prompt.md
     schema
         ._shared_prompt
         .as_deref()
@@ -472,7 +461,6 @@ pub fn load_shared_prompt_path() -> Option<String> {
         })
 }
 
-/// Whether org.yaml puts any agent default or channel binding on `provider`.
 pub fn org_binds_provider(provider: &ProviderKind) -> bool {
     let Some(schema) = load_org_schema() else {
         return false;
@@ -538,7 +526,6 @@ pub(crate) fn try_registered_channel_bindings() -> Option<Vec<RegisteredChannelB
     Some(bindings)
 }
 
-/// Look up the provider for a channel name suffix from org schema suffix_map.
 pub fn lookup_suffix_provider(channel_name: &str) -> Option<ProviderKind> {
     let schema = load_org_schema()?;
     let suffix_map = schema.suffix_map.as_ref()?;
@@ -575,7 +562,6 @@ mod tests {
             profile.display(),
             accounts.join("codex/acct-x").display()
         );
-        // The channel reaches `coder` only by name; a Codex-account agent never launches Claude.
         let org_with = |coder: &str, extra: &str| {
             let yaml = format!(
                 "{catalog}agents:\n  coder:\n    display_name: Coder\n{coder}  reviewer:\n    display_name: Reviewer\n    auth_profile: acct-x\nchannels:\n  by_name:\n    enabled: true\n    mappings:\n      coder-room:\n        agent: coder\n{extra}"
@@ -681,7 +667,6 @@ agents:
         assert!(err.contains("reserved") || err.contains("default"));
     }
 
-    /// One leftover entry of a removed provider must not take the whole schema down.
     #[test]
     fn retired_provider_auth_entries_are_dropped_and_the_rest_still_loads() {
         for retired in ["gemini", "grok", "opencode", "qwen"] {

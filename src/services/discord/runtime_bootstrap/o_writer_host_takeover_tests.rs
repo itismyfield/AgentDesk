@@ -1,6 +1,3 @@
-//! Codex and Claude takeovers through the gateway's own facts, fence, custody and mailbox: what O
-//! takes is O's to post, and a Legacy body claimed around the takeover waits on its lock.
-
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,7 +23,6 @@ use crate::services::tui_o::writer::late_adopt;
 #[cfg(unix)]
 use poise::serenity_prelude as serenity;
 
-/// Binds as the hook writer would; reads are counted so a bind can land after the baseline.
 struct Log {
     channel: u64,
     provider: ShadowProvider,
@@ -50,7 +46,6 @@ impl Log {
         })
     }
 
-    /// Binds `source` once the log was read more than `reads` times.
     async fn bind_after(&self, reads: usize, source: &SourceId) {
         while self.reads.load(Ordering::SeqCst) <= reads {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -162,7 +157,6 @@ impl<H: HostIo> HostIo for Late<H> {
     }
 }
 
-/// Each of `channels` reserved for late adoption as the boot seeds it on the home.
 fn reserve(channels: &[u64]) -> test_override::ChannelsGuard {
     reserve_as("codex", channels)
 }
@@ -189,7 +183,6 @@ fn candidate(channel: u64) -> Candidate {
     candidate.unwrap()
 }
 
-/// A rollout after `/clear`: its header, the turn opener and the prompt Legacy took in.
 fn rollout(dir: &std::path::Path, name: &str) -> SourceId {
     let path = dir.join(name);
     let lines = [
@@ -203,7 +196,6 @@ fn rollout(dir: &std::path::Path, name: &str) -> SourceId {
     source_id_for("takeover", &path).unwrap()
 }
 
-/// From its own runtime and connection, an intake insert that has not finished after 300ms.
 fn insert_waits(url: String) -> (bool, std::thread::JoinHandle<()>) {
     let (waited, reported) = std::sync::mpsc::channel();
     let insert = std::thread::spawn(move || {
@@ -314,7 +306,6 @@ async fn gateway_takeover() {
         host: io.host,
         log: Arc::clone(&raced_log),
     };
-    // Legacy's body claim lands between custody's two reads and waits on the adoption lock.
     let claimer = Arc::new(Mutex::new(None));
     let (slot, share) = (Arc::clone(&claimer), test_override::shared_channels());
     test_hook::set(raced, Step::CustodyRead, move || {
@@ -345,7 +336,6 @@ async fn gateway_takeover() {
     fixture.drop().await;
 }
 
-/// Discord's REST API as the writer's port meets it, recording each posted message's content.
 #[cfg(unix)]
 struct Rest {
     http: Arc<serenity::Http>,

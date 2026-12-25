@@ -1,6 +1,3 @@
-//! X1 on real protocol-22 Herdr: the CLI closes the target's last pane and retires only its execution,
-//! and O's writer, down meanwhile, then posts its sealed tail once, untouched by the service.
-
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -35,7 +32,6 @@ fn a_p11_m2_last_pane_close_and_exact_retire() {
     let mut s1 = Real::start(&scratch, "x1-s1");
     let mut s2 = Real::start(&scratch, "x1-s2");
     let transport = Arc::new(Witnessing::new(&s1.endpoint()));
-    // O's writer hosts the channel and every thread reads one binding log.
     let events = tempfile::tempdir().unwrap();
     let events_root = events.path().to_path_buf();
     let runtime = boot(&s1, CHANNEL_ID, transport.clone(), move || {
@@ -56,8 +52,6 @@ fn a_p11_m2_last_pane_close_and_exact_retire() {
         let keep = control(&mut s1, "x1-keep");
         let other = control(&mut s2, "x1-other");
 
-        // A's transcript is its source in O's store. The writer posts one answer and is down
-        // when A's sealed tail lands, so the termination meets that tail unread.
         let a_session = uuid::Uuid::new_v4().to_string();
         let a_path = root().join("a.jsonl");
         std::fs::write(&a_path, b"").unwrap();
@@ -97,13 +91,11 @@ fn a_p11_m2_last_pane_close_and_exact_retire() {
         );
         let results = print_results(results.take(), &target.key, &target.nonce);
         assert_eq!(results, ["retired"]);
-        // The service wrote none of O's store, cursor, ledger or sources, and posted nothing.
         let o_untouched = o_state(events.path()) == o_before && cursor_of(&a_source) == cursor;
         let service_posts = o.posts().len().saturating_sub(1);
         assert!(o_untouched, "the service wrote none of O's state");
         assert_eq!(service_posts, 0, "the service posted nothing of its own");
 
-        // Only the target's pane and workspace are gone, with its shell and provider.
         let (s1_after, s2_after) = (s1.panes(), s2.panes());
         print_panes(&s1, "after", &s1_after);
         print_panes(&s2, "after", &s2_after);
@@ -140,7 +132,6 @@ fn a_p11_m2_last_pane_close_and_exact_retire() {
             }
         }
 
-        // One request reached S1, the close; S2 took none. Both servers still run offline.
         let requests = s1.requests_since(s1_from);
         assert_eq!(requests.len(), 1, "{requests:?}");
         assert_eq!(requests[0].0, close);
@@ -161,7 +152,6 @@ fn a_p11_m2_last_pane_close_and_exact_retire() {
         s1.assert_offline();
         s2.assert_offline();
 
-        // The row retired exactly this nonce, the hold is gone and the captured turn settled.
         let record = stored(&pool, &target.key).await;
         assert_eq!(
             (record.state, record.execution_nonce.as_str()),
@@ -174,8 +164,6 @@ fn a_p11_m2_last_pane_close_and_exact_retire() {
         assert!(!token.cancelled.load(Ordering::Relaxed));
         assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
 
-        // O, back, delivers the sealed tail once. A restart posts its own new output once and
-        // nothing again.
         o.start();
         let delivered = o.until(|posts| posts.len() >= 2).await;
         o.stop().await;

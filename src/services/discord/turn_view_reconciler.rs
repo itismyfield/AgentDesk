@@ -16,7 +16,6 @@ use serenity::{ChannelId, MessageId};
 
 use super::{SharedData, queue_reactions, reaction_lifecycle, runtime_store, settings};
 
-// #4554: mailbox-truth repair is isolated to keep this giant module net-zero.
 #[cfg(unix)]
 mod accept_pending;
 mod api;
@@ -36,7 +35,6 @@ const CONSUMED: &str = "native_consumed";
 const TURN_VIEW_REACTIONS: [char; 7] = ['📬', '📥', '🔄', '⏳', '✅', '⚠', '🛑'];
 const FINAL_INTAKE_REACTIONS: [char; 2] = ['✅', '🛑'];
 const QUEUE_EXIT_FEEDBACK_REACTIONS: [char; 3] = ['🚫', '⌛', '⏏'];
-/// Marks on a message a busy turn's pane took or may have taken; never tracked as turn view state.
 const INJECTION_REACTIONS: [char; 3] = ['⏳', '➕', '❓'];
 const PERSISTED_STATE_VERSION: u32 = 1;
 const LEGACY_QUEUED_HOURGLASS_STATE_VERSION: u32 = 2;
@@ -336,8 +334,6 @@ pub struct TurnViewReconciler {
     targets: DashMap<TurnViewTarget, AppliedTarget>,
     target_locks: std::sync::Mutex<HashMap<TurnViewTarget, Arc<tokio::sync::Mutex<()>>>>,
     next_start_attempt: AtomicU64,
-    // Bounded history for late notifications. Cold cleanup preserves successful
-    // intake reactions when the original view can no longer be loaded.
     recently_finalized: std::sync::Mutex<RecentlyFinalizedTargets>,
     #[cfg(any(test, feature = "test-support"))]
     test_http_reactions: std::sync::atomic::AtomicBool,
@@ -374,7 +370,6 @@ impl TurnViewReconciler {
         identity: TurnViewIdentity,
         source: &'static str,
     ) -> TurnViewStartRecord {
-        // The ⏳ line is written after the target lock is released.
         let (delivery, attempt) =
             crate::logging::intake_stage::after(self.note_state_delivery_with_attempt(
                 shared,
@@ -757,7 +752,6 @@ impl TurnViewReconciler {
             return delivery;
         }
         if emoji == '➕' {
-            // Only a persisted legacy queue record can identify a removable plus.
             if let Some(current) = current {
                 self.targets.insert(target, current);
             } else {
@@ -864,7 +858,6 @@ pub(in crate::services::discord) use reaction_hook_test_support::TestReactionOp;
 
 #[cfg(any(test, feature = "test-support"))]
 impl TurnViewReconciler {
-    /// Opt only this reconciler into real REST requests against a test HTTP client.
     pub fn enable_test_http_reactions(&self) {
         self.test_http_reactions.store(true, Ordering::Relaxed);
     }

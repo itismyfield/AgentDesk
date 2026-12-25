@@ -18,7 +18,6 @@ const CATEGORY: u64 = 600;
 const OTHER_CATEGORY: u64 = 601;
 const ADMIN_ROLE: u64 = 700;
 
-/// A fake guild channel: (id, kind, parent, name).
 type FakeChannel = (u64, serenity::ChannelType, u64, String);
 
 #[derive(Clone, Default)]
@@ -56,7 +55,6 @@ fn failure(status: StatusCode) -> Response {
 }
 
 async fn list(State(d): State<Discord>) -> Json<Value> {
-    // The snapshot is taken on arrival, so a held caller answers from what it saw then.
     let snapshot: Vec<Value> = d
         .channels
         .lock()
@@ -76,7 +74,6 @@ async fn list(State(d): State<Discord>) -> Json<Value> {
 async fn create(State(d): State<Discord>, Json(body): Json<Value>) -> Response {
     let number = d.posts.fetch_add(1, SeqCst) as u64;
     let parent = body["parent_id"].as_str().unwrap().parse().unwrap();
-    // The request body decides the kind, so a Text create never passes as a forum.
     let kind = serenity::ChannelType::from(body["type"].as_u64().unwrap_or(0) as u8);
     let created = (
         900 + number,
@@ -203,7 +200,6 @@ async fn decision_forum_pg_concurrent_callers_create_one_forum() {
     let first = call();
     await_within(entered.notified(), WAIT_CAP).await;
     let second = call();
-    // The second caller either waits on the category lock or, without it, lists channels too.
     await_within(
         async {
             let waiting =
@@ -257,7 +253,6 @@ async fn decision_forum_pg_unknown_create_is_never_resent() {
         1,
         "a create with an unknown result is not sent again"
     );
-    // The lost create lands late: the next call adopts it instead of creating another.
     d.add(950, serenity::ChannelType::Forum, CATEGORY, "decision");
     let adopted = resolve_or_create(
         &pool,

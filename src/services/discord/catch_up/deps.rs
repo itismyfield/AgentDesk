@@ -12,7 +12,6 @@ use crate::services::provider::ProviderKind;
 pub(in crate::services::discord) type RegisterCandidates =
     fn(&SharedData, &ProviderKind, HashMap<ChannelId, bool>);
 
-// Retry inputs and the clock share the sweep's lifetime.
 pub(super) struct CatchUpDeps<'a, A: CatchUpDiscordApi + ?Sized> {
     pub(super) boot: Option<RegisterCandidates>,
     pub(super) gateway: Option<&'a Cache>,

@@ -1,4 +1,3 @@
-//! Production reader recovery over real Herdr and PostgreSQL.
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::krx_session_host_tests::herdr_terminate_real_tests as real;
 use crate::services::discord::ChannelId;
@@ -76,7 +75,6 @@ fn mm_unverified_foreground_keeps_pg() {
     }
     let mut case = Case::new();
     case.ended();
-    // A second execution without this nonce's context occupies the original pane.
     case.occupy_unverified();
     case.lose_marker();
     let (row, hold) = (case.observation(), case.hold_bytes());
@@ -177,7 +175,6 @@ fn mm_replaced_provider_stamp_retires_old_identity_pg() {
     let case = Case::new();
     case.signal(libc::SIGSTOP);
     case.shell();
-    // A stale recorded start models PID reuse; the OS reads the current process unchanged.
     let mut record = case.record();
     record.expected.as_mut().unwrap().provider_process.start = "linux-ticks:1".into();
     case.store(&record);

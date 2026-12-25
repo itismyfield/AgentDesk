@@ -23,8 +23,6 @@ pub(in crate::services::discord::runtime_bootstrap) async fn try_acquire_standby
     try_acquire_observing_handback(pool, token_hash, provider, handback_breaker, diagnostics).await
 }
 
-/// A node with unavailable local execution can still acquire the lease when no
-/// capable peer advertises this provider and token.
 pub(super) async fn gateway_execution_available(
     pool: &sqlx::PgPool,
     token_hash: &str,
@@ -65,22 +63,6 @@ pub(super) async fn gateway_execution_available(
     peer.is_none()
 }
 
-/// Which instance are we, as far as the gateway preference is concerned?
-///
-/// #4356: **not** `resolve_self_instance_id_without_config()`. That falls back to
-/// `hostname-pid` whenever the `SELF_INSTANCE_ID` cell is still empty, and gateway
-/// acquisition runs *before* `cluster::bootstrap` fills it:
-///
-/// ```text
-/// 19:15:25.925  GATEWAY-LEASE: Claude launch skipped — singleton lease held elsewhere
-/// ```
-///
-/// The preferred node therefore never recognized itself, never registered as a
-/// waiter, and the holder never saw a reason to yield.
-///
-/// `cluster.instance_id` is the same value bootstrap publishes, and we already hold
-/// the config here, so reading it directly removes the race rather than timing
-/// around it. Only an unset (`auto`) id needs to wait for bootstrap to derive one.
 pub(super) async fn resolve_self_instance_id_for_preference(
     cluster: &crate::config::ClusterConfig,
 ) -> String {

@@ -117,7 +117,6 @@ pub(super) fn run_with_clock(
             exit(decision.reason(), clock.now());
             return;
         }
-        // Observe mode continues ordinary probes after expiry without spinning or exiting.
         let probe_deadline = if mode == WatchdogMode::Observe && probe_started_at >= deadline {
             probe_started_at + policy.probe_limit
         } else {
@@ -141,7 +140,6 @@ pub(super) fn run_with_clock(
                 current,
             },
         );
-        // A timely byte may reset D; other observations retain the same pre-probe deadline.
         let after_probe = clock.now();
         if after_probe >= new_state.deadline(policy) {
             (new_state, decision) = reduce(
@@ -185,7 +183,6 @@ fn wait_for_dump(
             return;
         }
     };
-    // Recompute after thread creation so its setup cannot add a fresh wait budget.
     match clock.wait_dump(result, dump_deadline.saturating_duration_since(clock.now())) {
         Ok(Ok(())) => {}
         Ok(Err(error)) => tracing::warn!("watchdog: dump capture failed ({error})"),

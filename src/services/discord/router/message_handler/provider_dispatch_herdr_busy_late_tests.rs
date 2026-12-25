@@ -1,4 +1,3 @@
-//! A real owned late hold recovers only its unchanged front through a verified clear.
 use super::*;
 use crate::services::discord::queue_io::input_owner::drive::{Drive, Handoff, wake};
 

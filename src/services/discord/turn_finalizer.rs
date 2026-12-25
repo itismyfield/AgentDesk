@@ -46,7 +46,6 @@ impl TurnKey {
         }
     }
 
-    /// Bind only identity captured by this producer, never a later live turn.
     pub fn with_episode_nonce(mut self, nonce: Option<&str>) -> Self {
         self.episode = Some(episode_fingerprint(nonce));
         self

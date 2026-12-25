@@ -1,5 +1,3 @@
-//! The O writer's one-file Discord post and its Created acknowledgement.
-
 use poise::serenity_prelude as serenity;
 use serenity::http::{Multipart, MultipartUpload};
 

@@ -110,7 +110,7 @@ r2c-2 §4의 조각 표를 따른다. 줄 수는 r2c-2의 구현 전 추정(제�
 | 공통 실행·완료 | `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:438`, `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:479`, `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:503` | 두 입구의 인계가 produce_recorded와 finish_recorded를 공유한다. |
 | 중계 생성·재사용 | `src/services/tui_o/writer/agy_delivery/producer.rs:392`, `src/services/tui_o/writer/agy_delivery/producer.rs:478`, `src/services/agy_acp/relay/launch.rs:96`, `src/services/agy_acp/relay/launch.rs:212`, `src/lib.rs:260`, `src/services/agy_acp/relay/launch.rs:405` | 설치된 바이너리를 확인하고 중계를 열거나 기존 실행에 다시 붙는다. provider 자식은 중계에서 시작한다. |
 | 세션·입력 | `src/services/tui_o/writer/agy_delivery/producer.rs:561` → `src/services/agy_acp/relay/recorded_turn.rs:109`, `src/services/agy_acp/relay/recorded_turn.rs:289`, `src/services/agy_acp/relay/recorded_turn.rs:326`, `src/services/agy_acp/relay/recorded_turn.rs:388` | resume 또는 new 후 모델을 확인하고 session/prompt를 보낸다. |
-| 재시작·복구 | `src/services/discord/commands/restart/herdr.rs:636`, `src/services/discord/runtime_bootstrap/recovery_flush.rs:75`, `src/services/discord/runtime_bootstrap/spawns.rs:302`, `src/services/discord/outbound/o_writer_io/agy/recovery.rs:27` | 명시적 재개는 기록된 대화를 검증한다. 부팅·반복 복구는 미완료 의무를 이어 처리한다. |
+| 재시작·복구 | `src/services/discord/commands/restart/herdr.rs:636`, `src/services/discord/runtime_bootstrap/recovery_flush.rs:75`, `src/services/discord/runtime_bootstrap/spawns.rs:273`, `src/services/discord/outbound/o_writer_io/agy/recovery.rs:27` | 명시적 재개는 기록된 대화를 검증한다. 부팅·반복 복구는 미완료 의무를 이어 처리한다. |
 | 턴 밖 출력 | `src/services/tui_o/writer/agy_delivery/autonomous.rs:91`, `src/services/tui_o/store/agy_delivery.rs:25` | 중계의 자율 출력을 별도 키로 추적한다. 새 사용자 입력을 만들지 않는다. |
 | 모델 선택 | `src/services/discord/commands/model_picker.rs:97`, `src/services/discord/model_catalog.rs:184`, `src/services/agy_acp/relay/recorded_turn.rs:360` | 명령으로 지정한 모델을 세션 준비 단계에서 적용한다. |
 | 제어·도구 요청 | `src/services/discord/commands/tool_call.rs:190`, `src/services/session_forwarding/acp_cancel.rs:184`, `src/services/discord/commands/control/clear_teardown.rs:228` | 대상 확인·취소·clear는 기존 실행에 작용한다. |
@@ -434,7 +434,7 @@ ACP 어댑터(`agy_acp::turn`)는 기존 runner와 같은 두 출구로만 내�
 
 #### 6.1 (a) 지금 agy의 busy 입력 처리
 
-1. Discord 메시지가 실행 중인 agy 채널에 들어온다. `intake_gate.rs`에서 `busy_inject::offered`가 먼저 이 메시지를 받는다(`busy_inject.rs:283`).
+1. Discord 메시지가 실행 중인 agy 채널에 들어온다. `intake_gate.rs`에서 `busy_inject::offered`가 먼저 이 메시지를 받는다(`busy_inject.rs:267`).
 2. `owner_takes`·`covers`(env `ADK_BUSY_INJECT_DISCORD_CHANNELS` 게이트, `busy_inject.rs:22-92`)를 지나면 `attempt`로 간다. `has_inject_turn`(`inject.rs:342-352`)은 mailbox에 cancel token이 있으면 provider와 상관없이 참이다. 그러나 `resolve`(`inject.rs:399-410`)가 Claude/Codex 외에는 `provider_unsupported`로 `NotSent`를 낸다.
 3. `settle`(`busy_inject.rs`)은 `NotSent`를 받으면 false를 돌려준다. 메시지는 `intake_gate.rs`의 `handle_event`에서 `BusyActiveTurn` 큐로 들어가고, 앞 턴이 끝난 뒤 새 턴(새 `agy -p` 프로세스)으로 실행된다.
 4. HTTP iMessage는 `turn_deliver/prepared.rs:75`에서 agy writer 선택 채널이면 주입하지 않는다. 큐 custody로 간다(`intake_dispatch/queued.rs:102`).
@@ -480,7 +480,7 @@ T3 기준 의미는 다음과 같다(`adapter.ts:566-571`). agy는 실행 중 �
    | DB 기록 실패 뒤 | `keep_marked` → `settle_marked_row`(`router/message_handler/foreign_row.rs:45,84`) 또는 `settle_boot` | 디스크 행 | 필요 없음 |
    | 크래시 재시작 | `recovery_engine/restore_inflight.rs:104` `settle_boot`(`receipt_settle.rs`), `BootReceipts::settle_cleared`, 2a의 ACP 부팅 실패(5.2-10) | 디스크 행 | 필요 없음(디스크가 정본) |
    | 계획 재시작(`restart_mode`) | bridge는 영수증을 쓰지 않고 행을 남긴다(`completion_postlude.rs:896-902`의 `bridge_epilogue_clears_inflight`) → 부팅 | 디스크 행 | 필요 없음 |
-   | health 강제 정지 | `health/recovery/runtime_stop.rs:124,163,244` → `receipt_settle::stopped`(`receipt_settle.rs`) | 디스크 행 | 필요 없음 |
+   | health 강제 정지 | `health/recovery/runtime_stop.rs:110,163,244` → `receipt_settle::stopped`(`receipt_settle.rs`) | 디스크 행 | 필요 없음 |
    | bridge 진입 거절 | `turn_bridge/bridge_entry_persist.rs:510` → `entry_aborted`(`receipt_settle.rs`) | 디스크 행 | 필요 없음 |
    | tmux·watcher·herdr·native 경로(`tmux_watcher/*`, `turn_finalizer/native_*`, `recovery_engine/herdr_admitted_restart.rs:173`, `health/recovery/carried_turn_close.rs:454`) | ACP 턴은 tmux·watcher·herdr·native를 쓰지 않는다 | — | 해당 없음 |
 

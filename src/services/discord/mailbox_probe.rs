@@ -157,12 +157,6 @@ pub async fn channel_runs_turn(shared: &Arc<SharedData>, channel: ChannelId) -> 
     observed_channel_turn(shared, channel).await.unwrap_or(true)
 }
 
-// Every probe here looks up without creating: a purged channel stays purged, and
-// an absent mailbox holds no turn, as a freshly spawned actor would report.
-
-/// Unreachable reads as idle: a dead actor admits no turn either way, the one
-/// reclaim caller (session idle cleanup) has independent liveness guards, and
-/// "busy" would permanently hold a live parent channel or voice path.
 pub async fn mailbox_has_active_turn(shared: &SharedData, channel_id: ChannelId) -> bool {
     let Some(mailbox) = shared.mailbox_peek(channel_id) else {
         return false;
@@ -170,11 +164,6 @@ pub async fn mailbox_has_active_turn(shared: &SharedData, channel_id: ChannelId)
     mailbox.has_active_turn().await.unwrap_or(false)
 }
 
-/// #3167 — true only when a *real* (non-background) active turn holds the
-/// slot. The external-input dequeue uses this instead of
-/// `mailbox_has_active_turn` so a continuously-cycling background turn
-/// (monitor relay / self-paced TUI loop) does not starve a queued user
-/// intervention. Unreachable reads as idle, as in `mailbox_has_active_turn`.
 pub async fn mailbox_has_blocking_active_turn(shared: &SharedData, channel_id: ChannelId) -> bool {
     let Some(mailbox) = shared.mailbox_peek(channel_id) else {
         return false;
@@ -182,8 +171,6 @@ pub async fn mailbox_has_blocking_active_turn(shared: &SharedData, channel_id: C
     mailbox.has_blocking_active_turn().await.unwrap_or(false)
 }
 
-/// Unreachable reads as busy: for callers that must not act on a channel
-/// whose turn they cannot rule out. Unix-only: its sole caller is the tmux module.
 #[cfg(unix)]
 pub async fn mailbox_has_active_turn_or_unreachable(
     shared: &SharedData,
@@ -195,7 +182,6 @@ pub async fn mailbox_has_active_turn_or_unreachable(
     mailbox.has_active_turn().await.unwrap_or(true)
 }
 
-/// Blocking-turn counterpart of `mailbox_has_active_turn_or_unreachable`.
 pub async fn mailbox_has_blocking_active_turn_or_unreachable(
     shared: &SharedData,
     channel_id: ChannelId,
@@ -206,7 +192,6 @@ pub async fn mailbox_has_blocking_active_turn_or_unreachable(
     mailbox.has_blocking_active_turn().await.unwrap_or(true)
 }
 
-/// Waits for the channel's turn to end; an unreachable actor never counts as ended.
 pub async fn wait_for_turn_end(
     shared: &SharedData,
     channel_id: ChannelId,

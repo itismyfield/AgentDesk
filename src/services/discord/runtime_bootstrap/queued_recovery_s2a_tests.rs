@@ -92,7 +92,6 @@ fn s2a_actual_boot_reports_quarantined_channels_with_no_restorable_queue() {
     }
 }
 
-/// Adopts the channel's own V2 queue file with a scratch owner, as a live turn would.
 #[cfg(unix)]
 async fn owner_file(
     shared: &SharedData,
@@ -123,8 +122,6 @@ fn queued(channel: u64, n: u64) -> crate::services::turn_orchestrator::PendingQu
     .unwrap()
 }
 
-/// Queues `item` without a ticket, reserves and arms it; `Some(at)` settles it as submitted at
-/// `at`, `None` lets its confirmation window lapse so the original is retained.
 #[cfg(unix)]
 async fn attempted(
     handle: &crate::services::turn_orchestrator::ChannelMailboxHandle,
@@ -157,8 +154,6 @@ async fn attempted(
         .unwrap();
 }
 
-/// A restart re-adopts only V2 queue files that still hold an input; an input-free file mints no
-/// mailbox for health to judge and stays on disk for the next input's owner with its history.
 #[cfg(unix)]
 #[test]
 fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
@@ -178,9 +173,7 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
     let (pending, retained, settled) = (6_813_303_u64, 6_813_304_u64, 6_813_305_u64);
     let files = runtime.block_on(async {
         let mut files = Vec::new();
-        // Adopted for an input that never came: the file a first routine adoption writes.
         files.push(owner_file(&shared, fresh).await.1);
-        // Admitted by ticket, delivered and aged out: only the receipt and sequence remain.
         let (handle, path) = owner_file(&shared, drained).await;
         let ticket = "drained-ticket".to_string();
         handle
@@ -191,7 +184,6 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
         let aged = handle.v2_request(move |slot| slot.as_mut().ok_or("no owner")?.tick(now));
         aged.await.unwrap();
         files.push(path);
-        // One input each, queued, retained or settled, with no ticket bound to it.
         let shapes = [
             (pending, None),
             (retained, Some(None)),
@@ -202,8 +194,6 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
             attempted(&handle, Some(queued(channel, 1)), settle).await;
             files.push(path);
         }
-        // Admitted by ticket, held by a modal before any key, then discarded by /clear in the
-        // previous run: a queued bind outlives its item.
         let channel = ChannelId::new(cleared);
         let persistence = super::super::queue_dispatch::persistence_context;
         let persistence = persistence(&previous, &provider, channel);
@@ -265,7 +255,6 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
         files
     });
     let before: Vec<_> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
-    // Each one-input file keeps that input in one field alone, so none rides on a bind.
     for bytes in &before[2..5] {
         let json: serde_json::Value = serde_json::from_slice(bytes).unwrap();
         assert!(json.get("admission_binds").is_none(), "{json}");
@@ -280,7 +269,6 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
         drained_file.get("admission_binds").is_none(),
         "{drained_file}"
     );
-    // The settled input is delivered: only its terminal identity remains.
     let settled_file: serde_json::Value = serde_json::from_slice(&before[4]).unwrap();
     for field in ["items", "retained_inputs"] {
         assert_eq!(settled_file[field], serde_json::json!([]), "{settled_file}");
@@ -316,7 +304,6 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
         for skipped in [0, 1, 4, 5] {
             assert_eq!(std::fs::read(&files[skipped]).unwrap(), before[skipped]);
         }
-        // The next input adopts the kept file: its admission history carries over.
         let channel = ChannelId::new(drained);
         let context = super::super::queue_dispatch::persistence_context;
         let persistence = context(&shared, &provider, channel);
@@ -330,7 +317,6 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
         assert_eq!(state["admission_sequence"], 1, "{state}");
         let receipts = state["admission_receipts"].as_array().map(Vec::len);
         assert_eq!(receipts, Some(1), "{state}");
-        // The settled input's terminal identity carries over to the next input's owner.
         let channel = ChannelId::new(settled);
         let persistence = context(&shared, &provider, channel);
         let handle = shared.mailbox(channel);
@@ -341,7 +327,6 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
         let state = handle.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
         let state = state.await.unwrap();
         assert_eq!(state["terminal_identities"], terminal, "{state}");
-        // The cleared input's ticket stays spent, and a new ticket queues a new input.
         let channel = ChannelId::new(cleared);
         let persistence = context(&shared, &provider, channel);
         let handle = shared.mailbox(channel);

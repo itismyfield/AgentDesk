@@ -1,4 +1,3 @@
-//! Herdr source attach: launch and restart through the real launch, reconcile and hook receiver.
 #![cfg(unix)]
 
 use std::path::PathBuf;
@@ -44,7 +43,6 @@ use HerdrExecutionMatch::{Match, Mismatch};
 const CHANNEL: &str = "900000000084795001";
 const PANE: &str = "pane-7";
 
-/// The launch's Herdr side: E7 off, one created pane, its root and provider processes.
 struct Launcher {
     fixture_grants: crate::services::herdr_launch::policy::fixture::Grants,
     pane_id: &'static str,
@@ -83,7 +81,6 @@ impl HerdrLaunchHost for Launcher {
     }
 }
 
-/// One exact pane as the restart reader sees it.
 pub(crate) struct Pane {
     id: &'static str,
     endpoint: Option<HerdrEndpointId>,
@@ -111,7 +108,6 @@ impl HerdrExecutionReader for Pane {
     }
 }
 
-/// A Claude channel's canonical row, its scratch binding log and transcripts, and the receiver.
 pub(crate) struct Herdr {
     pub(crate) ingress: Ingress,
     pub(crate) rt: tokio::runtime::Runtime,
@@ -137,7 +133,6 @@ impl Herdr {
     }
 
     fn with_provider(tag: &str, rt: tokio::runtime::Runtime, provider: &ProviderKind) -> Self {
-        // The root guard takes the shared env lock before the receiver takes the dedupe lock.
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let ingress = Ingress::new();
         let mut owner = owner(CHANNEL);
@@ -179,8 +174,6 @@ impl Herdr {
         &self.owner.logical_key
     }
 
-    /// Launches `session` through the production Herdr launch, with the Claude TUI's own
-    /// settings and script preparation; returns the execution nonce.
     pub(crate) fn launch(&mut self, session: &str) -> String {
         self.launch_with_root(session, None)
     }
@@ -212,7 +205,6 @@ impl Herdr {
         launcher: Launcher,
         provider_root: Option<PathBuf>,
     ) -> String {
-        // The launch refuses a cwd that is not an existing directory before Pending.
         let dir = self.ingress.path("cwd").with_extension("");
         std::fs::create_dir_all(&dir).unwrap();
         let prepare = |prepared: &PreparedIncarnation| -> Result<HerdrLaunchCommand, String> {
@@ -269,7 +261,6 @@ impl Herdr {
         execution_nonce
     }
 
-    /// The launched pane still running execution `nonce`, edited by `change`.
     pub(crate) fn pane(&self, nonce: &str, change: impl FnOnce(&mut HerdrPaneEvidence)) -> Pane {
         let stamps = expected("unused", 100);
         let mut evidence = HerdrPaneEvidence {
@@ -316,7 +307,6 @@ impl Herdr {
         (state, raw)
     }
 
-    /// Clears the row's hosted execution so the channel can launch again.
     fn retire(&self) {
         self.rt.block_on(async {
             sqlx::query("UPDATE sessions SET hosted_execution = NULL WHERE channel_id = $1")
@@ -357,12 +347,9 @@ fn source_of(event: &BindingEvent) -> Option<&SourceId> {
     }
 }
 
-// Launch attach registers only its own matched Pending execution, logs before it publishes, and
-// turns the row Bound only once the log names this execution's source.
 #[test]
 fn herdr_launch_attach_logs_before_it_publishes_and_binds_only_on_its_own_source_pg() {
     {
-        // Fresh transcript: one Source of this execution with the file's own identity, then Bound.
         let herdr = &mut Herdr::new("fresh");
         assert!(herdr.owner.channel_id.starts_with("900000000084"));
         assert_eq!(herdr.owner.channel_id, herdr.channel.to_string());
@@ -414,8 +401,6 @@ fn herdr_launch_attach_logs_before_it_publishes_and_binds_only_on_its_own_source
         assert_eq!(herdr.row().0, Some(HostedState::Pending));
     }
     {
-        // Cold start: the transcript is not written yet, so the log holds a Pending and the row stays
-        // Pending even though Herdr reports the launched session.
         let herdr = &mut Herdr::new("cold");
         let a = uuid();
         let nonce = herdr.launch(&a);
@@ -434,8 +419,6 @@ fn herdr_launch_attach_logs_before_it_publishes_and_binds_only_on_its_own_source
         );
     }
     {
-        // Resume of a source an older execution already logged: no record of this execution exists,
-        // so the row stays Pending instead of reading the old record as this launch's baseline.
         let herdr = &mut Herdr::new("resume");
         let a = uuid();
         let transcript = herdr.ingress.transcript(&a);
@@ -462,7 +445,6 @@ fn herdr_launch_attach_logs_before_it_publishes_and_binds_only_on_its_own_source
         );
     }
     {
-        // Another launch's nonce or a replaced root: refused before any registration.
         let herdr = &mut Herdr::new("refused");
         let a = uuid();
         let nonce = herdr.launch(&a);
@@ -489,8 +471,6 @@ fn herdr_launch_attach_logs_before_it_publishes_and_binds_only_on_its_own_source
         }
     }
     {
-        // A failed append publishes nothing and binds nothing, even with an earlier record of this
-        // execution in the log that would pass as its baseline.
         let herdr = &mut Herdr::new("append");
         let (a, old) = (uuid(), uuid());
         let nonce = herdr.launch(&a);
@@ -708,8 +688,6 @@ fn restart_publish_requires_the_same_peer_source_and_nonce_at_effect_pg() {
     }
 }
 
-// A Herdr launch on a channel O owns: the writer posts its result, and after a stop with the next
-// result unread, the restarted host takes its store back and posts each result once.
 #[test]
 fn a_herdr_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
@@ -776,7 +754,6 @@ fn a_herdr_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg() 
     let (io, tasks) = host();
     polls(3);
     assert_eq!(halted(&io), []);
-    // The writer's readiness is this host's own, so the launch gate is told it accepts work.
     let _launch_gate = crate::services::herdr_launch::force_writer_accepts(Some(true));
     assert!(
         crate::services::herdr_launch::o_writer_ready(channel, RuntimeHandoffKind::ClaudeTui),
@@ -804,7 +781,6 @@ fn a_herdr_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg() 
             .unwrap();
         std::io::Write::write_all(&mut file, format!("{row}\n").as_bytes()).unwrap();
     };
-    // Idle polls around the new result leave it to the writer, which posts it once.
     let shared = crate::services::discord::make_shared_data_for_tests();
     idle_polls_leave_the_herdr_source(herdr, &shared);
     polls(3);
@@ -819,7 +795,6 @@ fn a_herdr_launch_then_a_writer_stop_posts_each_result_once_from_the_store_pg() 
         "{:?}",
         io.alarms.0.lock().unwrap()
     );
-    // Recorded with no poll in between, so the stopped writer never read it.
     result("m2", "recorded at the stop");
     tasks.iter().for_each(tokio::task::JoinHandle::abort);
     polls(2);
@@ -1550,7 +1525,6 @@ fn a_codex_idle_poll_reads_the_admitted_herdr_source_as_no_drift_pg() {
     });
     assert_eq!(halted.count(), 0, "{alarms:?}");
     let posted = io.posts.to(channel);
-    // The answer once, then the turn's completed footer.
     assert_eq!(posted.len(), 2, "{posted:?}");
     assert_eq!(posted[0], "codex answer");
     crate::services::turn_summary_line::assert_completed_footer(&posted[1]);

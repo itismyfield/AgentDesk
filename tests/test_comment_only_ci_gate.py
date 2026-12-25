@@ -283,7 +283,13 @@ class GateProcessTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         for rel in (
             "scripts/check_comment_only_change.py",
+            "scripts/env_descriptions.py",
+            "scripts/generate_cli_reference.py",
+            "scripts/generate_env_reference.py",
+            "scripts/generate_inventory_docs.py",
+            "scripts/rust_cfg.py",
             "scripts/rust_lex.py",
+            "scripts/strip_comments.py",
             "scripts/ci/comment_only_gate.py",
             "scripts/ci/rust_test_workflow_gate.py",
             "scripts/ci/rust_include_reads.py",

@@ -1,4 +1,3 @@
-//! Only the existing O Hold branch retains input here; ordinary local execution is unchanged.
 use super::{
     IntakeBlockedReason, IntakeDeps, IntakeRoute, IntakeSubmission, SourceDisposition,
     TransientIntake, intake_route,
@@ -50,8 +49,6 @@ mod retry {
     #[derive(Clone, Copy, Deserialize, Serialize)]
     enum Delivery {
         Waiting,
-        // The first journal format had no per-input marker on Discord. A plain
-        // Reserved cannot be reconciled without risking a duplicate.
         Reserved,
         ReservedMarked,
         Posted(u64),
@@ -220,7 +217,6 @@ mod retry {
                         item.message_id == input.get()
                             || item.source_message_ids.contains(&input.get())
                     };
-                    // Custody lasts until the owner settles the input, not only while it is queued.
                     Ok(snapshot.items.iter().any(names)
                         || (snapshot.head_injection.iter())
                             .flat_map(|head| head.members())
@@ -343,7 +339,6 @@ mod retry {
                     "intake_hold recovered"
                 );
             }
-            // Placement readiness does not prove that the next admission read will succeed.
             if mode == GENERAL && (failed || available) {
                 queue_io::schedule_writer_ready_queue_kick(
                     shared.clone(),
@@ -414,8 +409,6 @@ mod retry {
         channel: ChannelId,
         input: MessageId,
     ) -> Result<bool, String> {
-        // Hold a separate lock through the history read and POST. Another process must not
-        // infer absence while this process is still sending the same reservation.
         let _send = lock_send(path, input).await?;
         if still_pending(shared, channel, input).await != Some(true) {
             return Ok(false);
@@ -435,8 +428,6 @@ mod retry {
                 None => Delivery::Waiting,
             },
             Delivery::Waiting => {
-                // A publication with an unconfirmed directory flush returns an error here.
-                // If its rename stuck, the next tick reconciles Reserved against Discord.
                 update_notice(path, |notice| {
                     notice.delivery = Delivery::ReservedMarked;
                     true
@@ -635,7 +626,6 @@ pub(super) fn watch_transient(
 
 pub(in crate::services::discord::router) use retry::start as watch_source;
 
-/// A recovered queue can drain without taking the transient branch again.
 pub(super) fn watch_queued_notices(
     deps: &IntakeDeps<'_>,
     provider: &ProviderKind,
@@ -816,7 +806,6 @@ pub(super) async fn retain(
     let provider = submission.provider.clone();
     let channel = submission.request.channel_id;
     let result = commit_writer_custody(deps, submission, prepared, None).await?;
-    // A ready edge before this commit saw an empty queue; this level check closes that window.
     if result == SourceDisposition::Checkpoint && host::channel_accepts(channel.get()) {
         queue_io::schedule_writer_ready_queue_kick(deps.shared.clone(), provider, channel);
     }
@@ -880,7 +869,6 @@ pub(super) async fn retain_transient(
     Ok(result)
 }
 
-/// Preserve the checkpoint on any failed commit. Only definitive loss warrants a refusal.
 async fn commit_writer_custody(
     deps: &IntakeDeps<'_>,
     mut submission: IntakeSubmission,

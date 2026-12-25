@@ -109,8 +109,6 @@ fn assert_chunked(client: &MockManualOutboundClient, outcome: ManualDeliveryOutc
     );
 }
 
-/// 1001 supplementary scalars encode to 2002 Discord units, so the scalar
-/// count stays under 2000 while the message is over Discord's limit.
 fn supplementary_over_limit() -> String {
     let body = "😀".repeat(1001);
     assert_eq!(body.chars().count(), 1001);
@@ -141,8 +139,6 @@ async fn send_routes_supplementary_body_over_2000_units_to_attachment_or_chunks(
     }
 }
 
-/// 1000 supplementary scalars are exactly 2000 units: one inline post with
-/// the body unchanged, not compacted to the 1900-unit safe budget.
 #[tokio::test]
 async fn supplementary_body_at_2000_units_is_one_unmodified_post() {
     let body = "😀".repeat(1000);

@@ -72,8 +72,6 @@ mod tests {
         assert_eq!(identity.identity_kind, DISCORD_CHANNEL_IDENTITY_KIND);
         assert_eq!(identity.discord_token_hash, "discord_0123456789abcdef");
 
-        // The exact channel/thread snowflake is a separate HookSessionBody field,
-        // so both name collisions remain distinguishable by the canonical tuple.
         let first_channel_id = "111111111111111111";
         let second_channel_id = "222222222222222222";
         assert_ne!(first_channel_id, second_channel_id);

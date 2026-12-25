@@ -23,8 +23,6 @@ pub struct Holder {
     pub backend_start: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-/// Reads the live holder on its own connection, like the lease attempt itself, so a
-/// saturated pool cannot hide a peer that took the lease.
 pub async fn read_holder(pool: &sqlx::PgPool, key: i64) -> Result<Option<Holder>, sqlx::Error> {
     use sqlx::Connection;
     let options = (*pool.connect_options()).clone();
@@ -51,7 +49,6 @@ const EXCLUSIVE_LOCK_HOLDER: &str =
       AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
     LIMIT 1";
 
-// Prepared transactions can retain a lock without an activity row.
 const DIAGNOSTIC_LOCK_HOLDER: &str =
     "SELECT l.pid, a.client_addr::text AS client_addr, a.backend_start
     FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid = l.pid
@@ -189,7 +186,6 @@ impl Diagnostics {
         }
     }
 
-    /// The adopted lease session is the holder: it is read in the statement that took the lock.
     pub fn adopted(&self, session: Option<&crate::db::postgres::LeaseSession>) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         state.failure_result = None;
@@ -205,7 +201,6 @@ impl Diagnostics {
         }
     }
 
-    /// The lease session died; until a re-acquire settles the holder is not known.
     pub fn lease_lost(&self) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         state.view.holder = None;
@@ -238,7 +233,6 @@ impl Diagnostics {
             self.summary();
             return;
         };
-        // Cancellation releases the in-flight fence, while retaining the reserved minute budget.
         let mut reservation = Reservation {
             diagnostics: self,
             completed: false,
@@ -265,7 +259,6 @@ impl Diagnostics {
                         .as_ref()
                         .map(|h| (h.pid, &h.backend_start))
                         != holder.as_ref().map(|h| (h.pid, &h.backend_start));
-                    // Only this observation can establish free; a cached free value is never evidence.
                     if short_circuit && holder.is_none() && state.revision == revision {
                         state.view.last_result = Some(LeaseResult::RefusedWhileFree);
                         *state

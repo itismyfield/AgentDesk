@@ -7,7 +7,6 @@ use crate::services::turn_orchestrator::{
 
 const TORN: &[u8] = br#"[{"message_id": 1, "te"#;
 
-/// A test root whose config binds `channels` to this runtime, and the runtime's shared data.
 struct Root {
     shared: Arc<SharedData>,
     _env: crate::config::TestEnvVarGuard,
@@ -65,7 +64,6 @@ fn context(shared: &SharedData, channel: ChannelId) -> QueuePersistenceContext {
     crate::services::discord::queue_persistence_context(shared, &ProviderKind::Claude, channel)
 }
 
-/// Runs the boot restore with `between` run after its file reads and before its merges.
 async fn boot<F: std::future::Future<Output = ()>>(
     shared: &Arc<SharedData>,
     between: F,
@@ -191,7 +189,6 @@ fn a_still_unreadable_or_refused_purge_queue_stays_held() {
     });
 }
 
-/// Q taken into a reservation whose caller is gone and old enough to be orphaned.
 async fn orphan(shared: &SharedData, channel: ChannelId) {
     let mailbox = shared.mailbox(channel);
     let taken = mailbox.take_next_soft(context(shared, channel)).await;
@@ -291,7 +288,6 @@ fn a_settle_rewatches_the_whole_restored_queue() {
     let shared = root.shared.clone();
     let (c, q) = ids(9);
     let m = MessageId::new(q.get() + 5);
-    // The boot saw only the marker; the queue holding Q healed later.
     save_queue(&shared, c, &[item(q.get(), format!("input {}", q.get()))]);
     let marker = item(m.get(), format!("input {}", m.get()));
     save_channel_pending_dispatch_marker(

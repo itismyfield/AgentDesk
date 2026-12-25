@@ -1,6 +1,3 @@
-//! Neither catch-up phase replays a message an injection already put into a pane, from the
-//! process table or the provider file; a channel that never injected scans as before.
-
 use super::super::{RestartWork, tenure_gate};
 use super::*;
 use crate::services::discord;
@@ -28,8 +25,6 @@ fn checkpoint(shared: &discord::SharedData, channel_id: ChannelId) -> Option<u64
     shared.last_message_ids.get(&channel_id).map(|id| *id)
 }
 
-/// Phase 2's capacity defer after `injected`: fills the queue, so the fresh message defers and
-/// publishes where the frontier stopped. `also_queued` puts `injected` itself among the entries.
 async fn phase2_after(
     shared: &Arc<discord::SharedData>,
     provider: &ProviderKind,
@@ -81,8 +76,6 @@ async fn phase2_after(
     (retry.checkpoint, bot_id.get())
 }
 
-/// Phase 1 skips a message the provider file records as injected, observed or unconfirmed,
-/// with nothing in memory (a restart), and the checkpoint passes it.
 #[tokio::test(flavor = "current_thread")]
 async fn phase1_skips_a_message_the_ring_records_and_passes_it() {
     let root = scoped_runtime_root();
@@ -122,8 +115,6 @@ async fn phase1_skips_a_message_the_ring_records_and_passes_it() {
     );
 }
 
-/// Phase 2 counts an injected message as passed, unconfirmed included, so its frontier moves
-/// past it; a message the queue also holds keeps the queue's open arm and stops the frontier.
 #[tokio::test(flavor = "current_thread")]
 async fn phase2_passes_an_injected_message_unless_the_queue_also_holds_it() {
     let _root = scoped_runtime_root();
@@ -359,7 +350,6 @@ pub(in crate::services::discord) async fn assert_bot_recovery(
     assert_eq!(checkpoint(&shared, channel), Some(newest.get()));
 }
 
-/// One unanswered human message after the checkpoint, swept through the tenure gate.
 pub(in crate::services::discord) async fn history_sweep_for_tests(
     root: &std::path::Path,
     shared: &Arc<discord::SharedData>,
@@ -390,8 +380,6 @@ async fn preferred_node_pg() -> (crate::db::test_postgres_db::TestPostgresDb, sq
     (fixture, pool)
 }
 
-/// A provisional tenure (P online, not waiting, under T) sweeps nothing; once P's last heartbeat
-/// is older than T the same tenure settles and recovers the missed message.
 #[tokio::test(flavor = "current_thread")]
 async fn provisional_tenure_defers_catch_up_until_the_preferred_node_is_offline_pg() {
     let root = scoped_runtime_root();
@@ -486,8 +474,6 @@ impl crate::services::discord::catch_up::clock::CatchUpClock for SweepAt {
     }
 }
 
-/// One message, swept when the tenure first refuses and again 150 s later when it settles: 240 s
-/// old at the refusal it is recovered, 310 s old it still ages out.
 #[tokio::test(flavor = "current_thread")]
 async fn tenure_wait_does_not_age_out_a_message_recoverable_when_it_began_pg() {
     let root = scoped_runtime_root();

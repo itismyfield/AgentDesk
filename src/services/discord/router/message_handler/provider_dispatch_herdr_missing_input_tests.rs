@@ -1,4 +1,3 @@
-//! Actual idle starts, including a queue restored after startup retired its missing pane.
 use super::*;
 use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
 use crate::services::discord::shared_state::test_rest;

@@ -1,5 +1,3 @@
-//! Finish a held After range against a finite snapshot before earning release evidence.
-
 use poise::serenity_prelude::{ChannelId, Message};
 
 use super::{CATCH_UP_FETCH_LIMIT, CatchUpDiscordApi, CatchUpFetchRequest};
@@ -25,7 +23,6 @@ pub(super) async fn complete<A: CatchUpDiscordApi + ?Sized>(
         .max()
         .ok_or_else(|| "held range latest-message snapshot was empty".to_owned())?
         .max(cursor);
-    // New arrivals cannot extend this scan's upper bound indefinitely.
     while cursor < upper {
         let mut page = api
             .fetch_messages(

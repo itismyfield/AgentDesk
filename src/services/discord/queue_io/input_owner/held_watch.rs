@@ -36,14 +36,11 @@ impl WatchStats {
 
 #[derive(Default)]
 struct Watch {
-    /// The probe the last refusal left, until the drive names the front it held.
     armed: Option<ScreenProbe>,
-    /// The watched hold: its generation, front message and probe (out while a read runs).
     generation: u64,
     message: u64,
     queued_generation: Option<u64>,
     probe: Option<ScreenProbe>,
-    /// The newest probe of the same hold, read once the watched probe ends.
     spare: Option<ScreenProbe>,
     stats: Option<WatchStats>,
     actor: Option<ChannelMailboxHandle>,
@@ -88,7 +85,6 @@ impl Watch {
     }
 }
 
-/// What one look decides for the hold it read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Verdict {
     Wake,
@@ -131,7 +127,6 @@ pub fn watch_observed(
     (generation, receiver)
 }
 
-/// Advances the paused clock through one look of a watch the drive already started.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn advance_to_next_look(channel: u64) -> Observation {
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
@@ -151,8 +146,6 @@ pub async fn advance_to_next_look(channel: u64) -> Observation {
         .expect("the running watch reports its look")
 }
 
-/// A missing probe result or gone pane ends the watch. If the front moved, wake the drive once
-/// so it judges the current front. Otherwise keep watching until the same front reads ready.
 fn verdict(read: Option<Screen>, leads: Result<bool, String>) -> Verdict {
     match (read, leads) {
         (None | Some(Screen::Gone), _) => Verdict::End,
@@ -180,7 +173,6 @@ pub(super) fn covers(drive: &Drive, (message, queued_generation): (u64, u64)) ->
     })
 }
 
-/// Whether a refusal left `channel` a probe no drive has taken yet.
 #[cfg(any(test, feature = "test-support"))]
 pub fn armed(channel: u64) -> bool {
     watches().get(&channel).is_some_and(|w| w.armed.is_some())
@@ -193,7 +185,6 @@ pub fn has_watch(channel: u64) -> bool {
     })
 }
 
-/// Leaves the probe of the pane that just refused `channel`'s front, for the drive to watch.
 pub fn arm(channel: u64, probe: ScreenProbe) {
     watches().entry(channel).or_default().armed = Some(probe);
 }
@@ -270,12 +261,10 @@ pub fn discard_for_test(drive: &Drive) {
     discard(drive, Verdict::End);
 }
 
-/// Watches the pane that held `message` until its screen would submit, then wakes the drive once.
 pub fn watch(drive: Arc<Drive>, message: u64) {
     start(drive, message, None, false);
 }
 
-/// Keeps a repeated hold's watch and leaves the latest probe as its spare.
 pub(super) fn rewatch(
     drive: Arc<Drive>,
     (message, queued_generation): (u64, u64),
@@ -379,7 +368,6 @@ async fn run_watch(drive: Arc<Drive>, runner: u64) {
         let (read, probe, elapsed) = read.map_or((None, None, None), |(read, probe, elapsed)| {
             (Some(read), Some(probe), Some(elapsed))
         });
-        // A failed read opens a clock after a second unreadable look or a gone pane.
         let unproven = matches!(read, Some(Screen::Unknown | Screen::Gone))
             && last == Some((generation, Some(Screen::Unknown)));
         last = Some((generation, read));

@@ -1,5 +1,3 @@
-//! Periodic recovery of stale open intake-delivery debt.
-
 use crate::db::intake_outbox_delivery_proof::{
     DurableInflightLiveness, SettlementPhase, durable_inflight_liveness_sql, open_stamp_debt_exists,
 };
@@ -148,7 +146,6 @@ pub(super) async fn sweep_once(
     cutoffs: SweepCutoffs,
     limit: i64,
 ) -> Result<SweepStats, sqlx::Error> {
-    // Existing handoff debt still drains after fresh-turn settlement is retired.
     if !open_stamp_debt_exists(pool).await? {
         return Ok(SweepStats::default());
     }

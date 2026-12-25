@@ -1,8 +1,5 @@
-//! Real tmux Claude launches whose sessions move to Herdr or come back from it.
-
 use super::*;
 
-/// O's cursor over all of `path`, with the prefix hash its writer keeps.
 pub(super) fn read_through(path: &Path, session: &str) {
     use crate::services::tui_o::store::spool::{Cursor, source_key};
     use sha2::{Digest, Sha256};

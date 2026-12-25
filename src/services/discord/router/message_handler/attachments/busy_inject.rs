@@ -1,4 +1,3 @@
-//! A busy turn reads files after the injection call returns, using the existing upload lifetime.
 use super::*;
 use crate::services::cluster::attachment_transfer::materialize::{self, MaterializedUploads};
 

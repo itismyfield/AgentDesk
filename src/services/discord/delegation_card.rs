@@ -1,6 +1,3 @@
-//! Discord side of a delegation: the accept card with its `[상태]`/`[중단]` controls, and the
-//! click handler. Decisions live in `services::agents::delegation`.
-
 use crate::services::discord::text_reply;
 
 use poise::serenity_prelude as serenity;
@@ -66,7 +63,6 @@ pub(crate) async fn post_accept_card(
     .map_err(|error| error.to_string())
 }
 
-/// Answers a delegation card click privately; any other component goes to the next handler.
 pub(super) async fn component(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,

@@ -16,15 +16,12 @@ pub(in crate::services::discord) mod effort;
 
 pub(crate) const DISCORD_SELECT_OPTION_VALUE_LIMIT: usize = 100;
 
-/// Sentinel value stored in the picker's pending state when the user selects "Default".
-/// Callers use `is_default_picker_value()` rather than comparing this directly.
 pub(in crate::services::discord) const DEFAULT_PICKER_VALUE: &str = "__agentdesk_default__";
 
 pub(in crate::services::discord) fn is_default_picker_value(raw: &str) -> bool {
     raw == DEFAULT_PICKER_VALUE
 }
 
-/// Source labels used in `EffectiveModelSnapshot` and display functions.
 pub(in crate::services::discord) const SOURCE_RUNTIME_OVERRIDE: &str = "runtime override";
 pub(in crate::services::discord) const SOURCE_ROLE_MAP: &str = "role-map";
 pub(in crate::services::discord) const SOURCE_PROVIDER_DEFAULT: &str = "provider default";

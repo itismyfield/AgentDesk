@@ -1,8 +1,3 @@
-//! Shared Discord outbound transport and in-process dedup primitives.
-//!
-//! The transport port lives in `domain::outbound::port`; this adapter keeps the
-//! HTTP/Serenity implementations and the in-memory dedup authority.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -185,8 +180,6 @@ pub(in crate::services::discord) fn parse_message_id(raw: &str) -> Result<Messag
         .map_err(|error| format!("invalid Discord message id {raw}: {error}"))
 }
 
-/// Short stable fingerprint for outbound idempotency keys. Parts are separated
-/// before hashing so concatenated inputs cannot collide by boundary changes.
 pub fn outbound_fingerprint(parts: &[&str]) -> String {
     outbound_full_fingerprint(parts).chars().take(16).collect()
 }
@@ -200,10 +193,6 @@ pub(in crate::services::discord) fn outbound_full_fingerprint(parts: &[&str]) ->
     format!("{:x}", hasher.finalize())
 }
 
-/// In-memory dedup table keyed on the serialized v3 outbound dedup key.
-///
-/// Follow-up slices can swap this for a durable table without touching
-/// callers.
 #[derive(Clone, Default)]
 pub struct OutboundDeduper {
     inner: Arc<Mutex<HashMap<String, OutboundDedupState>>>,
@@ -384,7 +373,6 @@ impl OutboundDedupInFlight {
     }
 }
 
-/// Reqwest-backed [`DiscordOutboundClient`] used by production call sites.
 #[derive(Clone)]
 pub struct HttpOutboundClient {
     client: reqwest::Client,
@@ -408,7 +396,6 @@ impl HttpOutboundClient {
     }
 }
 
-/// Engine producers reach this client and the process-wide deduper through this port.
 pub(super) fn engine_http_deliver(
     conn: HttpOutbound,
     intent: OutboundIntent,

@@ -130,7 +130,6 @@ mod tests {
             assert_eq!(preserved.busy_retry_count, 1);
         }
 
-        // Each lost card is replaced and the same budget continues until the sixth failure caps.
         use crate::services::discord::busy_followup_retry_store as store;
         for round in 1..store::MAX_BUSY_RETRY_COUNT {
             let card = MessageId::new(notice.get() + u64::from(round));

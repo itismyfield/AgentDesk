@@ -1,6 +1,5 @@
 use super::*;
 
-/// One row through the relay's bookkeeping and note, without its display dedupe.
 fn note(tmux: &str, kind: &str, raw: &str) -> String {
     let paired = take_output_command(tmux, kind, raw);
     local_slash_control_note(tmux, kind, raw, paired)

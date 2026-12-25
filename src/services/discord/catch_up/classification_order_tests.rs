@@ -1,10 +1,3 @@
-//! #4453 regression coverage for phase-1 catch-up classification order.
-//!
-//! These tests use the production classifier and sweep seam. In particular,
-//! the mixed-page tests pin the checkpoint at the contiguous settled frontier:
-//! terminal skips advance it, while a recoverable message blocked by capacity
-//! remains strictly beyond it for the retry.
-
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -33,8 +26,6 @@ const ANNOUNCE_BOT_ID: u64 = 1_481_946_848_290_000_001;
 const NOTIFY_BOT_ID: u64 = 1_481_946_848_290_000_002;
 const HUMAN_ID: u64 = 9_002;
 const UNAUTHORIZED_HUMAN_ID: u64 = 9_003;
-/// Owner distinct from every author sent here: satisfies the owner requirement
-/// without authorizing any author through ownership.
 const OWNER_ID: u64 = 9_006;
 
 fn view(author_id: u64, author_is_bot: bool, age_secs: i64, text: &str) -> CatchUpMessageView {
@@ -56,9 +47,6 @@ fn classify_with_resolutions(
     classify_with_resolutions_for_author(view, command_resolution, notify_resolution, true)
 }
 
-/// #6042: the authorization bit is now a classifier input for both catch-up
-/// phases, so the sender-ordering tests above keep their pre-#6042 meaning by
-/// passing an authorized author; only the gate's own tests pass `false`.
 fn classify_with_resolutions_for_author(
     view: &CatchUpMessageView,
     command_resolution: UtilityBotUserIdResolution,
@@ -638,10 +626,6 @@ async fn recent_partial_page_failure_preserves_gap_then_recovers_older_human() {
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(4_453_010);
     write_role_map(root.path(), &provider, channel_id);
-    // #6042: phase 1 now gates on `author_is_authorized`, and
-    // `user_is_authorized` is false for every id under default test settings.
-    // Without this the fresh human message classifies `NotAllowed` and the
-    // sweep never reaches the behaviour this test exists to pin.
     {
         let mut settings = shared.settings.write().await;
         settings.owner_user_id = Some(OWNER_ID);
@@ -677,7 +661,7 @@ async fn recent_partial_page_failure_preserves_gap_then_recovers_older_human() {
     let first_api = first_api.with_scripted_fetches(vec![
         Ok(vec![newest_terminal.clone()]),
         Err("transient page 2 failure".to_string()),
-        Ok(Vec::new()), // mutation-only phase-2 fallback; normally left unused
+        Ok(Vec::new()),
     ]);
     run_catch_up_sweep(CatchUpDeps::new(&first_api, &shared, &provider)).await;
 
@@ -709,7 +693,7 @@ async fn recent_partial_page_failure_preserves_gap_then_recovers_older_human() {
     let second_api = second_api.with_scripted_fetches(vec![
         Ok(vec![newest_terminal]),
         Ok(vec![buried_human, age_boundary_bot]),
-        Ok(Vec::new()), // phase-2 backstop
+        Ok(Vec::new()),
     ]);
     run_catch_up_sweep(CatchUpDeps::new(&second_api, &shared, &provider)).await;
 
@@ -764,25 +748,12 @@ fn queued_intervention(message_id: MessageId, index: usize) -> Intervention {
     }
 }
 
-/// #5996 / contract I20: phase 2 finds this message only in
-/// `intervention_queue`. That membership says the message was accepted for a
-/// turn, never that a turn took it, so the skip is right and the checkpoint
-/// advance is not: the advance rides `phase2_retry_after_checkpoint` into the
-/// retry state and the retry scan then fetches only past it, so a queue entry
-/// that is dropped before it drains is never seen again.
 #[tokio::test(flavor = "current_thread")]
 async fn queue_membership_alone_does_not_advance_the_phase2_checkpoint() {
     let root = scoped_runtime_root();
     let shared = super::super::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(4_453_016);
-    // Both catch-up phases pass `author_is_authorized` into
-    // `classify_catch_up_message_with_utility_resolution` — #6042 merged the
-    // phase-2 gate into that shared path — and `user_is_authorized` is false
-    // for every id under default test settings. Without this the fresh human
-    // message classifies `NotAllowed`, phase 2 skips it before the capacity
-    // gate, and the sweep never reaches the checkpoint decision this test
-    // exists to pin.
     {
         let mut settings = shared.settings.write().await;
         settings.owner_user_id = Some(OWNER_ID);
@@ -792,15 +763,8 @@ async fn queue_membership_alone_does_not_advance_the_phase2_checkpoint() {
     let bot_id = message_id_with_age(1, Duration::from_secs(300));
     let queued_id = message_id_with_age(2, Duration::from_secs(120));
     let fresh_id = message_id_with_age(3, Duration::from_secs(30));
-    // Registers the channel and puts phase 1 in `After(..)` mode, so phase 1
-    // takes fetch call 0 (the empty list) and phase 2 takes call 1. Phase 2's
-    // own starting checkpoint comes from the in-memory `last_message_ids`,
-    // which an empty phase-1 page leaves untouched.
     write_checkpoint(root.path(), &provider, channel_id, bot_id.get());
 
-    // Fill to capacity with `queued_id` among the entries: phase 2 then skips
-    // it as a duplicate and defers on `fresh_id`, and that defer is what
-    // publishes the phase-2 checkpoint where this test can read it.
     for index in 0..MAX_INTERVENTIONS_PER_CHANNEL {
         let id = if index == 0 {
             queued_id
@@ -843,10 +807,6 @@ async fn queue_membership_alone_does_not_advance_the_phase2_checkpoint() {
     ]);
     run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
 
-    // This proves phase 2 issued its own request. It does NOT prove the sweep
-    // reached the message loop: the empty-page bail and the "no bot response
-    // found" bail both run after this counter moves. The retry assertion below
-    // is what pins that the loop ran and stopped where it should.
     assert!(
         api.fetch_calls.load(Ordering::Relaxed) >= 2,
         "phase 2 must have run its own fetch"
@@ -869,21 +829,6 @@ async fn queue_membership_alone_does_not_advance_the_phase2_checkpoint() {
         "a scan that recovered nothing must not establish a durable frontier"
     );
 }
-
-/// Test 5 (P1 silent-loss guard — why #4600 was closed): a `DeliveredCommit`
-/// written to the delivery-record frontier must NOT be treated as "settled".
-/// ONLY a completed-turn LEDGER append settles. This simulates a crash after the
-/// frontier write but before the ledger append: the consult set stays empty and
-/// the row still ages to TooOld/DLQ (no false suppression, no silent loss).
-// .generation marker 는 Unix 전용 tmux wrapper 만 쓰고 non-unix 의 generation 은 0(불신)이라 generation 에 묶인 durable frontier 경로가 Windows 에는 없다.
-// ---------------------------------------------------------------------------
-// #6042: catch-up phase 1 had no author authorization gate. Phase 2 already
-// refused unauthorized authors, so a message that arrived while the relay was
-// down could start a turn that the same message could never have started while
-// the relay was up. These tests pin the gate BEHAVIOURALLY — queue membership
-// and checkpoint motion — rather than on the classifier's return value, so
-// cutting the wiring at the phase-1 call site cannot leave them green.
-// ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "current_thread")]
 async fn phase1_unauthorized_human_is_not_enqueued() {
@@ -928,9 +873,6 @@ async fn phase1_unauthorized_human_is_not_enqueued() {
     }
 }
 
-/// #6042 left phase 2 unchanged in behaviour, but the repo pinned that
-/// behaviour nowhere: before this test, replacing the phase-2 call site's
-/// authorization argument with `true` broke nothing.
 #[tokio::test(flavor = "current_thread")]
 async fn phase2_unauthorized_human_is_not_enqueued() {
     let root = scoped_runtime_root();
@@ -939,8 +881,6 @@ async fn phase2_unauthorized_human_is_not_enqueued() {
     let channel_id = ChannelId::new(4_604_204);
     let bot_id = message_id_with_age(1, Duration::from_secs(300));
     let fresh_id = message_id_with_age(2, Duration::from_secs(30));
-    // Registers the channel and puts phase 1 in `After(..)` mode, so phase 1
-    // takes fetch call 0 (the empty list) and phase 2 takes call 1.
     write_checkpoint(root.path(), &provider, channel_id, bot_id.get());
 
     let api = TestCatchUpApi::new(Vec::new());
@@ -1134,10 +1074,6 @@ async fn catch_up_human_mentions_phase1() {
     }
 }
 
-// Without an owner, catch-up refuses allow-all and allow-listed humans like live
-// intake; each refusal is paired with an owner-only control on fresh state.
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Copy, Debug)]
 enum OwnerlessGrant {
     AllowAll,
@@ -1207,7 +1143,6 @@ async fn assert_phase1_owner_gate(grant: OwnerlessGrant, channel_id: u64) {
         "{grant:?} without an owner must not become phase-1 recovery work, got {:?}",
         refused.queued
     );
-    // Same terminal refusal contract as `phase1_unauthorized_human_is_not_enqueued`.
     assert_eq!(
         refused.last_message_id,
         Some(refused.human_message_id.get()),

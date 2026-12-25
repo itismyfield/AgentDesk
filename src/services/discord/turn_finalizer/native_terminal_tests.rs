@@ -1,4 +1,3 @@
-//! Terminal rows through the writer poll: a stored interrupt barrier and a raw EOF closer.
 use super::*;
 use crate::services::session_host::herdr_socket_rig_tests::HerdrRig;
 use crate::services::tui_o::shadow::capture::Fingerprint;

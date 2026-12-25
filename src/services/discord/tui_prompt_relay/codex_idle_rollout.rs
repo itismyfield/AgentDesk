@@ -130,8 +130,6 @@ fn open_tail(
     ))
 }
 
-/// The runtime the one Codex relay serves: the latest to start it, held weakly so a replaced
-/// runtime is not kept alive by the relay.
 #[cfg(unix)]
 static CODEX_RELAY_TARGET: Mutex<std::sync::Weak<SharedData>> = Mutex::new(std::sync::Weak::new());
 
@@ -145,7 +143,6 @@ fn codex_relay_target() -> Option<Arc<SharedData>> {
 
 #[cfg(unix)]
 pub(super) fn spawn_codex_idle_rollout_relay(shared: Arc<SharedData>) {
-    // Retargeted before the started check, so a later runtime takes over the one running relay.
     *CODEX_RELAY_TARGET
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::downgrade(&shared);

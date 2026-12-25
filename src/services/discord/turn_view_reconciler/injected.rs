@@ -117,7 +117,6 @@ where
 }
 
 impl TurnViewReconciler {
-    /// Leaves an absorption receipt, with completion tracking only for supervised channels.
     pub async fn note_confirmed_injection(
         &self,
         shared: &SharedData,
@@ -201,7 +200,6 @@ impl TurnViewReconciler {
             .map_or(0, HashMap::len)
     }
 
-    /// Remembers immediate-injection messages separately from turn and queue markers.
     pub(in crate::services::discord) async fn note_busy_injected(
         &self,
         shared: &SharedData,
@@ -231,7 +229,6 @@ impl TurnViewReconciler {
         delivery
     }
 
-    /// Takes the list synchronously at the idle observation; later arrivals keep their own list.
     pub(in crate::services::discord) fn clear_busy_injected(
         &self,
         shared: Arc<SharedData>,

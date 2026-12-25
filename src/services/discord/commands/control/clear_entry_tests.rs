@@ -35,8 +35,6 @@ enum Entry {
     Text,
 }
 
-/// One failure a clear meets, the warning it must answer with, and whether a restart may still
-/// restore the dequeued input.
 #[derive(Clone, Copy, Debug)]
 enum Fault {
     Clean,
@@ -91,7 +89,6 @@ const FAULTS: [Fault; 15] = [
     Fault::ActiveMarker("herdr"),
 ];
 
-/// An Antigravity runtime on PostgreSQL whose Discord REST calls land in a recorder.
 struct Rig {
     api: Recorder,
     ctx: serenity::Context,
@@ -159,15 +156,12 @@ impl Rig {
             .expect("session key")
     }
 
-    /// The provider session PostgreSQL would hand the next launch to resume.
     async fn stored_selector(&self, channel: ChannelId) -> Option<String> {
         let query = "SELECT claude_session_id FROM sessions WHERE session_key = $1";
         let query = sqlx::query_scalar::<_, Option<String>>(query).bind(self.key(channel).await);
         query.fetch_one(&self.pool).await.expect("stored selector")
     }
 
-    /// A channel with a provider session, one input dequeued behind its marker, one queued
-    /// behind it and an armed catch-up retry; `fault` is then set up.
     async fn channel(&self, n: u64, fault: Fault) -> (ChannelId, Option<Arc<CancelToken>>) {
         let channel = ChannelId::new(1_479_671_304_258_000_000 + 1_000 * n);
         let name = format!("adk-clear-entry-{n}-{}", uuid::Uuid::new_v4().simple());
@@ -234,7 +228,6 @@ impl Rig {
         (channel, token)
     }
 
-    /// Runs the clear through `entry` and returns every reply it posted.
     async fn clear(&self, entry: Entry, channel: ChannelId) -> Vec<String> {
         self.api.take();
         let author = UserId::new(OWNER);
@@ -314,7 +307,6 @@ async fn run_matrix(entry: Entry) {
 
         let replies = rig.clear(entry, channel).await;
 
-        // The queued input waits; the dequeued one is starting and an active turn's is running.
         let notice = match fault {
             Fault::CorruptMarker
             | Fault::UnreadableSnapshot
@@ -392,14 +384,12 @@ async fn run_matrix(entry: Entry) {
                 "{case}: submitted sources kept"
             );
         }
-        // A queue path that is a directory refuses every write, a new input's too.
         if !matches!(fault, Fault::UnreadableSnapshot) {
             let fresh = input(MessageId::new(channel.get() + 5), 7);
             assert!(
                 successor.enqueue(fresh, rig.persistence()).await.enqueued,
                 "{case}: new input"
             );
-            // A restart reads the files alone; only the discarded inputs count as revived.
             let restart = ChannelMailboxRegistry::default().handle(channel);
             restart
                 .hydrate_pending_queue_from_disk(rig.persistence())
@@ -476,7 +466,6 @@ async fn discord_clear_audits_verified_actor_once_pg() {
             }
             drop(live);
 
-            // A pre-migration table still yields its row count without a detail column.
             let rows: Vec<(String, String, String, Option<Value>)> = sqlx::query_as(
                 "SELECT entity_type, entity_id, actor, to_jsonb(audit_logs)->'detail'
                  FROM audit_logs WHERE action = 'reset' ORDER BY id",
@@ -731,7 +720,6 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     assert!(snapshot.cancel_token.is_none());
     assert_eq!(rig.stored_selector(outage_channel).await, None);
 
-    // Simulate a truncated crash line without a trailing newline, then spill a second clear.
     let spool_dir = crate::config::runtime_root()
         .unwrap()
         .join("runtime")
@@ -801,7 +789,6 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
             .await
             .enqueued
     );
-    // Late session-key resolution retries transient 500s and upgrades partial audit to session target.
     trap_boundary_writes(&rig.pool, Trap::Every).await;
     let replies = rig.clear(Entry::Slash, transient_channel).await;
     trap_boundary_writes(&rig.pool, Trap::Off).await;
@@ -817,7 +804,6 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
             .unwrap();
     assert_eq!(transient_selector, None);
 
-    // Queue discard must complete on disk even while the sessions table holds ACCESS EXCLUSIVE.
     let locker =
         crate::db::postgres::connect_test_pool(&rig.db.database_url, "audit lock contention")
             .await
@@ -884,7 +870,6 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     assert_eq!(locked_replies.len(), 1);
     assert!(locked_replies[0].starts_with(SESSION_CLEARED_RESPONSE));
 
-    // Crash while waiting on selector row lock after session lookup still recovers session/partial.
     let row_locked_channel = ChannelId::new(1_479_671_304_675_000_000);
     let row_locked_name = format!("adk-clear-rowlock-{}", uuid::Uuid::new_v4().simple());
     map_channel(rig.shared(), row_locked_channel, &row_locked_name).await;
@@ -1004,7 +989,6 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     );
     contended_tx.rollback().await.unwrap();
 
-    // Spool replay must honor the 1s lock timeout instead of blocking maintenance indefinitely.
     let mut lock_tx = locker.begin().await.unwrap();
     sqlx::query("LOCK TABLE audit_logs IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *lock_tx)
@@ -1086,7 +1070,6 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     rows.sort_by(|a, b| a.1.cmp(&b.1));
     assert_eq!(rows, expected);
 
-    // Stale channel/partial spool entries must not overwrite session/partial in pending or audit_logs.
     let owner = OWNER.to_string();
     let partial = serde_json::json!({"command": "/clear", "outcome": "partial"});
     let cleared = serde_json::json!({"command": "/clear", "outcome": "cleared"});
@@ -1173,7 +1156,6 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
             ),
         ],
     );
-    // Promoting partial to cleared with a channel fallback still keeps the richer session target.
     crate::db::discord_audit::stage(
         &restarted,
         crate::db::discord_audit::Event {
@@ -1206,7 +1188,6 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         )
     );
 
-    // Writable spool falls back within the 1s lock timeout; unwritable spool fails open instead of blocking.
     let mut lock_for_spool = locker.begin().await.unwrap();
     sqlx::query("LOCK TABLE audit_logs IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *lock_for_spool)
@@ -1412,7 +1393,6 @@ async fn discord_audit_spool_handles_corrupt_utf8_pool_timeout_and_host_alias_pg
     let pool = db.connect_and_migrate().await;
     let owner = OWNER.to_string();
 
-    // Truncated non-UTF-8 bytes between valid records must not block recovery of either record.
     sqlx::query(
         "ALTER TABLE audit_logs ADD CONSTRAINT reject_reset_utf8 CHECK (action <> 'reset') NOT VALID",
     )
@@ -1475,7 +1455,6 @@ async fn discord_audit_spool_handles_corrupt_utf8_pool_timeout_and_host_alias_pg
         .await
         .unwrap();
 
-    // Recover the spooled records via a different host alias pointing to the same database.
     let alt_opts = {
         let opts: sqlx::postgres::PgConnectOptions = db.database_url.parse().unwrap();
         let alt_host = if opts.get_host() == "localhost" {
@@ -1503,7 +1482,6 @@ async fn discord_audit_spool_handles_corrupt_utf8_pool_timeout_and_host_alias_pg
     .unwrap();
     assert_eq!(recovered, ["reset:utf8-after", "reset:utf8-before"]);
 
-    // Saturated pool must spill within the 1s begin timeout instead of blocking for 20s.
     let saturated = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(Duration::from_secs(20))
@@ -1705,7 +1683,6 @@ async fn slash_clear_discards_v2_queue_and_retained_with_an_exact_count_pg() {
     }
 }
 
-/// Without a pool the clear still commits through both entries; the skipped boundary is warned.
 #[tokio::test]
 async fn a_clear_without_a_pool_commits_and_warns_through_both_entries_pg() {
     let rig = Rig::start().await;

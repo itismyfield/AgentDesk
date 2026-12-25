@@ -1,10 +1,7 @@
 use super::*;
 
-/// Inline footer appended to a summary when a long message is delivered as a
-/// `.txt` attachment via `/api/discord/send`.
 const ATTACHMENT_FOOTER_PREFIX: &str = "📎 전문은 첨부 파일 참고";
 
-/// Send a message using poise Context, splitting if necessary
 pub async fn send_long_message_ctx(ctx: Context<'_>, text: &str) -> Result<(), Error> {
     if !needs_multiple_messages(text) {
         tracing::debug!(
@@ -57,11 +54,6 @@ pub fn long_message_reply_builders(text: &str) -> Vec<(usize, poise::CreateReply
         .collect()
 }
 
-/// Send a long command response through poise's reply abstraction.
-///
-/// In slash-command contexts, poise maps the first call to an interaction
-/// response and later calls to interaction followups. That avoids direct
-/// channel sends from slash command handlers while preserving chunking.
 pub async fn send_long_message_reply_ctx(ctx: Context<'_>, text: &str) -> Result<(), Error> {
     let replies = long_message_reply_builders(text);
     let total = replies.len();
@@ -86,11 +78,6 @@ pub async fn send_long_message_reply_ctx(ctx: Context<'_>, text: &str) -> Result
 
 use crate::domain::message_split::{needs_multiple_messages, split_message};
 
-/// Build an `(inline_message, attachment)` pair for content that exceeds
-/// `DISCORD_MSG_LIMIT`. The attachment carries the full unmodified `text` as a
-/// `.txt` file. The inline message uses `summary` when provided (so the sender
-/// controls what humans see); otherwise it falls back to a short generic notice
-/// pointing at the attachment instead of dumping a blind byte-prefix of `text`.
 pub fn build_long_message_attachment(
     text: &str,
     summary: Option<&str>,
@@ -113,11 +100,6 @@ fn build_attachment_inline(text: &str, summary: Option<&str>) -> String {
         (!t.is_empty()).then_some(t)
     });
 
-    // Re-apply provenance before checking the limit. The hidden marker uses one
-    // Unicode scalar per bit: `[origin=operational_alert]` is 26 UTF-8 bytes,
-    // so the current marker contributes 208 characters. A summary that fits
-    // without the marker must therefore be allowed to fall back to the short
-    // generic notice instead of producing an over-limit inline message.
     let with_provenance = |inline: String| {
         if has_operational_alert_origin {
             crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&inline)
@@ -128,8 +110,6 @@ fn build_attachment_inline(text: &str, summary: Option<&str>) -> String {
 
     if let Some(summary) = trimmed_summary {
         let candidate = with_provenance(format!("{summary}{footer}"));
-        // Keep the caller-provided summary only when the fully composed inline
-        // candidate fits the shared Discord message-unit limit.
         if !needs_multiple_messages(&candidate) {
             return candidate;
         }
@@ -139,11 +119,6 @@ fn build_attachment_inline(text: &str, summary: Option<&str>) -> String {
         "📎 내용이 길어 전문을 파일로 첨부했습니다. ({} bytes)",
         text.len()
     ));
-    // The fixed fallback is currently well below the remaining budget after
-    // the 208-character marker. If either wording or marker grows past the
-    // Discord limit, this attachment path has no second inline fallback and
-    // the send will surface Discord's length rejection; keep this assertion so
-    // that such a change is caught in debug/test builds rather than hidden.
     debug_assert!(!needs_multiple_messages(&fallback));
     fallback
 }
@@ -204,9 +179,6 @@ mod discord_unit_tests {
             "900 UTF-16 units must remain a single message"
         );
 
-        // ASCII has equal UTF-8 byte, Unicode scalar, and UTF-16 unit counts, so
-        // these 2000/2001 controls pin only the strict boundary. The Korean and
-        // supplementary witnesses distinguish byte- and scalar-count regressions.
         let ascii_at_limit = "x".repeat(DISCORD_MSG_LIMIT);
         let ascii_over_limit = format!("{ascii_at_limit}x");
         assert!(

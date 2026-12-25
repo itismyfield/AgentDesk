@@ -23,7 +23,6 @@ pub(super) struct Log(
 );
 impl Write for Log {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        // Runs before the line is counted, so a waiter that sees the halt also sees the hook's work.
         if String::from_utf8_lossy(bytes).contains("writer actor stopped")
             && let Some(hook) = self.1.lock().unwrap().take()
         {
@@ -197,7 +196,6 @@ pub(super) fn transcript(root: &Path, name: &str) -> SourceId {
     crate::services::tui_o::shadow::binding_reader::source_id_for(&session, &path).unwrap()
 }
 
-/// Appends a `/clear` bind of one execution to the durable log, as a restarted process reads it.
 pub(super) fn bind(
     root: &Path,
     channel: u64,
@@ -628,7 +626,6 @@ async fn scenario(role: &str, wake: Wake) {
             }
         }));
     }
-    // The halt is the last instant of Missing; the returned source then boots a normal actor.
     let at_halt = Arc::new(std::sync::Mutex::new(None));
     if wake == Wake::EarlySource {
         let (store_root, kept, at_halt) =
@@ -646,7 +643,6 @@ async fn scenario(role: &str, wake: Wake) {
     if lose_source || followed_first {
         std::fs::rename(&saved, &source.path).unwrap();
     }
-    // A source bound after the store's last checkpoint is attached by the actor, not the store.
     let mut watched = source.clone();
     if wake == Wake::AbsentBoundRuntime {
         watched = transcript(root.path(), "bound.jsonl");
@@ -1337,7 +1333,6 @@ async fn scenario(role: &str, wake: Wake) {
             "unchanged observation must not boot an actor"
         );
     }
-    // That restarted actor may collect settled segments, so EarlySource compares the halt instant.
     let halted = if wake == Wake::EarlySource {
         at_halt
             .lock()

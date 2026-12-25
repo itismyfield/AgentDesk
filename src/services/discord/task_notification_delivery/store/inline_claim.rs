@@ -1,4 +1,3 @@
-//! Presentation changes re-pin only unused attempts or a newly claimed revision.
 use super::super::{TaskCardEvent, content_hash};
 use super::*;
 

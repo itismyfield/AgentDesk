@@ -647,7 +647,6 @@ async fn isolated(kind: &str) {
         .await
         .unwrap();
     assert_eq!(result, Completion::Submitted);
-    // The event listener reaches the real owner wake; only the provider handoff is a fixture.
     let (rest, _rest_guard) =
         crate::services::discord::shared_state::test_rest::recording_mock(900, channel.get()).await;
     shared

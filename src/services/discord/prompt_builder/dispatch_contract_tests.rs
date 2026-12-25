@@ -746,12 +746,6 @@ fn issue_4313_agentdesk_prompt_has_single_policy_owner() {
 
 #[test]
 fn prompt_manifest_log_records_hash_metadata_without_full_content() {
-    // The `info!("recorded prompt manifest", ...)` call logs the manifest's
-    // `turn_id`/`channel_id`/`layer_count` plus the `?layer_hashes` field whose
-    // value is the Debug render of `prompt_manifest_layer_hashes(...)`. Asserting
-    // on that pure value (instead of capturing subscriber output) is
-    // deterministic — a global tracing callsite-interest race in the 3k-test
-    // binary otherwise leaves a captured buffer empty under parallel execution.
     let _runtime = runtime_with_tool_output_template();
     let built = build_prompt_with_optional_manifest_for();
 
@@ -763,7 +757,6 @@ fn prompt_manifest_log_records_hash_metadata_without_full_content() {
         .expect("context_compression manifest layer");
     let full_content = compression_layer.full_content.as_deref().unwrap();
 
-    // Exactly the metadata logged at info level — no full_content field exists.
     let layer_hashes = format!("{:?}", prompt_manifest_layer_hashes(&manifest));
     assert_eq!(manifest.layers.len(), 5);
     assert_eq!(manifest.layer_count, 4);
@@ -790,7 +783,6 @@ fn prompt_manifest_log_records_hash_metadata_without_full_content() {
         assert!(layer_hashes.contains(layer.layer_name.as_str()));
         assert!(layer_hashes.contains(layer.content_sha256.as_str()));
     }
-    // The logged hash list must never carry the body or any sensitive fragment.
     assert!(!layer_hashes.contains("full_content"));
     assert!(!layer_hashes.contains(full_content));
 }
@@ -881,8 +873,6 @@ fn build_codex_memento_prompt_for_issue_4309() -> BuiltSystemPrompt {
 fn review_lite_prompt_keeps_review_contract_while_trimming_full_sections() {
     use super::super::settings::RoleBinding;
 
-    // Keep this Full-only section-size contract independent from the ambient
-    // file-backed shared prompt; profile routing has its own fixture matrix.
     let _runtime = runtime_with_prompt_templates();
     let binding = RoleBinding {
         role_id: "project-agentdesk".to_string(),
@@ -973,12 +963,6 @@ fn fresh_codex_turn_receives_provider_portable_memento_contract() {
 #[test]
 fn review_lite_and_lite_prompts_omit_tool_feedback_contract() {
     let _runtime = runtime_with_prompt_templates();
-    // #4306: the tool_feedback contract lives inside the Full-only Proactive
-    // Memory Guidance block. ReviewLite/Lite must show zero output change — the
-    // whole block (and thus the contract) stays absent even with the memento
-    // backend selected and the MCP available. #5168: the compact
-    // recall-ownership override that used to survive on these profiles is gone
-    // with path A, so these profiles now carry no memory block at all.
     let settings = ResolvedMemorySettings {
         backend: MemoryBackendKind::Memento,
         ..ResolvedMemorySettings::default()
@@ -1536,7 +1520,7 @@ fn foreign_workspace_full_prompt_omits_repo_relative_doc_paths() {
     let prompt = build_system_prompt(
         "ctx",
         &[],
-        "/nonexistent-foreign-workspace-4314", // no docs/*.md rooted here
+        "/nonexistent-foreign-workspace-4314",
         ChannelId::new(1),
         "tok",
         Some(&binding),

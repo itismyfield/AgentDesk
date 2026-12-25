@@ -1,4 +1,3 @@
-//! The Unbound read a supervisor tick makes, counted under its own PG census path.
 use super::*;
 use tracing::Instrument as _;
 
@@ -8,7 +7,6 @@ pub async fn read(
     channel: ChannelId,
     watch: Arc<Mutex<Watch>>,
 ) -> (Observed, Stamp) {
-    // Invalidate before the first core, DB or tmux await; old workers cannot install afterwards.
     let (generation, revision) = {
         let mut guard = lock(&watch);
         guard.key = None;

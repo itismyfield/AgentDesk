@@ -1,5 +1,3 @@
-//! Explicit Discord conversions keep SDK impl candidates and persisted IDs unchanged.
-
 use std::num::NonZeroU64;
 
 use poise::serenity_prelude::{ChannelId, MessageId};

@@ -86,7 +86,6 @@ fn strip_subtext(content: &str) -> String {
     let mut code_fence = None;
     let mut lines = Vec::new();
     for line in content.lines() {
-        // Subtext inside a fenced code block is literal message content.
         if code_fence.is_none() && line.starts_with("-# ") {
             continue;
         }
@@ -124,7 +123,6 @@ fn truncate_reply_content(content: &str, max_len: usize) -> String {
             text.push_str(&closing);
             return text;
         }
-        // Reserve the closing line inside the content budget, then rescan the shorter text.
         text = trim(&text, max_len.saturating_sub(closing.len()));
     }
 }

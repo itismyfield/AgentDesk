@@ -13,11 +13,6 @@ const LEDGER_RETENTION_MS: u64 = 48 * 60 * 60 * 1000;
 
 const ALIAS_CAP: usize = 64;
 
-/// The set of settled inbound `user_msg_id`s for `(provider, channel_id)`. Empty
-/// when the ledger is absent/malformed (conservative — an unreadable ledger
-/// suppresses NOTHING, so a real message is never wrongly treated as settled).
-/// Production scans read through `catch_up::settled_ledger_consult`, which
-/// needs the same read for the restart arm; this is the plain set for tests.
 #[cfg(any(test, feature = "test-support"))]
 pub fn settled_user_msg_ids(provider: &ProviderKind, channel_id: u64) -> HashSet<u64> {
     read_ledger(provider, channel_id)
@@ -63,13 +58,11 @@ enum PublishError {
     ParentSyncFailed(String),
 }
 
-/// The ledger write a log line reports, with the id that names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LedgerOperation {
     MergedAlias { primary: u64 },
 }
 
-/// Logs what a publication left behind: failures as warnings, an unflushed one at debug.
 fn log_publish_outcome(
     outcome: Result<Publication, PublishError>,
     provider: &ProviderKind,
@@ -154,7 +147,6 @@ fn mutate_at_with_sync(
     let data = serde_json::to_string_pretty(&ledger)
         .map_err(|e| PublishError::WriteFailed(e.to_string()))?;
     runtime_store::atomic_write(path, &data).map_err(PublishError::WriteFailed)?;
-    // The rename is already visible; a parent-sync failure must never retry the write.
     sync(path).map_err(|error| PublishError::ParentSyncFailed(error.to_string()))?;
     Ok(Publication::Published(if flushes {
         ParentSync::Flushed

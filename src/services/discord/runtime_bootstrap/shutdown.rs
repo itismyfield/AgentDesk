@@ -1,7 +1,6 @@
 use super::*;
 use crate::services::tui_o::ownership::GatewayTransition;
 
-/// Spawned once per slot-holding runtime; tmux/TUI sessions survive.
 pub(super) fn run_bot_spawn_sigterm_handler(
     shared: &Arc<SharedData>,
     provider_for_shutdown: ProviderKind,
@@ -21,8 +20,6 @@ pub(super) fn run_bot_spawn_sigterm_handler(
 
             persist_sigterm_state(&shared_for_signal, &provider_for_shutdown, before_final).await;
 
-            // Wait for all providers to finish saving before exiting.
-            // CAS guard: skip if this provider already decremented via deferred restart path.
             if shared_for_signal
                 .restart
                 .shutdown_counted
@@ -52,9 +49,7 @@ pub(super) fn run_bot_spawn_sigterm_handler(
 #[cfg(unix)]
 type Boundary = Box<dyn FnOnce() + Send>;
 
-/// Where the handler's signal comes from; a test source never installs the process-wide handler.
 enum SigtermSource {
-    /// Registered when the handler is spawned, so it is armed once spawning returns.
     #[cfg(unix)]
     Os(Option<tokio::signal::unix::Signal>),
     #[cfg(not(unix))]
@@ -88,11 +83,9 @@ impl SigtermSource {
         Self::Os
     }
 
-    /// Resolves with the persistence boundaries once the signal arrives; `None` means never.
     #[cfg(unix)]
     async fn wait(self) -> Option<Boundary> {
         match self {
-            // A peer handler may have taken the signal while this runtime was still booting.
             Self::Os(sigterm) => {
                 let mut sigterm = sigterm?;
                 let mut mark = super::boot_sigterm::watch();
@@ -186,8 +179,6 @@ async fn finish_gateway_backend<E, F>(
             );
         }
     }
-    // The backend is gone: close O admission, even against a late re-acquisition, before the
-    // lease task is aborted and drops the lease.
     if let Some(task) = &gateway_lease_task {
         let _ = task.gate.apply_gateway(GatewayTransition::Close(task.run));
     }
@@ -199,8 +190,6 @@ async fn finish_gateway_backend<E, F>(
     }
 }
 
-/// Run the gateway backend and clear its waiter intent before diagnostics or
-/// lease release so peers stop handing back to a stopped backend.
 pub(super) async fn run_bot_run_gateway_backend(
     mut client: serenity::Client,
     provider_for_error: &ProviderKind,
@@ -289,7 +278,6 @@ mod gateway_waiter_tests {
         }
     }
 
-    /// Records the ownership its lease task saw when the abort dropped it.
     fn gateway_task(
         gate: Arc<crate::services::tui_o::ownership::OwnershipGate>,
         join: tokio::task::JoinHandle<()>,
@@ -345,7 +333,6 @@ mod gateway_waiter_tests {
         assert_eq!(*seen.lock().unwrap(), Some(GatewayOwnership::Lost));
     }
 
-    /// Guards that a re-acquisition landing while backend-exit diagnostics run keeps O closed.
     #[tokio::test]
     async fn a_lease_reacquired_during_the_exit_diagnostic_keeps_o_admission_closed() {
         let provider = ProviderKind::Unsupported("o-late-reacquire".into());

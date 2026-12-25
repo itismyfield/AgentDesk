@@ -1,4 +1,3 @@
-//! One mailbox/token admission boundary shared by chat, headless and routine turns.
 use super::input_owner::ingress::Arrival;
 use super::*;
 #[cfg(any(test, feature = "test-support"))]
@@ -27,9 +26,6 @@ pub async fn mailbox_try_start_turn_kinded_with_feedback(
     .started
 }
 
-/// #5937 — the Discord text-intake claim. Unlike recovery, reaper and healing
-/// claims, this one is inbound traffic, so it waits behind anything already
-/// queued for the channel instead of taking an idle slot ahead of it.
 pub async fn mailbox_try_start_turn_behind_queue(
     shared: &SharedData,
     channel_id: ChannelId,
@@ -56,11 +52,9 @@ pub async fn mailbox_try_start_turn_behind_queue(
     .started
 }
 
-/// The mailbox claim an admitted turn issues.
 #[derive(Clone)]
 enum AdmissionClaim {
     Kinded(ActiveTurnKind, TurnAdmissionOrder),
-    /// The owner's claimed front, which only that exact front passes.
     Owner(crate::services::turn_orchestrator::OwnerFront),
 }
 
@@ -180,8 +174,6 @@ pub async fn mailbox_recovery_kickoff(
 #[path = "turn_admission_tests.rs"]
 mod tests;
 
-/// `observed` is the claim observation of the snapshot that
-/// classified `intervention` (catch-up); `None` for live intake.
 pub async fn mailbox_enqueue_observed_intervention(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

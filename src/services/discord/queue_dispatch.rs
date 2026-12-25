@@ -41,20 +41,12 @@ pub(super) fn log_kickoff_rejected_restore(provider: &ProviderKind, channel_id: 
     );
 }
 
-/// Outcome of `mailbox_enqueue_intervention`: exposes both the enqueue
-/// success and whether the incoming intervention was merged into the previous
-/// queue entry, so callers can pick a different reaction emoji for merged
-/// vs standalone queue entries (#1190 follow-up).
 #[derive(Clone, Debug, Default)]
 pub struct MailboxEnqueueOutcome {
     pub enqueued: bool,
     pub merged: bool,
-    /// #2728: present iff `enqueued == false`. Identifies which guard
-    /// (source-id dedup / last-item dedup / actor unreachable) produced the
-    /// refusal so callers can surface it in producer-exit diagnostics.
     pub refusal_reason: Option<crate::services::turn_orchestrator::EnqueueRefusalReason>,
     pub persistence_error: Option<String>,
-    /// The V2 owner holds the original and its ticket unconfirmed; `persistence_error` names it.
     pub owner_pending: bool,
 }
 
@@ -62,7 +54,6 @@ pub struct MailboxEnqueueOutcome {
 pub enum AutomaticQueueProgression {
     Empty,
     BlockedByCappedRetries,
-    /// A retry record that cannot be read: its input is neither run nor passed over.
     BlockedByUnreadableRetryState,
     Eligible(MessageId),
 }
@@ -127,7 +118,6 @@ pub fn only_parked_inputs(
             == AutomaticQueueProgression::BlockedByCappedRetries
 }
 
-/// Whether a just-taken input stopped being runnable between selection and take.
 pub(super) fn intervention_became_capped(
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -239,7 +229,6 @@ pub async fn mailbox_take_next_automatic_intervention(
     {
         return MailboxTakeNextSoftOutcome::default();
     }
-    // A turn-mode direct turn holds no token; a busy or unreadable transcript keeps the queue whole.
     if crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()) {
         use super::turn_presence::activity::{Activity, activity_now};
         let observed = activity_now(shared, provider, channel_id).await;

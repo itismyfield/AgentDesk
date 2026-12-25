@@ -1,5 +1,3 @@
-//! The common TUI input owner as callers outside the actor see it; test-only until its ingress is
-//! wired. Each later slice adds its own `mod` line here and nothing else.
 pub mod admission;
 pub mod claude_handoff;
 pub mod closed;

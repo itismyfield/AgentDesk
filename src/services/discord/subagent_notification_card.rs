@@ -1,5 +1,3 @@
-//! Shared renderer/sanitizer for Codex `<subagent_notification>` envelopes.
-
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 

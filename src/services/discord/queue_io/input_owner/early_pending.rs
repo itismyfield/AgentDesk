@@ -40,7 +40,6 @@ pub(super) async fn note(
     ))
     .await;
     if noted {
-        // The exit could have happened while the reaction request was in flight.
         clear_left(
             shared,
             channel,
@@ -52,7 +51,6 @@ pub(super) async fn note(
     }
 }
 
-/// Settles the head on every handoff return, including early returns before provider dispatch.
 pub async fn after_handoff<E>(
     runtime: Option<Arc<SharedData>>,
     channel: u64,
@@ -128,7 +126,6 @@ pub async fn sweep_boot(shared: &SharedData, channel: ChannelId) {
     clear_left(shared, channel, told, true, "retained_notice_told").await;
 }
 
-/// A committed queue exit can leave only the persisted early reaction to recover.
 pub async fn sweep_boot_outside_recovery(shared: &SharedData, recovering: &HashSet<ChannelId>) {
     for target in shared
         .turn_view_reconciler

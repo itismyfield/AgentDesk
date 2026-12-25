@@ -102,10 +102,6 @@ async fn can_route_unbound_direct_session(
         return true;
     }
 
-    // Use the `_force` variant: standard `auto_restore_session_*` early-returns
-    // for unbound channels, but here we have already classified this as the
-    // legitimate agentless-direct case and want disk/DB restoration to run so
-    // the in-memory session is recreated after a dcserver restart.
     auto_restore_session_force(&data.shared, channel_id, ctx).await;
     if effective_channel_id != channel_id {
         auto_restore_session_force(&data.shared, effective_channel_id, ctx).await;
@@ -328,7 +324,6 @@ pub(in crate::services::discord) async fn handle_event(
                 );
                 return Ok(());
             }
-            // A redelivered message an injection already took stops before anything acts on it.
             let parent = (effective_channel_id != channel_id).then_some(effective_channel_id);
             let source = Span::start(message, "source_proof");
             let taken =
@@ -411,7 +406,6 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
-            // Auth check (allowed bots bypass auth)
             let is_allowed_bot = is_allowed_bot_sender;
             let auth = Span::start(message, "auth");
             let authorized =
@@ -522,8 +516,6 @@ pub(in crate::services::discord) async fn handle_event(
                 }
             }
 
-            // A local permit is the only path that may bootstrap session state,
-            // download bytes, or write upload history.
             let upload_records = if let Some(permit) = attachment_local_permit.as_ref() {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
@@ -571,12 +563,8 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
-            // Agent text commands and removed-name answers, read after the leading bot mention;
-            // the strip's regex is compiled once, keeping this hot path cheap.
             let cmd_text = strip_leading_bot_mention(text);
             if super::super::catch_up::handled_command::is_text_command(&cmd_text) {
-                // Recorded before the handler, so even a silent or failing command is
-                // settled by catch-up instead of replaying as a provider prompt.
                 super::super::catch_up::consumed_commands::record(
                     &data.provider,
                     channel_id,
@@ -594,7 +582,6 @@ pub(in crate::services::discord) async fn handle_event(
                 }
             }
 
-            // Auto-restore session (for threads, fall back to parent channel's session)
             let restore = Span::start(message, "restore");
             super::intake_dispatch::restore_thread_session(&deps, ctx, channel_id, effective_channel_id).await;
 
@@ -640,7 +627,6 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
-            // Queue messages while AI is in progress (executed as next turn after current finishes)
             let direct = adoption == Ok(true)
                 && crate::services::tui_o::cutover::owns_output(channel_id.get());
             if !direct && mailbox_has_active_turn(&data.shared,channel_id).await {
@@ -717,8 +703,6 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
-            // Drain mode: when restart is pending, queue new messages instead of
-            // starting new turns. This ensures only existing turns drain to completion.
             if data
                 .shared
                 .restart
@@ -763,7 +747,6 @@ pub(in crate::services::discord) async fn handle_event(
                 );
 
                 if is_shutting_down && commit.checkpoint_advanced() {
-                    // Persist checkpoint to disk immediately during shutdown
                     bot_runtime::persist_last_message_checkpoints(&data.shared, &data.provider);
                 }
                 return Ok(());
@@ -780,7 +763,6 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
-            // Regular text → Claude AI
             let ts = chrono::Local::now().format("%H:%M:%S");
             let preview = truncate_str(text, 60);
             tracing::info!("  [{ts}] ◀ [{user_name}] {preview}");
@@ -789,8 +771,6 @@ pub(in crate::services::discord) async fn handle_event(
             }
             let trace = crate::logging::intake_timing::begin(new_message.id.get(), event_started);
 
-            // Checkpoint: message about to be processed as a turn
-            // (#2044 F12 — monotonic).
             let checkpoint = || {
                 super::super::advance_last_message_checkpoint(
                     &data.shared,
@@ -799,12 +779,9 @@ pub(in crate::services::discord) async fn handle_event(
                     new_message.id,
                 );
             };
-            // A replay-deferred direct dispatch checkpoints only once its custody is settled.
             let settle_checkpoint = attachment_local_permit.is_none()
                 && (data.shared.pg_pool.is_some()
                     || super::live_checkpoint_waits(&data.provider, channel_id));
-            // The O-only adapter classifies once before this checkpoint, so a ready→Hold race
-            // cannot move it before a failed custody commit. Other admissions keep their policy.
             let o_selected = gate::o_destination(channel_id);
             let settle_checkpoint = settle_checkpoint || owner_custody;
             if !settle_checkpoint && (!o_selected || attachment_local_permit.is_some()) {

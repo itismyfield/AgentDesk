@@ -1,22 +1,17 @@
-//! A thread turn about to cold-resume a Claude session no hook verified starts fresh instead.
-
 use super::super::super::SharedData;
 use crate::services::discord::previous_provider_session::{self, Selection};
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
-/// The session strategy code of a turn that replaced its unverified stored session.
 pub(in crate::services::discord) const REASON: &str = "thread_unverified_provider_session";
 
-/// The session a turn selected, as its caller holds it.
 pub(in crate::services::discord) struct Selected<'a> {
     pub session_id: &'a mut Option<String>,
     pub memento_context_loaded: &'a mut bool,
     pub reason: &'a mut &'static str,
 }
 
-/// The turn's pane name and session key, as its caller resolved them.
 pub(in crate::services::discord) type Target<'a> = (Option<&'a str>, Option<&'a str>);
 
 #[cfg(unix)]
@@ -42,8 +37,6 @@ async fn replaces(_: &SharedData, _: &ProviderKind, _: u64, _: Target<'_>, _: &s
     false
 }
 
-/// Drops the selected session before the prompt is built, so the turn carries the thread's recent
-/// messages and launches without a resume; the channel is told once per replaced session.
 pub(in crate::services::discord) async fn apply(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -71,7 +64,6 @@ pub(in crate::services::discord) async fn apply(
     shared.archive_replaced_session(provider, channel_id, (Some(&replaced), None), None);
     *selected.memento_context_loaded = false;
     *selected.reason = REASON;
-    // The notice module exists where the judgment can be true.
     #[cfg(unix)]
     crate::services::claude::fresh_notice::announce_unverified(
         shared.pg_pool.as_ref(),

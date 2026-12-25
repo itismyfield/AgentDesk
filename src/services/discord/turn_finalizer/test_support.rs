@@ -1,5 +1,3 @@
-/// Runs `f` on a private runtime root, holding the shared env lock until it ends. Callers run on a
-/// `current_thread` runtime, so the guard held across the await never changes threads.
 pub async fn with_isolated_runtime_root<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut,

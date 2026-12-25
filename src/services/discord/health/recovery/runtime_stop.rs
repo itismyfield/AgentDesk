@@ -1,5 +1,3 @@
-//! Judged runtime turn stopping and provider interruption policy.
-
 use super::*;
 
 use crate::services::discord::mailbox_probe::wait_for_turn_end;
@@ -19,7 +17,6 @@ pub(super) async fn stop_judged_channel_runtime(
     reason: &str,
     cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
 ) -> RuntimeTurnStopResult {
-    // A turn that could not be read is kept as a refused host's is.
     let Ok(stop) = stop else {
         return host_guard_preserved(shared, channel_id).await;
     };
@@ -56,13 +53,9 @@ pub(super) async fn stop_judged_channel_runtime(
                     true => InflightDisposition::NotNeeded,
                 },
                 termination_recorded,
-                // The turn ended on its own: the mailbox anchor is gone by the
-                // canonical exit, which is the only path that never needed a
-                // zombie release in the first place.
                 mailbox_foreground_free: snapshot.cancel_token.is_none(),
             };
         }
-        // Only a legacy stop's turn is finished and cleared by the fallback.
         if !outcome.may_clear_inflight() {
             return host_guard_preserved(&shared, channel_id).await;
         }
@@ -92,12 +85,6 @@ pub(super) async fn stop_judged_channel_runtime(
     let queue_depth = shared.mailbox(channel_id).snapshot().await.queue_depth();
     discord::mailbox_clear_recovery_marker(&shared, channel_id).await;
 
-    // #5176 — the runtime fallback is exactly where the zombie survived. It
-    // stamps the turn `cancelled` and returns, and when no turn-bridge loop
-    // exists to run the canonical exit the mailbox keeps its foreground anchor,
-    // so the channel stays permanently locked while the response reports a
-    // successful cancel. Ask the single release authority whether the anchor may
-    // go, and report what actually happened rather than what was attempted.
     let release = discord::zombie_foreground_release::release_zombie_foreground_turn(
         &shared,
         &provider,
@@ -111,7 +98,6 @@ pub(super) async fn stop_judged_channel_runtime(
     }
     let after = shared.mailbox(channel_id).snapshot().await;
     let mailbox_foreground_free = after.cancel_token.is_none();
-    // A release is measured after it, by the same waiting depth as every other stop path.
     let queue_depth = if release.released {
         after.queue_depth()
     } else {

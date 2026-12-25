@@ -1,6 +1,3 @@
-//! The restart pass over this node's Herdr rows. Every pane reading goes through the session host's
-//! recover port on one server; nothing here writes a pane.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, atomic::Ordering};
 
@@ -32,7 +29,6 @@ use crate::services::session_host::{
 };
 use crate::services::tui_prompt_dedupe::{admitted_herdr_source_at, herdr_listing};
 
-/// Captures the exact registered reader before its blocking observation moves to another thread.
 pub struct RootReplacedProbe {
     row: HostedObservation,
     reader: SocketHerdrReader,
@@ -62,7 +58,6 @@ impl RootReplacedProbe {
         let candidate = RootReplacedCandidate::from_refusal(&self.row, &attach)
             .ok_or_else(|| format!("pane does not prove RootReplaced: {attach:?}"))?;
         if let HostedRecord::Known(record) = &self.row.record {
-            // Reuse the restart refusal's nonce-guarded admission revocation.
             crate::services::tui_prompt_dedupe::withhold_herdr_execution(
                 &record.owner.logical_key,
                 Some(&record.execution_nonce),
@@ -72,19 +67,15 @@ impl RootReplacedProbe {
     }
 }
 
-/// One row's result in the restart pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reconnect {
     Published,
     AwaitingOwnClear,
-    /// Refused on what was read; tried again only for a new execution.
     Refused,
     OutsideScope,
-    /// Refused for now; read again on the next pass.
     Withheld,
     SourceUnproven,
     Unknown,
-    /// Left to its next turn; nothing is launched or attached here.
     Pending,
     RootReplaced,
     Retired,
@@ -116,7 +107,6 @@ fn route_unknown(channel: u64) -> bool {
     matches!(thread_host::parent_policy(channel), PolicyHost::Unknown(_))
 }
 
-/// One sessions row: whether a Codex pass read it, the execution it read and its result.
 #[derive(Clone)]
 struct RowResult {
     read_by_codex: bool,
@@ -127,8 +117,6 @@ struct RowResult {
 
 type Results = BTreeMap<i64, RowResult>;
 
-/// The latest pass: its result per sessions row with the execution it read, and the input holds
-/// it counted.
 #[derive(Default)]
 struct Pass {
     quiet: BTreeMap<bool, QuietPass>,
@@ -182,14 +170,10 @@ impl ReconnectFixture {
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static DEFAULT_FIXTURE: PassStore = PassStore::default();
-    /// Passes on this thread that got past the endpoint switch.
     pub static PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// Restart attaches this thread's passes ran.
     pub static ATTACHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Whether a Codex pass reads `row`; every other row, an unreadable one included, is the
-/// Claude pass's.
 fn codex_row(row: &HostedRecord) -> bool {
     matches!(row, HostedRecord::Known(record) if record.owner.provider == "codex")
 }
@@ -203,8 +187,6 @@ fn owns_restart_row(shared: &SharedData, record: &HostedExecution) -> bool {
             .is_some_and(|root| root.to_string_lossy() == owner.runtime_root)
 }
 
-/// After a restart, reconnects this node's Bound Herdr rows of `provider`'s pass; a settled one is
-/// not read again. Without a local endpoint, or in the Codex pass off Herdr, it reads nothing.
 pub fn reconnect_restarted_herdr_with_shared(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
@@ -237,10 +219,8 @@ fn reconnect_pass(
     }
     #[cfg(any(test, feature = "test-support"))]
     PASSES.with(|passes| passes.set(passes.get() + 1));
-    // Counted here, off the async runtime, so a health request reads no hold files.
     let holds = crate::services::claude::herdr_turn::input_holds().map(|holds| holds.len());
     with_pass(store, |pass| pass.holds = Some(holds));
-    // A hold left by the previous process may wait with no input to run its pass.
     crate::services::claude::herdr_turn::warn_long_in_flight_holds();
     let (Some(pool), Some(node), Ok(runtime)) = (
         shared.pg_pool.as_ref(),
@@ -292,7 +272,6 @@ fn reconnect_pass(
         }
     };
     let settled = resolve_unplaced_rows(&runtime, shared, pool, &node, codex);
-    // Pruning drops old Bound observations once their rows are Retired.
     let incomplete: BTreeSet<_> = rows
         .iter()
         .filter(|row| root_replaced::incomplete_for(row))
@@ -425,14 +404,12 @@ fn reconnect_pass(
         if settled {
             pass.quiet.insert(codex, quiet);
         }
-        // The other pass's rows keep their results; a row gone from the listing is dropped.
         let listed = |id: &i64| rows.iter().any(|row| row.session_id() == *id);
         pass.results
             .retain(|id, result| result.read_by_codex != codex && listed(id));
         pass.results.extend(after);
     });
     for (channel, (provider, shared)) in completed {
-        // The retired recovery ends a front's wait held on it, so the kickoff starts that front.
         if provider == shared.provider {
             let mailbox = shared.mailbox(crate::services::discord::ChannelId::new(channel));
             let released = mailbox.v2_request(|slot| match slot.as_mut() {
@@ -452,8 +429,6 @@ fn reconnect_pass(
     }
 }
 
-/// Resolves this bot's Pending rows of the pass's provider whose launch recorded no pane, each
-/// nonce once in a while; it never launches. A busy channel waits for a later pass.
 fn resolve_unplaced_rows(
     runtime: &Handle,
     shared: &std::sync::Arc<crate::services::discord::SharedData>,
@@ -518,7 +493,6 @@ fn resolve_unplaced_rows(
     !rows.iter().any(|row| codex_row(&row.record) == codex)
 }
 
-/// Whether `nonce` was not tried in the last half minute; trying it now records the time.
 fn unplaced_due(nonce: &str) -> bool {
     static TRIED: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
@@ -539,7 +513,6 @@ fn unplaced_due(nonce: &str) -> bool {
 
 const UNPLACED_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// A Pending execution is left to its next turn: nothing is launched or attached for it here.
 pub fn reconnect_unless_pending(
     runtime: &Handle,
     pool: &PgPool,
@@ -940,7 +913,6 @@ pub async fn first_input_hold(
     }
 }
 
-/// The latest pass's counts: rows read, then published, refused or withheld, unknown and pending.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct ReconnectCounts {
     pub channels: usize,
@@ -950,11 +922,8 @@ pub struct ReconnectCounts {
     pub pending: usize,
 }
 
-/// The input holds the latest pass counted, `None` before any pass.
 type HeldInputs = Option<Result<usize, String>>;
 
-/// A node with a local endpoint: the latest pass's counts and held inputs, without file reads.
-/// `None` without one.
 pub fn local_reconnect_health() -> Option<(ReconnectCounts, HeldInputs)> {
     if registry::local_hosts(true).is_empty() {
         return None;

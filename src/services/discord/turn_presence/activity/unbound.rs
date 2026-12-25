@@ -1,4 +1,3 @@
-//! Read-only Unbound evidence; no result here grants a start capability.
 use std::collections::BTreeMap;
 
 use crate::config::{Config, session_hosts::ChannelEndpoint};
@@ -38,7 +37,6 @@ pub struct Candidates {
     pub current: Option<String>,
     pub names: Vec<Candidate>,
     pub conflict: bool,
-    /// Every tmux name this channel's binding log ever named, earlier bindings included.
     pub bound_history: Vec<String>,
 }
 
@@ -251,7 +249,6 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
         }
         return match reads.exact {
             HostedLookup::Missing if clean => Scope::HerdrFirstCreate,
-            // A disconnected pre-hosting row never held an execution; the first turn installs one.
             HostedLookup::Found(found) if clean && found.legacy_disconnected() => {
                 Scope::HerdrFirstCreate
             }
@@ -277,7 +274,6 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
     hold("host_unconfigured")
 }
 
-/// Whether `owner` names this channel's session `name` on this node, under a runtime root.
 fn local_owner(
     owner: &HostedOwner,
     provider: &ProviderKind,
@@ -294,8 +290,6 @@ fn local_owner(
         && !owner.runtime_root.trim().is_empty()
 }
 
-/// Whether `found` is a self-consistent record in `state`, owned by `owner` at `endpoint`, or a
-/// retired one that never had a pane or evidence.
 fn herdr_record_at(
     found: &HostedObservation,
     state: HostedState,
@@ -310,7 +304,6 @@ fn herdr_record_at(
         && record.owner == *owner
         && match (&record.location, &record.expected) {
             (Some(at), _) => at.is_at(endpoint),
-            // A create proven unsent retires its execution before any pane existed.
             (None, None) => state == HostedState::Retired,
             (None, Some(_)) => false,
         }
@@ -408,7 +401,6 @@ pub fn decide_unbound(
     }
 }
 
-// Keep the existing read-only resolver adapter and its witnesses in one module.
 fn observed_row(lookup: &HostedLookup) -> HostWitness {
     session_record_witness(lookup)
 }

@@ -1,6 +1,3 @@
-//! Serenity-addressed outbound request envelope and its conversion into the
-//! `domain::outbound` key values; Serenity ids stop at this adapter.
-
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 use super::policy::DiscordOutboundPolicy;
@@ -10,7 +7,6 @@ pub(crate) use crate::domain::outbound::key::{OutboundDedupKey, OutboundDelivery
 use crate::domain::outbound::key::{OutboundOperationKey, OutboundTargetKey};
 use crate::services::discord::id_bridge::conversation_from_discord;
 
-/// Operation requested by an outbound message envelope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutboundOperation {
     Send,
@@ -28,7 +24,6 @@ impl From<OutboundOperation> for OutboundOperationKey {
     }
 }
 
-// Explicit functions: the ID types live in the runtime crate and the Serenity IDs are foreign to both.
 pub(crate) fn outbound_channel_id(id: ChannelId) -> OutboundChannelId {
     OutboundChannelId::new(conversation_from_discord(id).get())
 }
@@ -76,7 +71,6 @@ impl OutboundReferenceContext {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiscordOutboundMessage {
     pub(crate) idempotency: OutboundDeliveryId,
-    /// Raw message body; length policy is applied by the deliver impl.
     pub(crate) content: String,
     pub(crate) target: ChannelId,
     pub(crate) operation: OutboundOperation,
@@ -87,8 +81,6 @@ pub struct DiscordOutboundMessage {
 }
 
 impl DiscordOutboundMessage {
-    /// Convenience constructor — keeps callsites short while preserving the
-    /// "all fields required" invariant.
     pub fn new(
         correlation_id: impl Into<String>,
         semantic_event_id: impl Into<String>,
@@ -128,7 +120,6 @@ impl DiscordOutboundMessage {
         self
     }
 
-    /// Structured dedup key derived from idempotency + target + operation.
     pub(crate) fn dedup_key(&self) -> OutboundDedupKey {
         self.idempotency.key_for(
             OutboundTargetKey::channel(self.target.get()),

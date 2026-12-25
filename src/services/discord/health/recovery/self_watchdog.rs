@@ -1,5 +1,3 @@
-//! Process watchdog on an OS thread, independent of the runtime it watches.
-
 use std::time::{Duration, Instant};
 
 mod driver;
@@ -51,7 +49,6 @@ fn spawn_watchdog_thread(
     std::thread::Builder::new()
         .name("health-watchdog".into())
         .spawn(move || {
-            // Keep the startup grace and initial check interval outside the blackout window.
             std::thread::sleep(STARTUP_GRACE + CHECK_INTERVAL);
             let loopback = crate::config::loopback();
             let addr = format!("{loopback}:{port}");

@@ -1,34 +1,19 @@
-//! Bot-level settings persisted to disk and the per-user records kept alongside them.
-
 use super::{ChannelId, DEFAULT_ALLOWED_TOOLS, Instant, ProviderKind, UserId};
 
-/// Bot-level settings persisted to disk
 #[derive(Clone)]
 pub struct DiscordBotSettings {
-    /// Optional agent identity (e.g. "codex", "spark") for same-provider isolation.
     pub agent: Option<String>,
     pub provider: ProviderKind,
     pub allowed_tools: Vec<String>,
-    /// Explicit Discord channel allowlist for this bot token.
-    /// Empty means "no channel restriction".
     pub allowed_channel_ids: Vec<u64>,
-    /// Channels that require an explicit bot mention before intake proceeds.
     pub require_mention_channel_ids: Vec<u64>,
-    /// channel_id (string) → persisted model override
     pub channel_model_overrides: std::collections::HashMap<String, String>,
-    /// channel_id (string) → native fast mode enabled
     pub channel_fast_modes: std::collections::HashMap<String, bool>,
-    /// channel_id (string) → pending native fast mode reset on the next turn
     pub channel_fast_mode_reset_pending: std::collections::HashSet<String>,
-    /// channel_id (string) → pending same-session relaunch of the channel's local Claude TUI
     pub channel_relaunch_pending: std::collections::HashSet<String>,
-    /// channel_id (string) → effort level a local Claude TUI launches with
     pub channel_effort_levels: std::collections::HashMap<String, String>,
-    /// Discord user ID of the registered owner (must be configured explicitly)
     pub owner_user_id: Option<u64>,
-    /// Additional authorized user IDs (bot settings `allowed_user_ids`)
     pub allowed_user_ids: Vec<u64>,
-    /// When true, any Discord user may talk to this bot in allowed channels.
     pub allow_all_users: bool,
     pub allowed_bot_ids: Vec<u64>,
 }

@@ -1,5 +1,3 @@
-//! A headless start's host judgement; a prepared Herdr delivery enters owner custody before a
-//! later host refusal.
 #[cfg(unix)]
 use super::*;
 #[cfg(unix)]

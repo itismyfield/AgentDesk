@@ -15,14 +15,6 @@ use crate::services::provider::ProviderKind;
 
 pub(crate) use adk_engine::services::discord::health::{health_port, state};
 
-// #3038 Phase A: `health.rs` is the module root — the `HealthRegistry` core
-// (provider/bot-HTTP registration, token rotation, channel-aware runtime
-// lookup). The former 2.9k-line monolith body lives in the submodules below
-// as verbatim function moves:
-//   * `runtime_resolve` — bot-HTTP resolution + direct channel runtime resolver pair
-//   * `headless_turn` — headless agent-turn reserve/start API
-//   * `outbound::{send_target,send_gate,manual_delivery,send_api}` — manual
-//     send-to-agent/outbound dispatch, re-exported here for compatibility
 pub(in crate::services::discord) mod boot_hold;
 mod channel_clear;
 mod consumer_ports;
@@ -46,16 +38,14 @@ mod snapshot;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod thread_turn;
-pub(crate) mod waiting_inputs;
-// #5188 (R5/R6): a delivery binding pointed at a transcript Claude abandoned.
 mod transcript_binding_stall;
+pub(crate) mod waiting_inputs;
 pub(crate) use thread_turn::ThreadTurnRuntime;
 mod relay_snapshot;
 pub(in crate::services) mod turn_deliver;
 mod unbound_owners;
 pub(in crate::services::discord) use super::shared_state::health_ports::UnboundRuntimeSnapshot;
 
-// Keep the reservation type re-exported for the reserve/start API surface.
 #[cfg(all(test, unix))]
 pub(crate) use super::turn_presence::activity::tests::settled_reason;
 mod presence_unknown;
@@ -74,21 +64,6 @@ pub(crate) use headless_turn::HttpStart;
 pub use headless_turn::start_headless_agent_turn;
 pub use mailbox::purge_idle_channel_mailbox_registry_entry;
 pub(crate) use presence_unknown::attach_turn_presence_unknown;
-#[cfg(all(test, unix))]
-pub(crate) use transcript_binding_stall::o_verdict_for_tests;
-#[cfg(all(test, unix))]
-pub(crate) use turn_deliver::inject_tests::{
-    BusyChannel, HerdrReadyChannel, claim_kinded, end_turn, hold_busy_channel, inject_hook,
-    queue_texts, register_inject_runtime, register_inject_runtime_for_provider,
-    start_without_gateway,
-};
-pub use turn_deliver::{HumanInputRequest, deliver_human_input};
-pub(crate) use turn_deliver::{deliver_with_reply, preflight_human_input};
-#[cfg(test)]
-pub(crate) use turn_deliver::{register_bot_auth_for_tests, set_human_input_auth_for_tests};
-// #5147: re-exported as a module (not as loose constants) so a consumer reads
-// `self_watchdog::TCP_TIMEOUT` — a name that says which timeout — rather than a
-// bare `TCP_TIMEOUT` at the health root.
 #[cfg(test)]
 pub(crate) use recovery::TOKEN_SUPERSEDED_PATH;
 #[allow(unused_imports)]
@@ -108,6 +83,18 @@ pub(crate) use recovery::{
 pub(crate) use recovery::{judge_provider_channel_stop, stop_judged_provider_channel};
 #[cfg(test)]
 pub(crate) use runtime_resolve::owner_runtime_for_tests;
+#[cfg(all(test, unix))]
+pub(crate) use transcript_binding_stall::o_verdict_for_tests;
+#[cfg(all(test, unix))]
+pub(crate) use turn_deliver::inject_tests::{
+    BusyChannel, HerdrReadyChannel, claim_kinded, end_turn, hold_busy_channel, inject_hook,
+    queue_texts, register_inject_runtime, register_inject_runtime_for_provider,
+    start_without_gateway,
+};
+pub use turn_deliver::{HumanInputRequest, deliver_human_input};
+pub(crate) use turn_deliver::{deliver_with_reply, preflight_human_input};
+#[cfg(test)]
+pub(crate) use turn_deliver::{register_bot_auth_for_tests, set_human_input_auth_for_tests};
 mod routine_delivery;
 pub(crate) mod routine_ports;
 pub use runtime_resolve::resolve_bot_http;
@@ -119,7 +106,6 @@ pub use snapshot::{
     build_public_health_snapshot,
 };
 
-/// Per-provider snapshot for the health response.
 #[derive(Clone)]
 pub(super) struct ProviderEntry {
     pub(super) name: String,
@@ -141,45 +127,9 @@ impl ProviderRuntimeRole {
     }
 }
 
-/// Boot-relative age at which a provider's unfinished reconcile stops being
-/// reported as in-progress and is promoted to a named stalled diagnosis (#5449).
-/// The promotion does not release the deploy block — it only bounds how long the
-/// block stays anonymous.
-///
-/// Also reused as the startup-doctor rearm window
-/// (`STARTUP_DOCTOR_REARM_WINDOW`). #5071 S0 r2 F4: that sharing is NOT an
-/// exclusivity proof, and an earlier version of this doc claimed one. The two
-/// clocks have different origins — this age runs from the provider's
-/// `RestartLifecycle::recovery_started_at`, stamped when its `SharedData` is
-/// built and therefore already ticking before it registers, while the rearm
-/// window runs from the barrier's release — so a provider whose reconcile is
-/// already old can register into a still-open rearm window and be reported as
-/// stalled while that window runs.
-///
-/// The rearm does NOT keep every boot from pairing a `reconcile_stalled`
-/// reason with a stale no-provider skip (#5071 S0 r3/r4 review):
-///   • the rearm poll replaces the skip when a poll observes a registration
-///     while the window is still open — `startup_doctor_rearm_due` checks
-///     expiry before the generation, so a registration that no poll observes
-///     before expiry (including one landing inside the final poll interval)
-///     is given up;
-///   • if none ever registers, `provider_probe` has no registered provider to
-///     attribute a `provider:<name>:reconcile_stalled` reason to — an empty
-///     registry reports `no_providers_registered` instead;
-///   • once the window is given up the stale skip persists for the rest of
-///     the boot beside that provider's reasons; deploys are then guarded in
-///     `_defaults.sh` by `_health_json_names_a_provider_runtime`, which
-///     refuses the no-provider rescue when the health body names a provider
-///     runtime, and by the `reconcile_stalled` deny, which rejects such a
-///     body independently of any skip.
 pub(in crate::services::discord) const RECONCILE_STALL_AFTER: std::time::Duration =
     std::time::Duration::from_secs(180);
 
-/// Whether this boot's startup doctor found an empty provider registry when the
-/// reconcile barrier released. Single writer: the startup-doctor skip branch.
-/// Read by the reconcile-stall WARN, which cannot reach the registry from a
-/// per-provider probe, so that a stalled reconcile which also lost its startup
-/// diagnostic is distinguishable from one that did not (#5449).
 static STARTUP_DOCTOR_SAW_EMPTY_REGISTRY: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -191,20 +141,11 @@ pub(in crate::services::discord) fn startup_doctor_saw_empty_registry() -> bool 
     STARTUP_DOCTOR_SAW_EMPTY_REGISTRY.load(Ordering::Acquire)
 }
 
-/// Registry that providers register with so the unified axum API can query all of them.
-/// Also holds Discord HTTP clients for agent-to-agent message routing.
 pub struct HealthRegistry {
     providers: Arc<tokio::sync::Mutex<Vec<ProviderEntry>>>,
-    /// Monotonic count of accepted provider registrations. `providers` has no
-    /// notify/watch channel and every one of its observers is a pull-mode
-    /// reader, so the startup doctor polls this counter to notice a
-    /// registration that landed after it had already decided there was nothing
-    /// to diagnose (#5449). Duplicate-ignored registrations do not advance it.
     registrations: AtomicU64,
     started_at: Instant,
-    /// Discord HTTP clients keyed by provider name (for sending messages via correct bot)
     discord_http: tokio::sync::Mutex<Vec<(String, Arc<serenity::Http>)>>,
-    /// HTTP clients and identity caches keyed by stable utility-bot role.
     utility_bots: [UtilityBotRuntime; UtilityBotRole::ALL.len()],
     reply_bots: std::sync::OnceLock<std::collections::BTreeMap<String, Arc<UtilityBotClient>>>,
 }
@@ -274,7 +215,6 @@ impl UtilityBotRuntime {
     }
 }
 
-/// Result of resolving one utility bot's Discord user id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UtilityBotUserIdResolution {
     Resolved(u64),
@@ -298,7 +238,6 @@ fn agy_gateway_restarting(shared: &SharedData) -> bool {
 
 impl HealthRegistry {
     pub fn new() -> Self {
-        // A live registry implies the observer hook, so every registry install path publishes.
         super::tui_prompt_relay::install_observer_publication();
         Self {
             providers: Arc::default(),
@@ -314,7 +253,6 @@ impl HealthRegistry {
         &self.utility_bots[role as usize]
     }
 
-    /// Snapshot one utility-bot HTTP client by semantic role.
     pub(crate) async fn utility_bot_http_clone(
         &self,
         role: UtilityBotRole,
@@ -322,7 +260,6 @@ impl HealthRegistry {
         self.utility_bot(role).client().http.clone()
     }
 
-    /// Test-only: installs a utility-bot client pointed at a mock Discord.
     #[cfg(test)]
     pub(crate) async fn set_utility_bot_http_for_tests(
         &self,
@@ -332,15 +269,11 @@ impl HealthRegistry {
         *self.utility_bot(role).client() = UtilityBotClient::with_http(http);
     }
 
-    /// Test-only: resolves a utility bot to `id` for its current token without a Discord lookup.
     #[cfg(test)]
     pub(crate) async fn set_utility_bot_user_id_for_tests(&self, role: UtilityBotRole, id: u64) {
         self.utility_bot(role).client().user_id.set(id).unwrap();
     }
 
-    /// Snapshot the announce-role HTTP client. This role is where `Manage
-    /// Messages` permissions are concentrated, so pin/unpin lifecycle code
-    /// prefers it over per-provider HTTP clients.
     pub(crate) async fn command_http_clone(&self) -> Option<Arc<serenity::Http>> {
         self.utility_bot_http_clone(UtilityBotRole::Command).await
     }
@@ -403,23 +336,9 @@ impl HealthRegistry {
             );
         }
         providers.push(ProviderEntry { name, shared, role });
-        // Bumped under the `providers` lock and after the push, so a reader that
-        // observes a new generation and then takes the lock sees the entry.
         self.registrations.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// Owned view of the registered providers, with the mutex RELEASED before
-    /// the caller probes them (#5736).
-    ///
-    /// The health builds walk every mailbox of every provider with file IO and a
-    /// tmux probe per channel. Doing that under `providers` serialized the poll
-    /// against every path that takes the same lock — registration, the recovery
-    /// sweeps, and the runtime resolvers — so one slow probe delayed real
-    /// recovery work rather than just the response. Cloning is an `Arc` bump and
-    /// a `String` per provider; the registry list is a handful of entries.
-    ///
-    /// The cost is that a provider registered or removed mid-build is not
-    /// observed by that build; a health snapshot is a sample, not a transaction.
     pub(super) async fn provider_entries_snapshot(&self) -> Vec<ProviderEntry> {
         self.providers.lock().await.clone()
     }
@@ -428,9 +347,6 @@ impl HealthRegistry {
         self.providers.lock().await.len()
     }
 
-    /// Snapshot of the accepted-registration counter. Lock-free on purpose: the
-    /// startup-doctor rearm poll must not contend with a provider that is trying
-    /// to register (#5449).
     pub(super) fn registration_generation(&self) -> u64 {
         self.registrations.load(Ordering::Acquire)
     }
@@ -488,16 +404,6 @@ impl HealthRegistry {
             .collect()
     }
 
-    /// Every runtime registered under `provider`'s name.
-    ///
-    /// `shared_for_provider` returns only the first-registered runtime,
-    /// which is correct for channel-scoped lookups (paired with
-    /// `shared_for_provider_on_channel`) but wrong for provider-global
-    /// sweeps like the stall watchdog: in a multi-bot deployment the
-    /// later-registered runtime's channels would never be visited, so its
-    /// stalled turns would never be force-cleaned (turn looks cut off,
-    /// progress stops updating). Callers that must touch every runtime use
-    /// this and then resolve the owning runtime per channel.
     pub(in crate::services::discord) async fn all_shared_for_provider(
         &self,
         provider: &ProviderKind,
@@ -533,7 +439,6 @@ impl HealthRegistry {
         }
     }
 
-    /// Bot token hashes of the runtimes registered under `provider`, sorted and deduplicated.
     pub(crate) async fn registered_token_hashes(&self, provider: &ProviderKind) -> Vec<String> {
         let mut hashes: Vec<String> = self
             .providers
@@ -552,7 +457,6 @@ impl HealthRegistry {
         self.discord_http.lock().await.push((provider, http));
     }
 
-    /// Call once at startup before the axum server begins accepting requests.
     pub async fn init_bot_tokens(&self) {
         let mut clients = HashMap::new();
         for runtime in &self.utility_bots {

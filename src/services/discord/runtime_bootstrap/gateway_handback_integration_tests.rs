@@ -33,7 +33,6 @@ impl Fixture {
         Self::build(tempfile::tempdir().unwrap(), None).await
     }
 
-    /// Joins a database another process created; the root sits under `parent` so it can read it.
     async fn attach(parent: &std::path::Path, database: String) -> Self {
         Self::build(tempfile::tempdir_in(parent).unwrap(), Some(database)).await
     }
@@ -313,7 +312,6 @@ async fn empty_handbacks_survive_restart_then_suppression_keeps_serving_and_self
         let (before_unlock, after_unlock) = fixture.unlock_observation().await;
         running.ended().await;
         drop(running);
-        // The exiting process disposes its self-fence request before launchd relaunches it.
         let root = crate::config::runtime_root().expect("fixture runtime root");
         let nonce = super::gateway_lease_recovery::restart_file_nonce(&root, "restart_pending")
             .expect("self-fence publishes a restart request");
@@ -464,7 +462,6 @@ async fn backend_exit_removes_home_waiter_until_live_home_takes_handback_pg() {
     fixture.close().await;
 }
 
-/// A cancelled drain must leave the serving gateway holding its lease.
 #[tokio::test]
 async fn cancelled_deferred_restart_keeps_the_serving_holders_lease_pg() {
     let fixture = Fixture::new().await;
@@ -472,7 +469,6 @@ async fn cancelled_deferred_restart_keeps_the_serving_holders_lease_pg() {
     let backup = fixture.backup().await;
     mock::observe_keepalives(&fixture, 1).await;
     let pid = mock::observe_deferred_restart(&fixture, &backup).await;
-    // The restart request is cancelled: the runtime stays up and must keep serving.
     backup.shared.restart.legacy_deferred_rollback();
     assert!(
         !backup.backend.is_finished(),
@@ -529,7 +525,6 @@ impl Fixture {
         crate::config_live_reload::install(config);
     }
 
-    /// Persists a timed handback hold ending `secs` from now and returns the written bytes.
     fn hold_handbacks_for(&self, secs: u64) -> Vec<u8> {
         let until = chrono::Utc::now().timestamp() as u64 + secs;
         self.hold_handbacks_until(until)
@@ -560,8 +555,6 @@ async fn cancelled_deferred_restart_produces_zero_empty_handbacks_pg() {
     assert!(fixture.publish_waiter().await);
     assert!(super::deferred_restart::begin_deferred_restart(&shared).is_some());
     super::deferred_restart::rollback_deferred_restart(&shared);
-    // Keep the original backend's guard alive across a real lease transfer.
-    // It no longer contends, so a backup must not yield to its old advertisement.
     acquired.lease.unlock().await.unwrap();
     fixture.publish_waiter().await;
     fixture.save_config(|_| {});
@@ -709,7 +702,6 @@ async fn handback_health(registry: &health::HealthRegistry) -> Vec<String> {
 
 #[tokio::test]
 async fn handback_health_restores_legacy_manual_state_and_clears_after_observed_deletion_pg() {
-    // Process-wide writer alarms from other tests must not mask the provider's status transition.
     if std::env::var_os("AGENTDESK_HANDBACK_HEALTH_CHILD").is_none() {
         let name = concat!(
             "services::discord::runtime_bootstrap::gateway_handback_integration_tests::",
@@ -748,7 +740,6 @@ async fn handback_health_restores_legacy_manual_state_and_clears_after_observed_
         .path()
         .join("gateway_handback_breaker/claude-7465737467617465.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    // This is the persisted schema before health observations were introduced.
     let legacy =
         r#"{"pending":null,"empty":[1,2,3,4],"activations":[4],"suppress_until":0,"manual":true}"#;
     std::fs::write(&path, legacy).unwrap();
@@ -884,7 +875,6 @@ async fn preferred_node_takes_the_lease_once_a_silent_holder_session_expires_pg(
         config.cluster.instance_id = Some("home".into());
         config.cluster.gateway_lease_idle_expiry_secs = 2;
     });
-    // An earlier process's lease whose client went silent: held, never kept alive.
     let silent = try_acquire_discord_gateway_lease(&fixture.pool, TOKEN, &ProviderKind::Claude)
         .await
         .unwrap()
@@ -1086,12 +1076,9 @@ async fn gateway_snapshot_first_lease_uses_prepared_boot_config_pg() {
 
 const RESTART_PROOF_DATABASE_ENV: &str = "AGENTDESK_RESTART_PROOF_CHILD_DATABASE";
 const RESTART_PROOF_ROOT_ENV: &str = "AGENTDESK_RESTART_PROOF_CHILD_ROOT";
-/// Set: codex is a non-preferred node in its preferred-gateway yield wait instead.
 const RESTART_PROOF_YIELD_ENV: &str = "AGENTDESK_RESTART_PROOF_CHILD_YIELD";
 const RESTART_PROOF_NONCE: &str = "20261107T022859-restart-proof-request";
 
-/// Runs `restart_proof_child` in its own process (it ends with the final provider's `exit(0)`)
-/// while the codex lease is held elsewhere, and returns the codex proof body it left.
 async fn restart_proof_from_child(yielding: bool) -> String {
     let fixture = Fixture::new().await;
     let holder = try_acquire_discord_gateway_lease(&fixture.pool, TOKEN, &ProviderKind::Codex)
@@ -1152,8 +1139,6 @@ async fn a_restart_requested_during_the_preferred_wait_is_persisted_within_30s_p
     );
 }
 
-/// A cluster deploy's request reaches a peer in its 90s yield wait right after the peer
-/// restarted itself; the deploy clears an unacknowledged request after 20s.
 #[tokio::test]
 async fn a_restart_requested_during_the_non_preferred_yield_wait_is_persisted_within_20s_pg() {
     let body = restart_proof_from_child(true).await;
@@ -1172,7 +1157,6 @@ async fn restart_proof_child() {
     let proof_root = std::path::PathBuf::from(std::env::var(RESTART_PROOF_ROOT_ENV).unwrap());
     let fixture = Fixture::attach(&proof_root, database).await;
     if yielding {
-        // The fixture is the non-preferred "backup"; production yields for 90s.
         fixture.save_config(|config| config.cluster.gateway_yield_grace_secs = 90);
         sqlx::query("UPDATE worker_nodes SET status='online',capabilities=$1,last_heartbeat_at=NOW() WHERE instance_id='home'")
             .bind(json!({"discord_gateway":{"waiting_providers":["codex"]}}))
@@ -1192,7 +1176,6 @@ async fn restart_proof_child() {
         shutdown_remaining.clone(),
     );
     let registry = Arc::new(health::HealthRegistry::new());
-    // The gateway provider settled long ago: its real poller is the first, non-final consumer.
     registry
         .register("claude".to_string(), claude.clone())
         .await;
@@ -1240,7 +1223,6 @@ async fn restart_proof_child() {
         .await
         .expect("the preferred waiter is published before its first attempt");
     }
-    // The wait is already running: this request arrives late.
     tokio::time::sleep(Duration::from_secs(1)).await;
     let root = crate::config::runtime_root().expect("fixture runtime root");
     std::fs::write(
@@ -1251,7 +1233,6 @@ async fn restart_proof_child() {
     let deadline = Duration::from_secs(if yielding { 20 } else { 30 });
     let issued = Instant::now();
     while issued.elapsed() < deadline {
-        // The final provider's exit(0) ends this process before the deadline.
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!(
@@ -1277,7 +1258,6 @@ async fn held_gateway_yields_on_the_first_keepalive_after_the_timed_hold_ends_pg
         !fixture.handback_breaker_path().try_exists().unwrap(),
         "the backup must acquire the lease before the hold is written"
     );
-    // Open the hold through the breaker's production settlement path.
     for _ in 0..config.max_empty {
         assert!(breaker.record_yield());
         breaker.observe(Ok(true));
@@ -1393,7 +1373,6 @@ async fn operator_release_reports_a_failed_unlock_and_still_fences_pg() {
     let mut running = fixture.backup().await;
     fixture.hold_handbacks_for(600);
     fixture.advertise(true).await;
-    // Right after a keepalive, so the next tick cannot see the dead session before the release does.
     let (pid, _) = mock::observe_keepalives(&fixture, 1).await;
     sqlx::query("SELECT pg_terminate_backend($1)")
         .bind(pid)

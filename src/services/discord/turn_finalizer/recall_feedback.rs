@@ -243,8 +243,6 @@ fn find_latest_prior_unmatched_recall(
 fn canonical_memento_tool_kind(name: &str) -> Option<MementoToolKind> {
     let normalized = name.trim().to_ascii_lowercase();
     match normalized.as_str() {
-        // Memento MCP exposes recall via the `context` tool, while older
-        // transcript fixtures still use `recall`.
         "context" | "recall" => return Some(MementoToolKind::Recall),
         "tool_feedback" => return Some(MementoToolKind::ToolFeedback),
         _ => {}

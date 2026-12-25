@@ -1,5 +1,3 @@
-//! A removed input's receipt is owed in the commit that removes it and stays owed until the
-//! database holds it, across every write boundary and a restart; each removing entry settles it.
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
 use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
@@ -39,7 +37,6 @@ async fn queued(handle: &ChannelMailboxHandle) -> usize {
     read.await.unwrap().as_array().map_or(0, Vec::len)
 }
 
-/// Each receipt row for `channel`: message, outcome, started, finished, confirmed.
 type Receipt = (
     String,
     Option<String>,
@@ -56,7 +53,6 @@ async fn receipts(pool: &sqlx::PgPool, channel: u64) -> Vec<Receipt> {
     rows.await.unwrap()
 }
 
-/// The receipt each owed drop stands for, at its own removal instant.
 fn expected(channel: u64, owed: &[OwedDrop], outcome: &str) -> Vec<Receipt> {
     let mut rows: Vec<Receipt> = (owed.iter())
         .map(|o| {
@@ -90,8 +86,6 @@ fn terminal(result: Option<InputResult>) -> (String, String, i64) {
     (receipt.turn_id, receipt.terminal_outcome, at)
 }
 
-/// Owed is read without removing it, only receipts the database holds are acked, and a write
-/// that fails at any boundary leaves the drop owed for the next settle, boot recovery included.
 #[tokio::test(flavor = "current_thread")]
 async fn a_removal_stays_owed_across_every_commit_boundary_until_its_receipt_lands_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -110,7 +104,6 @@ async fn a_removal_stays_owed_across_every_commit_boundary_until_its_receipt_lan
     admit(&handle, channel, a, "G-a").await;
     admit(&handle, channel, b, "G-b").await;
 
-    // A publish refused before the rename removes nothing and owes nothing.
     let refused = {
         let _watch = Watch::new(
             &path,
@@ -128,7 +121,6 @@ async fn a_removal_stays_owed_across_every_commit_boundary_until_its_receipt_lan
         Some(InputResult::Accepted { .. })
     ));
 
-    // A committed removal whose process ends before any settle: the restart holds both.
     assert_eq!(
         handle
             .clear(persistence.clone())
@@ -152,7 +144,6 @@ async fn a_removal_stays_owed_across_every_commit_boundary_until_its_receipt_lan
         (format!("discord:{channel}:{a}"), "cancelled".into(), at_a)
     );
 
-    // The receipt write fails: nothing is acked and the lookup still answers from the owed drop.
     let closed =
         sqlx::postgres::PgPoolOptions::new().connect_lazy_with((*pool.connect_options()).clone());
     closed.close().await;
@@ -161,7 +152,6 @@ async fn a_removal_stays_owed_across_every_commit_boundary_until_its_receipt_lan
     assert!(receipts(&pool, channel).await.is_empty());
     assert_eq!(terminal(answer(&pool, channel, "G-a").await), owed_answer);
 
-    // The receipts land but the ack's publish fails: they stay, and so does the owed list.
     {
         let _watch = Watch::new(
             &path,
@@ -178,7 +168,6 @@ async fn a_removal_stays_owed_across_every_commit_boundary_until_its_receipt_lan
         expected(channel, &drops, "cancelled")
     );
 
-    // Boot recovery settles again: the same receipts, one per input, and nothing owed after.
     let now = (Utc::now().timestamp_millis(), "claude", channel);
     let recovered = super::recover_owner(
         &handle,
@@ -197,8 +186,6 @@ async fn a_removal_stays_owed_across_every_commit_boundary_until_its_receipt_lan
     db.drop().await;
 }
 
-/// The Discord cancel of one queued input and the channel clear each commit the cancelled
-/// receipts of what they removed, and leave nothing owed.
 #[tokio::test(flavor = "current_thread")]
 async fn the_cancel_and_clear_entries_settle_what_they_remove_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -258,8 +245,6 @@ async fn the_cancel_and_clear_entries_settle_what_they_remove_pg() {
     db.drop().await;
 }
 
-/// A restart whose notice post fails still settles the receipt a removal owes, then reports the
-/// notice failure; the notice stays owed for the next drain.
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_notice_post_still_settles_what_a_removal_owes_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -279,7 +264,6 @@ async fn a_failed_notice_post_still_settles_what_a_removal_owes_pg() {
     admit(&handle, channel, removed, "G-removed").await;
     let cancel = handle.cancel_queued_primary_message(MessageId::new(removed), persistence);
     assert!(cancel.await.removed.is_some());
-    // The head's attempt lapses unconfirmed, so its owner owes a notice and no receipt.
     let attempt = json!({"nonce":"lapsed","provider":"claude",
         "target":{"host":"tmux","owner":"owed-lapsed","root":"/test","execution_nonce":"e"},
         "source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}});

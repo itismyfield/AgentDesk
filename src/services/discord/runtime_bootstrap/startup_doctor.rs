@@ -19,19 +19,10 @@ pub(super) fn startup_doctor_barrier_arrive(
     }
 }
 
-/// Maximum time the startup_doctor will wait for the local HTTP server to
-/// finish binding before it begins running self-probe checks. Without this
-/// gate, every fresh boot races the doctor against axum's `bind` call and
-/// latches a permanent `unhealthy` artifact via cascading Connection-refused
-/// failures (see issue #2096).
 pub(super) const STARTUP_DOCTOR_HTTP_BIND_TIMEOUT: Duration = Duration::from_secs(30);
 const STARTUP_DOCTOR_HTTP_BIND_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const STARTUP_DOCTOR_HTTP_BIND_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// Poll the loopback HTTP server until it accepts a TCP connection or the
-/// deadline expires. We deliberately probe the raw TCP bind rather than an
-/// HTTP route so this gate is independent of which routes are mounted by the
-/// time the doctor wants to run.
 pub(super) async fn wait_for_local_http_bind(api_port: u16) {
     let start = tokio::time::Instant::now();
     let addr = format!("127.0.0.1:{api_port}");
@@ -150,26 +141,11 @@ async fn arrive_with(
         StartupDoctorBarrier::Released => {}
     }
 
-    // #5071 S0 r2 F1: read the rearm baseline BEFORE the count observation
-    // below, and never re-read it afterwards. Both the count observation and the
-    // skip write are await points, so a baseline captured after either of them
-    // can absorb the very registration the rearm exists to notice — the poll
-    // then sees `current == recorded` for the whole window, gives up, and this
-    // boot's stale no-provider skip becomes permanent even though a provider
-    // runtime is registered. Captured first, a registration landing in either
-    // gap is either already visible in the count (the diagnostic runs now) or
-    // strictly ahead of this baseline (the rearm fires).
     let baseline_generation = health_registry.registration_generation();
 
     if health_registry.registered_provider_count().await == 0 {
         health::note_startup_doctor_saw_empty_registry();
         effects.record_skip().await;
-        // #5449: on the standby path the registry is empty here by static
-        // ordering, not by race — the lease branch awaits this call and only
-        // then calls `register_standby`, so "no providers" is not yet final. The
-        // skip above stays this boot's immediate artifact because deploy
-        // readiness reads its `skipped_reason`; the rearm below replaces it with
-        // a real report if a provider runtime does register.
         return Some(spawn_startup_doctor_rearm(
             health_registry.clone(),
             effects,
@@ -200,10 +176,6 @@ async fn record_startup_diagnostic_skip() {
 }
 
 async fn run_startup_diagnostic_now(api_port: u16) {
-    // #2096: the doctor's `server` / `discord_bot` / `health_*` checks all
-    // hit the loopback HTTP server. If we run before axum binds the port we
-    // latch six cascading Connection-refused failures into the artifact and
-    // every subsequent `/api/health` call returns 503 until the next boot.
     wait_for_local_http_bind(api_port).await;
 
     let startup_doctor =
@@ -219,34 +191,16 @@ async fn run_startup_diagnostic_now(api_port: u16) {
     );
 }
 
-/// How long a boot keeps watching for a provider registration after the barrier
-/// released with an empty registry. Deliberately the same constant as the
-/// reconcile-stall promotion so both bounds are tuned in one place (#5449).
-///
-/// #5071 S0 r2 F4: that is a shared bound, NOT a claim that this window closes
-/// before health can name an unfinished reconcile as stalled. The stall age is
-/// measured from the provider's `SharedData` construction and this window from
-/// the barrier's release, so the two can interleave; see
-/// `health::RECONCILE_STALL_AFTER` for what the pairing does guarantee.
 const STARTUP_DOCTOR_REARM_WINDOW: Duration = health::RECONCILE_STALL_AFTER;
 const STARTUP_DOCTOR_REARM_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum StartupDoctorRearm {
-    /// A registration was accepted after the skip decision: run the diagnostic.
     Rearm,
-    /// Nothing new registered and the window is still open.
     Hold,
-    /// The window closed with nothing registered: the recorded skip stands.
     GiveUp,
 }
 
-/// Decide whether a barrier that already released with an empty provider
-/// registry should still run the startup diagnostic.
-///
-/// Window expiry is checked FIRST so the caller's poll loop terminates on
-/// `elapsed` alone: a generation that keeps moving cannot hold the loop open
-/// past the window. Pure so all three outcomes are testable without a runtime.
 pub(super) fn startup_doctor_rearm_due(
     recorded_generation: u64,
     current_generation: u64,
@@ -261,13 +215,6 @@ pub(super) fn startup_doctor_rearm_due(
     StartupDoctorRearm::Hold
 }
 
-/// Watch for a provider registration that lands after the barrier released with
-/// an empty registry, and upgrade the recorded skip into the diagnostic that
-/// registration deserves.
-///
-/// `recorded_generation` is supplied by the caller instead of read here: it must
-/// pre-date the empty-registry observation that decided to skip, and this
-/// function runs after both that observation and the skip write (#5071 S0 r2 F1).
 fn spawn_startup_doctor_rearm(
     health_registry: Arc<health::HealthRegistry>,
     effects: Arc<dyn StartupDoctorEffects>,
@@ -298,8 +245,6 @@ fn spawn_startup_doctor_rearm(
                     );
                     return;
                 }
-                // `Rearm` with a still-empty registry falls through and keeps
-                // waiting; the window check above bounds that wait.
                 StartupDoctorRearm::Rearm | StartupDoctorRearm::Hold => {}
             }
             tokio::time::sleep(STARTUP_DOCTOR_REARM_POLL_INTERVAL).await;
@@ -307,10 +252,6 @@ fn spawn_startup_doctor_rearm(
     })
 }
 
-/// Replace this boot's no-provider skip with a real report once a provider
-/// runtime has registered. Same loopback-bind gate and blocking hop as
-/// `run_startup_diagnostic_now`; only the writer differs, because this boot
-/// already has an artifact that the registration falsified.
 async fn upgrade_skipped_startup_diagnostic(api_port: u16) {
     wait_for_local_http_bind(api_port).await;
 
@@ -351,11 +292,6 @@ mod startup_doctor_rearm_tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// Fake effects that park inside the skip write. `record_skip` announces that
-    /// the empty-registry count has already been observed and then blocks until
-    /// the test releases it, which reproduces the exact window the standby lease
-    /// branch registers in; `run_now` / `upgrade_skip` only record that they ran,
-    /// so no artifact is written and no loopback HTTP server is needed.
     struct PausedSkipEffects {
         entered_skip: Arc<tokio::sync::Notify>,
         release_skip: Arc<tokio::sync::Notify>,
@@ -379,12 +315,6 @@ mod startup_doctor_rearm_tests {
         }
     }
 
-    // T-S0-4 (#5071 S0 r2 F1): a registration that completes AFTER the
-    // empty-registry count was observed but BEFORE the skip write returns must
-    // still rearm the doctor. The generation baseline is captured ahead of the
-    // count observation precisely so this registration stays strictly ahead of
-    // it; a baseline captured at rearm-spawn time absorbs it, holds for the whole
-    // window, and leaves the stale no-provider skip in place forever.
     #[tokio::test(start_paused = true)]
     async fn a_registration_during_the_skip_write_still_rearms_the_doctor() {
         let registry = Arc::new(health::HealthRegistry::new());
@@ -404,8 +334,6 @@ mod startup_doctor_rearm_tests {
             super::arrive_with(&state, Some(&super::ProviderKind::Claude), effects).await
         });
 
-        // The barrier has released and read the registry as empty; the skip
-        // artifact is mid-write.
         entered_skip.notified().await;
         registry
             .register_standby(
@@ -420,9 +348,6 @@ mod startup_doctor_rearm_tests {
             .await
             .expect("barrier task")
             .expect("the skip branch arms a rearm watcher");
-        // The clock is paused, so a watcher that decided to Hold burns its whole
-        // window in virtual time and returns here without upgrading — which the
-        // assertion below is what catches.
         rearm.await.expect("rearm task");
 
         assert_eq!(

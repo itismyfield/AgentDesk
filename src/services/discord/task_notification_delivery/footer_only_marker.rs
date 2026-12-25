@@ -1,5 +1,3 @@
-//! Footer-only background completion marker rendering and durable handoff.
-
 use super::{TaskCardEvent, TaskCardPayload};
 use crate::domain::outbound::alert_origin::prepend_inline_operational_alert_origin;
 use crate::services::message_outbox::{self, OutboxMessage};
@@ -37,7 +35,6 @@ impl TaskCardEvent {
         ))
     }
 
-    /// Keep the semantic key across both producers, restarts, and older TTL rows.
     pub async fn enqueue_footer_only_marker(
         &self,
         pool: Option<&sqlx::PgPool>,
@@ -64,7 +61,6 @@ impl TaskCardEvent {
         )
         .await
         .map_err(|error| error.to_string())?;
-        // Refresh unsent legacy notices without rewriting a confirmed delivery.
         sqlx::query(
             "UPDATE message_outbox SET content = $2, bot = $3 WHERE id = $1 AND status = 'pending'",
         )

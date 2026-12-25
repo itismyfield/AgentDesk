@@ -1,6 +1,3 @@
-//! The health snapshot against mailbox actors the scheduler has not reached: each such actor
-//! lives on a runtime nothing drives until the test lets it, the shape of a busy dcserver.
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -23,7 +20,6 @@ use crate::services::turn_orchestrator::native_settlement::{
 
 const BUDGET: Duration = Duration::from_secs(2);
 
-/// A runtime whose tasks run only while something drives it.
 pub(crate) fn parked_runtime() -> Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -31,19 +27,16 @@ pub(crate) fn parked_runtime() -> Runtime {
         .unwrap()
 }
 
-/// Starts a turn on `channel` whose mailbox actor lives on `parked`.
 pub(crate) fn parked_turn(parked: &Runtime, shared: &Arc<SharedData>, channel: ChannelId) {
     parked.block_on(nameless_turn(shared, channel));
 }
 
-/// Drives a parked runtime on its own thread from `after` until dropped, then drops it.
 pub(crate) struct Driver {
     stop: Option<oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<Runtime>>,
 }
 
 impl Driver {
-    /// Actors on `parked` answer from `after` until the driver is dropped.
     pub(crate) fn answer_from(parked: Runtime, after: Duration) -> Self {
         let (stop, stopped) = oneshot::channel::<()>();
         let thread = std::thread::spawn(move || {
@@ -81,7 +74,6 @@ async fn provider(registry: &HealthRegistry, name: &str) -> Arc<SharedData> {
     shared
 }
 
-/// The detail snapshot and how long it took; a snapshot still running after 6s fails the test.
 async fn detail(registry: &HealthRegistry) -> (Value, Duration) {
     let started = Instant::now();
     let snapshot = tokio::time::timeout(Duration::from_secs(6), build_health_snapshot(registry))
@@ -101,7 +93,6 @@ pub(crate) fn mailbox<'a>(
         .find(|entry| entry["provider"] == provider && entry["channel_id"] == channel.get())
 }
 
-/// `(provider, channel, read)` of every mailbox read the snapshot reports unanswered.
 pub(crate) fn read_failures(json: &Value) -> Vec<(String, u64, String)> {
     json["mailbox_observation_failures"]
         .as_array()
@@ -294,8 +285,6 @@ fn health_detail_reports_persisted_queue_holds_input() {
     });
 }
 
-/// Two stalled actors and three answering ones over two providers: the answering ones keep their
-/// entries, the stalled ones are named and never read as idle, and the build ends in time.
 #[test]
 fn health_snapshot_parallel_actors_keep_other_channels() {
     let root = crate::config::TestRuntimeRootGuard::new();
@@ -369,8 +358,6 @@ fn health_snapshot_parallel_actors_keep_other_channels() {
     });
 }
 
-/// After a barrier's release every read of the same actors answers, here and in a new registry,
-/// and each `(channel, has turn)` the test made keeps its row and its turn's token.
 async fn assert_answers_after_release(
     registry: &HealthRegistry,
     shared: &Arc<SharedData>,
@@ -429,8 +416,6 @@ fn health_snapshot_by_late_start_keeps_the_request_deadline() {
     }
 }
 
-/// Stalled or missing tracked actors keep their park sources, and the read changes no actor, park
-/// source or file.
 #[test]
 fn health_snapshot_timeout_preserves_park_and_episode() {
     let _root = crate::config::TestRuntimeRootGuard::new();

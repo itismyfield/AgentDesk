@@ -1,6 +1,3 @@
-//! Tells a Claude scheduled-task prompt from a typed one off its transcript row; the hook
-//! payload names no origin. The row lands after the hook, so the relay re-reads briefly.
-
 use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -15,18 +12,14 @@ use super::injected_prompt_policy::{
 use crate::services::tui_prompt_dedupe::ObservedTuiPrompt;
 
 const HOOK_TRANSCRIPTS_KEPT: usize = 64;
-/// Rows between a fire's `enqueue` and its `user` row include request blobs, so the tail is wide.
 const TAIL_WINDOW_BYTES: u64 = 2 * 1024 * 1024;
 const ROW_WAIT_STEP: Duration = Duration::from_millis(50);
-/// Re-reads allowed before the transcript shows whether the input was dequeued to run.
 const QUEUE_WAIT_STEPS: usize = 4;
-/// Re-reads allowed for the `user` row of an input the transcript shows was dequeued to run.
 const ROW_WAIT_STEPS: usize = 12;
 
 static HOOK_TRANSCRIPTS: LazyLock<Mutex<VecDeque<(String, PathBuf)>>> =
     LazyLock::new(Default::default);
 
-/// Remembers which transcript a Claude hook prompt will be written to.
 pub(super) fn note_hook_transcript(provider: &str, prompt_id: Option<&str>, payload: &Value) {
     let path = payload
         .get("transcript_path")
@@ -57,16 +50,12 @@ fn hook_transcript(prompt_id: &str) -> Option<PathBuf> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Origin {
-    /// The prompt's own row carries Claude's scheduled-task marks.
     Scheduled,
-    /// The prompt's own row is there and carries none.
     Typed,
-    /// The row has not landed; `dequeued`: the transcript shows the input left the queue to run.
     Unwritten { dequeued: bool },
 }
 
 impl Origin {
-    /// How many re-reads this reading is still worth.
     pub(super) fn wait_steps(self) -> usize {
         match self {
             Origin::Scheduled | Origin::Typed => 0,
@@ -76,8 +65,6 @@ impl Origin {
     }
 }
 
-/// Reads the hook prompt's origin off transcript rows. An input typed into a running turn
-/// shares that turn's prompt id, so a row counts only when it also carries this prompt's text.
 pub(super) fn origin_in_rows(rows: &str, prompt_id: &str, prompt: &str) -> Origin {
     let wanted = prompt.trim();
     let (mut enqueued, mut dequeued) = (false, false);
@@ -94,7 +81,6 @@ pub(super) fn origin_in_rows(rows: &str, prompt_id: &str, prompt: &str) -> Origi
                 let ours = row["content"].as_str().map(str::trim) == Some(wanted);
                 match row["operation"].as_str() {
                     Some("enqueue") if ours => enqueued = true,
-                    // Absorbed into the running turn: it never runs as a prompt of its own.
                     Some("remove") if ours => enqueued = false,
                     Some("dequeue") => dequeued |= enqueued,
                     _ => {}
@@ -142,7 +128,6 @@ fn read_tail(path: &Path) -> Option<String> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8_lossy(&bytes);
-    // A window that opens mid-row drops that row's remainder.
     let rows = match (start, text.find('\n')) {
         (0, _) => &text[..],
         (_, Some(first_break)) => &text[first_break + 1..],
@@ -151,8 +136,6 @@ fn read_tail(path: &Path) -> Option<String> {
     Some(rows.to_string())
 }
 
-/// Whether `prompt` is a scheduled-task fire, re-reading the transcript while its row may
-/// still land.
 pub(super) async fn is_scheduled_fire(prompt: &ObservedTuiPrompt) -> bool {
     if prompt.provider != "claude" {
         return false;
@@ -165,7 +148,6 @@ pub(super) async fn is_scheduled_fire(prompt: &ObservedTuiPrompt) -> bool {
     };
     let mut step = 0;
     loop {
-        // A transcript that is not there yet is one whose first row has not been flushed.
         let origin = read_tail(&path)
             .map(|rows| origin_in_rows(&rows, prompt_id, &prompt.prompt))
             .unwrap_or(Origin::Unwritten { dequeued: false });
@@ -177,7 +159,6 @@ pub(super) async fn is_scheduled_fire(prompt: &ObservedTuiPrompt) -> bool {
     }
 }
 
-/// The notice for a direct prompt, headed `⏰ scheduled prompt` when it is a scheduled fire.
 pub(super) async fn direct_prompt_notice(prompt: &ObservedTuiPrompt) -> String {
     let class =
         classify_injected_prompt_with_origin(&prompt.prompt, is_scheduled_fire(prompt).await);

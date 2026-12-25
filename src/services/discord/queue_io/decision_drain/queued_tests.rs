@@ -1,4 +1,3 @@
-//! How a journaled non-owner start ends, and its settlement at the queue's turn boundary.
 use super::*;
 use crate::db::decisions::EventKind;
 use crate::db::decisions::test_support::{insert_event, row};
@@ -25,8 +24,6 @@ async fn receipt(pool: &PgPool, event: Uuid, outcome: TerminalOutcome) {
         .unwrap();
 }
 
-/// A start that proved nothing was written waits again under the same event, a cleared one
-/// fails, an unproven failure closes unknown, and a started one waits for its turn's receipt.
 #[tokio::test(flavor = "current_thread")]
 async fn decision_queue_start_ends_by_what_it_proved_pg() {
     let db = TestPostgresDb::create().await;
@@ -44,7 +41,6 @@ async fn decision_queue_start_ends_by_what_it_proved_pg() {
         let read = row(&pool, event).await;
         assert_eq!((read.0.as_str(), read.4.as_deref()), (state, detail));
     }
-    // At the queue's next turn boundary only a completed receipt delivers a started event.
     let completed = insert_event(&pool, approved, "text", "may_have_sent").await;
     let incomplete = insert_event(&pool, approved, "text", "may_have_sent").await;
     let running = insert_event(&pool, approved, "text", "may_have_sent").await;

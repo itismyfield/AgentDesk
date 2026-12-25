@@ -125,7 +125,6 @@ async fn s1_codex_boundary_proof_crosses_actual_worker_install_and_resume() {
         let _turn = rig.bind_transcript(&ProviderKind::Codex, &path).await;
         let reason = settled_reason(&shared, &ProviderKind::Codex, channel).await;
         assert_ne!(reason, "closed");
-        // Installation retains A's opener, including one preceding a typed error poll.
         write(&path, &[blocked.clone(), codex_event(end_kind, Some("A"))]);
         for _ in 0..8 {
             let _ = settled_reason(&shared, &ProviderKind::Codex, channel).await;

@@ -1,4 +1,3 @@
-//! Unknown hot replacements open only with content continuity and a durable output anchor.
 #[cfg(test)]
 #[path = "claude_idle_o_host_fixture_tests.rs"]
 pub(crate) mod fixture;

@@ -1,5 +1,3 @@
-//! PostgreSQL-backed task-card state and lease authority (#4055).
-
 mod card_claim;
 mod inline_claim;
 pub(super) mod monitor;

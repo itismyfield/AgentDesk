@@ -1,36 +1,13 @@
-//! #3813 Phase 1a — intake-side latency spans (observation-only).
-//!
-//! This module is PURELY OBSERVATIONAL (design §Phase 1a invariants):
-//!   * durations use monotonic `Instant` only — never wall-clock `SystemTime`,
-//!     so measurements are immune to NTP steps / clock skew;
-//!   * no `await`, no lock, no allocation on the capture path (`mark_*` is a
-//!     single `Instant::now()` store) — measuring must never itself add latency;
-//!   * it never reads or influences turn / relay control flow — it only records
-//!     timestamps and, once per turn, emits one structured `[latency]` log line
-//!     plus one observability event;
-//!   * missing marks (early return / cancel / error before a milestone) render
-//!     as `-`, so a partial span stays legible.
-
 use std::time::Instant;
 
-/// Monotonic intake latency waypoints for a single turn.
-///
-/// `accepted_at` is captured at construction (the mailbox claim); the remaining
-/// marks are filled in as the intake path reaches each milestone. Every field
-/// is `Copy`, so the whole struct threads through the intake function by value
-/// with zero heap cost.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct IntakeLatencySpans {
-    /// Turn claimed (this message won the mailbox claim). Always present.
     accepted_at: Instant,
-    /// Prompt prep complete (paired with the existing `[prompt-prep]` point).
     prep_done_at: Option<Instant>,
     input_written_at: Option<Instant>,
 }
 
 impl IntakeLatencySpans {
-    /// Capture the turn-claimed anchor. Call once, right after the mailbox
-    /// claim is confirmed (`started == true`).
     #[must_use]
     pub(super) fn turn_claimed() -> Self {
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Claim);
@@ -41,7 +18,6 @@ impl IntakeLatencySpans {
         }
     }
 
-    /// Mark prompt-prep completion (the existing `:1859` measurement point).
     pub(super) fn mark_prep_done(&mut self) {
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Prep);
         self.prep_done_at = Some(Instant::now());
@@ -57,7 +33,6 @@ impl IntakeLatencySpans {
             .map(|end| end.saturating_duration_since(self.accepted_at).as_millis())
     }
 
-    /// Segment: prep → input (ms). Needs both marks.
     fn prep_to_input_ms(&self) -> Option<u128> {
         match (self.prep_done_at, self.input_written_at) {
             (Some(start), Some(end)) => Some(end.saturating_duration_since(start).as_millis()),
@@ -65,19 +40,11 @@ impl IntakeLatencySpans {
         }
     }
 
-    /// Total: accept → input (ms). `None` until the input mark.
     fn accept_to_input_ms(&self) -> Option<u128> {
         self.input_written_at
             .map(|end| end.saturating_duration_since(self.accepted_at).as_millis())
     }
 
-    /// Emit the single structured `[latency]` line + one observability event.
-    ///
-    /// Observation-only: pure formatting + one `tracing::info!` + one
-    /// non-blocking observability push (same family the intake path already
-    /// calls). No `await`, no lock. `outcome` distinguishes a completed handoff
-    /// (`"submitted"`) from a pre-submission defer (`"deferred_busy"`) so a
-    /// partial span is never confused with a full one.
     pub(super) fn log(&self, channel_id: u64, provider_label: &str, outcome: &str) {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
@@ -98,8 +65,6 @@ impl IntakeLatencySpans {
     }
 }
 
-/// Truncate a `u128` millisecond count into the `u64` observability schema,
-/// saturating on the (practically impossible) overflow rather than wrapping.
 fn saturating_u64(value: u128) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }

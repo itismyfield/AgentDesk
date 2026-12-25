@@ -3,7 +3,6 @@ use std::sync::Arc;
 use super::super::drive::{Drive, Front, arm_deadline};
 const CAUSE: &str = "busy_readiness_unproven";
 
-/// Records the owner's deadline for `front`, kept if one is set, and arms the drive's timer.
 pub async fn hold(drive: Arc<Drive>, front: &Front) {
     let (front, now) = (
         front.clone(),
@@ -21,11 +20,9 @@ pub async fn hold(drive: Arc<Drive>, front: &Front) {
     }
 }
 
-/// Why the owner holds the front: the pane is not proven gone, so its identity is read again.
 #[cfg(unix)]
 const IDENTITY_CAUSE: &str = "busy_identity_unproven";
 
-/// Holds `front` while its pane identity is read again, under the same deadline as above.
 #[cfg(unix)]
 pub async fn hold_identity(drive: Arc<Drive>, front: &Front) {
     let (front, now) = (

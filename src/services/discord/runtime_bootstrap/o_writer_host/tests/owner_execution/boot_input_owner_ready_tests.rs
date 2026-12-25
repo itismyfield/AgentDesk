@@ -1,4 +1,3 @@
-//! Ready routes an installed owner's wake independently of the legacy busy injection gate.
 use super::*;
 use crate::services::discord::queue_io::{self, cancel_backstop_test_support as wakes};
 
@@ -40,7 +39,6 @@ async fn writer_boot_ready_wakes_busy_v2_owner_with_legacy_queue_gate_closed_pg(
             assert!(!active.active_turn_kind.is_background(),
                 "a real foreground turn must keep the generic idle route closed");
 
-            // Record ready levels at the existing owner-wake seam; no pump/native effect is run.
             let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
             let read = readiness.clone();
             assert!(wakes::set_owner_wake_for_tests(channel, Some(Arc::new(move || {
@@ -50,7 +48,6 @@ async fn writer_boot_ready_wakes_busy_v2_owner_with_legacy_queue_gate_closed_pg(
 
             queue_io::input_owner::ingress::ADOPTS.scope(true, f.live(ProviderKind::Claude))
                 .await.unwrap();
-            // Consume the eager Accepted wake before allowing the writer to become ready.
             assert_eq!(tokio::time::timeout(cap, events.recv()).await.unwrap(), Some(false),
                 "the eager ingress wake is observed but cannot count as the ready wake");
             while let Ok(ready) = events.try_recv() {
@@ -64,7 +61,6 @@ async fn writer_boot_ready_wakes_busy_v2_owner_with_legacy_queue_gate_closed_pg(
             assert_eq!(f.effects.load(Ordering::SeqCst), 0);
             assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
 
-            // Keep the foreground turn active: readiness alone must now route an owner wake.
             f.release.add_permits(1);
             assert_eq!(tokio::time::timeout(cap, events.recv()).await
                 .expect("ready must wake the installed busy owner without the legacy gate"),

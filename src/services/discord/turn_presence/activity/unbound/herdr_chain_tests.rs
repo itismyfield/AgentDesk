@@ -1,6 +1,3 @@
-//! A restarted Herdr channel through the restart pass rehydration runs: only the pass's own
-//! reconnect of the Bound pane admits the run whose transcript then lets the queue gate drain.
-
 use super::*;
 use crate::services::discord::recovery_engine::herdr_reader::{
     ReconnectCounts, reconnect_counts, reconnect_restarted_herdr_with_shared,
@@ -12,8 +9,6 @@ use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
 
 const NONCE: &str = "0123456789abcdef0123456789abcdef";
 
-/// The restart pass rehydration runs for Claude, on a fresh thread with no earlier pass, carrying
-/// this node's hosts, the binding log root and the rig as the channel's configured endpoint.
 async fn restart_pass(rig: &Rig, herdr: HerdrRig) -> ReconnectCounts {
     let id = rig.channel.get();
     let shared = rig.shared.clone();
@@ -38,8 +33,6 @@ async fn restart_pass(rig: &Rig, herdr: HerdrRig) -> ReconnectCounts {
     joined.await.unwrap().unwrap()
 }
 
-/// A restarted channel: Bound row, live pane, logged source and queued head, but no watcher, core
-/// session or admission; runs the pass when `reconnect`, then settles presence and the queue gate.
 async fn restarted(
     id: u64,
     reconnect: bool,
@@ -85,7 +78,6 @@ async fn restarted(
         writeln!(file, r#"{{"type":"system","subtype":"turn_duration"}}"#).unwrap();
     }
     log_turn_source(&provider, id, &name, NONCE, &path);
-    // The launch's host marker, which a restart leaves on disk.
     let marker = session_host::session_temp_path(&name, "host_kind");
     std::fs::write(marker, session_host::HostKind::Herdr.as_str()).unwrap();
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
@@ -105,8 +97,6 @@ async fn restarted(
     (counts, reason, taken)
 }
 
-// After a restart only the pass's own reconnect admits the Bound run: the same channel without
-// it stays held, and an open turn stays held after it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_restarted_herdr_channel_drains_its_queue_only_after_the_restart_pass_reconnects_it_pg() {
     let published = ReconnectCounts {
