@@ -119,15 +119,15 @@ pub(super) async fn record_metadata(
     let duration = closed_at.and_then(|at| turns::completed_duration_ms(&turn.started_at, at));
     let turn_id = turns::discord_turn_id(turn.channel_id, turn.user_msg_id);
     let pool = shared.pg_pool.as_ref();
-    let role = if friction.is_some() {
+    let role = if friction.is_some() || turn.agent_id.is_none() {
         Some(turn_role(pool, channel, name, key).await)
     } else {
         None
     };
-    let mut agent = turn.agent_id.clone();
-    if !native && agent.is_none() {
-        agent = role.as_ref().and_then(|role| role.agent_id.clone());
-    }
+    let mut agent = turn
+        .agent_id
+        .clone()
+        .or_else(|| role.as_ref().and_then(|role| role.agent_id.clone()));
     if let Some(pool) = pool {
         let mut thread = turn.thread_id;
         if !native && thread.is_none() {

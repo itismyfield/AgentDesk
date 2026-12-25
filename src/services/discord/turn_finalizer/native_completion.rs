@@ -559,12 +559,10 @@ impl CompletionPayload {
             if transcript.digest()? != digest {
                 return Err("native completion transcript changed".into());
             }
-            if transcript.source_digest != source_digest {
+            if source_digest.is_some() && transcript.source_digest != source_digest {
                 transcript.source_digest = None;
                 transcript.closed_at = None;
-                if source_digest.is_some() {
-                    transcript.usage = TurnTokenUsage::default();
-                }
+                transcript.usage = TurnTokenUsage::default();
             }
             Ok(transcript)
         })

@@ -2188,13 +2188,14 @@ async fn records_owned_metadata_once_after_restart(cases: &[(u64, ProviderKind, 
         let mut run = b2b_context(channel, channel + 1);
         run.session_key = Some(key.clone());
         run.provider = provider.clone();
-        run.agent_id = crate::db::turns::agent_at_start(
+        run.agent_id = crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::turn_role(
             Some(&pool),
+            ChannelId::new(channel),
+            None,
             Some(&key),
-            provider.as_str(),
-            Some(&bound),
         )
-        .await;
+        .await
+        .agent_id;
         run.started_at = started.into();
         run.logical_channel_id = Some(channel + 2);
         run.thread_id = Some(channel);

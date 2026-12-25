@@ -898,7 +898,10 @@ pub(super) async fn handle_text_message(
         turn.source_message_ids = source_message_ids.into_iter().map(MessageId::get).collect();
         turn.busy_followup_retry_user_msg_id = busy_followup_retry_user_msg_id.get();
         turn.turn_nonce = cancel_token.turn_nonce().map(str::to_owned);
-        turn.agent_id = crate::db::turns::agent_at_start(shared.pg_pool.as_ref(), adk_session_key.as_deref(), provider.as_str(), role_binding.as_ref().map(|binding| binding.role_id.as_str())).await;
+        #[cfg(unix)]
+        {
+            turn.agent_id = crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::turn_role(shared.pg_pool.as_ref(), channel_id, channel_name.as_deref(), adk_session_key.as_deref()).await.agent_id;
+        }
         turn.channel_name = channel_name.clone();
         turn.session_id = session_id.clone();
         turn.tmux_session_name = tmux_session_name
