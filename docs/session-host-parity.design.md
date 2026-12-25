@@ -1004,9 +1004,9 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | [#7583 이전 process host L19](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/process_host.rs#L19) | `kind` | `HostKind::Process` | 제품 · P |
 | [#7583 이전 process host L68](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/process_host.rs#L68) | `capture_screen` | `HostKind::Process` | 제품 · P |
 | `src/services/session_host/recover.rs:297` | `recover` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/resolve.rs:6` | `선언` | `ProcessHost` | 제품 · P |
-| `src/services/session_host/resolve.rs:43` | `resolve_host_kind` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/resolve.rs:60` | `kind_hint` | `ProcessBackend`, `HostKind::Process` | 제품 · P |
+| [조사 당시 resolve L6](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/session_host/resolve.rs#L6) | `선언` | `ProcessHost` | 제품 · P |
+| [조사 당시 resolve L43](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/session_host/resolve.rs#L43) | `resolve_host_kind` | `HostKind::Process` | 제품 · P |
+| [조사 당시 resolve L60](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/session_host/resolve.rs#L60) | `kind_hint` | `ProcessBackend`, `HostKind::Process` | 제품 · P |
 | `src/services/session_host/resolve.rs` | `with_host_marker` | `HostKind::Process` | 제품 · P |
 | `src/services/session_host/resolve.rs` | `legacy_ref` | `HostKind::Process` | 제품 · P |
 | `src/services/session_host/resolve.rs` | `resolve_session_target` | `HostKind::Process` | 제품 · P |
