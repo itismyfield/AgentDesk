@@ -1177,6 +1177,7 @@ pub async fn wake_overdue_delegations(
               ORDER BY a.entity_id, a.id
          ) due
          WHERE due.check_at BETWEEN NOW() - make_interval(hours => $2) AND NOW()
+           AND NOT EXISTS (SELECT 1 FROM global_stop)
            AND NOT EXISTS (SELECT 1 FROM message_outbox m WHERE m.dedupe_key = $3 || due.origin_id)
            AND NOT EXISTS (SELECT 1 FROM audit_logs w WHERE w.entity_type = $6
                               AND w.entity_id = $7 || due.origin_id AND w.action = $8)

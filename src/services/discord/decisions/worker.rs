@@ -24,6 +24,7 @@ pub(in crate::services::discord) fn spawn(
     let Some(pool) = shared.pg_pool.clone() else {
         return;
     };
+    let mut grants = shared.restart.grant_fence().changes();
     let (shared, registry) = (Arc::downgrade(shared), Arc::downgrade(&registry));
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(SWEEP);
@@ -32,6 +33,7 @@ pub(in crate::services::discord) fn spawn(
             tokio::select! {
                 _ = tick.tick() => {},
                 _ = WAKE.notified() => {},
+                _ = grants.changed() => {},
             }
             let (Some(shared), Some(registry)) = (shared.upgrade(), registry.upgrade()) else {
                 break;
