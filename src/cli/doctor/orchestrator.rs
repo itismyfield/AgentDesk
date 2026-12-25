@@ -529,9 +529,32 @@ fn highest_reason_fix_safety(reasons: &[health::ClassifiedReason]) -> FixSafety 
 mod herdr_policy;
 use herdr_policy::build_core_checks;
 
+fn core_engine_checks() -> Vec<Check> {
+    use crate::services::session_host::registry::{CoreEngineUsability, core_engine_usability};
+    core_engine_usability()
+        .into_iter()
+        .map(|(kind, status)| {
+            let engine = kind.label();
+            let check = CheckTemplate::new(engine, CheckGroup::ProviderRuntime, engine);
+            match status {
+                CoreEngineUsability::Absent => check.warn(
+                    "not installed",
+                    "Install only if you want to use this engine.",
+                ),
+                CoreEngineUsability::Usable => check.ok("usable"),
+                CoreEngineUsability::Unanswered(error) => check.warn(
+                    format!("installed but not responding: {error}"),
+                    "Check the existing engine and retry.",
+                ),
+            }
+        })
+        .collect()
+}
+
 fn build_all_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
     let mut checks = build_core_checks(cfg, snapshot);
     checks.extend(build_provider_checks(cfg, snapshot));
+    checks.extend(core_engine_checks());
     checks.extend(optional_connector_checks::build_optional_connector_checks());
     checks
 }
@@ -809,6 +832,63 @@ mod profile_filter_tests {
     };
     use crate::cli::doctor::contract::{DoctorProfile, RunContext};
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_engine_checks_use_the_registry_list_result() {
+        use crate::services::session_host::registry::use_core_binary_for_test;
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let initial = super::core_engine_checks();
+        assert_eq!(initial.len(), 2);
+        assert!(initial.iter().all(|check| check.detail == "not installed"));
+        let _hc = root.set_value("HC_SOCKET", "/tmp/test-core.sock");
+        let _rex = root.set_value("REX_SERVER", "ssh://fixture.invalid");
+        let _secret = root.set_value("ENGINE_FIXTURE_TOKEN", "fixture-only-value");
+        for (name, body) in [
+            (
+                "hc",
+                "test \"$*\" = ls && test \"$HC_SOCKET\" = /tmp/test-core.sock && test -z \"$ENGINE_FIXTURE_TOKEN\"",
+            ),
+            (
+                "rex",
+                "test \"$*\" = '--autostart=false ls' && test -z \"$REX_SERVER\" && test -z \"$ENGINE_FIXTURE_TOKEN\" || exit 4; printf 'test server refused\\n' >&2; exit 3",
+            ),
+        ] {
+            let path = root.path().join(name);
+            std::fs::write(
+                &path,
+                format!("#!/bin/sh\nprintf . >> \"$0.calls\"\n{body}\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            use_core_binary_for_test(path.clone(), path);
+        }
+        let checks = super::core_engine_checks();
+        let hc = checks.iter().find(|check| check.id == "hc").unwrap();
+        let rex = checks.iter().find(|check| check.id == "rex").unwrap();
+        assert_eq!(hc.status, super::CheckStatus::Pass);
+        assert_eq!(hc.detail, "usable");
+        assert_eq!(rex.status, super::CheckStatus::Warn);
+        assert_eq!(
+            rex.detail,
+            "installed but not responding: test server refused\n"
+        );
+        assert!(!rex.guidance.as_deref().unwrap().contains("install"));
+        for engine in ["hc", "rex"] {
+            assert_eq!(
+                std::fs::read_to_string(root.path().join(format!("{engine}.calls"))).unwrap(),
+                "."
+            );
+        }
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn doctor_omits_engines_that_cannot_host_on_this_os() {
+        assert!(super::core_engine_checks().is_empty());
+    }
 
     #[test]
     fn mailbox_consistency_findings_use_provider_runtime_group() {
