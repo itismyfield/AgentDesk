@@ -782,6 +782,46 @@ mod tests {
         drop(dir);
     }
 
+    #[test]
+    fn append_then_modified_during_prefix_validation_keeps_reopen() {
+        use std::io::Write;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct AppendThenTouch(Option<File>, Arc<AtomicBool>);
+        impl PrefixConsumer for AppendThenTouch {
+            fn prefix_bytes(&mut self, _: &[u8]) {
+                if let Some(mut file) = self.0.take() {
+                    file.write_all(b"tail\n").unwrap();
+                    let modified = file.metadata().unwrap().modified().unwrap();
+                    let stop = self.1.clone();
+                    std::thread::spawn(move || {
+                        let mut micros = 0;
+                        while !stop.load(Ordering::Relaxed) {
+                            micros += 1;
+                            file.set_modified(modified - std::time::Duration::from_micros(micros))
+                                .unwrap();
+                        }
+                    });
+                }
+            }
+        }
+        let (_dir, path, original) = open_fixture(0);
+        let body = b"row\n".repeat(2 * 1024 * 1024);
+        std::fs::write(&path, &body).unwrap();
+        let end = body.len() as u64;
+        let hash = hex::encode(Sha256::digest(&body));
+        let file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let consumer = AppendThenTouch(Some(file), stop.clone());
+        let result = SourceCapture::reopen_with_prefix(original.source, end, &hash, consumer);
+        stop.store(true, Ordering::Relaxed);
+        let (mut capture, _) = result.unwrap_or_else(|error| panic!("{error}"));
+        let records = poll(&mut capture, MAX).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].line, b"tail");
+    }
+
     fn poll(capture: &mut SourceCapture, max: u64) -> Result<Vec<CapturedRecord>, Kind> {
         match capture.poll(max) {
             CaptureOutcome::Batch(batch) => Ok(batch.records),
