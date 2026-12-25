@@ -192,6 +192,19 @@ pub fn restore_queued(
     author: u64,
     text: &str,
 ) -> Option<ClaimedInput> {
+    (row.queued_message_id.as_deref() == Some(message.to_string().as_str())
+        && row.episode_key.is_none())
+    .then(|| restore_bound(row, provider, (channel, message), author, text))
+    .flatten()
+}
+
+pub fn restore_bound(
+    row: &Obligation,
+    provider: &ProviderKind,
+    (channel, message): (u64, u64),
+    author: u64,
+    text: &str,
+) -> Option<ClaimedInput> {
     let selection = ready(provider, channel, split_hash(&row.request_hash).0?)?;
     let card = ImessageSource::from_card(&row.origin_id).filter(|_| row.source == "external");
     let input = AdmissionInput {
@@ -209,9 +222,7 @@ pub fn restore_queued(
     };
     if row.person_id != i64::try_from(author).ok()?
         || row.channel_id != channel.to_string()
-        || row.queued_message_id.as_deref() != Some(message.to_string().as_str())
         || !matches!(row.admission.as_str(), "admitting" | "admitted" | "unknown")
-        || row.episode_key.is_some()
         || row.request_hash != request_hash(&input, selection.logical_channel)
     {
         return None;

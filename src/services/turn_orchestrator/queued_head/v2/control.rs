@@ -389,7 +389,7 @@ impl Owner {
         claimed: (&Front, u64),
         followers: usize,
     ) -> Result<(), BeforeEffect> {
-        self.take_claimed(claimed, followers, TerminalOutcome::Completed)
+        self.take_claimed(claimed, followers, Some(TerminalOutcome::Completed))
     }
 
     /// Takes the same claimed input when it was refused before any provider write; an origin
@@ -399,22 +399,42 @@ impl Owner {
         claimed: (&Front, u64),
         followers: usize,
     ) -> Result<(), BeforeEffect> {
-        self.take_claimed(claimed, followers, TerminalOutcome::Failed)
+        self.take_claimed(claimed, followers, Some(TerminalOutcome::Failed))
+    }
+
+    pub fn cancel_claimed_locally(
+        &mut self,
+        claimed: (&Front, u64),
+        followers: usize,
+    ) -> Result<(), BeforeEffect> {
+        self.take_claimed(claimed, followers, Some(TerminalOutcome::Cancelled))
+    }
+
+    pub fn hand_off_claimed(
+        &mut self,
+        claimed: (&Front, u64),
+        followers: usize,
+    ) -> Result<(), BeforeEffect> {
+        self.take_claimed(claimed, followers, None)
     }
 
     fn take_claimed(
         &mut self,
         (front, number): (&Front, u64),
         followers: usize,
-        outcome: TerminalOutcome,
+        outcome: Option<TerminalOutcome>,
     ) -> Result<(), BeforeEffect> {
         if !self.owns_claim(front, number) {
             return Err(BeforeEffect::FrontChanged);
         }
         let mut next = self.snapshot.clone();
         let taken = (1 + followers).min(next.items.len());
-        next.owe_queued(0..taken, outcome, super::origin::now_ms());
-        if outcome == TerminalOutcome::Completed {
+        let at = super::origin::now_ms();
+        match outcome {
+            Some(outcome) => next.owe_queued(0..taken, outcome, at),
+            None => source_admission::settle_handed_off(&mut next, taken, at),
+        }
+        if matches!(outcome, None | Some(TerminalOutcome::Completed)) {
             let members: Vec<_> = next.items[..taken].iter().map(sources::identity).collect();
             next.deliver_hold_notices(&members);
         }
@@ -447,7 +467,7 @@ impl Owner {
                 continue;
             }
             retained.extend(entry.input.members().cloned());
-            if matches!(entry.reason, RetainedReason::Unconfirmed) {
+            if entry.delivery_unknown() {
                 uncertain += entry.input.members().count();
             }
             if owes_cancelled(entry) {

@@ -1,5 +1,6 @@
 <!-- doc-path-refs: removed src/services/stream_json_cli/codec.rs src/services/stream_json_cli/dialects/agy.rs src/services/stream_json_cli/runner.rs -->
 <!-- doc-path-refs: removed kanban.rs src/server/routes/kanban.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/intake_gate/busy_inject/acp_steer.rs -->
 # #8339 antigravity 채널을 중계 + `agy acp`로 옮기는 설계
 <!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/inflight/host_recovery_guard.rs src/services/discord/inflight/model.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight/model/identity.rs src/services/discord/inflight/removal.rs src/services/discord/inflight/save_store/identity_gate.rs -->
@@ -43,7 +44,7 @@
 | 유실 0·중복 0 | 접수한 입력과 게시 의무를 보존한다. 실행 여부가 불명확한 prompt를 새로 보내지 않는다. POST 응답을 잃으면 기존 게시물을 확인하고 부재를 입증하기 전까지 재게시를 보류한다. | `src/services/agy_acp/relay/journal.rs:313`, `src/services/tui_o/writer/agy_delivery/mod.rs:533`, `src/services/tui_o/writer/agy_delivery/mod.rs:662` |
 | 무활동 종료 | 15분 무출력으로 종료하지 않는다. 미결 요청·쓰기·도구·작업과 예약된 깨우기까지 확인해 중계의 유휴 만료를 판정한다. | `src/services/agy_acp/relay/idle.rs:258`, `src/services/agy_acp/relay/idle.rs:270` |
 | 취소·terminate·clear | 실행 대상을 잠금 안에서 확인한다. prompt 중단과 실행 단위 취소를 구분하고 복구된 턴도 원 실행에 전달한다. clear는 해당 채널의 원장을 닫고 잔여 상태를 정산한다. | `src/services/session_forwarding/acp_cancel.rs:48`, `src/services/agy_acp/relay/cancel.rs:156`, `src/services/agy_acp/relay/cancel.rs:203`, `src/services/discord/outbound/o_writer_io/agy/recovery.rs:82`, `src/services/discord/commands/control/clear_teardown.rs:194` |
-| 실행 중 입력(steering) | 원본별로 합류를 판정한다. Joined는 기존 턴 소속, Held는 확인 보류, Queue는 대기 경로다. 합류 후 거절된 입력을 새 턴으로 재전송하지 않는다. 루틴과 `DISPATCH:` 입력은 실행 중이면 대기한다. | `src/services/agy_acp/actor/recorded_steering.rs:145`, `src/services/agy_acp/relay/steering.rs:51`, `src/services/agy_acp/relay/steering.rs:99`, `src/services/discord/router/message_handler/headless_turn/replay_start.rs:55` |
+| 실행 중 입력(steering) | 원본별로 합류를 판정한다. Joined는 기존 턴 소속, Held는 확인 보류, Queue는 대기 경로다. 합류 후 거절된 입력을 새 턴으로 재전송하지 않는다. 루틴과 `DISPATCH:` 입력은 실행 중이면 대기한다. | `src/services/agy_acp/actor/recorded_steering.rs:170`, `src/services/agy_acp/relay/steering.rs:51`, `src/services/agy_acp/relay/steering.rs:99`, `src/services/discord/router/message_handler/headless_turn/replay_start.rs:55` |
 | 턴 종료·stopReason·#8160 | `end_turn`, `max_tokens`, `max_turn_requests`는 완료 계열이다. 거절·취소·기타를 구별한다. prompt 응답만으로 lease를 해제하지 않는다. 긴 답 전송 뒤 terminal 반영 전에 재시작해도 중복 게시하지 않는 절단점 시험이 있다. | `src/services/agy_acp/wire.rs:98`, `src/services/agy_acp/wire.rs:106`, `src/services/tui_o/writer/agy_delivery/mod.rs:331`, `src/services/tui_o/writer/agy_delivery/agy_delivery_tests.rs:2189` |
 | terminal 권위 | O가 게시 후 Settle에서 전달을 확인하고 세션을 정산한다. Release에서 해당 lease를 해제한 뒤 Queue로 진행한다. r2c-2의 Consume·Inflight는 현행 단계명이 아니다. | `src/services/tui_o/writer/agy_delivery/mod.rs:346`, `src/services/tui_o/writer/agy_delivery/mod.rs:364`, `src/services/discord/outbound/o_writer_io/agy.rs:323`, `src/services/discord/outbound/o_writer_io/agy.rs:478` |
 | 행 없는 journal·Queue 완료 | 부팅 때 journal을 독립적으로 조사한다. Queue는 대기열이 비었음(CheckedEmpty) 또는 내구 인계(DurableHandoff)가 확인돼야 Complete로 넘어간다. | `src/services/tui_o/writer/agy_delivery/boot_recovery.rs:14`, `src/services/tui_o/writer/agy_delivery/mod.rs:371`, `src/services/discord/outbound/o_writer_io/agy.rs:504` |
@@ -99,11 +100,11 @@ r2c-2 §4의 조각 표를 따른다. 줄 수는 r2c-2의 구현 전 추정(제�
 | provider·대상 | `src/domain/provider/catalog.rs:134` → `src/services/tui_o/channel_policy/agy.rs:86` → `src/services/turn_host.rs:240` | agy 별칭을 해석하고 실제 목적지와 논리 채널(스레드는 부모)의 endpoint를 확인한다. |
 | Discord 실시간·재수신 | `src/services/discord/router/intake_gate.rs:116` → `src/services/discord/router/intake_gate/gate.rs:188` → `src/services/discord/router/message_handler/intake_turn.rs:27` | 메시지 정책을 통과한 대화가 들어온다. |
 | Discord 새 턴 | `src/services/discord/router/message_handler/intake_turn.rs:120`, `src/services/discord/router/message_handler/intake_turn.rs:722`, `src/services/discord/router/message_handler/intake_turn.rs:1079` | 접수 → 후보 선택 → Start::intake. |
-| Discord 실행 중 | `src/services/discord/router/intake_gate/busy_inject.rs:194` → `src/services/discord/router/intake_gate/busy_inject/acp_steer.rs:45` | 활성 턴에 제안하거나 원본의 기존 소속을 조회한다. |
+| Discord 실행 중 | `src/services/discord/queue_io/input_owner/ingress.rs`의 `intake` → `src/services/discord/router/message_handler/provider_dispatch/owner_input/acp_input.rs`의 `settle_running` | V2 입력 소유자의 앞자리로 받은 뒤, 활성 턴에 제안하거나 원본의 기존 소속을 조회한다. |
 | HTTP·위임·스레드 시작 | `src/services/discord/health/headless_turn.rs:16`, `src/services/discord/health/headless_turn.rs:51`, `src/services/discord/health/headless_turn.rs:326` → `src/services/discord/router/message_handler/headless_turn.rs:28` | 새 요청 또는 예약한 원본을 채널 턴으로 시작한다. |
 | 루틴·프로젝트 | `src/services/routines/channel_input.rs:96`, `src/services/project_engine/agent.rs:202` → `src/services/discord/health/routine_delivery.rs:169` | 채널·스레드에 원본 ID를 붙여 HttpStart로 넘긴다. 안내 게시와 턴 시작은 별개다. |
 | iMessage 직접 시작 차단 | `src/server/routes/agents_turn_target.rs:279` → `src/server/routes/agents_turn_deliver/agy_input.rs:10` | 선택된 채널의 iMessage는 /turn/deliver로만 받는다. |
-| 인증 iMessage | `src/server/routes/agents_turn_deliver.rs:250`, `src/server/routes/agents_turn_deliver.rs:286` → `src/server/routes/agents_turn_deliver/agy_input.rs:51` → `src/services/discord/health/turn_deliver/prepared.rs:79`, `src/services/discord/health/turn_deliver/prepared.rs:187` | 선택한 writer와 원본을 검증한다. 다른 실행기로 전환하지 않는다. |
+| 인증 iMessage | `src/server/routes/agents_turn_deliver.rs:250`, `src/server/routes/agents_turn_deliver.rs:286` → `src/server/routes/agents_turn_deliver/agy_input.rs:51` → `src/services/discord/health/turn_deliver/prepared.rs`의 `deliver_prepared` → `src/services/discord/router/message_handler/provider_dispatch/owner_input/acp_input.rs`의 `imessage_claim` | 선택한 writer와 원본을 검증한다. 다른 실행기로 전환하지 않는다. |
 | 예약 턴 분기 | `src/services/discord/router/message_handler/headless_turn/replay_start.rs:42`, `src/services/discord/router/message_handler/headless_turn/replay_start.rs:211`, `src/services/discord/router/message_handler/intake_turn.rs`의 `TurnStart::launch` | busy 제안·대기 또는 후보 선택 후 Start::headless. |
 | 큐 복원 | `src/services/discord/router/intake_dispatch/queued.rs:95`, `src/services/discord/router/intake_dispatch/queued.rs:339`, `src/services/discord/router/intake_dispatch/queued.rs:446`, `src/services/discord/router/intake_dispatch/queued.rs:557` | iMessage 원본과 접수 권한을 복원하고 완료된 원본의 재실행을 막는다. |
 | 공통 접수 | `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:58`, `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:65`, `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:308` | 스위치·provider·대상·DB·복구·소유권을 검사하고 실행 배치를 준비한다. |
@@ -128,7 +129,7 @@ r2c-2 §4의 조각 표를 따른다. 줄 수는 r2c-2의 구현 전 추정(제�
 | announce·Test-Announce | 적용 | 대화로 접수된 평문도 같은 경로다. 시험 발신자도 같다. `src/services/agy_acp/plan.rs:47` |
 | 루틴의 채널·스레드 입력 | 적용 | 실행 중이면 큐에서 다음 턴을 기다린다. `src/services/routines/channel_input.rs:45`, `src/services/discord/router/message_handler/headless_turn/replay_start.rs:55` |
 | 위임·API handoff | 적용 | 채널 대화로 들어오면 동일하게 처리한다. 대기 정책이 있으면 큐로 간다. `src/services/discord/router/message_handler/headless_turn/replay_start.rs:55`, `src/services/discord/router/message_handler/headless_turn/replay_start.rs:64` |
-| 인증 iMessage | 적용 | 실행 중에도 원본·작성자·목적지가 맞으면 합류를 제안한다. Held는 미확인, Queue는 대기 경로다. `src/services/discord/health/turn_deliver/prepared.rs:191`, `src/services/discord/health/turn_deliver/prepared.rs:206` |
+| 인증 iMessage | 적용 | 실행 중에도 원본·작성자·목적지가 맞으면 합류를 제안한다. Joined가 아니면 앞자리에서 턴 종료를 기다린다. `src/services/discord/router/message_handler/provider_dispatch/owner_input/acp_input.rs`의 `settle_running` |
 | catch-up·큐 복원·재시작 | 원 입력 유지 | 기존 영수증·합류 기록과 원장을 확인한다. 사람 플래그 유무로 실행기를 바꾸지 않는다. `src/services/discord/health/headless_turn.rs:289`, `src/services/tui_o/writer/agy_delivery/boot_recovery.rs:146` |
 | `DISPATCH:` | 적용 | #7651부터 ACP로 실행한다. 독립 작업이라 실행 중인 턴에 합류하지 않고 대기열에서 자기 차례를 기다린다. `src/services/agy_acp/plan.rs:51` |
 | 온보딩 독립 호출 | 제외 | provider_exec의 단발 실행이다. `src/services/onboarding/provider.rs:163`, `src/services/provider_exec.rs`의 `execute_simple_blocking_inner` |
@@ -434,7 +435,7 @@ ACP 어댑터(`agy_acp::turn`)는 기존 runner와 같은 두 출구로만 내�
 
 #### 6.1 (a) 지금 agy의 busy 입력 처리
 
-1. Discord 메시지가 실행 중인 agy 채널에 들어온다. `intake_gate.rs`에서 `busy_inject::offered`가 먼저 이 메시지를 받는다(`busy_inject.rs:283`).
+1. Discord 메시지가 실행 중인 agy 채널에 들어온다. `intake_gate.rs`에서 `busy_inject::offered`가 먼저 이 메시지를 받는다.
 2. `owner_takes`·`covers`(env `ADK_BUSY_INJECT_DISCORD_CHANNELS` 게이트, `busy_inject.rs:22-92`)를 지나면 `attempt`로 간다. `has_inject_turn`(`inject.rs:342-352`)은 mailbox에 cancel token이 있으면 provider와 상관없이 참이다. 그러나 `resolve`(`inject.rs:399-410`)가 Claude/Codex 외에는 `provider_unsupported`로 `NotSent`를 낸다.
 3. `settle`(`busy_inject.rs`)은 `NotSent`를 받으면 false를 돌려준다. 메시지는 `intake_gate.rs`의 `handle_event`에서 `BusyActiveTurn` 큐로 들어가고, 앞 턴이 끝난 뒤 새 턴(새 `agy -p` 프로세스)으로 실행된다.
 4. HTTP iMessage는 `turn_deliver/prepared.rs:75`에서 agy writer 선택 채널이면 주입하지 않는다. 큐 custody로 간다(`intake_dispatch/queued.rs:102`).
@@ -541,7 +542,7 @@ T3 기준 의미는 다음과 같다(`adapter.ts:566-571`). agy는 실행 중 �
 #### 6.5 범위 밖
 
 - HTTP iMessage의 실행 중 입력은 큐에 남긴다. #8274 1b의 원본별 custody 계약(`prepared.rs:75`, `queued.rs:248-287`)을 바꾸지 않기 위해서다. iMessage steering은 후속 F2로 둔다.
-- 명령(`!stop` 등)과 `DISPATCH:` 접두는 `offerable`(`busy_inject.rs:236-244`)이 거른다. 그러나 `offerable`은 봇 여부를 보지 않는다. 그래서 `acp_steer::offer`가 사람 작성 여부(`author_is_bot == false`이고 허용된 자동화 작성자가 아님)를 직접 확인한다. 봇 입력은 steering하지 않고 지금 큐로 보낸다.
+- 명령(`!stop` 등)과 `DISPATCH:` 접두는 `busy_inject.rs`의 `offerable`이 거른다. 그러나 `offerable`은 봇 여부를 보지 않는다. 그래서 `acp_steer::offer`가 사람 작성 여부(`author_is_bot == false`이고 허용된 자동화 작성자가 아님)를 직접 확인한다. 봇 입력은 steering하지 않고 지금 큐로 보낸다.
 
 ### 7. 인접 경로와 ACP 대응
 

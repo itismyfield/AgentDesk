@@ -1,6 +1,6 @@
 use super::super::super::mailbox_finish::unwind_unstarted_turn;
 #[cfg(unix)]
-use super::intake_turn::replay_start::SetupError;
+use super::intake_turn::replay_start::{OwnedEnd, OwnedInput, SetupError};
 use super::*;
 use crate::services::discord::adk_session::build_namespaced_session_key;
 use crate::services::discord::decision_drain;
@@ -161,8 +161,6 @@ async fn start_reserved_headless_turn_admitted(
         channel: channel_id,
         text: prompt,
         owner: request_owner,
-        #[cfg(unix)]
-        owner_name: request_owner_name,
         source,
         metadata: metadata.as_ref(),
         reservation,
@@ -172,11 +170,9 @@ async fn start_reserved_headless_turn_admitted(
     }
     // Use intake admission before claiming; the driver rechecks the selected host before spawn.
     #[cfg(unix)]
-    let local_channel = owner
-        .is_none()
-        .then_some(early_thread_parent.as_ref().map_or(channel_id, |p| p.0));
+    let local_channel = early_thread_parent.as_ref().map_or(channel_id, |p| p.0);
     #[cfg(unix)]
-    let recorded_candidate = replay_request.recorded_candidate(owner.is_none())?;
+    let recorded_candidate = replay_request.recorded_candidate()?;
     #[cfg(unix)]
     let recorded_ready = recorded_candidate.is_some();
     #[cfg(not(unix))]
@@ -461,10 +457,25 @@ async fn start_reserved_headless_turn_admitted(
     };
     let turn_id = reservation.turn_id(channel_id);
     if !replay_request.checked_start(&cancel_token).await? {
+        #[cfg(unix)]
+        if let Some(owner) = start.owner.take() {
+            owner.settle(OwnedEnd::HandOff).await;
+        }
         return Ok(HeadlessTurnStartOutcome::consumed(turn_id));
     }
     let running = match start.launch(prepared, false).await {
         Ok(running) => running,
+        #[cfg(unix)]
+        Err(super::intake_turn::SetupRefused {
+            turn,
+            error,
+            owner: Some(owner),
+            ..
+        }) => {
+            let settle = super::intake_turn::replay_start::settle_owner_setup;
+            settle(&ctx.http, shared, &turn, &cancel_token, owner, error).await;
+            return Err(HeadlessTurnStartError::original_start_deferred());
+        }
         #[cfg(unix)]
         Err(refused) => {
             unwind_unstarted_turn(shared, channel_id, &cancel_token).await;

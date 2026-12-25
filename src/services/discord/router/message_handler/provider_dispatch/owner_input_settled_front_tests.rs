@@ -685,3 +685,446 @@ fn setting_wait_keeps_input_through_transition_and_restart_pg() {
             db.drop().await;
         });
 }
+
+struct AcpOwner {
+    shared: Arc<SharedData>,
+    mailbox: super::ChannelMailboxHandle,
+    db: crate::db::test_postgres_db::TestPostgresDb,
+    pool: sqlx::PgPool,
+    posts: Posts,
+    _rest: test_rest::Guard,
+}
+
+impl AcpOwner {
+    async fn finish(self) {
+        self.pool.close().await;
+        self.db.drop().await;
+    }
+}
+
+async fn acp_owner(message: u64) -> AcpOwner {
+    acp_owner_with(message, None).await
+}
+
+async fn acp_owner_with(message: u64, context: Option<Value>) -> AcpOwner {
+    use crate::services::discord::queue_io::input_owner::admission::{
+        Admission, AdmissionTicket, admit, admit_with_context,
+    };
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (posts, _rest) = rest().await;
+    let mut shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let data = Arc::get_mut(&mut shared).unwrap();
+    data.provider = ProviderKind::Antigravity;
+    data.http.cached_bot_token.set("acp-owner".into()).unwrap();
+    let channel = ChannelId::new(CHANNEL);
+    let context = crate::services::discord::queue_dispatch::persistence_context(
+        &shared,
+        &shared.provider,
+        channel,
+    );
+    let (path, namespace) =
+        crate::services::turn_orchestrator::v2_queue(&context, channel).unwrap();
+    let mailbox = shared.mailbox(channel);
+    mailbox.v2_ensure(path, namespace).await.unwrap();
+    let item = serde_json::from_value(json!({
+        "author_id":7,"message_id":message,"channel_id":CHANNEL,
+        "source_message_ids":[message],"queued_generation":977,"text":"steer this"
+    }))
+    .unwrap();
+    let ticket = AdmissionTicket::new();
+    let admitted = match context {
+        Some(context) => admit_with_context(&mailbox, &item, ticket, context).await,
+        None => admit(&mailbox, &item, ticket).await,
+    };
+    assert!(matches!(admitted, Admission::Accepted(_)));
+    AcpOwner {
+        shared,
+        mailbox,
+        db,
+        pool,
+        posts,
+        _rest,
+    }
+}
+
+fn acp_test(test: impl std::future::Future<Output = ()>) {
+    let hosts = || {
+        crate::config::session_hosts::force_at_for_test(
+            Some("test-node"),
+            &[(CHANNEL, "test-node")],
+            "/adk/herdr.sock",
+            Some("herdr.default"),
+        )
+    };
+    let _hosts = hosts();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(move || std::mem::forget(hosts()))
+        .build()
+        .unwrap()
+        .block_on(test);
+}
+
+#[test]
+fn unread_imessage_binding_leaves_the_front_for_the_next_recheck_pg() {
+    use super::super::{install_root_recovery_launch, start_idle};
+    use crate::services::discord::queue_io::input_owner::drive::grant_stalled_for_tests;
+    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    const INPUT: u64 = SYNTHETIC_KEY_BASE + 42_401;
+    let _env = env();
+    acp_test(async {
+        let fixture = acp_owner(INPUT).await;
+        let channel = ChannelId::new(CHANNEL);
+        let rename = async |from: &str, to: &str| {
+            let table = format!("ALTER TABLE {from} RENAME TO {to}");
+            sqlx::raw_sql(sqlx::AssertSqlSafe(table))
+                .execute(&fixture.pool)
+                .await
+                .unwrap();
+        };
+        rename("imsg_reply_obligations", "imsg_reply_unread").await;
+        let front = grant_front(&fixture.shared).await;
+        let start = start_idle(fixture.shared.clone(), channel, front);
+        let refused = await_within(start, WAIT_CAP).await.unwrap_err();
+        assert!(String::from(refused).contains("origin lookup failed"));
+        rename("imsg_reply_unread", "imsg_reply_obligations").await;
+
+        let front = grant_stalled_for_tests(fixture.mailbox.clone(), CHANNEL)
+            .await
+            .expect("the recheck gets the same input back");
+        let (sent, delivered) = tokio::sync::oneshot::channel();
+        let _launch = install_root_recovery_launch(
+            channel,
+            Box::new(move |owner, text| {
+                let input = (owner.front().1.message_id, text.to_owned());
+                tokio::spawn(async move {
+                    owner.complete_locally().await;
+                    sent.send(input).unwrap();
+                });
+                Ok(())
+            }),
+        );
+        let start = start_idle(fixture.shared.clone(), channel, front);
+        let _ = await_within(start, WAIT_CAP).await;
+        let delivered = await_within(delivered, WAIT_CAP).await.unwrap();
+        assert_eq!(delivered, (INPUT, "steer this".into()));
+        assert!(items(&fixture.shared).await.is_empty());
+        fixture.finish().await;
+    });
+}
+
+const STEERED: u64 = 100_000_000_042_501;
+
+async fn seat_that_cannot_confirm(
+    fixture: &AcpOwner,
+) -> (
+    impl Drop + use<>,
+    crate::services::tui_o::store::agy_delivery::TurnKey,
+    uuid::Uuid,
+) {
+    use crate::services::agy_acp::relay::{
+        Action, Direction, Header, Record, output, steering_tests,
+    };
+    use crate::services::tui_o::{ownership, store::agy_delivery::TurnKey};
+    use std::num::NonZeroU64;
+    let gateway = ownership::gate("antigravity").acquired();
+    let root = crate::config::runtime_root().unwrap();
+    let relay = root.join("steering-relay");
+    let execution = uuid::Uuid::new_v4();
+    let mut header = Header::new(CHANNEL, execution, "fixture".into());
+    header.owner_node = Some("test-node".into());
+    let key = TurnKey {
+        destination: NonZeroU64::new(CHANNEL).unwrap(),
+        id: NonZeroU64::new(MESSAGE).unwrap(),
+        nonce: uuid::Uuid::new_v4(),
+    };
+    steering_tests::fixture_log_observed(&relay, &header, |append| {
+        let body = output::prompt_intent(key);
+        let cause = append(Record::Intent { epoch: 1, body }, None).start;
+        let prompt = json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{
+            "sessionId":execution,"prompt":[{"type":"text","text":"original"}]}});
+        let action = Action {
+            key: output::prompt_action(key),
+            cause,
+            members: Vec::new(),
+            direction: Direction::Request,
+            rpc_id: Some(1.into()),
+            raw: format!("{prompt}\n").into_bytes(),
+        };
+        let accepted_start = append(Record::Accepted { epoch: 1, action }, None).start;
+        let written = Record::WriteResult {
+            accepted_start,
+            complete: true,
+        };
+        append(written, None);
+    });
+    let seat = steering_tests::fixture_seat(&relay, &header, key, (1, gateway));
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, identity_kind, channel_id,
+             discord_token_hash, instance_id, active_turn_nonce, hosted_execution)
+         VALUES ('steer', 'antigravity', 'turn_active', 'discord_channel', $1, $2,
+             'test-node', $3, jsonb_build_object('execution_nonce', $4::text))",
+    )
+    .bind(CHANNEL.to_string())
+    .bind(&fixture.shared.token_hash)
+    .bind(key.nonce.to_string())
+    .bind(execution.simple().to_string())
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_retract() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'steering row unavailable'; END $$;
+         CREATE TRIGGER refuse_retract BEFORE DELETE ON agy_acp_steering
+             FOR EACH ROW EXECUTE FUNCTION refuse_retract();",
+    )
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    (seat, key, execution)
+}
+
+async fn unknown_steering_never_reads_as_answered(crashed_before_settling: bool) {
+    use crate::db::turns::discord_turn_id;
+    use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
+    use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
+    use crate::services::agy_acp::{relay::steering_tests, steering};
+    use crate::services::discord::queue_io::input_owner::notice;
+    use crate::services::queue::settle_v2_drops;
+    const ORIGIN: &str = "steer-unconfirmed";
+    let kept = json!({"origin":"headless","source":"http","request_owner":7,
+        "request_owner_name":"caller","metadata":{"human_input":{"origin_id":ORIGIN}}});
+    let fixture = acp_owner_with(STEERED, Some(kept.clone())).await;
+    let _enabled = steering_tests::enable();
+    let (_seat, key, execution) = seat_that_cannot_confirm(&fixture).await;
+    let channel = ChannelId::new(CHANNEL);
+    let result = async || {
+        let channels = [OriginChannel {
+            provider: "antigravity".into(),
+            channel_id: CHANNEL,
+        }];
+        lookup(&fixture.pool, "", ORIGIN, &channels).await.unwrap()
+    };
+    if crashed_before_settling {
+        let seat = active(CHANNEL).unwrap();
+        let origins = [ORIGIN.to_string()];
+        let token = &fixture.shared.token_hash;
+        let offer = seat.offer(&fixture.pool, token, STEERED, "steer this".into(), &origins);
+        assert_eq!(offer.await, SteeringOffer::Unconfirmed);
+    }
+    for _ in 0..2 {
+        if !items(&fixture.shared).await.is_empty() {
+            let front = grant_front(&fixture.shared).await;
+            let settle = super::super::acp_input::settle_running;
+            let _ = settle(
+                &fixture.shared,
+                &fixture.mailbox,
+                channel,
+                &front,
+                Some(&kept),
+            )
+            .await;
+        }
+    }
+    assert!(items(&fixture.shared).await.is_empty());
+    let drain = notice::drain_synchronously_for_tests;
+    drain(&fixture.pool, &fixture.mailbox, "antigravity", CHANNEL)
+        .await
+        .unwrap();
+    let told: Vec<String> =
+        sqlx::query_scalar("SELECT content FROM message_outbox WHERE target = $1")
+            .bind(format!("channel:{CHANNEL}"))
+            .fetch_all(&fixture.pool)
+            .await
+            .unwrap();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("전달 여부를 확인하지 못해"), "{told:?}");
+    let running = result().await;
+    assert!(
+        matches!(running, Some(InputResult::Retained(_))),
+        "{running:?}"
+    );
+
+    settle_v2_drops(
+        Some(&fixture.pool),
+        &fixture.mailbox,
+        "antigravity",
+        channel,
+    )
+    .await;
+    sqlx::raw_sql("DROP TRIGGER refuse_retract ON agy_acp_steering")
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    let host = discord_turn_id(CHANNEL, MESSAGE);
+    let mut tx = fixture.pool.begin().await.unwrap();
+    let receipt = TurnReceipt {
+        turn_id: &host,
+        channel_id: &CHANNEL.to_string(),
+        agent_id: None,
+        provider: "antigravity",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &[],
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: chrono::Utc::now(),
+    };
+    steering::delivered(&mut tx, key, execution, &receipt, None)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let ended = result().await;
+    assert!(matches!(ended, Some(InputResult::Retained(_))), "{ended:?}");
+    let cleared = fixture
+        .mailbox
+        .v2_request(|slot| slot.as_mut().ok_or("V2 not adopted")?.clear_waiting())
+        .await
+        .unwrap();
+    assert_eq!(cleared.uncertain, 1);
+    fixture.finish().await;
+}
+
+#[test]
+fn steering_with_unknown_delivery_is_kept_and_told_pg() {
+    let _env = env();
+    acp_test(unknown_steering_never_reads_as_answered(false));
+}
+
+#[test]
+fn steering_left_unconfirmed_by_a_crash_is_kept_and_told_pg() {
+    let _env = env();
+    acp_test(unknown_steering_never_reads_as_answered(true));
+}
+
+#[test]
+fn unproven_or_reply_owing_imessage_waits_for_the_running_turn_pg() {
+    use crate::db::imsg_reply::{AdmissionIdentity, bind_queued, reserve_admission_for_source};
+    use crate::services::agy_acp::relay::steering_tests;
+    use crate::services::imsg_reply::agy_input::{
+        SELECTED_WRITER, WriterGate, WriterSelection, request_hash,
+    };
+    use crate::services::imsg_reply::{AdmissionInput, ReplyObligation};
+    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+    const INPUT: u64 = SYNTHETIC_KEY_BASE + 42_502;
+    const GUID: &str = "waiting-imessage";
+    let _env = env();
+    acp_test(async {
+        let fixture = acp_owner(INPUT).await;
+        let _enabled = steering_tests::enable();
+        let _seat = seat_that_cannot_confirm(&fixture).await;
+        let plain = json!({"human_input":{"origin_id":GUID}});
+        let owing = ReplyObligation::new(fixture.pool.clone(), GUID)
+            .mark_started(Some(plain.clone()))
+            .unwrap();
+        let ready = || {
+            WriterGate::ready(WriterSelection {
+                root: crate::config::runtime_root().unwrap(),
+                destination: CHANNEL,
+                logical_channel: CHANNEL,
+                generation: std::num::NonZeroU64::MIN,
+            })
+        };
+        let waits = async |case: &str, writer: WriterGate, metadata: &Value| {
+            let kept = json!({"origin":"headless","source":"imessage","request_owner":7,
+                "request_owner_name":"imessage:7","metadata":metadata});
+            let front = grant_front(&fixture.shared).await;
+            let settle = super::super::acp_input::settle_running;
+            let channel = ChannelId::new(CHANNEL);
+            let settled = settle(
+                &fixture.shared,
+                &fixture.mailbox,
+                channel,
+                &front,
+                Some(&kept),
+            );
+            let settled = SELECTED_WRITER.scope(writer, settled).await;
+            assert!(settled.is_err(), "{case}");
+            assert_eq!(items(&fixture.shared).await, [INPUT], "{case}");
+        };
+        waits("no binding", ready(), &plain).await;
+        let input = AdmissionInput {
+            origin_id: GUID,
+            agent_id: "fixture",
+            provider: "antigravity",
+            channel_id: CHANNEL,
+            author_id: 7,
+            source: "imessage",
+            text: "steer this",
+        };
+        let hash = request_hash(&input, CHANNEL);
+        let identity = AdmissionIdentity {
+            origin_id: GUID,
+            agent_id: "fixture",
+            channel_id: &CHANNEL.to_string(),
+            person_id: 7,
+            request_hash: &hash,
+        };
+        let reserved = reserve_admission_for_source(&fixture.pool, &identity, "external").await;
+        assert!(reserved.unwrap());
+        let bound = bind_queued(&fixture.pool, GUID, &INPUT.to_string()).await;
+        assert!(bound.unwrap());
+        waits("writer not ready", WriterGate::unready(CHANNEL), &plain).await;
+        waits("reply owed", ready(), &owing).await;
+        fixture.finish().await;
+    });
+}
+
+#[test]
+fn steering_recorded_before_a_restart_is_observed_and_clears_its_marker_pg() {
+    use crate::services::discord::inject_disposition;
+    use crate::services::discord::turn_view_reconciler::{
+        TurnViewIdentity, TurnViewOwner, TurnViewTarget,
+    };
+    let _env = env();
+    acp_test(async {
+        let fixture = acp_owner(STEERED).await;
+        let (channel, message) = (ChannelId::new(CHANNEL), MessageId::new(STEERED));
+        let view = &fixture.shared.turn_view_reconciler;
+        view.record_test_reactions(Arc::new(serenity::Http::new("")));
+        view.note_queue_marker_added(
+            &fixture.shared,
+            TurnViewTarget::intake_user_message(channel, message),
+            TurnViewOwner::for_message(channel, message, 977),
+            TurnViewIdentity::IntakeShared,
+            '📬',
+            "owner_queued",
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO agy_acp_steering (channel_id, message_id, turn_id, turn_nonce,
+                 execution_nonce, relay_log, original)
+             VALUES ($1, $2, '42201', $3, $3, $3, 'steer this')",
+        )
+        .bind(CHANNEL.to_string())
+        .bind(STEERED.to_string())
+        .bind(uuid::Uuid::new_v4())
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+        let front = grant_front(&fixture.shared).await;
+        let settle = super::super::acp_input::settle_running;
+        let settled = settle(&fixture.shared, &fixture.mailbox, channel, &front, None).await;
+        assert!(matches!(settled, Ok(Some(()))));
+        assert!(items(&fixture.shared).await.is_empty());
+        let now = (
+            chrono::Utc::now().timestamp_millis(),
+            std::time::Instant::now(),
+        );
+        assert!(inject_disposition::taken(
+            &ProviderKind::Antigravity,
+            message,
+            now.0,
+            now.1
+        ));
+        assert!(
+            view.ops().iter().any(|op| op.emoji == '📬' && !op.add),
+            "{:?}",
+            view.ops()
+        );
+        assert!(fixture.posts.lock().unwrap().is_empty());
+        fixture.finish().await;
+    });
+}
