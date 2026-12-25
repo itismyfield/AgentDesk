@@ -1013,7 +1013,7 @@ impl<B: BindingEvents> Sources<B> {
                 };
                 let seq = origin.binding_seq;
                 observed.binding_seq = seq;
-                let newly_unsettled = unsettled.insert(source.clone());
+                unsettled.insert(source.clone());
                 let Ok((mut current, _)) = port
                     .inner
                     .snapshot(origin.clone())
@@ -1037,17 +1037,6 @@ impl<B: BindingEvents> Sources<B> {
                     Ok(ReceiptReply::Recorded) => {}
                     Ok(ReceiptReply::Contested) => {
                         note(seq, "receipt_submit")(&"native receipt ownership unresolved".into());
-                        index += 1;
-                        continue;
-                    }
-                    Ok(ReceiptReply::Unbound) => {
-                        note(seq, "receipt_submit")(&"Refused(Unbound)".into());
-                        if !self.current.historical(&source) {
-                            continue 'sources;
-                        }
-                        if newly_unsettled {
-                            unsettled.remove(&source);
-                        }
                         index += 1;
                         continue;
                     }

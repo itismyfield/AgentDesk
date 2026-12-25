@@ -16,6 +16,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::domain::human_input::native_source::{Execution, Ticket};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::native_owners::ChannelOwner;
+use crate::services::session_host::{HerdrTarget, herdr_endpoints};
 use crate::services::tui_o::writer::{
     actor::native_input::{
         EvidencePort, NativePort, NoticeOwner, ReceiptReply, Snapshot, Terminal,
@@ -49,6 +50,7 @@ pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEven
             channel,
             shared,
             bindings,
+            providers: Default::default(),
         }),
     }
 }
@@ -64,11 +66,24 @@ pub fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
         channel,
         shared,
         bindings: Arc::new(ChannelBindingLog::new(channel, provider)),
+        providers: Default::default(),
     };
+    tokio::spawn(async move { port.progress().await });
+}
+
+pub fn drain_agy_at_boot(shared: &Arc<SharedData>) {
+    if shared.provider != ProviderKind::Antigravity {
+        return;
+    }
+    let shared = shared.clone();
     tokio::spawn(async move {
-        port.progress().await;
-        if let Ok(owner) = port.owner().await {
-            drain_reactions(&port.shared, &owner).await;
+        let Some(owners) = shared.restart.native_channel_owners.get() else {
+            return;
+        };
+        for channel in owners.recovery_channels() {
+            if let Ok(owner) = owners.channel(channel).await {
+                drain_reactions(&shared, &owner).await;
+            }
         }
     });
 }
@@ -77,6 +92,7 @@ struct Port {
     channel: u64,
     shared: Arc<SharedData>,
     bindings: Arc<dyn BindingEvents>,
+    providers: tokio::sync::Mutex<BTreeMap<String, (u64, Option<HerdrTarget>)>>,
 }
 
 impl Port {
@@ -463,18 +479,6 @@ async fn settle_ended(
         .await
 }
 
-pub async fn retry_channels(shared: &Arc<SharedData>) {
-    let Some(owners) = shared.restart.native_channel_owners.get() else {
-        return;
-    };
-    for channel in owners.delivery_channels() {
-        if let Ok(Some(owner)) = owners.existing(channel).await {
-            drain_reactions(shared, &owner).await;
-            recover_exits(shared, ChannelId::new(channel), &owner).await;
-        }
-    }
-}
-
 async fn recover_terminated(
     owner: &ChannelOwner,
     deferred: &HashSet<AttemptId>,
@@ -636,7 +640,6 @@ impl Port {
             Err(StoreError::Refused(Refusal::Contested(_))) => {
                 return Ok(ReceiptReply::Contested);
             }
-            Err(StoreError::Refused(Refusal::Unbound)) => return Ok(ReceiptReply::Unbound),
             Err(error) => return Err(store_error(error)),
         }
         let messages: Vec<_> = owner
@@ -918,6 +921,10 @@ impl Port {
             );
             return;
         }
+        if owner.lock().await.has_pending_reactions() && owner.reactions.try_lock().is_ok() {
+            let (shared, owner) = (self.shared.clone(), owner.clone());
+            tokio::spawn(async move { drain_reactions(&shared, &owner).await });
+        }
         if let Some(owners) = self.shared.restart.native_channel_owners.get()
             && let Err(detail) = owners.recover_source_grants(self.channel, &owner).await
         {
@@ -945,12 +952,7 @@ impl Port {
                 return;
             }
         };
-        let provider = self.shared.provider.as_str();
-        let exited = active_herdr(&*owner.lock().await, provider, true, true)
-            .iter()
-            .filter_map(|(_, ticket)| ticket.key.execution_nonce())
-            .any(|nonce| provider_exit::shell_status(provider, nonce).is_some());
-        if exited {
+        if self.provider_exited(&owner).await {
             let (shared, channel, owner) = (self.shared.clone(), self.channel, owner.clone());
             tokio::spawn(async move {
                 recover_exits(&shared, ChannelId::new(channel), &owner).await;
@@ -992,6 +994,52 @@ impl Port {
                 tracing::debug!(channel_id = self.channel, %detail, "native effect pending");
             }
         }
+    }
+
+    async fn provider_exited(&self, owner: &ChannelOwner) -> bool {
+        let (active, revision) = {
+            let state = owner.lock().await;
+            let active = active_herdr(&state, self.shared.provider.as_str(), true, true);
+            (active, state.settlement().revision())
+        };
+        let nonces: HashSet<_> = active
+            .iter()
+            .filter_map(|(_, ticket)| ticket.key.execution_nonce())
+            .collect();
+        let mut providers = self.providers.lock().await;
+        providers.retain(|nonce, _| nonces.contains(nonce.as_str()));
+        for nonce in nonces {
+            let known = providers
+                .get(nonce)
+                .is_some_and(|(at, target)| target.is_some() || *at == revision);
+            if !known {
+                let Some(pool) = self.shared.pg_pool.as_ref() else {
+                    return false;
+                };
+                let host = canonical_host(&self.shared, pool, ChannelId::new(self.channel)).await;
+                let target = match &host {
+                    HostedLookup::Unknown(_) => return false,
+                    HostedLookup::Found(row) => match &row.record {
+                        HostedRecord::Known(host) if host.execution_nonce != nonce => return true,
+                        HostedRecord::Known(host) if host.external().is_some() => None,
+                        HostedRecord::Known(host) => match host.state {
+                            HostedState::Pending => None,
+                            HostedState::Bound => herdr_endpoints().target(host),
+                            HostedState::Retired => return true,
+                        },
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                providers.insert(nonce.into(), (revision, target));
+            }
+            let target = providers.get(nonce).and_then(|(_, target)| target.as_ref());
+            if target.is_some_and(|target| target.provider_absent() == Ok(true)) {
+                providers.remove(nonce);
+                return true;
+            }
+        }
+        false
     }
 
     async fn bind_clearing_turn(&self, owner: &ChannelOwner) {
@@ -1057,9 +1105,9 @@ impl EvidencePort for Port {
             .get()
             .and_then(|owners| owners.opened(self.channel))
             .is_none_or(|owner| {
-                owner
-                    .try_lock()
-                    .map_or(true, |store| store.settlement().native_retry_pending())
+                owner.try_lock().map_or(true, |store| {
+                    store.settlement().native_retry_pending() || store.has_pending_reactions()
+                })
             })
     }
 

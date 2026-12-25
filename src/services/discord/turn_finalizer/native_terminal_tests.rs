@@ -288,7 +288,7 @@ pub(super) async fn bound_herdr_session(
     }
 }
 
-async fn ended_fixture(
+pub(super) async fn ended_fixture(
     pool: &sqlx::PgPool,
     shared: &SharedData,
     rig: &HerdrRig,
@@ -864,13 +864,6 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
             .unwrap();
     }
     if row_ended_first {
-        crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
-        let store = owner.lock().await;
-        assert!(
-            store.settlement().attempt(&id).unwrap().phase.unresolved(),
-            "probe: without a writer the periodic pass settles nothing"
-        );
-        drop(store);
         use crate::services::{herdr_launch::retire::Scope, session_host::registry::retire};
         let ended = hosted_row(&shared, &pool, channel).await;
         retire(&pool, &ended, Scope::Missing).await.unwrap();
@@ -2400,44 +2393,82 @@ async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
 }
 
 #[tokio::test]
-async fn an_ended_input_stops_its_receipt_retry_once_the_channel_moves_to_another_source_pg() {
-    use super::native_redesign_red::{r3_boot, r3_poll, stop_shared};
+async fn an_ended_input_offers_no_receipt_and_never_holds_the_next_one_pg() {
+    use super::native_redesign_red::{r3_boot, r3_keyed, r3_reserve_at, stop_shared};
     use crate::services::tui_o::writer::binding::{BindingRecord, BindingTarget};
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let mut shared = r3_boot(&root, &authority, &pool, 1);
+    let shared = r3_boot(&root, &authority, &pool, 1);
     let channel = 84_680_047;
     let frames = root.join("runtime/moved.json");
     let target = effect_target(&root);
-    let (f, id, owner) = effect_fixture(&shared, &frames, channel, false, target).await;
+    let (f, ended, owner) = effect_fixture(&shared, &frames, channel, false, target).await;
     let row = |id: &str, text: &str| {
         format!(
             "{}\n",
             serde_json::json!({"type":"user","uuid":id,"message":{"content":text}})
         )
     };
-    let transcript = &f.ticket.source.as_ref().unwrap().transcript;
-    fs::write(transcript, row("own", "한국어 원본 입력")).unwrap();
-    commit_cancel(&shared, channel, &id).await;
-    let mut capture = SupplyCapture::new(&f, &root.join("moved-store"), true);
-    r3_poll(&mut capture, &shared).await;
-    r3_poll(&mut capture, &shared).await;
-    assert!(capture.sources.native_state().1, "same source");
+    let mut source = f.ticket.source.clone().unwrap();
+    let own = row("own", "한국어 원본 입력");
+    fs::write(&source.transcript, &own).unwrap();
+    source.offset = own.len() as u64;
+    let input = (channel + 2, "next input", None);
+    let (next, key) = r3_reserve_at(&shared, channel, input, "next", &source, false, true).await;
+    let owners = shared.restart.native_channel_owners.get().unwrap();
+    owners
+        .bind_source_for_tests(channel, &next, source.clone(), 1)
+        .await
+        .unwrap();
+    r3_keyed(&shared, channel, &next, &key).await;
+    commit_cancel(&shared, channel, &ended).await;
+    fs::write(&source.transcript, own + &row("next", "next input")).unwrap();
 
-    let next = root.join("runtime/next.jsonl");
-    fs::write(&next, row("next", "next input")).unwrap();
-    let next =
-        crate::services::tui_o::shadow::binding_reader::source_id_for("next", &next).unwrap();
+    let offered = async |capture: &mut SupplyCapture, shared: &Arc<SharedData>| {
+        let (port, calls) = recording_port(&f, shared, capture, None, false);
+        for _ in 0..2 {
+            capture.sources.follow(&mut capture.writer).unwrap();
+            capture
+                .sources
+                .capture(&mut capture.writer, &mut capture.deriver, &mut capture.owed)
+                .unwrap();
+            capture.sources.tend(&mut capture.writer).unwrap();
+            capture.sources.offer_native(&port).await;
+        }
+        std::mem::take(&mut calls.lock().unwrap().receipts)
+    };
+    let mut capture = SupplyCapture::new(&f, &root.join("moved-store"), true);
+    assert_eq!(
+        offered(&mut capture, &shared).await,
+        [Ok(ReceiptReply::Recorded)],
+        "only the next input's receipt is offered"
+    );
+    assert!(matches!(
+        owner
+            .lock()
+            .await
+            .settlement()
+            .attempt(&next)
+            .unwrap()
+            .phase,
+        settlement::AttemptPhase::Receipted { .. }
+    ));
+    commit_cancel(&shared, channel, &next).await;
+
+    let moved = root.join("runtime/next.jsonl");
+    fs::write(&moved, row("moved", "moved input")).unwrap();
+    let moved =
+        crate::services::tui_o::shadow::binding_reader::source_id_for("next", &moved).unwrap();
     let mut pending = capture.bindings.events.lock().unwrap()[0].clone();
     let BindingRecord::Bound { old, new, .. } = &mut pending.record else {
         panic!("the first event binds the old source");
     };
     let waiting = BindingTarget::Pending {
-        payload_session_id: next.session_id.clone(),
-        payload_transcript_path: next.path.clone(),
+        payload_session_id: moved.session_id.clone(),
+        payload_transcript_path: moved.path.clone(),
     };
     let BindingTarget::Source(left) = std::mem::replace(new, waiting) else {
         panic!("the first event names the old source");
@@ -2448,43 +2479,30 @@ async fn an_ended_input_stops_its_receipt_retry_once_the_channel_moves_to_anothe
     resolved.seq = 3;
     resolved.record = BindingRecord::Resolved {
         resolves_seq: 2,
-        source: next,
+        source: moved,
     };
-    for (event, retrying) in [(pending, true), (resolved, false)] {
+    for event in [pending, resolved] {
         let seq = event.seq;
         capture.bindings.events.lock().unwrap().push(event);
         capture.bindings.notice.send_replace(seq);
-        r3_poll(&mut capture, &shared).await;
-        r3_poll(&mut capture, &shared).await;
-        assert_eq!(capture.sources.native_state().1, retrying, "binding {seq}");
+        let replies = offered(&mut capture, &shared).await;
+        assert!(replies.is_empty(), "binding {seq}: {replies:?}");
     }
+    assert!(
+        !capture.sources.native_state().1,
+        "the left source is quiet"
+    );
     let events = capture.bindings.events.lock().unwrap().clone();
     drop((capture, owner));
-    for generation in [2, 3] {
-        stop_shared(shared).await;
-        shared = r3_boot(&root, &authority, &pool, generation);
-        let store = root.join(format!("moved-store-{generation}"));
-        let mut capture = SupplyCapture::new(&f, &store, true);
-        *capture.bindings.events.lock().unwrap() = events.clone();
-        capture.bindings.notice.send_replace(3);
-        let (port, calls) = recording_port(&f, &shared, &capture, None, false);
-        for _ in 0..2 {
-            capture.sources.follow(&mut capture.writer).unwrap();
-            capture
-                .sources
-                .capture(&mut capture.writer, &mut capture.deriver, &mut capture.owed)
-                .unwrap();
-            capture.sources.tend(&mut capture.writer).unwrap();
-            capture.sources.offer_native(&port).await;
-        }
-        let replies = calls.lock().unwrap().receipts.clone();
-        let retrying = capture.sources.native_state().1;
-        assert_eq!(
-            (replies, retrying),
-            (Vec::new(), false),
-            "boot {generation} offers the ended receipt again"
-        );
-    }
+    stop_shared(shared).await;
+
+    let shared = r3_boot(&root, &authority, &pool, 2);
+    let mut capture = SupplyCapture::new(&f, &root.join("booted-store"), true);
+    *capture.bindings.events.lock().unwrap() = events;
+    capture.bindings.notice.send_replace(3);
+    let replies = offered(&mut capture, &shared).await;
+    let retrying = capture.sources.native_state().1;
+    assert_eq!((replies, retrying), (Vec::new(), false), "after a reboot");
     pool.close().await;
     db.drop().await;
 }

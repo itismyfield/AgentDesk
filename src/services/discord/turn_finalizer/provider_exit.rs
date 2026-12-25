@@ -132,7 +132,7 @@ impl Exited<'_> {
     }
 }
 
-pub(super) fn shell_status(provider: &str, nonce: &str) -> Option<u8> {
+fn shell_status(provider: &str, nonce: &str) -> Option<u8> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     let context =
