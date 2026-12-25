@@ -1177,9 +1177,12 @@ async fn recorded_sessions_settle_for_every_provider_pg() {
             .unwrap()
         };
         let other = Some(Uuid::new_v4());
-        lease.settle_session(&pool, "fixture", other).await.unwrap();
+        lease
+            .settle_session(&pool, "fixture", other, None)
+            .await
+            .unwrap();
         assert_eq!(status().await.0, "turn_active", "{provider}");
-        let settle = lease.settle_session(&pool, "fixture", Some(execution));
+        let settle = lease.settle_session(&pool, "fixture", Some(execution), None);
         settle.await.unwrap();
         let settled = status().await == ("idle".into(), None);
         assert_eq!(settled, provider != "gemini", "{provider}");

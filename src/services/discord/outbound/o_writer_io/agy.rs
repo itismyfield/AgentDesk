@@ -249,6 +249,10 @@ pub mod projection {
 
     use super::serenity::ChannelId;
     use crate::services::discord::{self, SharedData};
+    #[cfg(unix)]
+    use crate::services::discord::{
+        turn_end_wip_warning::stash_key, turn_finalizer::execution_context::ExecutionContext,
+    };
     use crate::services::provider::ProviderKind;
     use crate::services::tui_o::writer::agy_delivery::{
         Effect, Projection, QueueEvidence, TurnLease,
@@ -256,6 +260,8 @@ pub mod projection {
     #[cfg(unix)]
     use crate::services::tui_o::writer::agy_delivery::{TranscriptMetadata, TranscriptSource};
     use crate::services::turn_orchestrator::QueuePersistenceContext;
+    #[cfg(unix)]
+    use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 
     pub struct AgyProjection(pub Arc<SharedData>);
 
@@ -276,6 +282,49 @@ pub mod projection {
                 )
                 .await;
             }
+        }
+    }
+
+    #[cfg(unix)]
+    async fn completed_turn(
+        pool: &sqlx::PgPool,
+        token_hash: &str,
+        lease: TurnLease,
+        execution: uuid::Uuid,
+        source: &TranscriptSource,
+    ) -> ExecutionContext {
+        let channel = lease.key.destination.get();
+        let provider = ProviderKind::Antigravity;
+        let warning = stash_key(&provider, channel);
+        let mut shown = RetryPromptContext::raw(None);
+        shown.selected.wip = discord::internal_api::get_kv_value_async(Some(pool), &warning)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(channel, %error, "agy completion WIP warning unavailable");
+                None
+            });
+        let workspace = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT cwd FROM sessions
+              WHERE provider='antigravity' AND identity_kind='discord_channel'
+                AND channel_id=$1 AND discord_token_hash=$2
+                AND hosted_execution->>'execution_nonce'=$3",
+        )
+        .bind(channel.to_string())
+        .bind(token_hash)
+        .bind(execution.simple().to_string())
+        .fetch_optional(pool)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(channel, %error, "agy completion workspace unavailable");
+            None
+        });
+        let id = lease.key.id.get();
+        ExecutionContext {
+            session_key: Some(source.session_key.clone()),
+            channel_name: source.channel_name.clone(),
+            worktree_path: workspace.flatten(),
+            followup_reply_context: shown.encode(),
+            ..ExecutionContext::new(provider, channel, 0, id, source.user_text.clone())
         }
     }
 
@@ -323,7 +372,9 @@ pub mod projection {
                 capture_native_transcript_revision, discord_message_started_at_millis,
                 persist_native_completion_cas_db,
             };
+            use crate::services::api_friction::extract_api_friction_reports;
             use crate::services::discord::metrics::recovered_turn_duration_ms;
+            use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::record_effects;
             let channel = lease.key.destination.get();
             let id = lease.key.id.get();
             let pool = self
@@ -374,8 +425,16 @@ pub mod projection {
                 outcome,
                 confirmed_at: chrono::Utc::now(),
             };
+            let stopped = outcome == crate::db::turns::TerminalOutcome::Cancelled;
+            let friction = extract_api_friction_reports(body.unwrap_or_default());
+            let body = if stopped || friction.reports.is_empty() {
+                body
+            } else {
+                Some(friction.cleaned_response.as_str())
+            };
+            let events = metadata.events(outcome, body);
             if let Some(row) = source
-                && let Some(events) = metadata.events(outcome, body)
+                && let Some(events) = &events
             {
                 let binding = crate::services::channel_roles::resolve_role_binding(
                     ChannelId::new(channel),
@@ -395,7 +454,7 @@ pub mod projection {
                         provider: Some(ProviderKind::Antigravity.as_str()),
                         user_message: &row.user_text,
                         assistant_message: body.unwrap_or_default(),
-                        events: &events,
+                        events,
                         duration_ms: recovered_turn_duration_ms(Some(&row.started_at)),
                         turn_started_at_millis: discord_message_started_at_millis(Some(
                             MessageId::new(id),
@@ -411,7 +470,6 @@ pub mod projection {
                     return Err("agy completion transcript was not stored".into());
                 }
             }
-            let stopped = outcome == crate::db::turns::TerminalOutcome::Cancelled;
             let messages = std::iter::once(id)
                 .chain(steered.iter().copied())
                 .filter(|id| {
@@ -438,13 +496,30 @@ pub mod projection {
                         .await;
                 }
             }
-            crate::services::agy_acp::steering::delivered(
+            let first = crate::services::agy_acp::steering::delivered(
                 pool, lease.key, execution, &receipt, usage,
             )
             .await
             .map_err(|error| error.to_string())?;
-            owner.receipt_committed(&self.0, delivery).await?;
-            Ok(())
+            let settled = owner.receipt_committed(&self.0, delivery).await;
+            if first
+                && !stopped
+                && let Some(row) = source
+            {
+                let turn = completed_turn(pool, &self.0.token_hash, lease, execution, row).await;
+                let duration = recovered_turn_duration_ms(Some(&row.started_at));
+                Box::pin(record_effects(
+                    &self.0,
+                    &turn,
+                    None,
+                    usage.unwrap_or_default(),
+                    friction,
+                    events.as_deref().unwrap_or_default(),
+                    (outcome, duration.unwrap_or_default()),
+                ))
+                .await;
+            }
+            settled
         }
 
         async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {
@@ -454,13 +529,13 @@ pub mod projection {
             let nonce = lease.key.nonce.to_string();
             let provider = ProviderKind::Antigravity;
             match effect {
-                Effect::SettleSession(execution) => {
+                Effect::SettleSession(execution, usage) => {
                     let pool = shared
                         .pg_pool
                         .as_ref()
                         .ok_or("agy completion pool is missing")?;
                     lease
-                        .settle_session(pool, &shared.token_hash, execution)
+                        .settle_session(pool, &shared.token_hash, execution, usage)
                         .await
                 }
                 Effect::ReleaseLease => {
