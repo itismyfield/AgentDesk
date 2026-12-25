@@ -921,7 +921,7 @@ pub(crate) mod recovery_tests {
         root: &std::path::Path,
         gate: &OwnershipGate,
         prompt: &crate::services::agy_acp::relay::output::RecordedPrompt,
-        pairs: usize,
+        (context_lost, pairs): (bool, usize),
     ) {
         use agy_delivery_tests::Effects;
 
@@ -946,10 +946,9 @@ pub(crate) mod recovery_tests {
             );
         }
         let messages = port.messages.lock().unwrap();
-        let [body, footer] = messages.as_slice() else {
-            panic!("expected one answer and one footer");
-        };
-        assert_eq!(body.content, "answer");
+        let (footer, body) = messages.split_last().unwrap();
+        assert_eq!(body.len(), usize::from(plan.done_body().is_some()));
+        assert!(body.iter().all(|message| message.content == "answer"));
         assert_eq!(
             footer.content.matches("최근 대화").count(),
             usize::from(pairs > 0)
@@ -960,18 +959,14 @@ pub(crate) mod recovery_tests {
                     .content
                     .contains(&format!("(최근 대화 {pairs}개를 읽어들였습니다)"))
             );
-            assert!(
-                footer
-                    .content
-                    .contains("이전 Antigravity 세션을 이어갈 수 없어")
-            );
-        } else {
-            assert!(
-                !footer
-                    .content
-                    .contains("이전 Antigravity 세션을 이어갈 수 없어")
-            );
         }
+        assert_eq!(
+            footer
+                .content
+                .matches("이전 Antigravity 세션을 이어갈 수 없어")
+                .count(),
+            usize::from(context_lost)
+        );
     }
 
     pub(crate) async fn check_recovered_delivery(
