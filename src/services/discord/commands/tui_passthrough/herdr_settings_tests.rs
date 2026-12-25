@@ -1280,7 +1280,10 @@ fn live_settings_leave_the_shared_claude_settings_file_as_it_was_pg() {
                 let mut command = String::new();
                 rig.on_send(move |params| {
                     if let Some(text) = params["text"].as_str() {
-                        command = text.to_owned();
+                        command = text
+                            .trim_start_matches("\x1b[200~")
+                            .trim_end_matches("\x1b[201~")
+                            .to_owned();
                     }
                     if params["keys"] != json!(["enter"]) {
                         return;
@@ -1288,20 +1291,21 @@ fn live_settings_leave_the_shared_claude_settings_file_as_it_was_pg() {
                     let mut settings: Value =
                         serde_json::from_slice(&std::fs::read(&cli_file).unwrap()).unwrap();
                     settings["theme"] = json!("light");
-                    match &command {
-                        sent if sent.contains("/effort high") => {
+                    match command.as_str() {
+                        "/effort high" => {
                             settings["modelSettings"]["claude-opus-5-6"]["effortLevel"] =
                                 json!("high")
                         }
-                        sent if sent.contains("/fast on") => settings["fastMode"] = json!(true),
+                        "/fast on" => settings["fastMode"] = json!(true),
                         _ => drop(settings.as_object_mut().unwrap().remove("fastMode")),
                     }
-                    std::fs::write(&cli_record, status("high", command.contains("/fast on")))
-                        .unwrap();
+                    std::fs::write(&cli_record, status("high", command == "/fast on")).unwrap();
                     let file = cli_file.clone();
                     std::thread::spawn(move || {
                         std::thread::sleep(Duration::from_millis(20));
-                        std::fs::write(file, settings.to_string()).unwrap();
+                        let written = file.with_extension("cli");
+                        std::fs::write(&written, settings.to_string()).unwrap();
+                        std::fs::rename(written, file).unwrap();
                     });
                 });
                 let mut expected = before.clone();
