@@ -200,8 +200,11 @@ def verify(options) -> int:
             data = stream.read(FILE_CAP + 1)
         if len(data) > FILE_CAP:
             raise ValueError("evidence exceeds inspection cap")
-        records = [json.loads(line) for line in data.decode("utf-8").splitlines()]
-        if len(records) != 2 or not all(isinstance(r, dict) for r in records):
+        lines = data.decode("utf-8").splitlines()
+        if len(lines) != 2:
+            raise ValueError("exactly two boundary records are required")
+        records = [json.loads(line) for line in lines]
+        if not all(isinstance(record, dict) for record in records):
             raise ValueError("exactly two boundary records are required")
         previous = None
         for sequence, (record, phase) in enumerate(zip(records, ("before", "exit")), 1):

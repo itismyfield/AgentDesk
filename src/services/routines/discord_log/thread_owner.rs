@@ -1,4 +1,4 @@
-use super::super::provider_choice::{ProviderChoice, ProviderRoute, read_thread_parent};
+use super::super::provider_choice::read_thread_parent;
 use super::*;
 use crate::domain::provider::ProviderKind;
 
@@ -6,24 +6,6 @@ use crate::domain::provider::ProviderKind;
 pub struct ThreadOwnerUnread {
     pub transient: bool,
     pub message: String,
-}
-
-pub(super) async fn routine_thread_route(
-    pool: &PgPool,
-    routine_id: &str,
-    agent_id: &str,
-) -> Result<(ProviderChoice, ProviderRoute, AgentProviderChannels)> {
-    let (provider, model): (Option<String>, Option<String>) =
-        sqlx::query_as("SELECT provider, model FROM routines WHERE id = $1")
-            .bind(routine_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| anyhow!("load routine {routine_id} provider choice: {error}"))?
-            .unwrap_or_default();
-    let choice = ProviderChoice { provider, model };
-    let channels = AgentProviderChannels::load(pool, agent_id).await?;
-    let route = channels.route(agent_id, &choice)?;
-    Ok((choice, route, channels))
 }
 
 impl RoutineDiscordLogger {

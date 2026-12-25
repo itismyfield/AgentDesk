@@ -471,7 +471,7 @@ class HerdrTextClear(unittest.TestCase):
         self.assertEqual(self.client.send.call_args.args[1], "Reply with [E2E:AFTER]")
 
     def test_clear_with_successful_save_retry_sends_followup(self):
-        reply = (f"{CLEARED}\n대기 메시지 0건을 비웠어요.\n"
+        reply = (f"{CLEARED}\n"
                  "⚠️ 일부 저장이 처음에 실패했지만 재시도로 완료했어요.")
         result = self.run_clear([bot(102, reply, message_reference={"message_id": "101"})])
         self.assertEqual(result["status"], "pass", result)
