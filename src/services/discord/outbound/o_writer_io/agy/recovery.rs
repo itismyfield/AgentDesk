@@ -3,10 +3,10 @@ use crate::services::discord::{SharedData, serenity::Http};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_o::{
     ownership,
-    writer::agy_delivery::{autonomous, boot_recovery},
+    writer::agy_delivery::{LatePort, autonomous, boot_recovery},
 };
 use adk_runtime::services::claude_command::ClaudeBinary;
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 
 pub fn wake_timer(http: &Arc<Http>, shared: &Arc<SharedData>, channel: u64) {
     if shared.restart.timer_woken.insert(channel, true).is_some() {
@@ -26,7 +26,6 @@ pub fn wake_timer(http: &Arc<Http>, shared: &Arc<SharedData>, channel: u64) {
 
 pub async fn recover_pending(http: &Arc<Http>, shared: &Arc<SharedData>, only: Option<u64>) {
     use crate::services::discord::outbound::o_writer_io;
-    use boot_recovery::RecoveryScope;
 
     let provider = &shared.provider;
     CLAUDE_CLI.get_or_init(|| || ClaudeBinary::resolve().map(|(_, resolution)| resolution));
@@ -41,29 +40,8 @@ pub async fn recover_pending(http: &Arc<Http>, shared: &Arc<SharedData>, only: O
     let (Some(root), Some(pool)) = (crate::config::runtime_root(), shared.pg_pool.as_ref()) else {
         return;
     };
-    let scope = RecoveryScope {
-        root: &root,
-        pool,
-        provider,
-        token_hash: &shared.token_hash,
-    };
-    let lease = o_writer_io::ChannelLeases::from_shared(shared.clone());
-    let projection = o_writer_io::agy::AgyProjection(shared.clone());
     let connect = o_writer_io::GatewayPort::for_agy_boot(http, pool, provider.as_str());
-    let settled = boot_recovery::recover_pending(
-        scope,
-        only,
-        connect,
-        &lease,
-        &projection,
-        (
-            |channel| observe_turn(shared, channel),
-            |channel| shared.has_active_recorded_mailbox(channel),
-        ),
-        |channel| shared.try_agy_boot_host(channel).map(Some),
-    )
-    .await;
-    for relay in settled {
+    for relay in recover_channels(shared, only, connect).await {
         if autonomous::watched(relay.1.destination, relay.1.execution_nonce) {
             continue;
         }
@@ -78,17 +56,65 @@ pub async fn recover_pending(http: &Arc<Http>, shared: &Arc<SharedData>, only: O
     }
 }
 
-pub async fn adopt_restarted_turns(shared: &Arc<SharedData>) {
+pub fn resume_adopted_turns(http: &Arc<Http>, shared: &Arc<SharedData>, adopted: Vec<u64>) {
+    use crate::services::discord::{outbound::o_writer_io::GatewayPort, task_supervisor};
+
+    for channel in adopted {
+        let (http, shared) = (http.clone(), shared.clone());
+        task_supervisor::spawn_observed("agy_resume_adopted_turn", async move {
+            let Some(pool) = shared.pg_pool.as_ref() else {
+                return;
+            };
+            let connect = GatewayPort::for_agy_boot(&http, pool, shared.provider.as_str());
+            recover_channels(&shared, Some(channel), connect).await;
+        });
+    }
+}
+
+pub async fn recover_channels<P: LatePort>(
+    shared: &Arc<SharedData>,
+    only: Option<u64>,
+    connect: impl Future<Output = Option<P>> + Send,
+) -> Vec<autonomous::Relay> {
+    use crate::services::discord::outbound::o_writer_io;
+
+    let (Some(root), Some(pool)) = (crate::config::runtime_root(), shared.pg_pool.as_ref()) else {
+        return Vec::new();
+    };
+    let scope = boot_recovery::RecoveryScope {
+        root: &root,
+        pool,
+        provider: &shared.provider,
+        token_hash: &shared.token_hash,
+    };
+    let lease = o_writer_io::ChannelLeases::from_shared(shared.clone());
+    let projection = o_writer_io::agy::AgyProjection(shared.clone());
+    boot_recovery::recover_pending(
+        scope,
+        only,
+        connect,
+        &lease,
+        &projection,
+        (
+            |channel| observe_turn(shared, channel),
+            |channel| shared.has_active_recorded_mailbox(channel),
+        ),
+        |channel| shared.try_agy_boot_host(channel).map(Some),
+    )
+    .await
+}
+
+pub async fn adopt_restarted_turns(shared: &Arc<SharedData>) -> Vec<u64> {
     use crate::services::discord::{
         bot_runtime::increment_global_active, mailbox_clear_recovery_marker, serenity,
     };
     use serenity::{ChannelId, UserId};
 
     if shared.provider != ProviderKind::Antigravity {
-        return;
+        return Vec::new();
     }
     let (Some(root), Some(pool)) = (crate::config::runtime_root(), shared.pg_pool.as_ref()) else {
-        return;
+        return Vec::new();
     };
     let scope = boot_recovery::RecoveryScope {
         root: &root,
@@ -100,9 +126,10 @@ pub async fn adopt_restarted_turns(shared: &Arc<SharedData>) {
         Ok(executions) => executions,
         Err(error) => {
             tracing::warn!(%error, "agy restarted turns could not be read");
-            return;
+            return Vec::new();
         }
     };
+    let mut adopted = Vec::new();
     let owner = UserId::new(shared.settings.read().await.owner_user_id.unwrap_or(1));
     for (channel, execution) in executions {
         let turn = match observe_turn(shared, channel).await {
@@ -126,8 +153,10 @@ pub async fn adopt_restarted_turns(shared: &Arc<SharedData>) {
         if kickoff.activated_turn() {
             increment_global_active(shared, "agy_restarted_turn");
             mailbox_clear_recovery_marker(shared, channel).await;
+            adopted.push(channel.get());
         }
     }
+    adopted
 }
 
 impl SharedData {
