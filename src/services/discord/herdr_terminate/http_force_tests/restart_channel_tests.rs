@@ -2445,6 +2445,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
 
     const CASE: &str = "ADK_GLOBAL_STOP_RETURN_TEST_CASE";
     let Ok(case) = std::env::var(CASE) else {
+        let mut failed = Vec::new();
         for case in [
             "claude",
             "codex",
@@ -2466,14 +2467,15 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
             .env(CASE, case)
             .output()
             .unwrap();
-            assert!(
-                output.status.success()
-                    && String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"),
-                "{case}: {}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let passed = output.status.success() && stdout.contains("1 passed; 0 failed");
+            println!("global stop case {case} passed={passed}");
+            if !passed {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                failed.push(format!("{case}: {stdout}\n{stderr}"));
+            }
         }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
         return;
     };
     let Some((rig, runtime)) = rig_child(
@@ -2497,7 +2499,8 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
         } else {
             ProviderKind::Claude
         };
-        let mut node = Node::bind_for(&rig, Some(herdr::HostedState::Bound), None, &provider).await;
+        let bound = Some(herdr::HostedState::Bound);
+        let mut node = Node::bind_booted(&rig, bound, None, &provider, 1).await;
         node.sql(
             "UPDATE sessions SET claude_session_id=CASE WHEN provider='claude' THEN $2 ELSE NULL END, raw_provider_session_id=$2 WHERE session_key=$1",
             Some(SELECTOR),
