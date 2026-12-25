@@ -248,6 +248,7 @@ mod forum {
         posts: usize,
         lose_post: bool,
         fail_post: bool,
+        partial_archive: bool,
         limit_post: bool,
         post_attempts: Vec<std::time::Instant>,
         refuse_moderation: bool,
@@ -521,7 +522,10 @@ mod forum {
                 )
                 .route(
                     "/api/v10/channels/{id}/threads/archived/public",
-                    get(async || Json(json!({"threads": [], "members": [], "has_more": false}))),
+                    get(async |State(mock): State<Mock>| {
+                        let partial = std::mem::take(&mut mock.lock().unwrap().partial_archive);
+                        Json(json!({"threads": [], "members": [], "has_more": partial}))
+                    }),
                 )
                 .route(
                     &format!("/api/v10/channels/{FORUM}/threads"),
@@ -1010,9 +1014,13 @@ mod forum {
     async fn decision_post_refused_by_a_server_error_is_posted_again_once_pg() {
         let rig = Rig::new().await;
         let id = rig.ask().await;
-        rig.mock.lock().unwrap().fail_post = true;
+        {
+            let mut forum = rig.mock.lock().unwrap();
+            forum.fail_post = true;
+            forum.partial_archive = true;
+        }
         let mut seen = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..5 {
             worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
                 .await
                 .unwrap();
@@ -1027,7 +1035,7 @@ mod forum {
             .await
             .unwrap();
         }
-        assert_eq!(seen, [(1, 0), (1, 0), (2, 1), (2, 1)]);
+        assert_eq!(seen, [(1, 0), (1, 0), (1, 0), (2, 1), (2, 1)]);
         let shown = rig.read(id).await.publication;
         assert_eq!(shown.publication, PublicationState::Disabled);
         assert_eq!(shown.forum_thread_id.as_deref(), Some("800"));

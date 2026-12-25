@@ -2168,45 +2168,44 @@ mod role_map_retirement_tests {
         let role_prompt = root.path().join("config/agents/assistant/IDENTITY.md");
         let edited = with_answers("사람이 고친 역할", "대장", "\n\n구역 아래 글\n");
         let by_hand = edited.replace("입니다.\n", "이다.\n");
-        for (choice, expected, name, before, after) in [
-            (None, None, "대장", None, None),
+        let chosen = (Some("secretary"), Some(AgentKind::Secretary));
+        let named = |name| json!([name, "", "한국어", "", ""]);
+        for ((choice, expected), answers, before, after) in [
+            ((None, None), named("대장"), None, None),
             (
-                Some("secretary"),
-                Some(AgentKind::Secretary),
-                "대장",
+                chosen,
+                named("대장"),
                 None,
                 Some(with_answers("새 역할", "대장", "")),
             ),
             (
-                Some("secretary"),
-                Some(AgentKind::Secretary),
-                "보스",
+                chosen,
+                named("보스"),
                 Some(&edited),
                 Some(edited.replace("“대장”", "“보스”")),
             ),
             (
-                Some("secretary"),
-                Some(AgentKind::Secretary),
-                "보스",
-                Some(&by_hand),
-                Some(by_hand.clone()),
+                chosen,
+                json!([null, null, null, null, null]),
+                Some(&edited),
+                Some(edited.clone()),
             ),
+            (chosen, named("보스"), Some(&by_hand), Some(by_hand.clone())),
             (
-                None,
-                Some(AgentKind::Secretary),
-                "보스",
+                (None, Some(AgentKind::Secretary)),
+                named("보스"),
                 Some(&edited),
                 Some(edited.clone()),
             ),
             (
-                Some("general"),
-                None,
-                "보스",
+                (Some("general"), None),
+                named("보스"),
                 Some(&edited),
                 Some(edited.clone()),
             ),
         ] {
-            channel["system_prompt"] = json!(with_answers("새 역할", name, ""));
+            channel["system_prompt"] = json!("새 역할");
+            channel["secretary_answers"] = answers;
             if let Some(before) = before {
                 std::fs::write(&role_prompt, before).unwrap();
             }
