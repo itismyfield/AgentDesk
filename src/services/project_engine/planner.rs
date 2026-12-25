@@ -18,6 +18,7 @@ use crate::db::projects::{Control, Project, StopMode, evals};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
 use crate::domain::pipeline::{Candidate, Executor, ItemStatus, Outcome, Owner, Run, Stage, State};
+use crate::domain::provider::ProviderKind;
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::discord::internal_api;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
@@ -111,6 +112,10 @@ impl Room {
             }
             _ => {}
         }
+        let host_picks_account = by.lane.is_some() && by.provider == ProviderKind::Claude.as_str();
+        if !host_picks_account && self.limited.contains(&by.provider) {
+            return Err("provider_limited");
+        }
         if let Some(lane) = &by.lane {
             let name = open
                 .case
@@ -128,8 +133,6 @@ impl Room {
             if seats.is_some_and(|seats| taken.count() >= *seats as usize) {
                 return Err("lane_full");
             }
-        } else if self.limited.contains(&by.provider) {
-            return Err("provider_limited");
         } else if self.threads() >= limits.max_agent_runs as usize {
             return Err("agent_runs_full");
         }

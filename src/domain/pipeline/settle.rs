@@ -125,8 +125,8 @@ impl Case {
                 run.state = State::Started;
             }
             let leaves = lane || run.evidence["released"] == true;
-            return (leaves && !(lane && stopping) && run.started_at.is_none())
-                .then_some(Outcome::NotStarted);
+            let idle = run.started_at.is_none() || lane && report.limited;
+            return (leaves && !(lane && stopping) && idle).then_some(Outcome::NotStarted);
         }
         run.state = State::Started;
         None
