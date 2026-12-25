@@ -187,6 +187,7 @@ enum Wake {
     Stop,
     Retire,
     Replaced,
+    AlternatingReasons,
 }
 
 pub(super) fn transcript(root: &Path, name: &str) -> SourceId {
@@ -1527,6 +1528,38 @@ async fn scenario(role: &str, wake: Wake) {
             .unwrap();
         assert_eq!(retained_bytes(root.path(), channel, &source), original);
     }
+    if wake == Wake::AlternatingReasons {
+        use crate::services::tui_o::store::fault::{self, Keep, Step};
+        let spool = root.path().join(format!("o_store/{channel}/spool"));
+        let kind = std::io::ErrorKind::StorageFull;
+        let full = fault::plant(&spool, Step::Append(Keep::Nothing), kind, None);
+        let mut transcript = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&source.path)
+            .unwrap();
+        writeln!(transcript, "{{}}").unwrap();
+        until(|| log.count("waiting to replay after a transient store halt") == 1).await;
+        drop(full);
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(31)).await;
+        tokio::time::resume();
+        accepts(channel).await;
+        std::fs::rename(&source.path, &saved).unwrap();
+        until(|| log.count("writer actor stopped") == 3).await;
+        std::fs::rename(&saved, &source.path).unwrap();
+        tokio::time::sleep(Duration::from_millis(2200)).await;
+        assert!(!host::channel_accepts(channel));
+        assert_eq!(log.count("stage=\"hosted\" status=\"start\""), 3);
+        assert!(
+            crate::services::tui_o::alarm::health_reasons()
+                .contains(&format!("tui_o:halted:{channel}"))
+        );
+        handles.remove(0).stop_and_join().await.unwrap();
+        gate.lost();
+        server.abort();
+        pool.close().await;
+        return;
+    }
     assert_eq!(
         host::process_readiness().hosted_by(channel),
         Some(generation)
@@ -1795,5 +1828,15 @@ async fn missing_halt_same_nonce_new_source_retries_pg() {
         "::missing_halt_same_nonce_new_source_retries_pg"
     )) {
         scenario("gateway", Wake::HeldNewSource).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn each_halt_reason_restarts_once_before_its_repeat_isolates_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::each_halt_reason_restarts_once_before_its_repeat_isolates_pg"
+    )) {
+        scenario("gateway", Wake::AlternatingReasons).await;
     }
 }

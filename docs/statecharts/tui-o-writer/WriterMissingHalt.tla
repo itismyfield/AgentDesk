@@ -1,5 +1,5 @@
 --------------------------- MODULE WriterMissingHalt ---------------------------
-EXTENDS Naturals
+EXTENDS Naturals, FiniteSets
 CONSTANTS HoldMissing, ObserveResume, Case, RetireMarkerLoss
 VARIABLES phase, claim, ready, boots, evidence, consumed, sourcePresent,
           presence, nonce, binding, otherPaneLive, changed, retired,
@@ -10,7 +10,7 @@ vars == <<legacy, cycle>>
 
 CycleInit(proof) ==
     [state |-> "initial", owner |-> TRUE, claim |-> TRUE, actors |-> 1,
-     cause |-> "none", retries |-> 0, checked |-> FALSE, fresh |-> FALSE,
+     cause |-> "none", retries |-> 0, tried |-> {}, checked |-> FALSE, fresh |-> FALSE,
      freshProof |-> proof,
      bound |-> FALSE, cursorRetired |-> FALSE, post |-> "pending", sends |-> 0, notices |-> 0,
      effect |-> "idle"]
@@ -120,11 +120,13 @@ CycleHalt ==
                       !.post = IF cause = "unknown" THEN "unknown" ELSE @,
                       !.effect = "idle"]
 
+ReasonTried == cycle.cause \in cycle.tried
+
 CheckLedger ==
     /\ cycle.state = "halted"
     /\ LET safe == cycle.post # "unknown" IN
        cycle' = [cycle EXCEPT
-                 !.state = IF ~safe \/ cycle.retries = 1 \/ cycle.cause = "tail"
+                 !.state = IF ~safe \/ ReasonTried \/ cycle.cause = "tail"
                            THEN "isolated" ELSE "waiting",
                  !.checked = safe /\ cycle.cause \in {"missing", "io"},
                  !.effect = "idle"]
@@ -135,7 +137,7 @@ FreshStart ==
     /\ cycle' = [cycle EXCEPT !.fresh = TRUE, !.effect = "start"]
 
 ConfirmEvidence ==
-    /\ cycle.state = "waiting" /\ cycle.retries = 0
+    /\ cycle.state = "waiting" /\ ~ReasonTried
     /\ cycle.cause \in {"missing", "io"}
     /\ (cycle.cause = "io" \/ cycle.fresh \/ Case # "cycle-progress")
     /\ cycle' = [cycle EXCEPT !.state = "evidence", !.bound = TRUE, !.effect = "idle"]
@@ -153,9 +155,9 @@ RetireMissingCursor ==
 RestartClaimed ==
     /\ cycle.state = "replayed" /\ cycle.claim /\ cycle.owner
     /\ ((cycle.cause = "missing" /\ cycle.fresh) => cycle.cursorRetired)
-    /\ cycle.retries = 0 /\ cycle.actors = 0
-    /\ cycle' = [cycle EXCEPT !.state = "booting", !.actors = 1, !.retries = 1,
-                 !.effect = "idle"]
+    /\ ~ReasonTried /\ cycle.actors = 0
+    /\ cycle' = [cycle EXCEPT !.state = "booting", !.actors = 1, !.retries = @ + 1,
+                 !.tried = @ \union {cycle.cause}, !.effect = "idle"]
 
 RestoreReady ==
     /\ cycle.state = "booting" /\ cycle.cause # "tail"
@@ -191,7 +193,12 @@ SingleWriter ==
     /\ cycle.actors \in 0..1
     /\ cycle.actors = 1 => cycle.claim
     /\ cycle.state \in {"halted", "waiting", "isolated", "released"} => cycle.actors = 0
-OneRestart == cycle.retries <= 1 /\ cycle.notices <= 1
+OneRestart ==
+    /\ cycle.tried \subseteq {"missing", "io"}
+    /\ cycle.retries = Cardinality(cycle.tried)
+    /\ cycle.notices <= 1
+    /\ (cycle.state = "isolated" /\ cycle.cause \in {"missing", "io"} /\ cycle.post # "unknown")
+       => ReasonTried
 FreshNeedsProof == cycle.fresh => cycle.freshProof
 NoUnknownResend == cycle.sends <= 1 /\ (cycle.post = "unknown" => cycle.sends = 0)
 OwnerOnlyEffects == cycle.effect \in {"start", "retire", "publish"} => cycle.owner /\ cycle.claim
