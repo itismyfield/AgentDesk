@@ -1,5 +1,4 @@
 use super::{ForwardCallerContext, trusted_request, trusted_target::build_trusted_target};
-use crate::config::{ClusterConfig, ClusterNodeConfig, Config};
 use futures::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,13 +19,12 @@ struct CachedProbe {
 type ProbeReports = BTreeMap<String, CachedProbe>;
 static CACHE: LazyLock<RwLock<ProbeReports>> = LazyLock::new(|| RwLock::new(BTreeMap::new()));
 
-fn origin(node: &ClusterNodeConfig) -> Option<&str> {
-    node.trusted_forward_origin
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
+enum Trust<'a> {
+    Configured(Option<&'a str>),
+    Cached,
 }
 
-fn report(node: &Value, config: Option<&ClusterConfig>) -> Result<Value, &'static str> {
+fn report(node: &Value, trust: Trust<'_>) -> Result<Value, &'static str> {
     if node["status"] != "online" {
         return Err("node_offline");
     }
@@ -44,23 +42,35 @@ fn report(node: &Value, config: Option<&ClusterConfig>) -> Result<Value, &'stati
         .map_err(|_| "forwarding_probe_cache_unavailable")?;
     let cached = cache.get(id);
     let stored = cached.map(|p| p.origin.as_str());
-    let configured = config.map_or(stored, |c| c.nodes.get(id).and_then(origin));
+    let configured = match trust {
+        Trust::Configured(origin) => origin,
+        Trust::Cached => stored,
+    };
     super::trusted_target::checked_origin(configured, advertised).map_err(|e| e.code())?;
     let probe = cached
         .filter(|p| !p.report.is_null())
         .ok_or("forwarding_not_probed")?;
-    if config.is_some() {
+    if matches!(trust, Trust::Configured(_)) {
         super::trusted_target::checked_origin(stored, advertised).map_err(|e| e.code())?;
     }
     Ok(probe.report.clone())
 }
 
-pub fn diagnostics(config: &ClusterConfig, node: &Value, local: Option<&str>) -> Value {
+pub fn diagnostics(
+    config: &crate::config::ClusterConfig,
+    node: &Value,
+    local: Option<&str>,
+) -> Value {
     let id = node["instance_id"].as_str().unwrap_or_default();
+    let configured = config
+        .nodes
+        .get(id)
+        .and_then(|n| n.trusted_forward_origin.as_deref())
+        .filter(|s| !s.trim().is_empty());
     let mut result = if Some(id) == local {
         Err("local")
     } else {
-        report(node, Some(config))
+        report(node, Trust::Configured(configured))
     }
     .unwrap_or_else(|reason| {
         let status = match reason {
@@ -74,7 +84,7 @@ pub fn diagnostics(config: &ClusterConfig, node: &Value, local: Option<&str>) ->
         result["reachability_status"] = json!("probe_expired");
     }
     result["advertised"] = json!(node["api_base_url"].is_string());
-    result["configured"] = json!(config.nodes.get(id).and_then(origin).is_some());
+    result["configured"] = json!(configured.is_some());
     result
 }
 
@@ -90,7 +100,7 @@ pub(crate) fn readiness_reason(node: &Value) -> Option<String> {
     {
         return None;
     }
-    match report(node, None) {
+    match report(node, Trust::Cached) {
         Err(reason) => Some(reason.into()),
         Ok(r) if expired(&r) => Some("forwarding_probe_expired".into()),
         Ok(r) if r["reachability_verified"] == true => None,
@@ -103,14 +113,19 @@ pub(crate) fn readiness_reason(node: &Value) -> Option<String> {
     }
 }
 
-fn targets(config: &Config, local: &str) -> ProbeReports {
-    config
+fn targets(context: &ForwardCallerContext, local: &str) -> ProbeReports {
+    context
+        .config
         .cluster
         .nodes
         .iter()
         .filter(|(id, _)| *id != local)
         .filter_map(|(id, node)| {
-            let origin = origin(node)?.to_owned();
+            let origin = node
+                .trusted_forward_origin
+                .as_ref()
+                .filter(|s| !s.trim().is_empty())?
+                .clone();
             Some((
                 id.clone(),
                 CachedProbe {
@@ -122,8 +137,13 @@ fn targets(config: &Config, local: &str) -> ProbeReports {
         .collect()
 }
 
-pub(crate) fn spawn(config: Config, local: String) {
-    let initial = targets(&config, &local);
+pub(crate) fn spawn(config: crate::config::Config, local: String) {
+    let context = ForwardCallerContext {
+        pg_pool: None,
+        config: Arc::new(config),
+        cluster_instance_id: Some(local.clone()),
+    };
+    let initial = targets(&context, &local);
     let empty = initial.is_empty();
     if let Ok(mut cache) = CACHE.write() {
         *cache = initial;
@@ -132,11 +152,6 @@ pub(crate) fn spawn(config: Config, local: String) {
         return;
     }
     tokio::spawn(async move {
-        let context = ForwardCallerContext {
-            pg_pool: None,
-            config: Arc::new(config),
-            cluster_instance_id: Some(local.clone()),
-        };
         loop {
             probe_round(&context, &local).await;
             tokio::time::sleep(PROBE_INTERVAL).await;
@@ -145,7 +160,7 @@ pub(crate) fn spawn(config: Config, local: String) {
 }
 
 async fn probe_round(context: &ForwardCallerContext, local: &str) {
-    let results: ProbeReports = stream::iter(targets(&context.config, local))
+    let results: ProbeReports = stream::iter(targets(context, local))
         .map(|(id, mut entry)| async move {
             entry.report = probe(context, &id).await;
             (id, entry)
