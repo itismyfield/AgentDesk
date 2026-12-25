@@ -4,7 +4,7 @@
 
 ## 호스트 등록
 
-`tools_dir` 아래에 `scripts/lane_run.sh`, `lane_session.py`, `lane_accounts.py`, `lane_host_adapter.py`, `lane_quota.py`를 함께 설치한다. 등록 argv의 첫 항목은 `tools_dir`에 상대적인 `lane_run.sh`다. 나머지는 순서대로 `mac` 또는 `wsl`, 어댑터의 절대 경로, 호스트 전용 영속 상태 디렉터리, 어댑터 고정 인자다.
+`tools_dir` 아래에 `scripts/lane_run.sh`, `lane_session.py`, `lane_accounts.py`, `lane_host_adapter.py`, `lane_quota.py`를 함께 설치한다. 저장소의 `scripts/ci`도 `tools_dir/ci`로 함께 두면, 구현 레인이 main을 합칠 때 이 신뢰한 `ci/list_merge.py`로 공용 목록의 독립 행을 보존한다. 없으면 일반 Git 병합을 쓴다. 등록 argv의 첫 항목은 `tools_dir`에 상대적인 `lane_run.sh`다. 나머지는 순서대로 `mac` 또는 `wsl`, 어댑터의 절대 경로, 호스트 전용 영속 상태 디렉터리, 어댑터 고정 인자다.
 
 - 내장 어댑터는 `--machine`으로 실제 실행 호스트를 확인한다. `--engine`은 모델·effort·계정 및 재개할 네이티브 세션을 지정할 수 있는 등록된 포그라운드 실행기, `--host-helper`는 네이티브 세션 기록 확인과 worktree 준비를 제공하는 등록 모듈이다. 두 프로그램과 `--clone-root`, `--workspace-root`는 신뢰한 관리자 경로여야 한다. 모델·effort는 매 실행의 후보에서 전달하며 채널 설정을 바꾸지 않는다. 파일 산출물을 쓰는 단계는 `--artifact-cli`와 `--artifact-agent`도 필요하다.
 - `--snapshot-file`은 자격증명 저장소가 아니라 호스트 관측값이다. `observed_at`(오프셋 포함), `available`, `accounts`가 필요하다. 계정에는 공개용 별칭 `id`, `kind`, `enabled`, `relogin`, `work`만 식별값으로 사용한다. 구독 계정에는 `weekly_pct`, `session_pct`, `weekly_reset_at`, `session_reset_at`이 필요하고 업무용에는 `work_weekly_cap`, `work_session_cap`도 필요하다. 5시간 사용률이 0이면 `session_reset_at`은 null일 수 있다. `order`, `live_cap`, `coordinator_running`, `capacity.available`는 선택 사항이다. 등록된 공급자가 원자적으로 갱신하며 5분보다 오래된 자료나 미래 시각은 사용할 수 없다. 이 파일은 시작할 계정을 고를 때만 쓴다. 진행 중 한도는 그 회차가 네이티브 기록에 새로 남긴 한도 응답으로 판정한다. 계정 비밀번호·API 키·갱신 토큰은 이 파일이나 서버 입력에 쓰지 않는다.
