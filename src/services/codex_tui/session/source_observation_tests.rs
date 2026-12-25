@@ -1,6 +1,5 @@
 #![cfg(unix)]
 
-use crate::services::session_host;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
