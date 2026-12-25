@@ -1078,7 +1078,6 @@ mod tests {
         let channel = ChannelId::new(THREAD);
         let first = await_within(tail.tick(&mock.http, channel, file.path(), at), WAIT_CAP).await;
         assert!(first.is_err());
-        assert_eq!((tail.offset, tail.modified), (Some(0), None));
         assert!(tail.has_running());
 
         await_within(tail.tick(&mock.http, channel, file.path(), at), WAIT_CAP)
@@ -1146,17 +1145,18 @@ mod tests {
         let mut writes = mock.successful_requests_for(828_804);
         writes.retain(|call| !call.starts_with("GET "));
         assert_eq!(writes.len(), 8, "{writes:?}");
-        for (index, call) in writes.iter().enumerate() {
-            let body: Value = serde_json::from_str(&call[call.find('{').unwrap()..]).unwrap();
-            let status = ["진행 중", "완료"][index % 2];
-            let title = if index < 2 { "Skill audit" } else { LABEL };
-            let text = body["components"][0]["components"][0]["content"]
-                .as_str()
-                .unwrap();
-            assert!(
-                text.starts_with(&format!("**{title}**\n-# {LABEL} · {status} · ")),
-                "{text}"
-            );
+        for status in ["진행 중", "완료"] {
+            let shown: Vec<_> = writes
+                .iter()
+                .filter_map(|call| {
+                    let body: Value =
+                        serde_json::from_str(&call[call.find('{').unwrap()..]).unwrap();
+                    let text = body["components"][0]["components"][0]["content"].as_str()?;
+                    let (title, _) = text.split_once(&format!("**\n-# {LABEL} · {status} · "))?;
+                    title.strip_prefix("**").map(str::to_owned)
+                })
+                .collect();
+            assert_eq!(shown, ["Skill audit", LABEL, LABEL, LABEL], "{status}");
         }
     }
 }

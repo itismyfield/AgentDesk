@@ -261,9 +261,16 @@ fn boot_entries_select_approved_hosts_pg() {
         }
         let restores_quota = entry != "cli" && scenario == "first";
         let _tmp = restores_quota.then(|| _root.set_value("TMPDIR", root.to_str().unwrap()));
-        let account_quota = || {
-            use crate::services::turn_summary_line::quota::snapshot;
-            snapshot("claude", 41, None, Some("before-boot"), Some("boot-quota"), true).quota
+        let account_footer = || {
+            use crate::services::turn_summary_line::{Footer, Outcome, quota::snapshot, render};
+            let quota =
+                snapshot("claude", 41, None, Some("before-boot"), Some("boot-quota"), true).quota;
+            let footer = Footer {
+                elapsed_ms: Some(2_000),
+                quota,
+                ..Footer::default()
+            };
+            render(Outcome::Completed, footer)
         };
         if restores_quota {
             let now = chrono::Utc::now().timestamp();
@@ -282,7 +289,7 @@ fn boot_entries_select_approved_hosts_pg() {
                 "boot-account",
             )
             .unwrap();
-            assert!(account_quota().is_none());
+            assert!(!account_footer().contains("5h"));
         }
         let passed_pool = (scenario != "no-pool").then_some(&pool);
         if entry == "cli" {
@@ -302,10 +309,8 @@ fn boot_entries_select_approved_hosts_pg() {
                 .unwrap();
         }
         if restores_quota {
-            assert!(
-                account_quota().is_some(),
-                "{entry} boot must restore the stored account quota"
-            );
+            let footer = account_footer();
+            assert!(footer.contains("5h 13%"), "{entry} boot: {footer}");
         }
         if matches!(scenario, "first" | "unchanged" | "unchanged-not-durable") {
             session_hosts::with_boot(|boot| {

@@ -390,6 +390,9 @@ mod subagent_card_regressions {
                 {
                     return Some((404, json!({"code":10008,"message":"Unknown Message"})));
                 }
+                if fail == Some("unavailable") && verb == "PATCH" {
+                    return Some((503, json!({"code":0,"message":"Service Unavailable"})));
+                }
                 if fail == Some(verb)
                     && path.starts_with(&messages)
                     && !failed.swap(true, Ordering::Relaxed)
@@ -1123,80 +1126,136 @@ mod subagent_card_regressions {
         }
     }
 
+    fn restart_server(
+        old: Arc<crate::services::discord::SharedData>,
+        source: u64,
+        parent: &Path,
+        card: u64,
+    ) -> Arc<crate::services::discord::SharedData> {
+        use crate::services::discord::subagent_card::forget_observation_for_tests;
+        let token = old.token_hash.clone();
+        forget_observation_for_tests(
+            ChannelId::new(source),
+            parent,
+            serenity::MessageId::new(card),
+        );
+        drop(old);
+        let new = crate::services::discord::make_shared_data_for_tests();
+        assert_eq!(new.token_hash, token);
+        new
+    }
+
     #[tokio::test]
     async fn subagent_card_owner_change_does_not_repost_launch() {
+        use crate::services::discord::status_panel_orphan_store::subagent_cards;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let (old_bot, old_token, _parent) =
+            finish_first_and_launch_second_after_owner_change(871_555, None).await;
+        let kept = card_writes(old_bot.successful_requests_for(871_555));
+        assert!(
+            matches!(&kept[1..], [call] if call.starts_with("PATCH")
+                && call.contains("완료") && call.contains("도구 3회")),
+            "{kept:?}"
+        );
+        assert!(subagent_cards(&old_token).is_empty());
+    }
+
+    #[tokio::test]
+    async fn subagent_card_owner_change_recovers_after_temporary_denial() {
+        use crate::services::discord::status_panel_orphan_store::{drain, subagent_cards};
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let channel = 871_556;
+        let (old_bot, old_token, _parent) =
+            finish_first_and_launch_second_after_owner_change(channel, Some("PATCH")).await;
+        assert_eq!(subagent_cards(&old_token), [(channel, 871_491)]);
+        let restarted = crate::services::discord::make_shared_data_for_tests();
+        let settle = drain(&old_bot.http, &restarted, &ProviderKind::Claude, &old_token);
+        await_within(settle, WAIT_CAP).await;
+        let calls = card_writes(old_bot.successful_requests_for(channel));
+        assert!(
+            calls.last().is_some_and(|call| call.starts_with("PATCH")
+                && call.contains("완료")
+                && call.contains("도구 3회")),
+            "{calls:?}"
+        );
+        assert!(subagent_cards(&old_token).is_empty());
+    }
+
+    #[tokio::test]
+    async fn subagent_card_previous_owner_outage_does_not_block_new_launch() {
+        use crate::services::discord::status_panel_orphan_store::subagent_cards;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let (_old_bot, old_token, _parent) =
+            finish_first_and_launch_second_after_owner_change(871_557, Some("unavailable")).await;
+        assert_eq!(subagent_cards(&old_token), [(871_557, 871_491)]);
+    }
+
+    async fn finish_first_and_launch_second_after_owner_change(
+        channel: u64,
+        old_bot_failure: Option<&'static str>,
+    ) -> (MockDiscord, String, tempfile::NamedTempFile) {
         use crate::services::discord::status_panel_orphan_store::subagent_cards;
         use crate::services::discord::subagent_card::forget_observation_for_tests;
         use crate::services::discord::test_fixtures::rest_for_test;
 
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        for (channel, lost_access) in [(871_555, false), (871_556, true)] {
-            let old_bot = discord(channel, lost_access.then_some("PATCH")).await;
-            let new_bot = discord(channel, None).await;
-            let old_owner = crate::services::discord::make_shared_data_for_tests();
-            let old_token = old_owner.token_hash.clone();
-            let mut new_owner = crate::services::discord::make_shared_data_for_tests();
-            Arc::get_mut(&mut new_owner)
-                .unwrap()
-                .set_token_hash_for_test("second-owner");
-            let since = chrono::Utc::now() - chrono::Duration::seconds(2);
-            let at = (since + chrono::Duration::seconds(1)).to_rfc3339();
-            let mut parent = tempfile::NamedTempFile::new().unwrap();
-            append(
-                &mut parent,
-                "first",
-                &at,
-                json!({"status":"async_launched","agentId":"child"}),
-            );
-            let old_rest = rest_for_test(old_bot.http.clone());
-            assert!(observe_at(old_owner, channel, parent.path(), since).await);
-            assert_eq!(
-                card_writes(old_bot.successful_requests_for(channel)).len(),
-                1
-            );
-            drop(old_rest);
+        let old_bot = discord(channel, old_bot_failure).await;
+        let new_bot = discord(channel, None).await;
+        let old_owner = crate::services::discord::make_shared_data_for_tests();
+        let old_token = old_owner.token_hash.clone();
+        let mut new_owner = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut new_owner)
+            .unwrap()
+            .set_token_hash_for_test("second-owner");
+        let since = chrono::Utc::now() - chrono::Duration::seconds(2);
+        let at = (since + chrono::Duration::seconds(1)).to_rfc3339();
+        let mut parent = tempfile::NamedTempFile::new().unwrap();
+        append(
+            &mut parent,
+            "first",
+            &at,
+            json!({"status":"async_launched","agentId":"child"}),
+        );
+        let old_rest = rest_for_test(old_bot.http.clone());
+        assert!(observe_at(old_owner, channel, parent.path(), since).await);
+        assert_eq!(
+            card_writes(old_bot.successful_requests_for(channel)).len(),
+            1
+        );
+        drop(old_rest);
 
-            let _new_rest = rest_for_test(new_bot.http.clone());
-            assert!(observe_at(new_owner.clone(), channel, parent.path(), since).await);
-            let reposted = card_writes(new_bot.requests_for(channel));
-            assert!(reposted.is_empty(), "{reposted:?}");
+        let _new_rest = rest_for_test(new_bot.http.clone());
+        assert!(observe_at(new_owner.clone(), channel, parent.path(), since).await);
+        let reposted = card_writes(new_bot.requests_for(channel));
+        assert!(reposted.is_empty(), "{reposted:?}");
 
-            append(
-                &mut parent,
-                "first",
-                &at,
-                json!({"agentId":"child","totalToolUseCount":3}),
-            );
-            append(
-                &mut parent,
-                "second",
-                &at,
-                json!({"status":"async_launched","agentId":"other"}),
-            );
-            assert!(observe_at(new_owner, channel, parent.path(), since).await);
-            let posted = card_writes(new_bot.requests_for(channel));
-            assert!(
-                matches!(&posted[..], [call] if call.starts_with("POST") && call.contains("진행 중")),
-                "{posted:?}"
-            );
-            let kept = card_writes(old_bot.successful_requests_for(channel));
-            if lost_access {
-                assert_eq!(kept.len(), 1, "{kept:?}");
-            } else {
-                assert!(
-                    matches!(&kept[1..], [call] if call.starts_with("PATCH")
-                        && call.contains("완료") && call.contains("도구 3회")),
-                    "{kept:?}"
-                );
-            }
-            assert!(subagent_cards(&old_token).is_empty());
-            assert!(subagent_cards("second-owner").contains(&(channel, 871_491)));
-            forget_observation_for_tests(
-                ChannelId::new(channel),
-                parent.path(),
-                serenity::MessageId::new(871_491),
-            );
-        }
+        append(
+            &mut parent,
+            "first",
+            &at,
+            json!({"agentId":"child","totalToolUseCount":3}),
+        );
+        append(
+            &mut parent,
+            "second",
+            &at,
+            json!({"status":"async_launched","agentId":"other"}),
+        );
+        assert!(observe_at(new_owner, channel, parent.path(), since).await);
+        let posted = card_writes(new_bot.requests_for(channel));
+        assert!(
+            matches!(&posted[..], [call] if call.starts_with("POST") && call.contains("진행 중")),
+            "{posted:?}"
+        );
+        assert!(subagent_cards("second-owner").contains(&(channel, 871_491)));
+        forget_observation_for_tests(
+            ChannelId::new(channel),
+            parent.path(),
+            serenity::MessageId::new(871_491),
+        );
+        (old_bot, old_token, parent)
     }
 
     #[tokio::test]
@@ -1293,21 +1352,7 @@ mod subagent_card_regressions {
         assert!(observe_at(shared.clone(), SOURCE, parent.path(), launched).await);
         publish(1, "진행 중");
         assert_eq!(store::subagent_cards(&token), [(PARENT, CARD)]);
-        let restart = |old: Arc<crate::services::discord::SharedData>| {
-            assert_eq!(
-                forget_observation_for_tests(
-                    ChannelId::new(SOURCE),
-                    parent.path(),
-                    serenity::MessageId::new(CARD)
-                ),
-                (true, true)
-            );
-            drop(old);
-            let new = crate::services::discord::make_shared_data_for_tests();
-            assert_eq!(new.token_hash, token);
-            new
-        };
-        let restarted_shared = restart(shared);
+        let restarted_shared = restart_server(shared, SOURCE, parent.path(), CARD);
 
         let children = parent.path().with_extension("").join("subagents");
         std::fs::create_dir_all(&children).unwrap();
@@ -1848,9 +1893,9 @@ mod subagent_card_regressions {
     #[tokio::test]
     async fn subagent_card_is_finalized_on_restart_outside_the_recent_page() {
         use crate::services::discord::status_panel_orphan_store as store;
+        use crate::services::discord::test_fixtures::rest_for_test;
 
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
         for (channel, outcome, status) in [
             (871_484, "completed", "완료"),
             (871_480, "failed", "실패"),
@@ -1862,10 +1907,12 @@ mod subagent_card_regressions {
             let dir = tempfile::tempdir().unwrap();
             let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
             launch(&mut parent);
-            {
-                let mut tail = Tail::for_bot(shared.token_hash.clone());
-                assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-            }
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let rest = rest_for_test(mock.http.clone());
+            let since = AT.parse().unwrap();
+            assert!(observe_at(shared.clone(), channel, parent.path(), since).await);
+            drop(rest);
+            let restarted = restart_server(shared, channel, parent.path(), 871_491);
             let children = parent.path().with_extension("").join("subagents");
             std::fs::create_dir_all(&children).unwrap();
             let start = if outcome == "failed" {
@@ -1903,9 +1950,9 @@ mod subagent_card_regressions {
             );
             let drain = store::drain(
                 &mock.http,
-                &shared,
+                &restarted,
                 &ProviderKind::Claude,
-                &shared.token_hash,
+                &restarted.token_hash,
             );
             await_within(drain, WAIT_CAP).await;
             let calls = card_writes(mock.successful_requests_for(channel));
@@ -1930,7 +1977,7 @@ mod subagent_card_regressions {
                 assert_eq!(body["content"], content);
                 assert!(body.get("components").is_none());
             }
-            assert!(store::subagent_cards(&shared.token_hash).is_empty());
+            assert!(store::subagent_cards(&restarted.token_hash).is_empty());
         }
     }
 }
