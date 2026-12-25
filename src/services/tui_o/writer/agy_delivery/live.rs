@@ -735,18 +735,17 @@ impl<'a> LiveReplay<'a> {
             output.and_then(TurnOutput::token_usage),
         )
         .and_then(|plan| {
-            let spans = self
+            let (spans, thoughts) = self
                 .journal
                 .state()
                 .live
                 .as_ref()
                 .and_then(|live| live.transcript.as_ref())
                 .zip(output)
-                .filter(|_| plan.outcome() == crate::db::turns::TerminalOutcome::Completed)
                 .map(|(source, out)| {
-                    out.recorded_tool_spans(
-                        super::transcript_start(source).map(|start| start.timestamp_millis()),
-                    )
+                    let started =
+                        super::transcript_start(source).map(|start| start.timestamp_millis());
+                    (out.recorded_tool_spans(started), out.recorded_thoughts())
                 })
                 .unwrap_or_default();
             plan.with_metadata(
@@ -754,6 +753,7 @@ impl<'a> LiveReplay<'a> {
                     .and_then(|o| o.model.as_ref())
                     .map(|model| model.id.clone()),
                 spans,
+                thoughts,
             )
         })
         .map_err(damage)?;

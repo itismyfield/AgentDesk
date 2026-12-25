@@ -288,17 +288,26 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let root = scoped_runtime_root();
-        let shared = discord::make_shared_data_for_tests();
+        Self {
+            root,
+            shared: Self::fresh_shared(ProviderKind::Claude).await,
+            provider: ProviderKind::Claude,
+        }
+    }
+
+    async fn fresh_shared(provider: ProviderKind) -> Arc<SharedData> {
+        let mut shared = discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().provider = provider;
         {
             let mut settings = shared.settings.write().await;
             settings.owner_user_id = Some(OWNER_ID);
             settings.allow_all_users = true;
         }
-        Self {
-            root,
-            shared,
-            provider: ProviderKind::Claude,
-        }
+        shared
+    }
+
+    async fn restart(&mut self) {
+        self.shared = Self::fresh_shared(self.provider.clone()).await;
     }
 
     /// Seeds the same checkpoint on disk and in memory, so both surfaces are

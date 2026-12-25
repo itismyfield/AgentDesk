@@ -1353,6 +1353,32 @@ mod tests {
                 .await
                 .unwrap()
             );
+        } else if restart {
+            use crate::services::discord::outbound::o_writer_io::agy::recovery;
+            shared
+                .restart
+                .reconcile_done
+                .store(false, Ordering::Release);
+            let adopted = recovery::adopt_restarted_turns(&shared).await;
+            assert_eq!(adopted, [channel.get()]);
+            let connect = std::future::ready(Some(sink.clone()));
+            recovery::recover_channels(&shared, Some(channel.get()), connect).await;
+            assert!(!shared.restart.reconcile_done.load(Ordering::Acquire));
+            assert!(
+                sink.0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|text| text.contains("answer")),
+                "an adopted turn waited for the channel sweep"
+            );
+            assert!(
+                !shared
+                    .has_active_recorded_mailbox(channel.get())
+                    .await
+                    .unwrap()
+            );
+            shared.restart.reconcile_done.store(true, Ordering::Release);
         } else {
             recover().await;
         }
@@ -1378,10 +1404,6 @@ mod tests {
                 assert_eq!(receipt.channel_id, source.logical_channel.to_string());
                 let details = terminal_details(&pool, &receipt, "fixture").await.unwrap();
                 let parts = details.answer.map(|a| (a.text, a.source, a.boundary));
-                let result_index = usize::from(said.len() > 1);
-                let boundary = json!({"turn_id": turn_id,"result_event_index": result_index});
-                let expected = ("recovered answer".into(), "agy_terminal_result", boundary);
-                assert_eq!(parts, Some(expected));
                 let events: serde_json::Value = sqlx::query_scalar(
                     "SELECT events_json FROM session_transcripts WHERE turn_id=$1",
                 )
@@ -1389,16 +1411,26 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-                assert_eq!(events[result_index]["kind"], "result");
+                let events = events.as_array().unwrap();
+                let result_index = events
+                    .iter()
+                    .position(|event| event["kind"] == "result")
+                    .unwrap();
+                let boundary = json!({"turn_id": turn_id,"result_event_index": result_index});
+                let expected = ("recovered answer".into(), "agy_terminal_result", boundary);
+                assert_eq!(parts, Some(expected));
                 assert_eq!(events[result_index]["model"], "agy-fixture");
                 let tools: Vec<_> = events
-                    .as_array()
-                    .unwrap()
                     .iter()
-                    .filter(|event| event["kind"] == "tool_use")
-                    .map(|event| event["span_id"].as_str())
+                    .filter(|event| event["span_id"] == "one")
+                    .map(|event| event["kind"].as_str().unwrap())
                     .collect();
-                assert_eq!(tools, vec![Some("one"); result_index]);
+                let expected: &[_] = if said.len() > 1 {
+                    &["tool_use", "tool_result"]
+                } else {
+                    &[]
+                };
+                assert_eq!(tools, expected);
             }
         };
         if completion_key.is_some() {
