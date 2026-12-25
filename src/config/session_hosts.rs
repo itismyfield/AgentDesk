@@ -60,18 +60,19 @@ pub(crate) fn validate(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>
     Ok(validate_effective(&normalized(config)?)?.herdr)
 }
 
-pub fn configure_onboarding_core(config: &mut Config, provider: &str) -> bool {
+pub fn configure_onboarding_core(config: &mut Config, provider: &str) -> Option<()> {
     if !matches!(provider, "claude" | "codex") || tui_binding_ids(config).flatten().next().is_none()
     {
-        return true;
+        return Some(());
     }
-    if configured_assignments(&config.session_hosts).map_or(true, |hosts| hosts.default.is_some()) {
-        return true;
+    if configured_assignments(&config.session_hosts)
+        .ok()?
+        .default
+        .is_some()
+    {
+        return Some(());
     }
-    let Some((kind, socket_path)) = crate::services::session_host::registry::onboarding_core()
-    else {
-        return false;
-    };
+    let (kind, socket_path) = crate::services::session_host::registry::onboarding_core()?;
     let node = config
         .cluster
         .instance_id
@@ -80,14 +81,7 @@ pub fn configure_onboarding_core(config: &mut Config, provider: &str) -> bool {
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty())
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let Some((_, core)) = config
-        .session_hosts
-        .cores_mut()
-        .into_iter()
-        .find(|(host, _)| *host == kind)
-    else {
-        return false;
-    };
+    let core = config.session_hosts.core_mut(kind)?;
     let key = core
         .endpoints
         .iter()
@@ -99,7 +93,7 @@ pub fn configure_onboarding_core(config: &mut Config, provider: &str) -> bool {
     });
     core.default_endpoint = Some(key);
     config.cluster.instance_id = Some(node);
-    true
+    Some(())
 }
 
 fn validate_effective(config: &Config) -> Result<HostAssignments> {
