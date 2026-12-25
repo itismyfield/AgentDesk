@@ -260,7 +260,7 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 15] = [
         "Reads committed receipts on startup, PostgreSQL notification and reconnect, with a 60-second fallback";
     ),
     worker_spec!(
-        SessionRotation => "session_rotation_loop", "routes::agents_turn_target::rotation::run", 43;
+        SessionRotation => "session_rotation_loop", "routes::agents_turn_target::rotation::advance::run", 43;
         "Clear a channel after its running turn ends and start the kept new_session handoff";
         "kv_meta rows keyed session-rotation:<channel>:<origin> and tracing logs";
         "Reads this node's kept handoffs at boot, on each deferred request and every two seconds while one waits";
@@ -959,7 +959,7 @@ mod leader_takeover_tests {
             (
                 ServerWorkerId::SessionRotation,
                 "session_rotation_loop",
-                "routes::agents_turn_target::rotation::run",
+                "routes::agents_turn_target::rotation::advance::run",
                 43,
                 WorkerStartStage::AfterBootReconcile,
                 WorkerKind::TokioTask,

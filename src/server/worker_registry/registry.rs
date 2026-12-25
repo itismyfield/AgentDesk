@@ -279,7 +279,7 @@ impl SupervisedWorkerRegistry {
                     };
                     let node = self.cluster_runtime.instance_id().to_owned();
                     self.register_tokio(spec, move || {
-                        crate::server::routes::agents_turn_target::rotation::run(
+                        crate::server::routes::agents_turn_target::rotation::advance::run(
                             registry.clone(),
                             pool.as_ref().clone(),
                             node.clone(),

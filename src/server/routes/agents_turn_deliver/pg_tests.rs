@@ -1838,7 +1838,7 @@ async fn new_session_waits_for_the_running_turn_then_starts_the_handoff_pg() {
     let node = "";
     let mut unknown = std::collections::HashMap::new();
     let mut advance = async || {
-        let step = rotation::advance_all(&host.registry, &host.pool, node, &mut unknown);
+        let step = rotation::advance::advance_all(&host.registry, &host.pool, node, &mut unknown);
         OWNER_ADOPTS_FOR_TEST
             .scope(true, Box::pin(step))
             .await

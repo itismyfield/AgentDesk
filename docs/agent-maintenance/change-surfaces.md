@@ -575,6 +575,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/db/postgres.rs`
 - `src/domain/tool_summary.rs`
 - `src/receipt.rs`
+- `src/server/routes/agents.rs`
 - `src/services/agents/delegation.rs`
 - `src/services/agy_acp/relay/recorded_output.rs`
 - `src/services/agy_acp/relay/recorded_turn.rs`

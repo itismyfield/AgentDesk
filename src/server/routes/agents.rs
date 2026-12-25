@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::agents_turn_target::rotation;
 use super::{AppState, agents_turn_target::start_metadata, respond::require_db_pool};
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
+use crate::domain::human_input::ExternalHold;
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::error::{AppError, AppResult};
 use crate::services::agents::input_result::metadata_origin_id;
@@ -539,7 +540,8 @@ pub async fn start_agent_turn(
         None
     };
     if let Some(rotation) = rotation {
-        match rotation.defer(pool, &start).await {
+        let busy = start.hold().await == Some(ExternalHold::Busy);
+        match rotation.defer(pool, busy).await {
             Ok(true) => return success(start.turn_id(), "queued", false),
             Ok(false) => {}
             Err(error) => {

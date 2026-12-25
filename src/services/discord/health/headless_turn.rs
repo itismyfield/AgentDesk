@@ -214,21 +214,8 @@ impl HttpStart {
     }
 
     pub(crate) async fn hold(&self) -> Option<crate::domain::human_input::ExternalHold> {
-        use crate::domain::human_input::ExternalHold::Busy;
-        use std::sync::atomic::Ordering::Acquire;
-        let (shared, channel) = (&self.shared, self.reservation.channel_id);
-        let restart = &shared.restart;
-        if !restart.reconcile_done.load(Acquire)
-            || restart.restart_pending.load(Acquire)
-            || shared
-                .mailbox(channel)
-                .has_active_turn()
-                .await
-                .unwrap_or(true)
-        {
-            return Some(Busy);
-        }
-        super::turn_deliver::external_turn_hold(shared, &shared.provider, channel).await
+        let channel = self.reservation.channel_id;
+        self.reservation.inner.hold(&self.shared, channel).await
     }
 
     pub(crate) async fn has_waiting_input(&self) -> bool {
