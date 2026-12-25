@@ -43,7 +43,7 @@ fn restart_drain_all_leaves_unowned_v2_items_uncounted_and_unchanged() {
             .await
             .unwrap();
         let drain = registry
-            .restart_drain_all(&ProviderKind::Claude, TOKEN, &dashmap::DashMap::new())
+            .restart_drain_all(&ProviderKind::Claude, TOKEN)
             .await;
         assert_eq!(drain.queued_count, 0);
         assert!(drain.persistence_errors.is_empty(), "{drain:?}");
@@ -64,7 +64,7 @@ fn restart_drain_all_leaves_unowned_v2_items_uncounted_and_unchanged() {
         assert!(legacy_path.starts_with(root.path()));
         std::fs::remove_file(&legacy_path).unwrap();
         let drain = registry
-            .restart_drain_all(&ProviderKind::Claude, TOKEN, &dashmap::DashMap::new())
+            .restart_drain_all(&ProviderKind::Claude, TOKEN)
             .await;
         assert_eq!(drain.queued_count, 1);
         assert!(drain.persistence_errors.is_empty(), "{drain:?}");

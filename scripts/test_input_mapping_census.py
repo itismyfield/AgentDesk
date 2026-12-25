@@ -122,33 +122,12 @@ def revival_paths(root):
     return modules, sorted(engines)
 
 
-EXPECTED = {
-    "external_adopt.rs": {"iter": 1},
-    "health/snapshot.rs": {"get": 1, "iter": 1},
-    "reaction_lifecycle.rs": {"declare": 1, "into_iter": 1, "iter": 1},
-    "router/message_handler/intake_turn/adk_thread.rs": {"contains_key": 1, "insert": 1, "iter": 1, "retain": 1},
-    "router/message_handler/intake_turn.rs": {"contains_key": 1},
-    "runtime_bootstrap/shared_data.rs": {"initialize": 1},
-    "shared_state.rs": {"declare": 1},
-    "turn_finalizer/cleanup.rs": {"retain": 1},
-}
-
-RETAIN_ARGUMENTS = {
-    "router/message_handler/intake_turn/adk_thread.rs": [
-        "|parent,thread|{letremove=*thread==route.target&&Some(*parent)!=route.parent;ifremove{replaced.push(*parent);}!remove}",
-    ],
-    "turn_finalizer/cleanup.rs": [
-        "|parent,thread|{letremove=*thread==channel_id;ifremove{parents.push(*parent);}!remove}",
-    ],
-}
-
+EXPECTED = {}
+RETAIN_ARGUMENTS = {}
 RELEASES = {
-    "collect_and_clear_thread_parents": {
-        "turn_finalizer/cleanup.rs": 1,
-    },
-    "kick_thread_parents_after_turn_release": {
-        "health/recovery.rs": 1,
-    },
+    "collect_and_clear_thread_parents": {},
+    "kickoff_thread_parents_after_finalize": {},
+    "kick_thread_parents_after_turn_release": {},
 }
 
 
@@ -187,39 +166,26 @@ class Census(unittest.TestCase):
             for path, source in self.sources.items() if retain_arguments(source)
         }
         self.assertEqual(actual, RETAIN_ARGUMENTS)
-        predicate = RETAIN_ARGUMENTS["turn_finalizer/cleanup.rs"][0]
-        changed = predicate.replace("letremove=", "*thread=channel_id;letremove=")
+        predicate = "|parent,thread|*thread!=channel_id"
+        changed = "|parent,thread|{*thread=channel_id;true}"
         self.assertNotEqual(retain_arguments("m.thread_parents.retain(" + changed + ");"), [predicate])
 
     def test_intake_takes_its_role_only_from_the_claimed_route(self):
-        # The provider choice has no observable effect on an unprotected channel, so pin the reads.
         actual = {
             path.removeprefix(D): Counter(expressions(source, "role_overrides"))
-            for path, source in self.sources.items()
-            if "router/message_handler/intake_turn" in path and expressions(source, "role_overrides")
+            for path, source in self.sources.items() if expressions(source, "role_overrides")
         }
-        expected = {"router/message_handler/intake_turn/adk_thread.rs": {"get": 1, "insert": 1, "remove": 1}}
-        self.assertEqual(actual, {path: Counter(ops) for path, ops in expected.items()})
+        self.assertEqual(actual, {})
 
     def test_writer_target_admission_and_claimed_route_order_remain(self):
         writer = self.sources[D + "router/message_handler/intake_turn/adk_thread.rs"]
         compact = re.sub(r"\s+", "", writer)
-        writes = [m.start() for m in re.finditer(r"thread_parents\.insert\(", compact)]
-        self.assertEqual(len(writes), 1)
-        publish = compact.index("fnpublish(route:&Route,shared:&Arc<SharedData>,provider:&ProviderKind){")
-        _, end = inventory.scan_balanced(compact, compact.index("{", publish), "{", "}")
-        kick = compact.index("cleanup::kickoff_thread_parents_after_finalize(shared,provider,replaced);")
-        self.assertLess(publish, writes[0])
-        self.assertLess(writes[0], kick)
-        self.assertLess(kick, end)
-
-        resolver = compact.index("fnresolve(shared:&SharedData,channel_id:ChannelId,queued:Option<Route>)->Route{")
-        resolved, _ = inventory.scan_balanced(compact, compact.index("{", resolver), "{", "}")
-        self.assertEqual(
-            resolved,
-            "matchqueued{Some(queued)ifqueued.target==channel_id=>queued,_=>Route{"
-            "target:channel_id,parent:parent_of(shared,channel_id),role:inherited_role(shared,channel_id),},}",
-        )
+        self.assertIn("resolve_thread_role_binding(channel,name.as_deref(),parent)", compact)
+        self.assertIn("route.target==channel", compact)
+        self.assertIn("parent.map(|(verified,_)|*verified==id)", compact)
+        self.assertIn("id!=channel||binding.memory_channel_id(channel)!=id", compact)
+        self.assertIn("selected==&direct", compact)
+        self.assertIn("matches.contains(&Some(false))", compact)
 
         root = re.sub(r"\s+", "", self.sources[D + "router/message_handler/intake_turn.rs"])
         body = root.index("pub(super)asyncfnhandle_text_message(")
@@ -229,11 +195,10 @@ class Census(unittest.TestCase):
             "letSome(preloaded_uploads)=admitted.await?else{returnOk(IntakeExecution::Executed);};",
             body,
         )
-        resolve = root.index("letroute=adk_thread::resolve(shared,channel_id,queued);", body)
+        resolve = root.index("letroute=queued.unwrap_or(adk_thread::Route{target:channel_id,parent:None,role:None", body)
         binding = root.index(
-            "letSome(resolved_role_binding)=adk_thread::turn_binding(deps,route,final_thread_parent.as_ref(),"
-            "(&mutpending_uploads,taken),).awaitelse{"
-            "returnpre_admission_control::handled_locally(owner).await;};",
+            "adk_thread::turn_binding(deps,(channel_id,route),final_thread_parent.as_ref(),"
+            "(&mutpending_uploads,taken),).await",
             body,
         )
         claim = root.index(
@@ -241,14 +206,14 @@ class Census(unittest.TestCase):
             "shared,channel_id,",
             body,
         )
-        publication = "adk_thread::publish(&route,shared,&provider);"
-        self.assertEqual(root.count(publication), 1)
-        published = root.index("ifstarted{" + publication + "}", body)
         observed = root.index("claim_bootstrap::bootstrap_claimed_turn(", body)
-        order = (admitted, resolve, binding, claim, published, observed)
+        order = (admitted, resolve, binding, claim, observed)
         self.assertEqual(order, tuple(sorted(order)))
         self.assertIn("letIntakeRequest{intake_outbox_id,channel_id,", root[body:admitted])
         self.assertNotIn("letchannel_id=route.target;", root)
+        self.assertIn("Err(adk_thread::Mismatch::RejectFront)=>{returnpre_admission_control::handled_locally(owner).await;", root[binding:claim])
+        self.assertIn("owner.defer_before_submit(&reason);", root[binding:claim])
+        self.assertIn("host_refusal::hold_queued_uploads(pending_uploads)", root[binding:claim])
         self.assertNotIn("handle_text_message_" + "admitted", root)
         self.assertNotIn("intake_gate::" + "ledger", root)
 

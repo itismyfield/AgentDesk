@@ -26,7 +26,7 @@ pub(super) struct HeldRestore {
     pub(super) channel: ChannelId,
     pub(super) reason: HoldReason,
     pub(super) queue: Option<Vec<Intervention>>,
-    pub(super) marker: Option<(Intervention, Option<ChannelId>)>,
+    pub(super) marker: Option<Intervention>,
 }
 
 pub(super) fn hold<'a>(
@@ -136,11 +136,7 @@ pub(super) fn spawn_retries(
             for attempt in 0.. {
                 tokio::time::sleep(backoff(attempt)).await;
                 if let Some(local) = standby.as_deref() {
-                    let items = restore
-                        .queue
-                        .iter()
-                        .flatten()
-                        .chain(restore.marker.iter().map(|(item, _)| item));
+                    let items = restore.queue.iter().flatten().chain(restore.marker.iter());
                     let sources = items.flat_map(intervention_sources).collect();
                     if !standby_channel_owned(&shared, &provider, restore.channel, local, sources)
                         .await
@@ -184,8 +180,8 @@ pub(super) async fn settle_once(
         }
         restore.queue = None;
     }
-    if let Some((marker, alt)) = restore.marker.clone() {
-        let merge = mailbox_merge_restored_dispatch_marker(shared, provider, channel, marker, alt);
+    if let Some(marker) = restore.marker.clone() {
+        let merge = mailbox_merge_restored_dispatch_marker(shared, provider, channel, marker);
         if merge.await.persistence_error.is_some() {
             return report;
         }

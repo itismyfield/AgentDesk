@@ -154,7 +154,7 @@ fn clear_rejects_late_queue_and_marker_restore_without_dropping_a_current_input(
             old.message_id
         );
         let merged = handle
-            .merge_restored_dispatch_marker(old.clone(), None, context())
+            .merge_restored_dispatch_marker(old.clone(), context())
             .await;
         assert!(merged.persistence_error.is_none());
         assert_eq!(merged.absorbed, 0);

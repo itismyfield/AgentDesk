@@ -807,24 +807,12 @@ async fn prepare_resume_target(
     let request = (*request).clone();
     let record = current.record.clone();
     let channel = request.channel;
-    let alternate = shared
-        .dispatch
-        .role_overrides
-        .get(&channel)
-        .map(|role| *role);
-    let (channel_name, parent, live_route) = if alternate.is_none() {
-        resume_channel_labels(shared, channel)
-            .await
-            .map_err(HostedResumeError::HostUnsupported)?
-    } else {
-        (None, None, false)
-    };
+    let (channel_name, parent, live_route) = resume_channel_labels(shared, channel)
+        .await
+        .map_err(HostedResumeError::HostUnsupported)?;
     let target = tokio::task::spawn_blocking(move || {
-        let role = match alternate {
-            Some(role) => Some(inherited_launch_role(role, None, None).ok_or_else(resume_refusal)?),
-            None => inherited_launch_role(channel, channel_name.as_deref(), parent),
-        };
-        if (alternate.is_some() || live_route)
+        let role = inherited_launch_role(channel, channel_name.as_deref(), parent);
+        if live_route
             && role
                 .as_ref()
                 .and_then(|role| role.provider.as_ref())

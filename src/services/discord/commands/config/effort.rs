@@ -22,16 +22,8 @@ pub(super) fn model_for_write(
     provider: &ProviderKind,
     channel: serenity::ChannelId,
     channel_name: Option<&str>,
-    role_entry: &dashmap::mapref::entry::Entry<'_, serenity::ChannelId, serenity::ChannelId>,
     explicit: Option<&str>,
 ) -> Option<String> {
-    let dispatch_role = match role_entry {
-        dashmap::mapref::entry::Entry::Occupied(entry) => Some(*entry.get()),
-        dashmap::mapref::entry::Entry::Vacant(_) => None,
-    };
-    let dispatch = dispatch_role
-        .and_then(|id| direct_role_binding(id, None))
-        .and_then(|binding| binding.model);
     let role = resolve_role_binding(&SettingsChannel::of(channel, channel_name))
         .and_then(|binding| binding.model);
     let inherited = inherited_settings_parent(channel)
@@ -39,7 +31,7 @@ pub(super) fn model_for_write(
         .filter(|parent| !ignores_saved_settings(channel, Some(*parent)))
         .and_then(|parent| Some(shared.overrides.model_overrides.get(&parent)?.clone()));
     let saved = explicit.or(inherited.as_deref());
-    let (model, source) = resolve_effective_model(saved, dispatch.as_deref(), role.as_deref());
+    let (model, source) = resolve_effective_model(saved, role.as_deref());
     runtime_model_for_turn(provider, &model, source)
 }
 
@@ -208,8 +200,6 @@ pub(in crate::services::discord) async fn update_channel_effort(
     }
     let (name, cwd) = session_facts(shared, channel).await;
     let mut settings = shared.settings.write().await;
-    // Route publication uses this slot; keep it stable through the synchronous settings commit.
-    let role = shared.dispatch.role_overrides.entry(channel);
     let explicit = shared
         .overrides
         .model_overrides
@@ -220,7 +210,6 @@ pub(in crate::services::discord) async fn update_channel_effort(
         provider,
         channel,
         name.as_deref(),
-        &role,
         explicit.as_deref(),
     );
     for_model(provider, model.as_deref(), channel, cwd.as_deref())
