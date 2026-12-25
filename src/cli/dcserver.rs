@@ -870,10 +870,6 @@ pub fn handle_dcserver(
         // Start it inside Tokio so the beacon can distinguish a runtime stall from a blocked handler.
         services::discord::health::spawn_watchdog(api_port);
 
-        // #1203: 30 s disk-space probe. Fans a "💾 디스크 부족" banner out to
-        // every channel that already has a monitoring row whenever free space
-        // dips below 5 GiB or an ENOSPC fault was recorded in the last 5 min,
-        // and removes the row when health returns.
         let disk_probe_path = crate::config::runtime_root()
             .unwrap_or_else(|| std::path::PathBuf::from("/"));
         services::disk_monitor::spawn_disk_monitor_tick(disk_probe_path);

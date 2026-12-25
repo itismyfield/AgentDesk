@@ -32,8 +32,6 @@ route_srp_violations = [
 direct_discord_sends = [
   "src/services/discord/commands/model_picker.rs#direct_discord_sends:9cf1f42bcb8abe4f",
   "src/services/discord/discord_io.rs#direct_discord_sends:2f398342de1e7cd7",
-  "src/services/discord/monitoring_status.rs#direct_discord_sends:6911fe26869c481d",
-  "src/services/discord/monitoring_status.rs#direct_discord_sends:9b1d40aa4996c01d",
   # issue announcements keep this typed PATCH until the #1448 legacy
   # announce-token fallback is removed; deliver_outbound currently collapses
   # HTTP status / Discord error code into a string on edit failures.
