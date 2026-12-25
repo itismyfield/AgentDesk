@@ -532,6 +532,7 @@ async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
     use crate::services::discord::{adk_session, make_shared_data_for_tests_with_storage};
     use crate::services::provider::ProviderKind;
+    use crate::services::tui_input::human_frame::history::v2::transcript_evidence::MAX_IDLE;
     use crate::services::tui_o::writer::agy_delivery::recorded_resume_selector;
     use poise::serenity_prelude::ChannelId;
     use std::time::{Duration, SystemTime};
@@ -598,9 +599,11 @@ async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow
         .acquire(channel)
         .await
         .unwrap();
-    for (days, expires) in [(6, false), (8, true)] {
-        std::fs::File::open(&path)?
-            .set_modified(SystemTime::now() - Duration::from_secs(days * 86_400))?;
+    for (age, expires) in [
+        (MAX_IDLE / 4, false),
+        (MAX_IDLE + Duration::from_secs(3600), true),
+    ] {
+        std::fs::File::open(&path)?.set_modified(SystemTime::now() - age)?;
         let (mut session, mut memento, mut reason) = (Some(superseded.clone()), true, "resume");
         let expired = expire_before_resume(
             &shared,
@@ -618,7 +621,7 @@ async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow
             (&mut session, &mut memento, &mut reason),
         )
         .await;
-        assert_eq!(expired, Ok(expires), "{days} days");
+        assert_eq!(expired, Ok(expires), "{age:?}");
         assert_eq!(reason == EXPIRED && session.is_none(), expires);
         assert_eq!(resumes().await, (!expires).then(|| current.clone()));
     }

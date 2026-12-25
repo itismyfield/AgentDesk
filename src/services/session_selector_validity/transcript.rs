@@ -287,35 +287,36 @@ impl Probe {
     }
 
     fn read_age_evidence(&self, now: SystemTime) -> Result<Option<Expired>, ()> {
-        let mut paths = BTreeSet::new();
         match self.provider {
-            ExpiryProvider::Claude => {
+            ExpiryProvider::Claude | ExpiryProvider::Antigravity => {
                 use crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates;
-                for cwd in self.cwds() {
-                    paths.extend(
-                        claude_transcript_path_candidates(cwd, &self.id, self.home.as_deref())
-                            .map_err(|_| ())?,
-                    );
+                let mut paths = BTreeSet::new();
+                if matches!(self.provider, ExpiryProvider::Antigravity) {
+                    let profile = agy_profile().ok_or(())?;
+                    paths.insert(session_files::transcript_path(&profile, &self.id).ok_or(())?);
+                } else {
+                    for cwd in self.cwds() {
+                        paths.extend(
+                            claude_transcript_path_candidates(cwd, &self.id, self.home.as_deref())
+                                .map_err(|_| ())?,
+                        );
+                    }
                 }
-            }
-            ExpiryProvider::Antigravity => {
-                let profile = agy_profile().ok_or(())?;
-                paths.insert(session_files::transcript_path(&profile, &self.id).ok_or(())?);
-            }
-            ExpiryProvider::Codex => return self.codex(now),
-        }
-        let mut found = None;
-        for path in paths {
-            if let Some((metadata, modified, expired)) =
-                transcript_evidence::inspect(&path, now).map_err(|_| ())?
-            {
-                if !expired || found.is_some() {
-                    return Err(());
+                let mut found = None;
+                for path in paths {
+                    if let Some((metadata, modified, expired)) =
+                        transcript_evidence::inspect(&path, now).map_err(|_| ())?
+                    {
+                        if !expired || found.is_some() {
+                            return Err(());
+                        }
+                        found = Some(stamped(path, metadata, modified).ok_or(())?);
+                    }
                 }
-                found = Some(stamped(path, metadata, modified).ok_or(())?);
+                Ok(found)
             }
+            ExpiryProvider::Codex => self.codex(now),
         }
-        Ok(found)
     }
 
     fn codex_roots(&self) -> Option<[PathBuf; 2]> {
