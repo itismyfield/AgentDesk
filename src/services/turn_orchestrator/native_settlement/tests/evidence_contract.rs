@@ -950,6 +950,197 @@ async fn p4_uncertain_reservation_cannot_be_reissued_without_key_history() {
 }
 
 #[tokio::test]
+async fn native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted() {
+    use crate::domain::human_input::native_source::Source;
+    use crate::services::tui_o::writer::input_facts::native::receipt_note;
+    use std::os::unix::fs::MetadataExt;
+
+    crate::logging::test_capture::pin_callsite_interest();
+    let (_dir, root, _) = owned_root();
+    let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+    let cases: [(&str, u64, &'static [u64], usize); 5] = [
+        ("received", 905470, &[940_000_000_905_470], 0),
+        (
+            "synthetic_received",
+            905474,
+            &[crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE + 1],
+            0,
+        ),
+        ("settled", 905471, &[940_000_000_905_471], 1),
+        ("ended", 905472, &[940_000_000_905_472], 1),
+        ("restart", 905473, &[940_000_000_905_473], 0),
+    ];
+    for (case, channel, messages, expected) in cases {
+        let message = messages[0];
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(log.reopen().unwrap())
+            .finish();
+        let _subscriber = tracing::subscriber::set_default(subscriber);
+        let (mailbox, key, item) = reserve_sources(&root, channel, "held", messages).await;
+        let mut store = open_native(&root, channel);
+        let epoch = store.settlement().epoch();
+        store
+            .with_first_key(epoch, &mailbox, &key, &item, |_, _, _| ())
+            .await
+            .unwrap();
+        let attempt = native_id("held");
+        assert!(matches!(
+            store.settlement().attempt(&attempt).unwrap().phase,
+            AttemptPhase::Keyed { .. }
+        ));
+
+        let file = tempfile::NamedTempFile::new_in(&root.1).unwrap();
+        std::fs::write(file.path(), b"original\nanswer").unwrap();
+        let metadata = file.as_file().metadata().unwrap();
+        let source = Source {
+            target: json!(key.attempt.target),
+            provider: "claude".into(),
+            session_id: "session".into(),
+            transcript: file.path().canonicalize().unwrap(),
+            file: [metadata.dev(), metadata.ino()],
+            offset: 0,
+            binding_watermark: None,
+        };
+        store
+            .bind_exact_source(&attempt, source, 1, metadata.len(), None)
+            .await
+            .unwrap();
+        let ticket = store.native_ticket(&attempt).unwrap();
+        assert_eq!(ticket.key.primary(), Some(message));
+        receipt_note::held(
+            channel,
+            (Some(&ticket), 1),
+            "no_exact_row",
+            &"not yet visible",
+        );
+        let early = std::fs::read_to_string(log.path()).unwrap();
+        assert!(
+            early.lines().any(|line| {
+                line.contains("DEBUG") && line.contains("native membership receipt held")
+            }),
+            "{case}: {early}"
+        );
+        assert!(
+            !early.lines().any(|line| {
+                line.contains("WARN") && line.contains("native membership receipt held")
+            }),
+            "{case}: {early}"
+        );
+
+        if case == "restart" {
+            store
+                .retain_native_custody(&mailbox, &attempt)
+                .await
+                .unwrap();
+            assert!(store.restart_group(&attempt, "run").is_some());
+            store.return_ended(&mailbox, attempt.clone()).await.unwrap();
+            let queue = on_queue(&mailbox).await;
+            assert_eq!(queue["items"][0]["message_id"], message);
+            assert_eq!(queue["retained_inputs"].as_array().unwrap().len(), 0);
+        } else {
+            if matches!(case, "received" | "synthetic_received") {
+                let input = store.settlement().attempt(&attempt).unwrap();
+                let handle = input.phase.source().unwrap();
+                let receipt = Receipt {
+                    source: handle.source.clone(),
+                    generation: handle.generation,
+                    kind: ReceiptKind::User,
+                    row: 0,
+                    end: 9,
+                };
+                let hash = input.attribution.as_ref().unwrap().exact_frame_hash.clone();
+                assert!(
+                    store
+                        .record_exact_receipt(
+                            &attempt,
+                            &ticket,
+                            receipt,
+                            "own",
+                            &hash,
+                            metadata.len()
+                        )
+                        .await
+                        .unwrap()
+                );
+                assert!(matches!(
+                    store.settlement().attempt(&attempt).unwrap().phase,
+                    AttemptPhase::Receipted { .. }
+                ));
+            }
+            let capture = EffectCapture {
+                joined: Vec::new(),
+                origins: Vec::new(),
+                row: None,
+                proof: None,
+                confirmed_at: chrono::Utc::now(),
+                reason: EffectReason::Outcome,
+            };
+            let command = match case {
+                "received" | "synthetic_received" => executed(9),
+                "settled" => CommitOutcome(Outcome {
+                    disposition: Disposition::Transferred,
+                    range: Some([9, metadata.len()]),
+                }),
+                "ended" => CommitControl(Control::Cancelled { row: None }),
+                _ => unreachable!(),
+            };
+            if case == "ended" {
+                store
+                    .publish_effect(attempt.clone(), command, capture)
+                    .await
+                    .unwrap();
+            } else {
+                store
+                    .publish_run(attempt.clone(), command, capture, Vec::new())
+                    .await
+                    .unwrap();
+            }
+            assert!(matches!(
+                store.settlement().attempt(&attempt).unwrap().phase,
+                AttemptPhase::OutcomeCommitted { .. }
+            ));
+            let claim = store.claim_effect(&attempt).await.unwrap().unwrap();
+            store
+                .ack_effect(claim, EffectConfirmation::Done)
+                .await
+                .unwrap();
+            store.retire_effect(&attempt).await.unwrap();
+        }
+        let content = std::fs::read_to_string(log.path()).unwrap();
+        let warnings: Vec<_> = content
+            .lines()
+            .filter(|line| line.contains("WARN") && line.contains("native membership receipt held"))
+            .collect();
+        assert_eq!(warnings.len(), expected, "{case}: {content}");
+        if expected == 1 {
+            assert!(warnings[0].contains(&format!("user_msg_id={message}")));
+            assert!(warnings[0].contains(&format!("channel_id={channel}")));
+            assert!(warnings[0].contains(if case == "ended" {
+                "status=Cancelled"
+            } else {
+                "status=Transferred"
+            }));
+        }
+        receipt_note::held(channel, (None, 2), "snapshot", &"no message");
+        let content = std::fs::read_to_string(log.path()).unwrap();
+        assert_eq!(
+            content
+                .lines()
+                .filter(
+                    |line| line.contains("WARN") && line.contains("native membership receipt held")
+                )
+                .count(),
+            expected + 1,
+            "{case}: {content}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn native_retry_protects_a_refused_queue_entry_until_acknowledgment() {
     let (_dir, root, _) = owned_root();
     let _env = crate::config::set_agentdesk_root_for_test(&root.1);
