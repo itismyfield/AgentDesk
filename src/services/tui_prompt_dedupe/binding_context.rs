@@ -17,7 +17,7 @@ pub(crate) mod herdr_resume;
 mod inventory;
 pub use herdr_resume::ResumeStart;
 #[cfg(unix)]
-pub use herdr_resume::{current_transcript_pin, delivery_start};
+pub use herdr_resume::current_transcript_pin;
 use inventory::read_hook_context;
 pub use inventory::verified_codex_execution_root;
 

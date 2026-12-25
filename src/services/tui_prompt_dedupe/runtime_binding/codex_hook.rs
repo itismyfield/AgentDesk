@@ -324,6 +324,37 @@ pub fn observe_codex_herdr_hook(
     })
 }
 
+#[cfg(unix)]
+pub fn codex_delivery_start(
+    logical: &str,
+    binding: &TuiRuntimeBinding,
+) -> Result<(u64, Option<chrono::DateTime<chrono::Utc>>), String> {
+    use crate::services::tui_o::shadow::capture;
+    let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(logical) else {
+        return Err("Codex execution is unknown".into());
+    };
+    let context = binding_context::execution_context("codex", &nonce)?;
+    let path = std::path::PathBuf::from(&binding.output_path);
+    let meta = capture::stat::path(&path).map_err(|error| error.to_string())?;
+    let (dev, ino) = capture::file_identity(&meta);
+    let source = binding_events::SourceId {
+        session_id: binding.session_id.clone().unwrap_or_default(),
+        path,
+        dev,
+        ino,
+    };
+    let bound =
+        binding_events::codex::bound_sources(&context).map_err(|error| error.to_string())?;
+    match bound.iter().position(|(held, _)| *held == source) {
+        Some(later @ 1..) => Ok((0, Some(bound[later].1))),
+        None if !bound.is_empty() => Err("Codex source is not bound to its execution".into()),
+        _ => Ok((
+            binding_context::herdr_resume::start_offset(&context, &source)?,
+            None,
+        )),
+    }
+}
+
 fn observe_codex_hook_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     payload_session: &str,

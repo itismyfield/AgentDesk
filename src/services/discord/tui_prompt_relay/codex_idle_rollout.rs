@@ -4,7 +4,7 @@ use super::super::task_notification_delivery::{
 use super::super::task_supervisor;
 use super::super::turn_finalizer::transcript_lines::BackgroundCommandTail;
 use super::*;
-use crate::services::tui_prompt_dedupe::{TuiRuntimeBinding, binding_context::delivery_start};
+use crate::services::tui_prompt_dedupe::{TuiRuntimeBinding, codex_delivery_start};
 use std::collections::{HashMap, VecDeque};
 use tokio::time::Instant;
 
@@ -121,7 +121,7 @@ fn open_tail(
     binding: &TuiRuntimeBinding,
     completed_since_ms: i64,
 ) -> Result<BackgroundCommandTail, String> {
-    let (post_from, bound_at) = delivery_start(name, binding)?;
+    let (post_from, bound_at) = codex_delivery_start(name, binding)?;
     let recorded_since = chrono::Utc::now() - chrono::TimeDelta::days(CARD_RETENTION_DAYS);
     let since = bound_at.map_or(recorded_since, |at| at.max(recorded_since));
     Ok(BackgroundCommandTail::new(
