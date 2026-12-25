@@ -1,5 +1,7 @@
+use super::TransientIntake;
 use super::{IntakeAdmission, IntakeBlockedReason, IntakeDeps, IntakeRoute, IntakeSubmission};
-use crate::services::tui_o::cutover::intake_route;
+use crate::services::tui_o::ownership::execution;
+use crate::services::tui_o::{cutover, cutover::intake_route};
 
 pub(crate) async fn admit_text_intake(
     deps: &IntakeDeps<'_>,
@@ -78,10 +80,35 @@ pub(super) async fn admit(
     if intake_route::routed_home(provider, channel).is_some() {
         return None;
     }
-    let observed = intake_route::observe_input_placement(provider, channel).await;
-    if let Ok(route) = &observed
-        && let Some(reason) = intake_route::transient_placement(provider, channel, route)
+    let mut observed = intake_route::observe_input_placement(provider, channel).await;
+    let transient = |observed: &Result<IntakeRoute, _>| {
+        intake_route::transient_placement(provider, channel, observed.as_ref().ok()?)
+    };
+    if let Some(reason @ (TransientIntake::WriterStarting | TransientIntake::ExecutionRead)) =
+        transient(&observed)
+        && let Some(snapshot) = cutover::boot_snapshot()
+        && (reason == TransientIntake::ExecutionRead || snapshot.execution(channel).is_none())
+        && let (Some(pool), Some(local)) = (&deps.shared.pg_pool, snapshot.configured_id())
     {
+        let read_pool = snapshot.execution_read_pool(pool);
+        match execution::read_refresh(pool, &read_pool, provider, channel, local, || Ok(false))
+            .await
+            .0
+        {
+            Err(error) if error.remote_owner.is_some() => {
+                snapshot.suspend_execution_observation(channel, error);
+                observed = intake_route::observe_input_placement(provider, channel).await;
+            }
+            Err(error) if error.temporary => {
+                return Some(IntakeAdmission::Transient(
+                    TransientIntake::ExecutionRead,
+                    Vec::new(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    if let Some(reason) = transient(&observed) {
         return Some(IntakeAdmission::Transient(reason, Vec::new()));
     }
     match observed {
