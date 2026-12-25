@@ -1,4 +1,3 @@
-//! A foreground turn's final launch instructions, joined with its observed native identity.
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock};
 
