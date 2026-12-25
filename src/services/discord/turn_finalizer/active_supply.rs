@@ -53,6 +53,7 @@ pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEven
             shared,
             bindings,
             provider_row: Default::default(),
+            mark_retry: Default::default(),
         }),
     }
 }
@@ -69,6 +70,7 @@ pub fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
         shared,
         bindings: Arc::new(ChannelBindingLog::new(channel, provider)),
         provider_row: Default::default(),
+        mark_retry: Default::default(),
     };
     tokio::spawn(async move { port.progress().await });
 }
@@ -95,6 +97,7 @@ struct Port {
     shared: Arc<SharedData>,
     bindings: Arc<dyn BindingEvents>,
     provider_row: Arc<tokio::sync::Mutex<Option<ProviderRow>>>,
+    mark_retry: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Port {
@@ -919,9 +922,20 @@ impl Port {
             );
             return;
         }
-        if owner.lock().await.has_pending_reactions() && owner.reactions.try_lock().is_ok() {
+        if owner.lock().await.has_pending_reactions()
+            && owner.reactions.try_lock().is_ok()
+            && let Ok(retry) = self.mark_retry.clone().try_lock_owned()
+        {
             let (shared, owner) = (self.shared.clone(), owner.clone());
-            tokio::spawn(async move { drain_reactions(&shared, &owner).await });
+            tokio::spawn(async move {
+                drain_reactions(&shared, &owner).await;
+                let owed = owner.lock().await.has_pending_reactions();
+                drop((shared, owner));
+                if owed {
+                    tokio::time::sleep(TICKETLESS_RETRY).await;
+                }
+                drop(retry);
+            });
         }
         if let Some(owners) = self.shared.restart.native_channel_owners.get()
             && let Err(detail) = owners.recover_source_grants(self.channel, &owner).await
@@ -1008,15 +1022,16 @@ impl Port {
             };
             *seen = Some((revision, canonical_host(&self.shared, pool, channel).await));
         }
-        let (record, unread) = match seen.as_ref().map(|(_, host)| host) {
+        let record = match seen.as_ref().map(|(_, host)| host) {
             Some(HostedLookup::Found(row)) => match &row.record {
-                HostedRecord::Known(record) => (Some(record), record.state == HostedState::Pending),
-                _ => return,
+                HostedRecord::Known(record) => Some(record),
+                HostedRecord::Legacy => return,
+                HostedRecord::Unknown(_) => None,
             },
-            Some(HostedLookup::Unknown(_)) => (None, true),
-            _ => return,
+            _ => None,
         };
-        let ended = record.and_then(|record| {
+        let unread = record.is_none_or(|record| record.state == HostedState::Pending);
+        let ended = record.map_or_else(Vec::new, |record| {
             let gone = record.external().is_none()
                 && match record.state {
                     HostedState::Pending => false,
@@ -1025,27 +1040,26 @@ impl Port {
                         .is_some_and(|target| target.provider_absent() == Ok(true)),
                     HostedState::Retired => true,
                 };
-            active.into_iter().find(|(_, ticket)| {
+            let exited = |ticket: &Ticket| {
                 let nonce = ticket.key.execution_nonce();
                 nonce.is_some_and(|nonce| gone || nonce != record.execution_nonce)
-            })
+            };
+            let tickets = active.into_iter().map(|(_, ticket)| ticket);
+            tickets.filter(exited).collect()
         });
-        if ended.is_none() && !unread {
+        if ended.is_empty() && !unread {
             return;
         }
         let (shared, owner) = (self.shared.clone(), owner.clone());
         tokio::spawn(async move {
-            let checked = match ended {
-                Some((_, ticket)) => {
-                    if no_debt(channel.get(), ticket.source.as_ref())
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
-                    recover_channel(&shared, channel, &owner, None, seen.as_ref()).await
+            let checked = if ended.is_empty() {
+                Err("native execution row unread".into())
+            } else {
+                let sources: Vec<_> = ended.into_iter().filter_map(|t| t.source).collect();
+                if no_debt(channel.get(), &sources).await.is_err() {
+                    return;
                 }
-                None => Err("native execution row unread".into()),
+                recover_channel(&shared, channel, &owner, None, seen.as_ref()).await
             };
             match checked {
                 Ok(None) => return,
@@ -1124,7 +1138,8 @@ impl EvidencePort for Port {
             .and_then(|owners| owners.opened(self.channel))
             .is_none_or(|owner| {
                 owner.try_lock().map_or(true, |store| {
-                    store.settlement().native_retry_pending() || store.has_pending_reactions()
+                    store.settlement().native_retry_pending()
+                        || (store.has_pending_reactions() && self.mark_retry.try_lock().is_ok())
                 })
             })
     }
