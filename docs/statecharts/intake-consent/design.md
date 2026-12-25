@@ -185,7 +185,7 @@ cfg(unix)는 기존 proof와 동일하게 유지한다. non-unix의 mark_spawned
 | `db/replay_disposition/write/hold_notice.rs:97` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
 | [hold_notice (S13 L254)](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/db/replay_disposition/write/hold_notice.rs#L254) | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
 | `db/replay_disposition/write/settle.rs:12` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
-| `db/replay_disposition/write/start.rs:151` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
+| `db/replay_disposition/write/start.rs` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
 | `db/replay_disposition/write/start.rs` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
 | `services/cluster/intake_router_hook/owner_record.rs:456` | 새 route row OOS | S→A owner transfer transaction, 변경 제외 |
 | `services/cluster/intake_router_hook/owner_record.rs:708` | Claim | A 호환 owner-fenced claim SQL, 변경 제외 |

@@ -10,8 +10,7 @@ use crate::services::session_host::host_decision::{HostDecision, host_decision};
 use crate::services::session_host::terminal_switch::Switch;
 
 use super::super::{
-    Context, Data, Error, SharedData, check_auth, mailbox_cancel_active_turn,
-    mailbox_has_active_turn,
+    Context, Data, Error, SharedData, channel_runs_turn, check_auth, mailbox_cancel_active_turn,
 };
 
 #[cfg(unix)]
@@ -220,7 +219,7 @@ where
     if let Some(reason) = refusal(shared, provider, channel_id, true, true, None).await {
         return Ok(Err(reason));
     }
-    let cancelled = if mailbox_has_active_turn(shared, channel_id).await {
+    let cancelled = if channel_runs_turn(shared, channel_id).await {
         warn_in_flight().await?;
         let cancel = mailbox_cancel_active_turn(shared, channel_id).await;
         if let Some(token) = &cancel.token {
@@ -254,7 +253,7 @@ where
 
 #[cfg(unix)]
 async fn warn_active<Say, SayFut>(
-    shared: &SharedData,
+    shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
     say: &Say,
 ) -> Result<(), Error>
@@ -262,7 +261,7 @@ where
     Say: Fn(String) -> SayFut,
     SayFut: std::future::Future<Output = Result<(), Error>>,
 {
-    match mailbox_has_active_turn(shared, channel_id).await {
+    match channel_runs_turn(shared, channel_id).await {
         true => say(LOSES_TURN.into()).await,
         false => Ok(()),
     }

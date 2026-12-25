@@ -9,6 +9,7 @@ mod idle;
 pub mod retention;
 pub use idle::{IdleRelay, poll_idle_relay};
 mod model;
+pub use model::ModelOptions;
 pub mod plan;
 pub mod protocol;
 pub mod relay;
@@ -59,6 +60,8 @@ mod boot_switch {
 const ADAPTERS: &str = "acp-agents/node_modules/.bin";
 
 pub static CLAUDE_CLI: OnceLock<fn() -> Result<BinaryResolution, String>> = OnceLock::new();
+
+pub(crate) const AUTO_COMPACT_ENV: &str = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
 
 const ACP_ARGS: [&str; 4] = [
     "acp",
@@ -120,6 +123,12 @@ pub(crate) fn installed(request: &ProviderTurnRequest, destination: u64) -> Resu
         (entry, Vec::new())
     } else {
         env.push(("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into()));
+        if let Some(percent) = request
+            .compact_percent
+            .filter(|percent| (1..=100).contains(percent))
+        {
+            env.push((AUTO_COMPACT_ENV.into(), format!("{percent}%")));
+        }
         if crate::config::allows_host_defaults()
             && let Some(tmp) = state_dir(destination).map(|dir| dir.join("tmp"))
         {

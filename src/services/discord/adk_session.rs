@@ -579,10 +579,11 @@ mod compact_threshold_tests {
         let pool = db.connect_and_migrate().await;
         let failing = AtomicBool::new(false);
         let resolve = |read: &_, yaml: Option<&crate::config::Config>| {
-            super::resolve_codex_compact_percent(read, yaml, &failing)
+            let (percent, notice) = super::resolve_codex_compact_percent(read, yaml, &failing);
+            ((percent.value, percent.configured()), notice)
         };
         let unset = super::load_codex_compact_rows(Some(&pool)).await;
-        assert_eq!(resolve(&unset, None), (100, None));
+        assert_eq!(resolve(&unset, None), ((100, None), None));
         sqlx::query("INSERT INTO kv_meta (key, value) VALUES ($1, $2)")
             .bind("context_compact_percent_codex")
             .bind("70")
@@ -592,16 +593,16 @@ mod compact_threshold_tests {
         let mut yaml = crate::config::Config::default();
         yaml.runtime.context_compact_percent_codex = Some(90);
         let stored = super::load_codex_compact_rows(Some(&pool)).await;
-        assert_eq!(resolve(&stored, Some(&yaml)), (70, None));
+        assert_eq!(resolve(&stored, Some(&yaml)), ((70, Some(70)), None));
 
         pool.close().await;
         let closed = super::load_codex_compact_rows(Some(&pool)).await;
         assert!(closed.is_err());
         let (percent, notice) = resolve(&closed, Some(&yaml));
-        assert_eq!(percent, 90);
+        assert_eq!(percent, (90, Some(90)));
         let (failed, message) = notice.expect("the first failed read is reported");
         assert!(failed && message.contains("context_compact_percent_codex=90 (Yaml)"));
-        assert_eq!(resolve(&closed, None), (100, None));
+        assert_eq!(resolve(&closed, None), ((100, None), None));
         let (_, recovered) = resolve(&Ok(Default::default()), None);
         assert_eq!(recovered.map(|(failed, _)| failed), Some(false));
         assert!(super::load_codex_compact_rows(None).await.is_err());
@@ -625,6 +626,16 @@ pub async fn codex_compact_token_limit(
     if *provider != ProviderKind::Codex {
         return None;
     }
+    let percent = compact_percent(pg_pool).await.value;
+    provider
+        .compact_cli_config(percent, provider.resolve_context_window(model))
+        .first()
+        .map(|(_, value)| value.parse::<u64>().unwrap_or(0))
+}
+
+pub async fn compact_percent(
+    pg_pool: Option<&sqlx::PgPool>,
+) -> crate::services::settings::Resolved<u64> {
     let read = load_codex_compact_rows(pg_pool).await;
     let live = crate::config_live_reload::current();
     let (percent, notice) =
@@ -634,17 +645,17 @@ pub async fn codex_compact_token_limit(
         Some((false, message)) => tracing::info!("{message}"),
         None => {}
     }
-    provider
-        .compact_cli_config(percent, provider.resolve_context_window(model))
-        .first()
-        .map(|(_, value)| value.parse::<u64>().unwrap_or(0))
+    percent
 }
 
 fn resolve_codex_compact_percent(
     read: &Result<ContextRows, String>,
     yaml: Option<&crate::config::Config>,
     failing: &std::sync::atomic::AtomicBool,
-) -> (u64, Option<(bool, String)>) {
+) -> (
+    crate::services::settings::Resolved<u64>,
+    Option<(bool, String)>,
+) {
     let key = &crate::services::settings::CONTEXT_COMPACT_PERCENT_CODEX;
     let empty = ContextRows::new();
     let setting =
@@ -666,7 +677,7 @@ fn resolve_codex_compact_percent(
             ),
         }
     });
-    (setting.value, notice)
+    (setting, notice)
 }
 
 async fn load_codex_compact_rows(pg_pool: Option<&sqlx::PgPool>) -> Result<ContextRows, String> {

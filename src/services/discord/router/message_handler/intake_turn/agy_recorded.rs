@@ -186,6 +186,7 @@ pub(super) struct Input<'a> {
     pub(super) prompt: &'a str,
     pub(super) system: &'a str,
     pub(super) model: Option<&'a str>,
+    pub(super) effort: Option<&'a str>,
     pub(super) cwd: &'a str,
     pub(super) allowed_tools: &'a [String],
     pub(super) cancel: &'a Arc<CancelToken>,
@@ -296,10 +297,17 @@ impl Candidate {
             .ok_or("agy recorded PG is unavailable")?;
         let context = input.context.clone();
         let launch_context = context.clone();
-        let (prompt, system, model, cwd, tools) = (
+        let compact_percent = crate::services::discord::adk_session::compact_percent(Some(pool))
+            .await
+            .configured();
+        let (prompt, system, launch_options, cwd, tools) = (
             input.prompt.to_owned(),
             (!input.system.is_empty()).then(|| input.system.to_owned()),
-            input.model.map(str::to_owned),
+            (
+                input.model.map(str::to_owned),
+                input.effort.map(str::to_owned),
+                compact_percent,
+            ),
             input.cwd.to_owned(),
             ToolPolicy::from_legacy_allowed_tools(input.allowed_tools),
         );
@@ -309,7 +317,7 @@ impl Candidate {
                     prompt,
                     system,
                     tools,
-                    model,
+                    launch_options,
                     cwd.into(),
                     Duration::from_secs(300),
                     Some(channel),
@@ -1856,6 +1864,7 @@ mod tests {
                     prompt: "preserved input",
                     system: "",
                     model: None,
+                    effort: None,
                     cwd: ".",
                     allowed_tools: &[],
                     cancel: &cancel,
@@ -2367,6 +2376,7 @@ mod tests {
             prompt: "same input",
             system: "",
             model: None,
+            effort: None,
             cwd: ".",
             allowed_tools: &[],
             cancel: &cancel,
@@ -2583,7 +2593,7 @@ mod tests {
             state.user_text.clone(),
             None,
             ToolPolicy::default(),
-            None,
+            (None, None, None),
             root.into(),
             Duration::from_secs(1),
             Some(channel.get()),

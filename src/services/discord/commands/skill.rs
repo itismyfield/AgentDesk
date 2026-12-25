@@ -3,7 +3,7 @@ use poise::serenity_prelude as serenity;
 
 use super::super::outbound::confirmation::send_command_confirmation_message;
 use super::super::router::{IntakeDeps, SourceDisposition, dispatch_skill_intake};
-use super::super::{Context, Error, auto_restore_session, check_auth, mailbox_has_active_turn};
+use super::super::{Context, Error, auto_restore_session, channel_runs_turn, check_auth};
 use crate::services::provider::ProviderKind;
 
 // Keep provider-specific skill wording in one helper so /skill, !skill and
@@ -178,7 +178,7 @@ async fn run_skill_slash_command(
     }
 
     // Block if AI is in progress
-    if mailbox_has_active_turn(&ctx.data().shared, ctx.channel_id()).await {
+    if channel_runs_turn(&ctx.data().shared, ctx.channel_id()).await {
         text_reply::say(ctx, "AI request in progress. Use `/stop` to cancel.").await?;
         return Ok(());
     }

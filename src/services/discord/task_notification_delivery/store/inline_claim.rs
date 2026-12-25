@@ -21,17 +21,6 @@ pub(in crate::services::discord::task_notification_delivery) async fn claim_even
             bot_key,
         });
     }
-    if event.scope.terminal_delivery_fingerprint.is_some() {
-        let legacy_hash = content_hash(&event.payload.legacy_render(1));
-        if let Some((message_id, bot_key)) =
-            find_terminal_delivery_pg(pool, &event.scope, &legacy_hash).await?
-        {
-            return Ok(CardClaim::Existing {
-                message_id,
-                bot_key,
-            });
-        }
-    }
     if let Some(claim) = repin(pool, event, bot, &content, &hash).await? {
         return Ok(claim);
     }
