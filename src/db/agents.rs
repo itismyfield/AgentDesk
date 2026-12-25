@@ -54,6 +54,19 @@ impl AgentChannelBindings {
         }
     }
 
+    pub fn bound_parent_channel(&self, provider: &ProviderKind) -> Option<String> {
+        if self.resolved_primary_provider_kind().as_ref() == Some(provider) {
+            return self.primary_channel();
+        }
+        self.provider_specific_channel(provider)
+            .filter(|channel| {
+                self.provider_for_channel(|candidate| candidate == channel)
+                    .as_ref()
+                    == Some(provider)
+            })
+            .or_else(|| self.provider_channels.get(provider.as_str()).cloned())
+    }
+
     pub fn channel_for_provider(&self, provider: Option<&str>) -> Option<String> {
         match provider.and_then(ProviderKind::from_str) {
             Some(kind) => self

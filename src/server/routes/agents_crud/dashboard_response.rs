@@ -30,7 +30,6 @@ pub(super) struct AgentListItem {
     pub(super) stats_tokens: i64,
     pub(super) sprite_number: Option<i64>,
     pub(super) created_at: Option<String>,
-    pub(super) alias: (),
     pub(super) role_id: Option<String>,
     pub(super) personality: (),
     pub(super) current_task_id: Option<String>,

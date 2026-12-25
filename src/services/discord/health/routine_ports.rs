@@ -7,6 +7,7 @@ use crate::services::cluster::node_registry::ClusterRuntime;
 use crate::services::provider::ProviderKind;
 use crate::services::routines::RoutineDiscordLogger;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
+use crate::services::routines::provider_choice::ProviderChoice;
 
 pub(crate) fn routine_bot_http_port(
     registry: Option<&HealthRegistry>,
@@ -30,8 +31,9 @@ pub(crate) async fn routine_target(
     registry: Option<&HealthRegistry>,
     agent: Option<&str>,
     mode: Option<&str>,
+    choice: &ProviderChoice,
 ) -> anyhow::Result<RoutineTarget> {
-    resolve_routine_target(pool, registry, agent, mode, None).await
+    resolve_routine_target(pool, registry, agent, mode, choice, None).await
 }
 
 pub(crate) async fn scheduled_routine_target(
@@ -39,9 +41,10 @@ pub(crate) async fn scheduled_routine_target(
     registry: Option<&HealthRegistry>,
     agent: Option<&str>,
     mode: Option<&str>,
+    choice: &ProviderChoice,
     claimant: &ClusterRuntime,
 ) -> anyhow::Result<RoutineTarget> {
-    resolve_routine_target(pool, registry, agent, mode, Some(claimant)).await
+    resolve_routine_target(pool, registry, agent, mode, choice, Some(claimant)).await
 }
 
 async fn resolve_routine_target(
@@ -49,11 +52,10 @@ async fn resolve_routine_target(
     registry: Option<&HealthRegistry>,
     agent: Option<&str>,
     mode: Option<&str>,
+    choice: &ProviderChoice,
     claimant: Option<&ClusterRuntime>,
 ) -> anyhow::Result<RoutineTarget> {
-    use crate::services::routines::provider_choice::{
-        AgentProviderChannels, ProviderChoice, channel_snowflake,
-    };
+    use crate::services::routines::provider_choice::{AgentProviderChannels, channel_snowflake};
     let Some(agent) = agent.filter(|_| mode != Some("script")) else {
         return Ok(RoutineTarget::CallerDefault);
     };
@@ -68,7 +70,7 @@ async fn resolve_routine_target(
         }
     };
     let Some((route, channel)) = channels
-        .route(agent, &ProviderChoice::default())
+        .route(agent, choice)
         .ok()
         .and_then(|route| channel_snowflake(&route.channel).map(|channel| (route, channel)))
     else {
