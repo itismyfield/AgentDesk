@@ -2479,7 +2479,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
     use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::{
         RunningTurn, steered_group,
     };
-    use crate::services::discord::router::message_handler::owner_recover;
+    use crate::services::discord::router::message_handler::{OwnerTurn, owner_recover};
 
     async fn reconcile(node: &Node, port: u16) -> bool {
         node.shared
@@ -2870,10 +2870,21 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
         assert!(!node.shared.restart.input_grants.stopped());
         wake_drive_for_test(&node.shared, channel());
         until("both returned inputs start exactly once", async || {
-            launched.lock().unwrap().len() >= 2 && items(&node).await.is_empty()
+            launched.lock().unwrap().len() >= 2
+                && items(&node).await.is_empty()
+                && !drive::running_for_test(CHANNEL)
         })
         .await;
-        owner_pass(&node).await;
+        let before = OwnerTurn::drive_results(CHANNEL).len();
+        wake_drive_for_test(&node.shared, channel());
+        until("the actual owner pass settles", async || {
+            OwnerTurn::drive_results(CHANNEL)
+                .iter()
+                .skip(before)
+                .any(|result| result == "loop-settled")
+                && !drive::running_for_test(CHANNEL)
+        })
+        .await;
         assert_eq!(*launched.lock().unwrap(), ["earlier", "later"]);
         for message in [CHANNEL + 3, CHANNEL + 4] {
             assert!(applied_marker(message).is_none());
