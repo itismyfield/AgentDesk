@@ -110,6 +110,10 @@ impl FakePort {
     pub fn posts(&self) -> Vec<String> {
         self.posts.lock().unwrap().clone()
     }
+
+    pub fn edits(&self) -> Vec<(u64, String)> {
+        self.edits.lock().unwrap().clone()
+    }
 }
 
 impl DiscordPort for FakePort {
