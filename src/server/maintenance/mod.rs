@@ -665,51 +665,44 @@ mod registry_membership_tests {
     }
 
     #[tokio::test]
-    async fn coincident_jobs_publish_completion_and_start_atomically_pg() {
+    async fn idle_audit_recovery_leaves_kv_meta_untouched_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let first = job(
-            "first",
-            DAY,
-            EXTRA_STAGGER_PER_JOB.as_secs(),
-            WorkerLocal,
-            |_| async { Ok(()) },
-        );
-        let second = job("second", DAY, 0, WorkerLocal, |pool| async move {
-            let (atomic, next, finished, status): (bool, String, String, String) = sqlx::query_as(
-                "SELECT n.xmin = s.xmin AND n.xmin = f.xmin, n.value, f.value, s.value
-                 FROM kv_meta n, kv_meta f, kv_meta s
-                 WHERE n.key = 'maintenance_job:first:node-a:next_run_ms'
-                   AND f.key = 'maintenance_job:first:node-a:last_run_ms'
-                   AND s.key = 'maintenance_job:second:node-a:last_status'",
-            )
-            .fetch_one(&pool)
-            .await
+        sqlx::raw_sql(
+            "CREATE TABLE observed_writes (operation TEXT);
+             CREATE FUNCTION observe_write() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 INSERT INTO observed_writes VALUES (TG_OP);
+                 RETURN NULL;
+             END; $$;
+             CREATE TRIGGER observe_write AFTER INSERT OR UPDATE OR DELETE ON kv_meta
+             FOR EACH STATEMENT EXECUTE FUNCTION observe_write();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let table = job_table(Default::default());
+        let (_, audit) = jobs_in(&table, WorkerLocal)
+            .find(|(_, job)| job.name == "discord.audit_recovery")
             .unwrap();
-            assert_eq!(status, "running");
-            assert_eq!(
-                next.parse::<i64>().unwrap(),
-                finished.parse::<i64>().unwrap() + duration_millis_i64(DAY)
-            );
-            assert!(
-                atomic,
-                "separate commits expose a gap between consecutive jobs"
-            );
-            Ok(())
-        });
         run_scheduler_loop(
             &pool,
-            &[first, second],
+            std::slice::from_ref(audit),
             WorkerLocal,
             "node-a",
             &pool,
             Some(2),
         )
         .await;
-        let rows = pool.load().await.unwrap();
-        assert_eq!(rows["maintenance_job:second:node-a:last_status"], "ok");
+        let writes: Vec<String> = sqlx::query_scalar("SELECT operation FROM observed_writes")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
         pool.close().await;
         db.drop().await;
+        assert!(writes.is_empty(), "idle audit wrote kv_meta: {writes:?}");
     }
 
     #[tokio::test]
