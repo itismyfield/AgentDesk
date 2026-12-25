@@ -38,7 +38,7 @@ export function filterAgents(
   return entries.filter(({ agent, state }) =>
     isListedAgent(agent, includeTests)
     && (statusFilter === "all" || state === statusFilter)
-    && (!query || [agent.name, agent.name_ko, agent.alias ?? "", agent.avatar_emoji].some((text) => text.toLowerCase().includes(query))),
+    && (!query || [agent.name, agent.name_ko, agent.avatar_emoji].some((text) => text.toLowerCase().includes(query))),
   );
 }
 

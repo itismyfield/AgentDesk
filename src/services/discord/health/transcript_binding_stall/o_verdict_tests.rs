@@ -140,7 +140,9 @@ async fn an_o_delivery_stall_reaches_health_and_leaves_when_o_moves() {
         TranscriptBindingStall::None,
         "a process that just started has not seen the ledger stand still"
     );
-    o_witness::backdate_for_tests(channel, 10, T + 100);
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(T + 100)).await;
+    tokio::time::resume();
     assert_eq!(read(), TranscriptBindingStall::ODeliveryStalled);
     assert!(health_reasons().contains(&reason), "{:?}", health_reasons());
     actor.publish(at(11));

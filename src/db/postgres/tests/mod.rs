@@ -685,6 +685,56 @@ async fn deploy_gate_constraint_migration_blocks_existing_deploy_gate_rows() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exhausted_notice_migration_asks_only_for_recent_failures_pg() {
+    let test_db = TestDatabase::create().await;
+    let pool = super::connect_test_pool_with_max_connections(
+        &test_db.database_url,
+        "exhausted notice migration",
+        4,
+    )
+    .await
+    .expect("connect exhausted notice migration database");
+    migrate_through_version(&pool, 20_261_225_069_999)
+        .await
+        .expect("migrate to the release before the notice column");
+    sqlx::query(
+        "INSERT INTO intake_outbox (target_instance_id, forwarded_by_instance_id, channel_id,
+            user_msg_id, request_owner_id, user_text, turn_kind, agent_id, provider,
+            status, completed_at)
+         SELECT 'worker', 'leader', message, message, '1', 'hello', 'normal', 'agent', 'claude',
+                'failed_pre_accept', NOW() - age
+           FROM (VALUES ('7651021', INTERVAL '30 days'), ('7651022', INTERVAL '10 minutes'))
+                AS failed(message, age)",
+    )
+    .execute(&pool)
+    .await
+    .expect("seed failures recorded before the migration");
+    migrate_through_version(&pool, i64::MAX)
+        .await
+        .expect("apply the notice migration");
+
+    while crate::db::intake_outbox::notify_exhausted_once(&pool, Some((5, 300)))
+        .await
+        .expect("notify exhausted forwards")
+        .is_some()
+    {}
+    let targets: Vec<String> = sqlx::query_scalar("SELECT target FROM message_outbox")
+        .fetch_all(&pool)
+        .await
+        .expect("read notices");
+    assert_eq!(targets, ["channel:7651022"]);
+    assert!(
+        !crate::db::intake_outbox::exhausted_notice_sent(&pool, "claude", 7_651_021, 7_651_021)
+            .await
+            .expect("read the older failure"),
+        "an input nobody was asked to resend stays queued"
+    );
+
+    pool.close().await;
+    test_db.drop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deploy_gate_constraint_serializes_concurrent_legacy_writer() {
     let test_db = TestDatabase::create().await;
     let pool = super::connect_test_pool_with_max_connections(

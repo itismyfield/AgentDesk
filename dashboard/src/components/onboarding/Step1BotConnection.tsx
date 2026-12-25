@@ -145,8 +145,8 @@ export function Step1BotConnection({
         title={tr("프로바이더 봇", "Provider Bot")}
         note={tr("필수", "Required")}
         tip={tr(
-          "에이전트의 AI 세션을 실행하는 봇이에요. Discord에서 메시지를 받으면 Claude Code나 Codex CLI를 실행해요.",
-          "Runs AI sessions for agents.\nWhen a message arrives, this bot\nlaunches Claude Code or Codex CLI.",
+          "에이전트의 AI 세션을 실행하는 봇이에요. Discord에서 메시지를 받으면 고른 프로바이더의 CLI를 실행해요.",
+          "Runs AI sessions for agents.\nWhen a message arrives, this bot\nlaunches the selected provider CLI.",
         )}
       >
         <p className="m-0 text-[13px] leading-5 break-keep text-[var(--fg-dim)]">

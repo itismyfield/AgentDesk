@@ -1,5 +1,6 @@
 use super::SelectorFileActivity;
 use crate::db::dispatched_sessions::ProviderSessionIds;
+use crate::services::agy_acp::session_files;
 use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
 use std::{
     collections::BTreeSet,
@@ -16,6 +17,8 @@ pub fn selected_provider_session<'a>(
 ) -> Option<&'a str> {
     if provider_is_claude(provider_name) {
         selected_provider_resume_selector_with_claude_home(ids, claude_home)
+    } else if provider_name.is_some_and(|name| name.eq_ignore_ascii_case("antigravity")) {
+        raw_provider_resume_selector(ids)
     } else {
         selected_provider_resume_selector(ids)
     }
@@ -183,10 +186,19 @@ pub async fn idle_cleanup_session_is_unoccupied(pool: &sqlx::PgPool, session_key
     .unwrap_or(false)
 }
 
+pub fn agy_profile() -> Option<PathBuf> {
+    let login = crate::config::test_instance::environment::provider_home("antigravity").ok()?;
+    session_files::profile_dir(|key| match &login {
+        Some(home) => (key == session_files::HOME_KEY).then(|| home.into()),
+        None => std::env::var_os(key),
+    })
+}
+
 #[derive(Clone, Copy)]
 enum ExpiryProvider {
     Claude,
     Codex,
+    Antigravity,
 }
 
 type CodexProof =
@@ -237,6 +249,7 @@ impl Probe {
             provider: match provider {
                 "claude" => ExpiryProvider::Claude,
                 "codex" => ExpiryProvider::Codex,
+                "antigravity" => ExpiryProvider::Antigravity,
                 _ => return None,
             },
             cwd,
@@ -275,14 +288,19 @@ impl Probe {
 
     fn read_age_evidence(&self, now: SystemTime) -> Result<Option<Expired>, ()> {
         match self.provider {
-            ExpiryProvider::Claude => {
+            ExpiryProvider::Claude | ExpiryProvider::Antigravity => {
                 use crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates;
                 let mut paths = BTreeSet::new();
-                for cwd in self.cwds() {
-                    paths.extend(
-                        claude_transcript_path_candidates(cwd, &self.id, self.home.as_deref())
-                            .map_err(|_| ())?,
-                    );
+                if matches!(self.provider, ExpiryProvider::Antigravity) {
+                    let profile = agy_profile().ok_or(())?;
+                    paths.insert(session_files::transcript_path(&profile, &self.id).ok_or(())?);
+                } else {
+                    for cwd in self.cwds() {
+                        paths.extend(
+                            claude_transcript_path_candidates(cwd, &self.id, self.home.as_deref())
+                                .map_err(|_| ())?,
+                        );
+                    }
                 }
                 let mut found = None;
                 for path in paths {

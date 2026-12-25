@@ -113,7 +113,7 @@ export function WorkspaceProvider({
           const previous = agentsRef.current.find((agent) => agent.id === a.id);
           const curLang = langRef.current;
           const label =
-            (a.name || a.name_ko || a.alias
+            (a.name || a.name_ko
               ? localeName(curLang, { ...a, name: a.name || a.name_ko || "agent" })
               : "") || "agent";
           if (previous?.status !== a.status) {

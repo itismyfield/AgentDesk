@@ -47,7 +47,6 @@ fn with_memory_defaults(mut config: MemoryConfig) -> MemoryConfig {
     let defaults = FileMemoryConfig::default();
     for (value, default) in [
         (&mut config.file.sak_path, defaults.sak_path),
-        (&mut config.file.sam_path, defaults.sam_path),
         (&mut config.file.ltm_root, defaults.ltm_root),
     ] {
         if value.trim().is_empty() {
@@ -118,7 +117,6 @@ fn ensure_layout_dirs(root: &Path) -> Result<(), String> {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| shared_agent_knowledge_dir(root)),
-        resolve_memory_path(root, &backend.file.sam_path),
         resolve_memory_path(root, &backend.file.ltm_root),
         memories_archive_root(root),
         managed_skills_root(root),
