@@ -1841,12 +1841,9 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
 #[tokio::test]
 async fn recovering_historical_terminal_uses_recorded_eight_seconds_not_restart_clock() {
     let end: chrono::DateTime<chrono::Utc> = "2024-01-01T15:00:04Z".parse().unwrap();
-    for (terminal_at, expected) in [(Some(end), "-# ⏱️ 8초 (01/02 00:00)"), (None, "-# ✅ 완료")]
-    {
-        let started = end - chrono::Duration::seconds(8);
-        let footer = recover_recorded_turn(started, terminal_at, None, &Effects::default()).await;
-        assert_eq!(footer, expected);
-    }
+    let started = end - chrono::Duration::seconds(8);
+    let footer = recover_recorded_turn(started, Some(end), None, &Effects::default()).await;
+    assert_eq!(footer, "-# ⏱️ 8초 (01/02 00:00)");
 }
 
 #[tokio::test]
@@ -1876,15 +1873,15 @@ async fn recovered_agy_footer_shows_usage_collected_after_the_turn_ended_pg() {
     .await
     .unwrap();
     let end = now - Duration::seconds(30);
-    let footer = recover_recorded_turn(
-        end - Duration::seconds(8),
-        Some(end),
-        Some("gemini-demo-high"),
-        &effects,
-    )
-    .await;
-    assert!(footer.starts_with("-# ⏱️ 8초"), "{footer}");
-    assert!(footer.contains("\n-# 5h 31% ("), "{footer}");
+    for (started, terminal_at, elapsed) in [
+        (end - Duration::seconds(8), Some(end), "-# ⏱️ 8초"),
+        (now - Duration::minutes(8), None, "-# ⏱️ 8분"),
+    ] {
+        let footer =
+            recover_recorded_turn(started, terminal_at, Some("gemini-demo-high"), &effects).await;
+        assert!(footer.starts_with(elapsed), "{footer}");
+        assert!(footer.contains("\n-# 5h 31% ("), "{footer}");
+    }
     db.drop().await;
 }
 
