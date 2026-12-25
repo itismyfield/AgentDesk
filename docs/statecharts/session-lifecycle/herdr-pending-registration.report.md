@@ -43,7 +43,7 @@ After의 PrepareInput은 최신 Pending row·nonce·spawn marker를 검증하고
 | legacy 첫 입력 | codex/herdr_turn.rs:490 → first_input.rs:9–21 | current_record 재조회, gate, write |
 | owner 첫 입력 | codex/herdr_turn.rs:486–480 → first_input.rs:26–67 | 읽은 record로 owner callback/physical write |
 | 물리 입력 합류 | first_input.rs:70–104 | target/composer 판정 뒤 alias·placeholder·hold 설치, 한 번의 input plan |
-| native Startup 관찰 | runtime_binding/codex_hook.rs:324–342 | registry가 정확히 1일 때만 Source 기록, 0/2는 기존 Proceed |
+| native Startup 관찰 | runtime_binding/codex_hook.rs (`observe_codex_herdr_hook`) | registry가 정확히 1일 때만 Source 기록, 0/2는 기존 Proceed |
 | Bound·hold 해제 | first_input.rs:141–172 → herdr_turn.rs:279–297 | 자신의 Startup을 읽어 attach, Bound, hold 종료 |
 | 다른 nonce 등록·표식 교체 | runtime_binding/adopt_skip.rs:205–247, herdr_launch.rs:484–489 | registry 2 또는 marker 2; 새 복구가 덮어쓰면 안 됨 |
 
