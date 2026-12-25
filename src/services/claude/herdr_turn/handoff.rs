@@ -1072,6 +1072,8 @@ mod tests {
         old: Option<PathBuf>,
         channel: u64,
         logical: &'static str,
+        cause: events::BindingCause,
+        nonce: &'static str,
         rows: Vec<serde_json::Value>,
     }
     impl Log {
@@ -1085,6 +1087,8 @@ mod tests {
                 old,
                 channel,
                 logical: "i8077-durable-native",
+                cause: events::BindingCause::Continuation,
+                nonce: "old-execution",
                 rows: vec![],
             }
         }
@@ -1106,10 +1110,10 @@ mod tests {
                 channel_id: self.channel,
                 provider: "claude".into(),
                 tmux_session: self.logical.into(),
-                execution_nonce: Some("old-execution".into()),
+                execution_nonce: Some(self.nonce.into()),
                 old: None,
                 new: target,
-                cause: events::BindingCause::Continuation,
+                cause: self.cause,
                 parent_hint: None,
                 evidence: events::BindingEvidence {
                     hook_event: Some("session_start".into()),
@@ -1695,6 +1699,38 @@ mod tests {
             super::super::super::fresh_notice::posted_for_tests(&session),
             1
         );
+    }
+
+    #[test]
+    fn an_unwritten_candidate_keeps_only_the_uncleared_session_its_own_execution_verified() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let owner = owner();
+        for (nonce, cause, resumes) in [
+            ("old-execution", events::BindingCause::Fork, true),
+            ("old-execution", events::BindingCause::Clear, false),
+            ("next-execution", events::BindingCause::Startup, false),
+        ] {
+            let retired = hosted_row(owner.clone(), nonce, HostedState::Retired);
+            let mut log = Log::new(9483001);
+            let pinned = uuid::Uuid::new_v4().to_string();
+            let source = log.source(&pinned);
+            log.push(events::BindingTarget::Source(source));
+            let candidate = uuid::Uuid::new_v4().to_string();
+            let path = log.source(&candidate).path;
+            std::fs::write(&path, b"").unwrap();
+            (log.nonce, log.cause) = (nonce, cause);
+            log.push(events::BindingTarget::Pending {
+                payload_session_id: candidate,
+                payload_transcript_path: Some(path.display().to_string()),
+            });
+            let mut prior = PriorExecution {
+                owner: &owner,
+                row: Some(&retired),
+            };
+            let selected = select_session(log.channel, log.logical, None, &mut prior).unwrap();
+            assert_eq!(selected.session, resumes.then_some(pinned), "{cause:?}");
+            assert_eq!(selected.binding.as_ref().map(|row| row.seq), Some(2));
+        }
     }
 
     #[test]

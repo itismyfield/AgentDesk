@@ -994,6 +994,7 @@ impl Herdr {
 #[test]
 fn a_message_after_a_first_turn_exit_resumes_only_a_written_transcript_pg() {
     let unfinished = r#"{"type":"user","message":{"role":"user","content":"first message"}}"#;
+    let started = format!("{}\n{unfinished}", json!({"type": "mode"}));
     let mut answered = Vec::new();
     for (case, at_attach, at_exit) in [
         ("written", None, None),
@@ -1001,6 +1002,8 @@ fn a_message_after_a_first_turn_exit_resumes_only_a_written_transcript_pg() {
         ("empty", None, Some("")),
         ("unfinished first line", None, Some(unfinished)),
         ("empty at attach", Some(""), None),
+        ("unfinished first line at attach", Some(unfinished), None),
+        ("unfinished prompt", Some(started.as_str()), None),
     ] {
         let written = case == "written";
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -1052,6 +1055,8 @@ fn a_message_after_a_first_turn_exit_resumes_only_a_written_transcript_pg() {
             .unwrap();
         }
         if let Some(body) = at_attach {
+            let mode = json!({"type": "mode", "sessionId": session}).to_string();
+            let body = body.replace(&json!({"type": "mode"}).to_string(), &mode);
             std::fs::write(&transcript, body).unwrap();
         }
         let reader = herdr.pane(&nonce, |_| {});
@@ -1065,7 +1070,7 @@ fn a_message_after_a_first_turn_exit_resumes_only_a_written_transcript_pg() {
             &reader,
         ));
         assert!(
-            matches!(attached, HerdrSourceAttach::Published { bound, .. } if bound == (written || at_attach.is_some())),
+            matches!(attached, HerdrSourceAttach::Published { bound, .. } if bound == (written || case == "unfinished prompt")),
             "{case}: {attached:?}"
         );
         if let Some(body) = at_exit {
@@ -1139,7 +1144,9 @@ fn a_message_after_a_first_turn_exit_resumes_only_a_written_transcript_pg() {
             ("missing", fresh.clone(), 0),
             ("empty", fresh.clone(), 0),
             ("unfinished first line", fresh.clone(), 0),
-            ("empty at attach", fresh, 0),
+            ("empty at attach", fresh.clone(), 0),
+            ("unfinished first line at attach", fresh.clone(), 0),
+            ("unfinished prompt", fresh, 0),
         ]
     );
 }
