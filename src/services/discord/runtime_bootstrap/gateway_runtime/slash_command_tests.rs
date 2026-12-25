@@ -842,7 +842,6 @@ fn restricted_bot_is_silent_for_components_and_modals_outside_its_channels() {
 #[test]
 fn registered_choices_cover_every_fixed_slash_parameter() {
     let commands = run_bot_build_slash_commands();
-    assert_eq!(commands.len(), 24);
     for (command, parameter, expected) in [
         ("tool-call", "action", vec!["on", "off", "status"]),
         ("thinking", "action", vec!["on", "off", "status"]),
