@@ -83,22 +83,15 @@ pub(super) fn tail_with_clock<L: Into<HostLiveness>>(
                         break;
                     }
                     let line: Vec<u8> = partial_line.drain(..=pos).collect();
-                    if line
-                        .windows(b"UserMessage".len())
-                        .any(|word| word == b"UserMessage")
+                    if let Some(observe) = on_user_message.as_mut()
+                        && line
+                            .windows(b"UserMessage".len())
+                            .any(|word| word == b"UserMessage")
                         && let Ok(json) = serde_json::from_slice(&line)
+                        && let Some((text, _)) =
+                            crate::services::codex_tui::busy_inject::user_input(&json)
                     {
-                        let _ = crate::services::codex_tui::busy_inject::observe_native_record(
-                            rollout_path,
-                            seek_offset + state.bytes_read,
-                            &json,
-                        );
-                        if let Some(observe) = on_user_message.as_mut()
-                            && let Some((text, _)) =
-                                crate::services::codex_tui::busy_inject::user_input(&json)
-                        {
-                            observe(&text);
-                        }
+                        observe(&text);
                     }
                     state.record(line.len());
                     process_rollout_line_bytes(&line, &sender, &mut state);

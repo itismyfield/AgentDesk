@@ -40,7 +40,7 @@ implementation; the design's tests T1-T11 and their mutants are still required i
   row change). It does not prove what happens to the front afterwards: whether that front is kept or
   settled, and whether it resumes on its own, is left to the implementation tests.
 - Not modelled: the headless turn/start path (`turn_host.rs:191` executor_not_wired, issue #8125), non-canary
-  channels, Legacy or missing rows, late hooks of an older nonce (`codex_hook.rs:333` checks the listed
+  channels, Legacy or missing rows, late hooks of an older nonce (`observe_codex_herdr_hook` in `codex_hook.rs` checks the listed
   nonce; covered by test T6), and more than one front (see `CodexHerdrBootstrapFront` below).
 
 ## Implementation check

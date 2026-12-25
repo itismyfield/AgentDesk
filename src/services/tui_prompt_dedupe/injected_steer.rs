@@ -95,7 +95,6 @@ pub fn register_injected_steer(
     true
 }
 
-/// Drops only an unsettled memory projection; durable admission and receipts stay unchanged.
 pub fn withdraw_injected_steer(provider: &str, tmux_session_name: &str, nonce: &str) {
     let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
     let key = PromptKey::new(provider, tmux_session_name);
@@ -117,19 +116,13 @@ pub(super) fn claim_injected_steer(
     native_turn: Option<&str>,
     entry_id: Option<&str>,
 ) -> Option<Claim> {
-    use crate::services::tui_input::human_frame::history::{
-        ObservedAttempt, append, observed_attempt,
-    };
+    use crate::services::tui_input::human_frame::history::{ObservedAttempt, observed_attempt};
     let observed = observed_attempt(provider, tmux_session_name, prompts, entry_id);
-    let durable = match &observed {
-        ObservedAttempt::Known(id) => append::projection(provider, tmux_session_name, id),
-        _ => None,
-    };
-    let verified_row = durable
-        .as_ref()
-        .is_some_and(|entry| entry.bound && entry.row.as_deref() == entry_id && entry_id.is_some());
-    if provider == "claude" && !matches!(&observed, ObservedAttempt::None) {
-        return claude_claim(tmux_session_name, prompts, entry_id);
+    if !matches!(observed, ObservedAttempt::None) {
+        return match provider {
+            "claude" => claude_claim(tmux_session_name, prompts, entry_id),
+            _ => Some(Claim::Deferred),
+        };
     }
     let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
     state.purge_expired();
@@ -138,76 +131,20 @@ pub(super) fn claim_injected_steer(
         .native_turn_by_tmux
         .get(&key)
         .map(|slot| slot.value.turn.clone());
-    if let Some(saved) = durable.as_ref().filter(|_| verified_row) {
-        if saved.decision == Some(append::Decision::Joined) {
-            return Some(Claim::Joined { first: false });
-        }
-        if saved.decision.is_none()
-            && (saved.native_turn.is_none() || saved.native_turn.as_deref() != native_turn)
-        {
-            return Some(Claim::Deferred);
-        }
-        let ledger = state.injected_steer_by_tmux.entry(key.clone()).or_default();
-        if !ledger.iter().any(|entry| entry.value.nonce == saved.id) {
-            // A row already admitted is restored, never reserved against the pending limit again.
-            if native_turn.is_none() || saved.decision == Some(append::Decision::HandedPending) {
-                return Some(Claim::Deferred);
-            }
-            ledger.push_back(TimedValue {
-                value: InjectedSteer {
-                    nonce: saved.id.clone(),
-                    target_turn: saved.target_turn.clone(),
-                    message_id: saved.message_id,
-                    settled: None,
-                    retained: true,
-                },
-                recorded_at: Instant::now(),
-            });
-        }
-    }
-    let Some(ledger) = state.injected_steer_by_tmux.get_mut(&key) else {
-        return (!matches!(observed, ObservedAttempt::None)).then_some(Claim::Deferred);
-    };
-    let carries = |entry: &TimedValue<InjectedSteer>| {
+    let ledger = state.injected_steer_by_tmux.get_mut(&key)?;
+    let entry = ledger.iter_mut().find(|entry| {
         let marker = marker(&entry.value.nonce);
         prompts.iter().any(|prompt| prompt.contains(&marker))
-    };
-    let entry = match observed {
-        ObservedAttempt::Known(id) => {
-            let Some(entry) = ledger.iter_mut().find(|entry| entry.value.nonce == id) else {
-                return Some(Claim::Deferred);
-            };
-            Some(entry)
-        }
-        ObservedAttempt::Pending => return Some(Claim::Deferred),
-        ObservedAttempt::None => ledger.iter_mut().find(|entry| carries(entry)),
-    }?;
+    })?;
     match entry.value.settled {
         Some(Settled::Joined) => return Some(Claim::Joined { first: false }),
         Some(Settled::Handed) => return Some(Claim::HandedBefore),
         None => {}
     }
-    if durable
-        .as_ref()
-        .is_some_and(|saved| saved.decision == Some(append::Decision::HandedPending))
-    {
-        return Some(Claim::Deferred);
-    }
     let Some(turn) = native_turn else {
         return Some(Claim::Deferred);
     };
     let joined = turn == entry.value.target_turn || owned.as_deref() == Some(turn);
-    if verified_row {
-        let decision = if joined {
-            append::Decision::Joined
-        } else {
-            append::Decision::HandedPending
-        };
-        // Registry updates never call STATE; this single lock order keeps owner and row decisions together.
-        if !append::settle(&entry.value.nonce, tmux_session_name, entry_id?, decision) {
-            return Some(Claim::Deferred);
-        }
-    }
     entry.value.settled = Some(if joined {
         Settled::Joined
     } else {
@@ -217,7 +154,9 @@ pub(super) fn claim_injected_steer(
     let claim = if joined {
         Claim::Joined { first: true }
     } else {
-        Claim::Handed { verified_row }
+        Claim::Handed {
+            verified_row: false,
+        }
     };
     tracing::info!(
         tmux_session_name,

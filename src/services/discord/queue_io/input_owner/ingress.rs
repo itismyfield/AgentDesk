@@ -208,7 +208,6 @@ impl Hold {
             | Cause::NotSteerable
             | Cause::BufferUnavailable
             | Cause::LedgerUnavailable
-            | Cause::PriorPending
             | Cause::IdleUnobserved => Some(Self::ScreenMissing),
             Cause::CustodyRetry
             | Cause::BootstrapWaiting

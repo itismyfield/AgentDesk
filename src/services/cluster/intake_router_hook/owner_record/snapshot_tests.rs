@@ -37,7 +37,7 @@ impl Fixture {
             policy_channel: self.channel.clone(),
             pair: ["mac-a".into(), "mac-b".into()],
             gateway: Some("mac-a".into()),
-            auth_profile: "default".into(),
+            auth_profile: Some("default".into()),
             lease_seconds: 15,
         }
     }

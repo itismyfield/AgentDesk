@@ -312,7 +312,7 @@ fn history_v2_scope_validates_the_prepared_frame_and_is_removed_after_unwind() {
         )
     }));
     assert!(result.is_err());
-    assert!(!scoped());
+    assert!(context().is_none());
 }
 
 #[path = "rollback_reader_tests.rs"]
@@ -752,7 +752,6 @@ fn history_v2_open_native_settlement_outlives_its_deleted_transcript() {
         f.ticket.key.to_value(),
         "{disk}"
     );
-    assert_eq!(native::boot_records(&path, "claude").unwrap().len(), 1);
 }
 
 #[test]
@@ -840,11 +839,9 @@ fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::er
         }
         if id % 3 == 0 {
             let receipt = (id%2==1).then(||json!({"row":format!("row-{id}"),"start":1,"prompt_hash":"hash","turn":"private-turn"}));
-            entry.append = Some(serde_json::from_value(
-                json!({"frame_bytes":423,"separator":false,
+            entry.append = Some(json!({"frame_bytes":423,"separator":false,
                 "target_turn":"private-turn","message_id":id,"incarnation":{"nonce":"private-execution"},
-                "admission":"admitted","receipt":receipt,"decision":null}),
-            )?);
+                "admission":"admitted","receipt":receipt,"decision":null}));
         }
         let registration = Registration {
             namespace: "private-space".into(),
@@ -881,17 +878,12 @@ fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::er
     let alias: Value = serde_json::from_slice(&import.stdout)?;
     let path = &history.path;
     let shape = |file: &Path| -> Result<_, String> {
-        let store = reader::append_store(file)?.unwrap_or_default();
-        let count = reader::unscoped_store(file)?
-            .unwrap_or_default()
-            .entries
-            .len();
+        let store = reader::unscoped_store(file)?.unwrap_or_default();
         let appends = store.entries.iter().filter_map(|e| e.append.as_ref());
         Ok((
-            count,
             store.entries.len(),
             appends.clone().count(),
-            appends.filter(|a| a.receipt_start().is_some()).count(),
+            appends.filter(|a| a["receipt"]["start"].is_u64()).count(),
             store.entries.iter().map(|e| e.events.len()).sum::<usize>(),
         ))
     };
@@ -906,7 +898,7 @@ fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::er
         notices(path, alias["sessions"][0].as_str().ok_or("session")?)?.len()
     );
     let expected = shape(&raw)?;
-    assert_eq!(expected, (6816, 6816, 1704, 1136, 3408));
+    assert_eq!(expected, (6816, 1704, 1136, 3408));
     assert_eq!(shape(path)?, expected);
     for i in 0..5 {
         let session = alias["sessions"][i].as_str().ok_or("session")?;
@@ -932,8 +924,8 @@ fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::er
                 e.events.iter().map(|v| &v.kind).collect::<Vec<_>>()
             );
             assert_eq!(
-                old.append.as_ref().map(|a| a.receipt_start().is_some()),
-                e.append.as_ref().map(|a| a.receipt_start().is_some())
+                old.append.as_ref().map(|a| a["receipt"]["start"].is_u64()),
+                e.append.as_ref().map(|a| a["receipt"]["start"].is_u64())
             );
         }
         if let Some(r) = &p.registration {
@@ -968,11 +960,8 @@ fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::er
         assert_eq!(reader::known(&raw, std::slice::from_ref(&hash)), Some(true));
         assert_eq!(reader::known(path, &[hash]), Some(true));
     }
-    let e = copy.passive[2].entry.as_ref().ok_or("missing append")?;
-    assert!(append::projection(&e.provider, &e.session, &e.id).is_none());
-    assert_eq!(append::replay_start(&e.session, &e.path), None);
     for provider in ["codex", "claude"] {
-        assert!(native::boot_records(path, provider)?.is_empty());
+        assert!(native::legacy_activation_records(path, provider)?.is_empty());
     }
     Ok(())
 }

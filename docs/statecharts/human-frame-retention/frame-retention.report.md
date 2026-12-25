@@ -51,8 +51,8 @@ rules. The age-only configuration broke `NoMisjudge`, and the original configura
 
 | Model | Code |
 |---|---|
-| `Inject` | Keyed owner attempts no longer write here (#9054): each channel's settlement store holds them. The remaining writer is the unkeyed `history/v2/keyless.rs` `register`; `Registry::prepare` / `bind` are test fixtures (`history/v2/writer_test_support.rs`). |
-| `Settle` | An unkeyed entry's first native event (`history/v2/keyless.rs`). Live and planned rows of an older release stay protected and readable; `Registry::project` is a test fixture. |
+| `Inject` | Keyed owner attempts no longer write here (#9054): each channel's settlement store holds them. The unkeyed writer is gone (#9307), so no release adds rows; `Registry::prepare` / `bind` are test fixtures (`history/v2/writer_test_support.rs`). |
+| `Settle` | No product writer settles rows any more (#9307). Live and planned rows of an older release stay protected and readable; `Registry::project` is a test fixture. |
 | `Restart` | Replay in-flight turns and the passive rows on protected transcripts with a fresh ledger reader. A recorded reader's replay demand includes rows even if a policy deleted their evidence. |
 | `PruneEntry` (`survival`) | `Snapshot::prune_retired` in `history/v2/retention.rs`. Blocking writes and the worker-local `storage.frame_evidence_prune` job share the hourly prune gate. |
 | `Protected` | Live, planned, or still-owned ledger references plus runtime bindings, pending durable bindings, and Claude thread resume reservations. |
@@ -65,16 +65,14 @@ rules. The age-only configuration broke `NoMisjudge`, and the original configura
 | file:line | value / action |
 |---|---|
 | `history.rs:108-122` | `path()`: `runtime/injected_frames.json` |
-| `history.rs:131,140` | V1 readers over a V2 file (`unscoped_store`, `append_store`) — match by path and file id |
-| `history.rs:169` | `keyless::update`: non-scoped V1 writer (blocking transaction, prunes) |
+| `history.rs:131,140` | V1 readers over a V2 file (`unscoped_store`) — match by path and file id |
 | `history.rs:330-356` | `known()`: class-hash match over every kept frame (`compat::known_v2`) |
 | `v2.rs:259-357` | `locked()`: blocking writer transaction; prune hook and confirmed-stamp record |
 | [native_control (묶음 A 기록 L427–470)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/tui_input/human_frame/history/v2/native_control.rs#L427-L470) | non-blocking control transactions (no prune); confirmed-stamp skip of directory flush |
-| `v2/native.rs:218-270` | `boot_records`: open settlements only |
+| `v2/native.rs` | `legacy_activation_records`: settlements an older release recorded |
 | `v2/native.rs:513-560` | evidence / classification views and revisions |
 | [native_supply (묶음 A 기록 L201)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_supply.rs#L201) | per-channel revision compared before reusing a channel snapshot |
 | [native_restore (묶음 A 기록 L405)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs#L405), [orphan_sweep/intake (보고 당시 L308)](https://github.com/itismyfield/AgentDesk/blob/0e60162f822bcd87ea090617775055691e3db371/src/services/discord/turn_view_reconciler/orphan_sweep/intake.rs#L308) | boot/restore handles (`Registry::at`) |
-| `native_input_custody.rs` | boot custody (`boot_records`) |
 | `busy_inject.rs:255`, `human_frame.rs:136,152` | `known()` text judgement |
 | `input_notice_memo.rs:31,43` | memo of the frame ownership answers used by the classifier |
 
