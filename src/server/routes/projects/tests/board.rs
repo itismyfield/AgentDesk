@@ -311,6 +311,36 @@ async fn a_hold_without_a_condition_asks_a_person_before_any_work_starts_pg() {
 }
 
 #[tokio::test]
+async fn a_hold_without_a_condition_leaves_the_active_hold_in_place_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    site.coord().await;
+    site.synced(&[child(7)]).await;
+    let hold = async |waiting: Value| {
+        let revision = site.item("issue-7").await["revision"].take();
+        let body = json!({"expected_item_revision": revision, "waiting": waiting});
+        site.send("PUT", "/projects/code/items/issue-7/waiting", body)
+            .await
+    };
+    let condition = json!({"kind": "after", "at": "2099-01-01T00:00:00Z"});
+    let active = json!({"reason": "blocked", "text": "배포 대기", "condition": condition});
+    assert!(hold(active).await.status.is_success());
+    let before = site.item("issue-7").await;
+    hold(json!({"reason": "blocked", "text": "메모"}))
+        .await
+        .refused(409, "stage_not_ready");
+    let after = site.item("issue-7").await;
+    assert_eq!(after["waiting"]["condition"]["kind"], "after");
+    assert_eq!(
+        (&after["waiting"], &after["status"], &after["revision"]),
+        (&before["waiting"], &before["status"], &before["revision"])
+    );
+    let runs = site.get("/project-runs").await["runs"].take();
+    assert_eq!(runs, json!([]));
+    site.close().await;
+}
+
+#[tokio::test]
 async fn a_reason_recorded_before_conditions_existed_does_not_stop_work_pg() {
     let site = Site::open().await;
     site.project("code", "checked").await;

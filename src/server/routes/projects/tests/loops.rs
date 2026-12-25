@@ -467,6 +467,32 @@ async fn an_issue_reopened_without_unchecked_criteria_asks_until_one_is_written_
 }
 
 #[tokio::test]
+async fn unchecking_the_same_criterion_resumes_a_reopened_issue_pg() {
+    let mut world = World::open().await;
+    world.project("code", thread()).await;
+    let server = world.serve(FALLBACK);
+    world.sync("OPEN", "", "").await;
+    let turn = world.turn().await;
+    world.write(&turn).await;
+    assert_eq!(world.steps("code", "issue-7").await, PASSED);
+    world.sync("CLOSED", "ClosedEvent", "").await;
+    world.status("code", "issue-7", "done").await;
+
+    let unchecked = std::mem::replace(&mut world.body, "## DoD\n- [x] 눌린다");
+    world.event_at = Some(Utc::now());
+    world.sync("OPEN", "ReopenedEvent", "아직 안 됩니다").await;
+    world.status("code", "issue-7", "needs_decision").await;
+
+    world.body = unchecked;
+    world.sync("OPEN", "ReopenedEvent", "아직 안 됩니다").await;
+    world.status("code", "issue-7", "running").await;
+    let turn = world.turn().await;
+    let given = world.write(&turn).await;
+    assert_eq!(given["criteria"][0]["text"], "눌린다");
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
     const WHY: &str = "아직 눌리지 않습니다";
     let mut world = World::open().await;
