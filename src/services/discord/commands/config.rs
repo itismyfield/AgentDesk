@@ -14,8 +14,7 @@ use super::super::settings::{
 };
 use super::super::{Context, Error, SharedData, check_auth, check_owner};
 use super::model_ui::{
-    build_model_picker_options, build_model_picker_summary_lines, has_pending_model_change,
-    provider_card_color,
+    build_model_picker_options, build_model_picker_summary_lines, provider_card_color,
 };
 use crate::services::channel_roles::config_projection::inherited_settings_parent;
 use crate::services::provider::ProviderKind;
@@ -49,6 +48,14 @@ fn model_grade<'a>(provider: &ProviderKind, model: Option<&'a str>) -> Option<&'
         .and_then(crate::services::agy_acp::effort_suffix)
 }
 
+fn replaces_own_effort(
+    provider: &ProviderKind,
+    next_override: Option<&str>,
+    has_own_effort: bool,
+) -> bool {
+    has_own_effort && model_grade(provider, next_override).is_some()
+}
+
 fn session_reset_required_for_model_change(
     provider: &ProviderKind,
     current_override: Option<&str>,
@@ -72,6 +79,20 @@ pub(in crate::services::discord) struct EffectiveModelSnapshot {
     pub(in crate::services::discord) source: &'static str,
     pub(in crate::services::discord) default_model: String,
     pub(in crate::services::discord) default_source: &'static str,
+    has_own_effort: bool,
+}
+
+impl EffectiveModelSnapshot {
+    fn replaces_own_effort(&self, provider: &ProviderKind, pending_model: Option<&str>) -> bool {
+        replaces_own_effort(provider, pending_model, self.has_own_effort)
+    }
+
+    fn can_save(&self, provider: &ProviderKind, pending_model: Option<&str>) -> bool {
+        model_picker_pending_to_override(pending_model).is_some_and(|next| {
+            self.replaces_own_effort(provider, next.as_deref())
+                || !same_model_override(self.override_model.as_deref(), next.as_deref())
+        })
+    }
 }
 
 fn resolve_effective_model(
@@ -164,6 +185,10 @@ impl ChannelLaunchSettings {
         runtime_model_for_turn(provider, &self.model.effective, self.model.source)
     }
 
+    fn model_grade_wins(&self, provider: &ProviderKind, model: Option<&str>) -> bool {
+        self.model_outranks_effort && model_grade(provider, model).is_some()
+    }
+
     pub(in crate::services::discord) async fn model_and_effort(
         self,
         provider: &ProviderKind,
@@ -181,6 +206,16 @@ async fn channel_launch_settings(
     let (name, _) = effort::session_facts(shared, channel).await;
     let binding = resolve_role_binding(&SettingsChannel::of(channel, name.as_deref()));
     launch_settings(shared, channel, binding.as_ref()).await
+}
+
+pub(in crate::services::discord) async fn model_grade_replaces_configured_effort(
+    shared: &Arc<SharedData>,
+    channel: serenity::ChannelId,
+    provider: &ProviderKind,
+) -> bool {
+    let launch = channel_launch_settings(shared, channel).await;
+    let configured = launch.saved_effort.is_some() || launch.yaml_effort.is_some();
+    configured && launch.model_grade_wins(provider, launch.model_for_turn(provider).as_deref())
 }
 
 pub(in crate::services::discord) async fn turn_launch_settings(
@@ -234,6 +269,7 @@ async fn launch_settings(
         source,
         default_model,
         default_source,
+        has_own_effort: own_effort.is_some(),
     };
     ChannelLaunchSettings {
         model,
@@ -410,6 +446,7 @@ pub(in crate::services::discord) fn build_model_picker_embed_from_snapshot(
         snapshot.source,
         pending_model,
         snapshot.override_model.as_deref(),
+        snapshot.replaces_own_effort(provider, pending_model),
         notice,
     );
     serenity::CreateEmbed::new()
@@ -418,13 +455,11 @@ pub(in crate::services::discord) fn build_model_picker_embed_from_snapshot(
         .color(provider_card_color(provider))
 }
 
-pub(in crate::services::discord) fn build_model_picker_action_rows(
+fn build_model_picker_action_rows(
     target_channel_id: serenity::ChannelId,
     provider: &ProviderKind,
     pending_model: Option<&str>,
-    override_model: Option<&str>,
-    default_model: &str,
-    default_source: &'static str,
+    snapshot: &EffectiveModelSnapshot,
 ) -> Vec<serenity::CreateActionRow> {
     let menu = serenity::CreateSelectMenu::new(
         ModelPickerAction::Select.custom_id(target_channel_id),
@@ -432,9 +467,9 @@ pub(in crate::services::discord) fn build_model_picker_action_rows(
             options: build_model_picker_options(
                 provider,
                 pending_model,
-                override_model,
-                default_model,
-                default_source,
+                snapshot.override_model.as_deref(),
+                &snapshot.default_model,
+                snapshot.default_source,
             ),
         },
     )
@@ -442,7 +477,7 @@ pub(in crate::services::discord) fn build_model_picker_action_rows(
     .min_values(1)
     .max_values(1);
 
-    let can_submit = has_pending_model_change(pending_model, override_model);
+    let can_submit = snapshot.can_save(provider, pending_model);
 
     let submit_button =
         serenity::CreateButton::new(ModelPickerAction::Submit.custom_id(target_channel_id))
@@ -450,7 +485,7 @@ pub(in crate::services::discord) fn build_model_picker_action_rows(
             .style(serenity::ButtonStyle::Primary)
             .disabled(!can_submit);
 
-    let can_reset = override_model.is_some()
+    let can_reset = snapshot.override_model.is_some()
         || pending_model.is_some_and(|pending| !is_default_picker_value(pending));
     let reset_button =
         serenity::CreateButton::new(ModelPickerAction::Reset.custom_id(target_channel_id))
@@ -480,9 +515,7 @@ pub(in crate::services::discord) async fn build_model_picker_components_from_sna
             target_channel_id,
             &provider,
             pending_model.as_deref(),
-            snapshot.override_model.as_deref(),
-            &snapshot.default_model,
-            snapshot.default_source,
+            &snapshot,
         )
     })
     .await

@@ -99,6 +99,10 @@ pub(super) async fn persist_model_picker_notice(
             Some(_) => "\n저장된 effort를 지우고 effort도 모델 이름의 등급으로 바꿨습니다.",
             None => "\n기본 모델이 저장된 effort를 지원하지 않아 effort도 기본값으로 되돌렸습니다.",
         });
+    } else if super::commands::model_grade_replaces_configured_effort(shared, channel, provider)
+        .await
+    {
+        notice.push_str("\n상위 채널이나 설정 파일의 effort 대신 모델 이름의 등급으로 실행합니다.");
     }
     Ok(notice)
 }

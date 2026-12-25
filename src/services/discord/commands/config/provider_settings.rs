@@ -229,8 +229,8 @@ pub(in crate::services::discord) async fn update_channel_model_override(
         .get(&channel_id)
         .map(|v| v.clone());
     let key = channel_id.get().to_string();
-    let regraded = settings.channel_effort_levels.contains_key(&key)
-        && model_grade(provider, next_override.as_deref()).is_some();
+    let has_own_effort = settings.channel_effort_levels.contains_key(&key);
+    let regraded = replaces_own_effort(provider, next_override.as_deref(), has_own_effort);
     if !regraded && same_model_override(current.as_deref(), next_override.as_deref()) {
         return Ok(None);
     }
