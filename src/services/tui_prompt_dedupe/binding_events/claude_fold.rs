@@ -11,7 +11,8 @@ use chrono::{DateTime, Utc};
 
 use super::super::binding_context::BindingContext;
 use super::{
-    BindingCause, BindingEvent, BindingTarget, LogRead, Logged, PaneState, Writer, lock_logs, log_path, read_cache, read_log,
+    BindingCause, BindingEvent, BindingTarget, LogRead, Logged, PaneState, Writer, lock_logs,
+    log_path, read_cache, read_log,
 };
 use crate::services::claude_tui::hook_server::HookEventKind;
 use crate::services::claude_tui::source_verify::{Left, SourceHistory, Visit};
@@ -120,8 +121,12 @@ pub(super) fn reclaims(
     pane: Option<&PaneState>,
 ) -> bool {
     let Some(pane) = pane else { return false };
-    let Some(BindingTarget::Pending { payload_session_id, .. }) =
-        pane.pending.as_ref().map(|p| &p.new) else { return false };
+    let Some(BindingTarget::Pending {
+        payload_session_id, ..
+    }) = pane.pending.as_ref().map(|p| &p.new)
+    else {
+        return false;
+    };
     provider == "claude"
         && event == Some(HookEventKind::UserPromptSubmit.as_str())
         && payload_session_id != session
@@ -148,7 +153,8 @@ pub(super) fn step(
     let pinned = matches!(record.new, BindingTarget::Source(_))
         && pane.is_some_and(|p| p.verified && p.current.as_ref() == Some(source));
     let Some(event) = record.evidence.hook_event.as_deref() else {
-        if pinned && record.cause == BindingCause::Resume
+        if pinned
+            && record.cause == BindingCause::Resume
             && let Some(pending) = waiting
             && pending.cause != BindingCause::Clear
             && let (Some(old), Some(new)) = (&pending.execution_nonce, &record.execution_nonce)
@@ -158,10 +164,21 @@ pub(super) fn step(
         }
         return Step::Observe;
     };
-    if record.old.as_ref().is_none_or(|old| old.session_id != source.session_id) {
+    if record
+        .old
+        .as_ref()
+        .is_none_or(|old| old.session_id != source.session_id)
+    {
         Step::Switch
-    } else if verified && pinned
-        && reclaims(&record.provider, Some(event), &source.session_id, published_at, pane)
+    } else if verified
+        && pinned
+        && reclaims(
+            &record.provider,
+            Some(event),
+            &source.session_id,
+            published_at,
+            pane,
+        )
     {
         Step::Reclaim
     } else {
