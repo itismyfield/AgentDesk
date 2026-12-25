@@ -202,6 +202,7 @@ async fn a_global_stop_plans_no_run_and_calls_no_tool_until_resume_pg() {
     let config = crate::config::snapshot().unwrap();
     let engine = Engine {
         pool: pool.clone(),
+        node: world.node.to_owned(),
         bots: Some(world.bots()),
         post: Box::new(|_| Box::pin(async { panic!("nothing asks for a decision") })),
     };
