@@ -915,6 +915,7 @@ mod tests {
             assert_ne!(persisted, Some(labels[index]));
             let bots = crate::services::discord::agentdesk_config::agent_bot_names(&config);
             assert!(bots.contains("provider"), "{provider}: {bots:?}");
+            assert_eq!(config.agy_acp.enabled, provider == "antigravity");
         }
     }
 

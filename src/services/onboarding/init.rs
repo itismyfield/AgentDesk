@@ -5,6 +5,7 @@ use std::{
 };
 
 use crate::config::{BotConfig, Config, DatabaseConfig};
+use crate::services::provider::ProviderKind;
 use crate::utils::discord::parse_owner_id;
 use crate::utils::secret_file::{
     audit_or_harden_secret_file, write_secret_file, write_secret_file_preserving_parent_mode,
@@ -151,6 +152,9 @@ impl PrimaryBot<'_> {
                 let channel = onboarding_channel(agent, self.provider, id, name);
                 agent.channels.insert(self.provider, channel);
             }
+            if ProviderKind::from_str(self.provider) == Some(ProviderKind::Antigravity) {
+                connect_agy_channel(&mut config, id);
+            }
         }
         let rendered = crate::config::render_config_for_path(&path, &config)
             .map_err(|e| format!("Failed to render config {}: {e:#}", path.display()))?;
@@ -238,6 +242,19 @@ pub(super) fn onboarding_channel(
     channel.name = Some(name.to_string());
     channel.provider = Some(provider.to_string());
     channel
+}
+
+pub(super) fn connect_agy_channel(config: &mut crate::config::Config, channel_id: &str) {
+    config.agy_acp.enabled = true;
+    let herdr = &mut config.session_hosts.herdr;
+    if cfg!(unix)
+        && let Some(endpoint) = &herdr.default_endpoint
+    {
+        herdr
+            .channels
+            .entry(channel_id.to_string())
+            .or_insert_with(|| endpoint.clone());
+    }
 }
 
 fn merge_org_channels(existing: &str, channels: &[InitChannel]) -> Result<String, String> {

@@ -4,8 +4,8 @@ mod provider;
 pub mod secretary;
 
 use init::{
-    OnboardingAgentKind, load_onboarding_config, onboarding_agent, onboarding_agent_index,
-    onboarding_channel, onboarding_config_path,
+    OnboardingAgentKind, connect_agy_channel, load_onboarding_config, onboarding_agent,
+    onboarding_agent_index, onboarding_channel, onboarding_config_path,
 };
 
 pub use channel::{
@@ -1506,19 +1506,6 @@ async fn collect_onboarding_conflicts_pg(
     }
 
     Ok(conflicts)
-}
-
-fn connect_agy_channel(config: &mut crate::config::Config, channel_id: &str) {
-    config.agy_acp.enabled = true;
-    let herdr = &mut config.session_hosts.herdr;
-    if cfg!(unix)
-        && let Some(endpoint) = &herdr.default_endpoint
-    {
-        herdr
-            .channels
-            .entry(channel_id.to_string())
-            .or_insert_with(|| endpoint.clone());
-    }
 }
 
 fn write_agentdesk_config(
