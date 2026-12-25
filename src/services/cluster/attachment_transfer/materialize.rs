@@ -74,30 +74,20 @@ impl MaterializedUploads {
     }
 }
 
-pub(crate) fn uploaded_hash(channel: &str, path: &std::path::Path) -> Option<String> {
-    let parent = path.parent()?;
-    let stem = path.file_stem()?.to_str()?;
-    let retained = crate::services::discord::runtime_store::discord_uploads_root()
-        .is_some_and(|root| parent == root.join(channel));
-    let file = if retained {
-        stem.split_once('_')?.1
-    } else {
-        if parent.parent()? != super::temporary::root().ok()?
-            || !parent.file_name()?.to_str()?.starts_with("bundle-")
-        {
-            return None;
-        }
-        stem
+pub(crate) fn is_channel_upload(channel: u64, path: &std::path::Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
     };
-    let (owner, hash) = file.rsplit_once('-')?;
-    let ordinal = match owner.split_once('-') {
-        Some((owner, ordinal)) if owner == channel => ordinal,
-        None if retained => owner,
-        _ => return None,
+    let named = |path: &std::path::Path, prefix: &str| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(prefix))
     };
-    ordinal.parse::<usize>().ok()?;
-    (hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .then(|| hash.to_ascii_lowercase())
+    crate::services::discord::runtime_store::discord_uploads_root()
+        .is_some_and(|root| parent == root.join(channel.to_string()))
+        || super::temporary::root().is_ok_and(|root| parent.parent() == Some(root.as_path()))
+            && named(parent, "bundle-")
+            && named(path, &format!("{channel}-"))
 }
 
 pub async fn prepare(
