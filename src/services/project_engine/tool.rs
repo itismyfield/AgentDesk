@@ -249,6 +249,12 @@ fn command(config: &Config, workspace: &str, run: &Run, log: File) -> Result<Com
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::from(log));
+    #[cfg(unix)]
+    {
+        let identity = crate::utils::home_path::env_first_login_identity()
+            .ok_or_else(|| anyhow::anyhow!("could not resolve login user"))?;
+        command.envs(identity);
+    }
     configure_child_process_group(&mut command);
     Ok(command)
 }
