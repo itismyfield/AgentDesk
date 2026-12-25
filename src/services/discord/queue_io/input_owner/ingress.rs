@@ -478,7 +478,7 @@ async fn adopt_on(
 ) -> Result<bool, String> {
     let local = execution(provider, channel.get()) == super::origin::Execution::LocalTui;
     if cfg!(unix) && adopts() && local {
-        let persistence = shared.queue_persistence_context(provider, channel);
+        let persistence = shared.queue_persistence_context(provider);
         handle.v2_ensure_channel(&persistence, channel).await?;
     }
     Ok(local && installed(handle).await?)
@@ -555,12 +555,7 @@ async fn admit_raw(
             if !adopt_on(shared, provider, channel, &handle).await? {
                 return Ok(None);
             }
-            let role = shared
-                .dispatch
-                .role_overrides
-                .get(&channel)
-                .map(|value| value.get());
-            let original = original(provider, channel, role, raw)?;
+            let original = original(provider, channel, None, raw)?;
             let admitted = original.admit_first(&handle, history, custody.take()).await;
             Ok(Some((admitted, handle)))
         })

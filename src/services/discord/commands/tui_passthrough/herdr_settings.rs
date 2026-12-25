@@ -175,19 +175,14 @@ pub(super) async fn target_at(
     {
         return Err("채널의 현재 pane endpoint 불일치".into());
     }
-    let role = shared
-        .dispatch
-        .role_overrides
-        .get(&channel)
-        .map_or(channel, |v| *v);
-    let agent = crate::services::discord::settings::direct_role_binding(role, Some(&name))
+    let agent = crate::services::discord::settings::direct_role_binding(channel, Some(&name))
         .map(|b| b.role_id);
     let agent = match agent {
         Some(agent) => Some(agent),
         None => {
             let labels = resume_channel_labels(shared, channel).await;
             let (_, parent, _) = labels.unwrap_or_default();
-            inherited_launch_role(role, Some(&name), parent).map(|b| b.role_id)
+            inherited_launch_role(channel, Some(&name), parent).map(|b| b.role_id)
         }
     };
     let agent = agent.or(shared.settings.read().await.agent.clone());

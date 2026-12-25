@@ -112,24 +112,12 @@ pub struct SessionOverrideState {
     pub model_picker_pending: dashmap::DashMap<MessageId, ModelPickerPendingState>,
 }
 
-/// #3479 — per-dispatch routing maps deciding whether an incoming bot message
-/// starts a new turn, is deduped, or is routed into an existing dispatch
-/// thread / counter-model channel.
 pub struct DispatchRoutingState {
     /// Intake-level dedup cache: prevents the same message from starting two turns
     /// when duplicate bot dispatches arrive nearly simultaneously.
     /// Key: dedup key (dispatch_id or channel+author+text hash).
     /// Value: (first-seen Instant, was_thread_context).
     pub intake_dedup: dashmap::DashMap<String, (std::time::Instant, bool)>,
-    /// Maps parent channel → active dispatch thread channel, so subsequent
-    /// bot messages to the parent are queued instead of starting a parallel
-    /// turn. Cleared when the dispatch thread turn completes.
-    pub thread_parents: dashmap::DashMap<ChannelId, ChannelId>,
-    /// Per-thread role/model override for cross-channel dispatch reuse: maps
-    /// thread_channel_id → alt_channel_id so role_binding and model_for_turn
-    /// resolve from the counter-model channel instead of the thread's parent.
-    /// Cleared when the turn completes.
-    pub role_overrides: dashmap::DashMap<ChannelId, ChannelId>,
 }
 
 pub fn fast_mode_reset_pending_key(

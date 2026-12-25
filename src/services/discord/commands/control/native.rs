@@ -21,7 +21,6 @@ pub(super) async fn clear_session_memory(
             session.cleared = true;
         }
     }
-    shared.dispatch.role_overrides.remove(&channel_id);
 }
 
 pub(super) async fn clear_process_reset_pending(
