@@ -2,7 +2,7 @@ use super::native_effects::{NativeEffectPorts, capture_evidence, drain_reactions
 use super::terminal_handler::native_supply::{
     check_origin, check_target,
     native_completion::persist_ticketless,
-    native_terminal::exact_tail,
+    native_terminal::{exact_tail, unanswered},
     source_binding::{bind_channel_pending, channel_attempt as attempt},
     source_evidence,
 };
@@ -142,6 +142,109 @@ pub async fn canonical_host(
     .await
 }
 
+pub async fn restart_ended(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    nonce: &str,
+) -> Result<(), String> {
+    use crate::services::discord::outbound::serenity_reference::send_referenced_lifecycle_notice;
+    settle_restart(shared, channel, nonce, move |message| async move {
+        let http = shared
+            .serenity_http_or_token_fallback()
+            .ok_or("restart reply unavailable")?;
+        send_referenced_lifecycle_notice(
+            http,
+            shared.clone(),
+            channel,
+            poise::serenity_prelude::MessageId::new(message),
+            "세션을 옮기느라 이 글의 답을 받지 못했어요. 필요하면 다시 보내 주세요",
+            format!("restart-{nonce}"),
+            format!("restart-{message}"),
+        )
+        .await
+        .map(drop)
+    })
+    .await
+}
+
+pub async fn settle_switched(shared: &Arc<SharedData>, channel: ChannelId) -> Result<(), String> {
+    if crate::services::session_host::thread_host::switching(channel.get()).is_none() {
+        return Ok(());
+    }
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return Ok(());
+    };
+    match canonical_host(shared, pool, channel).await {
+        HostedLookup::Found(row) => match &row.record {
+            HostedRecord::Known(record) if record.state == HostedState::Retired => {
+                restart_ended(shared, channel, &record.execution_nonce).await
+            }
+            _ => Ok(()),
+        },
+        HostedLookup::Missing => Ok(()),
+        HostedLookup::Conflict(_) | HostedLookup::Unknown(_) => {
+            Err("switched execution unconfirmed".into())
+        }
+    }
+}
+
+pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    nonce: &str,
+    reply: impl Fn(u64) -> R,
+) -> Result<(), String> {
+    let Some(owners) = shared.restart.native_channel_owners.get() else {
+        return Ok(());
+    };
+    let Some(owner) = owners.existing(channel.get()).await? else {
+        return Ok(());
+    };
+    let mailbox = shared.mailbox(channel);
+    let persistence = shared.queue_persistence_context(&shared.provider);
+    mailbox.v2_ensure_channel(&persistence, channel).await?;
+    let inputs: Vec<_> = mailbox
+        .v2_request(|slot| {
+            let queue = slot.as_mut().ok_or("native queue unavailable")?;
+            queue.recover()?;
+            let held = queue.snapshot.retained_inputs.iter().rev();
+            Ok(held.filter_map(|entry| entry.untold_native()).collect())
+        })
+        .await?;
+    for key in inputs {
+        let mut store = owner.lock().await;
+        let id = AttemptId {
+            namespace: store.namespace().into(),
+            key,
+        };
+        let Some((attr, pending)) = store.restart_group(&id, nonce) else {
+            continue;
+        };
+        let hash = attr.frame_class_hash.clone();
+        let ticket = store.native_ticket(&id).ok_or("missing restart input")?;
+        if pending
+            || matches!(
+                store
+                    .effect_io(move || unanswered(ticket.source, &hash))
+                    .await,
+                Ok(Some(true))
+            )
+        {
+            let returned = store.return_ended(&mailbox, id).await;
+            returned.map_err(store_error)?;
+            (shared.router_ports.owner_wake)(shared, channel);
+        } else {
+            for message in attr.originals() {
+                reply(message).await?;
+            }
+            super::native_control::cancel_attempt(&mut store, &id).await?;
+            drop(store);
+            settle_ended(shared, &owner, &id, false).await?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn recover_ended(
     shared: &Arc<SharedData>,
     channel: ChannelId,
@@ -191,6 +294,9 @@ async fn recover_channel(
     clear: Option<(&HostedLookup, Option<&AttemptId>)>,
     observe_exit: bool,
 ) -> Result<Option<HashSet<AttemptId>>, String> {
+    if clear.is_none() {
+        settle_switched(shared, channel).await?;
+    }
     let mut deferred = HashSet::new();
     let state = owner.lock().await;
     let settlement = state.settlement();
@@ -303,6 +409,10 @@ async fn recover_channel(
     let mailbox = shared.mailbox(channel);
     let persistence = shared.queue_persistence_context(&shared.provider);
     mailbox.v2_ensure_channel(&persistence, channel).await?;
+    let ordinary = clear.is_none();
+    let restarting =
+        crate::services::discord::queue_io::input_owner::restart_gate::held(shared, channel)
+            .is_some();
     let ended = mailbox
         .v2_request(move |slot| {
             let queue = slot.as_mut().ok_or("native queue unavailable")?;
@@ -310,8 +420,13 @@ async fn recover_channel(
             Ok(candidates
                 .into_iter()
                 .filter_map(|(id, group, keyed)| {
-                    (protected.as_ref() != Some(&id) && queue.holds_native_group(&group))
-                        .then_some((id, keyed))
+                    (protected.as_ref() != Some(&id)
+                        && !(keyed
+                            && ordinary
+                            && (restarting
+                                || queue.restarting(&group.0.attempt.target.execution_nonce)))
+                        && queue.holds_native_group(&group))
+                    .then_some((id, keyed))
                 })
                 .collect::<Vec<_>>())
         })

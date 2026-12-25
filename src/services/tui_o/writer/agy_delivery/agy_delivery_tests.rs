@@ -5603,6 +5603,7 @@ pub(crate) async fn check_timer_settlement(
     assert_eq!(plan.done_body(), Some(expected_body));
     let footer = plan.footer.payload.clone();
     assert_eq!(footer.is_empty(), expected_body.is_empty());
+    assert!(!footer.contains("최근 대화"));
     drop(live);
     let wire = Wire::default();
     let effects = Effects::default();

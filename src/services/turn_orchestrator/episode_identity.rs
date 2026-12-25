@@ -91,26 +91,6 @@ impl ChannelMailboxHandle {
         Some(self.request_finish_if_matches(request).await)
     }
 
-    /// Episode-identity + monotonic-start guarded finish for durable repair.
-    /// The actor compares both axes before taking the active token, so a stale
-    /// row cannot release a same-message-id successor admitted before the sweep.
-    pub async fn finish_turn_if_matches_episode_started_before(
-        &self,
-        expected_user_message_id: MessageId,
-        expected_turn_nonce: Option<String>,
-        active_started_before: Instant,
-        persistence: QueuePersistenceContext,
-    ) -> FinishTurnResult {
-        self.finish_turn_if_matches_episode_and_actor_started_before(
-            expected_user_message_id,
-            expected_turn_nonce,
-            active_started_before,
-            None,
-            persistence,
-        )
-        .await
-    }
-
     pub async fn finish_turn_if_matches_episode_and_actor_started_before(
         &self,
         expected_user_message_id: MessageId,
@@ -151,12 +131,6 @@ impl ChannelMailboxHandle {
         .await
     }
 
-    /// Identity + monotonic-start guarded finish (nonce-agnostic base predicate).
-    /// A fresh same-id turn that starts after `active_started_before` must survive
-    /// as a no-op. Production durable-repair now goes through the episode-guarded
-    /// `finish_turn_if_matches_episode_started_before` (#4595); this nonce-agnostic
-    /// entry is retained only to exercise the shared `FinishTurnIfMatches` handler's
-    /// start-cutoff branch in tests.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn finish_turn_if_matches_started_before(
         &self,
@@ -581,10 +555,11 @@ mod tests {
             .await;
         let sweep_started_before = Instant::now();
         let stale_cleanup = handle
-            .finish_turn_if_matches_episode_started_before(
+            .finish_turn_if_matches_episode_and_actor_started_before(
                 user_msg_id,
                 stale_nonce,
                 sweep_started_before,
+                None,
                 persistence("stale-episode-a-cleanup"),
             )
             .await;
@@ -610,10 +585,11 @@ mod tests {
         );
 
         let matching_cleanup = handle
-            .finish_turn_if_matches_episode_started_before(
+            .finish_turn_if_matches_episode_and_actor_started_before(
                 user_msg_id,
                 successor_token.turn_nonce().map(str::to_owned),
                 sweep_started_before,
+                None,
                 persistence("matching-episode-b-cleanup"),
             )
             .await;

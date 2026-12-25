@@ -258,7 +258,7 @@ pub async fn release_unstarted_turn(
     Some(finish.has_pending)
 }
 
-async fn mailbox_finish_turn_if_matches_episode_started_before_inner(
+pub async fn mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -285,27 +285,6 @@ async fn mailbox_finish_turn_if_matches_episode_started_before_inner(
         handle.recovery_done().mark_done();
     }
     result
-}
-
-pub async fn mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    expected_user_message_id: serenity::model::id::MessageId,
-    expected_turn_nonce: Option<String>,
-    active_started_before: std::time::Instant,
-    expected_actor: Option<std::sync::Arc<crate::services::provider::CancelToken>>,
-) -> FinishTurnResult {
-    mailbox_finish_turn_if_matches_episode_started_before_inner(
-        shared,
-        provider,
-        channel_id,
-        expected_user_message_id,
-        expected_turn_nonce,
-        active_started_before,
-        expected_actor,
-    )
-    .await
 }
 
 pub async fn mailbox_clear_channel(

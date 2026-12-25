@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::ensure;
@@ -11,6 +11,7 @@ use crate::domain::pipeline::{Tool, digest};
 pub struct ProjectsConfig {
     pub max_agent_runs: u32,
     pub paused_providers: Vec<String>,
+    pub paused_build_nodes: BTreeSet<String>,
     pub resources: BTreeMap<String, u32>,
     pub judge_eval: JudgeEval,
 }
@@ -33,6 +34,17 @@ pub struct WorkspaceConfig {
     pub nodes: Vec<String>,
     #[serde(default)]
     pub tools: BTreeMap<String, Tool>,
+    #[serde(default)]
+    pub pause_safe_tools: BTreeSet<String>,
+    pub landing_rules: Option<LandingRules>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LandingRules {
+    pub tools: BTreeSet<String>,
+    pub verifier: String,
+    pub input: String,
 }
 
 impl Default for ProjectsConfig {
@@ -40,6 +52,7 @@ impl Default for ProjectsConfig {
         Self {
             max_agent_runs: 8,
             paused_providers: Vec::new(),
+            paused_build_nodes: BTreeSet::new(),
             resources: BTreeMap::new(),
             judge_eval: JudgeEval::default(),
         }
@@ -101,6 +114,50 @@ pub(super) fn validate(
         ] {
             let empty = value.trim().is_empty();
             ensure!(!empty, "workspaces.{id}.{field} must not be empty");
+        }
+        for name in &workspace.pause_safe_tools {
+            ensure!(
+                workspace
+                    .tools
+                    .get(name)
+                    .is_some_and(|tool| tool.lane.is_empty()),
+                "workspaces.{id}.pause_safe_tools: {name} must be a registered tool without a lane"
+            );
+        }
+        if let Some(rules) = &workspace.landing_rules {
+            let at = format!("workspaces.{id}.landing_rules");
+            ensure!(!rules.tools.is_empty(), "{at}.tools must not be empty");
+            ensure!(
+                rules
+                    .input
+                    .split_once('.')
+                    .is_some_and(|(stage, output)| !stage.is_empty()
+                        && !output.is_empty()
+                        && !output.contains('.')),
+                "{at}.input must be stage.output"
+            );
+            let verifier = workspace.tools.get(&rules.verifier);
+            ensure!(
+                verifier.is_some_and(|tool| tool.lane.is_empty()
+                    && ["production_scale", "workload_size", "before_after"]
+                        .iter()
+                        .all(|name| tool
+                            .measures
+                            .iter()
+                            .any(|measure| measure.as_str() == *name))),
+                "{at}.verifier must declare production_scale, workload_size and before_after"
+            );
+            for name in &rules.tools {
+                ensure!(
+                    workspace
+                        .tools
+                        .get(name)
+                        .is_some_and(|tool| tool.lane.is_empty())
+                        && name != &rules.verifier
+                        && !workspace.pause_safe_tools.contains(name),
+                    "{at}.tools: {name} must be a registered landing tool, distinct from the verifier and not pause-safe"
+                );
+            }
         }
         for (name, tool) in &workspace.tools {
             let at = format!("workspaces.{id}.tools.{name}");
@@ -166,5 +223,22 @@ mod tests {
         assert!(
             load(|by| by["workspaces"]["daily"]["tools"]["av_check"]["typo"] = json!(1)).is_err()
         );
+    }
+    #[test]
+    fn landing_tools_cannot_be_pause_safe_or_use_an_undeclared_verifier() {
+        let pause_safe = load(|source| {
+            source["workspaces"]["agentdesk"]["pause_safe_tools"] = json!(["merge_pr"]);
+        })
+        .unwrap_err();
+        assert!(pause_safe.to_string().contains("not pause-safe"));
+        let lane = load(|source| {
+            source["workspaces"]["agentdesk"]["pause_safe_tools"] = json!(["lane_mac"]);
+        });
+        assert!(lane.is_err());
+        let verifier = load(|source| {
+            source["workspaces"]["agentdesk"]["landing_rules"]["verifier"] = json!("ci_status");
+        })
+        .unwrap_err();
+        assert!(verifier.to_string().contains("production_scale"));
     }
 }
