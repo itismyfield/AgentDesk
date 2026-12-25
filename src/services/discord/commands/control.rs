@@ -320,7 +320,8 @@ async fn clear_channel_session_state_with_audit(
     );
     let transition = shared.session_transition_locks.lock(channel_id);
     let wait = super::super::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT;
-    let mut transition_guard = tokio::time::timeout(wait, transition.lock_owned())
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut transition_guard = tokio::time::timeout_at(deadline, transition.lock_owned())
         .await
         .ok();
     if transition_guard.is_none() {
@@ -353,6 +354,11 @@ async fn clear_channel_session_state_with_audit(
     }
     if let Some(audit) = audit.as_deref_mut() {
         audit.checkpoint(None).await;
+    }
+    #[cfg(unix)]
+    if *provider == ProviderKind::Antigravity && transition_guard.is_some() {
+        let settle = clear_teardown::settle_agy_before_clear(shared, channel_id, deadline);
+        let _ = tokio::time::timeout_at(deadline, settle).await;
     }
     let cleared = clear_channel_discarding_catch_up_backlog(shared, provider, channel_id).await;
     if cleared.removed_token.is_some() {

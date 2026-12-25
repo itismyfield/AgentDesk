@@ -2581,6 +2581,8 @@ mod tests {
     enum FooterOverlap {
         Settlement { releases: bool },
         SlowReaction,
+        ActiveCancel,
+        ReleasedQueue,
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2597,6 +2599,16 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn clear_active_agy_cancels_and_settles_both_inputs_before_reset_pg() {
+        Box::pin(clear_after_footer(FooterOverlap::ActiveCancel)).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn clear_agy_waits_for_the_record_after_mailbox_release_pg() {
+        Box::pin(clear_after_footer(FooterOverlap::ReleasedQueue)).await;
+    }
+
     async fn clear_after_footer(overlap: FooterOverlap) {
         use super::super::super::intake_gate::busy_inject::payload_tests::AcpSink;
         use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
@@ -2610,15 +2622,24 @@ mod tests {
             DONE_FOOTER, Plan, QueueEvidence, recorded_resume_selector,
         };
 
-        struct Paused<'a>(tokio::sync::Semaphore, &'a sqlx::PgPool, &'a str);
+        struct Paused<'a> {
+            permit: tokio::sync::Semaphore,
+            entered: tokio::sync::Notify,
+            pool: &'a sqlx::PgPool,
+            token_hash: &'a str,
+            released_queue: Option<AgyProjection>,
+        }
         impl Projection for Paused<'_> {
             async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {
                 if let Effect::SettleSession(execution, _) = effect {
-                    self.0.acquire().await.unwrap().forget();
+                    if self.released_queue.is_none() {
+                        self.entered.notify_one();
+                        self.permit.acquire().await.unwrap().forget();
+                    }
                     lease
                         .settle_session(
-                            self.1,
-                            self.2,
+                            self.pool,
+                            self.token_hash,
                             execution,
                             Some(crate::db::turns::TurnTokenUsage {
                                 input_tokens: 12,
@@ -2626,11 +2647,18 @@ mod tests {
                             }),
                         )
                         .await?;
+                } else if let Some(projection) = &self.released_queue {
+                    projection.apply(lease, effect).await?;
                 }
                 Ok(())
             }
 
-            async fn wake_queue(&self, _: TurnLease) -> Result<QueueEvidence, String> {
+            async fn wake_queue(&self, lease: TurnLease) -> Result<QueueEvidence, String> {
+                if let Some(projection) = &self.released_queue {
+                    self.entered.notify_one();
+                    self.permit.acquire().await.unwrap().forget();
+                    return projection.wake_queue(lease).await;
+                }
                 Ok(QueueEvidence::CheckedEmpty)
             }
         }
@@ -2678,24 +2706,64 @@ mod tests {
             };
             assert_eq!(resume().await.as_deref(), Some(selector.as_str()));
 
-            let FooterOverlap::Settlement { releases } = overlap else {
-                Box::pin(clear_during_reaction(
+            let (releases, released_queue) = match overlap {
+                FooterOverlap::Settlement { releases } => (releases, false),
+                FooterOverlap::ReleasedQueue => (true, true),
+                other => {
+                    match other {
+                        FooterOverlap::SlowReaction => {
+                            Box::pin(clear_during_reaction(
+                                &shared,
+                                root.path(),
+                                channel,
+                                execution,
+                                &key,
+                            ))
+                            .await
+                        }
+                        FooterOverlap::ActiveCancel => {
+                            Box::pin(clear_active_prompt(
+                                &shared,
+                                root.path(),
+                                channel,
+                                execution,
+                                &key,
+                            ))
+                            .await
+                        }
+                        _ => unreachable!(),
+                    }
+                    pool.close().await;
+                    db.drop().await;
+                    return;
+                }
+            };
+            let original = MessageId::new(if released_queue {
+                833_900_000_000_101
+            } else {
+                101
+            });
+            let token = if released_queue {
+                let (_, token) = start_queued(&shared, channel, &[original]).await;
+                shared
+                    .turn_view_reconciler
+                    .record_test_reactions(offline_http());
+                crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(
                     &shared,
                     root.path(),
-                    channel,
-                    execution,
-                    &key,
-                ))
-                .await;
-                pool.close().await;
-                db.drop().await;
-                return;
+                );
+                Some(token)
+            } else {
+                None
             };
             let lease = TurnLease {
                 key: TurnKey {
                     destination: channel.into(),
-                    id: NonZeroU64::new(101).unwrap(),
-                    nonce: uuid::Uuid::new_v4(),
+                    id: original.into(),
+                    nonce: token
+                        .as_ref()
+                        .map(|token| token.turn_nonce().unwrap().parse().unwrap())
+                        .unwrap_or_else(uuid::Uuid::new_v4),
                 },
                 revision: NonZeroU64::MIN,
             };
@@ -2703,7 +2771,13 @@ mod tests {
             let epoch = gate.acquired();
             let wire = AcpSink::default();
             let leases = ChannelLeases::from_shared(shared.clone());
-            let projection = Paused(tokio::sync::Semaphore::new(0), &pool, &shared.token_hash);
+            let projection = Paused {
+                permit: tokio::sync::Semaphore::new(0),
+                entered: tokio::sync::Notify::new(),
+                pool: &pool,
+                token_hash: &shared.token_hash,
+                released_queue: released_queue.then(|| AgyProjection(shared.clone())),
+            };
             let plan = Plan::sealed_answer_for_test(root.path(), lease, execution, "posted");
             let finish = finish_recorded(
                 root.path(),
@@ -2715,7 +2789,20 @@ mod tests {
                 &projection,
             );
             tokio::pin!(finish);
-            assert!(futures::poll!(finish.as_mut()).is_pending());
+            tokio::select! {
+                result = &mut finish => panic!("journal settled before barrier: {result:?}"),
+                () = crate::test_support::wait::await_within(projection.entered.notified(), crate::test_support::wait::WAIT_CAP) => {}
+            }
+            if released_queue {
+                assert_channel_free(&shared, channel, &[]).await;
+                assert!(!token.as_ref().unwrap().cancelled.load(Ordering::Acquire));
+                assert!(
+                    unfinished(root.path(), channel.get())
+                        .unwrap()
+                        .iter()
+                        .any(|turn| turn.execution == execution)
+                );
+            }
             assert_eq!(wire.0.lock().unwrap().as_slice(), ["posted", DONE_FOOTER]);
             let http = offline_http();
             let clear = clear_channel_session_state(&http, &shared, &provider, channel, "!clear");
@@ -2731,9 +2818,20 @@ mod tests {
                         }
                     } => {}
                 }
-                projection.0.add_permits(1);
+                if released_queue {
+                    tokio::select! {
+                        result = &mut clear => panic!("clear did not wait for the released turn: {:?}", result.unwrap()),
+                        () = tokio::time::sleep(Duration::from_millis(600)) => {}
+                    }
+                }
+                projection.permit.add_permits(1);
                 assert!(finish.await.unwrap());
                 assert_eq!(clear.await.unwrap().reply(), "세션을 초기화했어요.");
+                if let Some(token) = &token {
+                    assert!(!token.cancelled.load(Ordering::Acquire));
+                    assert!(unfinished(root.path(), channel.get()).unwrap().is_empty());
+                    assert_eq!(wire.0.lock().unwrap().as_slice(), ["posted", DONE_FOOTER]);
+                }
                 assert_eq!(resume().await, None);
                 let (status, tokens): (String, i64) =
                     sqlx::query_as("SELECT status, tokens FROM sessions WHERE session_key=$1")
@@ -2755,14 +2853,356 @@ mod tests {
                 assert!(start().await);
                 assert!(!start().await);
             } else {
+                let started = tokio::time::Instant::now();
                 assert_eq!(
                     clear.await.unwrap().reply(),
                     "이전 실행을 정리했어요.\n⚠️ 일부 정리를 완료하지 못했어요. 재시작 후 대기 메시지나 이전 세션이 복원될 수 있어요."
                 );
+                assert!(started.elapsed() >= crate::services::discord::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT);
             }
             pool.close().await;
             db.drop().await;
         }
+    }
+
+    async fn clear_active_prompt(
+        shared: &Arc<SharedData>,
+        root: &std::path::Path,
+        channel: ChannelId,
+        execution: uuid::Uuid,
+        key: &str,
+    ) {
+        use super::super::super::intake_gate::busy_inject::payload_tests::AcpSink;
+        use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
+        use crate::services::agy_acp::relay::{
+            Action, Controller, Direction, Header, Relay, output, steering_tests,
+        };
+        use crate::services::discord::{
+            commands::clear_channel_session_state,
+            turn_view_reconciler::note_intake_turn_started_current,
+        };
+        use crate::services::session_host::HostRecovery;
+        use crate::services::tui_o::writer::agy_delivery::{
+            Evidence, LiveReplay, LiveTransport, Piece, Post, Transport, record_custody_scan,
+            recorded_resume_selector, recover_custody,
+        };
+        use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+        use serde_json::json;
+        use std::process::Stdio;
+
+        #[derive(Clone)]
+        struct CheckedSink {
+            wire: AcpSink,
+            shared: Arc<SharedData>,
+            token: Arc<CancelToken>,
+        }
+
+        impl Transport for CheckedSink {
+            fn bot(&self) -> Option<NonZeroU64> {
+                self.wire.bot()
+            }
+
+            async fn post(&self, channel: u64, piece: &Piece) -> Post {
+                if piece.payload.starts_with("-# ⏹ 중단") {
+                    let current = self
+                        .shared
+                        .mailbox(ChannelId::new(channel))
+                        .cancel_token()
+                        .await
+                        .unwrap();
+                    assert!(
+                        current
+                            .as_ref()
+                            .is_some_and(|token| Arc::ptr_eq(token, &self.token))
+                    );
+                }
+                self.wire.post(channel, piece).await
+            }
+
+            async fn history_before(
+                &self,
+                channel: u64,
+                before: Option<NonZeroU64>,
+            ) -> Result<Vec<Evidence>, String> {
+                self.wire.history_before(channel, before).await
+            }
+
+            async fn check_history_access(&self, channel: u64) -> Result<(), String> {
+                self.wire.check_history_access(channel).await
+            }
+        }
+
+        impl LiveTransport for CheckedSink {
+            async fn activity(
+                &self,
+                channel: u64,
+                id: NonZeroU64,
+            ) -> Result<Option<Evidence>, String> {
+                self.wire.activity(channel, id).await
+            }
+
+            async fn edit_activity(
+                &self,
+                channel: u64,
+                id: NonZeroU64,
+                previous: &Piece,
+                next: &Piece,
+            ) -> Post {
+                self.wire.edit_activity(channel, id, previous, next).await
+            }
+        }
+
+        let original = MessageId::new(833_900_000_000_101);
+        let joined = MessageId::new(original.get() + 1);
+        let (_, token) = start_queued(shared, channel, &[original]).await;
+        let pool = shared.pg_pool.as_ref().unwrap();
+        let turn = TurnKey {
+            destination: channel.into(),
+            id: original.into(),
+            nonce: token.turn_nonce().unwrap().parse().unwrap(),
+        };
+        sqlx::query("UPDATE sessions SET status='turn_active', active_turn_nonce=$1, instance_id='test-node' WHERE session_key=$2")
+            .bind(turn.nonce.to_string()).bind(key).execute(pool).await.unwrap();
+        let gate = ownership::gate(shared.provider.as_str());
+        let epoch = gate.acquired();
+        let _enabled = steering_tests::enable();
+        let dir = root.join("active-clear-relay");
+        let mut header = Header::new(channel.get(), execution, "fixture".into());
+        header.owner_node = Some("test-node".into());
+        let relay = Relay::create(&dir, header.clone()).unwrap();
+        LiveReplay::reserve_for_test(
+            root,
+            &gate,
+            epoch,
+            TurnLease {
+                key: turn,
+                revision: NonZeroU64::MIN,
+            },
+            (execution, &[], None),
+        );
+        record_custody_scan(root, [channel.get()]);
+        let partial = json!({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId":execution,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"partial answer"}}}});
+        let steer = json!({"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}});
+        let cancelled = json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}});
+        let script = r#"while IFS= read -r frame; do
+            case "$frame" in
+                *'"method":"session/cancel"'*) printf '%s
+' "$3"; break;;
+                *'joined input'*) printf '%s
+' "$2";;
+                *'"method":"session/prompt"'*) printf '%s
+' "$1";;
+            esac
+        done"#;
+        let child = tokio::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                script,
+                "fixture",
+                &partial.to_string(),
+                &steer.to_string(),
+                &cancelled.to_string(),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let running = tokio::spawn(relay.run(child));
+        let mut controller = Controller::attach(&dir, &header).await.unwrap();
+        let cause = controller
+            .intent(output::prompt_intent(turn))
+            .await
+            .unwrap()
+            .start;
+        let prompt = json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{
+            "sessionId":execution,"prompt":[{"type":"text","text":"original input"}]}});
+        controller
+            .accept(Action {
+                key: output::prompt_action(turn),
+                cause,
+                members: Vec::new(),
+                direction: Direction::Request,
+                rpc_id: Some(1.into()),
+                raw: format!(
+                    "{prompt}
+"
+                )
+                .into_bytes(),
+            })
+            .await
+            .unwrap();
+        let mut end = controller.frontier().await.unwrap();
+        while output::recorded_prompt(&dir, &header, turn)
+            .unwrap()
+            .is_none_or(|prompt| prompt.output.body.is_empty())
+        {
+            end = await_within(controller.after(end), WAIT_CAP).await.unwrap();
+        }
+        drop(controller);
+        let http = offline_http();
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(http.clone());
+        crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(shared, root);
+        assert!(
+            note_intake_turn_started_current(
+                shared,
+                &http,
+                channel,
+                original,
+                "active clear fixture"
+            )
+            .await
+        );
+        let wire = AcpSink::default();
+        let checked = CheckedSink {
+            wire: wire.clone(),
+            shared: shared.clone(),
+            token: token.clone(),
+        };
+        let projection = AgyProjection(shared.clone());
+        let leases = ChannelLeases::from_shared(shared.clone());
+        let finish = recover_custody(
+            root,
+            channel.get(),
+            (
+                &dir,
+                &header,
+                Some(HostRecovery::SameExecution),
+                Some(&token),
+            ),
+            &gate,
+            &checked,
+            &leases,
+            &projection,
+        );
+        let clear = async {
+            let seat = poll_within(
+                async || active(channel.get()).ok_or_else(|| "agy steering unavailable".to_owned()),
+                WAIT_CAP,
+                "active agy prompt",
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                seat.offer(
+                    pool,
+                    &shared.token_hash,
+                    joined.get(),
+                    "joined input".into()
+                )
+                .await,
+                SteeringOffer::Joined
+            );
+            shared
+                .turn_view_reconciler
+                .confirm_joined(shared, channel.get(), joined.get())
+                .await;
+            assert!(
+                shared
+                    .turn_view_reconciler
+                    .ops()
+                    .iter()
+                    .any(|op| op.target.message_id == original && op.emoji == '⏳' && op.add)
+            );
+            assert!(
+                shared
+                    .turn_view_reconciler
+                    .ops()
+                    .iter()
+                    .any(|op| op.target.message_id == joined && op.emoji == '➕' && op.add)
+            );
+            clear_channel_session_state(&http, shared, &shared.provider, channel, "!clear")
+                .await
+                .unwrap()
+        };
+        let (settled, cleared) =
+            await_within(Box::pin(async { tokio::join!(finish, clear) }), WAIT_CAP).await;
+        assert!(settled.unwrap());
+        assert_eq!(cleared.reply(), "세션을 초기화했어요.");
+        await_within(running, WAIT_CAP).await.unwrap().unwrap();
+        assert!(token.cancelled.load(Ordering::Acquire));
+        steering_tests::assert_steered(&dir, &header, turn, joined.get());
+        assert!(matches!(
+            output::recorded_prompt(&dir, &header, turn)
+                .unwrap()
+                .unwrap()
+                .terminal,
+            Some((
+                _,
+                output::RecordedTerminal::Stop(output::StopReason::Cancelled)
+            ))
+        ));
+        {
+            let posted = wire.0.lock().unwrap();
+            assert_eq!(
+                posted
+                    .iter()
+                    .filter(|message| message.starts_with("-# ⏹ 중단"))
+                    .count(),
+                1
+            );
+            assert!(posted.iter().all(|message| !message.contains("⚠️ 오류")));
+        }
+        poll_within(
+            async || {
+                let ops = shared.turn_view_reconciler.ops();
+                let stopped = [original, joined].into_iter().all(|id| {
+                    ['⏳', '➕'].into_iter().all(|emoji| {
+                        ops.iter()
+                            .rev()
+                            .find(|op| op.target.message_id == id && op.emoji == emoji)
+                            .is_some_and(|op| !op.add)
+                    })
+                });
+                stopped
+                    .then_some(())
+                    .ok_or_else(|| format!("remaining progress marks {ops:?}"))
+            },
+            WAIT_CAP,
+            "stopped progress marks",
+        )
+        .await
+        .unwrap();
+        assert_channel_free(shared, channel, &[]).await;
+        assert!(unfinished(root, channel.get()).unwrap().is_empty());
+        assert_eq!(
+            recorded_resume_selector(pool, (root, &shared.token_hash), (channel.get(), Some(key)))
+                .await,
+            None
+        );
+        let next = MessageId::new(joined.get() + 1);
+        let (state, next_token) = start_queued(shared, channel, &[next]).await;
+        let next = TurnKey {
+            destination: channel.into(),
+            id: next.into(),
+            nonce: next_token.turn_nonce().unwrap().parse().unwrap(),
+        };
+        await_within(
+            Box::pin(deliver_fresh_prompt(
+                root,
+                next,
+                uuid::Uuid::new_v4(),
+                &state.user_text,
+                &wire,
+                &projection,
+            )),
+            WAIT_CAP,
+        )
+        .await;
+        assert_eq!(
+            wire.0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|message| message.as_str() == "fresh answer")
+                .count(),
+            1
+        );
+        assert!(!next_token.cancelled.load(Ordering::Acquire));
+        assert_channel_free(shared, channel, &[]).await;
     }
 
     async fn clear_during_reaction(

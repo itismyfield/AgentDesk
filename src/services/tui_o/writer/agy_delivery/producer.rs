@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{LiveReplay, LiveTransport, Plan, TurnLease, translate::Translations};
+use super::{Journal, LiveReplay, LiveTransport, Plan, TurnLease, translate::Translations};
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
@@ -604,13 +604,13 @@ pub async fn produce_recorded(
             "agy recorded execution was not approved".into(),
         ));
     }
-    let mut live = LiveReplay::reserve_recorded(
-        turn.root,
-        turn.gate,
-        turn.epoch.get(),
-        turn.lease,
-        (plan.execution_nonce, turn.inputs, Some(turn.transcript)),
-        turn.origin,
+    let source = (plan.execution_nonce, turn.inputs, Some(turn.transcript));
+    let reserve = || Journal::live_recorded(turn.root, turn.lease, source, turn.origin, true);
+    let mut live = LiveReplay::start(
+        (turn.gate, turn.epoch.get()),
+        (turn.lease, plan.execution_nonce),
+        (turn.origin, turn.cancel.as_deref()),
+        reserve,
     )
     .map_err(problem)?;
     let channel = turn.lease.key.destination.get();
