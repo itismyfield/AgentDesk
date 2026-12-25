@@ -51,3 +51,46 @@ impl Drop for ScopedReadinessProbe {
         }
     }
 }
+
+#[tokio::test]
+async fn standby_probes_registry_only_with_remote_forward_origin_pg() {
+    use crate::config::{ClusterNodeConfig, ClusterRole, Config};
+    use crate::db::test_postgres_db::{TestPostgresDb, relation_scans};
+    use std::sync::Arc;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate_with_max_connections(1).await;
+    let mut config = Config::default();
+    config.cluster.enabled = true;
+    config.cluster.role = ClusterRole::Runner;
+    let mut context = super::ForwardCallerContext {
+        pg_pool: Some(pool.clone()),
+        config: Arc::new(config),
+        cluster_instance_id: Some("standby".into()),
+    };
+    let targets = ["worker_nodes", "dispatch_outbox"];
+    let before = relation_scans(&pool, targets).await;
+    let _ = super::probe_round(&context, &pool, "standby")
+        .await
+        .unwrap();
+    let idle = relation_scans(&pool, targets).await;
+    Arc::make_mut(&mut context.config).cluster.nodes.insert(
+        "peer".into(),
+        ClusterNodeConfig {
+            trusted_forward_origin: Some("https://peer.example:8791".into()),
+            ..Default::default()
+        },
+    );
+    let _ = super::probe_round(&context, &pool, "standby")
+        .await
+        .unwrap();
+    let active = relation_scans(&pool, targets).await;
+    pool.close().await;
+    db.drop().await;
+
+    assert_eq!(
+        idle, before,
+        "standby read the registry without a probe target"
+    );
+    assert!(active[0] > idle[0], "configured peer discovery did not run");
+}
