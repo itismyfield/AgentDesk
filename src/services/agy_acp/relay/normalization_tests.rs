@@ -34,8 +34,10 @@ struct Recording {
 impl Recording {
     fn new() -> Self {
         let tmp = tempfile::tempdir_in("/tmp").unwrap();
-        let dir = tmp.path().join("relay");
         let header = Header::new(41, Uuid::new_v4(), "test".into());
+        let base = tmp.path().join("ar").join(header.log_id.to_string());
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = base.join("relay");
         let relay = Relay::create(&dir, header.clone()).unwrap();
         let epoch = relay
             .state
@@ -185,7 +187,7 @@ fn agy_completed_read_retains_only_valid_images_after_journal_reopen() {
     assert_eq!(cards.len(), 4);
     assert!(cards.iter().all(|card| card.payload.contains('✓')));
 
-    let mut journal = Prefix::open(&log._tmp.path().join("relay"), &log.relay.header).unwrap();
+    let mut journal = Prefix::open(&log.relay.dir, &log.relay.header).unwrap();
     let end = journal.durable_end().unwrap();
     let mut images = Vec::new();
     while let Some(entry) = journal.next_until(end).unwrap() {
@@ -203,28 +205,32 @@ fn agy_completed_read_retains_only_valid_images_after_journal_reopen() {
 
 #[test]
 fn agy_reading_a_user_upload_keeps_no_image_to_repost() {
-    let guard = crate::config::TestRuntimeRootGuard::new();
-    let runtime = guard.path().join("runtime");
+    let mut log = Recording::new();
+    let root = log._tmp.path().to_path_buf();
+    let runtime = root.join("runtime");
     let uploads = runtime.join("discord_uploads/41");
     let bundle = runtime.join("portable_attachments/bundle-fixture");
-    std::fs::create_dir_all(&uploads).unwrap();
-    std::fs::create_dir_all(&bundle).unwrap();
-    let linked = guard.path().join("linked");
+    let project = root.join("project/runtime/discord_uploads/41");
+    for dir in [&uploads, &bundle, &project] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let linked = root.join("linked");
     std::os::unix::fs::symlink(&uploads, &linked).unwrap();
-    let mut log = Recording::new();
     log.append(&[prompt(1)]);
     for (id, path) in [
         ("retained", uploads.join("shot.png")),
         ("linked", linked.join("shot.png")),
         ("portable", bundle.join("41-0-fixture.png")),
         ("made", uploads.join("../../made.png")),
+        ("project", project.join("generated.png")),
     ] {
         std::fs::write(&path, b"\x89PNG\r\n\x1a\nphoto").unwrap();
         log.append(&read(id, &path));
     }
     let tools = log.output.turn.tools.iter();
-    let kept: Vec<_> = tools.filter(|(_, tool)| !tool.images.is_empty()).collect();
-    assert_eq!(kept.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ["made"]);
+    let kept = tools.filter(|(_, tool)| !tool.images.is_empty());
+    let kept: Vec<_> = kept.map(|(id, _)| id.as_str()).collect();
+    assert_eq!(kept, ["made", "project"]);
 }
 
 #[test]

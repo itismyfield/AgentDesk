@@ -675,31 +675,43 @@ async fn agy_image_finished_behind_hidden_cards_is_still_attached() {
     assert_eq!(contents(&wire).len(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn agy_unconfirmed_image_does_not_hold_the_rest_of_the_turn() {
     use crate::services::agy_acp::relay::normalization_tests::repeated_image_reads;
     use crate::services::tui_o::store::agy_delivery::Journal;
+    use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
     let _config = crate::config_live_reload::test_live_guard(
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
     );
     crate::config_live_reload::install(crate::config::Config::default());
     let output = repeated_image_reads(b"\x89PNG\r\n\x1a\nunconfirmed");
-    for refused in [true, false] {
+    let mut ends = Vec::new();
+    for case in ["refused", "lost", "interrupted"] {
         let fixture = Fixture::new();
         let (root, gate, lease) = (fixture.root.path(), &fixture.gate, fixture.lease);
         let epoch = fixture.epoch();
         let turn = (Uuid::new_v4(), &[][..], None);
         let wire = Wire::default();
         let mut live = LiveReplay::reserve_recorded(root, gate, epoch, lease, turn, None).unwrap();
+        if case == "lost" {
+            ToolCardSwitch::Tool.set(root, 7, false, 456).unwrap();
+        }
         live.capture(root, &output, None).unwrap();
-        live.advance(0, &wire, &Delivery).await.unwrap();
-        if refused {
-            *wire.next.lock().unwrap() = Some(Post::NotSent("403".into()));
-        } else {
+        if case == "lost" {
             wire.lose_next();
-            live.advance(1, &wire, &Delivery).await.unwrap();
-            let image = contents(&wire).pop().unwrap();
-            wire.own(5000, &image);
+        }
+        live.advance(0, &wire, &Delivery).await.unwrap();
+        if case == "refused" {
+            *wire.next.lock().unwrap() = Some(Post::NotSent("403".into()));
+        } else if case == "interrupted" {
+            let (_open, blocked) = tokio::sync::oneshot::channel();
+            *wire.blocked.lock().unwrap() = Some(blocked);
+            let post = live.advance(1, &wire, &Delivery);
+            let cut = tokio::time::timeout(std::time::Duration::from_millis(1), post).await;
+            assert!(cut.is_err());
+        }
+        if case != "refused" {
+            wire.drop_last();
         }
         drop(live);
         let seal = Seal {
@@ -722,17 +734,26 @@ async fn agy_unconfirmed_image_does_not_hold_the_rest_of_the_turn() {
         let effects = Effects::default();
         effects.active.set(Some(lease));
         effects.session.set(Some(lease));
-        let done = finish_recorded(root, gate, epoch, &plan, &wire, &Delivery, &effects);
-        assert!(done.await.unwrap(), "refused={refused}");
+        let mut done = false;
+        for _ in 0..4 {
+            let finish = finish_recorded(root, gate, epoch, &plan, &wire, &Delivery, &effects);
+            done = done || finish.await.unwrap();
+            tokio::time::advance(SECOND_PASS_AFTER).await;
+        }
         let posted = contents(&wire);
-        let [.., second, answer, _] = posted.as_slice() else {
-            panic!("{posted:?}");
-        };
-        assert!(second.contains('✓'));
-        assert_eq!(answer, "answer");
-        assert_eq!(wire.attachments.lock().unwrap().len(), 1);
-        assert_eq!(effects.releases.get(), 1);
+        let cards = posted.iter().filter(|text| text.contains('✓')).count();
+        let answers = posted.iter().filter(|text| *text == "answer").count();
+        let images = wire.attachments.lock().unwrap().len();
+        ends.push((case, done, cards, answers, images, effects.releases.get()));
     }
+    assert_eq!(
+        ends,
+        [
+            ("refused", true, 2, 1, 1, 1),
+            ("lost", true, 0, 1, 1, 1),
+            ("interrupted", true, 2, 1, 1, 1),
+        ]
+    );
 }
 
 #[tokio::test]
