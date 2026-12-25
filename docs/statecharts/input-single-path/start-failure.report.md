@@ -50,7 +50,7 @@ Generic Error renders the placeholder (`content_arms.rs:437` onward). QueueEligi
 emits no completion; quiet recovery supplies no wake. Existing holds are uncounted.
 
 Token release and row deletion are separate actions. `episode_identity.rs:302–320` marks the token
-latch before `turn_finalizer/episode.rs:129–145` removes the row. `TokenWakeBefore` preserves that
+latch before the former `claim_episode` in `turn_finalizer/episode.rs` removes the row. `TokenWakeBefore` preserves that
 counterexample. The policy instead clears closing and issues one wake only after the removed row
 matches the captured failed row and that episode's exact token has released. The independent `unsafeGrant` witness records a grant while that
 failed row remains, even if a bad wake already cleared closing. No row guard hides that witness.

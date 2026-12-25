@@ -22,3 +22,6 @@ session-lifecycle/HerdrSessionPlacedBefore.cfg	HerdrSession	-	PlacedProgress
 session-lifecycle/HerdrSessionPlacedFixed.cfg	HerdrSession	-	-
 session-lifecycle/HerdrSessionRawAliasFixed.cfg	HerdrSession	-	-
 session-lifecycle/HerdrSessionRawAliasProviderDefault.cfg	HerdrSession	RawProviderFromRecord	-
+session-lifecycle/HerdrSessionRetireDirect.cfg	HerdrSession	-	-
+session-lifecycle/HerdrSessionRetireNoToken.cfg	HerdrSession	RetireExactToken,RetireOnce,RetireDuplicateKeepsSuccessor	-
+session-lifecycle/HerdrSessionRetireCallerBound.cfg	HerdrSession	-	RetireReleaseNotified
