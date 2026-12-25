@@ -590,7 +590,9 @@ async fn check_and_wake_diagnostics_show_only_bounded_safe_output_pg() {
     definition.script_ref = Some(loader.load_script(root.path(), &regular).unwrap());
     let regular = store.attach_routine(definition).await.unwrap();
 
-    let (_, outcomes) = run_due_tick(&store, &loader, None, None, 1, false).await.unwrap();
+    let (_, outcomes) = run_due_tick(&store, &loader, None, None, 1, false)
+        .await
+        .unwrap();
     assert_eq!(outcomes.len(), 1);
     assert_eq!(outcomes[0].routine_id, regular.id);
     assert_eq!(outcomes[0].status, "succeeded");
@@ -605,26 +607,41 @@ async fn check_and_wake_diagnostics_show_only_bounded_safe_output_pg() {
         let claim = store.claim_run_now(&regular.id).await.unwrap().unwrap();
         let fake = json!({"source":source,"body":"private payload","stdout":"private payload",
             "stderr":"private payload","exitCode":99});
-        crate::services::routines::run_diagnostics::inputs(&store, &claim, 0, 0, None, Some(&fake)).await;
+        crate::services::routines::run_diagnostics::inputs(&store, &claim, 0, 0, None, Some(&fake))
+            .await;
         let rows = store.list_runs(&regular.id, 10).await.unwrap();
         let row = rows.iter().find(|row| row.id == claim.run_id).unwrap();
         let section = row.discord_log_sections["js_inputs"].as_str().unwrap();
         assert!(section.contains(&format!("trigger: {source}")));
         assert!(!section.contains("private payload"));
         assert!(!section.contains("exitCode:"));
-        store.finish_run(&claim.run_id, None, None, None, None).await.unwrap();
+        store
+            .finish_run(&claim.run_id, None, None, None, None)
+            .await
+            .unwrap();
     }
 
     let claim = store.claim_run_now(&regular.id).await.unwrap().unwrap();
     let oversized = json!({"source":"check","status":"exited","exitCode":3,
         "stdout":"한".repeat(4096),"stderr":"한".repeat(1024)});
-    crate::services::routines::run_diagnostics::inputs(&store, &claim, 0, 0, None, Some(&oversized)).await;
+    crate::services::routines::run_diagnostics::inputs(
+        &store,
+        &claim,
+        0,
+        0,
+        None,
+        Some(&oversized),
+    )
+    .await;
     let rows = store.list_runs(&regular.id, 10).await.unwrap();
     let row = rows.iter().find(|row| row.id == claim.run_id).unwrap();
     let section = row.discord_log_sections["js_inputs"].as_str().unwrap();
     assert!(section.contains("stdout: [truncated output omitted]"));
     assert!(section.contains("stderr: [truncated output omitted]"));
-    store.finish_run(&claim.run_id, None, None, None, None).await.unwrap();
+    store
+        .finish_run(&claim.run_id, None, None, None, None)
+        .await
+        .unwrap();
 
     assert!(store.pause_routine(&regular.id).await.unwrap());
     sqlx::query("INSERT INTO agents (id,name,provider,discord_channel_id) VALUES ('watch-agent','watch agent','claude','6551999')")
@@ -635,13 +652,26 @@ async fn check_and_wake_diagnostics_show_only_bounded_safe_output_pg() {
     let script_ref = loader.load_script(root.path(), &wake).unwrap();
     let mut definition = new_routine("wake", Some("watch-agent"), None);
     definition.script_ref = Some(script_ref.clone());
-    let wake = store.attach_routine_with_choice(
-        definition,
-        Some(&ExecutionDefinition { mode: RoutineExecutionMode::Channel, runner: RunnerSpec::quickjs(&script_ref) }),
-        3, &Default::default(), None,
-        RoutineLifecycle { wake_on_check: true, ..Default::default() },
-    ).await.unwrap();
-    let (_, outcomes) = run_due_tick(&store, &loader, None, None, 1, false).await.unwrap();
+    let wake = store
+        .attach_routine_with_choice(
+            definition,
+            Some(&ExecutionDefinition {
+                mode: RoutineExecutionMode::Channel,
+                runner: RunnerSpec::quickjs(&script_ref),
+            }),
+            3,
+            &Default::default(),
+            None,
+            RoutineLifecycle {
+                wake_on_check: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let (_, outcomes) = run_due_tick(&store, &loader, None, None, 1, false)
+        .await
+        .unwrap();
     assert_eq!(outcomes.len(), 1);
     assert_eq!(outcomes[0].routine_id, wake.id);
     assert_eq!(outcomes[0].status, "skipped");
@@ -652,7 +682,11 @@ async fn check_and_wake_diagnostics_show_only_bounded_safe_output_pg() {
     assert_eq!(result["exitCode"], 1);
     assert_eq!(result["stderr"], "visible wake stderr ***");
     assert!(result.get("stdout").is_none());
-    assert!(!serde_json::to_string(&rows).unwrap().contains("hidden wake stdout"));
+    assert!(
+        !serde_json::to_string(&rows)
+            .unwrap()
+            .contains("hidden wake stdout")
+    );
     assert!(!serde_json::to_string(&rows).unwrap().contains(&secret));
     pool.close().await;
     db.drop().await;
