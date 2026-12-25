@@ -79,11 +79,7 @@ fn elapsed_milliseconds_floor_at_every_second_minute_and_hour_boundary() {
             let prefix = match outcome {
                 Outcome::Completed => "-# ⏱️ ",
                 Outcome::Cancelled => "-# ⏹ 중단 · ",
-                Outcome::Failed
-                | Outcome::AccountLimited
-                | Outcome::ModelUnavailable
-                | Outcome::AuthenticationFailed
-                | Outcome::ConnectionFailed => "-# ⚠️ 오류 · ",
+                _ => "-# ⚠️ 오류 · ",
             };
             assert_eq!(
                 render(outcome, Some(milliseconds), None),
