@@ -14,7 +14,7 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::{WHY_LIMIT, end, excused, lane, submit, work};
+use super::{WHY_LIMIT, end, excused, landing, lane, submit, work};
 use crate::config::Config;
 use crate::db::projects::runs::{self, Open};
 use crate::domain::pipeline::{Executor, Outcome, Run, State};
@@ -79,7 +79,11 @@ impl Runner {
             let here = nodes.is_some_and(|nodes| nodes.is_empty() || nodes.contains(&self.node));
             let ours = run.node_id.is_some();
             let lock = run.batch_id.unwrap_or(run.id);
-            if !(ours || here) || halted(&run) || !called.insert(lock) {
+            if !(ours || here)
+                || halted(&run)
+                || !ours && !landing::may_call(config, &workspace, &self.node, &run)
+                || !called.insert(lock)
+            {
                 continue;
             }
             let taken = match ours && run.check_after.is_none() {
@@ -149,7 +153,21 @@ impl Runner {
             Err((Outcome::Cancelled, "중단했습니다.".to_owned()))
         } else {
             let input = self.input(&opened, resumed).await?;
-            match command(config, workspace, &opened[0].1, log.try_clone()?) {
+            let current = crate::config::snapshot();
+            let rules = current.as_deref().unwrap_or(config);
+            let denied = opened.iter().find_map(|(open, run)| {
+                if !landing::may_call(rules, workspace, &self.node, run) {
+                    return Some("build_paused");
+                }
+                let Some(by) = rules.workspaces.get(workspace) else {
+                    return Some("workspace_not_registered");
+                };
+                landing::verify(by, open, run).err()
+            });
+            match denied.map_or_else(
+                || command(rules, workspace, &opened[0].1, log.try_clone()?),
+                |why| Err(anyhow::anyhow!(why)),
+            ) {
                 Ok(command) => {
                     let cancelled = self.cancelled.subscribe();
                     let stopped =
@@ -193,6 +211,9 @@ impl Runner {
             .fetch_one(&self.pool)
             .await?;
             entry["item"]["open_siblings"] = json!(siblings);
+            if let Some(metrics) = open.case.spec.input.get("landing_metrics") {
+                entry["item"]["landing_metrics"] = metrics.clone();
+            }
             entry["resume"] = json!(resumed);
             entries.push(entry);
         }

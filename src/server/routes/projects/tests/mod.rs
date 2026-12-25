@@ -202,6 +202,139 @@ async fn registered_tools_receive_the_assigned_branch_and_close_policy_pg() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn landing_requires_measurements_from_the_registered_verifier_pg() {
+    let world = world::World::with(|source| {
+        source["workspaces"]["lab"]["landing_rules"] =
+            json!({"tools": ["land"], "verifier": "check", "input": "make.doc"});
+        source["workspaces"]["lab"]["tools"]["check"]["measures"] =
+            json!(["score", "production_scale", "workload_size", "before_after"]);
+    })
+    .await;
+    let server = world.serve(world::SOON);
+    world.project("proof", world::headless()).await;
+    for (id, metrics, reply, failure) in [
+        (
+            "unclassified",
+            Value::Null,
+            json!({"score": 1}),
+            Some("landing_metrics_required"),
+        ),
+        (
+            "missing",
+            json!(["latency_ms"]),
+            json!({"score": 1, "production_scale": true, "workload_size": 50_000}),
+            Some("landing_numbers_missing"),
+        ),
+        (
+            "small",
+            json!(["latency_ms"]),
+            json!({"score": 1, "production_scale": false, "workload_size": 2,
+            "before_after": {"latency_ms": {"before": 15.0, "after": 10.0}}}),
+            Some("landing_production_scale_missing"),
+        ),
+        (
+            "complete",
+            json!(["latency_ms"]),
+            json!({
+                "score": 1, "production_scale": true, "workload_size": 50_000,
+                "before_after": {"latency_ms": {"before": 15.0, "after": 10.0}}
+            }),
+            None,
+        ),
+        ("ordinary", json!([]), json!({"score": 1}), None),
+    ] {
+        world.answers(
+            &format!("check-{id}"),
+            &json!({"status": "ok", "measures": reply}),
+        );
+        let item = world
+            .site
+            .done(
+                "POST",
+                "/projects/proof/items",
+                json!({
+                    "id": id, "title": "초안", "priority": "1",
+                    "acceptance": [{"id": "done", "text": "된다"}],
+                    "input": {"landing_metrics": metrics},
+                }),
+            )
+            .await;
+        if let Some(failure) = failure {
+            world
+                .until("/project-runs", "runs", |runs| {
+                    runs.as_array().unwrap().iter().any(|run| {
+                        run["item_uid"] == item["item"]["uid"]
+                            && run["stage_id"] == "land"
+                            && run["outcome"] == "errored"
+                            && run["evidence"]["error"]
+                                .as_str()
+                                .is_some_and(|why| why.contains(failure))
+                    })
+                })
+                .await;
+            assert!(world.calls(&format!("land-{id}")).is_empty());
+        } else {
+            assert_eq!(world.steps("proof", id).await, world::PASSED);
+            world.called(&format!("land-{id}"), 1).await;
+        }
+        assert_eq!(
+            world.called(&format!("check-{id}"), 1).await[0]["runs"][0]["item"]["landing_metrics"],
+            metrics
+        );
+    }
+    world.close(server).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn paused_build_node_keeps_new_build_lanes_unclaimed_and_runs_safe_checks_pg() {
+    let mut world = world::World::with(|source| {
+        source["projects"]["paused_build_nodes"] = json!(["here"]);
+        source["workspaces"]["lab"]["pause_safe_tools"] = json!(["check"]);
+    })
+    .await;
+    let server = world.serve(world::SOON);
+    world.project("paused", world::headless()).await;
+    world.add("paused", "build", "초안").await;
+    let item = world.site.get("/projects/paused/items/build").await["item"].clone();
+    world
+        .until("/project-runs", "runs", |runs| {
+            runs.as_array().unwrap().iter().any(|run| {
+                run["item_uid"] == item["uid"]
+                    && run["stage_id"] == "make"
+                    && run["state"] == "reserved"
+                    && run["node_id"].is_null()
+            })
+        })
+        .await;
+    world
+        .shaped("verify", world::thread(), |body| {
+            body["pipeline"]["stages"]
+                .as_array_mut()
+                .unwrap()
+                .truncate(2);
+        })
+        .await;
+    world.add("verify", "read", "초안").await;
+    let turn = world.turn().await;
+    world.write(&turn).await;
+    assert_eq!(
+        world.steps("verify", "read").await,
+        ["make passed", "check passed"]
+    );
+    world.called("check-read", 1).await;
+    assert!(world.calls("lane-build").is_empty());
+
+    let mut config = (*world.site.config).clone();
+    config.projects.paused_build_nodes.clear();
+    crate::config_live_reload::install(config);
+    assert_eq!(world.steps("paused", "build").await, world::PASSED);
+    world.called("lane-build", 1).await;
+    world.close(server).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
     let world = world::World::open().await;
     world.flag("land-two.hold");
