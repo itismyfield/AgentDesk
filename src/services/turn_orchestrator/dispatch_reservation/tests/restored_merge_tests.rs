@@ -27,7 +27,7 @@ fn disk_ids(channel: ChannelId) -> Vec<u64> {
 /// loader, as the boot restore does before its awaits.
 fn boot_snapshot(channel: ChannelId, items: &[Intervention]) -> Vec<Intervention> {
     save_channel_queue(&ProviderKind::Claude, TOKEN, channel, items, None).unwrap();
-    let mut queues = load_pending_queues(&ProviderKind::Claude, TOKEN).0;
+    let mut queues = load_pending_queues(&ProviderKind::Claude, TOKEN);
     queues.remove(&channel).unwrap_or_default()
 }
 
