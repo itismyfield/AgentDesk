@@ -2,6 +2,7 @@ import { useCallback, type Dispatch, type SetStateAction } from "react";
 import {
   clearOnboardingDraft,
   type AgentDef,
+  type AgentKind,
   type BotInfo,
   type ChannelAssignment,
   type ProviderBotEntry,
@@ -9,7 +10,8 @@ import {
   type ProviderStatus,
   type SelectableOnboardingGuild,
 } from "../onboardingDraft";
-import { request, requestOnboardingCompleteWithErrorBody } from "../../api/httpClient";
+import { ApiRequestError, request, requestOnboardingCompleteWithErrorBody } from "../../api/httpClient";
+import questions from "./secretaryAnswers.json";
 import { TEMPLATES } from "./templates";
 import type { CompletionChecklistItem } from "./OnboardingWizardSections";
 
@@ -284,6 +286,21 @@ export function useOnboardingWizardActions({
     [setAgents],
   );
 
+  const chooseAgentKind = useCallback(
+    async (agentId: string, kind: AgentKind | undefined) => {
+      const change = (next: (agent: AgentDef) => Partial<AgentDef>) =>
+        setAgents((prev) => prev.map((item) => (item.id === agentId ? { ...item, ...next(item) } : item)));
+      change(() => ({ kind, secretaryAnswers: null }));
+      if (kind !== "secretary") return;
+      const saved = await request(`/api/agents/${encodeURIComponent(agentId)}`, { suppressErrorToast: true }, "AgentResponse").then(
+        ({ agent }) => agent.secretary_answers,
+        (error) => (error instanceof ApiRequestError && error.status === 404 ? questions.map(() => null) : null),
+      );
+      change((agent) => (agent.kind === kind ? { secretaryAnswers: agent.secretaryAnswers ?? saved } : {}));
+    },
+    [setAgents],
+  );
+
   const generateAiPrompt = useCallback(
     async (agentId: string) => {
       const agent = agents.find((item) => item.id === agentId);
@@ -341,6 +358,7 @@ export function useOnboardingWizardActions({
           description: agents.find((agent) => agent.id === assignment.agentId)?.description || null,
           system_prompt: agents.find((agent) => agent.id === assignment.agentId)?.prompt || null,
           kind: agents.find((agent) => agent.id === assignment.agentId)?.kind,
+          secretary_answers: agents.find((agent) => agent.id === assignment.agentId)?.secretaryAnswers,
         })),
       }));
       if (data.ok) {
@@ -391,6 +409,7 @@ export function useOnboardingWizardActions({
   return {
     addCustomAgent,
     checkProviders,
+    chooseAgentKind,
     fetchChannels,
     generateAiPrompt,
     handleComplete,

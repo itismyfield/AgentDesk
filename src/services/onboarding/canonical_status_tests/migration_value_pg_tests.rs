@@ -19,6 +19,7 @@ async fn onboarding_status_is_accepted_by_migrated_constraint_pg() {
         kind: None,
         description: None,
         system_prompt: None,
+        secretary_answers: None,
         created: false,
         resolution: ChannelResolutionKind::ProvidedId,
     };
@@ -157,6 +158,7 @@ async fn onboarding_completion_skips_department_writes_pg() {
         kind: None,
         description: None,
         system_prompt: None,
+        secretary_answers: None,
         created: false,
         resolution: ChannelResolutionKind::ProvidedId,
     };
