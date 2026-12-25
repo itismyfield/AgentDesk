@@ -701,8 +701,7 @@ async fn only_handed_over_campaign_nodes_join_the_project_board_pg() {
     ]});
     site.done("POST", "/campaigns", campaign).await;
     let path = "/campaigns?view=summary";
-    let old = site.get(path).await;
-    let nodes = &old["campaigns"][0]["nodes"];
+    let nodes = &site.get(path).await["campaigns"][0]["nodes"];
     assert_eq!(seqs(nodes), ["moved", "left"]);
     let items = "/projects/code/items";
     assert_eq!(seqs(&site.get(items).await["items"]), ["native"]);
@@ -755,18 +754,18 @@ async fn lists_stay_within_three_queries_on_one_connection_pg() {
         let tag = response.headers()[header::ETAG].clone();
         let body = to_bytes(response.into_body(), 1 << 24).await.unwrap();
         let body: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(
-            body[rows].as_array().unwrap().len(),
-            if rows == "items" { 50 } else { 200 }
-        );
+        let cards = body[rows].as_array().unwrap();
+        assert_eq!(cards.len(), if rows == "items" { 50 } else { 200 });
         if rows == "items" {
-            assert_eq!(body[rows][0]["agent"]["working"], true);
+            assert!(cards.iter().all(|card| card["agent"]["working"] == true));
+        } else {
+            assert!(cards.iter().all(|card| card["counts"]["total"] == 50));
         }
         assert_eq!(proxy.accepted(), 1, "{path}");
         let mut asked = proxy.executions();
         asked.retain(|sql| {
             let verb = sql.split_whitespace().next().unwrap_or_default();
-            let verb = verb.to_ascii_uppercase();
+            let verb = verb.trim_end_matches(';').to_ascii_uppercase();
             !matches!(verb.as_str(), "" | "BEGIN" | "ROLLBACK" | "COMMIT" | "SET")
         });
         assert!((1..=3).contains(&asked.len()), "{asked:#?}");
