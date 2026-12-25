@@ -191,7 +191,9 @@ pub(crate) mod policy_observability {
 
     use poise::serenity_prelude::ChannelId;
 
-    use crate::services::turn_lifecycle::{TurnLifecycleTarget, stop_turn_preserving_queue};
+    use crate::services::turn_lifecycle::{
+        TurnLifecycleTarget, stop_turn_preserving_queue_without_cancel_event,
+    };
 
     #[tokio::test]
     async fn cancel_without_a_runtime_is_kept_and_records_no_cancel() {
@@ -209,7 +211,12 @@ pub(crate) mod policy_observability {
                 ),
             };
             let registry = None::<&crate::services::discord::health::HealthRegistry>;
-            stop_turn_preserving_queue(registry, &target, "queue-api cancel_turn (preserve)").await
+            stop_turn_preserving_queue_without_cancel_event(
+                registry,
+                &target,
+                "queue-api cancel_turn (preserve)",
+            )
+            .await
         };
         let (result, events) =
             crate::services::observability::events::test_capture::capture_async(stop).await;

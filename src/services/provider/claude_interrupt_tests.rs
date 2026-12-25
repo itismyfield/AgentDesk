@@ -11,7 +11,7 @@ fn session_generation_advance_blocks_stale_stop_operation() {
 
     current.bind_claude_tmux_session(session);
     let writes = AtomicUsize::new(0);
-    let guard = stale.lock_current_claude_interrupt_session(session);
+    let guard = stale.lock_current_interrupt_session(ProviderKind::Claude, session);
     if let Some(guard) = guard {
         let outcome = guard.commit_success({
             writes.fetch_add(1, Ordering::Relaxed);
@@ -22,7 +22,7 @@ fn session_generation_advance_blocks_stale_stop_operation() {
 
     assert!(
         stale
-            .lock_current_claude_interrupt_session(session)
+            .lock_current_interrupt_session(ProviderKind::Claude, session)
             .is_none()
     );
     assert_eq!(writes.load(Ordering::Relaxed), 0);
@@ -41,34 +41,14 @@ fn stale_rebind_cannot_replace_a_newer_session_generation() {
 
     assert!(
         stale
-            .lock_current_claude_interrupt_session(session)
+            .lock_current_interrupt_session(ProviderKind::Claude, session)
             .is_none()
     );
     assert!(
         current
-            .lock_current_claude_interrupt_session(session)
+            .lock_current_interrupt_session(ProviderKind::Claude, session)
             .is_some()
     );
-}
-
-#[test]
-fn unmanaged_binding_stores_name_without_registry_authority() {
-    let token = CancelToken::new();
-    token.bind_unmanaged_session_name("AgentDesk-codex-name-only-binding");
-
-    assert_eq!(
-        token.tmux_session_name().as_deref(),
-        Some("AgentDesk-codex-name-only-binding")
-    );
-    let binding = token
-        .tmux_binding
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone();
-    assert!(matches!(
-        authority::authorize(binding.as_ref()),
-        KillAuthorization::Unregistered
-    ));
 }
 
 #[test]
@@ -79,7 +59,7 @@ fn successful_operation_commits_before_returning() {
     assert!(token.claim_claude_interrupt());
 
     token
-        .lock_current_claude_interrupt_session(session)
+        .lock_current_interrupt_session(ProviderKind::Claude, session)
         .expect("current generation must acquire delivery guard")
         .commit_success(Ok::<(), ()>(()))
         .expect("current generation must deliver");

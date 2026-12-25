@@ -8,6 +8,7 @@ use serenity::{ChannelId, MessageId, UserId};
 
 use super::{ClearReport, clear_channel_session_state};
 use crate::services::discord::{DiscordSession, SharedData, make_shared_data_for_tests};
+use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::test_support::{fail_queue_saves, queue_save_faults};
 use crate::services::turn_orchestrator::{Intervention, QueuePersistenceContext};
@@ -112,7 +113,9 @@ fn a_clear_whose_write_fails_stops_the_released_turn_once_and_runs_no_old_backlo
         // A tmux-bound token parks the stop in its hard-stop grace; the name
         // is absent, so nothing is signalled or killed.
         let token = Arc::new(CancelToken::new());
-        token.bind_unmanaged_session_name(&format!("adk-6233-absent-{}", std::process::id()));
+        *token.tmux_binding.lock().unwrap() = Some(TmuxBinding::NameOnly {
+            name: format!("adk-6233-absent-{}", std::process::id()),
+        });
         assert!(
             crate::services::discord::mailbox_try_start_turn(
                 &shared,
