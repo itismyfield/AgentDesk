@@ -96,7 +96,55 @@ fn load_org_document() -> Option<crate::services::org_catalog::OrgSchema> {
     crate::services::org_catalog::load_runtime_document_at(org_schema_path().as_deref())
 }
 
-pub fn resolve_role_binding(
+#[derive(Clone, Debug)]
+pub struct SettingsChannel {
+    channel: ChannelId,
+    name: Option<String>,
+    inherited: bool,
+}
+
+impl SettingsChannel {
+    pub fn of(channel: ChannelId, name: Option<&str>) -> Self {
+        let parent = config_projection::inherited_settings_parent(channel);
+        Self::under(channel, name, parent.as_ref())
+    }
+
+    pub fn under(
+        channel: ChannelId,
+        name: Option<&str>,
+        parent: Option<&(ChannelId, Option<String>)>,
+    ) -> Self {
+        let parent = parent
+            .filter(|(id, name)| {
+                config_projection::thread_inheritance_enabled(*id, name.as_deref())
+            })
+            .filter(|_| direct_role_binding(channel, name).is_none());
+        let (channel, name) = match parent {
+            Some((id, name)) => (*id, name.clone()),
+            None => (channel, name.map(str::to_owned)),
+        };
+        Self {
+            channel,
+            name,
+            inherited: parent.is_some(),
+        }
+    }
+
+    pub fn inherited_parent(&self) -> Option<ChannelId> {
+        self.inherited.then_some(self.channel)
+    }
+
+    pub fn key(&self) -> (ChannelId, Option<&str>) {
+        (self.channel, self.name.as_deref())
+    }
+}
+
+pub fn resolve_role_binding(settings: &SettingsChannel) -> Option<RoleProjection> {
+    let (channel, name) = settings.key();
+    direct_role_binding(channel, name)
+}
+
+pub fn direct_role_binding(
     channel_id: ChannelId,
     channel_name: Option<&str>,
 ) -> Option<RoleProjection> {
@@ -371,7 +419,7 @@ channels:
             .unwrap();
             let channel = ChannelId::new(9041);
             let home = dirs::home_dir().unwrap();
-            let binding = resolve_role_binding(channel, None).unwrap();
+            let binding = direct_role_binding(channel, None).unwrap();
             assert_eq!(binding.role_id, "yaml-agent");
             assert_eq!(binding.provider, Some(ProviderKind::Codex));
             assert_eq!(binding.reasoning_effort.as_deref(), Some("xhigh"));
@@ -380,7 +428,7 @@ channels:
                 home.join("r04-yaml").display().to_string()
             );
             fixture.reload();
-            let binding = resolve_role_binding(channel, Some("org-alias")).unwrap();
+            let binding = direct_role_binding(channel, Some("org-alias")).unwrap();
             assert_eq!(binding.role_id, "org-agent");
             assert_eq!(binding.provider, Some(ProviderKind::Codex));
             assert_eq!(binding.model.as_deref(), Some("channel-model"));
@@ -398,7 +446,7 @@ channels:
                 resolve_workspace(channel, None).unwrap(),
                 home.join("r04-channel").display().to_string()
             );
-            let named = resolve_role_binding(ChannelId::new(9042), Some("org-alias")).unwrap();
+            let named = direct_role_binding(ChannelId::new(9042), Some("org-alias")).unwrap();
             assert_eq!(named.provider, Some(ProviderKind::Claude));
             assert_eq!(named.model.as_deref(), Some("agent-model"));
             assert!(named.peer_agents_enabled);
@@ -407,7 +455,7 @@ channels:
                 home.join("r04-agent").display().to_string()
             );
             std::fs::write(&org, "version: [").unwrap();
-            assert!(resolve_role_binding(channel, None).is_none());
+            assert!(direct_role_binding(channel, None).is_none());
             assert!(resolve_workspace(channel, None).is_none());
         });
     }
@@ -437,7 +485,7 @@ agents:
             fixture.install(yaml, yaml);
             let home = dirs::home_dir().unwrap();
             assert_eq!(
-                resolve_role_binding(ChannelId::new(9051), Some("shared"))
+                direct_role_binding(ChannelId::new(9051), Some("shared"))
                     .unwrap()
                     .role_id,
                 "id-agent"
@@ -447,7 +495,7 @@ agents:
                 home.join("r04-explicit").display().to_string()
             );
             assert_eq!(
-                resolve_role_binding(ChannelId::new(9051), None)
+                direct_role_binding(ChannelId::new(9051), None)
                     .unwrap()
                     .prompt_file,
                 home.join("r04-explicit.md").display().to_string()
@@ -456,7 +504,7 @@ agents:
                 resolve_workspace(ChannelId::new(9052), Some(" shared ")).unwrap(),
                 home.join("r04-alias").display().to_string()
             );
-            assert!(resolve_role_binding(ChannelId::new(9052), Some("unknown")).is_none());
+            assert!(direct_role_binding(ChannelId::new(9052), Some("unknown")).is_none());
             let legacy = ChannelId::new(9053);
             assert_eq!(
                 resolve_workspace(legacy, Some("legacy-name")).unwrap(),
@@ -470,7 +518,7 @@ agents:
             let agents = crate::runtime_layout::managed_agents_root(fixture.root());
             let canonical = agents.join("legacy-agent").join("IDENTITY.md");
             assert_eq!(
-                resolve_role_binding(legacy, Some("legacy-name"))
+                direct_role_binding(legacy, Some("legacy-name"))
                     .unwrap()
                     .prompt_file,
                 canonical.display().to_string()
@@ -479,7 +527,7 @@ agents:
             let flat = agents.join("legacy-agent.prompt.md");
             std::fs::write(&flat, "legacy identity").unwrap();
             assert_eq!(
-                resolve_role_binding(legacy, Some("legacy-name"))
+                direct_role_binding(legacy, Some("legacy-name"))
                     .unwrap()
                     .prompt_file,
                 flat.display().to_string()
@@ -487,7 +535,7 @@ agents:
             std::fs::create_dir_all(canonical.parent().unwrap()).unwrap();
             std::fs::write(&canonical, "canonical identity").unwrap();
             assert_eq!(
-                resolve_role_binding(legacy, Some("legacy-name"))
+                direct_role_binding(legacy, Some("legacy-name"))
                     .unwrap()
                     .prompt_file,
                 canonical.display().to_string()
