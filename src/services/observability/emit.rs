@@ -5,6 +5,7 @@ use serde_json::{Map, Value, json};
 use super::events;
 use super::helpers::{normalize_string, queued_quality_event};
 use super::metrics;
+use super::pg_io::insert_turn_completion;
 use super::turn_lifecycle;
 use super::{
     AgentQualityEvent, CounterBucket, CounterDelta, CounterKey, InvariantViolation, QueuedEvent,
@@ -22,18 +23,39 @@ pub fn emit_turn_finished_with_dispatch_kind(
     tmux_handoff: bool,
     dispatch_kind: Option<&str>,
 ) {
+    let draft = turn_finished(
+        provider,
+        channel_id,
+        session_key,
+        turn_id,
+        outcome,
+        duration_ms,
+        tmux_handoff,
+        dispatch_kind,
+    );
+    if let Some(draft) = draft {
+        draft.emit();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn turn_finished(
+    provider: &str,
+    channel_id: u64,
+    session_key: Option<&str>,
+    turn_id: Option<&str>,
+    outcome: &str,
+    duration_ms: i64,
+    tmux_handoff: bool,
+    dispatch_kind: Option<&str>,
+) -> Option<EventDraft> {
     let normalized_outcome = normalize_string(outcome);
     let dispatch_kind = dispatch_kind.and_then(normalize_string);
     let is_success = matches!(
         normalized_outcome.as_deref(),
         Some("completed") | Some("tmux_handoff")
     );
-    if is_success {
-        metrics::record_success(channel_id, provider);
-    } else {
-        metrics::record_fail(channel_id, provider);
-    }
-    emit_event(
+    draft_event(
         "turn_finished",
         Some(provider),
         Some(channel_id),
@@ -50,7 +72,48 @@ pub fn emit_turn_finished_with_dispatch_kind(
             "tmux_handoff": tmux_handoff,
             "dispatch_kind": dispatch_kind.as_deref(),
         }),
+    )
+}
+
+pub struct RecordedTurnCompletion {
+    quality: AgentQualityEvent,
+    finished: Option<EventDraft>,
+}
+
+impl RecordedTurnCompletion {
+    pub fn show(self) {
+        if let Some(queued) = queued_quality_event(&self.quality) {
+            show_quality_event(&queued, self.quality.payload);
+        }
+        if let Some(finished) = self.finished {
+            finished.show();
+        }
+    }
+}
+
+pub async fn record_turn_completion(
+    conn: &mut sqlx::PgConnection,
+    quality: AgentQualityEvent,
+    (provider, channel_id, session_key): (&str, u64, Option<&str>),
+    (outcome, duration_ms): (&str, i64),
+) -> anyhow::Result<RecordedTurnCompletion> {
+    let finished = turn_finished(
+        provider,
+        channel_id,
+        session_key,
+        quality.source_event_id.as_deref(),
+        outcome,
+        duration_ms,
+        false,
+        None,
     );
+    insert_turn_completion(
+        conn,
+        queued_quality_event(&quality).as_ref(),
+        finished.as_ref().map(|draft| &draft.queued),
+    )
+    .await?;
+    Ok(RecordedTurnCompletion { quality, finished })
 }
 
 pub fn record_cluster_event(
@@ -362,12 +425,6 @@ pub fn emit_agent_quality_event(event: AgentQualityEvent) {
     }
 }
 
-pub fn show_recorded_quality_event(event: AgentQualityEvent) {
-    if let Some(queued) = queued_quality_event(&event) {
-        show_quality_event(&queued, event.payload);
-    }
-}
-
 fn show_quality_event(queued: &QueuedQualityEvent, payload: Value) {
     let channel_id = queued
         .channel_id
@@ -395,6 +452,59 @@ fn show_quality_event(queued: &QueuedQualityEvent, payload: Value) {
     );
 }
 
+struct EventDraft {
+    queued: QueuedEvent,
+    channel_id: Option<u64>,
+    counter_delta: CounterDelta,
+    payload: Value,
+}
+
+impl EventDraft {
+    fn show(&self) {
+        let queued = &self.queued;
+        if !self.counter_delta.is_zero()
+            && let (Some(provider), Some(channel_id)) = (&queued.provider, &queued.channel_id)
+        {
+            let bucket = runtime()
+                .counters
+                .entry(CounterKey {
+                    provider: provider.clone(),
+                    channel_id: channel_id.clone(),
+                })
+                .or_insert_with(|| Arc::new(CounterBucket::default()))
+                .clone();
+            bucket.apply(self.counter_delta);
+        }
+        if let (Some(provider), Some(channel_id)) = (queued.provider.as_deref(), self.channel_id) {
+            if self.counter_delta.turn_successes > 0 {
+                metrics::record_success(channel_id, provider);
+            }
+            if self.counter_delta.turn_failures > 0 {
+                metrics::record_fail(channel_id, provider);
+            }
+        }
+
+        events::record_emitted(
+            queued.event_type.as_str(),
+            self.channel_id,
+            queued.provider.as_deref(),
+            enrich_payload_with_correlation(
+                self.payload.clone(),
+                queued.session_key.as_deref(),
+                queued.turn_id.as_deref(),
+                queued.status.as_deref(),
+            ),
+        );
+    }
+
+    fn emit(self) {
+        self.show();
+        if let Some(sender) = super::worker::worker_sender() {
+            let _ = sender.send(WorkerMessage::Event(self.queued));
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_event(
     event_type: &str,
@@ -406,55 +516,47 @@ pub(super) fn emit_event(
     counter_delta: CounterDelta,
     payload: Value,
 ) {
-    let Some(event_type) = normalize_string(event_type) else {
-        return;
-    };
-
-    let provider = provider.and_then(normalize_string);
-    let channel_id_string = channel_id.map(|value| value.to_string());
-    let session_key = session_key.and_then(normalize_string);
-    let turn_id = turn_id.and_then(normalize_string);
-    let status = status.and_then(normalize_string);
-    if !counter_delta.is_zero()
-        && let (Some(provider), Some(channel_id)) = (provider.as_ref(), channel_id_string.as_ref())
-    {
-        let bucket = runtime()
-            .counters
-            .entry(CounterKey {
-                provider: provider.clone(),
-                channel_id: channel_id.clone(),
-            })
-            .or_insert_with(|| Arc::new(CounterBucket::default()))
-            .clone();
-        bucket.apply(counter_delta);
-    }
-
-    events::record_emitted(
-        event_type.as_str(),
-        channel_id,
-        provider.as_deref(),
-        enrich_payload_with_correlation(
-            payload.clone(),
-            session_key.as_deref(),
-            turn_id.as_deref(),
-            status.as_deref(),
-        ),
-    );
-
-    let payload_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
-    let queued = QueuedEvent {
+    let draft = draft_event(
         event_type,
         provider,
-        channel_id: channel_id_string,
+        channel_id,
         session_key,
         turn_id,
         status,
-        payload_json,
-    };
-
-    if let Some(sender) = super::worker::worker_sender() {
-        let _ = sender.send(WorkerMessage::Event(queued));
+        counter_delta,
+        payload,
+    );
+    if let Some(draft) = draft {
+        draft.emit();
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draft_event(
+    event_type: &str,
+    provider: Option<&str>,
+    channel_id: Option<u64>,
+    session_key: Option<&str>,
+    turn_id: Option<&str>,
+    status: Option<&str>,
+    counter_delta: CounterDelta,
+    payload: Value,
+) -> Option<EventDraft> {
+    let queued = QueuedEvent {
+        event_type: normalize_string(event_type)?,
+        provider: provider.and_then(normalize_string),
+        channel_id: channel_id.map(|value| value.to_string()),
+        session_key: session_key.and_then(normalize_string),
+        turn_id: turn_id.and_then(normalize_string),
+        status: status.and_then(normalize_string),
+        payload_json: serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string()),
+    };
+    Some(EventDraft {
+        queued,
+        channel_id,
+        counter_delta,
+        payload,
+    })
 }
 
 fn enrich_payload_with_correlation(

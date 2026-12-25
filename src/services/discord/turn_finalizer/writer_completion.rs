@@ -4,7 +4,7 @@ use super::{
 };
 use crate::db::{
     session_status::IDLE,
-    turns::{PersistTurnOwned, TerminalOutcome},
+    turns::{PersistTurnOwned, TerminalOutcome, TurnMeasurement},
 };
 use crate::domain::memory::{MemoryBackendKind, ResolvedMemorySettings};
 use crate::services::api_friction::{
@@ -22,7 +22,7 @@ use crate::services::discord::{
 use crate::services::memory::{
     CaptureRequest, TokenUsage, build_resolved_memory_backend, resolve_memory_role_id,
 };
-use crate::services::observability::AgentQualityEvent;
+use crate::services::observability::{AgentQualityEvent, RecordedTurnCompletion};
 
 const MEMORY_CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -89,9 +89,27 @@ pub(super) async fn record_metadata(
             }),
         None => Vec::new(),
     };
-    announce_completion(shared, turn, ended, chrono::Utc::now());
+    note_last_turn(shared, chrono::Utc::now());
+    crate::services::observability::emit_turn_finished_with_dispatch_kind(
+        shared.provider.as_str(),
+        turn.channel_id,
+        turn.session_key.as_deref(),
+        Some(&crate::db::turns::discord_turn_id(
+            turn.channel_id,
+            turn.user_msg_id,
+        )),
+        TerminalOutcome::Completed.as_str(),
+        duration,
+        false,
+        None,
+    );
     let memory = record_effects(shared, turn, session, (friction, pending), events).await;
-    measure_completion(shared, turn, (usage, memory), duration, chrono::Utc::now());
+    let measured = TurnMeasurement {
+        finished_at: chrono::Utc::now(),
+        duration_ms: duration,
+        first: true,
+    };
+    measure_completion(shared, turn, (usage, memory), measured);
 }
 
 async fn store_friction(
@@ -115,7 +133,7 @@ async fn store_friction(
     Ok(pending)
 }
 
-pub fn completion_event(
+fn completion_event(
     provider: &ProviderKind,
     turn: &ExecutionContext,
     (outcome, duration): (TerminalOutcome, i64),
@@ -139,12 +157,27 @@ pub fn completion_event(
     }
 }
 
-pub fn announce_completion(
-    shared: &SharedData,
+pub async fn record_completion(
+    conn: &mut sqlx::PgConnection,
+    provider: &ProviderKind,
     turn: &ExecutionContext,
-    (outcome, duration): (TerminalOutcome, i64),
-    finished: chrono::DateTime<chrono::Utc>,
-) {
+    ended: (TerminalOutcome, i64),
+) -> Result<RecordedTurnCompletion, String> {
+    crate::services::observability::record_turn_completion(
+        conn,
+        completion_event(provider, turn, ended),
+        (
+            provider.as_str(),
+            turn.channel_id,
+            turn.session_key.as_deref(),
+        ),
+        (ended.0.as_str(), ended.1),
+    )
+    .await
+    .map_err(|error| error.to_string())
+}
+
+pub fn note_last_turn(shared: &SharedData, finished: chrono::DateTime<chrono::Utc>) {
     if let Ok(mut last) = shared.last_turn_at.lock()
         && last
             .as_deref()
@@ -153,37 +186,33 @@ pub fn announce_completion(
     {
         *last = Some(finished.with_timezone(&chrono::Local).to_rfc3339());
     }
-    let turn_id = crate::db::turns::discord_turn_id(turn.channel_id, turn.user_msg_id);
-    crate::services::observability::emit_turn_finished_with_dispatch_kind(
-        shared.provider.as_str(),
-        turn.channel_id,
-        turn.session_key.as_deref(),
-        Some(&turn_id),
-        outcome.as_str(),
-        duration,
-        false,
-        None,
-    );
 }
 
 pub fn measure_completion(
     shared: &SharedData,
     turn: &ExecutionContext,
     (usage, memory): (TurnTokenUsage, TokenUsage),
-    duration: i64,
-    finished: chrono::DateTime<chrono::Utc>,
+    measured: TurnMeasurement,
 ) {
-    metrics::record_turn(&metrics::TurnMetric {
+    let metric = metrics::TurnMetric {
+        turn_id: Some(crate::db::turns::discord_turn_id(
+            turn.channel_id,
+            turn.user_msg_id,
+        )),
         channel_id: turn.channel_id,
         provider: shared.provider.as_str().to_owned(),
-        timestamp: finished.with_timezone(&chrono::Local).to_rfc3339(),
-        duration_secs: duration as f64 / 1000.0,
+        timestamp: measured
+            .finished_at
+            .with_timezone(&chrono::Local)
+            .to_rfc3339(),
+        duration_secs: measured.duration_ms as f64 / 1000.0,
         model: None,
         input_tokens: usage.context_tokens(),
         output_tokens: (usage.output_tokens > 0).then_some(usage.output_tokens),
         memory_input_tokens: (memory.input_tokens > 0).then_some(memory.input_tokens),
         memory_output_tokens: (memory.output_tokens > 0).then_some(memory.output_tokens),
-    });
+    };
+    metrics::record_turn(&metric, !measured.first);
 }
 
 pub async fn record_effects(

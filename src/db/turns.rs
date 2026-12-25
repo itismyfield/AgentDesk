@@ -307,21 +307,32 @@ pub(crate) async fn record_turn_receipt_checked(
     Ok(())
 }
 
-pub async fn claim_turn_measurement(
+#[derive(Debug, Clone, Copy, sqlx::FromRow)]
+pub struct TurnMeasurement {
+    pub finished_at: chrono::DateTime<chrono::Utc>,
+    pub duration_ms: i64,
+    pub first: bool,
+}
+
+pub async fn measure_turn_receipt(
     conn: &mut sqlx::PgConnection,
-    turn_id: &str,
-    outcome: TerminalOutcome,
-) -> Result<Option<(chrono::DateTime<chrono::Utc>, i64)>, sqlx::Error> {
+    receipt: &TurnReceipt<'_>,
+) -> Result<Option<TurnMeasurement>, sqlx::Error> {
     sqlx::query_as(
-        "UPDATE turns SET duration_ms =
-                GREATEST(0, EXTRACT(EPOCH FROM finished_at - started_at) * 1000)::BIGINT
-          WHERE turn_id = $1 AND terminal_outcome = $2 AND duration_ms IS NULL
-            AND NOT EXISTS (SELECT 1 FROM turns_archive
-                             WHERE turn_id = $1 AND duration_ms IS NOT NULL)
-         RETURNING finished_at, duration_ms",
+        "WITH archived AS (
+            SELECT finished_at, duration_ms FROM turns_archive WHERE turn_id = $1
+         )
+         UPDATE turns SET duration_ms = COALESCE(
+                (SELECT duration_ms FROM archived), duration_ms,
+                GREATEST(0, EXTRACT(EPOCH FROM finished_at - started_at) * 1000)::BIGINT)
+          WHERE turn_id = $1 AND terminal_outcome = $2
+         RETURNING COALESCE((SELECT finished_at FROM archived), finished_at) AS finished_at,
+                   duration_ms,
+                   terminal_confirmed_at = $3 AND NOT EXISTS(SELECT 1 FROM archived) AS first",
     )
-    .bind(turn_id)
-    .bind(outcome.as_str())
+    .bind(receipt.turn_id)
+    .bind(receipt.outcome.as_str())
+    .bind(receipt.confirmed_at)
     .fetch_optional(conn)
     .await
 }

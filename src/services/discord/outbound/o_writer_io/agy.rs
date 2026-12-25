@@ -376,8 +376,7 @@ pub mod projection {
                 ApiFrictionRecordContext, extract_api_friction_reports, store_api_friction_reports,
             };
             use crate::services::discord::metrics::recovered_turn_duration_ms;
-            use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::{announce_completion, completion_event, measure_completion, record_effects};
-            use crate::services::observability::{record_agent_quality_event, show_recorded_quality_event};
+            use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::{measure_completion, note_last_turn, record_completion, record_effects};
             let channel = lease.key.destination.get();
             let id = lease.key.id.get();
             let pool = self
@@ -512,6 +511,7 @@ pub mod projection {
             .await
             .map_err(|error| error.to_string())?;
             let mut pending = Vec::new();
+            let (mut measured, mut recorded) = (None, None);
             if let Some(ended) = &completed {
                 let context = ApiFrictionRecordContext {
                     channel_id: channel,
@@ -520,8 +520,24 @@ pub mod projection {
                     turn_id: Some(&turn),
                 };
                 pending = store_api_friction_reports(&mut tx, &context, &friction.reports).await?;
+                if !stopped {
+                    measured = crate::db::turns::measure_turn_receipt(&mut tx, &receipt)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                if let Some(measured) = measured.filter(|measured| measured.first) {
+                    let finished = (outcome, measured.duration_ms);
+                    recorded =
+                        Some(record_completion(&mut tx, &self.0.provider, ended, finished).await?);
+                }
             }
             tx.commit().await.map_err(|error| error.to_string())?;
+            if let Some(recorded) = recorded {
+                recorded.show();
+            }
+            if let Some(measured) = measured {
+                note_last_turn(&self.0, measured.finished_at);
+            }
             let settled = owner
                 .receipt_committed(&self.0, awaits_receipt.then_some(delivery))
                 .await;
@@ -534,23 +550,9 @@ pub mod projection {
                     events.as_deref().unwrap_or_default(),
                 ))
                 .await;
-                if !stopped {
-                    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
-                    let claimed = crate::db::turns::claim_turn_measurement(&mut tx, &turn, outcome)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    if let Some((finished, duration)) = claimed {
-                        let measured = (outcome, duration);
-                        let event = completion_event(&ProviderKind::Antigravity, &ended, measured);
-                        record_agent_quality_event(&mut tx, &event)
-                            .await
-                            .map_err(|error| error.to_string())?;
-                        tx.commit().await.map_err(|error| error.to_string())?;
-                        show_recorded_quality_event(event);
-                        announce_completion(&self.0, &ended, measured, finished);
-                        let tokens = (usage.unwrap_or_default(), memory);
-                        measure_completion(&self.0, &ended, tokens, duration, finished);
-                    }
+                if let Some(measured) = measured {
+                    let tokens = (usage.unwrap_or_default(), memory);
+                    measure_completion(&self.0, &ended, tokens, measured);
                 }
             }
             settled
