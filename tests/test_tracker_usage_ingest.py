@@ -68,10 +68,54 @@ class TrackerUsageIngest(unittest.TestCase):
         for mapping in (
             {"one": ["claude", "default"], "two": ["claude", "default"]},
             {"one": ["agy", "default"]},
+            {"one": ["claude", "account-1", 1], "two": ["claude", "account-2", 1]},
+            {"one": ["claude", "account-1", 1], "two": ["claude", "default"]},
             {},
         ):
             with self.assertRaises(ValueError):
                 adapter.payloads(None, mapping, OBSERVED)
+
+    def test_claude_default_follows_the_active_cswap_account(self):
+        captured = time.time_ns() // 1_000_000
+        accounts = {"fixture-1": (captured - 1000, 80), "fixture-3": (captured, 0)}
+        raw = plistlib.dumps({"menubar.lastKnownSnapshot": json.dumps({
+            "schemaVersion": 1,
+            "providers": {name: {"providerId": "claude_code", "capturedAtMillis": stamp,
+                                 "windows": [{"key": "weekly", "remainingPct": pct}]}
+                          for name, (stamp, pct) in accounts.items()},
+        }).encode()})
+        with tempfile.TemporaryDirectory() as directory:
+            plist, mapping, cswap = (Path(directory) / name for name in ("source", "mapping", "cswap"))
+            plist.write_bytes(raw)
+            mapping.write_text(json.dumps({"fixture-1": ["claude", "account-1", 1],
+                                           "fixture-3": ["claude", "account-3", 3],
+                                           "disconnected": ["claude", "account-4", 4]}))
+            argv = ["ingest", "--plist", str(plist), "--mapping", str(mapping),
+                    "--server", "http://127.0.0.1", "--cswap", str(cswap)]
+            for listing, followed in (
+                ('{"schemaVersion":1,"activeAccountNumber":3}', "fixture-3"),
+                ('{"schemaVersion":1,"activeAccountNumber":1}', "fixture-1"),
+                ('{"schemaVersion":1,"activeAccountNumber":4}', None),
+                ('{"schemaVersion":1,"activeAccountNumber":2}', None),
+                ('{"schemaVersion":1,"activeAccountNumber":null}', None),
+                ('{"schemaVersion":1,"error":{"code":"fixture"}}', None),
+            ):
+                with self.subTest(listing=listing):
+                    cswap.write_text(f"""#!/bin/sh\n[ "$*" = "list --json" ] && echo '{listing}'\n""")
+                    cswap.chmod(0o700)
+                    with patch.object(adapter, "post_snapshots", return_value=0) as post:
+                        with patch.object(sys, "argv", argv):
+                            self.assertEqual(adapter.main(), 0)
+                    rows = post.call_args.args[2]
+                    named = {row["profile_id"]: row for row in rows if row["profile_id"] != "default"}
+                    self.assertEqual(named["account-1"]["windows"][0]["remaining_pct"], 80)
+                    self.assertEqual(named["account-3"]["windows"][0]["remaining_pct"], 0)
+                    invalidated, *measured = [row for row in rows if row["profile_id"] == "default"]
+                    self.assertIs(invalidated["available"], False)
+                    self.assertEqual([(row["captured_at_millis"], row["windows"][0]["remaining_pct"])
+                                      for row in measured], [accounts[followed]] if followed else [])
+                    for row in measured:
+                        self.assertGreater(row["observed_at_millis"], invalidated["observed_at_millis"])
 
     def test_unavailable_reports_only_known_targets(self):
         mapping = {"expected": ["claude", "default"]}
