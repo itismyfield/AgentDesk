@@ -149,7 +149,7 @@ async fn stopping_writer_refuses_gateway_input_without_custody_pg() {
                     f.gateway_posts
                         .written_texts()
                         .iter()
-                        .any(|text| text.contains("보관했고 준비되면 실행합니다"))
+                        .any(|text| text.starts_with("⛔"))
                 );
                 drop(home);
                 publish.send(()).unwrap();
