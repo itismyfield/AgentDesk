@@ -98,3 +98,121 @@ it("creates A → B and independent C from board and list, then explicitly activ
     [base, expect.objectContaining({ status: "active", expected_revision: 1 })],
   ]);
 });
+
+it("keeps focus, draft, current values and successors on conflict, and locks offline and regressing snapshots", async () => {
+  const a = task("a");
+  const b = task("b", ["a"]);
+  Object.assign(b, { ready_after: "a" });
+  project.controls.tasks = [a, b, task("c"), task("d", ["a", "c"])];
+  const sent: unknown[] = [];
+  write = (_, body) => {
+    sent.push(body);
+    Object.assign(a, { title: "서버 제목", revision: 2 });
+    project.controls.event_seq++;
+    return reply({ error: "변경됨", context: { reason: "item_revision_conflict" } }, 409);
+  };
+  await show();
+  await fill("task", "a");
+  expect(el.textContent).toContain("직접 후속 · b, d");
+  expect(el.textContent).toContain("해제 시 준비 · b");
+  await fill("title", "내 초안");
+  field("title").focus();
+  await click("작업 저장");
+  expect(sent).toEqual([{ title: "내 초안", expected_revision: 1 }]);
+  expect(document.activeElement).toBe(field("title"));
+  expect(field("title").value).toBe("내 초안");
+  expect(el.textContent).toContain("서버 제목");
+  await click("새 버전에 내 변경 적용");
+  await show(false);
+  expect(button("작업 저장").disabled).toBe(true);
+  expect(button("프로젝트 시작").disabled).toBe(true);
+  project.controls.event_seq = 1;
+  await settle(() => { void client.invalidateQueries({ queryKey: projectKey("p1") }); });
+  await show();
+  expect(button("작업 저장").disabled).toBe(true);
+  expect(field("title").value).toBe("내 초안");
+});
+
+it("reconciles a lost finish response and never repeats the escalation against a later run", async () => {
+  project.status = "active";
+  project.controls.stop_modes = ["finish", "immediate"];
+  const calls: unknown[] = [];
+  write = (path, body) => {
+    calls.push([path, body]);
+    if (body.mode === "finish") {
+      project.control = "stopping";
+      project.stop_mode = "finish";
+      project.control_epoch++;
+      Object.assign(project.controls, { stop_modes: ["immediate"], edit_denied: "project_stopping", sessions: 1, unsettled: 1 });
+    } else {
+      project.control = "running";
+      project.stop_mode = null;
+      project.control_epoch += 2;
+      Object.assign(project.controls, { stop_modes: ["immediate", "finish"], edit_denied: null });
+    }
+    project.controls.event_seq += 3;
+    throw new TypeError("response lost");
+  };
+  await show();
+  await click("현재 단계 마무리");
+  expect(el.textContent).toContain("응답 유실 후 적용을 확인했어요");
+  expect(button("재개").disabled).toBe(true);
+  await click("즉시 중단");
+  expect(el.textContent).toContain("적용 여부를 확인할 수 없어요");
+  expect(calls).toEqual(["finish", "immediate"].map((mode, index) =>
+    [base + "/stop", expect.objectContaining({ mode, expected_control_epoch: index, expected_pipeline_revision: 1 })]));
+});
+
+it("keeps both stops locked through live, unknown and external work, then separates retry from resume", async () => {
+  project.status = "active";
+  project.control = "stopping";
+  const failed = task("a");
+  failed.status = "failed";
+  project.controls.tasks = [failed];
+  const calls: string[] = [];
+  write = (path, body) => {
+    calls.push(body.action ?? path);
+    return reply({});
+  };
+  await show();
+  await fill("task", "a");
+  const refresh = () => settle(() => { void client.invalidateQueries({ queryKey: projectKey("p1") }); });
+  for (const mode of ["finish", "immediate"] as const) {
+    project.stop_mode = mode;
+    for (const fact of ["sessions", "unknown", "external"] as const) {
+      Object.assign(project.controls, { edit_denied: "project_stopping", sessions: 0, external: 0, unknown: 0, unsettled: 1, [fact]: 1 });
+      await refresh();
+      for (const name of ["작업 추가", "작업 취소", "재시도 준비", "재개"]) expect(button(name).disabled).toBe(true);
+    }
+  }
+  project.control = "stopped";
+  failed.retryable = true;
+  Object.assign(project.controls, { edit_denied: null, sessions: 0, unsettled: 0, external: 0, can_resume: true });
+  await refresh();
+  await click("재시도 준비");
+  expect(calls).toEqual(["reopen"]);
+  await click("재개");
+  expect(calls).toEqual(["reopen", base + "/resume"]);
+});
+
+it("shows validation and server cycle paths while protecting pinned criteria and execution data", async () => {
+  const a = task("a");
+  Object.assign(a, { pinned_spec: { acceptance: [{ id: "original", text: "고정 기준" }] } });
+  project.controls.tasks = [a, task("b", ["a"])];
+  const sent: unknown[] = [];
+  write = (_, body) => {
+    sent.push(body);
+    return reply({ error: "순환", context: { reason: "dependency_cycle", path: ["a", "b", "a"] } }, 422);
+  };
+  await show();
+  await fill("task", "a");
+  expect(field("acceptance").disabled).toBe(true);
+  await fill("depends_on", "missing");
+  expect(button("작업 저장").disabled).toBe(true);
+  await fill("depends_on", "b,b");
+  expect(button("작업 저장").disabled).toBe(true);
+  await fill("depends_on", "b");
+  await click("작업 저장");
+  expect(el.textContent).toContain("a → b → a");
+  expect(sent).toEqual([{ expected_revision: 1, depends_on: ["b"] }]);
+});

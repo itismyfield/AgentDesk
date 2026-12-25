@@ -24,12 +24,13 @@ export function projectTone(project: Project): DotTone {
 
 export function taskLabel(task: TaskState, tr: Tr): string {
   if (task.run_state === "unknown") return tr("관측 불명", "Unknown");
-  if (task.status === "failed") return task.retryable ? tr("실패", "Failed") : tr("진행 불가", "Cannot proceed");
+  if (task.status === "failed") return tr("실패", "Failed");
   if (task.status === "done") return tr("완료", "Completed");
   if (task.status === "cancelled") return tr("취소됨", "Cancelled");
   if (task.status === "needs_decision") return tr("결정 대기", "Awaiting decision");
   if (task.run_state === "started") return tr("진행 중", "Running");
   if (task.run_state) return tr("배정됨", "Assigned");
+  if (task.waiting === "stuck") return tr("진행 불가", "Cannot proceed");
   if (task.waiting || task.status === "waiting") return tr("대기", "Waiting");
   return task.status === "draft" ? tr("입력 필요", "Incomplete") : tr("준비됨", "Ready");
 }
@@ -47,6 +48,7 @@ export function projectStatusLabel({ status, control, stop_mode, controls }: Pro
   if (sessions || unsettled) return tr("배정됨", "Assigned");
   if (tasks.length && tasks.every((t) => t.status === "done")) return tr("완료", "Completed");
   if (tasks.some((t) => t.status === "ready" && !t.waiting)) return tr("준비됨", "Ready");
+  if (tasks.some((t) => t.status === "failed" || t.waiting === "stuck")) return tr("진행 불가", "Cannot proceed");
   if (tasks.some((t) => t.waiting)) return tr("대기", "Waiting");
   return tr("진행 불가", "Cannot proceed");
 }

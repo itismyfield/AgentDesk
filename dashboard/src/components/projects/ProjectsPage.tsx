@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { ChevronLeft, ExternalLink, Lock, X } from "lucide-react";
 import { useCallback, useEffect, useRef } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -20,7 +20,7 @@ import ProjectControls from "./ProjectControls";
 import { ProjectItemPanel } from "./ProjectItemPanel";
 import ProjectList from "./ProjectList";
 import ProjectTaskList from "./ProjectTaskList";
-import { boardOptions, readMoreFinished, useProject, useProjects } from "./projectQueries";
+import { boardOptions, readMoreFinished, useProject, useProjects, type Board } from "./projectQueries";
 import { PROJECTS_PATH, countsLine, percent, progressOf, projectStatusLabel, projectTone, type ProjectView, type Tr } from "./projectView";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { useProjectScope } from "./workspaces";
@@ -48,12 +48,11 @@ function ProjectIndex({ isKo, tr }: { isKo: boolean; tr: Tr }) {
   );
 }
 
-function ProjectWork({ projectId, view, selectedId, onOpen, onClose, language, tr }: {
-  projectId: string; view: "board" | "list"; selectedId: string | null; onOpen: (id: string) => void; onClose: () => void; language: string; tr: Tr;
+function ProjectWork({ query, projectId, view, selectedId, onOpen, onClose, language, tr }: {
+  query: UseQueryResult<Board>; projectId: string; view: "board" | "list"; selectedId: string | null; onOpen: (id: string) => void; onClose: () => void; language: string; tr: Tr;
 }) {
   const client = useQueryClient();
   const project = useProject(projectId).data;
-  const query = useQuery(boardOptions(client, projectId));
   const dock = useDetailDock();
   const controls = dock.dock ? dock.id : undefined;
   if (!project) return null;
@@ -99,6 +98,8 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
   const view: ProjectView = isView(requested) ? requested : "board";
   const query = useProject(id);
   const project = query.data;
+  const client = useQueryClient();
+  const board = useQuery({ ...boardOptions(client, id), enabled: !!project && view !== "pipeline" });
   const scope = useProjectScope();
   const placed = useRef(false);
   useEffect(() => {
@@ -150,7 +151,7 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
               {project.description ? <Cap className="max-w-[72ch] whitespace-pre-wrap">{project.description}</Cap> : null}
               {project.sources.github.status !== "ok" ? <Cap>{tr("GitHub 정보가 최신이 아닐 수 있어요.", "GitHub details may be out of date.")}</Cap> : null}
               {project.controls && project.status !== "archived" ? (
-                <ProjectControls project={project} tr={tr} observed={query.dataUpdatedAt} connected={wsConnected} stale={query.isError || query.isStale || query.isFetching} />
+                <ProjectControls project={project} tr={tr} observed={query.dataUpdatedAt} connected={wsConnected} stale={query.isError || query.isStale || query.isFetching || board.isError || board.isStale || board.isFetching} />
               ) : null}
             </header>
             <div className="w-full border-b border-[var(--line-soft)]">
@@ -173,7 +174,7 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
             </div>
             <CardBoundary key={view} name={view === "pipeline" ? tr("파이프라인", "the pipeline") : tr("작업", "tasks")} isKo={isKo}>
               {view === "pipeline" ? <PipelineEditor projectId={id} isKo={isKo} tr={tr} />
-                : <ProjectWork projectId={id} view={view} selectedId={params.get("item")} onOpen={(item) => update("item", item, Boolean(params.get("item")))} onClose={() => update("item", null, true)} language={language} tr={tr} />}
+                : <ProjectWork query={board} projectId={id} view={view} selectedId={params.get("item")} onOpen={(item) => update("item", item, Boolean(params.get("item")))} onClose={() => update("item", null, true)} language={language} tr={tr} />}
             </CardBoundary>
             {view === "pipeline" ? (
               <CardBoundary name={tr("정의 이력", "the definition history")} isKo={isKo}><PipelineHistory projectId={id} isKo={isKo} tr={tr} /></CardBoundary>

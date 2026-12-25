@@ -6,7 +6,7 @@ import { changeProject, getProjectItem, type Project, type ProjectChange } from 
 import { Button } from "../../kit/free/button-clean";
 import { ConnectDeviceDialog } from "../decisions/ConnectDeviceDialog";
 import { ExistingItem, inputClass, ProjectItemForm } from "./ProjectItemForm";
-import { boardKey, itemKey, projectKey, refreshProject } from "./projectQueries";
+import { boardKey, itemKey, olderProject, projectKey, refreshProject } from "./projectQueries";
 import { projectPath, projectStatusLabel, taskLabel, type Tr } from "./projectView";
 
 type Attempt = { before: Project; change: ProjectChange };
@@ -27,7 +27,7 @@ async function reflected({ before, change }: Attempt, p: Project) {
   if (epoch) return false;
   if ("task" in change) {
     const task = p.controls.tasks.find((t) => t.id === change.task.id);
-    return change.kind === "cancel" ? task?.status === "cancelled" : task?.status === "failed" && !task.retryable && p.control === "stopped" && p.controls.can_resume;
+    return change.kind === "cancel" ? task?.status === "cancelled" : task?.status === "running" && !task.run_state && !task.retryable && p.control === "stopped" && p.controls.can_resume;
   }
   if (!("fields" in change) || !p.controls.tasks.some((t) => t.id === change.id)) return false;
   const item = await getProjectItem(p.id, change.id);
@@ -52,8 +52,11 @@ export default function ProjectControls({ project, tr, connected, stale, observe
   const { id } = project;
   const task = facts.tasks.find((t) => t.id === selection);
   const locked = !connected || !online || stale;
-  const refresh = async () => {
+  const refresh = async (saved?: Project) => {
     await client.cancelQueries({ queryKey: projectKey(id) });
+    if (saved?.id === id) {
+      client.setQueryData<Project>(projectKey(id), (known) => known && olderProject(saved, known) ? known : saved);
+    }
     await Promise.all([
       refreshProject(client, id), client.invalidateQueries({ queryKey: boardKey(id) }),
       client.invalidateQueries({ queryKey: itemKey(id, selection) }),
@@ -63,11 +66,14 @@ export default function ProjectControls({ project, tr, connected, stale, observe
   };
   const write = useMutation({
     retry: false, networkMode: "always",
-    mutationFn: async ({ before, change }: Attempt) => { await changeProject(before, change); },
-    onSettled: async (_, error, attempt) => {
+    mutationFn: async ({ before, change }: Attempt) => {
+      const result = await changeProject(before, change);
+      return "project" in result ? result.project : undefined;
+    },
+    onSettled: async (saved, error, attempt) => {
       const why = refusalReason(error);
       if (why === "user_session_required" || why === "actor_required") return connect(attempt);
-      const current = await refresh();
+      const current = await refresh(saved);
       if (error instanceof ApiRequestError && error.status < 500 && error.status !== 408) return show(refusal(error));
       if (error && (!current || !await reflected(attempt, current).catch(() => false))) {
         return show(tr("응답을 받지 못해 적용 여부를 확인할 수 없어요. 최신 상태를 확인하세요.", "Response lost. Check the latest state before acting again."));
@@ -105,6 +111,7 @@ export default function ProjectControls({ project, tr, connected, stale, observe
           {kind === "finish" ? tr("현재 단계 마무리", "Finish current stage") : tr("즉시 중단", "Stop now")}
         </Button>)}
         {project.control !== "running" && <Button size="sm" disabled={locked || busy || !facts.can_resume} onClick={() => run({ kind: "resume" })}>{tr("재개", "Resume")}</Button>}
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void refresh()}>{tr("새로고침", "Refresh")}</Button>
         <Button size="sm" variant="ghost" onClick={copy}>{tr("상태 복사", "Copy status")}</Button>
       </div>
       <div className="text-[var(--fg-muted)]">
@@ -112,6 +119,7 @@ export default function ProjectControls({ project, tr, connected, stale, observe
         <br />{tr("관련 세션", "Related sessions")} {facts.sessions} · {tr("미정산", "Unsettled")} {facts.unsettled} · {tr("관측 불명", "Unknown")} {facts.unknown} · {tr("외부 동작", "External actions")} {facts.external}
       </div>
       {(!connected || !online) && <span role="alert">{tr("연결이 끊겼어요. 다시 연결한 뒤 변경할 수 있어요.", "Disconnected. Reconnect to make changes.")}</span>}
+      {connected && online && stale && <span>{tr("최신 상태를 확인하기 전까지 변경을 잠갔어요.", "Changes are locked until the latest state is confirmed.")}</span>}
       {facts.edit_denied ? <span>{tr("세션과 실행이 모두 끝난 뒤 편집하고 재개할 수 있어요.", "Editing and resuming require all sessions and runs to settle.")}</span>
         : facts.graph_denied && <span>{tr("작업이나 리뷰가 끝나야 선행을 변경할 수 있어요.", "Dependencies are locked until work and review end.")}</span>}
       {selection === "+" ? <ProjectItemForm {...props} /> : task && <ExistingItem key={task.id} {...props} task={task} />}

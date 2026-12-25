@@ -35,18 +35,7 @@ impl From<&str> for Command {
 
 impl Command {
     fn check(self, project: &Project) -> Result<String> {
-        if self
-            .expected_control_epoch
-            .is_some_and(|epoch| project.control_epoch != epoch)
-        {
-            return Err(conflict(
-                "control_epoch_conflict",
-                "제어 세대가 바뀌었습니다.",
-            ));
-        }
-        if let Some(expected) = self.expected_pipeline_revision {
-            fresh("pipeline", expected, project.pipeline_revision)?;
-        }
+        project.check_version(self.expected_control_epoch, self.expected_pipeline_revision)?;
         if let Some(expected) = self.expected_revision {
             fresh("project", expected, project.revision)?;
         }
@@ -242,7 +231,12 @@ impl Action {
                 let back = [ItemStatus::Draft, ItemStatus::Running];
                 open.item.status = back[usize::from(started)];
             }
-            Self::Reopen { .. } => open.case.reopen()?,
+            Self::Reopen { .. } => {
+                open.case.reopen()?;
+                if open.item.status == ItemStatus::Failed {
+                    open.item.status = ItemStatus::Running;
+                }
+            }
         }
         Ok(Vec::new())
     }
@@ -283,15 +277,13 @@ pub async fn act_at<'a>(
     opened.project.edit_at(&mut tx).await?;
     if let Some(version) = expected {
         fresh("item", version.revision, opened.item.revision)?;
-        fresh(
-            "pipeline",
-            version.pipeline_revision,
-            opened.project.pipeline_revision,
-        )?;
-        if opened.project.control_epoch != version.control_epoch || opened.project.id != project {
+        opened
+            .project
+            .check_version(Some(version.control_epoch), Some(version.pipeline_revision))?;
+        if opened.project.id != project {
             return Err(conflict(
-                "control_epoch_conflict",
-                "제어 세대가 바뀌었습니다.",
+                "item_moved",
+                "일감이 다른 프로젝트로 옮겨졌습니다.",
             ));
         }
         if matches!(action, Action::Reopen { .. })

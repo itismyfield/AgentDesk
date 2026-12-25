@@ -193,6 +193,19 @@ impl Project {
         Activity::read(conn, &self.id).await?.graph(self)
     }
 
+    fn check_version(&self, epoch: Option<i64>, definition: Option<i64>) -> Result<()> {
+        if epoch.is_some_and(|epoch| self.control_epoch != epoch) {
+            return Err(conflict(
+                "control_epoch_conflict",
+                "제어 세대가 바뀌었습니다.",
+            ));
+        }
+        if let Some(expected) = definition {
+            fresh("pipeline", expected, self.pipeline_revision)?;
+        }
+        Ok(())
+    }
+
     fn allows_stop(&self, mode: StopMode) -> bool {
         self.control == Control::Running
             || (self.control == Control::Stopping
@@ -478,12 +491,25 @@ pub async fn patch(
     pool: &PgPool,
     id: &str,
     expected: i64,
-    patch: Map<String, Value>,
+    mut patch: Map<String, Value>,
     actor: &str,
 ) -> Result<Project> {
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, id).await?;
     project.edit_at(&mut tx).await?;
+    let mut version = |field| {
+        patch
+            .remove(field)
+            .map(|v| {
+                v.as_i64()
+                    .ok_or_else(|| invalid("invalid_body", "정수 버전이 필요합니다."))
+            })
+            .transpose()
+    };
+    project.check_version(
+        version("expected_control_epoch")?,
+        version("expected_pipeline_revision")?,
+    )?;
     if patch.get("status") == Some(&json!("active")) && project.status == ProjectStatus::Planned {
         if project.control != Control::Running {
             return Err(conflict("not_running", "중단을 해제한 뒤 시작하세요."));

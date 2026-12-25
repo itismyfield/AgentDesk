@@ -90,7 +90,7 @@ export function changeProject(p: Project, change: ProjectChange) {
   const expected = { expected_control_epoch: p.control_epoch, expected_pipeline_revision: p.pipeline_revision, expected_revision: p.revision };
   const reason = "Dashboard · " + change.kind;
   switch (change.kind) {
-    case "start": return request(url, write({ status: "active", expected_revision: p.revision }, "PATCH"), "ProjectResponse");
+    case "start": return request(url, write({ status: "active", ...expected }, "PATCH"), "ProjectResponse");
     case "resume": return request(url + "/resume", write({ ...expected, reason }), "ProjectResponse");
     case "finish":
     case "immediate": return request(url + "/stop", write({ ...expected, reason, mode: change.kind }), "ProjectStopResponse");
