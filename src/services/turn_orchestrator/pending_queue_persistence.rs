@@ -624,7 +624,7 @@ pub(super) fn retire_pending_dispatch_marker(
     if take_marker_removal_fault(channel_id) {
         return true;
     }
-    if let Err(error) = fs::remove_file(retired) {
+    if let Err(error) = unlink_dispatch_marker(&retired) {
         tracing::warn!(operation, %channel_id, %error, "cannot remove retired dispatch marker");
     }
     true
@@ -660,7 +660,11 @@ pub(super) fn remove_channel_pending_dispatch_marker(
     let Some(path) = pending_dispatch_marker_file_path(provider, token_hash, channel_id) else {
         return Ok(());
     };
-    match fs::remove_file(&path).map(|()| runtime_store::sync_removed(&path)) {
+    unlink_dispatch_marker(&path)
+}
+
+fn unlink_dispatch_marker(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path).map(|()| runtime_store::sync_removed(path)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!(
