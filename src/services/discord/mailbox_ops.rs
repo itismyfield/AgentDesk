@@ -288,36 +288,6 @@ pub async fn idle_queue_take_next_soft_if_ready(
     .await
 }
 
-pub async fn mailbox_abandon_pending_dispatch(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    user_message_id: MessageId,
-) -> bool {
-    shared
-        .mailbox(channel_id)
-        .abandon_pending_dispatch(
-            user_message_id,
-            queue_persistence_context(shared, provider, channel_id),
-        )
-        .await
-}
-
-pub async fn mailbox_clear_pending_dispatch_reservation(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    user_message_id: MessageId,
-) -> bool {
-    shared
-        .mailbox(channel_id)
-        .clear_pending_dispatch_reservation(
-            user_message_id,
-            queue_persistence_context(shared, provider, channel_id),
-        )
-        .await
-}
-
 /// #3864: in-actor merge of SIGTERM-restored disk queue items into the live
 /// mailbox queue. Replaces the out-of-actor snapshot→build→`replace_queue`
 /// read-modify-write the startup restore path used, which silently lost any

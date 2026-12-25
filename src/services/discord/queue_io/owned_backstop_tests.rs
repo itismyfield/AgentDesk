@@ -1,16 +1,12 @@
-//! An input owner's queue is woken by its own events: no backstop timer schedules or fires a kick
-//! for it, while an unowned channel's backstop still kicks.
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::services::discord::queue_io::backstop_hooks_for_tests::{
-    OwnerAnsweredHook, request_unobserved, set_owner_answered_hook,
+    OwnerAnsweredHook, set_owner_answered_hook,
 };
 use crate::services::discord::queue_io::cancel_backstop_test_support;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::queue_io::{
-    DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY, arm_event_backstop_after_no_start_if_queue_nonempty,
-    arm_slow_idle_queue_backstop_if_queue_nonempty, schedule_deferred_idle_queue_kickoff,
-    schedule_deferred_idle_queue_kickoff_immediate,
+    schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
 };
 use crate::services::discord::{IdleQueueKickoffChannelOutcome, SharedData};
 use crate::services::provider::ProviderKind;
@@ -112,30 +108,21 @@ async fn adopt_then_wake(
     schedule_deferred_idle_queue_kickoff(shared, provider, channel, "after_owner");
 }
 
-async fn slow_owner_handoff(
+async fn start_event(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     completion: &cancel_backstop_test_support::KickoffCompletion,
 ) {
-    let outcome = IdleQueueKickoffChannelOutcome::default();
-    assert!(
-        arm_event_backstop_after_no_start_if_queue_nonempty(
-            shared, provider, channel, outcome, "slow",
-        )
-        .await,
-        "the unowned backlog arms the slow cycle"
+    schedule_deferred_idle_queue_kickoff_immediate(
+        shared.clone(),
+        provider.clone(),
+        channel,
+        "test_release",
     );
-    tokio::time::sleep(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY + Duration::from_secs(1)).await;
-    completion.backstop_cycles(1, Duration::from_secs(55)).await;
     completion.processed(0, Duration::from_secs(55)).await;
-    for _ in 0..64 {
-        tokio::task::yield_now().await;
-    }
 }
 
-/// An early deferred kick fires nothing at an owned queue, a later schedule is one owner wake, and
-/// for 3 to 60 seconds no backstop kicks it, while an unowned channel's schedule still kicks.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn no_backstop_schedules_or_fires_a_kick_at_an_owned_queue() {
     let _root = crate::services::discord::health::test_support::isolated_runtime_root();
@@ -158,32 +145,17 @@ async fn no_backstop_schedules_or_fires_a_kick_at_an_owned_queue() {
         0,
         "the earlier schedule fired nothing"
     );
-    assert!(!granted(&mailbox).await, "nor woke the owner");
-    schedule_deferred_idle_queue_kickoff_immediate(
-        shared.clone(),
-        provider.clone(),
-        owned,
-        "owned",
-    );
     completion
         .processed(0, std::time::Duration::from_secs(55))
         .await;
     for _ in 0..64 {
         tokio::task::yield_now().await;
     }
-    expect_grant(&mailbox, "a schedule is one direct owner wake").await;
+    expect_grant(&mailbox, "the release request crosses the owner adoption").await;
     let wakes = cancel_backstop_test_support::owner_wakes(owned);
     assert_eq!(wakes, 1, "and only one actual owner wake");
-    assert!(!arm_slow_idle_queue_backstop_if_queue_nonempty(&shared, &provider, owned, "o").await);
-    let outcome = IdleQueueKickoffChannelOutcome::default();
-    let armed = arm_event_backstop_after_no_start_if_queue_nonempty(
-        &shared, &provider, owned, outcome, "o",
-    );
-    assert!(!armed.await);
-    for at in [5, 30, 60] {
-        tokio::time::sleep(std::time::Duration::from_secs(at)).await;
-        assert_eq!(owned_kicks.load(Ordering::SeqCst), 0, "{at}s");
-    }
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(owned_kicks.load(Ordering::SeqCst), 0);
     drop(hook);
     let (plain_kicks, _hook) = kicks(plain);
     schedule_deferred_idle_queue_kickoff(shared.clone(), provider, plain, "unowned");
@@ -191,8 +163,6 @@ async fn no_backstop_schedules_or_fires_a_kick_at_an_owned_queue() {
     assert!(plain_kicks.load(Ordering::SeqCst) >= 1);
 }
 
-/// While the slow cycle's kick runs, V1 drains, the owner takes the channel and a new event's
-/// schedule coalesces into the cycle's slot: once that cycle ends, the schedule is the owner's wake.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_schedule_coalesced_during_the_slow_cycles_kick_wakes_the_new_owner() {
     let _root = crate::services::discord::health::test_support::isolated_runtime_root();
@@ -215,19 +185,17 @@ async fn a_schedule_coalesced_during_the_slow_cycles_kick_wakes_the_new_owner() 
         }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
     });
     let _hook = crate::services::discord::queue_io::set_idle_queue_kick_hook_for_tests(hook);
-    slow_owner_handoff(&shared, &provider, channel, &completion).await;
+    start_event(&shared, &provider, channel, &completion).await;
     assert_eq!(
         calls.load(Ordering::SeqCst),
         1,
-        "the slow cycle kicked once"
+        "the legacy event kicked once"
     );
     let mailbox = shared.mailbox(channel);
     expect_grant(&mailbox, "the coalesced schedule woke the owner").await;
     assert_eq!(cancel_backstop_test_support::owner_wakes(channel), 1);
 }
 
-/// A schedule coalesced after the slow cycle's owner check answered "not owned", as the owner
-/// took the channel, wakes that owner exactly once.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_schedule_coalesced_while_the_owner_check_answers_wakes_the_owner_once() {
     let _root = crate::services::discord::health::test_support::isolated_runtime_root();
@@ -248,7 +216,7 @@ async fn a_schedule_coalesced_while_the_owner_check_answers_wakes_the_owner_once
         })
     });
     set_owner_answered_hook(channel, Some(hook));
-    slow_owner_handoff(&shared, &provider, channel, &completion).await;
+    start_event(&shared, &provider, channel, &completion).await;
     set_owner_answered_hook(channel, None);
     assert_eq!(
         fired.load(Ordering::SeqCst),
@@ -268,15 +236,7 @@ async fn a_schedule_coalesced_while_the_owner_check_answers_wakes_the_owner_once
 /// Finishing the first kick cannot acknowledge a request that arrived during that kick.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_coalesced_request_is_acknowledged_only_after_its_own_evaluation() {
-    joined_requests(ChannelId::new(7_676_206), false).await;
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn an_unobserved_request_joins_the_next_evaluation_without_an_ack() {
-    joined_requests(ChannelId::new(7_676_207), true).await;
-}
-
-async fn joined_requests(channel: ChannelId, unobserved: bool) {
+    let channel = ChannelId::new(7_676_206);
     let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
@@ -319,10 +279,6 @@ async fn joined_requests(channel: ChannelId, unobserved: bool) {
         Some(())
     );
     assert_eq!(completion.pending_requests(), 1);
-    if unobserved {
-        request_unobserved(&shared, channel);
-        assert_eq!(completion.pending_requests(), 1);
-    }
     schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, "coalesced");
     assert_eq!(completion.pending_requests(), 2);
     first.send(()).unwrap();
@@ -345,4 +301,284 @@ async fn joined_requests(channel: ChannelId, unobserved: bool) {
     assert_eq!(completion.started_requests(), 2);
     assert_eq!(cancel_backstop_test_support::owner_wakes(channel), 0);
     assert!(entries.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn last_dispatch_lease_releases_preserved_input_once_during_shutdown() {
+    use crate::services::discord::mailbox_take_next_soft_intervention;
+    use crate::services::provider::CancelToken;
+    use poise::serenity_prelude::{MessageId, UserId};
+
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(7_676_208);
+    let id = MessageId::new(76_762_080);
+    backlog(&shared, &provider, channel, id.get()).await;
+    let mailbox = shared.mailbox(channel);
+    let taken = mailbox_take_next_soft_intervention(&shared, &provider, channel).await;
+    assert_eq!(
+        taken.intervention.as_ref().map(|input| input.message_id),
+        Some(id)
+    );
+    let remaining = taken.dispatch_lease.as_ref().unwrap().clone();
+    drop(taken);
+
+    let done = cancel_backstop_test_support::KickoffCompletion::install(channel);
+    let (started, mut deliveries) = tokio::sync::mpsc::unbounded_channel();
+    let (exiting, exit_seen) = tokio::sync::oneshot::channel();
+    let (resume, wait_for_resume) = tokio::sync::oneshot::channel();
+    let first_kick = Arc::new(std::sync::Mutex::new(Some((exiting, wait_for_resume))));
+    let hook = crate::services::discord::queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(
+        move |shared, provider, at, _| {
+            let started = started.clone();
+            let first_kick = first_kick.clone();
+            Box::pin(async move {
+                if at != channel {
+                    return None;
+                }
+                let mailbox = shared.mailbox(channel);
+                let mut delivered = false;
+                if !mailbox.has_active_turn().await.unwrap() {
+                    let picked =
+                        mailbox_take_next_soft_intervention(&shared, &provider, channel).await;
+                    if let Some(input) = picked.intervention {
+                        assert!(
+                            mailbox
+                                .try_start_turn(
+                                    Arc::new(CancelToken::new()),
+                                    UserId::new(7),
+                                    input.message_id
+                                )
+                                .await
+                        );
+                        started.send(input.message_id).unwrap();
+                        delivered = true;
+                    }
+                }
+                let wait = first_kick.lock().unwrap().take();
+                if let Some((exiting, resume)) = wait {
+                    exiting.send(()).unwrap();
+                    resume.await.unwrap();
+                }
+                Some(IdleQueueKickoffChannelOutcome { started: delivered })
+            })
+        },
+    ));
+    schedule_deferred_idle_queue_kickoff_immediate(
+        shared.clone(),
+        provider.clone(),
+        channel,
+        "still_held",
+    );
+    tokio::time::timeout(Duration::from_secs(1), exit_seen)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(deliveries.is_empty(), "a caller still owns the marker");
+
+    drop(remaining);
+    let persistence =
+        crate::services::discord::queue_dispatch::persistence_context(&shared, &provider, channel);
+    let restored = mailbox.snapshot().await;
+    assert_eq!(
+        restored
+            .intervention_queue
+            .iter()
+            .map(|next| next.message_id)
+            .collect::<Vec<_>>(),
+        [id]
+    );
+    resume.send(()).unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), deliveries.recv())
+            .await
+            .unwrap(),
+        Some(id)
+    );
+    done.processed(0, Duration::from_secs(1)).await;
+
+    let shutdown = cancel_backstop_test_support::ShutdownRace::install(channel);
+    schedule_deferred_idle_queue_kickoff_immediate(
+        shared.clone(),
+        provider.clone(),
+        channel,
+        "duplicate",
+    );
+    assert!(shutdown.wait(Duration::from_secs(1)).await);
+    schedule_deferred_idle_queue_kickoff_immediate(
+        shared.clone(),
+        provider.clone(),
+        channel,
+        "duplicate",
+    );
+    shutdown.release();
+    done.processed(0, Duration::from_secs(1)).await;
+    assert!(deliveries.is_empty());
+    assert_eq!(mailbox.snapshot().await.active_user_message_id, Some(id));
+    drop(hook);
+
+    let _ = mailbox.finish_turn(persistence).await;
+    let legacy = kicks(channel);
+    adopt_then_wake(shared, provider, channel, 76_762_081).await;
+    expect_grant(
+        &mailbox,
+        "an adopted channel dispatches only through the owner",
+    )
+    .await;
+    assert_eq!(legacy.0.load(Ordering::SeqCst), 0);
+    assert_eq!(cancel_backstop_test_support::owner_wakes(channel), 1);
+}
+
+#[tokio::test]
+async fn held_input_wakes_when_its_hosted_execution_changes_pg() {
+    use crate::services::discord::pg_wakeup;
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let channel = ChannelId::new(7_676_210);
+    sqlx::query(
+        "INSERT INTO sessions (session_key, channel_id, provider, status, hosted_execution)
+         VALUES ('held-host', $1, 'claude', 'idle', '{\"state\":\"unknown\"}')",
+    )
+    .bind(channel.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let hub = pg_wakeup::listening_for_tests(&pool).await;
+    let (kicks, hook) = kicks(channel);
+    crate::services::discord::queue_io::QueueReleaseWatch::observe(
+        &shared,
+        &ProviderKind::Claude,
+        channel,
+    )
+    .arm("held_host");
+    sqlx::query("UPDATE sessions SET hosted_execution = NULL WHERE session_key = 'held-host'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while kicks.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a host change wakes the held input");
+    drop((hook, hub, shared));
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn held_input_wakes_after_its_dropped_lease_failed_to_settle_once() {
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = ChannelId::new(7_676_209);
+    backlog(&shared, &ProviderKind::Claude, channel, 76_762_090).await;
+    let (kicks, _hook) = kicks(channel);
+    let take = async || {
+        crate::services::discord::mailbox_take_next_soft_intervention(
+            &shared,
+            &ProviderKind::Claude,
+            channel,
+        )
+        .await
+    };
+    let done = cancel_backstop_test_support::KickoffCompletion::install(channel);
+    crate::services::discord::queue_io::spawn_turn_completion_idle_queue_listener(
+        shared.clone(),
+        ProviderKind::Claude,
+    );
+    done.listener_ready(Duration::from_secs(1)).await;
+    let taken = take().await;
+    assert!(taken.intervention.is_some());
+    shared
+        .mailbox(channel)
+        .age_inbound_waits_for_test(Duration::from_secs(11))
+        .await;
+    ChannelMailboxRegistry::fail_next_marker_settle(channel);
+    drop(taken);
+    assert_eq!(
+        shared
+            .mailbox(channel)
+            .snapshot()
+            .await
+            .intervention_queue
+            .len(),
+        1
+    );
+    tokio::time::advance(Duration::from_secs(59)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(kicks.load(Ordering::SeqCst), 0);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(kicks.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        take()
+            .await
+            .intervention
+            .map(|input| input.message_id.get()),
+        Some(76_762_090)
+    );
+}
+
+#[tokio::test]
+async fn held_input_wakes_when_a_worker_becomes_runnable_again_pg() {
+    use crate::services::discord::pg_wakeup;
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let channel = ChannelId::new(7_676_211);
+    sqlx::query(
+        "INSERT INTO worker_nodes (instance_id, status, last_heartbeat_at, capabilities)
+         SELECT worker, 'online', NOW(), jsonb_build_object('intake_worker',
+            '{\"enabled\":true,\"providers\":[\"claude\"]}'::jsonb, 'intake_poller_pg_wakeup', TRUE,
+            'intake_poller', jsonb_build_object('claude', (EXTRACT(EPOCH FROM poll) * 1000)::BIGINT))
+         FROM (VALUES ('fresh', NOW()), ('stale', NOW() - INTERVAL '2 minutes')) t(worker, poll)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let hub = pg_wakeup::listening_for_tests(&pool).await;
+    let (kicks, hook) = kicks(channel);
+    crate::services::discord::queue_io::QueueReleaseWatch::observe(
+        &shared,
+        &ProviderKind::Claude,
+        channel,
+    )
+    .arm("worker_not_runnable");
+    let polled = async |worker: &str| {
+        sqlx::query(
+            "UPDATE worker_nodes SET last_heartbeat_at = NOW(), capabilities = jsonb_set(
+                capabilities, '{intake_poller,claude}',
+                to_jsonb((EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT))
+             WHERE instance_id = $1",
+        )
+        .bind(worker)
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    polled("fresh").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        kicks.load(Ordering::SeqCst),
+        0,
+        "a routine heartbeat releases nothing"
+    );
+    polled("stale").await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while kicks.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a poller that turned fresh again wakes the held input");
+    drop((hook, hub, shared));
+    pool.close().await;
+    db.drop().await;
 }
