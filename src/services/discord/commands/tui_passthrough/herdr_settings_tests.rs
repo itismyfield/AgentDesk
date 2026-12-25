@@ -430,6 +430,7 @@ fn herdr_effort_waits_for_the_turn_end_in_the_transcript_pg() {
                 "type":"user","sessionId":native(),"message":{"role":"user","content":"running"}
             }))).unwrap();
             let notice = short_wait(fx.command()).await;
+            assert!(notice.contains("앞 작업이 아직 끝나지 않아"), "{notice}");
             assert!(!notice.contains("적용했습니다"), "{notice}");
             assert!(rig.sends().is_empty());
 
@@ -966,13 +967,42 @@ fn herdr_settings_on_a_bound_channel_whose_pane_is_gone_run_from_the_next_messag
     });
 }
 
+fn bound_prompt(
+    pool: &sqlx::PgPool,
+    record: &HostedExecution,
+    transcript: std::path::PathBuf,
+    prompt: &'static str,
+) -> Result<(), String> {
+    use crate::services::claude::herdr_turn::{HerdrTurn, owned_prompt_for_tests};
+    use crate::services::claude_tui::owner_input::{self, Lineage};
+    let _launch = owner_input::install_launch(Box::new(move |_, _, _, _, send| {
+        send(prompt.into()).map_err(|e| e.into_legacy())
+    }));
+    let turn = HerdrTurn {
+        pool,
+        owner: record.owner.clone(),
+        channel_id: CHANNEL,
+        endpoint: configured_endpoint(),
+        row: None,
+        prompt,
+        working_dir: "/work",
+        session_id: Some(native()),
+        force_fresh: false,
+        system_prompt: None,
+        model: None,
+        effort: None,
+        fast_mode: None,
+        hook_endpoint: None,
+        cancel: None,
+    };
+    owned_prompt_for_tests(&turn, record, (native(), transcript), Lineage::Existing)
+}
+
 #[test]
 fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
     let _settings = SettingsFixture::new(false);
     let rig = HerdrRig::start();
     runtime(&rig).block_on(async {
-        use crate::services::claude::herdr_turn::{HerdrTurn, owned_prompt_for_tests};
-        use crate::services::claude_tui::owner_input::{self, Lineage};
         use crate::services::session_host::herdr_socket_rig_tests::HerdrRequest;
         let fx = Fixture::new(&rig).await;
         crate::services::claude_tui::readiness::test_support::pre_source(
@@ -1012,36 +1042,13 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
         let pool = fx.shared.pg_pool.as_ref().unwrap().clone();
         let prompt = "normal first prompt";
         let normal = tokio::task::spawn_blocking(move || {
-            let _launch = owner_input::install_launch(Box::new(move |_, _, _, _, send| {
-                send(prompt.into()).map_err(|e| e.into_legacy())
-            }));
-            let turn = HerdrTurn {
-                pool: &pool,
-                owner: record.owner.clone(),
-                channel_id: CHANNEL,
-                endpoint: configured_endpoint(),
-                row: None,
-                prompt,
-                working_dir: "/work",
-                session_id: Some(native()),
-                force_fresh: false,
-                system_prompt: None,
-                model: None,
-                effort: None,
-                fast_mode: None,
-                hook_endpoint: None,
-                cancel: None,
-            };
-            owned_prompt_for_tests(
-                &turn,
+            bound_prompt(
+                &pool,
                 &record,
-                (
-                    native(),
-                    crate::config::runtime_root()
-                        .unwrap()
-                        .join("not-created.jsonl"),
-                ),
-                Lineage::Existing,
+                crate::config::runtime_root()
+                    .unwrap()
+                    .join("not-created.jsonl"),
+                prompt,
             )
         });
         await_within(
@@ -1060,5 +1067,112 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
             "a pasted first input keeps every settings command out of its composer"
         );
         fx.finish().await;
+    });
+}
+
+#[test]
+fn setting_wait_keeps_input_after_compact_effort_and_fast_pg() {
+    use crate::services::discord::queue_io::input_owner::admission::{
+        Admission, AdmissionTicket, admit,
+    };
+    use crate::services::discord::router::message_handler::{
+        install_root_recovery_launch, owner_wake,
+    };
+    use crate::services::discord::shared_state::test_rest::recording_mock;
+    use crate::services::session_host::herdr_socket_rig_tests::HerdrRequest;
+    use crate::services::turn_orchestrator::{PendingQueueItem, v2_queue};
+    with_fast_rig(|rig, rt| {
+        rt.block_on(async {
+            let mut fx = Fixture::new(rig).await;
+            let data = Arc::get_mut(&mut fx.shared).unwrap();
+            data.router_ports.attach_restarted_herdr_source = |_, _, _, _| Box::pin(async {
+                crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach::NoBaseline
+            });
+            data.http.cached_bot_token.set("setting-wait".into()).unwrap();
+            let (_posts, _http) = recording_mock(800, CHANNEL).await;
+            let channel = ChannelId::new(CHANNEL);
+            let provider = ProviderKind::Claude;
+            let context = crate::services::discord::queue_dispatch::persistence_context(&fx.shared, &provider, channel);
+            let (path, namespace) = v2_queue(&context, channel).unwrap();
+            let mailbox = fx.shared.mailbox(channel);
+            mailbox.v2_ensure(path, namespace).await.unwrap();
+            let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let observed = order.clone();
+            let record = fx.record.clone();
+            let mut command = String::new();
+            rig.on_send(move |params| {
+                if let Some(text) = params["text"].as_str() {
+                    command = text.trim_start_matches("\x1b[200~").trim_end_matches("\x1b[201~").to_owned();
+                }
+                if params["keys"] == json!(["enter"]) {
+                    observed.lock().unwrap().push(command.clone());
+                    let status = json!({"session_id":native(),"written_at":now(),
+                        "effort":{"level":"medium"},"fast_mode":command == "/fast on"});
+                    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+                    std::fs::write(&record, status.to_string()).unwrap();
+                }
+            });
+            let source = fx.source_root.path().join(format!("{}.jsonl", native()));
+            let asked = json!({"type":"user","sessionId":native(),"message":{"role":"user","content":"hello"}});
+            let ended = json!({"type":"system","subtype":"turn_duration","sessionId":native()});
+            let settled = format!("{asked}\n{ended}\n");
+            std::fs::write(&source, &settled).unwrap();
+            let compact = compact::notice(&fx.shared, &provider, channel, &fx.logical).await;
+            assert!(compact.contains("에 전달했습니다"), "{compact}");
+            let early = short_wait(fx.command_level("medium")).await;
+            let (bound, pool) = (fx.bound.clone(), fx.shared.pg_pool.clone().unwrap());
+            let unmarked = source.clone();
+            let text = tokio::task::spawn_blocking(move || {
+                bound_prompt(&pool, &bound, unmarked, "before compact mark")
+            });
+            let text = await_within(text, WAIT_CAP).await.unwrap();
+            assert_eq!(*order.lock().unwrap(), ["/compact"], "{early} / {text:?}");
+            assert!(early.contains("앞 작업이 아직 끝나지 않아"), "{early}");
+            assert!(text.is_err());
+            let seen = Arc::new(tokio::sync::Notify::new());
+            let signal = seen.clone();
+            rig.on_reply(move |call| {
+                if matches!(call.request, HerdrRequest::PaneGet { .. }) {
+                    signal.notify_one();
+                }
+            });
+            let (sent, delivered) = tokio::sync::oneshot::channel();
+            let launched = order.clone();
+            let _launch = install_root_recovery_launch(channel, Box::new(move |owner, text| {
+                launched.lock().unwrap().push(text.to_owned());
+                tokio::spawn(async move {
+                    owner.complete_locally().await;
+                    sent.send(()).unwrap();
+                });
+                Ok(())
+            }));
+            let effort = fx.command_level("medium");
+            let fast = super::super::fast_mode::fast_save_notice(
+                &fx.shared, "test-token", channel, &provider, async { channel },
+            );
+            let input = async {
+                await_within(seen.notified(), WAIT_CAP).await;
+                let item: PendingQueueItem = serde_json::from_value(json!({
+                    "author_id":7,"message_id":CHANNEL+1,"channel_id":CHANNEL,
+                    "source_message_ids":[CHANNEL+1],"queued_generation":1,"text":"after compact"
+                })).unwrap();
+                assert!(matches!(admit(&mailbox, &item, AdmissionTicket::new()).await, Admission::Accepted(_)));
+                owner_wake(&fx.shared, channel);
+                let free = fx.shared.session_transition_locks.acquire(channel).await.unwrap();
+                assert_eq!(*order.lock().unwrap(), ["/compact"]);
+                let compacted = include_str!(
+                    "../../../../../tests/fixtures/claude_compact/local-command-2.1.333.jsonl"
+                );
+                std::fs::write(&source, format!("{settled}{compacted}")).unwrap();
+                drop(free);
+                await_within(delivered, WAIT_CAP).await.unwrap();
+            };
+            let (effort, fast, ()) = tokio::join!(biased; effort, fast, input);
+            assert!(effort.contains("effort를 `medium`로 적용했습니다"), "{effort}");
+            let fast = fast.unwrap();
+            assert!(fast.contains("fast mode를 `true`로 적용했습니다"), "{fast}");
+            assert_eq!(*order.lock().unwrap(), ["/compact", "/effort medium", "/fast on", "after compact"]);
+            fx.finish().await;
+        })
     });
 }

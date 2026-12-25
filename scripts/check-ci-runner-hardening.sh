@@ -46,7 +46,7 @@ verify_helper_hash scripts/ci/prepare-fake-e2e.sh c5bb4f10d6b2038167a50130d66aa0
 verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
 verify_helper_hash scripts/ci/pr_nextest_wiring.rb 865ee35d6938884bb723dfb601060c551812c2cfb2ec26be8830eb21f3832f8b || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
-verify_helper_hash scripts/ci/nextest_base_rerun.py 7565ae00fd37f7e5c72c7b8f738736f224a29c8d40dfd0ca4ec87dc3c27fb0df || exit 1
+verify_helper_hash scripts/ci/nextest_base_rerun.py 752c35e47d3d3bf8a60085864ee7ab8570e0737a6aeff66369a38665d2d5470e || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 66a73f6b3cca1208f6e0c96f5620db97a743f415671fd16f2dafbd9d3db44e89 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py a4e039d1c55bafbb6b4582b41f904db9310adfdd8c2d9d2708609f9c92eb7638 || exit 1
 verify_helper_hash scripts/ci/runner-memory.sh b01e2b057f4e6c6b0536977592c914cc31d03dd1b1c71df0732b1c21f42b50f2 || exit 1

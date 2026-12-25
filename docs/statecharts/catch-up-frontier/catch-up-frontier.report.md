@@ -12,6 +12,7 @@ Three ordered Discord source IDs in one persisted V2 owner queue drive a contigu
 | `NoClosedRetentionReinjection` | Scans add no retained ID with a closed obligation to the reinjection set. | Pass |
 | `OwedRetentionStaysOpen` | All owed retained IDs have the `Queued` arm, including cleared unsent records with a true notice flag. | Pass |
 | `NoUndeliveredBehindCursor` | The cursor passes only finished inputs. A previously passed told-unsent record can later be explicitly cleared. | Pass |
+| `BodyStoredBeforeCursorPasses` | The cursor passes no input whose body only Discord history or process memory holds. | Pass for a V2 owner; fails for a direct claim |
 | `DeliveredInputsAdvanceCursor` | If an ordered prefix stays finished, the cursor eventually reaches it under weak fairness of Scan. | Pass |
 
 ## Entry points at the code SHA
@@ -44,7 +45,7 @@ The inventory uses `git grep` on `retained_inputs`, `RetainedInput`, `notice.enq
 | `turn_orchestrator/queued_head/v2/readiness_hold.rs:220–224`, `turn_orchestrator/queued_head/v2/refused.rs:56–77` | Refused attempt/front notices belong to separate persisted lists, already classified as settled evidence. | Settled evidence |
 | `discord/commands/control.rs:597,739,794–806`, `discord/catch_up/retry_state.rs:448–491`, `turn_orchestrator/queued_head/v2/clear.rs:39–141,185–245` | Explicit session clear removes retained records, reports discarded sources and fences backlog outside the snapshot. | Clear models waiting control. Physical clear uses a separate fence |
 | `discord/commands/stop.rs:84–92,180–213`, `turn_orchestrator/queued_head/v2/control.rs:31–68`, `turn_orchestrator/queued_head/v2/projection.rs:178–214`, `discord/herdr_terminate/retired_wake.rs:46-52` | Stop routes active-turn controls or wakes the owner later; checked terminate purge matches the snapshot and drops only untried waiting items. | Retention remains available |
-| `turn_orchestrator/pending_queue_persistence/queued_recovery.rs:113–152`, `discord/recovery_known_ids.rs:149–173`, `discord/catch_up/recovery.rs:213–233` (`recover_messages`), `discord/catch_up/phase1_sweep.rs:243–253` (`scan_channel`) | Both phases merge disk evidence into known IDs in `recover_messages`; phase 1 writes the contiguous frontier. | Arm, Scan |
+| `turn_orchestrator/pending_queue_persistence/queued_recovery.rs:113–152`, `discord/recovery_known_ids.rs:149–173`, `discord/catch_up/recovery.rs:189–201` (`recover_messages`), `discord/catch_up/phase1_sweep.rs:243–253` (`scan_channel`) | Both phases merge disk evidence into known IDs in `recover_messages`; phase 1 writes the contiguous frontier. | Arm, Scan |
 
 ## Counterexamples and check results
 
@@ -54,7 +55,9 @@ The inventory uses `git grep` on `retained_inputs`, `RetainedInput`, `notice.enq
 | `CatchUpFrontierBefore.cfg` | Counterexample. `ClosedRetentionDoesNotSeal` and `DeliveredInputsAdvanceCursor` fail. |
 | `CatchUpFrontierFilterOnly.cfg` | Counterexample. Both before rules fail and `NoClosedRetentionReinjection` also fails. |
 | `CatchUpFrontierMain.cfg` | Historical all-V2-queued mutation still breaks liveness. |
-| `CatchUpFrontierPendingPass.cfg` | The queued-pass mutation still breaks `NoUndeliveredBehindCursor` and deadlock freedom. |
+| `CatchUpFrontierPendingPass.cfg` | The queued-pass mutation still breaks `NoUndeliveredBehindCursor` and deadlock freedom, and breaks `BodyStoredBeforeCursorPasses`. |
+| `CatchUpFrontierDirectClaim.cfg` | Counterexample. The direct claim used without a V2 owner breaks `BodyStoredBeforeCursorPasses` and deadlock freedom. |
+| `CatchUpFrontierStoredClaim.cfg` | Exit 0, 3,342 distinct states. Keeping a claim open until its input settles, and recording it only after its body is stored, satisfies every rule. This is a candidate rule, not current code. |
 
 1. **Before, retain.** A waiting original becomes `unsent`. The production start-failure path saves the original and a false retry-required notice (`start_failure.rs:100–153`).
 2. **Before, acknowledge.** The outbox enqueue succeeds. The actor sets the flag (`notice.rs:90–110`, `start_failure.rs:175–189`), so `retained.rs:307–317` now says the owner owes no send. TLC reaches `toldUnsent` and fails the safety rule.
@@ -62,7 +65,17 @@ The inventory uses `git grep` on `retained_inputs`, `RetainedInput`, `notice.enq
 4. **Filter only, scan.** The same told-unsent original has no terminal identity by `retained.rs:287–300` and `origin.rs:61–72`. Omitting it from both arms loses membership. `classification.rs:154–160` reaches Recover within the window. TLC records input 1 in the reinjection set on the first scan.
 5. **Fixed, scan.** The told record is still a known ID and has `V2Delivered`. `frontier_evidence.rs:49–55` passes it. Owed source copies still win in the disk reader and pre-existing mailbox arms still win at merge.
 
-The WSL host has Java and `tla2tools-1.7.4.jar`. The `~/.claude/skills/statechart/scripts/statechart` launcher is absent. Raw Java TLC returned 12 for invariant counterexamples and 13 for the isolated liveness counterexample. The before/fixed lane check maps a verified counterexample to status 1. The repository `scripts/ci/statecharts_tlc.py` checked all five configs with their expected verdicts in 11.8 seconds. The Mermaid chart shows the complete one-ID projection from TLC's DOT graph (15 distinct states), with labels from the view and stuttering edges omitted.
+The WSL host has Java and `tla2tools-1.7.4.jar`. The `~/.claude/skills/statechart/scripts/statechart` launcher is absent. Raw Java TLC returned 12 for invariant counterexamples and 13 for the isolated liveness counterexample. The before/fixed lane check maps a verified counterexample to status 1. The repository `scripts/ci/statecharts_tlc.py` checked the original five configs with their expected verdicts in 11.8 seconds; all seven configs match their expected verdicts. The Mermaid chart shows the complete one-ID projection from TLC's DOT graph (15 distinct states), with labels from the view and stuttering edges omitted.
+
+## Direct claim: the body is not stored when the cursor passes
+
+`Claim = "direct"` models a channel no V2 owner holds, which is the non-TUI path agy uses (`src/services/discord/queue_io/input_owner/ingress.rs:473-485`).
+
+1. **ClaimLive.** The mailbox stamps the input as the active turn in memory (`src/services/turn_orchestrator.rs:1597`). The claim then records only the message ID (`src/services/discord/queue_io/turn_admission.rs:105-113`).
+2. **Scan.** The `ActiveTurn` or `Dispatched` arm passes (`src/services/discord/catch_up/frontier_evidence.rs`, `of_arm`), so the cursor moves past the input. TLC reaches the violation here, in three states.
+3. **Crash.** agy prepares its recorded handoff only later (`src/services/discord/router/message_handler/intake_turn.rs:970`). A process that ends first leaves no body on disk and a cursor past the input.
+
+The unanswered scan does not recover this input either: it skips IDs at or before the scan cursor and treats a dispatched ID as known. The two scans stay separate because the rule that would justify one scan does not hold on every channel.
 
 ## Design boundary
 
@@ -74,10 +87,10 @@ The snapshot proof considers one effective V2 arm per source ID. A simultaneousl
 
 | Action | Entry point and observation |
 |---|---|
-| Step (checkpoint) | `src/services/discord/catch_up/phase1_sweep.rs:185` (`scan_channel`) supplies ascending messages and retains the first open ID. |
-| Handoff | `src/services/discord/catch_up.rs:879-888` (`run_catch_up_sweep_after_registration`) passes the channel barrier, not a stale ownership snapshot. `src/services/discord/catch_up/recovery.rs:213-233` (`recover_messages`) reads the new queue, claims and injection evidence for each phase. |
-| Step (unanswered) | `src/services/discord/catch_up/phase2_sweep.rs:153` (`scan_channel`) supplies the unanswered slice in reverse iterator order. `src/services/discord/catch_up/recovery.rs:404` (`ConsumedCommands::evidence`) settles the matching own reply before the shared enqueue at `src/services/discord/catch_up/recovery.rs:479`. |
-| Finish | `src/services/discord/catch_up/phase2.rs:232` (`Phase2Frontier::durable`) bounds the persisted checkpoint; membership is not dispatch. |
+| Step (checkpoint) | `src/services/discord/catch_up/phase1_sweep.rs:177` (`scan_channel`) supplies ascending messages and retains the first open ID. |
+| Handoff | `src/services/discord/catch_up.rs:876-887` (`run_catch_up_sweep_after_registration`) passes the channel barrier, not a stale ownership snapshot. `src/services/discord/catch_up/recovery.rs:189-201` (`recover_messages`) reads the new queue, claims and injection evidence for each phase. |
+| Step (unanswered) | `src/services/discord/catch_up/phase2_sweep.rs:154` (`scan_channel`) supplies the unanswered slice in reverse iterator order. `src/services/discord/catch_up/recovery.rs:357` (`ConsumedCommands::evidence`) settles the matching own reply before the shared enqueue at `src/services/discord/catch_up/recovery.rs:416`. |
+| Finish | `src/services/discord/catch_up/phase2_sweep.rs:175` (`SettledFrontier::newest`) bounds the persisted checkpoint; membership is not dispatch. |
 
 Before, the second scan used only a recorded command ID: with a matching own reply, no record and fresh injection evidence, the command occupied the single slot instead of the fresh input. Fixed distinguishes that reply from a foreign or unrelated one. The model covers custody, reply matching, one recoverable slot and the open barrier; it does not simulate a Discord turn or replace the Rust integration test.
 
