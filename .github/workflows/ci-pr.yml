@@ -374,7 +374,6 @@ jobs:
               - 'src/services/discord/mod.rs'
               - 'src/services/discord/model_catalog/**'
               - 'src/services/discord/model_picker_interaction.rs'
-              - 'src/services/discord/monitoring_status_inline_tests.rs'
               - 'src/services/discord/outbound/**'
               - 'src/services/discord/pg_wakeup.rs'
               - 'src/services/discord/previous_provider_session.rs'

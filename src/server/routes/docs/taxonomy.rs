@@ -26,8 +26,8 @@ pub(super) fn canonical_category(category: &str) -> &'static str {
         "dispatches" | "dispatched-sessions" | "internal" | "sessions" => "dispatches",
         "campaigns" | "projects" | "queue" => "queue",
         "routines" => "routines",
-        "analytics" | "auth" | "cluster" | "docs" | "health" | "monitoring" | "stats"
-        | "provider-cli" | "claude-accounts" => "ops",
+        "analytics" | "auth" | "cluster" | "docs" | "health" | "stats" | "provider-cli"
+        | "claude-accounts" => "ops",
         "discord" | "github" | "personal" => "integrations",
         "memory" | "onboarding" | "settings" | "skills" => "admin",
         _ => "ops",
@@ -70,8 +70,8 @@ pub(crate) fn category_to_group(category: &str) -> &'static str {
         // config — settings, onboarding, knowledge, source-of-truth, skills, memory
         "settings" | "onboarding" | "skills" | "memory" => "config",
         // observability — analytics, metrics, events, slo, diagnostics,
-        // monitoring, stats, health, auth
-        "analytics" | "cluster" | "monitoring" | "stats" | "health" | "auth" => "observability",
+        // stats, health, auth
+        "analytics" | "cluster" | "stats" | "health" | "auth" => "observability",
         // internal — debug, testing, internal endpoints, docs discovery
         "internal" | "docs" => "internal",
         _ => "internal",
@@ -167,7 +167,6 @@ pub(crate) fn category_description(category: &str) -> &'static str {
         "memory" => {
             "Memory fragment CRUD (recall/remember) with auto-selected memento-or-local backend."
         }
-        "monitoring" => "Channel monitoring status entries and rendered status updates.",
         "onboarding" => "Initial setup, provider validation, and prompt generation.",
         "provider-cli" => "Public provider catalog.",
         "claude-accounts" => {

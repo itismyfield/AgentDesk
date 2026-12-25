@@ -754,7 +754,7 @@ const ENOSPC: i32 = 28;
 /// `runtime_store::atomic_write` is called from many sites that just want a
 /// `Result<(), String>` so we keep the existing error shape, but we also
 /// stamp `disk_monitor::record_enospc_now` whenever the underlying error is
-/// "no space left on device". The monitoring tick then shows a banner even
+/// "no space left on device". The disk monitor tick then logs a warning even
 /// though the per-call site stays oblivious (#1203 follow-up).
 fn classify_io_error(prefix: &str, error: std::io::Error) -> String {
     if error.raw_os_error() == Some(ENOSPC) {

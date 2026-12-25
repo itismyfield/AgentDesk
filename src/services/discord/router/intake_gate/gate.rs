@@ -3,22 +3,16 @@
 //! ## What the #5034 gate does not guarantee
 //!
 //! The dual review of #5034 (PR #5136, merge commit
-//! `5c4a6cd04c25cc8c6524c54d7e929d6aebf07367`) declared four areas that the
+//! `5c4a6cd04c25cc8c6524c54d7e929d6aebf07367`) declared areas that the
 //! operational-alert / attachment-provenance work deliberately left out of
 //! scope. Issue #5137 moved that declaration out of the review report and into
 //! the repository; this comment is the canonical copy. Line numbers are as of
 //! this commit.
 //!
-//! 1. The announce HTTP fallback is a different producer. When notify
-//!    resolution fails, `monitoring_status::resolve_status_http`
-//!    (`src/services/discord/monitoring_status.rs:241`, announce fallback at
-//!    `:249`) hands the announce bot's HTTP client to
-//!    `MonitoringOutboundClient::post_message` (`:36`), which posts the panel
-//!    with no provenance marker. Marker-based rejection is inert for that path.
-//! 2. There is no retroactive cleanup. Announce alerts posted or queued before
+//! 1. There is no retroactive cleanup. Announce alerts posted or queued before
 //!    this gate shipped are not revisited; only text presented at intake is
 //!    inspected.
-//! 3. The direct watchdog pre-alert length path is uninstrumented. A long
+//! 2. The direct watchdog pre-alert length path is uninstrumented. A long
 //!    persisted field plus the marker can exceed Discord's limit: the literal
 //!    `[origin=operational_alert]` is 26 UTF-8 bytes encoded as eight
 //!    zero-width scalars per byte, i.e. 208 characters
@@ -27,7 +21,7 @@
 //!    (`src/services/discord/formatting/delivery.rs:314`, note at `:349`) has
 //!    no second inline fallback, so a length rejection propagates unchanged.
 //!    No bounded fixture measures that path.
-//! 4. The marker is not an authentication boundary. It is plain message text
+//! 3. The marker is not an authentication boundary. It is plain message text
 //!    prepended by `domain::outbound::alert_origin::prepend_operational_alert_origin`
 //!    (`src/domain/outbound/alert_origin.rs:28`), not signed metadata, so
 //!    any sender who can author in the channel can forge or omit it.
