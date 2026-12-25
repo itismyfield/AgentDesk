@@ -189,6 +189,10 @@ pub(super) async fn open(
 }
 
 impl Open {
+    pub fn workspace(&self) -> Option<&WorkspaceConfig> {
+        self.workspace.as_ref()
+    }
+
     pub fn view(mut self) -> ItemView {
         self.item.eval = None;
         ItemView {
@@ -787,11 +791,12 @@ struct Mate {
     id: Uuid,
     item_uid: Uuid,
     project_id: String,
+    evaluation: bool,
 }
 
 async fn mates(conn: &mut PgConnection, lead: Uuid, most: u32) -> Result<Vec<Mate>> {
     let mates = sqlx::query_as(concat!(
-        "SELECT r.id, r.item_uid, i.project_id
+        "SELECT r.id, r.item_uid, i.project_id, i.eval IS NOT NULL AS evaluation
          FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
          JOIN projects p ON p.id = i.project_id
          JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
@@ -827,6 +832,52 @@ pub async fn free(by: impl PgExecutor<'_>, seats: &Seats, run: &Run) -> Result<b
     Ok(limit.is_none_or(|limit| held < i64::from(*limit)))
 }
 
+async fn limit_new_items(
+    conn: &mut PgConnection,
+    caps: &BTreeMap<String, usize>,
+    mates: &[Mate],
+    runs: &mut Vec<Run>,
+) -> Result<()> {
+    if !runs.iter().any(|run| run.state == State::Reserved) {
+        return Ok(());
+    }
+    let projects: Vec<_> = caps.keys().cloned().collect();
+    let rows: Vec<(String, Json<Run>)> = sqlx::query_as(
+        "SELECT i.project_id, to_jsonb(r) || jsonb_build_object('input_digest', encode(r.input_digest, 'hex'))
+         FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
+         WHERE i.project_id=ANY($1) AND i.eval IS NULL AND r.state NOT IN ('reserved','settled')",
+    )
+    .bind(projects).fetch_all(conn).await?;
+    let mut occupied: HashMap<String, BTreeSet<Uuid>> = HashMap::new();
+    for (project, Json(run)) in rows {
+        if run.occupies_item_seat() {
+            occupied.entry(project).or_default().insert(run.item_uid);
+        }
+    }
+    runs.sort_by_key(|run| mates.iter().position(|mate| mate.id == run.id));
+    runs.retain(|run| {
+        if run.state != State::Reserved {
+            return true;
+        }
+        let Some(mate) = mates.iter().find(|mate| mate.id == run.id) else {
+            return false;
+        };
+        if mate.evaluation {
+            return true;
+        }
+        let Some(cap) = caps.get(&mate.project_id) else {
+            return false;
+        };
+        let active = occupied.entry(mate.project_id.clone()).or_default();
+        if active.len() >= *cap && !active.contains(&run.item_uid) {
+            return false;
+        }
+        active.insert(run.item_uid);
+        true
+    });
+    Ok(())
+}
+
 pub async fn consume(
     pool: &PgPool,
     workspaces: &Workspaces,
@@ -857,16 +908,28 @@ pub async fn consume(
     let mut projects: Vec<_> = mates.iter().map(|mate| &mate.project_id).collect();
     projects.sort();
     projects.dedup();
+    let mut caps = BTreeMap::new();
     for project in projects {
-        share(&mut tx, project).await?;
+        let held = lock(&mut tx, project).await?;
+        caps.insert(held.id, held.max_active_items.max(0) as usize);
     }
     let mut items: Vec<_> = mates.iter().map(|mate| mate.item_uid).collect();
     items.sort();
     items.dedup();
-    sqlx::query("SELECT 1 FROM project_items WHERE uid = ANY($1) ORDER BY uid FOR UPDATE")
-        .bind(items)
-        .execute(&mut *tx)
-        .await?;
+    let locked: Vec<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT uid, project_id, eval IS NOT NULL FROM project_items
+         WHERE uid=ANY($1) ORDER BY uid FOR UPDATE",
+    )
+    .bind(&items)
+    .fetch_all(&mut *tx)
+    .await?;
+    if mates.iter().any(|mate| {
+        !locked.iter().any(|(uid, project, eval)| {
+            *uid == mate.item_uid && project == &mate.project_id && *eval == mate.evaluation
+        })
+    }) {
+        return Err(conflict("run_moved", "일감의 소속이 바뀌었습니다."));
+    }
     if let Some(resource) = &lead.resource {
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext('project_resource:' || $1))")
             .bind(resource)
@@ -887,6 +950,10 @@ pub async fn consume(
     let Some(lead) = runs.iter().find(|run| run.id == id).cloned() else {
         return Err(conflict("run_not_ready", "이미 맡았거나 멈춘 실행입니다."));
     };
+    limit_new_items(&mut tx, &caps, &mates, &mut runs).await?;
+    if !runs.iter().any(|run| run.id == id) {
+        return Ok(Vec::new());
+    }
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut *tx)
         .await?;
