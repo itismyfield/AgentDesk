@@ -122,4 +122,29 @@ AskAtMostOnce == lane.asks <= 1
 NoLaunchAfterCancel == lane.cancel => lane.phase \in {"Stopping", "Unknown", "Cancelled"}
 CancelNeedsProof == lane.phase = "Cancelled" => lane.cancelProof /\ lane.live = 0
 TerminalReleasesSeat == lane.phase \in Terminal => ~lane.seat /\ lane.live = 0
+PauseItems == {1, 2}
+PauseInit == lane = [paused |-> TRUE, reserved |-> {}, accepted |-> {}]
+PauseResting == IF lane.paused THEN lane.reserved \cap {1} ELSE {}
+PausePlanned == lane.accepted \cup (lane.reserved \ PauseResting)
+
+PauseReserve(i) ==
+    /\ i \notin lane.accepted \cup lane.reserved
+    /\ Cardinality(PausePlanned) < 1
+    /\ lane' = [lane EXCEPT !.reserved = @ \cup {i}]
+
+PauseAccept(i) ==
+    /\ i \in lane.reserved
+    /\ ~(lane.paused /\ i = 1)
+    /\ (Mutation = "pause-overbook" \/ Cardinality(lane.accepted) < 1)
+    /\ lane' = [lane EXCEPT !.reserved = @ \ {i}, !.accepted = @ \cup {i}]
+
+PauseFinish(i) ==
+    /\ i \in lane.accepted
+    /\ lane' = [lane EXCEPT !.accepted = @ \ {i}]
+
+PauseToggle ==
+    lane' = [lane EXCEPT !.paused = ~@]
+
+PauseNext == PauseToggle \/ (\E i \in PauseItems : PauseReserve(i) \/ PauseAccept(i) \/ PauseFinish(i))
+PauseCapacity == Cardinality(lane.accepted) <= 1
 =======================================================================

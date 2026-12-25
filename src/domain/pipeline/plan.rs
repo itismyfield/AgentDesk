@@ -328,9 +328,17 @@ impl Case {
         if let Some(stage) = left.filter(|_| quiet) {
             plan.wait((&stage.id, ""), "stuck", None);
         }
-        let idle = |run: &&Run| run.state == State::Reserved && run.evidence["idle"] == true;
-        for run in self.runs.iter().filter(idle) {
-            plan.wait((&run.stage_id, &run.instance_key), "no_node", None);
+        for run in self.runs.iter().filter(|run| run.state == State::Reserved) {
+            let reason = if run.evidence["paused_build"] == true {
+                Some("paused_build_nodes")
+            } else if run.evidence["idle"] == true {
+                Some("no_node")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                plan.wait((&run.stage_id, &run.instance_key), reason, None);
+            }
         }
     }
 

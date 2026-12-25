@@ -184,7 +184,10 @@ impl Engine {
         if run.state == State::Reserved {
             let (workspaces, seats) = (&config.workspaces, &config.projects.resources);
             let taken = runs::consume(&self.pool, workspaces, seats, run.id, THREADS).await?;
-            run = taken.into_iter().next().unwrap_or(run);
+            let Some(taken) = taken.into_iter().next() else {
+                return Ok(());
+            };
+            run = taken;
         }
         let mine = |old: &&Run| {
             let watched = (old.kind == Kind::Triage) == (run.kind == Kind::Triage);

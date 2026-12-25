@@ -20,18 +20,33 @@ impl Engine {
         run: &Run,
         offline: &BTreeSet<String>,
         full: bool,
+        resting: bool,
     ) -> Result<bool> {
         let now = open.case.now;
         if !threaded(run) && self.retag(config, run).await? {
             return Ok(true);
         }
-        let waited = now > run.reserved_at + Duration::minutes(IDLE_MINUTES);
         if run.state == State::Reserved {
-            let free = runs::free(&self.pool, &config.projects.resources, run).await?;
-            let idle = waited && free && !(full && threaded(run));
-            if idle != (run.evidence["idle"] == true) {
-                mark(&self.pool, config, run, |run, _| {
-                    run.evidence["idle"] = json!(idle)
+            let was_resting = run.evidence["paused_build"] == true;
+            let since = run.evidence["unpaused_at"]
+                .as_str()
+                .and_then(|at| at.parse().ok())
+                .unwrap_or(run.reserved_at);
+            let waited = !was_resting && now > since + Duration::minutes(IDLE_MINUTES);
+            let idle = !resting
+                && waited
+                && !(full && threaded(run))
+                && runs::free(&self.pool, &config.projects.resources, run).await?;
+            if idle != (run.evidence["idle"] == true) || resting != was_resting {
+                mark(&self.pool, config, run, |run, now| {
+                    if run.state != State::Reserved {
+                        return;
+                    }
+                    run.evidence["idle"] = json!(idle);
+                    run.evidence["paused_build"] = json!(resting);
+                    if was_resting && !resting {
+                        run.evidence["unpaused_at"] = json!(now);
+                    }
                 })
                 .await?;
             }
