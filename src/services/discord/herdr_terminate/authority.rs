@@ -52,7 +52,8 @@ fn local_owner(
         || owner.owner_node != node
         || owner.runtime_root != root.display().to_string()
         || record.location.as_ref().is_none_or(|at| {
-            at.execution_node != node || !at.is_at(&endpoint) || at.pane_id.is_empty()
+            let elsewhere = record.state != HostedState::Retired && !at.is_at(&endpoint);
+            at.execution_node != node || elsewhere || at.pane_id.is_empty()
         })
     {
         return Err("local owner or endpoint differs".into());
