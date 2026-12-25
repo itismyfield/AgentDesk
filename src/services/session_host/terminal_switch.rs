@@ -94,6 +94,7 @@ pub struct Outcome {
     channel: u64,
     host: HostKind,
     begun: AtomicBool,
+    pub waiting: AtomicBool,
 }
 
 pub struct Moving(Switch, Option<EffortResume>);
@@ -158,6 +159,7 @@ impl Switch {
                 channel,
                 host,
                 begun: AtomicBool::default(),
+                waiting: AtomicBool::default(),
             }),
             pool: pool.clone(),
             told: looked.await.map_err(|error| error.to_string())??,
@@ -179,12 +181,12 @@ impl Switch {
 }
 
 impl Outcome {
-    pub async fn response(&self, waiting: bool) -> Option<String> {
+    pub async fn response(&self) -> Option<String> {
         if !self.begun.load(Ordering::Acquire) {
             return None;
         }
         let engine = self.host.label();
-        if !waiting && switching(self.channel) == Some(self.host) {
+        if !self.waiting.load(Ordering::Acquire) && switching(self.channel) == Some(self.host) {
             return Some(format!("다음 입력부터 {engine}에서 이어 가요."));
         }
         let until = Instant::now() + SETTLE_WAIT;

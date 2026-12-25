@@ -33,10 +33,11 @@ async fn moved(rig: &Rig, engine: &str) -> Arc<Outcome> {
 }
 
 fn told(switch: Arc<Outcome>) -> Option<String> {
+    switch.waiting.store(true, Ordering::Release);
     block_in_place(|| {
         let mut runtime = tokio::runtime::Builder::new_current_thread();
         let runtime = runtime.enable_time().start_paused(true).build().unwrap();
-        runtime.block_on(switch.response(true))
+        runtime.block_on(switch.response())
     })
 }
 

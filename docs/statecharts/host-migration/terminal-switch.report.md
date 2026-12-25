@@ -47,10 +47,10 @@ their own tests: `a_restart_while_the_new_core_creates_goes_on_there_and_leaves_
 | Command, KeepOld, EndOld, RetireOld | `src/services/discord/commands/restart/herdr.rs` (the flow `/restart` runs under the channel's gate) after `Switch::admit` in `src/services/session_host/terminal_switch.rs` |
 | BeginMove | `Moving::settle` → `begin_switch` in `src/services/session_host/thread_host.rs`; no greeting is queued, the next input launches |
 | `noted` | `Switch::begin` → `begin_terminal_move` in `src/services/discord/runtime_store/channel_prefs.rs`, written before the old session is ended |
-| RequestClear | A clear waits on the channel lock held from `Switch::admit` through `Moving::settle`. A failed move releases the lock on the old host. |
+| RequestClear | A clear waits on the channel lock held from `Switch::admit` through `Moving::settle`, ahead of the command, which takes that lock again before it opens the gate. A failed move releases the lock on the old host. |
 | Clear | `clear_session_memory` in `control/native.rs` drops the conversation via `forget_conversation` while preserving the engine. Expiry also drops the conversation. |
 | Target | `chosen_host` in `src/services/session_host/thread_host.rs` |
-| Reserve, Create* | `Place::create` in `src/services/session_host/hosted_turn_launch.rs`; `retire_unsent` for a refused one |
+| Reserve, Create* | The gate opens in `restart/herdr.rs` only after a waiting clear is done, so the guard on `asked` holds; `Place::create` in `src/services/session_host/hosted_turn_launch.rs`; `retire_unsent` for a refused one |
 | Recover | `Place::earlier` → `end_unrecorded`; `Place::running` refuses a launch another host made |
 | FirstInput, FirstInputLost | `first_prompt` in `hosted_turn_launch.rs` over `FirstInput` in `src/services/session_host/event_stream.rs` |
 | Settle, Drop | `Place::settle` |

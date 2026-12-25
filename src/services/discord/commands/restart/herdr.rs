@@ -1,5 +1,6 @@
 //! The restart command consumes the existing exact termination and preserves waiting input.
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use futures::{FutureExt, future::BoxFuture};
 use poise::serenity_prelude::ChannelId;
@@ -26,9 +27,11 @@ use crate::services::discord::queue_io::input_owner::restart_gate::{self, Gate};
 use crate::services::discord::queue_io::input_owner::restart_seed::{
     self as seed, Admitted, Seed, SeedStatus,
 };
+use crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs;
 use crate::services::herdr_launch::clear_epoch::{self, Epoch};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::terminal_switch::Switch;
+use crate::services::session_host::thread_host::order;
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
 const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.\n인사말 turn은 시작하지 못했습니다.";
@@ -63,6 +66,7 @@ where
     let gate = match Gate::begin(&shared, channel) {
         Ok(gate) => gate,
         Err(_) => {
+            drop(switch);
             let held = restart_gate::held(&shared, channel);
             let waited = restart_gate::wait_completed(&operation).await;
             return say(waited.unwrap_or_else(|| busy(held))).await;
@@ -103,6 +107,7 @@ where
     let host = at.map(|at| at.host.clone()).unwrap_or_default();
     let (answer, answered) = tokio::sync::oneshot::channel::<()>();
     let (result, finished) = tokio::sync::oneshot::channel();
+    let outcome = switch.as_ref().map(|switch| switch.outcome.clone());
     tokio::spawn(async move {
         let request = Request {
             shared,
@@ -119,12 +124,18 @@ where
             .unwrap_or_else(|_| (FAILED.into(), None));
         // The detached worker remembers the result before delivery can resume.
         restart_gate::remember(&operation, response.clone());
-        let outcome = if failed.is_some() {
+        let ended = if failed.is_some() {
             "failed"
         } else {
             "answered"
         };
-        report(&provider, channel, (command, &requester, &host), outcome);
+        report(&provider, channel, (command, &requester, &host), ended);
+        if let Some(outcome) = outcome {
+            let _cleared = order(channel.get()).await;
+            let inputs = list_waiting_inputs(&mailbox).await;
+            let waiting = inputs.is_ok_and(|inputs| inputs.iter().any(|it| !it.retained()));
+            outcome.waiting.store(waiting, Ordering::Release);
+        }
         let _ = result.send(response);
         // A failed restart answers first and withdraws its greeting after: a crash in between
         // leaves the greeting to its permit's refusal, never to a silent end.

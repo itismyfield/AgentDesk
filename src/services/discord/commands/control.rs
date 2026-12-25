@@ -277,12 +277,12 @@ async fn clear_channel_session_state_with_audit(
     mut audit: Option<&mut clear_audit::ClearAudit<'_>>,
 ) -> anyhow::Result<ClearReport> {
     #[cfg(unix)]
+    let _order = crate::services::session_host::thread_host::order(channel_id.get()).await;
+    #[cfg(unix)]
     if let Some(refusal) = super::super::external_adopt::external_refusal(shared, channel_id).await
     {
         anyhow::bail!(refusal);
     }
-    #[cfg(unix)]
-    let _order = crate::services::session_host::thread_host::order(channel_id.get()).await;
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
     #[cfg(unix)]
     if let Some(result) = native::settlement::route_clear(

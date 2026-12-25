@@ -4,8 +4,6 @@ use std::sync::Arc;
 use poise::serenity_prelude as serenity;
 
 use crate::services::discord::admin_host_guard::ManagedReset;
-#[cfg(unix)]
-use crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::host_decision::{HostDecision, host_decision};
 #[cfg(unix)]
@@ -458,9 +456,7 @@ where
         &say,
     )
     .await?;
-    let inputs = list_waiting_inputs(&shared.mailbox(channel_id)).await;
-    let waiting = inputs.is_ok_and(|inputs| inputs.iter().any(|input| !input.retained()));
-    match outcome.response(waiting).await {
+    match outcome.response().await {
         Some(response) => say(response).await,
         None => Ok(()),
     }
