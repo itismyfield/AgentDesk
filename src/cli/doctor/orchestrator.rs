@@ -892,6 +892,35 @@ mod profile_filter_tests {
 
     #[cfg(unix)]
     #[test]
+    fn doctor_fails_only_for_the_missing_local_engine() {
+        use super::CheckStatus::{Fail, Pass};
+        use crate::config::session_hosts::CoreConfig;
+
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let mut cfg = crate::config::Config::default();
+        let hosts = &mut cfg.session_hosts;
+        for (section, node) in [(&mut hosts.herdr_core, "one"), (&mut hosts.rex, "two")] {
+            section.endpoints.insert(
+                node.into(),
+                CoreConfig {
+                    execution_node: node.into(),
+                    socket_path: root.path().join(node),
+                },
+            );
+        }
+        hosts.herdr_core.default_endpoint = Some("one".into());
+        for (node, hc, rex) in [("one", Fail, Pass), ("two", Pass, Fail)] {
+            cfg.cluster.instance_id = Some(node.into());
+            let checks = super::core_engine_checks(&cfg);
+            for (engine, expected) in [("hc", hc), ("rex", rex)] {
+                let check = checks.iter().find(|check| check.id == engine).unwrap();
+                assert_eq!(check.status, expected, "{engine} on {node}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn doctor_asks_the_server_that_sessions_use() {
         use crate::config::session_hosts::CoreConfig;
         use crate::services::session_host::registry::use_core_binary_for_test;
