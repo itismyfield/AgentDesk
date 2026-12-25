@@ -329,10 +329,13 @@ async fn assert_retired_child_holds(id: u64, named: bool) {
             alive: Arc::new(true.into()),
         },
     );
-    check("process").await;
-    assert!(remove_process_session(&name).is_some());
     let saved = reading().await;
-    assert_eq!(saved.observed.activity, Activity::Idle);
+    assert!(remove_process_session(&name).is_some());
+    assert_eq!(
+        saved.observed.activity,
+        Activity::Idle,
+        "a test double alone held the ended child"
+    );
     drop(relation);
     let unresolved = force_relation_for_test(id, Relation::Unresolved);
     assert_eq!(saved.publish_if_current(|| ()).await, None);

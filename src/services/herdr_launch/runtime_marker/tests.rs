@@ -59,7 +59,16 @@ async fn i8069_retired_cleans_only_runtime_hint_and_both_locations() {
         tc::TMUX_RUNTIME_KIND_TEMP_EXT,
     ));
     std::fs::write(&legacy, "codex_tui\n").unwrap();
-    clear_retired(&rig.retired()).await.unwrap();
+    crate::services::session_backend::insert_process_session(
+        &rig.owner.logical_key,
+        crate::services::session_backend::SessionHandle::TestProcess {
+            pid: 42,
+            alive: std::sync::Arc::new(true.into()),
+        },
+    );
+    let cleared = clear_retired(&rig.retired()).await;
+    crate::services::session_backend::remove_process_session(&rig.owner.logical_key);
+    cleared.unwrap();
     assert!(!rig.path(tc::TMUX_RUNTIME_KIND_TEMP_EXT).exists());
     assert!(
         !legacy.exists(),

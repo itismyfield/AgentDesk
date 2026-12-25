@@ -582,8 +582,8 @@ async fn restarted_channel_with_only_an_old_hosted_candidate_trace_reads_no_sess
         let running = tick(&rig).await;
         assert!(remove_process_session(&old).is_some());
         assert_eq!(
-            running.reason, "session_identity_unresolved",
-            "named={named} host={host}"
+            running.reason, "no_session",
+            "a test double alone held the channel: named={named} host={host}"
         );
         seed_row(&rig, &old, Case::Pending).await;
         assert_eq!(
