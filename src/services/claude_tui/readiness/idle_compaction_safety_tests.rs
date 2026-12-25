@@ -60,3 +60,111 @@ fn manual_compact_cannot_supply_a_missing_turn_end_or_consume_a_pending_input() 
         assert!(!r.ready(), "pending {pending}");
     }
 }
+
+#[test]
+fn a_local_command_keeps_the_turn_state_it_found_and_a_prompt_command_opens_a_turn() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let user = |meta: bool, content: &str| json!({"type":"user","isMeta":meta,"promptId":"command","message":{"role":"user","content":content}});
+    let caveat = user(
+        true,
+        "<local-command-caveat>Run directly.</local-command-caveat>",
+    );
+    let command = user(false, "<command-name>/effort</command-name>");
+    let output = user(false, "<local-command-stdout>Set</local-command-stdout>");
+    let prompt = user(true, "Work through the skill.");
+    let tool = json!({"type":"assistant","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"tool","name":"Bash","input":{}}]}});
+    for (open, rows, ready) in [
+        (None, vec![&caveat, &command, &output], true),
+        (None, vec![&caveat, &command], false),
+        (None, vec![&caveat, &command, &prompt], false),
+        (None, vec![&caveat, &command, &output, &prompt], false),
+        (Some(tool), vec![&caveat, &command, &output], false),
+    ] {
+        let r = Rig::new();
+        match open {
+            Some(tool) => r.append(tool),
+            None => {
+                r.assistant("done");
+                r.terminal();
+            }
+        }
+        rows.iter().for_each(|row| r.append((*row).clone()));
+        assert_eq!(r.ready(), ready, "{rows:?}");
+    }
+}
+
+fn setting_command(name: &str) -> [Value; 3] {
+    [
+        (
+            true,
+            "<local-command-caveat>Run directly.</local-command-caveat>".to_owned(),
+        ),
+        (false, format!("<command-name>/{name}</command-name>")),
+        (
+            false,
+            "<local-command-stdout>Set</local-command-stdout>".to_owned(),
+        ),
+    ]
+    .map(|(meta, content)| {
+        json!({"type":"user","isMeta":meta,"promptId":name,
+            "message":{"role":"user","content":content}})
+    })
+}
+
+#[test]
+fn a_session_without_a_turn_takes_the_next_setting_command() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let marks =
+        |kinds: &[&str]| -> Vec<Value> { kinds.iter().map(|kind| json!({"type":kind})).collect() };
+    let mut clear = setting_command("clear");
+    clear[2] = json!({"type":"system","subtype":"local_command",
+        "content":"<local-command-stdout></local-command-stdout>"});
+    let route = "api-request-route";
+    let snapshot = "file-history-snapshot";
+    let readings = [
+        ("startup", vec![]),
+        (
+            "startup",
+            marks(&["mode", "permission-mode", route, snapshot]),
+        ),
+        (
+            "clear",
+            [
+                marks(&["mode", route, snapshot]),
+                clear.to_vec(),
+                marks(&[snapshot]),
+            ]
+            .concat(),
+        ),
+    ]
+    .map(|(start, before)| {
+        let r = Rig::new();
+        r.hook(start);
+        [before, setting_command("effort").to_vec()]
+            .concat()
+            .into_iter()
+            .for_each(|row| r.append(row));
+        (r.ready(), observe_claude_jsonl_turn_state(&r.path))
+    });
+    assert_eq!(readings, [(true, TuiTurnState::Idle); 3]);
+}
+
+#[test]
+fn a_finished_setting_command_keeps_the_turn_before_it_under_a_permission_marker() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let tool = json!({"type":"assistant","message":{"stop_reason":"tool_use",
+        "content":[{"type":"tool_use","id":"tool","name":"Bash","input":{}}]}});
+    let ended = json!({"type":"system","subtype":"turn_duration","durationMs":1200});
+    let readings = [vec![end_turn(), ended], vec![tool]].map(|turn| {
+        let r = Rig::new();
+        turn.into_iter()
+            .chain(setting_command("effort"))
+            .chain([json!({"type":"permission-mode"})])
+            .for_each(|row| r.append(row));
+        (r.ready(), observe_claude_jsonl_turn_state(&r.path))
+    });
+    assert_eq!(
+        readings,
+        [(true, TuiTurnState::Idle), (false, TuiTurnState::Streaming)]
+    );
+}

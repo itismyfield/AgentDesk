@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use crate::services::session_host::SessionPresence;
 
@@ -182,7 +182,6 @@ pub struct SettingRequest<'a> {
     pub setting: LiveSetting,
     pub logical_key: &'a str,
     pub provider_session: &'a str,
-    pub asked_at: SystemTime,
     pub current: &'a dyn Fn() -> Result<(), String>,
     pub timeout: Duration,
 }
