@@ -832,7 +832,7 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
     let mut boot_scans = boot_scan::BootScans::default();
     let sweep_started = Instant::now();
     let (mut dirty, mut pending) = prioritize_candidates(&context.deps, candidates, &active).await;
-    let mut deferred = VecDeque::new();
+    let mut deferred = VecDeque::<(CatchUpChannelCandidate, _, _, _)>::new();
     while !pending.is_empty() || !deferred.is_empty() {
         let paced = boot.is_some() && should_pace_before_scan(scanned);
         if paced {
