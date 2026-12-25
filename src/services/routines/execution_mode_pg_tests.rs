@@ -1096,7 +1096,12 @@ async fn routine_thread_uses_saved_non_primary_provider_channel() {
                 .await
                 .unwrap();
         assert_eq!(saved, choice);
-        let claimed = store.claim_run_now(&row.id).await.unwrap().unwrap();
+        let placement = store.run_placement(&row.id, None).await.unwrap().unwrap();
+        let claimed = store
+            .claim_placed_run_now(&row.id, &placement, Some(Default::default()))
+            .await
+            .unwrap()
+            .unwrap();
         let run = claimed.run_id.clone();
         let mock = input_discord_at(parent, thread, None).await;
         let mut bot = InputBotHttp::new(mock.http.clone());
@@ -1132,6 +1137,16 @@ async fn routine_thread_uses_saved_non_primary_provider_channel() {
             );
             assert_eq!(posted_bodies(&mock, thread).len(), 1);
         }
+        let audit_channel: Option<String> =
+            sqlx::query_scalar("SELECT detail->>'channel_id' FROM audit_logs WHERE action='run_now' AND detail->>'run_id'=$1")
+                .bind(&run)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            audit_channel,
+            (expected != "codex").then(|| parent.to_string())
+        );
     }
     pool.close().await;
     db.drop().await;
