@@ -110,9 +110,6 @@ impl Owner {
             }
             _ => true,
         });
-        for input in &gone {
-            next.handoff_input_left(&sources::identity(&input.original));
-        }
         let kept = (next.retained_inputs.iter_mut())
             .filter(|entry| {
                 !entry.native_held()
