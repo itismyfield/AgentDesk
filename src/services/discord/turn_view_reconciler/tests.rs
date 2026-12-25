@@ -235,15 +235,91 @@ async fn native_direct_injection_stays_pending_until_join_and_never_shows_mailbo
     view.confirm_joined(&shared, channel.get(), message.get())
         .await;
     assert_eq!(visible(), only('➕'));
+    assert!(!persisted_exists(target));
     injected().await;
     assert_eq!(visible(), only('➕'));
     assert!(!view.ops().iter().any(|op| op.add && op.emoji == '📬'));
     assert!(
-        view.confirm_consumed(&shared, channel, message)
+        view.native_marker(&shared, channel, message, TurnViewState::Completed)
             .await
             .delivered()
     );
     assert_eq!(visible(), only('✅'));
+    assert!(!persisted_exists(target));
+}
+
+#[tokio::test]
+async fn native_return_requires_queue_custody_and_replaces_joined_even_after_restart() {
+    use crate::services::turn_orchestrator::queued_head::{
+        root_test_support::human, v2::actor::InputLocation,
+    };
+    let _root = scoped_runtime_root();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    for cold in [false, true] {
+        let target = target_with(
+            target().channel_id.get(),
+            target().message_id.get() + u64::from(cold),
+        );
+        let (channel, message) = (target.channel_id, target.message_id);
+        let first = TurnViewReconciler::default();
+        first
+            .confirm_joined(&shared, channel.get(), message.get())
+            .await;
+        assert!(!persisted_exists(target));
+        let reopened = TurnViewReconciler::default();
+        let view = if cold { &reopened } else { &first };
+        let mailbox = shared.mailbox(channel);
+        let persistence = shared.queue_persistence_context(&shared.provider);
+        mailbox
+            .v2_ensure_channel(&persistence, channel)
+            .await
+            .unwrap();
+        let before = view.ops().len();
+        view.native_marker(&shared, channel, message, TurnViewState::Queued)
+            .await;
+        assert_eq!(view.ops().len(), before);
+        let enqueued = mailbox
+            .enqueue(human(message.get(), 1, "returned"), persistence)
+            .await;
+        assert!(enqueued.enqueued && enqueued.persistence_error.is_none());
+        assert!(mailbox.v2_input_location(message.get()).await == Ok(InputLocation::Queued));
+        assert!(
+            view.native_marker(&shared, channel, message, TurnViewState::Queued)
+                .await
+                .delivered()
+        );
+        assert_eq!(persisted_applied(target), TurnViewState::Queued);
+        assert!(
+            view.ops()
+                .iter()
+                .any(|op| op.target == target && op.emoji == '➕' && !op.add)
+        );
+        let owner = TurnViewOwner::for_message(channel, message, shared.restart.current_generation);
+        let start = view
+            .note_turn_started_with_attempt(
+                &shared,
+                target,
+                owner,
+                TurnViewIdentity::IntakeShared,
+                "returned_start",
+            )
+            .await;
+        assert!(start.attempt().is_some());
+        assert_eq!(
+            snapshot_reactions(view, target),
+            vec![expected('⏳', target.kind.identity_label())]
+        );
+        assert!(
+            view.native_marker(&shared, channel, message, TurnViewState::Completed)
+                .await
+                .delivered()
+        );
+        assert_eq!(
+            snapshot_reactions(view, target),
+            vec![expected('✅', target.kind.identity_label())]
+        );
+        assert!(!persisted_exists(target));
+    }
 }
 
 #[tokio::test]
@@ -296,14 +372,24 @@ async fn native_clear_marks(shared: &SharedData) {
             .await;
     }
     assert!(
-        view.confirm_consumed(shared, completed.channel_id, completed.message_id)
-            .await
-            .delivered()
+        view.native_marker(
+            shared,
+            completed.channel_id,
+            completed.message_id,
+            TurnViewState::Completed
+        )
+        .await
+        .delivered()
     );
     assert!(
-        view.confirm_stopped(shared, stopped.channel_id, stopped.message_id)
-            .await
-            .delivered()
+        view.native_marker(
+            shared,
+            stopped.channel_id,
+            stopped.message_id,
+            TurnViewState::Stopped
+        )
+        .await
+        .delivered()
     );
     assert!(note(failed, TurnViewState::Pending, "fixture").await);
     assert!(note(failed, TurnViewState::Failed, "fixture").await);
@@ -330,6 +416,7 @@ async fn native_clear_marks(shared: &SharedData) {
             "{target:?}: {:?}",
             markers(target)
         );
+        assert!(!persisted_exists(target));
     }
     assert_eq!(markers(completed), vec!['✅']);
     assert_eq!(markers(stopped), vec!['🛑']);
@@ -585,10 +672,10 @@ async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original()
         assert_eq!(acknowledgements.len(), 1);
         assert!(acknowledgements[0].contains(&parent_line));
         let before = effects.load(Ordering::SeqCst);
-        assert!(!reconciler.confirm_consumed(&shared, thread, fallback_message).await.delivered());
+        assert!(!reconciler.native_marker(&shared, thread, fallback_message, TurnViewState::Completed).await.delivered());
         assert_eq!(effects.load(Ordering::SeqCst), before + 1, "native completion must stay on the thread");
 
-        assert!(reconciler.confirm_consumed(&shared, target.channel_id, target.message_id).await.delivered());
+        assert!(reconciler.native_marker(&shared, target.channel_id, target.message_id, TurnViewState::Completed).await.delivered());
         let after_done = effects.load(Ordering::SeqCst);
         reconciler.confirm_joined(&shared, target.channel_id.get(), target.message_id.get()).await;
         let _owned = crate::services::tui_o::cutover::test_override::force_channels(&[

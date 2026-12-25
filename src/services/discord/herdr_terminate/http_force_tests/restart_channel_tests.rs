@@ -1973,7 +1973,12 @@ use crate::services::turn_orchestrator::queued_head::v2::Fault;
 use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
 use crate::services::discord::turn_finalizer::active_supply;
 
-async fn steer_inputs(node: &Node, root: &std::path::Path, answered: &str) -> StoredRuntime {
+async fn steer_inputs(
+    node: &Node,
+    root: &std::path::Path,
+    answered: &str,
+    seed_markers: bool,
+) -> StoredRuntime {
     use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::steered_pair;
     node.shared
         .turn_view_reconciler
@@ -1982,6 +1987,19 @@ async fn steer_inputs(node: &Node, root: &std::path::Path, answered: &str) -> St
     stored.attach(&node.shared);
     let target = json!({"host":"herdr", "root":crate::config::runtime_root().unwrap(),
         "owner":node.key.rsplit_once(':').unwrap().1, "execution_nonce":herdr::EXECUTION});
+    if seed_markers {
+        assert!(
+            crate::services::discord::turn_view_reconciler::note_intake_turn_started_current(
+                &node.shared,
+                &Arc::new(serenity::Http::new("")),
+                channel(),
+                serenity::MessageId::new(CHANNEL + 3),
+                "restart_fixture",
+            )
+            .await
+        );
+        assert_eq!(applied_marker(CHANNEL + 3).as_deref(), Some("pending"));
+    }
     steered_pair(&node.shared, root, CHANNEL, target, answered).await;
     stored
 }
@@ -2079,6 +2097,11 @@ fn complete_marked_launches(
             complete_marked_launches(launched.clone(), runtime);
             let text = text.to_owned();
             tokio::spawn(async move {
+                if ![CHANNEL + 3, CHANNEL + 4].contains(&message.get()) {
+                    launched.lock().unwrap().push(text);
+                    owner.complete_locally().await;
+                    return;
+                }
                 let http = Arc::new(serenity::Http::new(""));
                 let attempt = note_intake_turn_started_current_with_attempt(
                     &shared,
@@ -2088,7 +2111,7 @@ fn complete_marked_launches(
                     "resumed_fixture_start",
                 )
                 .await;
-                assert!(attempt.delivered());
+                assert!(attempt.attempt().is_some());
                 assert_eq!(applied_marker(message.get()).as_deref(), Some("pending"));
                 assert!(
                     note_intake_turn_cleared_current_if_attempt_matches(
@@ -2122,6 +2145,20 @@ fn applied_marker(message: u64) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn visible_markers(node: &Node, message: u64) -> std::collections::BTreeSet<char> {
+    let mut visible = std::collections::BTreeSet::from(['⏳']);
+    for op in node.shared.turn_view_reconciler.ops() {
+        if op.target.message_id.get() == message {
+            if op.add {
+                visible.insert(op.emoji);
+            } else {
+                visible.remove(&op.emoji);
+            }
+        }
+    }
+    visible
+}
+
 fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fails: bool) {
     let Some((rig, runtime)) = rig_child(test) else {
         return;
@@ -2131,17 +2168,14 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fai
     runtime.block_on(async {
         let node = Node::bind_for(&rig, Some(herdr::HostedState::Bound), None, &provider).await;
         install_owner(&node).await;
-        let _stored = steer_inputs(&node, &root, "earlier").await;
-        assert!(
-            crate::services::discord::turn_view_reconciler::note_intake_turn_started_current(
-                &node.shared,
-                &Arc::new(serenity::Http::new("")),
-                channel(),
-                serenity::MessageId::new(CHANNEL + 3),
-                "restart_fixture",
-            )
-            .await
-        );
+        let _stored = steer_inputs(&node, &root, "earlier", true).await;
+        let (prior, marker) = if provider == ProviderKind::Codex {
+            (None, '➕')
+        } else {
+            (Some("pending"), '⏳')
+        };
+        assert_eq!(applied_marker(CHANNEL + 3).as_deref(), prior);
+        assert_eq!(visible_markers(&node, CHANNEL + 3), [marker].into());
         if disconnect_fails {
             refuse_disconnect(&node).await;
         }
@@ -2155,7 +2189,10 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fai
         queue_fault(&node.shared.mailbox(channel()), Fault::None).await;
         let (discord, server) = refusing_gateway(&node).await;
         let launched = Arc::new(Mutex::new(Vec::new()));
-        complete_launches(launched.clone());
+        complete_marked_launches(
+            launched.clone(),
+            Arc::new(Mutex::new(Arc::downgrade(&node.shared))),
+        );
         owner_pass(&node).await;
         assert!(writer_check(&node).await);
         assert_eq!(
@@ -2166,6 +2203,7 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fai
         );
         assert_eq!(items(&node).await, [GREETING, "later"]);
         assert_eq!(applied_marker(CHANNEL + 3).as_deref(), Some("queued"));
+        assert_eq!(visible_markers(&node, CHANNEL + 3), ['📬'].into());
         assert!(launched.lock().unwrap().is_empty());
 
         discord.allow_channel(CHANNEL);
@@ -2176,6 +2214,8 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fai
         .await;
         writer_settles(&node).await;
         assert_eq!(*launched.lock().unwrap(), [GREETING, "later"]);
+        assert!(applied_marker(CHANNEL + 3).is_none());
+        assert!(visible_markers(&node, CHANNEL + 3).is_empty());
         told_once(&discord);
         assert!(
             response
@@ -2265,7 +2305,7 @@ fn recover_terminal(test: &str, recovery: Recovery) {
         } else {
             "earlier"
         };
-        let stored = steer_inputs(&node, &root, answered).await;
+        let stored = steer_inputs(&node, &root, answered, false).await;
         if recovery == Recovery::Disconnect {
             refuse_disconnect(&node).await;
         }
@@ -2703,16 +2743,6 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
             return;
         }
 
-        steered_group(
-            &node.shared,
-            &root,
-            CHANNEL,
-            target,
-            "completed",
-            &["completed", "earlier", "later"],
-        )
-        .await;
-        assert!(items(&node).await.is_empty());
         use crate::services::discord::turn_view_reconciler::{
             TurnViewIdentity, TurnViewOwner, TurnViewReconciler, TurnViewTarget,
         };
@@ -2730,6 +2760,25 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
             assert_eq!(applied_marker(message).as_deref(), Some("pending"));
         }
         drop(cold);
+        steered_group(
+            &node.shared,
+            &root,
+            CHANNEL,
+            target,
+            "completed",
+            &["completed", "earlier", "later"],
+        )
+        .await;
+        assert!(items(&node).await.is_empty());
+        let (prior, prior_emoji) = if provider == ProviderKind::Codex {
+            (None, '➕')
+        } else {
+            (Some("pending"), '⏳')
+        };
+        for message in [CHANNEL + 3, CHANNEL + 4] {
+            assert_eq!(applied_marker(message).as_deref(), prior);
+            assert_eq!(visible_markers(&node, message), [prior_emoji].into());
+        }
         crate::db::global_stop::stop(&node.pool, None)
             .await
             .unwrap();
@@ -2765,7 +2814,8 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
             let ops: Vec<_> = node.shared.turn_view_reconciler.ops().into_iter()
                 .filter(|op| op.target.message_id.get() == message)
                 .map(|op| (op.emoji, op.add)).collect();
-            assert!(ops.ends_with(&[('⏳', false), ('📬', true)]), "{ops:?}");
+            assert!(ops.ends_with(&[('⏳', false), ('➕', false), ('🔄', false), ('📬', true)]), "{ops:?}");
+            assert_eq!(visible_markers(&node, message), ['📬'].into());
         }
         assert!(launched.lock().unwrap().is_empty());
         told_once(&discord);

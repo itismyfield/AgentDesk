@@ -220,8 +220,7 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
     nonce: &str,
     reply: impl Fn(u64) -> R,
 ) -> Result<(), String> {
-    use crate::services::discord::turn_view_reconciler::{TurnViewState::Queued, TurnViewTarget};
-    use crate::services::turn_orchestrator::queued_head::v2::actor::InputLocation::Queued as InQueue;
+    use crate::services::discord::turn_view_reconciler::TurnViewState::Queued;
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return Ok(());
     };
@@ -261,16 +260,10 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
             returned.map_err(store_error)?;
             drop(store);
             for message in originals {
-                Box::pin(shared.turn_view_reconciler.settle_accept_pending(
-                    shared,
-                    TurnViewTarget::intake_user_message(channel, message.into()),
-                    true,
-                    || async {
-                        (mailbox.v2_input_location(message).await == Ok(InQueue)).then_some(Queued)
-                    },
-                    "restart_return_queued",
-                ))
-                .await;
+                shared
+                    .turn_view_reconciler
+                    .native_marker(shared, channel, message.into(), Queued)
+                    .await;
             }
             (shared.router_ports.owner_wake)(shared, channel);
         } else {

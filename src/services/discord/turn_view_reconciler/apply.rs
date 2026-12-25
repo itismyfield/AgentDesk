@@ -1,6 +1,8 @@
 use super::reaction_lifecycle::ReactionRequest;
 use super::*;
 
+const RETURNED: &str = "restart_return_queued";
+
 pub(super) fn display_result(target: TurnViewTarget, state: TurnViewState, result: &'static str) {
     use crate::logging::intake_stage::{Reaction, defer_reaction};
     if target.kind != TurnViewTargetKind::IntakeUserMessage {
@@ -33,83 +35,88 @@ impl TurnViewReconciler {
         channel: u64,
         message: u64,
     ) {
-        if reaction_lifecycle::is_real_discord_message_id_value(message) {
-            self.native_marker(
-                shared,
-                ChannelId::new(channel),
-                MessageId::new(message),
-                TurnViewState::Joined,
-            )
+        use TurnViewState::Joined;
+        self.native_marker(shared, channel.into(), message.into(), Joined)
             .await;
-        }
     }
 
-    pub(in crate::services::discord) async fn confirm_stopped(
-        &self,
-        shared: &SharedData,
-        channel: ChannelId,
-        message: MessageId,
-    ) -> TurnViewDelivery {
-        self.native_marker(shared, channel, message, TurnViewState::Stopped)
-            .await
-    }
-
-    pub(in crate::services::discord) async fn confirm_consumed(
-        &self,
-        shared: &SharedData,
-        channel: ChannelId,
-        message: MessageId,
-    ) -> TurnViewDelivery {
-        self.native_marker(shared, channel, message, TurnViewState::Completed)
-            .await
-    }
-
-    async fn native_marker(
+    pub(in crate::services::discord) async fn native_marker(
         &self,
         shared: &SharedData,
         channel: ChannelId,
         message: MessageId,
         state: TurnViewState,
     ) -> TurnViewDelivery {
+        if !reaction_lifecycle::is_real_discord_message_id(message) {
+            return TurnViewDelivery::Delivered;
+        }
         let target = TurnViewTarget::intake_user_message(channel, message);
         let lock = self.target_lock(target);
         let result = 'marker: {
             let _guard = lock.lock().await;
             let generation = shared.restart.current_generation;
             let finalized = self.recently_finalized_state(target, generation);
+            let returned = state == TurnViewState::Queued;
             if match state {
                 TurnViewState::Joined => finalized.is_some(),
-                TurnViewState::Stopped => finalized.is_some_and(TurnViewState::terminal),
+                TurnViewState::Stopped | TurnViewState::Queued => {
+                    finalized.is_some_and(TurnViewState::terminal)
+                }
                 _ => false,
             } {
                 break 'marker TurnViewDelivery::Delivered;
             }
-            let Some(identity) = self.resolve_identity(
-                shared,
-                target.kind,
-                TurnViewIdentity::IntakeShared,
-                CONSUMED,
-            ) else {
+            if returned {
+                use crate::services::turn_orchestrator::queued_head::v2::actor::InputLocation;
+                if shared
+                    .mailbox(channel)
+                    .v2_input_location(message.get())
+                    .await
+                    != Ok(InputLocation::Queued)
+                {
+                    break 'marker TurnViewDelivery::Delivered;
+                }
+                self.recently_finalized
+                    .lock()
+                    .expect("turn view recently finalized guard")
+                    .targets
+                    .remove(&target);
+            }
+            let source = if returned { RETURNED } else { CONSUMED };
+            let previous = returned
+                .then(|| self.current_view(shared, target, source))
+                .flatten();
+            let Some(identity) = previous.map(|view| view.identity).or_else(|| {
+                self.resolve_identity(shared, target.kind, TurnViewIdentity::IntakeShared, source)
+            }) else {
                 break 'marker TurnViewDelivery::Failed;
             };
             let desired = reaction_set::for_state(state)[0];
             let reactions: &[char] = match state {
                 TurnViewState::Joined => &['➕', '📬', '⏳', '🔄'],
                 TurnViewState::Stopped => &['🛑', '📬', '⏳', '➕', '🔄'],
+                TurnViewState::Queued => &['⏳', '➕', '🔄', '📬'],
                 _ => &['✅', '📬', '⏳', '➕', '🔄'],
             };
             for &emoji in reactions {
                 let delivery = self
-                    .apply_reaction(shared, target, emoji, emoji == desired, &identity, CONSUMED)
+                    .apply_reaction(shared, target, emoji, emoji == desired, &identity, source)
                     .await;
                 if !delivery.delivered() {
+                    if returned {
+                        self.discard_target_locked(target, source, &lock);
+                    }
                     break 'marker delivery;
                 }
             }
             let owner = TurnViewOwner::for_message(channel, message, generation);
             let applied = Self::applied_target(owner, state, identity, None);
             self.targets.insert(target, applied.clone());
-            self.finalize_target_locked(target, &applied, CONSUMED, &lock);
+            if returned {
+                self.persist_target(target, &applied, shared, source);
+            } else {
+                self.finalize_target_locked(target, &applied, source, &lock);
+            }
             TurnViewDelivery::Delivered
         };
         drop(lock);
