@@ -135,29 +135,53 @@ CancelNeedsProof == lane.phase = "Cancelled" => lane.cancelProof /\ lane.live = 
 TerminalReleasesSeat == lane.phase \in Terminal => ~lane.seat /\ lane.live = 0
 GateItems == {1, 2}
 GateConditions == {"after", "item_released", "deployment", "decision"}
-GateInit == \E overlap \in BOOLEAN :
-    lane = [overlap |-> overlap, held |-> [i \in GateItems |-> "none"],
-            ready |-> [i \in GateItems |-> FALSE],
+GateInit == \E overlap \in BOOLEAN, eligible \in [GateItems -> BOOLEAN] :
+    lane = [overlap |-> overlap, eligible |-> eligible, held |-> [i \in GateItems |-> "none"],
+            proof |-> [i \in GateItems |-> "pending"],
+            asked |-> [i \in GateItems |-> FALSE],
+            question |-> [i \in GateItems |-> FALSE],
             open |-> [i \in GateItems |-> FALSE]]
 
 GateHold(i, condition) ==
-    /\ ~lane.open[i] /\ lane.held[i] = "none"
-    /\ lane' = [lane EXCEPT !.held[i] = condition, !.ready[i] = FALSE]
+    /\ ~lane.open[i] /\ ~lane.asked[i] /\ lane.held[i] = "none"
+    /\ lane' = [lane EXCEPT !.held[i] = condition, !.proof[i] = "pending"]
 
 GateProof(i) ==
-    /\ lane.held[i] \in GateConditions /\ ~lane.ready[i]
-    /\ lane' = [lane EXCEPT !.ready[i] = TRUE]
+    /\ lane.held[i] \in GateConditions /\ lane.proof[i] = "pending"
+    /\ lane' = [lane EXCEPT !.proof[i] = "ready"]
+
+GateImpossible(i) ==
+    /\ lane.held[i] \in GateConditions \ {"after"} /\ lane.proof[i] = "pending"
+    /\ lane' = [lane EXCEPT !.proof[i] = "impossible"]
+
+GateAvailable(i) ==
+    /\ ~lane.eligible[i]
+    /\ lane' = [lane EXCEPT !.eligible[i] = TRUE]
+
+GateQuestion(i) ==
+    /\ lane.held[i] # "none" /\ lane.proof[i] = "impossible" /\ ~lane.open[i] /\ lane.eligible[i]
+    /\ lane' = [lane EXCEPT !.held[i] = "none", !.proof[i] = "pending", !.asked[i] = TRUE,
+                 !.question[i] = TRUE]
+
+GateAnswer(i) ==
+    /\ lane.question[i]
+    /\ lane' = [lane EXCEPT !.asked[i] = FALSE, !.question[i] = FALSE]
+
+GateSupersede(i) ==
+    /\ lane.question[i]
+    /\ lane' = [lane EXCEPT !.asked[i] = (Mutation = "planner-dead-question"), !.question[i] = FALSE]
 
 GateRelease(i) ==
-    /\ lane.held[i] # "none" /\ lane.ready[i]
-    /\ lane' = [lane EXCEPT !.held[i] = "none", !.ready[i] = FALSE]
+    /\ lane.held[i] # "none" /\ lane.proof[i] = "ready"
+    /\ lane' = [lane EXCEPT !.held[i] = "none", !.proof[i] = "pending"]
 
 GateManualClear(i) ==
     /\ lane.held[i] # "none"
-    /\ lane' = [lane EXCEPT !.held[i] = "none", !.ready[i] = FALSE]
+    /\ lane' = [lane EXCEPT !.held[i] = "none", !.proof[i] = "pending"]
 
 GateReserve(i) ==
-    /\ ~lane.open[i] /\ (Mutation = "planner-no-hold" \/ lane.held[i] = "none")
+    /\ lane.eligible[i] /\ ~lane.open[i] /\ (Mutation = "planner-no-hold" \/ lane.held[i] = "none")
+    /\ (Mutation = "planner-no-question" \/ ~lane.asked[i])
     /\ (Mutation = "planner-no-exclusion" \/ ~lane.overlap \/ ~lane.open[3-i])
     /\ lane' = [lane EXCEPT !.open[i] = TRUE]
 
@@ -167,11 +191,12 @@ GateSettle(i) ==
 
 GateNext == \E i \in GateItems :
     (\E condition \in GateConditions : GateHold(i, condition))
-    \/ GateProof(i) \/ GateRelease(i) \/ GateManualClear(i)
-    \/ GateReserve(i) \/ GateSettle(i)
+    \/ GateProof(i) \/ GateImpossible(i) \/ GateAvailable(i) \/ GateQuestion(i) \/ GateAnswer(i)
+    \/ GateSupersede(i) \/ GateRelease(i) \/ GateManualClear(i) \/ GateReserve(i) \/ GateSettle(i)
 
 GateOneWriter == lane.overlap => ~(lane.open[1] /\ lane.open[2])
-GateNoWorkDuringHold == \A i \in GateItems : lane.held[i] # "none" => ~lane.open[i]
+GateNoWorkDuringHold == \A i \in GateItems : (lane.held[i] # "none" \/ lane.asked[i]) => ~lane.open[i]
+GateAskedCanBeAnswered == \A i \in GateItems : lane.asked[i] => lane.question[i]
 
 PauseItems == {1, 2}
 PauseInit == lane = [paused |-> TRUE, reserved |-> {}, accepted |-> {}]

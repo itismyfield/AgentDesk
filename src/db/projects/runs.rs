@@ -219,10 +219,12 @@ impl Open {
     }
 
     fn startable(&self) -> bool {
+        self.item.hold_condition.is_none() && self.startable_without_hold()
+    }
+
+    fn startable_without_hold(&self) -> bool {
         use ItemStatus::{Cancelled, Draft, Waiting};
-        self.project.live()
-            && self.item.hold_condition.is_none()
-            && !matches!(self.item.status, Cancelled | Draft | Waiting)
+        self.project.live() && !matches!(self.item.status, Cancelled | Draft | Waiting)
     }
 
     pub(super) fn replan(&mut self, seat: Seat<'_>) -> Plan {
@@ -502,16 +504,46 @@ pub async fn callable(pool: &PgPool, node: &str) -> Result<Vec<(Run, String)>> {
     Ok(rows.into_iter().map(|(run, by)| (run.0, by)).collect())
 }
 
-async fn release_hold(conn: &mut PgConnection, open: &mut Open, actor: &str) -> Result<()> {
-    if let Some(condition) = &open.item.hold_condition
-        && waiting::release(conn, &open.project.id, open.item.uid, condition, actor).await?
-    {
-        open.item.hold_condition = None;
-        open.before.hold_condition = None;
-        open.item.revision += 1;
-        open.before.revision += 1;
-    }
-    Ok(())
+async fn release_hold(conn: &mut PgConnection, open: &mut Open, actor: &str) -> Result<bool> {
+    use waiting::Progress;
+    let Some(condition) = &open.item.hold_condition else {
+        return Ok(false);
+    };
+    let asked = match waiting::progress(conn, &open.project.id, open.item.uid, condition).await? {
+        Progress::Pending => return Ok(false),
+        Progress::Satisfied => false,
+        Progress::Impossible(why) => {
+            if !open.startable_without_hold()
+                || open.blocked
+                || open.workspace.is_none()
+                || open
+                    .case
+                    .runs
+                    .iter()
+                    .any(|run| run.ended(Outcome::Stopped) && run.revoked_at.is_none())
+            {
+                return Ok(false);
+            }
+            let question = waiting::question(conn, open.item.uid, &why).await?;
+            let mut case = open.case.clone();
+            let Ok(id) = case.ask_next(question) else {
+                return Ok(false);
+            };
+            if let Some(run) = case.runs.iter_mut().find(|run| run.id == id) {
+                run.evidence["waiting_condition"] = json!(true);
+            } else {
+                return Ok(false);
+            }
+            open.case = case;
+            true
+        }
+    };
+    waiting::release(conn, &open.project.id, open.item.uid, condition, actor).await?;
+    open.item.hold_condition = None;
+    open.before.hold_condition = None;
+    open.item.revision += 1;
+    open.before.revision += 1;
+    Ok(asked)
 }
 
 async fn files_available(conn: &mut PgConnection, open: &Open) -> Result<bool> {
@@ -607,7 +639,12 @@ pub async fn claim(
 ) -> Result<Run> {
     let mut tx = pool.begin().await?;
     let mut open = open(&mut tx, uid, true, workspaces).await?;
-    release_hold(&mut tx, &mut open, actor).await?;
+    if release_hold(&mut tx, &mut open, actor).await? {
+        open.replan(NO_SEAT);
+        open.save(&mut tx, actor).await?;
+        tx.commit().await?;
+        return Err(not_ready());
+    }
     let owners = &open.project.stage_owners;
     if owners.get(stage).copied().unwrap_or_default() == Owner::Server {
         let refused = conflict("stage_owned_by_server", "이 단계는 서버가 시작합니다.");
