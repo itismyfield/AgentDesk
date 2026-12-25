@@ -19,7 +19,8 @@ async fn end_busy(shared: &Arc<SharedData>, channel: ChannelId) -> Result<(), St
         .ok_or("global stop turn unreadable")?;
     let target = match restart::select(shared, &shared.provider, channel).await {
         Selected::Target(target) => target,
-        Selected::Vacant => {
+        Selected::External if !expected_busy => return Ok(()),
+        Selected::Vacant | Selected::External => {
             return internal_api::end_channel_turn(channel.get())
                 .await
                 .map(drop);
@@ -123,7 +124,8 @@ pub async fn apply(
           WHERE provider = $1 AND identity_kind = 'discord_channel'
             AND discord_token_hash = $2 AND instance_id = $3
             AND (($4 AND (status = 'turn_active' OR active_dispatch_id IS NOT NULL
-                           OR hosted_execution->>'state' = 'retired'))
+                           OR (hosted_execution->>'state' = 'retired'
+                               AND hosted_execution->'ownership' IS NULL)))
                  OR (NOT $4 AND status IN ('disconnected', 'turn_active')
                             AND hosted_execution->>'state' = 'bound'))
             AND COALESCE(thread_channel_id, channel_id) IS NOT NULL",

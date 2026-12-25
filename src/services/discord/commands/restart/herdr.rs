@@ -12,6 +12,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     resume_plan::{self, OperatorSource, OperatorTarget},
 };
 use crate::services::codex::herdr_turn::restart_intent::moved_conversation;
+use crate::services::discord::external_adopt::EXTERNAL_OWNED_NOTICE;
 use crate::services::discord::health::health_port::{
     HostedResumeError, HostedResumeRequest, HostedResumeResult,
 };
@@ -77,6 +78,7 @@ where
     let mailbox = shared.mailbox(channel);
     let settled = match Seed::prior(&mailbox, &operation).await {
         Ok(SeedStatus::Absent) | Err(_) => match select(&shared, &provider, channel).await {
+            Selected::External => Err(EXTERNAL_OWNED_NOTICE.into()),
             Selected::Refused(response) => Err(response),
             Selected::Unread => Err(REFUSED.into()),
             Selected::Vacant => Ok(None),
@@ -913,8 +915,8 @@ pub(in crate::services::discord) async fn seed_permit(
     let target = match select(shared, &shared.provider, channel).await {
         Selected::Vacant => return Ok(()),
         Selected::Unread => return Err(Unsettled("현재 세션을 읽지 못했습니다".into())),
-        Selected::Refused(_) => return Err(Refused("현재 세션을 확인할 수 없습니다".into())),
         Selected::Target(target) => target,
+        _ => return Err(Refused("현재 세션을 확인할 수 없습니다".into())),
     };
     let retired = target.record.state == HostedState::Retired;
     let nonce = target.record.execution_nonce.as_str();

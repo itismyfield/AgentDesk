@@ -3,7 +3,6 @@ use super::*;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
-use crate::services::discord::external_adopt::EXTERNAL_OWNED_NOTICE;
 use crate::services::discord::turn_finalizer::active_supply::restart_ended;
 use crate::services::herdr_launch::clear_epoch::Epoch;
 use crate::services::session_host::operation_policy::terminate_enabled;
@@ -198,6 +197,7 @@ pub const REFUSED: &str = "세션을 재시작하지 않았습니다. 현재 세
 pub enum Selected {
     Unread,
     Vacant,
+    External,
     Refused(String),
     Target(Box<Target>),
 }
@@ -246,9 +246,7 @@ pub async fn select(
         HostedLookup::Conflict(_) => return Selected::Refused(REFUSED.into()),
     };
     let record = match &row.record {
-        HostedRecord::Known(record) if record.external().is_some() => {
-            return Selected::Refused(EXTERNAL_OWNED_NOTICE.into());
-        }
+        HostedRecord::Known(record) if record.external().is_some() => return Selected::External,
         HostedRecord::Known(record) => record,
         HostedRecord::Legacy => return Selected::Vacant,
         _ => return Selected::Refused(REFUSED.into()),
