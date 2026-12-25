@@ -45,9 +45,6 @@ pub enum GrantedServer {
 /// from its start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplacedServer {
-    #[cfg(any(test, feature = "test-support"))]
-    pub current: ServerWitness,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) current: ServerWitness,
     pub startup: bool,
 }

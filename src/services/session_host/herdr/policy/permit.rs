@@ -200,14 +200,8 @@ impl LaunchAdmissionGrant {
 
 #[derive(Debug, Clone, Default)]
 pub struct ExistingMutationEvidence {
-    #[cfg(any(test, feature = "test-support"))]
     pub startup: Option<StartupProof>,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) startup: Option<StartupProof>,
-    #[cfg(any(test, feature = "test-support"))]
     pub grant: Option<LaunchAdmissionGrant>,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) grant: Option<LaunchAdmissionGrant>,
 }
 
 pub(crate) struct ExistingMutationPermit(ServerWitness);

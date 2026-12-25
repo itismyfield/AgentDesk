@@ -24,19 +24,9 @@ mod binding_root {
 }
 
 impl LivePorts {
-    fn read_scoped<R>(&self, read: impl FnOnce() -> R) -> R {
+    pub(super) fn scoped<R>(&self, read: impl FnOnce() -> R) -> R {
         #[cfg(any(test, feature = "test-support"))]
         let _scope = binding_root::Restore::enter(self);
         read()
-    }
-
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(in crate::services::discord) fn scoped<R>(&self, read: impl FnOnce() -> R) -> R {
-        self.read_scoped(read)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn scoped<R>(&self, read: impl FnOnce() -> R) -> R {
-        self.read_scoped(read)
     }
 }

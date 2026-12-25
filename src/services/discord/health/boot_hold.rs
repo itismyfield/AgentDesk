@@ -26,17 +26,13 @@ impl BootHolds {
     }
 }
 
-fn with_holds<T>(f: impl FnOnce(&BootHolds) -> T) -> T {
-    #[cfg(not(test))]
-    {
-        static HOLDS: std::sync::LazyLock<BootHolds> = std::sync::LazyLock::new(Default::default);
-        f(&HOLDS)
-    }
+fn with_holds<T>(read: impl FnOnce(&BootHolds) -> T) -> T {
+    static HOLDS: std::sync::LazyLock<BootHolds> = std::sync::LazyLock::new(Default::default);
     #[cfg(test)]
-    {
-        thread_local! { static HOLDS: BootHolds = Default::default(); }
-        HOLDS.with(f)
-    }
+    thread_local! { static LOCAL: BootHolds = Default::default(); }
+    #[cfg(test)]
+    let read = |_: &BootHolds| LOCAL.with(read);
+    read(&HOLDS)
 }
 
 #[cfg(unix)]

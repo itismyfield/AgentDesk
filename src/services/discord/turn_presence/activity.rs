@@ -532,16 +532,13 @@ fn judge_with_policy(
     target: Target,
     strict: bool,
 ) -> Answer {
-    #[cfg(not(all(unix, any(test, feature = "test-support"))))]
-    let Target::Bound(session) = target;
-    #[cfg(all(unix, any(test, feature = "test-support")))]
     let session = match target {
         Target::Bound(session) => session,
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(all(unix, any(test, feature = "test-support")))]
         Target::Unbound(Some(session)) if ports.session_present(&session) => {
             return (observed(Activity::Unknown, "watcher_unbound"), None);
         }
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(all(unix, any(test, feature = "test-support")))]
         Target::Unbound(_) => {
             return (
                 observed(Activity::Unknown, "session_identity_unresolved"),

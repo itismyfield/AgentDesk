@@ -1,9 +1,6 @@
 //! Native input identity and provenance; the writer owns Claude terminal-input notices.
 
 // Test builds open it to the admission tests mounted in the discord-layer test host.
-#[cfg(not(any(test, feature = "test-support")))]
-pub(super) mod admission;
-#[cfg(any(test, feature = "test-support"))]
 pub mod admission;
 pub(super) mod evidence;
 pub(super) mod ownership;
