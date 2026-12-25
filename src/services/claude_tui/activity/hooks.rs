@@ -9,7 +9,62 @@ use crate::services::tui_prompt_dedupe::{
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct BashDurations(Arc<BTreeMap<String, Option<u64>>>);
+
+impl BashDurations {
+    pub fn observe_post(&mut self, payload: &Value) {
+        if payload["hook_event_name"] != "PostToolUse"
+            || payload["tool_name"] != "Bash"
+            || payload["tool_input"]["run_in_background"] == true
+            || !payload["tool_response"]["backgroundTaskId"].is_null()
+        {
+            return;
+        }
+        let Some(id) = payload["tool_use_id"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 128)
+        else {
+            return;
+        };
+        let Some(ms) = payload["duration_ms"].as_u64() else {
+            return;
+        };
+        if self.0.len() < 512 || self.0.contains_key(id) {
+            Arc::make_mut(&mut self.0)
+                .entry(id.into())
+                .and_modify(|old| {
+                    if *old != Some(ms) {
+                        *old = None;
+                    }
+                })
+                .or_insert(Some(ms));
+        }
+    }
+
+    pub fn get(&self, id: &str) -> Option<Option<u64>> {
+        self.0.get(id).copied()
+    }
+
+    pub fn for_run(session: &str, path: &Path, file: [u64; 2], run: u64) -> Self {
+        let state = ledger();
+        let mut owners = state.entries.iter().filter(|(pinned, _)| {
+            pinned.native == session
+                && pinned.path == path
+                && [pinned.file.0, pinned.file.1] == file
+        });
+        match (owners.next(), owners.next()) {
+            (Some((_, entry)), None) if !entry.tainted => {
+                entry.bash_durations.get(&run).cloned().unwrap_or_default()
+            }
+            _ => Self::default(),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Prompt {
@@ -190,6 +245,24 @@ pub(in crate::services::claude_tui) fn observe_hook<'a>(
     if *entry != before {
         entry.revision += 1;
         super::poll::CHANGED.notify_one();
+    }
+    if !entry.tainted
+        && *kind == HookEventKind::PostToolUse
+        && frame.caught_up()
+        && let Some(turn) = &frame.turn
+        && at >= turn.at
+        && prompt_id.is_some()
+        && prompt_id == turn.prompt.as_deref()
+        && payload["tool_name"] == "Bash"
+    {
+        entry
+            .bash_durations
+            .entry(turn.floor)
+            .or_default()
+            .observe_post(payload);
+        if entry.bash_durations.len() > 2 {
+            entry.bash_durations.pop_first();
+        }
     }
     None
 }
