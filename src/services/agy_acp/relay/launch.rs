@@ -432,7 +432,7 @@ fn resolved_env(provider: &Launch) -> Vec<(String, String)> {
 
 /// The relay process: reads its private spec, claims the fresh relay directory, starts the
 /// provider in its own process group and serves until the provider exits.
-pub async fn serve(spec_path: &Path) -> io::Result<()> {
+pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) -> io::Result<()> {
     let base = spec_path
         .parent()
         .ok_or_else(|| invalid("missing relay base"))?;
@@ -446,7 +446,7 @@ pub async fn serve(spec_path: &Path) -> io::Result<()> {
     if base.join(RELAY) != spec.dir {
         return Err(invalid("relay spec names another directory"));
     }
-    let relay = Relay::create(&spec.dir, spec.header)?;
+    let relay = Relay::create(&spec.dir, spec.header)?.observing(on_tool_result)?;
     let mut command = std::process::Command::new(&spec.program);
     crate::services::process::configure_child_process_group(&mut command);
     for key in &spec.unset_env {
@@ -500,7 +500,7 @@ pub async fn serve(spec_path: &Path) -> io::Result<()> {
 }
 
 /// The relay process's entry when this binary was started with a spec handoff; `None` otherwise.
-pub fn run_from_env() -> Option<Result<(), String>> {
+pub fn run_from_env(on_tool_result: super::ToolResultObserver) -> Option<Result<(), String>> {
     let spec = PathBuf::from(std::env::var_os(RELAY_ENV)?);
     #[cfg(windows)]
     if std::env::var_os(DETACH_ENV).is_some() {
@@ -515,7 +515,7 @@ pub fn run_from_env() -> Option<Result<(), String>> {
         .build();
     Some(match runtime {
         Ok(runtime) => runtime
-            .block_on(serve(&spec))
+            .block_on(serve(&spec, on_tool_result))
             .map_err(|error| format!("agy acp relay: {error}")),
         Err(error) => Err(format!("agy acp relay runtime: {error}")),
     })
@@ -729,7 +729,7 @@ mod recorded_tests {
                 return;
             }
             Ok("relay") => {
-                super::run_from_env().unwrap().unwrap();
+                super::run_from_env(|_, _| {}).unwrap().unwrap();
                 return;
             }
             _ => {}
@@ -833,7 +833,7 @@ mod recorded_tests {
         let source = launch.cancel_source().unwrap();
         let spec = launch.dir().parent().unwrap().join(super::SPEC);
         assert!(transport::connect(launch.dir()).await.is_err());
-        let running = tokio::spawn(async move { super::serve(&spec).await });
+        let running = tokio::spawn(async move { super::serve(&spec, |_, _| {}).await });
         timeout(WAIT_CAP, async {
             let mut first = launch.attach(WAIT_CAP).await.unwrap();
             let cause = first.intent(serde_json::json!({"turn":1})).await.unwrap();

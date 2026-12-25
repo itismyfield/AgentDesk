@@ -16,30 +16,19 @@ fn catalog(provider: &str) -> HashMap<String, ProviderAuthProfileDef> {
 }
 
 #[test]
-fn every_isolated_provider_works_without_configuration() {
+fn registered_but_unlisted_profiles_are_never_fallback_candidates() {
     for id in super::super::EXTRA_ACCOUNT_PROVIDER_IDS {
         let provider = intern_provider(id).unwrap();
-        let mut catalog = catalog(id);
-        catalog.insert(
-            "foreign".into(),
-            ProviderAuthProfileDef {
-                provider: "gemini".into(),
-                ..Default::default()
-            },
-        );
-        assert_eq!(
-            FallbackPolicy::default().candidates(&provider, "b", &catalog),
-            ["b", "a", "c"]
-        );
-        assert_eq!(
-            FallbackPolicy::default().candidates(&provider, "default", &catalog),
-            ["default", "a", "b", "c"]
-        );
+        let catalog = catalog(id);
+        let mut policy = FallbackPolicy::default();
+        assert_eq!(policy.candidates(&provider, "a", &catalog), ["a"]);
+        policy.priority = vec!["c".into()];
+        assert_eq!(policy.candidates(&provider, "a", &catalog), ["a", "c"]);
     }
 }
 
 #[test]
-fn explicit_fallback_then_priority_then_remainder_are_deduplicated() {
+fn explicit_fallback_then_priority_are_deduplicated() {
     let mut policy = FallbackPolicy {
         fallback_profile: Some("c".into()),
         priority: vec!["c".into(), "b".into(), "default".into()],
@@ -50,7 +39,6 @@ fn explicit_fallback_then_priority_then_remainder_are_deduplicated() {
         policy.candidates(&ProviderKind::Codex, "a", &catalog),
         ["a", "c", "b", "default"]
     );
-    policy.include_remaining = false;
     policy.priority.clear();
     assert_eq!(
         policy.candidates(&ProviderKind::Codex, "a", &catalog),

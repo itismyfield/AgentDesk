@@ -605,8 +605,9 @@ mod tests {
         assert_eq!(org_with("", off).unwrap(), None);
         let primary = format!("{off}provider_auth_primary_profiles:\n  claude: acct-b\n");
         assert_eq!(org_with("", &primary).unwrap(), Some(profile));
-        // With no policy entry, launch routing may still move to the other Claude account.
-        assert!(org_with("", "").unwrap_err().contains("fallback"));
+        assert_eq!(org_with("", "").unwrap(), None);
+        let listed = "provider_auth_fallbacks:\n  claude:\n    fallback_profile: acct-b\n";
+        assert!(org_with("", listed).unwrap_err().contains("fallback"));
     }
 
     #[test]
@@ -624,7 +625,7 @@ mod tests {
             "version": 1, "agents": {"coder": {"display_name": "Coder", "provider": "codex"}},
             "channels": {"by_id": {"61019075": {"agent": "coder"}}},
             "provider_auth_profiles": {"backup": {"provider": "codex", "home": backup}},
-            "provider_auth_fallbacks": {"codex": {"enabled": false}}
+            "provider_auth_fallbacks": {"codex": {"enabled": false, "fallback_profile": "backup"}}
         });
         let profiles = |schema: &serde_json::Value| {
             std::fs::write(&org, serde_yaml::to_string(schema).unwrap()).unwrap();
@@ -641,11 +642,10 @@ mod tests {
 
     #[test]
     fn profile_fallback_configuration_validates_and_defaults_to_auto() {
-        let yaml = "version: 1\nagents: {}\nprovider_auth_fallbacks:\n  codex:\n    fallback_profile: default\n    include_remaining: false\n";
+        let yaml = "version: 1\nagents: {}\nprovider_auth_fallbacks:\n  codex:\n    fallback_profile: default\n";
         let schema = parse_org_schema(yaml).unwrap();
         let policy = &schema.provider_auth_fallbacks["codex"];
         assert!(policy.enabled);
-        assert!(!policy.include_remaining);
         let invalid = yaml.replace("fallback_profile: default", "fallback_profile: missing");
         assert!(parse_org_schema(&invalid).is_err());
         assert!(parse_org_schema(&yaml.replace("codex:", "future-cli:")).is_err());

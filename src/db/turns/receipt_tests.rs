@@ -373,8 +373,12 @@ async fn native_cancel_settles_a_legacy_completed_row_without_origins_pg() {
     let ids = origins(&["G-clear"]);
     let mut cancel = receipt(turn, &ids, TerminalOutcome::Cancelled, now_us());
     cancel.started_at = Some("2026-12-21T01:00:00Z");
-    record_native_turn_receipt(&pool, &cancel).await.unwrap();
-    record_native_turn_receipt(&pool, &cancel).await.unwrap();
+    record_native_turn_receipt(&pool, &cancel, None)
+        .await
+        .unwrap();
+    record_native_turn_receipt(&pool, &cancel, None)
+        .await
+        .unwrap();
     assert_eq!(stored(&pool, "turns", turn).await, before);
     pool.close().await;
     db.drop().await;
@@ -390,8 +394,41 @@ async fn native_cancel_keeps_a_completed_row_that_consumed_origins_pg() {
     let mut cancel = receipt(turn, &ids, TerminalOutcome::Cancelled, now_us());
     cancel.started_at = Some("2026-12-21T01:00:00Z");
     for _ in 0..2 {
-        record_native_turn_receipt(&pool, &cancel).await.unwrap();
+        record_native_turn_receipt(&pool, &cancel, None)
+            .await
+            .unwrap();
         assert_eq!(stored(&pool, "turns", turn).await, before);
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_thread_receipt_is_found_by_its_thread_and_its_parents_agent_pg() {
+    let (db, pool) = database("turn_receipt_thread").await;
+    let ids = origins(&["G-thread"]);
+    let mut ran = receipt("discord:7341:1", &ids, TerminalOutcome::Completed, now_us());
+    ran.agent_id = None;
+    ran.started_at = Some("2026-12-24T01:00:00Z");
+    record_native_turn_receipt(&pool, &ran, Some(7341))
+        .await
+        .unwrap();
+    for (agent, channel, expected) in [
+        ("receipt-agent", "7341", true),
+        ("receipt-agent", "7340", true),
+        ("receipt-agent", "7342", false),
+        ("", "7341", true),
+        ("", "7340", false),
+    ] {
+        let found = find_agent_input_receipt(&pool, "G-thread", agent, &[channel.into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            found.map(|found| found.channel_id),
+            expected.then(|| "7341".to_string()),
+            "{agent} {channel}"
+        );
     }
     pool.close().await;
     db.drop().await;

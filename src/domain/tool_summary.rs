@@ -2,7 +2,7 @@ use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
 
-mod code_mode;
+pub(crate) mod code_mode;
 #[cfg(test)]
 mod redact_boundary_tests;
 
@@ -949,6 +949,16 @@ pub fn safe_tool_summary(name: &str, input: &str, cwd: Option<&str>) -> Option<S
         }
         _ => None,
     }
+}
+
+pub(crate) fn plain_tool_summary(name: &str, input: &str, cwd: Option<&str>) -> Option<String> {
+    let escaped = safe_tool_summary(name, input, cwd)?;
+    let mut chars = escaped.chars().filter(|ch| *ch != '\u{200b}');
+    let plain = std::iter::from_fn(|| match chars.next()? {
+        '\\' => chars.next(),
+        ch => Some(ch),
+    });
+    Some(plain.take(120).collect())
 }
 
 const CARD_EXECUTABLES: &[&str] = &[

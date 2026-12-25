@@ -41,7 +41,7 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
     options: Option<&ManualOutboundOptions>,
 ) -> (&'static str, String) {
     let origin = options.and_then(|options| options.output_origin.as_ref());
-    let command_actor = options.and_then(|options| options.command_audit_actor);
+    let command_actor = options.and_then(|options| options.command_audit_actor.clone());
     let ResolvedManualMessage {
         channel_id_raw,
         target,

@@ -11,7 +11,7 @@ pub(crate) mod plan;
 mod translate;
 
 #[cfg(unix)]
-pub use live::{LiveReplay, LiveTransport};
+pub use live::{LatePort, LiveReplay, LiveTransport};
 
 #[cfg(unix)]
 mod producer;
@@ -38,7 +38,7 @@ use std::task::Poll;
 pub use plan::{DONE_FOOTER, Piece, Plan, hash, hash_echo};
 
 use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
-use crate::services::agy_acp::protocol::RecordedToolSpan;
+use crate::services::agy_acp::protocol::tool_ended;
 use crate::services::tui_o::alarm::UnconfirmedPost;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::payload::{echo_text, payload_sha256};
@@ -50,7 +50,7 @@ use crate::services::tui_o::repost::io::probe::matcher::{AttributionSnapshot, Ob
 use crate::services::tui_o::repost::io::probe::{ProbeRead, ProbeSession, Progress as Pass};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
 use crate::services::tui_o::store::agy_delivery::{
-    Attempt, HistoryFloor, Journal, Receipt, Stage, State, TurnKey,
+    Attempt, HistoryFloor, Journal, Receipt, Recorded, Stage, State, TurnKey,
 };
 pub use crate::services::tui_o::store::agy_delivery::{QueueEvidence, TranscriptSource, TurnLease};
 use crate::services::tui_o::store::{ChannelStore, StoreError};
@@ -157,32 +157,71 @@ fn transcript_start(source: &TranscriptSource) -> Option<chrono::DateTime<chrono
 #[derive(Default)]
 pub struct TranscriptMetadata<'a> {
     model: Option<&'a str>,
-    spans: &'a [RecordedToolSpan],
+    events: Vec<SessionTranscriptEvent>,
 }
 
-impl TranscriptMetadata<'_> {
+impl<'a> TranscriptMetadata<'a> {
+    fn recorded(recorded: &'a Recorded) -> Self {
+        let mut events = Vec::new();
+        for (i, span) in recorded.tool_spans.iter().enumerate() {
+            let ordinal = span.ordinal.unwrap_or(i);
+            let event = SessionTranscriptEvent {
+                tool_name: Some(span.tool_name.clone()),
+                span_id: Some(span.call_id.clone()),
+                status: span.status.clone(),
+                ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
+            };
+            let result = tool_ended(span.status.as_deref()).then(|| {
+                (
+                    span.ended.unwrap_or((ordinal, u64::MAX)),
+                    SessionTranscriptEvent {
+                        kind: SessionTranscriptEventKind::ToolResult,
+                        content: span
+                            .exit_code
+                            .map(|code| format!("exit code {code}"))
+                            .unwrap_or_default(),
+                        summary: span.status.clone(),
+                        is_error: span.status.as_deref() == Some("failed"),
+                        offset_ms: span
+                            .offset_ms
+                            .zip(span.exec_ms)
+                            .and_then(|(at, elapsed)| at.checked_add(i64::try_from(elapsed).ok()?)),
+                        ..event.clone()
+                    },
+                )
+            });
+            let call = SessionTranscriptEvent {
+                offset_ms: span.offset_ms,
+                exec_ms: span.exec_ms,
+                summary: span.summary.clone(),
+                ..event
+            };
+            events.push(((ordinal, u64::MAX), call));
+            events.extend(result);
+        }
+        events.extend(recorded.thoughts.iter().map(|&ordinal| {
+            (
+                (ordinal, u64::MAX),
+                SessionTranscriptEvent::redacted_thinking(),
+            )
+        }));
+        events.sort_by_key(|(position, _)| *position);
+        Self {
+            model: recorded.model.as_deref(),
+            events: events.into_iter().map(|(_, event)| event).collect(),
+        }
+    }
+
     pub fn events(
         self,
         outcome: crate::db::turns::TerminalOutcome,
         body: Option<&str>,
     ) -> Option<Vec<SessionTranscriptEvent>> {
         let body = body.filter(|text| text.chars().any(|c| c != '\0' && !c.is_whitespace()));
-        if self.spans.is_empty() && body.is_none() {
+        let mut events = self.events;
+        if events.is_empty() && body.is_none() {
             return None;
         }
-        let mut events: Vec<_> = self
-            .spans
-            .iter()
-            .map(|span| SessionTranscriptEvent {
-                tool_name: Some(span.tool_name.clone()),
-                span_id: Some(span.call_id.clone()),
-                offset_ms: span.offset_ms,
-                exec_ms: span.exec_ms,
-                status: span.status.clone(),
-                is_error: span.status.as_deref() == Some("failed"),
-                ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
-            })
-            .collect();
         if outcome == crate::db::turns::TerminalOutcome::Completed
             && let Some(body) = body
         {
@@ -391,6 +430,7 @@ impl<'a> Replay<'a> {
                     .as_ref()
                     .map(|live| (live.execution_nonce, live.inputs.clone()));
                 let execution = live.as_ref().map(|(execution, _)| *execution);
+                let metadata = TranscriptMetadata::recorded(plan.stamp().recorded);
                 self.project(
                     async {
                         if plan.last_seq > 0
@@ -406,13 +446,7 @@ impl<'a> Replay<'a> {
                                     outcome,
                                     body,
                                     (&recorded.steered, plan.fingerprint),
-                                    (
-                                        recorded.usage,
-                                        TranscriptMetadata {
-                                            model: recorded.model.as_deref(),
-                                            spans: &recorded.tool_spans,
-                                        },
-                                    ),
+                                    (recorded.usage, metadata),
                                 )
                                 .await?;
                         }

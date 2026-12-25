@@ -46,7 +46,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     ) -> Step {
         let ledger = self.store.ledger();
         let unsent = ledger.unsent_original(&piece.unit_key, piece.index);
-        if attachment.already_uploaded || ledger.settled_exclusion(&piece.unit_key, piece.index) {
+        if ledger.settled_exclusion(&piece.unit_key, piece.index) {
             return Step::Done;
         }
         if unsent.is_some_and(resend_waits) {

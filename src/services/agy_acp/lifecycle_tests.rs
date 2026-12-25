@@ -294,7 +294,7 @@ mod recorded_relay {
                     .map(|(key, _)| key.to_owned())
                     .collect();
             }
-            let result = runtime.block_on(await_within(serve(&spec), WAIT_CAP));
+            let result = runtime.block_on(await_within(serve(&spec, |_, _| {}), WAIT_CAP));
             if reject {
                 assert_eq!(result.unwrap_err().to_string(), rejection);
                 let captured = std::fs::read_to_string(&capture).unwrap();

@@ -74,7 +74,6 @@ pub struct FallbackPolicy {
     pub enabled: bool,
     pub fallback_profile: Option<String>,
     pub priority: Vec<String>,
-    pub include_remaining: bool,
     pub cooldown_secs: u32,
 }
 
@@ -84,7 +83,6 @@ impl Default for FallbackPolicy {
             enabled: true,
             fallback_profile: None,
             priority: Vec::new(),
-            include_remaining: true,
             cooldown_secs: 300,
         }
     }
