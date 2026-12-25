@@ -339,15 +339,9 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     }
                 }));
             }
-            if matches!(
-                name,
-                "new-thread"
-                    | "upgrade-thread"
-                    | "missing-workspace"
-                    | "agy-owner-restart"
-                    | "agy-clear"
-                    | "agy-thinking-translate"
-            ) {
+            if kind == "antigravity"
+                || matches!(name, "new-thread" | "upgrade-thread" | "missing-workspace")
+            {
                 config["session_hosts"]["herdr"]["channels"] =
                     json!({(CHANNEL_ID.to_string()):"local"});
             } else if name == "thread" {
