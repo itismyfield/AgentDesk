@@ -13,11 +13,11 @@ from pathlib import Path
 
 import yaml
 
-from .config import (HERDR_CONFIG, HERDR_CONFIG_FILE, HERDR_HOME, _native_codex, build_config, build_org, check_agy_login_home, check_claude_slot, check_codex_slot,
-                     declared_hosts, provider_home, validate_agy_login, validate_claude_login, validate_codex_login, provider_runtime_path)
+from .config import (HERDR_CONFIG, HERDR_CONFIG_FILE, HERDR_HOME, _native_codex, build_config, build_org, check_claude_slot, check_codex_slot,
+                     declared_hosts, provider_home, validate_claude_login, validate_codex_login, provider_runtime_path)
 from .files import (InstanceError, LAYOUT_DIRS, _write_private, create_layout, instance_root, read_regular_text,
                     require_profile_credentials, safe_absolute, validate_tree, write_private_json, write_private_text)
-from .profile import home_cycle, profile_spec, same_json, validate_profile
+from .profile import PROVIDERS, same_json, validate_profile
 
 API_PORTS = range(18791, 18807)
 PG_PORTS = range(25432, 25448)
@@ -144,14 +144,9 @@ def _claude_login_for_root(value, root):
     return validate_claude_login(value, home, root)
 
 
-def declared_manifest(base, instance_id, worktree, head, profile, api_port, pg_port, claude_login=None, agy_login=None, codex_login=None):
+def declared_manifest(base, instance_id, worktree, head, profile, api_port, pg_port, claude_login=None, codex_login=None):
     applied = validate_profile(profile)
     root = instance_root(base, instance_id)
-    agy = profile_spec(profile)["providers"] == ("antigravity",)
-    # Both Antigravity profiles use the dedicated login home.
-    if agy != (agy_login is not None) or (agy and (claude_login is not None or codex_login is not None)):
-        raise InstanceError("login declaration differs from the profile")
-    agy_login = validate_agy_login(agy_login, root) if agy else None
     codex_login = validate_codex_login(codex_login, root)
     safe_absolute(worktree)
     if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head):
@@ -174,8 +169,7 @@ def declared_manifest(base, instance_id, worktree, head, profile, api_port, pg_p
         "execution_node_id": instance_id,
         "hosts": declared_hosts(root, instance_id),
         "preferred_node_seed_required": True,
-    } | ({"claude_login": claude_login} if claude_login is not None else {}) | (
-        {"agy_login": agy_login} if agy_login is not None else {}) | ({"codex_login": codex_login} if codex_login else {})
+    } | ({"claude_login": claude_login} if claude_login is not None else {}) | ({"codex_login": codex_login} if codex_login else {})
 
 
 def child_environment(manifest, ambient):
@@ -185,11 +179,9 @@ def child_environment(manifest, ambient):
     expected = declared_manifest(root.parent, manifest["instance_id"], manifest["worktree"],
                                  manifest["head"], manifest["profile"],
                                  manifest["api"]["port"], manifest["postgres"]["port"], manifest.get("claude_login"),
-                                 manifest.get("agy_login"), manifest.get("codex_login"))
+                                 manifest.get("codex_login"))
     if not same_json(manifest, expected):
         raise InstanceError("child environment differs from its declaration")
-    if "agy_login" in manifest:
-        check_agy_login_home(manifest["agy_login"])
     if "claude_login" in manifest:
         login = manifest["claude_login"]
         if sys.platform.startswith("linux") and login["config_dir"] != str(provider_home(root, "claude")):
@@ -220,8 +212,6 @@ def child_environment(manifest, ambient):
         environment["AGENTDESK_CLAUDE_PATH"] = manifest["claude_login"]["cli"]
     if "codex_login" in manifest:
         environment["AGENTDESK_CODEX_PATH"] = manifest["codex_login"]["cli"]
-    if "agy_login" in manifest:
-        environment["AGENTDESK_AGY_PATH"] = manifest["agy_login"]["cli"]
     return environment
 
 
@@ -231,10 +221,10 @@ def receipt_for(manifest):
         "head", "api", "postgres", "applied_env", "execution_node_id", "preferred_node_seed_required", "hosts"
     )} | {"features": manifest["profile"]["features"],
          "bots": manifest["profile"]["bots"], "channels": manifest["profile"]["channels"]} | {
-        key: manifest[key] for key in ("claude_login", "agy_login", "codex_login") if key in manifest}
+        key: manifest[key] for key in ("claude_login", "codex_login") if key in manifest}
 
 
-def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_port=None, claude_login=None, agy_login=None, codex_login=None):
+def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_port=None, claude_login=None, codex_login=None):
     reject_database_env(ambient)
     validate_profile(profile)
     root = instance_root(base, instance_id)
@@ -249,7 +239,7 @@ def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_por
             raise InstanceError("Codex native executable is unavailable")
     head = worktree_identity(worktree)
     manifest = declared_manifest(base, instance_id, worktree, head, profile,
-                                 allocate_port(api_port, API_PORTS), allocate_port(pg_port, PG_PORTS), claude_login, agy_login, codex_login)
+                                 allocate_port(api_port, API_PORTS), allocate_port(pg_port, PG_PORTS), claude_login, codex_login)
     safe_absolute(base).mkdir(mode=0o700, parents=True, exist_ok=True)
     create_layout(root, lambda: _initialize_files(root, manifest, profile, instance_id, claude_login, codex_login))
     return manifest
@@ -276,7 +266,7 @@ def _initialize_files(root, manifest, profile, instance_id, claude_login, codex_
     for relative in HOST_DIRS:
         (root / relative).mkdir(mode=0o700)
     write_private_text(root, HERDR_HOME / HERDR_CONFIG_FILE, HERDR_CONFIG)
-    for provider in profile_spec(profile)["providers"]:
+    for provider in PROVIDERS:
         if not (root / "home/workspaces" / provider).exists():
             (root / "home/workspaces" / provider).mkdir(mode=0o700)
         write_private_text(root, f"config/agents/{provider}.md", "Isolated test agent.\n")
@@ -285,11 +275,8 @@ def _initialize_files(root, manifest, profile, instance_id, claude_login, codex_
         write_private_text(root, "routines/routine-input-probe.js",
                            'agentdesk.routines.register({name:"routine-input-probe",'
                            'tick:()=>({action:"agent",prompt:"Reply with adk-routine-input-probe."})});\n')
-    if home_cycle(profile):
-        write_private_json(root, "config/standby.yaml", build_config(root, profile, manifest["api"]["port"],
-                                                                      manifest["postgres"]["port"], instance_id, standby=True))
     write_private_json(root, "config/agentdesk.yaml", config)
-    write_private_json(root, "config/org.yaml", build_org(root, profile, manifest.get("claude_login"), manifest.get("agy_login")))
+    write_private_json(root, "config/org.yaml", build_org(root, profile, manifest.get("claude_login")))
     write_private_json(root, MANIFEST_NAME, manifest)
     write_private_json(root, RECEIPT_NAME, receipt_for(manifest))
 
@@ -337,7 +324,7 @@ def validate(base, instance_id, ambient, require_credentials=False, check_ports=
     try:
         expected = declared_manifest(base, instance_id, manifest["worktree"], manifest["head"],
                                      manifest["profile"], manifest["api"]["port"], manifest["postgres"]["port"],
-                                     manifest.get("claude_login"), manifest.get("agy_login"), manifest.get("codex_login"))
+                                     manifest.get("claude_login"), manifest.get("codex_login"))
         if not same_json(manifest, expected) or not same_json(read_json(root / RECEIPT_NAME), receipt_for(expected)):
             raise InstanceError("manifest or receipt differs from its declaration")
         if check_head and worktree_identity(manifest["worktree"]) != manifest["head"]:
@@ -349,15 +336,10 @@ def validate(base, instance_id, ambient, require_credentials=False, check_ports=
             declared = build_config(root, manifest["profile"], manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
             if not same_json(config, declared):
                 raise InstanceError("explicit config differs from its declaration")
-            if home_cycle(manifest["profile"]):
-                declared["cluster"]["instance_id"] = instance_id + "-standby"
-                if not same_json(read_yaml(root / "config/standby.yaml"), declared):
-                    raise InstanceError("standby config differs from its declaration")
-            if not same_json(read_yaml(root / "config/org.yaml"), build_org(root, manifest["profile"], manifest.get("claude_login"),
-                                                                           manifest.get("agy_login"))):
+            if not same_json(read_yaml(root / "config/org.yaml"), build_org(root, manifest["profile"], manifest.get("claude_login"))):
                 raise InstanceError("org catalog differs from its declaration")
         if require_credentials:
-            require_profile_credentials(root, profile_spec(manifest["profile"])["credentials"])
+            require_profile_credentials(root)
     except (KeyError, TypeError, AttributeError):
         raise InstanceError("invalid startup manifest") from None
     if check_ports:

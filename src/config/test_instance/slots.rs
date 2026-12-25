@@ -77,3 +77,7 @@ pub(super) fn codex_logged_in(_: &Path) -> bool {
 pub(super) fn codex_executable(_: &Path, _: &Path) -> bool {
     false
 }
+
+#[cfg(all(test, unix))]
+#[path = "slots_tests.rs"]
+mod tests;

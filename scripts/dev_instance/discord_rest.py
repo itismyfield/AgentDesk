@@ -142,28 +142,6 @@ class Client:
             raise InstanceError('observed input message identity mismatch')
         return result
 
-    def send_command(self, channel, text):
-        """Post one plain Test-Announce input into a declared test channel of the admitted instance."""
-        if channel not in self.admission.manifest['profile']['channels']:
-            raise InstanceError('command target is outside the test allowlist')
-        command = next(item['application_id'] for item in self.admission.observed
-                       if item['name'] == 'command_bot_token')
-        result = self._request('command','POST',f'/channels/{snowflake(channel)}/messages',
-                               {'content':text,'allowed_mentions':{'parse':[]}})
-        if (type(result) is not dict or result.get('channel_id') != channel
-                or result.get('author',{}).get('id') != command or result['author'].get('bot') is not True
-                or result.get('webhook_id') is not None):
-            raise InstanceError('input message identity mismatch')
-        return snowflake(result.get('id'))
-
-    def channel_messages(self, channel, after):
-        if channel not in self.admission.manifest['profile']['channels']:
-            raise InstanceError('observed channel is outside the test allowlist')
-        result = self._request('command','GET',f'/channels/{snowflake(channel)}/messages?after={snowflake(after)}&limit=100')
-        if type(result) is not list or any(type(row) is not dict or row.get('channel_id') != channel for row in result):
-            raise InstanceError('observed message channel mismatch')
-        return result
-
 
 def _created_thread(manifest, name):
     record = json.loads(read_regular_text(Path(manifest['root'])/'outputs'/name))

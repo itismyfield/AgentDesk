@@ -134,41 +134,8 @@ class InstanceDownTests(unittest.TestCase):
         self.assertTrue(os.path.samestat(before, binary.stat()))
         self.assertEqual(binary.read_bytes(), bytes.fromhex("cffaedfe"))
 
-    def test_down_unlinks_the_agy_log_alias_before_its_target(self):
-        from scripts.dev_instance import down
-
-        link = self.root / "home/.gemini/antigravity-cli/cli.log"
-        log = link.parent / "log/cli-20261215_114603.log"
-        log.parent.mkdir(parents=True)
-        log.write_text("synthetic rotated log")
-        link.symlink_to(f"log/{log.name}")
-        identity = link.parent.stat().st_ino
-        log_identity = log.parent.stat().st_ino
-        original_listdir, original_unlink = os.listdir, os.unlink
-        removed = []
-
-        def target_first(directory):
-            names = original_listdir(directory)
-            if isinstance(directory, int) and os.fstat(directory).st_ino == identity:
-                return sorted(names, key=lambda name: name != "log")
-            return names
-
-        def capture(name, *args, **kwargs):
-            if name in (link.name, log.name):
-                removed.append((name, os.fstat(kwargs["dir_fd"]).st_ino))
-            return original_unlink(name, *args, **kwargs)
-
-        with (
-            patch.object(down.os, "listdir", side_effect=target_first),
-            patch.object(down.os, "unlink", side_effect=capture),
-        ):
-            code, result = self.down()
-        self.assertEqual((code, result["status"]), (0, "REMOVED"), result)
-        self.assertEqual(removed, [(link.name, identity), (log.name, log_identity)])
-        self.assertFalse(self.root.exists())
-
     def test_rejection_reason_names_the_refused_symlink(self):
-        log = self.root/'home/.gemini/antigravity-cli/cli.log'
+        log = self.root/'home/nested/cli.log'
         log.parent.mkdir(parents=True)
         log.symlink_to(self.fixture.home/'outside.log')
         code, result = self.down()

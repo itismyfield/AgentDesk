@@ -14,9 +14,9 @@ from unittest import mock
 
 from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import (
-    API_PORTS, PG_PORTS, allocate_port, child_environment, prepare, read_json, validate,
+    child_environment, prepare, read_json, validate,
 )
-from scripts.dev_instance.profile import TEST_ANTIGRAVITY_APP_ID, Unevaluable, require_preconditions, validate_profile
+from scripts.dev_instance.profile import Unevaluable, require_preconditions, validate_profile
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -38,22 +38,6 @@ def profile():
             "preferred_node": "local",
         },
     }
-
-
-def agy_profile():
-    value = profile()
-    value.update(name="agy-headless", bots={"antigravity": TEST_ANTIGRAVITY_APP_ID, "driver": "900003"}, channels=["900004"])
-    value["features"]["env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"] = ["900004"]
-    return value
-
-
-def agy_login(home):
-    cli, login = home / "agy-bin/agy", home / ".adk/dev/agy-login"
-    cli.parent.mkdir(exist_ok=True)
-    cli.write_text("#!/bin/sh\n")
-    cli.chmod(0o700)
-    login.mkdir(mode=0o700, exist_ok=True)
-    return {"mode": "dedicated_home", "login_home": str(login), "cli": str(cli)}
 
 
 def short_temporary_directory(prefix="d-"):
@@ -105,32 +89,6 @@ class InstanceDeclarationTests(unittest.TestCase):
                        selected if selected is not None else profile(),
                        ambient if ambient is not None else {}, **ports)
 
-    def test_only_recorded_acp_declares_an_isolated_standby(self):
-        selected = agy_profile()
-        selected["name"] = "agy-acp"
-        selected["features"]["preferred_node"] = "test-home"
-        declaration = self.prepare(selected, agy_login=agy_login(self.home))
-        root = Path(declaration["root"])
-        home = read_json(Path(declaration["config_path"]))
-        standby = read_json(root / "config/standby.yaml")
-        self.assertEqual(standby["cluster"]["instance_id"], self.instance_id + "-standby")
-        self.assertEqual(standby["cluster"]["gateway_preferred_instance_id"], self.instance_id)
-        self.assertEqual(standby["agents"][0]["o_home"], self.instance_id)
-        self.assertEqual(standby["database"], home["database"])
-        self.assertEqual(standby["session_hosts"], home["session_hosts"])
-        self.assertEqual(standby["cluster"]["nodes"], {})
-        self.assertEqual(validate(self.base, self.instance_id, {}), declaration)
-        standby["cluster"]["instance_id"] = "foreign"
-        (root / "config/standby.yaml").write_text(json.dumps(standby))
-        with self.assertRaises(InstanceError):
-            validate(self.base, self.instance_id, {})
-        for name, preferred in (("tui-live", "test-home"), ("agy-headless", "test-home"), ("agy-acp", "arbitrary")):
-            value = profile() if name == "tui-live" else agy_profile()
-            value["name"] = name
-            value["features"]["preferred_node"] = preferred
-            with self.subTest(name=name, preferred=preferred), self.assertRaises(InstanceError):
-                validate_profile(value)
-
     def test_shared_profiles_that_still_carry_the_retired_capacity_switch_load(self):
         selected = profile()
         selected["features"]["capacity_aware"] = True
@@ -177,10 +135,6 @@ class InstanceDeclarationTests(unittest.TestCase):
                 validate_profile({**selected, "features": {**selected["features"], "herdr_claude": wrong}})
         with self.assertRaises(InstanceError):
             validate_profile({**selected, "features": {**selected["features"], "tui_writer": False}})
-        other = agy_profile()
-        other["features"]["herdr_claude"] = True
-        with self.assertRaises(InstanceError):
-            validate_profile(other)
 
     def test_herdr_codex_binds_only_enabled_tui_channels(self):
         from scripts.dev_instance.config import build_config
@@ -204,16 +158,12 @@ class InstanceDeclarationTests(unittest.TestCase):
                 self.assertEqual(config["runtime"], runtime)
 
     def test_herdr_codex_requires_boolean_and_live_tui_writer_and_turn(self):
-        for overrides in ({"herdr_codex": 1}, {"tui_writer": False}, {"tui_turn": False}):
+        for overrides in ({"herdr_codex": 1}, {"tui_writer": False}, {"tui_turn": False}, {"preferred_node": "test-home"}):
             with self.subTest(overrides=overrides), self.assertRaises(InstanceError):
                 selected = profile()
                 selected["features"]["herdr_codex"] = True
                 selected["features"].update(overrides)
                 validate_profile(selected)
-        other = agy_profile()
-        other["features"]["herdr_codex"] = True
-        with self.assertRaises(InstanceError):
-            validate_profile(other)
 
     def test_prepare_places_worktree_pipeline_policy_and_requires_it(self):
         fixture = InstanceDeclarationTests()
@@ -225,21 +175,6 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.assertFalse(any("config" in command for command in commands))
         self.assertEqual(fixture.git("log", "-1", "--format=%an <%ae>"), "Test Fixture <test@example.invalid>")
         self.prepare()
-
-    def test_agy_profile_declares_one_default_runtime_agent_run_from_its_login_home(self):
-        login = agy_login(self.home)
-        manifest = self.prepare(agy_profile(), agy_login=login)
-        root = self.base / self.instance_id
-        config, org = read_json(root / "config/agentdesk.yaml"), read_json(root / "config/org.yaml")
-        channel = config["agents"][0]["channels"]["antigravity"]
-        self.assertEqual((list(config["discord"]["bots"]), channel.get("runtime"), channel["model"]),
-                         (["antigravity"], None, "gemini-4-hydrogen-low"))
-        self.assertNotIn("runtime", config["providers"]["antigravity"])
-        self.assertEqual(org["provider_auth_profiles"],
-                         {"test-antigravity": {"provider": "antigravity", "home": login["login_home"], "env": {}}})
-        environment = child_environment(manifest, {})
-        self.assertEqual((environment["AGENTDESK_AGY_PATH"], environment["HOME"]), (login["cli"], str(root / "home")))
-        self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
 
     def test_validate_accepts_yaml_config_after_clear(self):
         import yaml
@@ -284,133 +219,6 @@ allowed_bot_ids: [900003]
         result = self.cli("down", "--instance", self.instance_id)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(root.exists())
-
-    def test_agy_acp_dry_run_declares_a_separate_relay_instance(self):
-        login = agy_login(self.home)
-        headless = agy_profile()
-        headless["features"].update(tui_writer=False, tui_turn=False)
-        legacy = self.prepare(headless, agy_login=login)
-        selected = copy.deepcopy(headless)
-        channel = "900006"
-        selected.update(name="agy-acp", channels=[channel], human_user="900042")
-        selected["features"]["tui_writer"] = True
-        selected["features"]["env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"] = [channel]
-        api_port = allocate_port(None, [port for port in API_PORTS if port != legacy["api"]["port"]])
-        pg_port = allocate_port(None, [port for port in PG_PORTS if port != legacy["postgres"]["port"]])
-        acp = prepare(self.base, str(uuid.uuid4()), self.worktree, selected, {}, api_port, pg_port, agy_login=login)
-
-        for key in ("instance_id", "root", "config_path"):
-            self.assertNotEqual(legacy[key], acp[key], key)
-        for key in ("port", "database", "role", "data_dir", "socket_dir"):
-            self.assertNotEqual(legacy["postgres"][key], acp["postgres"][key], key)
-        self.assertNotEqual(legacy["api"]["port"], acp["api"]["port"])
-        spool_paths = []
-        for manifest, declared, enabled in ((legacy, headless["channels"][0], False), (acp, channel, True)):
-            instance = manifest["instance_id"]
-            validated = self.cli("validate", "--instance", instance)
-            self.assertEqual((validated.returncode, json.loads(validated.stdout)),
-                             (0, {"status": "DECLARATION_VALID", "live_ready": False, "instance_id": instance}))
-            root = Path(manifest["root"])
-            config = read_json(root / "config/agentdesk.yaml")
-            org = read_json(root / "config/org.yaml")
-            self.assertEqual(manifest["profile"]["channels"], [declared])
-            runtime_root = Path(child_environment(manifest, {})["AGENTDESK_ROOT_DIR"])
-            self.assertEqual(runtime_root, root)
-            spool_paths.append(runtime_root / "o_store" / declared / "agy/v1")
-            agent, = config["agents"]
-            self.assertEqual(list(config["discord"]["bots"]), ["antigravity"])
-            self.assertEqual(agent["channels"]["antigravity"]["id"], declared)
-            self.assertEqual(list(org["channels"]["by_id"]), [declared])
-            self.assertEqual(config["discord"]["bots"]["antigravity"]["auth"]["allowed_channel_ids"], [int(declared)])
-            # Only the ACP cell's declared human may deliver HTTP inputs (otherwise 403 author_not_allowed).
-            self.assertEqual(config["discord"]["bots"]["antigravity"]["auth"]["allowed_user_ids"], [900042] if enabled else [])
-            self.assertEqual(config["discord"].get("owner_id"), 900042 if enabled else None)
-            self.assertEqual(config.get("agy_acp", {}).get("enabled", False), enabled)
-            expected_host = {declared: manifest["hosts"]["herdr"]["endpoint_key"]} if enabled else {}
-            self.assertEqual(config["session_hosts"]["herdr"]["channels"], expected_host)
-            self.assertEqual(config["tui_o"]["writer"]["channels"], [int(declared)] if enabled else [])
-            self.assertFalse(config["tui_o"]["writer"]["all_tui"])
-            self.assertEqual((config["server"]["host"], config["server"]["port"]),
-                             ("127.0.0.1", manifest["api"]["port"]))
-            self.assertEqual((config["database"]["host"], config["database"]["port"]),
-                             ("127.0.0.1", manifest["postgres"]["port"]))
-            self.assertFalse(manifest["postgres"]["cluster_started"])
-        self.assertNotEqual(*spool_paths)
-        for refused in ({**headless, "human_user": "900042"}, {**selected, "human_user": channel}):
-            with self.assertRaises(InstanceError):
-                validate_profile(refused)
-
-    def test_down_removes_an_agy_acp_root_written_before_its_owner_declaration(self):
-        selected = agy_profile()
-        selected.update(name="agy-acp", human_user="900042")
-        selected["features"].update(tui_writer=True, tui_turn=False)
-        self.prepare(selected, agy_login=agy_login(self.home))
-        root = self.base / self.instance_id
-        path = root / "config/agentdesk.yaml"
-        declared = read_json(path)
-        legacy = copy.deepcopy(declared)
-        del legacy["discord"]["owner_id"]
-        legacy["session_hosts"]["herdr"]["channels"] = {}
-        tampered = copy.deepcopy(legacy)
-        tampered["discord"]["bots"]["antigravity"]["auth"]["allowed_user_ids"] = [900042, 900099]
-        path.write_text(json.dumps(tampered))
-        with self.assertRaisesRegex(InstanceError, "explicit config differs"):
-            validate(self.base, self.instance_id, {})
-        path.write_text(json.dumps(legacy))
-        with self.assertRaisesRegex(InstanceError, "explicit config differs"):
-            validate(self.base, self.instance_id, {})  # startup stays strict
-        result = self.cli("down", "--instance", self.instance_id)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertFalse(root.exists())
-
-    def test_down_removes_legacy_agy_model_roots_and_rejects_tampered_model(self):
-        acp = agy_profile()
-        acp.update(name="agy-acp", human_user="900042")
-        acp["features"].update(tui_writer=True, tui_turn=False)
-        for idx, (selected, drop_owner) in enumerate([(agy_profile(), False), (acp, False), (acp, True)]):
-            with self.subTest(profile=selected["name"], drop_owner=drop_owner):
-                self.instance_id = f"00000000-0000-4000-8000-00000000000{idx + 1}"
-                self.prepare(selected, agy_login=agy_login(self.home))
-                root = self.base / self.instance_id
-                path = root / "config/agentdesk.yaml"
-                legacy = read_json(path)
-                for channel in legacy["agents"][0]["channels"].values():
-                    channel["model"] = "gemini-3.8-flash-low"
-                if drop_owner:
-                    del legacy["discord"]["owner_id"]
-                tampered = copy.deepcopy(legacy)
-                for channel in tampered["agents"][0]["channels"].values():
-                    channel["model"] = "gemini-9-unknown"
-                path.write_text(json.dumps(tampered))
-                with self.assertRaisesRegex(InstanceError, "explicit config differs"):
-                    validate(self.base, self.instance_id, {})
-                path.write_text(json.dumps(legacy))
-                with self.assertRaisesRegex(InstanceError, "explicit config differs"):
-                    validate(self.base, self.instance_id, {})
-                result = self.cli("down", "--instance", self.instance_id)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertFalse(root.exists())
-
-    def test_agy_declaration_refuses_foreign_app_or_login_and_an_mcp_login_home(self):
-        from scripts.dev_instance.config import BlockedAgyLogin
-        login = agy_login(self.home)
-        foreign = agy_profile()
-        foreign["bots"]["antigravity"] = "900009"
-        for selected, binding in [(foreign, login), (agy_profile(), None), (profile(), login),
-                                  (agy_profile(), {**login, "login_home": str(self.home)})]:
-            with self.subTest(name=selected["name"], binding=binding):
-                with self.assertRaises(InstanceError):
-                    self.prepare(selected, agy_login=binding)
-                self.assertFalse((self.base / self.instance_id).exists())
-        manifest = self.prepare(agy_profile(), agy_login=login)
-        (Path(login["login_home"]) / ".gemini/config").mkdir(parents=True)
-        (Path(login["login_home"]) / ".gemini/config/mcp_config.json").write_text("")  # agy's own first-run file
-        child_environment(manifest, {})
-        (Path(login["login_home"]) / ".gemini/config/mcp_config.json").write_text('{"mcpServers":{"memento":{}}}')
-        with self.assertRaises(BlockedAgyLogin):
-            child_environment(manifest, {})
-        result = self.cli("validate", "--instance", self.instance_id)
-        self.assertEqual((result.returncode, json.loads(result.stdout)["status"]), (4, "BLOCKED"))
 
     def cli(self, *args):
         return subprocess.run(

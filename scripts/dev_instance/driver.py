@@ -15,13 +15,12 @@ import time
 import uuid
 
 from . import discord_rest
-from .agy_acp_evidence import delivery_terminal, pending, steering_prefix, turn_state
 from .turn_evidence import admission_witness, transcript_request
 from .driver_admission import IdentityRefused, admit
 from .files import InstanceError, safe_absolute, save_attempt_text, _open_parent
 from .identity import request_json
 from .manifest import child_environment, read_json
-from .profile import AGY_ACP_PROFILE, home_move, home_cycle, snowflake
+from .profile import PROFILE_NAME, snowflake
 
 MAX_OBSERVE_SECONDS = 600
 
@@ -241,150 +240,6 @@ def handoffs(manifest, thread, ids, start, *, direct=False):
     return observed
 
 
-def acp_receipt_ids(state, bot):
-    body = state["receipts"]
-    receipts = [*body, state["footer"]]
-    receipts.extend(card["receipt"] for card in state["live"]["cards"] if card["receipt"] is not None)
-    owned = {str(row["message"]) for row in receipts if str(row["bot"]) == bot}
-    return {str(row["message"]) for row in body}, owned if len(owned) == len(receipts) else None
-
-
-def run_agy(admitted, deadline, client_factory, summary):
-    from scripts.e2e.agy_cell import scenario
-
-    manifest = admitted.manifest
-    profile = manifest["profile"]
-    channel = profile["channels"][0]
-    base = manifest["api"]["self_url"]
-    summary.update(status="UNEVALUABLE(precondition)", input_source="human_api")
-    author = profile.get("human_user")
-    if (not author
-            or not scenario.acp_writer_ready(scenario.local_json(base + "/api/health/detail", deadline), channel)
-            or time.monotonic() >= deadline):
-        return summary
-    client = client_factory(admitted, deadline)
-    guid = uuid.uuid4().hex
-    marker = "ADK_ACP_" + guid
-    after = scenario.snowflake_at(time.time())
-    summary.update(status="UNEVALUABLE(completion)", transmission_attempts=1, transmissions=None)
-    reply = scenario.deliver(base, "antigravity", f"Reply with exactly: {marker}", author, guid, deadline)
-    message = snowflake(scenario.turn_message(reply, channel))
-    summary.update(message_id=message, transmissions=1)
-    return observe_agy(manifest, deadline, client, summary, message, marker, after)
-
-
-def observe_agy(manifest, deadline, client, summary, message, marker, after, conversation=None):
-    profile = manifest["profile"]
-    channel, bot = profile["channels"][0], profile["bots"]["antigravity"]
-    proof = None
-    while time.monotonic() < deadline:
-        current = turn_state(manifest, int(message), proof)
-        if current is not None:
-            state, proof = current
-            terminal = delivery_terminal(state)
-            if terminal == "Failed":
-                return {**summary, "status": "FAIL(acp_terminal_failed)"}
-            if terminal is not None and conversation is not None and terminal["conversation"] != conversation:
-                return {**summary, "status": "FAIL(changed_conversation)"}
-            if terminal is not None and marker in terminal["body"]:
-                if all(card["pending"] is None for card in state["live"]["cards"]):
-                    body, owned = acp_receipt_ids(state, bot)
-                    rows = client.channel_messages(channel, after)
-                    if owned is None or len(rows) >= 100 or (summary.get("input_source") == "command_bot" and len(body) != 1):
-                        return summary
-                    responses = [row["id"] for row in rows if row.get("author", {}).get("id") == bot
-                                 and row["author"].get("bot") is True and not row.get("webhook_id") and marker in (row.get("content") or "")]
-                    if len(responses) > 1:
-                        return {**summary, "status": "FAIL(duplicate_post)"}
-                    if responses and responses[0] in body:
-                        return {**summary, "status": "OBSERVED", "response_ids": responses, "admission": proof,
-                                "conversation": terminal["conversation"]}
-        time.sleep(min(1.0, max(0, deadline - time.monotonic())))
-    return summary
-
-
-def run_home_phase(admitted, deadline, client_factory, summary, phase):
-    from scripts.e2e.agy_cell import scenario
-
-    manifest, run = admitted.manifest, admitted.run
-    expected = {"baseline":0, "post":1, "release":1, "verify":2}
-    if (phase not in expected or not home_cycle(manifest["profile"])
-            or type(run.get("home_phase")) is not int or run["home_phase"] != expected[phase]):
-        raise InstanceError("verified home phase does not match the requested step")
-    root, channel = Path(manifest["root"]), manifest["profile"]["channels"][0]
-    prefix = "outputs/agy-home-" + run["nonce"] + "-"
-    def load(name):
-        return read_json(root / (prefix + name))
-    def save(name, data, *, strict=False):
-        try:
-            save_attempt_text(root, prefix + name, json.dumps(data))
-        except FileExistsError:
-            if strict or load(name) != data:
-                raise InstanceError("home cycle receipt is already claimed or inconsistent")
-    ready = scenario.acp_writer_ready(scenario.local_json(manifest["api"]["self_url"] + "/api/health/detail", deadline), channel)
-    if ready != (phase in ("baseline", "verify")) or time.monotonic() >= deadline:
-        raise InstanceError("home phase writer readiness differs or admission expired")
-    client = client_factory(admitted, deadline)
-    baseline = load("baseline") if phase != "baseline" else None
-    if phase in ("post", "release") and run.get("restarted_from") != baseline["pid"]:
-        raise InstanceError("standby does not follow the observed home")
-    summary["input_source"] = "command_bot"
-    if phase in ("baseline", "post"):
-        name = phase + "-input"
-        if not (root / (prefix + name)).exists():
-            marker = "ADK_ACP_" + uuid.uuid4().hex
-            after = scenario.snowflake_at(time.time())
-            with open_instance_log(root) as log:
-                st = os.fstat(log.fileno())
-            save(phase + "-claim", {"pid":run["pid"]}, strict=True)
-            summary.update(transmission_attempts=1, transmissions=None)
-            message = client.send_command(channel, "Reply with exactly: " + marker)
-            save(name, {"pid":run["pid"], "message":message, "marker":marker, "after":after,
-                        "log":[st.st_dev, st.st_ino, st.st_size]})
-            summary["transmissions"] = 1
-        entry = load(name)
-        if entry["pid"] != run["pid"]:
-            raise InstanceError("input receipt does not belong to the current gateway")
-        summary["message_id"] = entry["message"]
-        if phase == "post":
-            return {**summary, "status":"SUBMITTED"}
-        result = observe_agy(manifest, deadline, client, summary, entry["message"], entry["marker"], entry["after"])
-        if result["status"] == "OBSERVED":
-            save("baseline", {"conversation":result["conversation"], "pid":run["pid"]})
-            result["frame"] = home_move(manifest, run)
-        return result
-    post = load("post-input")
-    message, marker, after = post["message"], post["marker"], post["after"]
-    summary["message_id"] = message
-    if phase == "release":
-        command = next(i["application_id"] for i in admitted.observed if i["name"] == "command_bot_token")
-        with open_instance_log(root) as log:
-            st = os.fstat(log.fileno())
-            dev, ino, offset = post["log"]
-            if (st.st_dev, st.st_ino) != (dev, ino) or not 0 <= st.st_size-offset <= 8*1024*1024:
-                raise InstanceError("standby log identity or bounds changed")
-            log.seek(offset)
-            lines = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", log.read(8*1024*1024)).decode(errors="replace").splitlines()
-        rows = client.channel_messages(channel, after)
-        auth = next((i for i, line in enumerate(lines)
-                     if f"intake_stage: intake_stage msg_id={message} stage=auth " in line
-                     and " result=allowed_automation" in line), None)
-        if (auth is None or post["pid"] != run["pid"] or len(rows) != 1 or rows[0].get("id") != message
-                or rows[0].get("channel_id") != channel or rows[0].get("content") != "Reply with exactly: " + marker
-                or rows[0].get("webhook_id") is not None
-                or rows[0].get("author",{}).get("id") != command or rows[0]["author"].get("bot") is not True
-                or turn_state(manifest, int(message)) is not None
-                or not any(re.search(r"\bintake_gate::gate: O input left unread for its remote writer\s", line)
-                           and re.search(r"\bchannel=" + re.escape(channel) + r"(?:\s|$)", line)
-                           and re.search(r"\bowner=" + re.escape(root.name) + r"(?:\s|$)", line) for line in lines[auth+1:])):
-            return summary
-        save("held", {"pid":run["pid"], "message":message})
-        return {**summary, "status":"HELD","frame":home_move(manifest, run)}
-    if load("held") != {"pid":run.get("restarted_from"), "message":message} or run.get("restarted_from") != post["pid"]:
-        raise InstanceError("home did not follow the observed standby")
-    return observe_agy(manifest, deadline, client, summary, message, marker, after, baseline["conversation"])
-
-
 def herdr_launch_log(root, log, offset, start, provider, channel, session_key):
     log.seek(offset)
     data = log.read(8*1024*1024 + 1)
@@ -533,15 +388,11 @@ def finish_thread_lifecycle(summary, client, assertions, manifest, provider, tar
     return summary
 
 
-def run(base, instance_id, provider, timeout, *, input_target=None, identity_request=None, rest_factory=None, busy_wake=False, home_phase=None):
-    if input_target is None:
-        input_target = 'channel' if provider == 'agy' else 'thread'
+def run(base, instance_id, provider, timeout, *, input_target='thread', identity_request=None, rest_factory=None, busy_wake=False):
     refused = {'status':'UNEVALUABLE(identity)','transmissions':0,'input_target':input_target}
-    if (home_phase is not None and provider != 'agy'):
-        return refused
-    if (provider not in ('claude','codex','agy') or input_target not in ('thread', 'channel', 'both')
+    if (provider not in ('claude','codex') or input_target not in ('thread', 'channel', 'both')
             or (busy_wake and input_target != 'thread')
-            or (provider == 'agy' and input_target != 'channel') or type(timeout) not in (int,float)
+            or type(timeout) not in (int,float)
             or not math.isfinite(timeout) or not 0<timeout<=600):
         return refused
     deadline = time.monotonic()+timeout
@@ -551,8 +402,7 @@ def run(base, instance_id, provider, timeout, *, input_target=None, identity_req
         print(f"instance identity admission refused: {error}", file=sys.stderr)
         return refused
     manifest = admitted.manifest
-    profile_name = AGY_ACP_PROFILE if provider == "agy" else "tui-live"
-    if manifest["profile"]["name"] != profile_name:
+    if manifest["profile"]["name"] != PROFILE_NAME:
         return refused
     if provider == 'codex' and 'codex_login' not in manifest:
         return {**refused,'status':'UNEVALUABLE(codex_login)','provider':'codex'}
@@ -561,16 +411,6 @@ def run(base, instance_id, provider, timeout, *, input_target=None, identity_req
                'authors':manifest['profile']['bots'],'transmissions':0,'transmission_attempts':0}
     if provider == "codex":
         summary["provider"] = provider
-    if provider == "agy":
-        try:
-            window = min(MAX_OBSERVE_SECONDS, observation_seconds(manifest, provider))
-            end = min(deadline, time.monotonic()+window)
-            if home_phase is not None:
-                return run_home_phase(admitted, end, rest_factory or discord_rest.Client, summary, home_phase)
-            return run_agy(admitted, end, rest_factory or discord_rest.Client, summary)
-        except (InstanceError, OSError, ValueError, TypeError, KeyError, AttributeError) as error:
-            return dict(summary, observation_error=repr(error))
-
     def observe(target):
         window = min(MAX_OBSERVE_SECONDS, observation_seconds(manifest, provider, lifecycle=target == 'thread' and not busy_wake))
         return observe_input(admitted, provider, min(deadline, time.monotonic()+window),
@@ -727,96 +567,6 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
     return summary
 
 
-def observe_agy_acp(base, instance_id, original, steering, marker, timeout, *, ready, identity_request=None, rest_factory=None):
-    result = {"status": "UNEVALUABLE(identity)", "transmissions": 0}
-    try:
-        original, steering = int(snowflake(original)), int(snowflake(steering))
-        if (not 1 < original < steering or not re.fullmatch(r"ADK_ACP_[A-Za-z0-9_]{8,64}", marker)
-                or type(timeout) not in (int, float) or not math.isfinite(timeout)
-                or not 0 < timeout <= MAX_OBSERVE_SECONDS):
-            return result
-        deadline = time.monotonic() + timeout
-        admitted = admit(base, instance_id, deadline, request=identity_request)
-        manifest, before = admitted.manifest, admitted.run
-        profile = manifest["profile"]
-        if profile["name"] != AGY_ACP_PROFILE or not profile.get("human_user") or "restarted_from" in before:
-            return result
-        channel, human, bot = profile["channels"][0], profile["human_user"], profile["bots"]["antigravity"]
-        client = (rest_factory or discord_rest.Client)(admitted, deadline)
-        result["status"] = "UNEVALUABLE(steering)"
-        while time.monotonic() < deadline:
-            current = turn_state(manifest, original)
-            if current is not None:
-                _, proof = current
-                if not pending(manifest, proof):
-                    return result
-                try:
-                    log, written = steering_prefix(manifest, proof, steering)
-                except FileNotFoundError:
-                    written = False
-                if written:
-                    rows = client.channel_messages(channel, str(original - 1))
-                    authentic = {row["id"] for row in rows if row.get("author", {}).get("id") == human
-                                   and row["author"].get("bot", False) is False}
-                    if {str(original), str(steering)}.issubset(authentic):
-                        break
-            time.sleep(min(0.25, max(0, deadline-time.monotonic())))
-        else:
-            return result
-        ready({"status": "RESTART_READY", "frame": {"root": manifest["root"], "nonce": before["nonce"],
-               "pid": before["pid"], "action": "agy-acp-restart", "turn": proof}})
-        result["status"] = "UNEVALUABLE(restart)"
-        root = Path(manifest["root"])
-        while time.monotonic() < deadline:
-            try:
-                receipt = read_json(root / "runtime/instance-run.json")
-                if receipt.get("restarted_from") == before["pid"]:
-                    restarted = admit(base, instance_id, deadline, request=identity_request)
-                    after = restarted.run
-                    if (after["pid"] == before["pid"] or after["nonce"] != before["nonce"]
-                            or after["binary_sha256"] != before["binary_sha256"]
-                            or after["restarted_from"] != before["pid"] or after["restart_custody"] != proof
-                            or restarted.manifest != manifest):
-                        return result
-                    break
-            except InstanceError:
-                pass
-            time.sleep(min(0.25, max(0, deadline-time.monotonic())))
-        else:
-            return result
-        result["status"] = "UNEVALUABLE(completion)"
-        client = (rest_factory or discord_rest.Client)(restarted, deadline)
-        while time.monotonic() < deadline:
-            current = turn_state(manifest, original, proof)
-            state = current[0] if current is not None else None
-            terminal = delivery_terminal(state) if state is not None else None
-            if terminal == "Failed":
-                return {**result, "status": "FAIL(acp_terminal_failed)"}
-            if (terminal is not None
-                    and all(card["pending"] is None for card in state["live"]["cards"])):
-                after_log, written = steering_prefix(manifest, proof, steering)
-                if after_log != log or not written or marker not in terminal["body"]:
-                    return result
-                rows = client.channel_messages(channel, str(original - 1))
-                if len(rows) >= 100:
-                    return result
-                posted = [row for row in rows if row.get("author", {}).get("id") == bot and row["author"].get("bot") is True]
-                replies = [row["id"] for row in posted if marker in (row.get("content") or "")]
-                if len(replies) > 1:
-                    return {**result, "status": "FAIL(duplicate_post)", "duplicate_posts": len(replies) - 1}
-                _, owned = acp_receipt_ids(state, bot)
-                if owned is None or any(row["id"] not in owned for row in posted):
-                    return {**result, "status": "FAIL(unmatched_post)"}
-                if replies and {row["id"] for row in posted} == owned:
-                    return {**result, "status": "OBSERVED", "input_source": "human_discord",
-                            "restart_survived": True, "busy_steering": True, "duplicate_posts": 0,
-                            "original": str(original), "steering": str(steering), "response_ids": replies}
-            time.sleep(min(0.25, max(0, deadline-time.monotonic())))
-    except (InstanceError, OSError, ValueError, TypeError, KeyError, AttributeError) as error:
-        result['observation_error'] = repr(error)
-    return result
-
-
 class Parser(argparse.ArgumentParser):
     def error(self,message):
         raise IdentityRefused('invalid instance Driver arguments')
@@ -824,19 +574,18 @@ class Parser(argparse.ArgumentParser):
 
 def main(argv=None):
     parser = Parser(description='Observe isolated instance Discord turns')
-    parser.add_argument('--home-phase',choices=('baseline','post','release','verify'))
     parser.add_argument('--busy-wake',action='store_true')
     parser.add_argument('--instance',required=True)
-    parser.add_argument('--provider',choices=('claude','codex','agy'),required=True)
-    parser.add_argument('--input-target', choices=('thread', 'channel', 'both'))
+    parser.add_argument('--provider',choices=('claude','codex'),required=True)
+    parser.add_argument('--input-target', choices=('thread', 'channel', 'both'), default='thread')
     parser.add_argument('--timeout',type=float,default=MAX_OBSERVE_SECONDS)
     try:
         args = parser.parse_args(argv)
         result=run(safe_absolute(Path.home()/'.adk/dev/instances'),args.instance,args.provider,args.timeout,
-                   input_target=args.input_target,busy_wake=args.busy_wake,home_phase=args.home_phase)
+                   input_target=args.input_target,busy_wake=args.busy_wake)
     except (InstanceError,OSError,ValueError):result={'status':'UNEVALUABLE(identity)','transmissions':0}
     print(json.dumps(result,sort_keys=True))
-    return 0 if result['status'] in ('OBSERVED', 'HELD', 'SUBMITTED') else 3
+    return 0 if result['status'] == 'OBSERVED' else 3
 
 
 if __name__=='__main__':sys.exit(main())

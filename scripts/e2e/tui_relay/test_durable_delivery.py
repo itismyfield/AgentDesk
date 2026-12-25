@@ -521,7 +521,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
             driver._disarm_phase_deadline(previous)  # noqa: SLF001
 
     def _expired_smoke_report(self, cell, deadline_option, seconds):
-        scenario_id = "E-50" if driver.cell_provider(cell) == "claude" else "E-51"
+        scenario_id = {"claude": "E-50", "codex": "E-51", "antigravity": "E-65"}[driver.cell_provider(cell)]
         def expire_during_lease(*_args, **_kwargs):
             signal.raise_signal(signal.SIGALRM)
 

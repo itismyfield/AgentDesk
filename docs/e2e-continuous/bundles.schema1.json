@@ -397,6 +397,14 @@
     },
     "E-17": {
       "driver": "matrix_adapter"
+    },
+    "E-65": {
+      "cell": "antigravity-acp",
+      "runner": "post_deploy_smoke"
+    },
+    "E-66": {
+      "cell": "antigravity-acp",
+      "runner": "agy_driver"
     }
   },
   "excluded_from_live": {
@@ -620,6 +628,22 @@
       "coverage_class": "live",
       "cells": [
         "claude-herdr"
+      ]
+    },
+    "E-65": {
+      "path": "tests/e2e/tui_relay/scenarios/E-65-agy-clear-and-turns.yaml",
+      "sha256": "d434f98e46cc6df2c0427aaa884feb3cd4c081ed068c52a57bd6f4ad0df6aa37",
+      "coverage_class": "live",
+      "cells": [
+        "antigravity-acp"
+      ]
+    },
+    "E-66": {
+      "path": "tests/e2e/tui_relay/scenarios/E-66-agy-stop-and-steer.yaml",
+      "sha256": "9adb1828256008284e3614778d3cad6ddfc676612b674e415a3d0b2a064a37d7",
+      "coverage_class": "live",
+      "cells": [
+        "antigravity-acp"
       ]
     },
     "E-8": {

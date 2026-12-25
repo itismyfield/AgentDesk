@@ -1,0 +1,49 @@
+id: E-66
+title: Antigravity 답하는 중 !stop 과 답하는 중 온 글
+agent_mode: real_live
+coverage_class: live
+cells: [antigravity-acp]
+isolation: required
+acceptance_criteria:
+  - "!stop sent while the long answer is running ends it with the stopped footer and its last line never arrives"
+  - The next prompt after the stop is answered exactly once
+  - A message sent while a long answer is running redirects that answer, which arrives exactly once
+notes: |
+  Daily continuous scenario for the production adk-agy-e2e channel, driven by
+  scripts/e2e/continuous/agy_driver.py. It restarts nothing and reads no provider state.
+report_marker_counts:
+  - "[E2E:E66:{run_id}:AFTER_STOP]"
+  - "[E2E:E66:{run_id}:RESUMED]"
+steps:
+  - send_discord_prompt: "도구 없이 1부터 2000까지 번호와 번호의 제곱을 한 줄씩 출력하고 마지막 줄에 [E2E:E66:{run_id}:STOP_DONE] 을 써줘."
+  - wait_idle_s: 8
+  - assert_turn_active:
+      prompt_sends: [1]
+      marker_absent: "[E2E:E66:{run_id}:STOP_DONE]"
+  - send_discord_prompt: "!stop"
+  - wait_for_raw_discord_text: "-# 중단했습니다"
+    timeout_s: 30
+  - send_discord_prompt: "응답에 정확히 한 줄로 [E2E:E66:{run_id}:AFTER_STOP] 만 출력해줘."
+  - wait_for_discord_text: "[E2E:E66:{run_id}:AFTER_STOP]"
+    timeout_s: 60
+  - wait_idle_s: 2
+  - send_discord_prompt: "도구 없이 1부터 2000까지 번호와 번호의 제곱을 한 줄씩 출력하고 마지막 줄에 [E2E:E66:{run_id}:BUSY_DONE] 을 써줘. 도중에 새 지시가 오면 즉시 그 지시를 따라."
+  - wait_idle_s: 8
+  - assert_turn_active:
+      prompt_sends: [4]
+      marker_absent: "[E2E:E66:{run_id}:BUSY_DONE]"
+  - send_discord_prompt: "이제 101부터 180까지만 번호와 제곱을 한 줄씩 쓴 뒤 마지막 줄에 [E2E:E66:{run_id}:RESUMED] 만 한 번 써줘."
+  - wait_for_discord_text: "[E2E:E66:{run_id}:RESUMED]"
+    timeout_s: 120
+assertions:
+  - marker_absent:
+      marker: "[E2E:E66:{run_id}:STOP_DONE]"
+      surface: relay
+  - marker_absent:
+      marker: "[E2E:E66:{run_id}:BUSY_DONE]"
+      surface: relay
+  - text_present: "[E2E:E66:{run_id}:AFTER_STOP]"
+  - text_present: "[E2E:E66:{run_id}:RESUMED]"
+  - no_duplicate_marker: "[E2E:E66:{run_id}:AFTER_STOP]"
+  - no_duplicate_marker: "[E2E:E66:{run_id}:RESUMED]"
+  - no_unexpected_operational_alerts: {allow: []}

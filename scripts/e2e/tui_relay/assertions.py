@@ -459,6 +459,11 @@ def author_relay_body(message: dict[str, Any], author_id: str) -> str | None:
     return relay_body(message)
 
 
+def provider_relay_body(message: dict[str, Any], provider: str) -> str | None:
+    author = PROVIDER_BOT_IDS.get(provider)
+    return relay_body(message) if author is None else author_relay_body(message, author)
+
+
 def provider_text_present(window: Window, *, needle: str, author_id: str) -> None:
     for message in window.messages:
         body = author_relay_body(message, author_id)
