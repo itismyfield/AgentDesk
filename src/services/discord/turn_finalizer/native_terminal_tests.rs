@@ -767,17 +767,6 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
     let (turn, actor) = b2b_active(&f, &shared).await;
     r3_keyed(&shared, channel, &id, &key).await;
     if restarted {
-        let mut run = b2b_context(channel, turn.user_msg_id);
-        run.turn_nonce = Some(f.ticket.owning_episode.as_ref().unwrap().turn_nonce.clone());
-        run.session_key = Some(
-            sqlx::query_scalar("SELECT session_key FROM sessions WHERE channel_id = $1")
-                .bind(channel.to_string())
-                .fetch_one(&pool)
-                .await
-                .unwrap(),
-        );
-        crate::services::discord::admin_host_guard::tests::start_writer_session(&shared, &run)
-            .await;
         drop((owner, actor));
         stop_shared(shared).await;
         shared = r3_boot(&root, &authority, &pool, 2);
