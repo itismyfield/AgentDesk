@@ -439,7 +439,7 @@ impl Observed {
             (_, WriterState::Failed, _) => Err("startup_failed"),
             (.., Claim::NoSnapshot) => Err("boot_snapshot_missing"),
             (.., Claim::OtherKind) => Err("writer_kind_mismatch"),
-            (.., Claim::Foreign) => Err("execution_missing"),
+            (_, writer, Claim::Foreign) if writer != WriterState::Down => Err("execution_missing"),
             (.., Claim::Unverified) => Err("execution_unverified"),
             (.., Claim::OtherIdentity) => Err("execution_identity_mismatch"),
             (.., Claim::Permitted(Lost)) => Err("execution_lost"),

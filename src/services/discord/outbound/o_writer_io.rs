@@ -528,6 +528,7 @@ mod tests {
             source,
             payload: content.into(),
             payload_hash: hash(content),
+            attachment: None,
             nonce: "agy:preview-test".into(),
             output_origin: None,
         };

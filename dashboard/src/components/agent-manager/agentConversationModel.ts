@@ -1,8 +1,8 @@
 import { useMutation } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { getAgentConversation, type ConversationChannel, type ConversationPage, type ConversationTurn } from "../../api/agentActivity";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { getAgentConversation, getLiveConversation, type LiveTurn, type ConversationChannel, type ConversationPage, type ConversationTurn } from "../../api/agentActivity";
 import type { DiscordChannelInfo } from "../../api/client";
-import type { DispatchedSession } from "../../types";
+import type { DashboardChangedPayload, WSEvent, DispatchedSession } from "../../types";
 import { STALE_ACTIVE_TURN_MS, recordedStatus } from "../home/homeModel";
 import { parseChannelNameFromSessionKey } from "./discord-routing";
 
@@ -10,7 +10,6 @@ type Tr = (ko: string, en: string) => string;
 
 const FIRST_TURNS = 10;
 const OLDER_TURNS = 5;
-const SAVED_AFTER_MS = [2_000, 12_000];
 const BUSY = new Set(["turn_active", "working"]);
 const THREAD_NAME = /^(.+)-t(\d{17,})$/;
 
@@ -56,16 +55,86 @@ export function workingSessions(sessions: DispatchedSession[], channel: Conversa
   return sessions.filter((session) => isBusy(session, now) && (!channel || sessionInChannel(session, channel)));
 }
 
-export function sessionsActivity(sessions: DispatchedSession[], now = Date.now()): string {
-  return sessions.map((session) => (
-    isBusy(session, now) ? `${session.session_key}|busy|${session.session_info}` : `${session.session_key}|${session.status}|${session.last_seen_at}`
-  )).sort().join("\n");
+function mergeLive(turn: LiveTurn, previous?: LiveTurn): LiveTurn {
+  const events = turn.partial && previous ? previous.events.concat(turn.events) : turn.events;
+  const event_summary = { tools: 0, errors: 0, thinking: 0 };
+  for (const event of events) {
+    if (event.kind === "tool_use") event_summary.tools++;
+    if (event.kind === "thinking") event_summary.thinking++;
+    if (event.kind === "error" || event.is_error) event_summary.errors++;
+  }
+  return { ...turn, events, event_summary };
+}
+
+function useLiveTurns(agentId: string, channelId: string | null, readNewest: () => Promise<ConversationPage>) {
+  const [live, setLive] = useState<LiveTurn[]>([]);
+  const [unavailable, setUnavailable] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const pending = new Set<string | null>();
+    let current: LiveTurn[] = [];
+    const failures = new Set<string | null>();
+    let reading = false;
+
+    async function refresh(channel: string | null) {
+      pending.add(channel);
+      if (reading) return;
+      reading = true;
+      for (const target of pending) {
+        pending.delete(target);
+        const matches = (turn: LiveTurn) => target === null || turn.channel_id === target;
+        const known = current.filter(matches);
+        const after = target && known.length === 1 ? known[0].revision : undefined;
+        const response = await getLiveConversation(agentId, target, after, signal).catch(() => null);
+        if (signal.aborted) return;
+        if (target === null) failures.clear();
+        if (response?.sources.session_node.status === "ok") failures.delete(target);
+        else failures.add(target);
+        const turns = response?.turns.map((turn) =>
+          mergeLive(turn, known.find((old) => old.turn_id === turn.turn_id))) ?? [];
+        current = [...current.filter((turn) => !matches(turn)), ...turns].sort((a, b) =>
+          Date.parse(a.created_at) - Date.parse(b.created_at) || a.turn_id.localeCompare(b.turn_id));
+        setLive(current);
+        setUnavailable(failures.size > 0);
+      }
+      reading = false;
+    }
+
+    function sync() {
+      void readNewest().catch(() => undefined);
+      void refresh(channelId);
+    }
+    function onEvent(event: Event) {
+      const detail = (event as CustomEvent<WSEvent>).detail;
+      if (detail?.type !== "dashboard_changed") return;
+      const change = detail.payload as DashboardChangedPayload | null;
+      const hint = change?.hint;
+      if (change?.topic !== "turn" || !hint || !("running" in hint) || hint.agent_id !== agentId) return;
+      if (channelId && hint.channel_id !== channelId) return;
+      if (hint.running) {
+        void refresh(hint.channel_id);
+      } else {
+        void readNewest().then(() => {
+          if (!signal.aborted) void refresh(hint.channel_id);
+        }).catch(() => undefined);
+      }
+    }
+    window.addEventListener("pcd-ws-event", onEvent);
+    window.addEventListener("pcd-ws-reconnected", sync);
+    sync();
+    return () => {
+      controller.abort();
+      window.removeEventListener("pcd-ws-event", onEvent);
+      window.removeEventListener("pcd-ws-reconnected", sync);
+    };
+  }, [agentId, channelId, readNewest]);
+  return { live, unavailable };
 }
 
 export function useAgentConversation(
   agentId: string,
   channelId: string | null,
-  activity: string | null,
   onPage: (page: ConversationPage) => void,
 ) {
   const [talk, setTalk] = useState<Talk | null>(null);
@@ -86,24 +155,23 @@ export function useAgentConversation(
       onPage(page);
     },
   });
-  const { mutate: readNewest } = newest;
+  const { mutateAsync: readNewest, mutate: retryNewest } = newest;
   const { mutate: readOlder } = older;
   const before = talk?.before ?? null;
 
-  useEffect(() => readNewest(), [readNewest]);
-
-  const followed = useRef<string | null>(null);
-  useEffect(() => {
-    if (activity === null || followed.current === activity) return undefined;
-    followed.current = activity;
-    const timers = SAVED_AFTER_MS.map((ms) => window.setTimeout(readNewest, ms));
-    return () => timers.forEach((timer) => window.clearTimeout(timer));
-  }, [activity, readNewest]);
+  const { live, unavailable } = useLiveTurns(agentId, channelId, readNewest);
+  const turns = useMemo(() => {
+    if (!live.length) return talk?.turns ?? null;
+    const saved = talk?.turns ?? [];
+    const ids = new Set(saved.map((turn) => turn.turn_id));
+    return [...saved, ...live.filter((turn) => !ids.has(turn.turn_id))];
+  }, [live, talk]);
 
   return {
-    turns: talk?.turns ?? null,
+    turns,
+    unavailable,
     failed: newest.isError,
-    retry: useCallback(() => readNewest(), [readNewest]),
+    retry: useCallback(() => retryNewest(), [retryNewest]),
     hasOlder: before !== null,
     loadingOlder: older.isPending,
     olderFailed: older.isError,
