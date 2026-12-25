@@ -45,12 +45,15 @@ const TIME_SPLIT_SQL: &str = concat!(
            AND (t.agent_id = $1 OR (t.agent_id IS NULL
                 AND (t.channel_id = ANY($4) OR t.thread_id = ANY($4))))
      ), tool AS (
-         SELECT COUNT(*) AS calls,
-                COUNT(*) FILTER (WHERE (event->>'exec_ms')::bigint > 0
-                                   AND (event->>'offset_ms')::bigint >= 0) AS timed
+         SELECT COUNT(*) FILTER (WHERE event->>'kind' = 'tool_use') AS calls,
+                COUNT(*) FILTER (WHERE event->>'kind' = 'tool_use'
+                                   AND (event->>'exec_ms')::bigint > 0
+                                   AND (event->>'offset_ms')::bigint >= 0) AS timed,
+                COALESCE(SUM((event->>'exec_ms')::bigint), 0)::bigint AS exec_ms
          FROM turn JOIN session_transcripts st USING (turn_id)
          CROSS JOIN LATERAL
-             jsonb_path_query(st.events_json, '$[*] ? (@.kind == \"tool_use\")') AS event
+             jsonb_path_query(st.events_json,
+                 '$[*] ? (@.kind == \"tool_use\" || @.kind == \"task\")') AS event
      ), decision AS (
          SELECT r.created_at AS lo,
                 COALESCE(LEAST(r.closed_at, MIN(s.created_at)), $3) AS hi
@@ -83,7 +86,7 @@ const TIME_SPLIT_SQL: &str = concat!(
     total_ms_sql!("sessions - turns - decisions"),
     " AS idle_ms,
             (SELECT COUNT(*) FROM turn) AS turns_count,
-            tool.calls AS tool_calls_count, tool.timed AS tool_timed_count,
+            tool.exec_ms AS tool_calls_ms, tool.calls AS tool_calls_count, tool.timed AS tool_timed_count,
             tool.calls - tool.timed AS tool_untimed_count,
             (SELECT COUNT(*) FROM decision) AS decisions_count
      FROM covered CROSS JOIN tool"
@@ -133,6 +136,7 @@ struct TimeSplitTotals {
     working_ms: i64,
     waiting_human_ms: i64,
     idle_ms: i64,
+    tool_calls_ms: i64,
     tool_calls_count: i64,
 }
 

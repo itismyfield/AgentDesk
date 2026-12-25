@@ -1599,7 +1599,7 @@
   },
   {
     "category": "agents",
-    "description": "Time an agent spent in each state over a rolling window, with a 60s cache and ETag. window_end is the start of the current minute. working_ms includes all turn time, including tools, and counts overlapping turns once. The states are exclusive in the order working, waiting_human, idle; their durations plus unknown_ms equal window_ms. tool_calls_count counts all recorded tool_use events in the overlapping turns, with or without timing. It equals coverage.tool_timed_count (positive execution time and nonnegative offset) plus coverage.tool_untimed_count. waiting_human_ms is an open Decision until its selection or close, excluding record-only Decisions and time covered by turns. idle_ms is recorded session time outside the other states; unknown_ms has no record. Coverage counts describe the turns and Decisions that overlap the window. 404 when the agent does not exist, 400 for another window.",
+    "description": "Time an agent spent in each state over a rolling window, with a 60s cache and ETag. window_end is the start of the current minute. working_ms includes all turn time, including tools, and counts overlapping turns once. The states are exclusive in the order working, waiting_human, idle; their durations plus unknown_ms equal window_ms. tool_calls_count counts all recorded tool_use events in the overlapping turns, with or without timing. It equals coverage.tool_timed_count (positive execution time and nonnegative offset) plus coverage.tool_untimed_count. tool_calls_ms adds up the execution times stored for tools in those turns, including Codex command and MCP spans that the counts leave out; tools without a stored time add 0. It is part of working_ms rather than a separate state, and because parallel and nested tools each add their full time and turns are not cut at the window edge, it can exceed working_ms. waiting_human_ms is an open Decision until its selection or close, excluding record-only Decisions and time covered by turns. idle_ms is recorded session time outside the other states; unknown_ms has no record. Coverage counts describe the turns and Decisions that overlap the window. 404 when the agent does not exist, 400 for another window.",
     "example": {
       "request": {
         "path": {
@@ -1622,6 +1622,7 @@
         "source": "turns+session_transcripts+decision_requests+sessions",
         "timezone": "Asia/Seoul",
         "tool_calls_count": 142,
+        "tool_calls_ms": 1200000,
         "unknown_ms": 36000000,
         "waiting_human_ms": 3600000,
         "window": "24h",
