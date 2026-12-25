@@ -64,6 +64,41 @@ pub fn transcript_path(profile: &Path, session: &str) -> Option<PathBuf> {
     })
 }
 
+pub struct Conversation {
+    pub id: String,
+    pub cwd: String,
+    pub title: String,
+}
+
+pub fn conversations(profile: &Path) -> rusqlite::Result<Vec<Conversation>> {
+    let summaries = ["antigravity-acp", "conversation_summaries.db"];
+    let Some((path, _)) = managed_path(profile, &summaries, true) else {
+        return Ok(Vec::new());
+    };
+    let db = open_read_only(&path)?;
+    let mut query = db.prepare(
+        "SELECT conversation_id, COALESCE(NULLIF(TRIM(title), ''), preview), workspace_uris
+         FROM conversation_summaries WHERE parent_conversation_id = ''
+         ORDER BY last_modified_time DESC",
+    )?;
+    let rows = query.query_map([], |row| {
+        let (id, title, folders): (String, String, String) =
+            (row.get(0)?, row.get(1)?, row.get(2)?);
+        let cwd = conversation_folder(&folders).filter(|_| is_native_session_id(&id));
+        Ok(cwd.map(|cwd| Conversation { id, cwd, title }))
+    })?;
+    rows.filter_map(Result::transpose).collect()
+}
+
+fn conversation_folder(uris: &str) -> Option<String> {
+    let uris: Vec<String> = serde_json::from_str(uris).ok()?;
+    let [uri] = uris.as_slice() else {
+        return None;
+    };
+    let path = url::Url::parse(uri).ok()?.to_file_path().ok()?;
+    path.into_os_string().into_string().ok()
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub fn record_conversation_for_tests(profile: &Path, id: &str, cwd: &Path, title: &str) -> PathBuf {
     let transcript = transcript_path(profile, id).unwrap();
