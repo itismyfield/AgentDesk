@@ -2,7 +2,7 @@ use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
 
-mod code_mode;
+pub(crate) mod code_mode;
 #[cfg(test)]
 mod redact_boundary_tests;
 
