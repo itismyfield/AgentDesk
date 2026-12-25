@@ -322,6 +322,58 @@ async fn o_passes_a_pending_its_successor_overwrote_and_binds_the_resolved_one()
     halt(stop, task).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_herdr_resume_passes_the_unwritten_fork_and_posts_once() {
+    use crate::services::tui_prompt_dedupe as dedupe;
+
+    let [session, fork] = [(); 2].map(|_| uuid::Uuid::new_v4().to_string());
+    let (harness, path) = launched(&session);
+    let pane = ProducerPane::launch(&session, &path);
+    pane.http(
+        "SessionStart",
+        Some("startup"),
+        &session,
+        &session,
+        &path,
+        1,
+    );
+    let bindings = Arc::new(BindingLog);
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    polls(3).await;
+
+    let candidate = path.with_file_name(format!("{fork}.jsonl"));
+    std::fs::write(&candidate, b"").unwrap();
+    pane.http("SessionStart", Some("fork"), &session, &fork, &candidate, 2);
+    let before = bindings.binding_events_since(CHANNEL, 0).unwrap();
+    assert!(crate::services::tui_o::writer::adoption::logged(&before).is_err());
+
+    let resume = PreparedIncarnation::prepare_at(
+        "claude",
+        pane.tmux,
+        Some(CHANNEL),
+        Some(&session),
+        true,
+        path.parent().and_then(Path::parent).map(Path::to_owned),
+    )
+    .unwrap();
+    let nonce = &resume.context.execution_nonce;
+    std::fs::write(
+        session_host::session_temp_path(pane.tmux, "spawn_nonce"),
+        nonce,
+    )
+    .unwrap();
+    dedupe::install_herdr_execution(pane.tmux, nonce);
+    let binding = dedupe::runtime_binding_for_tmux_session(pane.tmux).unwrap();
+    dedupe::register_launched_tmux_runtime_binding(pane.tmux, binding);
+    dedupe::release_herdr_execution(pane.tmux, nonce);
+    append(&path, &row("m1", "after resume"));
+    polls(6).await;
+    let events = bindings.binding_events_since(CHANNEL, 0).unwrap();
+    passed(&harness, &events, "resume after unwritten fork");
+    assert_eq!(harness.port.posts(), ["after resume"]);
+    halt(stop, task).await;
+}
+
 /// A later Pending of another pane on the channel does not replace the first pane's.
 #[test]
 fn o_keeps_waiting_on_a_pending_another_pane_did_not_overwrite() {

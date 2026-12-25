@@ -130,17 +130,6 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
             false
         }
     };
-    if let Some(session_key) = adk_session_key {
-        super::super::super::adk_session::save_provider_session_id(
-            session_key,
-            &id,
-            Some(&id),
-            provider,
-            channel_id,
-            shared.api_port,
-        )
-        .await;
-    }
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!(
         "  [{ts}] ↻ Recovered provider session_id from live TUI runtime binding for channel {}: tmux={} transcript={}",

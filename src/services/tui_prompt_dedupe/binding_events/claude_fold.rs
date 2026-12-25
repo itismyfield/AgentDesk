@@ -11,7 +11,8 @@ use chrono::{DateTime, Utc};
 
 use super::super::binding_context::BindingContext;
 use super::{
-    BindingEvent, BindingTarget, LogRead, Logged, Writer, lock_logs, log_path, read_cache, read_log,
+    BindingCause, BindingEvent, BindingTarget, LogRead, Logged, PaneState, Writer, lock_logs,
+    log_path, read_cache, read_log,
 };
 use crate::services::claude_tui::hook_server::HookEventKind;
 use crate::services::claude_tui::source_verify::{Left, SourceHistory, Visit};
@@ -103,36 +104,11 @@ pub(super) enum Step {
     Confirm,
     /// The Resolved of the Pending the writer waits on.
     Resolve,
-    /// A prompt of the pane's own session published after the waiting Pending, which it supersedes.
     Reclaim,
     /// A record no hook produced: a registration, restore or stat.
     Observe,
     Await,
     Audit,
-}
-
-/// The Pending the writer waits on for a pane, and the publish time of the hook behind it.
-#[derive(Clone, Copy)]
-pub(super) struct Waiting<'a> {
-    pub seq: u64,
-    pub session: &'a str,
-    pub published_at: Option<DateTime<Utc>>,
-}
-
-impl<'a> Waiting<'a> {
-    pub(super) fn of(pending: &'a BindingEvent, published_at: Option<DateTime<Utc>>) -> Self {
-        let session = match &pending.new {
-            BindingTarget::Pending {
-                payload_session_id, ..
-            } => payload_session_id.as_str(),
-            _ => "",
-        };
-        Self {
-            seq: pending.seq,
-            session,
-            published_at,
-        }
-    }
 }
 
 /// Whether a prompt naming `session` outlived the waiting Pending of another session: a prompt is
@@ -142,24 +118,28 @@ pub(super) fn reclaims(
     event: Option<&str>,
     session: &str,
     published_at: Option<DateTime<Utc>>,
-    waiting: Option<Waiting>,
+    pane: Option<&PaneState>,
 ) -> bool {
-    let prompt = event == Some(HookEventKind::UserPromptSubmit.as_str());
-    let Some(waiting) = waiting else {
+    let Some(pane) = pane else { return false };
+    let Some(BindingTarget::Pending {
+        payload_session_id, ..
+    }) = pane.pending.as_ref().map(|p| &p.new)
+    else {
         return false;
     };
-    let later = matches!((published_at, waiting.published_at), (Some(t), Some(since)) if t > since);
-    provider == "claude" && prompt && waiting.session != session && later
+    provider == "claude"
+        && event == Some(HookEventKind::UserPromptSubmit.as_str())
+        && payload_session_id != session
+        && matches!((published_at, pane.pending_published), (Some(t), Some(since)) if t > since)
 }
 
-/// `published_at` is the record's hook publish time; `waiting` the pane's Pending, if any;
-/// `repinned` whether the record re-pins the source the pane already held verified.
 pub(super) fn step(
     record: &BindingEvent,
     published_at: Option<DateTime<Utc>>,
-    waiting: Option<Waiting>,
-    repinned: bool,
+    pane: Option<&PaneState>,
+    verified: bool,
 ) -> Step {
+    let waiting = pane.and_then(|p| p.pending.as_ref());
     let source = match &record.new {
         BindingTarget::Pending { .. } => return Step::Await,
         BindingTarget::Rejected { .. } => return Step::Audit,
@@ -170,21 +150,39 @@ pub(super) fn step(
         }
         BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => source,
     };
-    // `old` is the pane's current source when the record was planned.
-    let moved = (record.old.as_ref()).is_none_or(|old| old.session_id != source.session_id);
-    let hooked = record.evidence.hook_event.is_some();
-    match (hooked, moved) {
-        (false, _) => Step::Observe,
-        (true, true) => Step::Switch,
-        // A first pin is written whether or not the reclaim gate held, so only a re-pin reclaims.
-        (true, false) => {
-            let event = record.evidence.hook_event.as_deref();
-            let session = source.session_id.as_str();
-            match repinned && reclaims(&record.provider, event, session, published_at, waiting) {
-                true => Step::Reclaim,
-                false => Step::Confirm,
-            }
+    let pinned = matches!(record.new, BindingTarget::Source(_))
+        && pane.is_some_and(|p| p.verified && p.current.as_ref() == Some(source));
+    let Some(event) = record.evidence.hook_event.as_deref() else {
+        if pinned
+            && record.cause == BindingCause::Resume
+            && let Some(pending) = waiting
+            && pending.cause != BindingCause::Clear
+            && let (Some(old), Some(new)) = (&pending.execution_nonce, &record.execution_nonce)
+            && old != new
+        {
+            return Step::Reclaim;
         }
+        return Step::Observe;
+    };
+    if record
+        .old
+        .as_ref()
+        .is_none_or(|old| old.session_id != source.session_id)
+    {
+        Step::Switch
+    } else if verified
+        && pinned
+        && reclaims(
+            &record.provider,
+            Some(event),
+            &source.session_id,
+            published_at,
+            pane,
+        )
+    {
+        Step::Reclaim
+    } else {
+        Step::Confirm
     }
 }
 
@@ -444,11 +442,8 @@ impl ClaudeFold {
     ) {
         match record.execution_nonce.as_deref() {
             Some(nonce) if self.nonce.as_deref() != Some(nonce) => {
-                let fresh = true;
-                if fresh {
-                    *self = Self::default();
-                    self.history.complete = !tainted;
-                }
+                *self = Self::default();
+                self.history.complete = !tainted;
                 self.nonce = Some(nonce.to_owned());
             }
             Some(_) => {}
@@ -499,9 +494,8 @@ impl ClaudeFold {
         match step {
             Step::Switch | Step::Resolve if hooked => self.adopt(session, pin, at, at),
             Step::Confirm => self.confirm(session, pin, at),
-            Step::Reclaim => {
-                let leaves = true;
-                if let Some(waiting) = leaves.then(|| self.history.awaiting.take()).flatten() {
+            Step::Reclaim if hooked => {
+                if let Some(waiting) = self.history.awaiting.take() {
                     self.leave(waiting.session, (None, None), at);
                     self.awaiting_seq = None;
                 }
