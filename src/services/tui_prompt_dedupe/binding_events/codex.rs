@@ -36,6 +36,24 @@ fn history(channel: u64, tmux: &str, nonce: &str) -> io::Result<Vec<BindingEvent
     Ok(events)
 }
 
+#[cfg(unix)]
+pub(crate) fn bound_sources(
+    context: &BindingContext,
+) -> io::Result<Vec<(SourceId, DateTime<Utc>)>> {
+    let events = history(
+        context.channel_id.unwrap_or_default(),
+        &context.tmux_session,
+        &context.execution_nonce,
+    )?;
+    let bound = events.into_iter().filter_map(|event| match event.new {
+        BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => {
+            Some((source, event.committed_at))
+        }
+        _ => None,
+    });
+    Ok(bound.collect())
+}
+
 fn current(events: &[BindingEvent]) -> Option<(&BindingEvent, &SourceId)> {
     events.iter().rev().find_map(|e| match &e.new {
         BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => Some((e, source)),
