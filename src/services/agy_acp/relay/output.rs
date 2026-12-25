@@ -82,17 +82,27 @@ pub struct Tool {
 }
 
 impl Tool {
-    fn recorded_span(&self, id: &str, started_ms: Option<i64>) -> RecordedToolSpan {
+    fn recorded_span(&self, ordinal: usize, id: &str, started_ms: Option<i64>) -> RecordedToolSpan {
         let elapsed = |from: Option<i64>, to: Option<i64>| {
             to?.checked_sub(from?).filter(|elapsed| *elapsed >= 0)
         };
         RecordedToolSpan {
+            ordinal: Some(ordinal),
+            display_hash: None,
             call_id: id.into(),
             tool_name: class(self.card_name().unwrap_or("Tool").trim()),
             status: self.recorded_status.map(str::to_owned),
             offset_ms: elapsed(started_ms, self.observed_ms),
             exec_ms: elapsed(self.observed_ms, self.ended_ms).map(i64::unsigned_abs),
         }
+    }
+
+    pub(crate) fn transcript_card(&self) -> Option<String> {
+        let current = match self.status.as_deref() {
+            Some("canceled") => Some("cancelled"),
+            status => status,
+        };
+        (self.recorded_status == current).then(|| self.card(self.card_name().unwrap_or_default()))
     }
 
     fn record_status(&mut self) {
@@ -299,11 +309,12 @@ impl TurnOutput {
         }
         self.activity
             .iter()
-            .filter_map(|(_, activity)| {
+            .enumerate()
+            .filter_map(|(ordinal, (_, activity))| {
                 let Activity::Tool(id) = activity else {
                     return None;
                 };
-                Some(self.tools.get(id)?.recorded_span(id, started_ms))
+                Some(self.tools.get(id)?.recorded_span(ordinal, id, started_ms))
             })
             .collect()
     }

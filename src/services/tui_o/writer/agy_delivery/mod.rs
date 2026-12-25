@@ -38,7 +38,6 @@ use std::task::Poll;
 pub use plan::{DONE_FOOTER, Piece, Plan, hash, hash_echo};
 
 use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
-use crate::services::agy_acp::protocol::RecordedToolSpan;
 use crate::services::tui_o::alarm::UnconfirmedPost;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::payload::{echo_text, payload_sha256};
@@ -50,7 +49,7 @@ use crate::services::tui_o::repost::io::probe::matcher::{AttributionSnapshot, Ob
 use crate::services::tui_o::repost::io::probe::{ProbeRead, ProbeSession, Progress as Pass};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
 use crate::services::tui_o::store::agy_delivery::{
-    Attempt, HistoryFloor, Journal, Receipt, Stage, State, TurnKey,
+    Attempt, Card, HistoryFloor, Journal, Receipt, Recorded, Stage, State, TurnKey,
 };
 pub use crate::services::tui_o::store::agy_delivery::{QueueEvidence, TranscriptSource, TurnLease};
 use crate::services::tui_o::store::{ChannelStore, StoreError};
@@ -157,32 +156,98 @@ fn transcript_start(source: &TranscriptSource) -> Option<chrono::DateTime<chrono
 #[derive(Default)]
 pub struct TranscriptMetadata<'a> {
     model: Option<&'a str>,
-    spans: &'a [RecordedToolSpan],
+    events: Vec<SessionTranscriptEvent>,
 }
 
-impl TranscriptMetadata<'_> {
+impl<'a> TranscriptMetadata<'a> {
+    fn recorded(
+        recorded: &'a Recorded,
+        cards: &[Card],
+        bot: NonZeroU64,
+        outcome: crate::db::turns::TerminalOutcome,
+    ) -> Self {
+        let published: std::collections::BTreeMap<_, _> = cards
+            .iter()
+            .filter(|card| {
+                card.piece == 0
+                    && card
+                        .receipt
+                        .as_ref()
+                        .is_some_and(|receipt| receipt.bot == bot)
+            })
+            .map(|card| (card.ordinal, card.payload.as_str()))
+            .collect();
+        let mut events = Vec::new();
+        for (i, span) in recorded.tool_spans.iter().enumerate() {
+            let summary = span
+                .ordinal
+                .and_then(|n| published.get(&n).copied())
+                .zip(span.display_hash.as_deref())
+                .filter(|(text, expected)| payload_sha256(text) == *expected)
+                .map(|(line, _)| {
+                    crate::utils::format::safe_prefix(line.trim_start_matches("-# "), 120)
+                });
+            if summary.is_none() && outcome != crate::db::turns::TerminalOutcome::Completed {
+                continue;
+            }
+            let terminal = summary
+                .zip(span.status.as_deref())
+                .filter(|(_, status)| matches!(*status, "completed" | "failed" | "cancelled"));
+            let ordinal = span.ordinal.unwrap_or(i);
+            events.push((
+                ordinal,
+                SessionTranscriptEvent {
+                    tool_name: Some(span.tool_name.clone()),
+                    span_id: Some(span.call_id.clone()),
+                    offset_ms: span.offset_ms,
+                    exec_ms: span.exec_ms,
+                    status: span.status.clone(),
+                    is_error: terminal.is_none() && span.status.as_deref() == Some("failed"),
+                    summary: summary.map(str::to_owned),
+                    ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
+                },
+            ));
+            if let Some((text, status)) = terminal {
+                events.push((
+                    ordinal,
+                    SessionTranscriptEvent {
+                        tool_name: Some(span.tool_name.clone()),
+                        span_id: Some(span.call_id.clone()),
+                        content: text.to_owned(),
+                        summary: Some(status.to_owned()),
+                        status: Some(status.to_owned()),
+                        is_error: status == "failed",
+                        offset_ms: span
+                            .offset_ms
+                            .zip(span.exec_ms)
+                            .and_then(|(at, elapsed)| at.checked_add(i64::try_from(elapsed).ok()?)),
+                        ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolResult)
+                    },
+                ));
+            }
+        }
+        for &ordinal in &recorded.thought_cards {
+            if published.contains_key(&ordinal) {
+                events.push((ordinal, SessionTranscriptEvent::redacted_thinking()));
+            }
+        }
+        events.sort_by_key(|(ordinal, _)| *ordinal);
+        Self {
+            model: recorded.model.as_deref(),
+            events: events.into_iter().map(|(_, event)| event).collect(),
+        }
+    }
+
     pub fn events(
         self,
         outcome: crate::db::turns::TerminalOutcome,
         body: Option<&str>,
     ) -> Option<Vec<SessionTranscriptEvent>> {
         let body = body.filter(|text| text.chars().any(|c| c != '\0' && !c.is_whitespace()));
-        if self.spans.is_empty() && body.is_none() {
+        let mut events = self.events;
+        if events.is_empty() && body.is_none() {
             return None;
         }
-        let mut events: Vec<_> = self
-            .spans
-            .iter()
-            .map(|span| SessionTranscriptEvent {
-                tool_name: Some(span.tool_name.clone()),
-                span_id: Some(span.call_id.clone()),
-                offset_ms: span.offset_ms,
-                exec_ms: span.exec_ms,
-                status: span.status.clone(),
-                is_error: span.status.as_deref() == Some("failed"),
-                ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
-            })
-            .collect();
         if outcome == crate::db::turns::TerminalOutcome::Completed
             && let Some(body) = body
         {
@@ -391,6 +456,15 @@ impl<'a> Replay<'a> {
                     .as_ref()
                     .map(|live| (live.execution_nonce, live.inputs.clone()));
                 let execution = live.as_ref().map(|(execution, _)| *execution);
+                let metadata = TranscriptMetadata::recorded(
+                    plan.stamp().recorded,
+                    state
+                        .live
+                        .as_ref()
+                        .map_or(&[][..], |live| live.cards.as_slice()),
+                    bot,
+                    plan.outcome(),
+                );
                 self.project(
                     async {
                         if plan.last_seq > 0
@@ -406,13 +480,7 @@ impl<'a> Replay<'a> {
                                     outcome,
                                     body,
                                     (&recorded.steered, plan.fingerprint),
-                                    (
-                                        recorded.usage,
-                                        TranscriptMetadata {
-                                            model: recorded.model.as_deref(),
-                                            spans: &recorded.tool_spans,
-                                        },
-                                    ),
+                                    (recorded.usage, metadata),
                                 )
                                 .await?;
                         }
