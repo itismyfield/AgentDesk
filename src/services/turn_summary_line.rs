@@ -50,7 +50,7 @@ pub struct Footer<'a> {
     pub quota: Option<quota::Quota>,
 }
 
-fn model_name(raw: &str) -> Option<&str> {
+pub(crate) fn model_name(raw: &str) -> Option<&str> {
     let name = raw.trim();
     (name.len() <= 64
         && name
@@ -61,6 +61,16 @@ fn model_name(raw: &str) -> Option<&str> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b" -._/+:@[]".contains(&byte)))
     .then_some(name)
+}
+
+fn effort_name(raw: &str) -> Option<&str> {
+    let effort = raw.trim();
+    (!effort.is_empty()
+        && effort.len() <= 16
+        && effort
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+    .then_some(effort)
 }
 
 impl Outcome {
@@ -76,13 +86,7 @@ impl Outcome {
 
 pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
     let name = footer.model.name.and_then(model_name);
-    let effort = footer.model.effort.map(str::trim).filter(|effort| {
-        !effort.is_empty()
-            && effort.len() <= 16
-            && effort
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    });
+    let effort = footer.model.effort.and_then(effort_name);
     let modes = [effort, footer.model.fast.then_some("fast")]
         .into_iter()
         .flatten()
