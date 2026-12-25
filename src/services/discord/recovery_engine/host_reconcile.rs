@@ -120,10 +120,8 @@ pub fn reconnect_batches(
             && keys.len() == 5
             && keys.iter().all(|key| uses[key] == 1)
     };
-    let keyed: Vec<_> = rows.iter().zip(&keys).collect();
-    let batches = keyed
-        .chunks(8)
-        .flat_map(|batch| batch.chunks(if batch.iter().all(alone) { 8 } else { 1 }));
+    let (apart, ordered): (Vec<_>, Vec<_>) = rows.iter().zip(&keys).partition(alone);
+    let batches = apart.chunks(8).chain(ordered.chunks(1));
     batches.fold(true, |ok, batch| {
         std::thread::scope(|scope| {
             let jobs: Vec<_> = batch
