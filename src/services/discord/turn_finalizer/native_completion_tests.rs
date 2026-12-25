@@ -423,7 +423,7 @@ mod work_dispatch {
         let channels: serde_json::Value =
             serde_json::from_str(&std::env::var(CHANNELS_ENV).unwrap()).unwrap();
         let channel = channels[0][0].as_u64().unwrap();
-        assert!((T2_CHANNEL..T2_CHANNEL + 17).contains(&channel));
+        assert!((T2_CHANNEL..T2_CHANNEL + 18).contains(&channel));
         let rig = herdr::P11TerminationRig::boot(channel);
         let install = rig.thread_installer();
         install();
@@ -434,10 +434,12 @@ mod work_dispatch {
             .build()
             .unwrap()
             .block_on(async {
-                if channel >= T2_CHANNEL + 2 {
+                if channel == T2_CHANNEL + 17 {
+                    queued_t2_clear(&rig, channel, false, true).await;
+                } else if channel >= T2_CHANNEL + 2 {
                     restarted_unresolved_clear(&rig, channel).await;
                 } else {
-                    queued_t2_clear(&rig, channel, channel == T2_CHANNEL + 1).await;
+                    queued_t2_clear(&rig, channel, channel == T2_CHANNEL + 1, false).await;
                 }
             });
         true
@@ -1142,6 +1144,7 @@ mod work_dispatch {
         rig: &crate::services::discord::krx_session_host_test_host::herdr_termination_rig::P11TerminationRig,
         channel: u64,
         executed: bool,
+        joined_case: bool,
     ) {
         use super::super::native_redesign_red::{r3_boot, r3_keyed, r3_reserve_at};
         use crate::db::session_transcripts::capture_native_transcript_revision;
@@ -1166,6 +1169,9 @@ mod work_dispatch {
         std::fs::create_dir_all(&fixture.root).unwrap();
         let runtime = fixture._runtime.path().canonicalize().unwrap();
         let shared = r3_boot(&runtime, &fixture.singleton, &fixture.pool, 1);
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
         let readiness = crate::services::tui_o::writer::host::process_readiness();
         let _hosted = readiness.claim_for_test(channel);
         let channel_id = ChannelId::new(channel);
@@ -1244,8 +1250,65 @@ mod work_dispatch {
         };
         let (key, _) = b2b_active(&input, &shared).await;
 
-        let waiting = key.user_msg_id + 1;
+        let joined = key.user_msg_id + 1;
+        let waiting = key.user_msg_id + if joined_case { 2 } else { 1 };
         let mailbox = shared.mailbox(channel_id);
+        if joined_case {
+            use std::io::Write;
+            let opening = json!({"type":"user", "uuid":"own", "sessionId":"native", "message":{"content":turn_context.user_text}});
+            std::fs::write(&source.transcript, format!("{opening}\n")).unwrap();
+            let mut joined_source = source.clone();
+            joined_source.offset = std::fs::metadata(&source.transcript).unwrap().len();
+            let body = "joined paste";
+            let (peer, peer_key) = r3_reserve_at(
+                &shared,
+                channel,
+                (joined, body, None),
+                "t2-clear-joined",
+                &joined_source,
+                false,
+                true,
+            )
+            .await;
+            owners
+                .bind_source_for_tests(channel, &peer, joined_source, 1)
+                .await
+                .unwrap();
+            r3_keyed(&shared, channel, &peer, &peer_key).await;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&source.transcript)
+                .unwrap();
+            for row in [
+                json!({"type":"queue-operation", "operation":"enqueue", "sessionId":"native", "content":body}),
+                json!({"type":"queue-operation", "operation":"remove", "sessionId":"native", "content":body, "reason":"absorbed_mid_turn"}),
+                json!({"type":"attachment", "uuid":"own-command", "sessionId":"native", "attachment":{"type":"queued_command", "prompt":body, "commandMode":"prompt", "origin":{"kind":"human"}}}),
+                json!({"type":"assistant", "uuid":"own-answer", "sessionId":"native", "apiBlockIndex":0, "message":{"id":"own-answer", "role":"assistant", "stop_reason":"end_turn", "content":[{"type":"text", "text":"the absorbed answer"}]}}),
+            ] {
+                writeln!(file, "{row}").unwrap();
+            }
+            drop(file);
+            let mut capture =
+                SupplyCapture::new(&input, &fixture.root.join("clear-joined-writer"), true);
+            capture.poll(&shared).await;
+            assert!(matches!(
+                owner
+                    .lock()
+                    .await
+                    .settlement()
+                    .attempt(&peer)
+                    .unwrap()
+                    .phase,
+                owner::AttemptPhase::Receipted { .. }
+            ));
+            assert!(
+                shared
+                    .turn_view_reconciler
+                    .ops()
+                    .iter()
+                    .any(|op| op.target.message_id.get() == joined && op.emoji == '➕' && op.add)
+            );
+        }
         let item: PendingQueueItem = serde_json::from_value(json!({
             "author_id": 7, "message_id": waiting, "channel_id": channel,
             "text": "waiting original", "queued_generation": 1,
@@ -1257,6 +1320,7 @@ mod work_dispatch {
                 .await
                 .unwrap()
         );
+        queued_view(&shared, channel, waiting, key.generation).await;
         let queued = |shared: Arc<SharedData>| async move {
             let persistence = persistence_context(&shared, &ProviderKind::Claude, channel_id);
             let mailbox = shared.mailbox(channel_id);
@@ -1277,25 +1341,30 @@ mod work_dispatch {
         let originals = std::collections::BTreeSet::from([waiting]);
         assert_eq!(queued(shared.clone()).await, originals);
 
-        let evidence = proof_in(
-            &input,
-            &attempt.namespace,
-            Some("queued T2"),
-            Disposition::Executed,
-        );
-        let (start, end) = evidence.membership_range.unwrap();
-        let receipt = owner::Receipt {
-            source: owner::SourceId {
-                path: source.transcript.display().to_string(),
-                ino,
-            },
-            generation: key.generation,
-            kind: owner::ReceiptKind::User,
-            row: start,
-            end,
-        };
+        let evidence = (!joined_case).then(|| {
+            proof_in(
+                &input,
+                &attempt.namespace,
+                Some("queued T2"),
+                Disposition::Executed,
+            )
+        });
+        let receipt = evidence.as_ref().map(|evidence| {
+            let (start, end) = evidence.membership_range.unwrap();
+            owner::Receipt {
+                source: owner::SourceId {
+                    path: source.transcript.display().to_string(),
+                    ino,
+                },
+                generation: key.generation,
+                kind: owner::ReceiptKind::User,
+                row: start,
+                end,
+            }
+        });
         let frame = hex::encode(Sha256::digest(turn_context.user_text.as_bytes()));
         if executed {
+            let evidence = evidence.as_ref().unwrap();
             let version =
                 capture_native_transcript_revision(&fixture.pool, &turn_id, &channel.to_string())
                     .await
@@ -1306,7 +1375,7 @@ mod work_dispatch {
                     .record_exact_receipt(
                         &attempt,
                         &input.ticket,
-                        receipt.clone(),
+                        receipt.clone().unwrap(),
                         "own",
                         &frame,
                         evidence.range.1
@@ -1317,7 +1386,7 @@ mod work_dispatch {
             let (command, capture) = capture_evidence(
                 store.settlement().attempt(&attempt).unwrap(),
                 &attempt,
-                &evidence,
+                evidence,
                 None,
                 Some(version),
                 true,
@@ -1427,7 +1496,7 @@ mod work_dispatch {
         let report = await_within(clear, WAIT_CAP).await.unwrap();
         assert!(report.confirmed(), "{report:?}");
         assert!(report.stopped_turn(), "{report:?}");
-        if !executed {
+        if !executed && !joined_case {
             assert!(
                 owner
                     .lock()
@@ -1435,21 +1504,29 @@ mod work_dispatch {
                     .record_exact_receipt(
                         &attempt,
                         &input.ticket,
-                        receipt,
+                        receipt.unwrap(),
                         "own",
                         &frame,
-                        evidence.range.1
+                        evidence.as_ref().unwrap().range.1
                     )
                     .await
                     .is_err()
             );
         }
-        let reactions: Vec<_> = take_reaction_cleanup_records()
+        let mut reactions: Vec<_> = take_reaction_cleanup_records()
             .iter()
             .map(|record| record.message_id)
             .collect();
-        let cleared = [key.user_msg_id];
-        assert_eq!(reactions, &cleared[usize::from(executed)..]);
+        reactions.sort_unstable();
+        let mut cleared = vec![waiting];
+        if !executed {
+            cleared.push(key.user_msg_id);
+        }
+        if joined_case {
+            cleared.push(joined);
+        }
+        cleared.sort_unstable();
+        assert_eq!(reactions, cleared);
         assert_eq!(report.discarded_count(), Some(1));
         assert_eq!(rig.writes(), exact_close);
         assert_eq!(
@@ -1806,6 +1883,13 @@ fn native_8148_completion_records_only_its_own_run_once_pg() {
             "::native_8148_completion_records_only_its_own_run_once_pg"
         ),
         0..13,
+    );
+    work_dispatch::queued_t2_clear_children(
+        concat!(
+            module_path!(),
+            "::native_8148_completion_records_only_its_own_run_once_pg"
+        ),
+        17..18,
     );
 }
 

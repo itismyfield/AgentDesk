@@ -46,6 +46,10 @@ type ProviderRow = (u64, HostedLookup);
 
 const TICKETLESS_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
+fn launching(state: Option<HostedState>, no_ended: bool) -> bool {
+    state == Some(HostedState::Pending) && no_ended
+}
+
 pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEvents>) -> NativePort {
     NativePort {
         inner: Arc::new(Port {
@@ -1080,7 +1084,8 @@ impl Port {
             },
             _ => None,
         };
-        let unread = record.is_none_or(|record| record.state == HostedState::Pending);
+        let state = record.map(|record| record.state);
+        let unread = state.is_none();
         let ended = record.map_or_else(Vec::new, |record| {
             let gone = record.external().is_none()
                 && match record.state {
@@ -1097,11 +1102,12 @@ impl Port {
             let tickets = active.into_iter().map(|(_, ticket)| ticket);
             tickets.filter(exited).collect()
         });
-        if ended.is_empty() && !unread {
+        if ended.is_empty() && !unread && !launching(state, true) {
             return;
         }
         let (shared, owner) = (self.shared.clone(), owner.clone());
         tokio::spawn(async move {
+            let launching = launching(state, ended.is_empty());
             let checked = if ended.is_empty() {
                 Err("native execution row unread".into())
             } else {
@@ -1115,7 +1121,11 @@ impl Port {
                 Ok(None) => return,
                 Ok(Some(_)) => {}
                 Err(detail) => {
-                    tracing::warn!(channel_id = channel.get(), %detail, "native execution recovery pending");
+                    if launching {
+                        tracing::debug!(channel_id = channel.get(), %detail, "native execution launch pending");
+                    } else {
+                        tracing::warn!(channel_id = channel.get(), %detail, "native execution recovery pending");
+                    }
                     *seen = None;
                 }
             }
@@ -1360,5 +1370,23 @@ impl EvidencePort for Port {
 
     fn retry(&self) -> Reply<'_, ()> {
         Box::pin(self.progress())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_launch_defers_only_the_missing_end_warning() {
+        for (state, no_ended, expected) in [
+            (Some(HostedState::Pending), true, true),
+            (Some(HostedState::Pending), false, false),
+            (None, true, false),
+            (Some(HostedState::Bound), true, false),
+            (Some(HostedState::Retired), true, false),
+        ] {
+            assert_eq!(launching(state, no_ended), expected);
+        }
     }
 }
