@@ -308,12 +308,6 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
             });
         let mut target_read_error = None;
         // Try resolving as a thread: fetch channel info and check parent_id.
-        //
-        // Issue #2047 Finding 10 — also use the fetched channel name to retry
-        // the byChannelName fallback for the target channel itself. The first
-        // `direct_role_binding(channel_id, None)` above can only match
-        // `byChannelId` entries; a channel registered with `byChannelName`
-        // only was previously blocked even though it is legitimately mapped.
         let http = resolve_manual_bot_http(registry, bot, channel_id, &options).await;
         if let Ok(http) = &http {
             let channel_info = timed_channel_read(http, channel_id, "send_http_target").await;

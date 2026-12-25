@@ -26,6 +26,7 @@ use super::runtime_store::{bot_settings_path, discord_uploads_root};
 
 use crate::domain::memory::ResolvedMemorySettings;
 pub use crate::services::channel_roles::resolve_agent_memory_settings;
+pub use crate::services::channel_roles::{SettingsChannel, resolve_workspace};
 use crate::utils::discord::discord_token_hash;
 pub(super) use content::render_secretary_delegation;
 pub use content::{
@@ -42,11 +43,6 @@ pub use read::{
     load_discord_bot_launch_configs, resolve_discord_bot_provider, resolve_discord_token_by_hash,
 };
 pub use validation::list_registered_channel_bindings;
-// #2047 Finding 5 — `direct_role_binding` is exposed crate-wide so the HTTP
-// routes layer (`src/server/routes/discord.rs`) can deny `/api/discord/channels/*`
-// proxy lookups for channels that are not registered with this AgentDesk
-// instance. All other validation helpers remain super-scoped.
-pub use crate::services::channel_roles::{SettingsChannel, resolve_workspace};
 pub use validation::{
     BotChannelRoutingGuardFailure, bot_settings_allow_channel, channel_supports_provider,
     has_configured_channel_binding, resolve_dispatch_profile, validate_bot_channel_routing,
