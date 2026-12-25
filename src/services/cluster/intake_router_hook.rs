@@ -487,7 +487,7 @@ async fn route_to_instance(
         tracing::info!(
             channel_id = ctx.channel_id,
             user_msg_id = ctx.user_msg_id,
-            target,
+            target_instance_id = target,
             ?basis,
             "[intake_router] O input held until its placement returns to the gateway"
         );
