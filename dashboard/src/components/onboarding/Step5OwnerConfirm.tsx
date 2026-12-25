@@ -176,7 +176,7 @@ export function Step5OwnerConfirm({
         <p role="status" className="m-0 text-[13px] leading-5 break-keep text-[var(--fg)]">
           {tr("저장했어요. 터미널에서 ", "Setup is saved. To apply it to the Discord bot, restart the server with ")}
           <code className="font-mono text-xs">agentdesk restart-dcserver</code>
-          {tr("를 실행하면 Discord 봇에 적용돼요.", ", then return to the dashboard.")}
+          {tr("를 실행하면 Discord 봇에 적용돼요. 하던 대화에는 Discord에서 /restart를 보내거나 새 대화를 시작한 뒤에 적용돼요.", ", then return to the dashboard. Ongoing conversations pick it up after you send /restart in Discord or start a new conversation.")}
         </p>
       )}
 
