@@ -1,4 +1,4 @@
-use super::{InputFacts, Key, LivePorts, Outcome, Ports, Watch};
+use super::{InputFacts, Key, LivePorts, Outcome, Ports, ShadowProvider, Watch};
 use crate::services::tui_o::store::restart_end::{self, RestartEnd};
 
 pub(super) fn version(channel: u64) -> u64 {
@@ -51,6 +51,9 @@ pub(super) fn read(_ports: &LivePorts, channel: u64) -> Result<Vec<RestartEnd>, 
 }
 
 pub(super) fn install(facts: &mut InputFacts, ports: &dyn Ports, key: &Key) -> Result<(), String> {
+    if key.provider == ShadowProvider::Claude && facts.compact_observer.is_none() {
+        facts.compact_observer = Some(crate::services::tui_turn_state::compact_observer());
+    }
     let ends: Vec<_> = ports
         .restart_ends(key.channel)?
         .into_iter()
