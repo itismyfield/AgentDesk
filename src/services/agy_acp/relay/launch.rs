@@ -942,6 +942,12 @@ mod recorded_tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn first_turn_error_step_names_the_limit_and_its_kst_reset() {
+        recorded_budget("quota").await;
+    }
+
+    #[cfg(unix)]
     async fn recorded_budget(mode: &str) {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir_in("/tmp").unwrap();
@@ -990,6 +996,11 @@ for line in sys.stdin:
         if session.endswith("7") or mode == "repeat":
             print(json.dumps(dict(**response, error=dict(code=-32000, message="request inline media budget exceeded"))))
             continue
+        if mode == "quota":
+            with sqlite3.connect(folder / (session + ".db")) as db:
+                db.execute("CREATE TABLE steps (idx INTEGER, step_type INTEGER, step_payload BLOB)")
+                db.execute("INSERT INTO steps VALUES (0, 17, ?)", (b"RESOURCE_EXHAUSTED (code 429): limit"
+                    b' {"reason": "QUOTA_EXHAUSTED", "quotaResetTimeStamp": "2026-12-08T00:01:30Z"}',))
         print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=session,
             update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="answer"))))))
         result = dict(stopReason="end_turn")
@@ -1012,11 +1023,11 @@ for line in sys.stdin:
                 unset_env: vec!["GEMINI_HOME".into(), "GEMINI_CLI_HOME".into()],
             },
         );
-        let answered = matches!(mode, "recover" | "trajectory");
+        let answered = matches!(mode, "recover" | "trajectory" | "quota");
         let gate = OwnershipGate::default();
         let progressed = matches!(mode, "output" | "tool" | "usage" | "reached");
         let mut request = relay.request(None);
-        request.resume = Some("7c9e6679-7425-40de-944b-e07fc1f90ae7");
+        request.resume = (mode != "quota").then_some("7c9e6679-7425-40de-944b-e07fc1f90ae7");
         if mode == "config" {
             use super::{PromptFailure, prompt_recorded};
             let epoch = gate.acquired();
@@ -1053,6 +1064,18 @@ for line in sys.stdin:
             answered,
         )
         .await;
+        if mode == "quota" {
+            let channel = relay.key.destination.get();
+            let states =
+                crate::services::tui_o::store::agy_delivery::survey(root.path(), channel).unwrap();
+            let footer = states[0].restore_plan().unwrap().footer.payload;
+            assert!(footer.starts_with("-# ⚠️ 오류"), "{footer}");
+            assert!(
+                footer.contains("재설정 시각은 2026-12-08 09:01:30 KST입니다."),
+                "{footer}"
+            );
+            return;
+        }
         if mode == "trajectory" {
             std::fs::rename(root.path().join(".gemini"), root.path().join("offline")).unwrap();
         }
