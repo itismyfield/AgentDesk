@@ -235,6 +235,7 @@ impl AdmittedKeys {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// Durable `Posted` entries of admitted pieces as `(key, message)`, to record as receipts before
 /// any further slot is considered; Discord changing the content does not matter.
 pub fn posted_receipts<'r>(

@@ -4,7 +4,6 @@
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
 use serenity::{ButtonStyle, CreateActionRow, CreateButton, CreateMessage};
@@ -346,18 +345,15 @@ pub fn hand_over(
     (transport.create(envelope, guard), DispatchCounts(count))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn send_within(
     transport: &impl BoundedTransport,
     envelope: &RepostEnvelope,
     live: Arc<dyn Fn() -> bool + Send + Sync>,
-    timeout: Duration,
+    timeout: std::time::Duration,
 ) -> DispatchReport {
-    let count = Arc::new(WireCount::default());
-    let guard = AttemptGuard {
-        count: Arc::clone(&count),
-        live,
-    };
-    let mut task = tokio::spawn(transport.create(envelope, guard));
+    let (request, counts) = hand_over(transport, envelope, live);
+    let mut task = tokio::spawn(request);
     let outcome = match tokio::time::timeout(timeout, &mut task).await {
         Ok(Ok(outcome)) => outcome,
         Ok(Err(join)) => WireOutcome::Uncertain(format!("post task ended: {join}")),
@@ -368,10 +364,5 @@ pub async fn send_within(
             WireOutcome::TimedOut
         }
     };
-    DispatchReport {
-        outcome,
-        wire: count.wire.load(Ordering::SeqCst),
-        counted: count.counted.load(Ordering::SeqCst),
-        throttled: count.throttled.load(Ordering::SeqCst),
-    }
+    counts.report(outcome)
 }
