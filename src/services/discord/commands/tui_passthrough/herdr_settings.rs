@@ -213,6 +213,7 @@ pub(in crate::services::discord::commands) struct Command<'a> {
 impl Drop for Command<'_> {
     fn drop(&mut self) {
         drop(self.order.take());
+        #[cfg(unix)]
         (self.shared.router_ports.owner_wake)(self.shared, self.channel);
     }
 }
@@ -264,7 +265,7 @@ impl<'a> Command<'a> {
                 timeout,
             };
             let applied = hosted_run::apply_setting(&*run, &request, || {
-                let held = transition.clone().blocking_lock_owned();
+                let held = transition.clone().try_lock_owned().ok()?;
                 let idle = reader
                     .mailbox_peek(channel)
                     .is_none_or(|mailbox| handle.block_on(mailbox.has_active_turn()) == Ok(false));
