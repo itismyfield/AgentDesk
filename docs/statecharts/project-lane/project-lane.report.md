@@ -76,7 +76,7 @@ The separate `GateInit`/`GateNext` configuration uses the same module without al
 | GateQuestion | `src/db/projects/runs.rs:517-547` uses `Case::ask_next` (`src/domain/pipeline/settle.rs:278-295`); `runs::plan` saves question and release in the same commit, while `runs::claim` saves before returning `stage_not_ready` (`src/db/projects/runs.rs:642-647`). |
 | GateAnswer | `src/domain/pipeline/settle.rs:155-194`, `src/db/projects/runs.rs:897-909`: existing decision choice settlement; the model's answer represents explicit go, not stop. |
 | GateSupersede | `src/domain/pipeline/plan.rs` `Case::plan` closes a stale open question as `Superseded`; `starts` reads the gate from the last marked question itself, so the gate ends with it. |
-| GateManualClear | `src/db/projects/control.rs:442-459` existing authorized waiting route writes null; ordinary stage moves do not erase a pending condition. |
+| GateManualClear | `src/db/projects/control.rs` existing authorized waiting route writes null; ordinary stage moves do not erase a pending condition. |
 | GateReserve | `src/db/projects/runs.rs:234-281,549-580` and `src/domain/pipeline/plan.rs:272-330,478-506`: item-wide dead-condition question gate, existing file claim and candidate gates. Planner and coordinator reservation transactions share the repository lock. |
 | GateSettle | `src/domain/pipeline/settle.rs:21-84`, `src/db/projects/runs.rs:697-710`: existing settlement and save path; only non-settled maker work retains a conflicting claim. |
 
