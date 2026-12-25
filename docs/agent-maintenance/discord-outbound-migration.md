@@ -441,11 +441,10 @@ button hits the manual outbound API, which is covered under §3.A
 - `src/services/discord/outbound/manual_delivery.rs`:
   #3807 keeps the manual over-limit notification path on the compatibility
   chunk shim while adding compact continuation context to each split message.
-- `src/services/discord/outbound/completed_turn_ledger.rs` (#4564): the catch-up gate
-  reads this ledger to skip a false restart-gap notice for a message that was already
-  answered. No delivery appends to it any more. Merged aliases, cancelled agy inputs
-  and leftover pending deliveries still do, and
-  `scripts/check_durable_frontier_writer_call_sites.py` pins those callers.
+- `src/services/discord/outbound/completed_turn_ledger.rs` (#4564): catch-up reads
+  cancelled or permanently refused input IDs and merged aliases. Completed-turn
+  delivery is identified by DB turns and, for agy, the delivery journal.
+  `scripts/check_durable_frontier_writer_call_sites.py` pins the remaining writers.
 
 ## 6. Guardrail proposal (DoD #4)
 

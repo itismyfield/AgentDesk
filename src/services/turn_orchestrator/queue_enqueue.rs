@@ -1,4 +1,3 @@
-use super::active_source_dedup::settle_completed_sources;
 use super::*;
 
 /// A `reserved_front` head is never the merge target.
@@ -6,7 +5,7 @@ pub(super) fn enqueue_behind(
     queue: &mut Vec<Intervention>,
     mut intervention: Intervention,
     active_user_message_id: Option<MessageId>,
-    settlement: Option<(&ProviderKind, ChannelId)>,
+    retry_scope: Option<(&ProviderKind, ChannelId)>,
     reserved_front: bool,
     history: bool,
 ) -> EnqueueInterventionResult {
@@ -55,7 +54,7 @@ pub(super) fn enqueue_behind(
     }
 
     // An input carrying a retry budget never absorbs a later one, by merge or by equal text.
-    let last_budgeted = settlement
+    let last_budgeted = retry_scope
         .zip(queue.last())
         .is_some_and(|((provider, channel), last)| {
             crate::services::discord::busy_followup_retry_store::carries_retry_budget(
@@ -86,20 +85,6 @@ pub(super) fn enqueue_behind(
     // A reserved queued head keeps its payload, so later input queues behind it instead.
     let merge_index = (queue.len().checked_sub(1))
         .filter(|index| !(reserved_front && *index == 0) && !last_budgeted);
-    if let Some(index) = merge_index
-        && queue[index].merges_with(&intervention)
-        && let Some((provider, channel_id)) = settlement
-    {
-        // Retire already visible completions before appending the new input.
-        let mut candidate = queue.split_off(index);
-        queue_exit_events.extend(settle_completed_sources(
-            &mut candidate,
-            Some(provider),
-            channel_id,
-        ));
-        queue.extend(candidate);
-    }
-
     if let Some(last) = merge_index.and_then(|index| queue.get_mut(index)) {
         ensure_source_message_ids(last);
         if last.merges_with(&intervention) {
