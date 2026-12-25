@@ -1,5 +1,3 @@
-//! Volatile first-attempt tickets. Eviction and restart lose a claim, never create an End.
-
 use crate::services::session_host::{TmuxSourceAuthority, with_tmux_source_authority};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -75,7 +73,6 @@ impl Entry {
     fn evictable(&self) -> bool {
         self.active.is_empty()
             && self.herdr_pending.as_ref().is_none_or(|pending| {
-                // A publisher holding this slot can still take the registry lock.
                 Arc::strong_count(pending) == 1
                     && pending.try_lock().is_ok_and(|value| value.is_none())
             })
@@ -142,7 +139,6 @@ impl Registry {
     }
 }
 
-/// Dispatch is synchronous; this guard cannot move its calling-thread identity to another thread.
 pub struct AttemptGuard {
     observed: Option<(AttemptId, bool)>,
     context: u64,
@@ -150,7 +146,6 @@ pub struct AttemptGuard {
 }
 
 impl AttemptGuard {
-    /// The turn can still bind or seal its source, but cannot create another pane.
     pub(crate) fn finish_spawn(&self) {
         let Some((id, true)) = &self.observed else {
             return;
@@ -190,7 +185,6 @@ impl AttemptGuard {
     }
 }
 
-/// Every exact-pane dispatch takes its ticket, even when it later resumes or is refused.
 pub fn begin(channel: Option<u64>, pane: Option<&str>) -> AttemptGuard {
     let Some((channel, pane)) = channel.zip(pane).filter(|(c, p)| *c != 0 && !p.is_empty()) else {
         return AttemptGuard::new(None);
@@ -229,7 +223,6 @@ pub fn begin(channel: Option<u64>, pane: Option<&str>) -> AttemptGuard {
     AttemptGuard::new(Some(observed))
 }
 
-/// The calling attempt is never inferred from the newest registry entry.
 pub fn current(channel: u64, pane: &str) -> Option<AttemptId> {
     let scope = Scope::new(channel, pane)?;
     CURRENT.with_borrow(|state| {
@@ -321,7 +314,6 @@ impl Drop for AttemptGuard {
     }
 }
 
-/// Caller holds this pane's source authority, so dispatch cannot race the snapshot.
 pub fn generation(channel: u64, authority: &TmuxSourceAuthority<'_>) -> u64 {
     let Some(scope) = Scope::new(channel, authority.session()) else {
         return 0;
@@ -333,7 +325,6 @@ pub fn generation(channel: u64, authority: &TmuxSourceAuthority<'_>) -> u64 {
         .map_or(0, |entry| entry.epoch)
 }
 
-/// Bound streams cannot spawn again; only MaySpawn blocks a clear's ticket installation.
 pub fn install_ticket(
     channel: u64,
     authority: &TmuxSourceAuthority<'_>,

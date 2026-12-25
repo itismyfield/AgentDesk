@@ -83,7 +83,6 @@ pub fn read_codex_tui_launch_options_fingerprint(tmux_session_name: &str) -> Opt
     }
 }
 
-/// One launch-evidence file as read back: absent, present but unusable, or its trimmed text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LaunchEvidenceFile {
     Missing,
@@ -111,7 +110,6 @@ pub(crate) fn read_codex_tui_launch_options_fingerprint_file(
     )
 }
 
-/// Per-field values behind the fingerprint, kept only to name what changed on a mismatch.
 pub(crate) fn write_codex_tui_launch_options_snapshot(
     tmux_session_name: &str,
     snapshot: &str,
@@ -332,8 +330,6 @@ fn matching_rollout_candidates(
         .collect()
 }
 
-/// The rollout of a stored provider session id, accepted only when exactly one TUI rollout
-/// matches the id and cwd. Err is the operator diagnostic of what was searched and missing.
 pub fn prove_codex_rollout_by_session_id(
     session_id: Option<&str>,
     cwd: Option<&str>,
