@@ -107,7 +107,9 @@ impl Prompts {
     pub(super) fn frame(&self, record: &mut Record) -> Option<Value> {
         match record {
             Record::Accepted { action, .. } => serde_json::from_slice(&action.raw).ok(),
-            Record::Inbound { raw, terminal_at } => {
+            Record::Inbound {
+                raw, terminal_at, ..
+            } => {
                 let frame: Value = serde_json::from_slice(raw).ok()?;
                 if frame["id"]
                     .as_u64()

@@ -186,7 +186,7 @@ pub async fn recover_custody(
                     let source = live.transcript.as_ref();
                     let times = source
                         .and_then(super::transcript_start)
-                        .zip(prompt.terminal_at)
+                        .zip(Some(prompt.terminal_at.unwrap_or_else(chrono::Utc::now)))
                         .filter(|(started, ended)| started <= ended);
                     let quota = if times.is_some()
                         && !prompt.output.dialect.streams()
@@ -306,7 +306,7 @@ pub(super) fn resumed_cards(
     changes: &mut CardChanges,
 ) -> (Vec<VisibleCard>, Vec<ThoughtPiece>) {
     let terminal = prompt.terminal.as_ref();
-    let mut cards = visible_cards(root, channel, &prompt.output, terminal, changes.posted());
+    let mut cards = visible_cards(root, channel, &prompt.output, terminal, changes);
     let mut thoughts = Vec::new();
     cards.retain_mut(|card| {
         let changed = changes.retain(card);

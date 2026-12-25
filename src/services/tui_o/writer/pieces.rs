@@ -9,7 +9,7 @@ use super::input_notices::{NoticeOrigin, needs_origin};
 use super::reply_anchor::{Coord, ReplyRef};
 pub use super::tool_cards::ToolCardInputs;
 use super::tool_cards::{ToolCardRun, ToolMeta};
-use super::tool_images::{self, ImageBody};
+use super::tool_images::{self, ImageBody, image_label};
 pub use super::turn_summary::SummaryInputs;
 use super::turn_summary::TurnSummaryRun;
 use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
@@ -1026,8 +1026,7 @@ fn image_work(
             return None;
         }
     };
-    let ext = media_type.strip_prefix("image/")?;
-    let filename = format!("{}.{ext}", &sha256[..12]);
+    let (filename, payload) = image_label(&media_type, &sha256)?;
     let piece = PieceWork {
         tool_card_members: Vec::new(),
         unit_key: UnitKey {
@@ -1036,7 +1035,7 @@ fn image_work(
             ..result.clone()
         },
         index: 0,
-        payload: format!("-# 🖼️ {filename}"),
+        payload,
         output_origin: None,
         notice_origin: None,
         reply: None,

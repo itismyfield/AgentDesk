@@ -95,6 +95,27 @@ impl<T: Into<String>> From<T> for SetupError {
 }
 
 #[cfg(unix)]
+impl From<SetupError> for HeadlessTurnStartError {
+    fn from(error: SetupError) -> Self {
+        let reason = error.to_string();
+        match error {
+            SetupError::Failed(_)
+                if !matches!(
+                    reason.as_str(),
+                    "pending_rpc"
+                        | "activity_not_quiet"
+                        | "agy recorded execution is still unsettled"
+                        | "agy recorded channel transition busy"
+                ) =>
+            {
+                Self::SetupFailed(reason)
+            }
+            _ => Self::Conflict(reason),
+        }
+    }
+}
+
+#[cfg(unix)]
 fn setup_failure_reason(error: &str) -> &'static str {
     match error {
         "agy delivery journal unavailable" => "전달 기록 판독 실패",
