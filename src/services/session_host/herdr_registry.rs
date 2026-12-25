@@ -358,6 +358,14 @@ impl HerdrRegistry {
             .ok_or("herdr_idle_cleanup_requires_core")
     }
 
+    pub(crate) fn listed_workspaces(&self) -> Option<Vec<super::herdr::model::HerdrWorkspace>> {
+        let listed = self
+            .endpoints
+            .iter()
+            .map(|entry| entry.host.listed_workspaces());
+        listed.collect::<Option<Vec<_>>>().map(|all| all.concat())
+    }
+
     #[cfg(unix)]
     pub(crate) fn sweep_idle_channel(
         &self,
