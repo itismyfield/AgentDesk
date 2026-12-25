@@ -106,3 +106,19 @@ fn a_session_core_is_never_asked_for_its_screen() {
         ));
     });
 }
+
+#[test]
+fn a_program_that_ended_in_a_block_rex_left_open_is_gone() {
+    each(|core, running| {
+        if core.kind() != HostKind::Rex {
+            return;
+        }
+        assert_eq!(running.liveness(), HostLiveness::Live);
+        core.world().sessions[0].ended_in_open_block = true;
+        let (host, session) = (running.host(), running.session());
+        assert_eq!(host.liveness(session), HostLiveness::DeadOrAbsent);
+        assert_eq!(live_process(host, session), Ok(None));
+        assert_eq!(running.liveness(), HostLiveness::DeadOrAbsent);
+        assert!(running.close().is_ok());
+    });
+}

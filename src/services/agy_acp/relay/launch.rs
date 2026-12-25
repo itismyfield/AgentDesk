@@ -4,7 +4,8 @@
 #[path = "recorded_turn.rs"]
 mod recorded_turn;
 pub use recorded_turn::{
-    PromptFailure, RecordedObserver, RecordedRequest, prompt_recorded, recover_prompt,
+    PromptFailure, RecordedObserver, RecordedRequest, last_model_options, prompt_recorded,
+    recover_prompt,
 };
 
 use std::fs;
@@ -301,7 +302,10 @@ impl RelayLaunch {
             ("cwd", spec.cwd != provider.cwd),
             ("program", spec.program != provider.program),
             ("args", spec.args != provider.args),
-            ("env", spec.env != resolved_env(provider)),
+            (
+                "env",
+                !identity_env(&spec.env).eq(identity_env(&resolved_env(provider))),
+            ),
             (
                 "unset_env",
                 !spec.unset_env.iter().map(String::as_str).eq(provider
@@ -414,6 +418,11 @@ impl RelayLaunch {
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "relay attach timed out"))?
     }
+}
+
+fn identity_env(env: &[(String, String)]) -> impl Iterator<Item = &(String, String)> {
+    env.iter()
+        .filter(|(key, _)| key != crate::services::agy_acp::AUTO_COMPACT_ENV)
 }
 
 fn resolved_env(provider: &Launch) -> Vec<(String, String)> {
@@ -675,6 +684,7 @@ mod recorded_tests {
                 prompt: "original",
                 system: None,
                 model: None,
+                effort: None,
                 resume: None,
                 cancel,
                 budget: WAIT_CAP,
@@ -846,6 +856,13 @@ mod recorded_tests {
             let receipt = first.accept(action("first")).await.unwrap();
             drop(first);
             drop(launch);
+            let provider = crate::services::agy_acp::Launch {
+                env: vec![(
+                    crate::services::agy_acp::AUTO_COMPACT_ENV.into(),
+                    "60%".into(),
+                )],
+                ..provider
+            };
             let reopened = RelayLaunch::reopen(&root, plan, &source, &provider).unwrap();
             let dir = reopened.dir();
             let mut foreign = reopened.header().clone();

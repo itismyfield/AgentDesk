@@ -20,6 +20,12 @@ pub struct Resolved<T> {
     pub source: SettingSource,
 }
 
+impl<T> Resolved<T> {
+    pub fn configured(self) -> Option<T> {
+        (self.source != SettingSource::Default).then_some(self.value)
+    }
+}
+
 pub struct RuntimeSetting<T: 'static> {
     kv_key: &'static str,
     default: T,

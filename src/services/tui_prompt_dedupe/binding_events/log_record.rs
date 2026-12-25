@@ -1,4 +1,4 @@
-use super::{BindingEvent, codex};
+use super::BindingEvent;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
@@ -24,8 +24,6 @@ pub(super) struct Logged {
     pub(super) verified: bool,
     #[serde(default)]
     pub(super) published_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    pub(super) codex_ownership: Option<codex::Ownership>,
 }
 
 #[derive(Serialize)]

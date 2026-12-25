@@ -7,6 +7,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use serde::Deserialize;
 
+use crate::services::agy_acp::relay::launch::last_model_options;
 use crate::services::provider::ProviderKind;
 
 mod bounded_cache_file;
@@ -181,7 +182,9 @@ pub(in crate::services::discord) fn model_hint(provider: &ProviderKind) -> Strin
         ProviderKind::Codex => {
             "default + models resolved from local Codex catalog + custom model id".to_string()
         }
-        ProviderKind::Antigravity => "default + custom model id from agy models".to_string(),
+        ProviderKind::Antigravity => {
+            "default + models last advertised by agy + custom model id".to_string()
+        }
         ProviderKind::Unsupported(_) => "모델 이름 또는 default".to_string(),
     }
 }
@@ -190,7 +193,12 @@ pub(crate) fn known_models(provider: &ProviderKind) -> Vec<ModelCatalogEntry> {
     match provider {
         ProviderKind::Claude => claude::resolved_models(),
         ProviderKind::Codex => build_codex_model_catalog(),
-        ProviderKind::Antigravity => Vec::new(),
+        ProviderKind::Antigravity => crate::config::runtime_root()
+            .and_then(|root| last_model_options(&root, None))
+            .iter()
+            .flat_map(|options| options.listed())
+            .map(|(id, name)| ModelCatalogEntry::owned(id.clone(), name.clone(), id.clone()))
+            .collect(),
         ProviderKind::Unsupported(_) => Vec::new(),
     }
 }
