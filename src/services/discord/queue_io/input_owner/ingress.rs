@@ -499,6 +499,13 @@ pub enum IntakeSource {
     RoutedWorker,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::services::discord::queue_io) enum Arrival {
+    Live,
+    Recovered { restarting: bool },
+    Queued,
+}
+
 /// The live and worker seam: the owner admits the exact original, never a callback.
 pub async fn intake(
     shared: &std::sync::Arc<SharedData>,
@@ -530,8 +537,7 @@ pub async fn intake(
         provider,
         request.channel_id,
         &raw,
-        live,
-        false,
+        if live { Arrival::Live } else { Arrival::Queued },
         &mut None,
     )
     .await
@@ -542,8 +548,7 @@ async fn admit_raw(
     provider: &ProviderKind,
     channel: ChannelId,
     raw: &Intervention,
-    live: bool,
-    history: bool,
+    arrival: Arrival,
     custody: &mut Option<EnqueueCustody>,
 ) -> Option<Intake> {
     let commit = crate::logging::intake_stage::Span::start(raw.message_id.get(), "owner_commit");
@@ -554,6 +559,7 @@ async fn admit_raw(
                 return Ok(None);
             }
             let original = original(provider, channel, None, raw)?;
+            let history = arrival == Arrival::Recovered { restarting: true };
             let admitted = original.admit_first(&handle, history, custody.take()).await;
             Ok(Some((admitted, handle)))
         })
@@ -576,7 +582,11 @@ async fn admit_raw(
         Intake::Pending(_) => "pending",
         Intake::Rejected(_) => "rejected",
     });
-    if live && !raw.author_is_bot && intake == Intake::Accepted && queued.is_some() {
+    if arrival == Arrival::Live
+        && !raw.author_is_bot
+        && intake == Intake::Accepted
+        && queued.is_some()
+    {
         shared.note_live_history(channel);
     }
     #[cfg(not(unix))]
@@ -584,11 +594,19 @@ async fn admit_raw(
     #[cfg(unix)]
     if intake == Intake::Accepted {
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Owner);
-        if let Some(generation) = queued.filter(|_| {
-            live && !restart_held(shared, channel) && super::early_pending::eligible(raw)
-        }) {
-            super::early_pending::note(shared, channel, raw.message_id, generation, idle_head)
-                .await;
+        let (shown, next) = match arrival {
+            Arrival::Live => (!restart_held(shared, channel), idle_head),
+            Arrival::Recovered { restarting } => {
+                let stopping = shared
+                    .restart
+                    .restart_pending
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                (!stopping, idle_head && !restarting)
+            }
+            Arrival::Queued => (false, false),
+        };
+        if let Some(generation) = queued.filter(|_| shown && super::early_pending::eligible(raw)) {
+            super::early_pending::note(shared, channel, raw.message_id, generation, next).await;
         }
         if idle_head || queued.is_none() || !super::drive::notify_follower(channel.get(), &mailbox)
         {
@@ -679,7 +697,15 @@ pub async fn enqueue(
     channel: ChannelId,
     intervention: &Intervention,
 ) -> Option<MailboxEnqueueOutcome> {
-    enqueue_ordered(shared, provider, channel, intervention, false, &mut None).await
+    enqueue_ordered(
+        shared,
+        provider,
+        channel,
+        intervention,
+        Arrival::Queued,
+        &mut None,
+    )
+    .await
 }
 
 pub(in crate::services::discord::queue_io) async fn enqueue_ordered(
@@ -687,19 +713,10 @@ pub(in crate::services::discord::queue_io) async fn enqueue_ordered(
     provider: &ProviderKind,
     channel: ChannelId,
     intervention: &Intervention,
-    history: bool,
+    arrival: Arrival,
     custody: &mut Option<EnqueueCustody>,
 ) -> Option<MailboxEnqueueOutcome> {
-    let intake = admit_raw(
-        shared,
-        provider,
-        channel,
-        intervention,
-        false,
-        history,
-        custody,
-    )
-    .await?;
+    let intake = admit_raw(shared, provider, channel, intervention, arrival, custody).await?;
     let owner_pending = matches!(intake, Intake::Pending(_));
     let (enqueued, persistence_error) = match intake {
         Intake::Accepted => (true, None),
