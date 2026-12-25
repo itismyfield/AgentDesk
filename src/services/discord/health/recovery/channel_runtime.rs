@@ -81,6 +81,7 @@ pub(crate) async fn channel_has_active_turn(
         return false;
     };
     discord::mailbox_has_blocking_active_turn_or_unreachable(&shared, channel_id).await
+        || discord::settlement_holds_turn(&shared, channel_id).await
 }
 
 /// Observe the mailbox and its disk queue; an unanswered mailbox has no snapshot.
