@@ -112,7 +112,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E8 | 핵심 | `turn_host.rs:200-252` | `resolve` | 자기 boot → configured. 스레드: `is_live_thread_endpoint`(`:255`) Bound만 configured. 행 오류 → 거절. Herdr 흔적 → `HostedHerdrUnconfigured`(`:239-241`). 그 밖 **Tmux(`:242`)** | Tmux | **A: 판정 지점**(§5) | S2 `Launch`, `Rejudge` |
 | E9 | 핵심 | `turn_host.rs:282,306` | `refusal_before_turn`/`intake_refusal_before_turn` | 부모 정책 Tmux면 통과, 아니면 `for_turn` | Bound 없음 → 통과 | A. 사전 판정은 허가를 소비하지 않는다(개정 3 I6) | S2 `Launch` |
 | E10 | 핵심 | `turn_host.rs:412-466` | `configured_plan` | provider 스위치(`:423`), 로컬 노드(`:431`), admission(`:445`), `o_writer_ready`(`:446`) | 도달 안 함 | A: late 자식 첫 launch 허가(개정 3 §2.1) | S2 `PermitMissing` |
-| E11 | 핵심 | `session_host/host_decision.rs:75,86,105,151,183,200-202` | `host_decision*`/`decide` | 행 + Bound 일치 + tmux probe. **실행 없음 → Tmux(`:200-202`)** | Bound 일치 → Herdr. Pending·불일치 → Hold. 없음 → Tmux | A: `Observed::Nothing`을 `next_host`에 연결(S1b 인계 3) | S1 `Decision`, S2 `SlotReset` |
+| E11 | 핵심 | `session_host/host_decision.rs` | `host_decision*`/`decide` | 행 + Bound 일치 + tmux probe. **실행 없음 → Tmux(조사 당시 `decide`)** | Bound 일치 → Herdr. Pending·불일치 → Hold. 없음 → Tmux | A: `Observed::Nothing`을 `next_host`에 연결(S1b 인계 3) | S1 `Decision`, S2 `SlotReset` |
 | E12 | 핵심 | `discord/host_defer_gate.rs,298,309` | `returning_session_key`/`host_decision_of`/`configured_refusal` | E6/E11 | E11 | B | S1 |
 | E13 | 첫 턴 | `discord/router/message_handler/intake_turn/host_refusal.rs:19` | `admitted_owner_uploads` | `intake_refusal_before_turn` | 통과 | A | S2 `Launch` |
 | E14 | 첫 턴 | `intake_turn.rs` | `handle_text_message` | `for_turn` | **Tmux** | A | S2 `Launch` |
@@ -334,7 +334,7 @@ E34 외의 현재 실행 직접 소비자는 `discord/tui_prompt_relay/synthetic
   - 슬롯 리셋은 Bound 자식을 건너뛴다(`auto_queue/runtime.rs:498-507`).
   - 이대로 활성화하면 idle Herdr 자식 pane이 남고 슬롯 회전이 영구히 멈춘다(`S2NaiveAll` `EventuallyReleased`·`SlotRotates`).
   - idle 해제를 S2에서 할지, #7583 후속으로 넘기고 S2는 슬롯 리셋 경로만 열지 정해야 한다.
-- **Q7.** `host_decision.rs:200-202`의 `Observed::Nothing → Tmux`를 `next_host`에 연결할 때, 실행 없는 Herdr 부모 스레드에서 /restart·reset·locator(E51·E52·E66)가 어떻게 답하는가?
+- **Q7.** `host_decision.rs`의 조사 당시 `Observed::Nothing → Tmux`를 `next_host`에 연결할 때, 실행 없는 Herdr 부모 스레드에서 /restart·reset·locator(E51·E52·E66)가 어떻게 답하는가?
 - **Q8. 자기 boot만 읽는 [C] 행 13곳**(E20·E32·E34·E35·E36·E47·E56·E59·E60·E74·E84·E87, E73은 Q5). 이 중 Claude Herdr 자식에서 S2가 바꿀 것과 근거를 적고 남길 것을 나눠야 한다. 특히 다음 둘이다.
   - E36 `covers`: 부모가 Herdr이면 실제가 tmux여도 false다.
   - E74 server_replaced: 자식에게는 demand·hold가 없다.
