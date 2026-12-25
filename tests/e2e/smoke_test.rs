@@ -1465,21 +1465,31 @@ mod fake_discord {
         .await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_restart_during_first_reply_post_pg() {
+    async fn restart_during_first_reply_post(provider: &'static str) {
         await_within(
             async {
-                let mut t = Scenario::start(
+                let mut events = vec![
+                    json!("user"),
+                    json!({"hook":"UserPromptSubmit"}),
+                    json!({"answer":true,"wait_after_body":"release"}),
+                    json!({"hook":"Stop"}),
+                    json!("ready"),
+                ];
+                if provider == "claude" {
+                    events.push(json!({"record":{"type":"system","subtype":"init"}}));
+                }
+                events.push(json!({"mark":"idle.json"}));
+                let mut t = Scenario::start_for(
+                    provider,
                     "midpost-restart",
                     json!({
-                        "warm9997":{"answer":"first-body9997","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"ready",{"wait":"release"},{"record":{"type":"system","subtype":"init"}},{"mark":"idle.json"}]},
+                        "warm9997":{"answer":"first-body9997","events":events},
                         "next9997":{"answer":"next-body9997"}
                     }),
                 )
                 .await;
                 t.mock.hold_next_note.store(true, Ordering::SeqCst);
                 let warm = t.send("warm9997");
-                t.completed(&warm).await;
                 t.until("first reply held before publication", || {
                     !t.mock.hold_next_note.load(Ordering::SeqCst)
                         && t.mock
@@ -1490,6 +1500,7 @@ mod fake_discord {
                             .any(|(_, body)| body.contains("first-body9997"))
                 })
                 .await;
+                assert!(!t.reactions(&warm).contains("✅"));
                 t.release();
                 t.until("idle provider", || t.evidence.join("idle.json").is_file())
                     .await;
@@ -1503,7 +1514,8 @@ mod fake_discord {
                 let next = t.send("next9997");
                 t.visible("next-body9997").await;
                 let delay = start.elapsed();
-                eprintln!("midpost next reply {delay:?}");
+                eprintln!("midpost next reply {delay:?} provider={provider}");
+                t.completed(&warm).await;
                 t.completed(&next).await;
                 t.until("reply summary", || t.summaries() > 0).await;
                 t.assert_inputs(&["warm9997", "next9997"]);
@@ -1517,6 +1529,16 @@ mod fake_discord {
             WAIT_CAP,
         )
         .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_restart_during_first_reply_post_pg() {
+        restart_during_first_reply_post("claude").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_restart_during_first_reply_post_pg() {
+        restart_during_first_reply_post("codex").await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
