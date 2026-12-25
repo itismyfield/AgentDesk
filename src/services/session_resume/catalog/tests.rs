@@ -1,5 +1,6 @@
 pub(crate) use super::test_support::Fixture;
 use super::*;
+use crate::services::session_selector_validity::Probe;
 use filetime::{FileTime, set_file_mtime};
 use std::io::Write;
 use std::sync::Mutex;
@@ -234,7 +235,7 @@ fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host
             }
             assert!(probe.still_expired(&captured));
             assert_eq!(captured.path(), path.as_path());
-            stamp(2);
+            stamp(1);
             assert!(
                 !probe.still_expired(&captured),
                 "a newer writer revoked the old age proof"
@@ -251,7 +252,7 @@ fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host
                     Some(&old)
                 );
                 let sibling = f.transcript(&f.sibling, PRIOR, "{}\n", 1000);
-                set_file_mtime(&sibling, age(2)).unwrap();
+                set_file_mtime(&sibling, age(1)).unwrap();
                 assert_eq!(fallback.age_evidence(now), AgeEvidence::NotOldOrUnknown);
                 let with_fresh = current_first.age_evidence(now);
                 let still_expired = current_first.still_expired(&old);

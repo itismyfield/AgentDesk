@@ -227,7 +227,7 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
     let dir = claude_project_dir_for_cwd(&cwd, Some(host.claude_home.path()))
         .map_err(anyhow::Error::msg)?;
     std::fs::create_dir_all(&dir)?;
-    let [old, fresh, other_old] = [8, 2, 8].map(|days| {
+    let [old, fresh, other_old] = [8, 1, 8].map(|days| {
         let id = uuid::Uuid::new_v4().to_string();
         let file = std::fs::File::create(dir.join(format!("{id}.jsonl"))).unwrap();
         file.set_modified(SystemTime::now() - Duration::from_secs(days * 86_400))
