@@ -933,11 +933,15 @@ async fn a_cancelled_sample_is_answered_and_stays_off_the_board_pg() {
     let asked = json!({"stage": "check", "candidate": headless(), "samples": [sample]});
     let asked = world.site.done("POST", "/projects/code/evals", asked).await;
     let id = format!("eval-{}-0", &asked["batch"].as_str().unwrap()[..8]);
+    let shown = world.site.get(&format!("/projects/code/items/{id}")).await;
+    assert_eq!(shown["item"]["id"], json!(id));
+    assert_eq!(shown["item"]["eval"], Value::Null);
     let path = format!("/projects/code/items/{id}/actions");
     let cancel = json!({"action": "cancel", "reason": "그만 잰다"});
     let reply = world.site.send("POST", &path, cancel).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
     assert_eq!(reply.json()["item"]["status"], "cancelled");
+    assert_eq!(reply.json()["item"]["eval"], Value::Null);
     let listed = world.site.get("/projects/code/items").await;
     assert_eq!(listed["items"], json!([]));
     let project = world.site.get("/projects/code").await;
