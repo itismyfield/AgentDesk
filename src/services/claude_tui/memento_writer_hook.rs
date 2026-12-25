@@ -179,10 +179,29 @@ fn process(
         endpoint,
         identity,
     } = store;
+    let owner = payload
+        .get("tool_use_id")
+        .or_else(|| payload.get("toolUseId"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .map(|id| {
+            let call = json!([provider, session, id]).to_string();
+            format!("{:x}", Sha256::digest(call.as_bytes()))
+        });
     if is_mutation(payload) {
         // Pre invalidates already confirmed writes; Post invalidates writes
         // confirmed while the mutation was in flight. Neither event denies.
+        let phase = if pre { "pre" } else { "post" };
+        let applied = owner
+            .filter(|_| provider == AGY)
+            .map(|owner| (dir.join(format!("{owner}.{phase}")), owner));
+        if applied.as_ref().is_some_and(|(path, _)| path.exists()) {
+            return Ok(None);
+        }
         invalidate_writer_receipts(dir, endpoint)?;
+        if let Some((path, owner)) = applied {
+            publish_receipt(dir, &path, &owner)?;
+        }
         return Ok(None);
     }
     let args = payload
@@ -197,12 +216,7 @@ fn process(
     if !args.is_object() {
         return Err("invalid tool_input object".into());
     }
-    let tool_id = payload
-        .get("tool_use_id")
-        .or_else(|| payload.get("toolUseId"))
-        .and_then(Value::as_str)
-        .filter(|id| !id.trim().is_empty())
-        .ok_or("missing tool_use_id")?;
+    let owner = owner.ok_or("missing tool_use_id")?;
     if session.trim().is_empty() {
         return Err("missing session_id".into());
     }
@@ -220,23 +234,20 @@ fn process(
     if tool_name(payload).ends_with("reflect") {
         key = format!("{:x}", Sha256::digest(format!("reflect:{key}").as_bytes()));
     }
-    let owner = format!(
-        "{:x}",
-        Sha256::digest(
-            serde_json::to_vec(&json!([provider, session, tool_id])).map_err(|e| e.to_string())?
-        )
-    );
-    let pending = dir.join(format!("{key}.{owner}.pending"));
+    let pending = dir.join(format!("{owner}.pending"));
     let confirmed = dir.join(format!("{key}.confirmed"));
     if pre {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        if provider == AGY && pending.exists() {
+            return Ok(None);
+        }
         // A PreToolUse callback does not prove dispatch: a later permission
         // decision or cancellation may prevent it. Only confirmed writes may
         // block the next invocation. Per-invocation observations preserve Post
         // correlation without permanently suppressing a genuinely new fact.
         if read_receipt(&confirmed)
             .ok()
-            .is_some_and(|stored_by| valid_owner(&stored_by) && stored_by != owner)
+            .is_some_and(|owner| valid_owner(&owner))
         {
             return Ok(Some(
                 "This same Memento write payload was already stored successfully. No new knowledge is present. Skip this write; use amend only for a real correction or remember for genuinely new information.",
@@ -244,7 +255,7 @@ fn process(
         }
         match create_receipt(&pending) {
             Ok(mut file) => {
-                file.write_all(owner.as_bytes())
+                file.write_all(key.as_bytes())
                     .and_then(|_| file.sync_all())
                     .map_err(|e| e.to_string())?;
                 sync_receipt_directory(&pending)?;
@@ -256,7 +267,7 @@ fn process(
     } else {
         // PostToolUse cannot claim another call's result, including an unrelated
         // tool/session or a blocked duplicate with a different invocation ID.
-        if read_receipt(&pending).ok().as_deref() != Some(owner.as_str()) {
+        if read_receipt(&pending).ok().as_deref() != Some(key.as_str()) {
             return Ok(None);
         }
         let response = payload
@@ -266,13 +277,13 @@ fn process(
             // Publish only a complete, synced confirmation. A previously torn
             // receipt must be repairable by a later correlated successful call.
             // Concurrent successful owners can safely replace one another.
-            confirm_receipt(dir, &confirmed, &owner)?;
+            publish_receipt(dir, &confirmed, &owner)?;
         }
         Ok(None)
     }
 }
 
-fn confirm_receipt(dir: &Path, confirmed: &Path, owner: &str) -> Result<(), String> {
+fn publish_receipt(dir: &Path, receipt: &Path, owner: &str) -> Result<(), String> {
     let temporary = dir.join(format!(
         ".confirmation-{}-{:016x}.tmp",
         std::process::id(),
@@ -282,9 +293,9 @@ fn confirm_receipt(dir: &Path, confirmed: &Path, owner: &str) -> Result<(), Stri
     let result = file
         .write_all(owner.as_bytes())
         .and_then(|()| file.sync_all())
-        .and_then(|()| fs::rename(&temporary, confirmed))
+        .and_then(|()| fs::rename(&temporary, receipt))
         .map_err(|error| error.to_string())
-        .and_then(|()| sync_receipt_directory(confirmed));
+        .and_then(|()| sync_receipt_directory(receipt));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
