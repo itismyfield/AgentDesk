@@ -24,6 +24,7 @@ use crate::domain::pipeline::{
 use crate::utils::github_links::pull_request;
 
 mod active_seats;
+pub use active_seats::admits;
 use active_seats::{Mate, limit_new_items};
 
 const TOKEN: &str = "token";
