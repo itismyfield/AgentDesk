@@ -168,7 +168,6 @@ where
         if restart_ready && sources_resumed {
             resumed.send_replace(true);
         }
-        let mut fresh = Vec::new();
         if !sources_resumed && restart_ready && actor.start_notice_migration() {
             let phase = actor.writer.boot.phase("resume");
             let (writer, deriver) = (&mut actor.writer, &mut actor.deriver);
@@ -202,7 +201,7 @@ where
                         Some(boot.finish(actor.writer.store(), selection.clone()));
                 }
                 actor.project_operator_resumes();
-                fresh = actor.persist_notice_evidence();
+                actor.persist_notice_evidence();
                 if !actor.writer.is_stopped() {
                     actor.writer.halt_cleared();
                     resumed.send_replace(true);
@@ -212,7 +211,7 @@ where
         if sources_resumed {
             actor.expire_sources(retention_now).await;
         }
-        actor.prepare_notices(&fresh, native.as_ref()).await;
+        actor.prepare_notices().await;
         actor.observe_waiting(false);
         let drain = actor.writer.boot.first_drain();
         let serial_before = drain
@@ -272,11 +271,9 @@ where
         if sources_resumed && restart_ready {
             actor.collect_settled(retention_now, native.is_none());
         }
-        let fresh = if restart_ready {
-            actor.read_sources()
-        } else {
-            Vec::new()
-        };
+        if restart_ready {
+            actor.read_sources();
+        }
         let card_staged = restart_ready && actor.stage_tool_cards(true);
         if card_staged {
             next = Some(Duration::ZERO);
@@ -298,7 +295,7 @@ where
         };
         #[cfg(not(unix))]
         let native_checked = false;
-        actor.prepare_notices(&fresh, native.as_ref()).await;
+        actor.prepare_notices().await;
         if sources_resumed && restart_ready && native.is_some() {
             actor.collect_settled(retention_now, native_checked);
         }
@@ -431,12 +428,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         if debt == 0 || debt != notices {
             return debt == 0;
         }
-        let (cache, owners) = (
-            std::mem::take(&mut self.writer.notice_cache),
-            std::mem::take(&mut self.writer.notice_owners),
-        );
-        let waiting = cache.waiting(self.writer.store(), &owners);
-        (self.writer.notice_cache, self.writer.notice_owners) = (cache, owners);
+        let cache = std::mem::take(&mut self.writer.notice_cache);
+        let waiting = cache.waiting(self.writer.store());
+        self.writer.notice_cache = cache;
         waiting
     }
 

@@ -1,6 +1,5 @@
 use super::extract::{Decision, Observation, decide_observation};
 use super::*;
-use crate::services::tui_input::human_frame::opens_inject;
 
 pub(super) type ObservationIds<'a> = (Option<&'a str>, Option<&'a str>, Option<&'a str>);
 
@@ -43,19 +42,7 @@ pub(super) fn observe_inner(
         return PromptObservation::Ignored;
     }
     // An injected input is settled once, by the first observation that names its native turn.
-    let claim = claim_injected_steer(
-        &provider,
-        tmux_session_name,
-        &candidates,
-        native_turn,
-        entry_id,
-    );
-    // A Codex inject header no ledger entry vouches for (expired, restarted or never recorded)
-    // opens no turn below; Claude records no entry, so its pastes keep the ordinary path.
-    let unvouched = claim.is_none()
-        && provider == "codex"
-        && candidates.iter().any(|prompt| opens_inject(prompt));
-    let first_handed_row = matches!(claim, Some(Claim::Handed { verified_row: true }));
+    let claim = claim_injected_steer(&provider, tmux_session_name, &candidates, native_turn);
     match claim {
         Some(Claim::Deferred) => return PromptObservation::InjectedDeferred,
         Some(Claim::Joined { first }) => {
@@ -73,7 +60,7 @@ pub(super) fn observe_inner(
             return PromptObservation::InjectedSteer;
         }
         Some(Claim::HandedBefore) => return PromptObservation::SuppressedRecentDuplicate,
-        Some(Claim::Handed { .. }) | None => {}
+        Some(Claim::Handed) | None => {}
     }
     // #4567: structured task lifecycle records are status events, not positive
     // user-input provenance. Publish them for the task-card/status observer, but
@@ -116,13 +103,6 @@ pub(super) fn observe_inner(
             return PromptObservation::SuppressedReplayedEntry;
         }
     }
-    if unvouched {
-        tracing::info!(
-            tmux_session_name,
-            "injected input without its record left unowned"
-        );
-        return PromptObservation::Ignored;
-    }
     let local_only_control = candidates
         .first()
         .and_then(|prompt| classify_local_only_slash_control(prompt));
@@ -135,7 +115,6 @@ pub(super) fn observe_inner(
             candidates: &candidates,
             entry_id,
             native_turn,
-            first_handed_row,
             local_only: local_only_control.is_some(),
         };
         decide_observation(&mut state, &observation)
