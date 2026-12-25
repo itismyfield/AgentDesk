@@ -377,7 +377,7 @@ class PrCapCheckTest(unittest.TestCase):
         self.assertNotIn("cannot fetch", result.stderr)
 
     def test_exclusions_comments_and_inline_tests(self):
-        for name in ("docs/a.md", "tests/a.rs", "src/generated/a.rs", "src/fixtures/a.txt", "scripts/test_a.py", "scripts/pg_test_lane_manifest.txt"):
+        for name in ("docs/a.md", "tests/a.rs", "src/db/tests.rs", "src/db/test_support.rs", "src/generated/a.rs", "src/fixtures/a.txt", "scripts/test_a.py", "scripts/pg_test_lane_manifest.txt"):
             path = self.repo / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("def test_a():\n" + "    x = 1\n" * 899)
@@ -479,7 +479,7 @@ class PrCapCheckTest(unittest.TestCase):
 
     def test_canonical_snapshot(self):
         digest = hashlib.sha256(HELPER.with_name("pr_cap_prod.py").read_bytes()).hexdigest()
-        self.assertEqual(digest, "c8d1907a065e56a9451f13f681a0e3c07fde717a7ad49d9a52badab1f73619e1")
+        self.assertEqual(digest, "a328ee358dc7bc77da6e9b58e36b74f2e64f8500851feb89aee0729171843b52")
 
 if __name__ == "__main__":
     unittest.main()
