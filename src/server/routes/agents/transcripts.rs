@@ -269,9 +269,8 @@ pub async fn agent_live_transcripts(
                 continue;
             };
             let (live, unreadable) = registry.live_turns(&provider, number, params.after).await;
-            turns.extend(live.iter().filter_map(|live| {
-                (live.turn.agent_id.as_ref() == Some(&id)).then(|| json!(live))
-            }));
+            let owned = |live: &&LiveTranscriptView| live.turn.agent_id.as_ref() == Some(&id);
+            turns.extend(live.iter().filter(owned).map(|live| json!(live)));
             if let Some(detail) = unreadable {
                 tracing::warn!(channel_id = number, %detail, "running turn not readable");
                 error = Some("session_transcript_unreadable".to_owned());
