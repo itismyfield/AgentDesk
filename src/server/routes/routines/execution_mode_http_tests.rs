@@ -523,6 +523,53 @@ async fn prompt_without_a_schedule_is_delivered_once_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn prompt_rescheduled_during_a_run_is_delivered_at_the_new_time_pg() {
+    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    let dir = tempfile::tempdir().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    prompt_agent(&pool).await;
+    let state = conditional_state(pool.clone(), dir.path());
+    let store = super::helpers::routine_store(&state).unwrap();
+    let app = conditional_router(state);
+    let due = "2000-01-01T00:00:00Z";
+    let body = json!({"agent_id":"prompt-agent","prompt":"Review notes","schedule":"@every 10m","next_due_at":due});
+    let (status, created) = prompt_request(&app, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let path = format!(
+        "/api/routines/{}",
+        created["routine"]["id"].as_str().unwrap()
+    );
+    let running = store.claim_due_runs(1).await.unwrap().pop().unwrap();
+    let patch = json!({"schedule":null,"next_due_at":due}).to_string();
+    let (status, _, patched) =
+        conditional_request(&app, "PATCH", &path, "100.64.0.1:1", &patch).await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    let loader = RoutineScriptLoader::new().unwrap();
+    let mock = MockDiscord::start().await;
+    let port = PromptInputProbe::new(mock.http.clone(), ("claude", PROMPT_CLAUDE, false));
+    crate::services::routines::execute_claimed_script_run(
+        &store,
+        &loader,
+        Some(&port),
+        running,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(port.starts.lock().unwrap().len(), 1);
+    for _ in 0..2 {
+        run_due_tick(&store, &loader, Some(&port), None, 1, false)
+            .await
+            .unwrap();
+        assert_eq!(port.starts.lock().unwrap().len(), 2);
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn prompt_conflicting_fields_and_over_limit_leave_no_routine_pg() {
     let dir = tempfile::tempdir().unwrap();
     let db = TestPostgresDb::create().await;
@@ -2625,30 +2672,45 @@ async fn a_repeated_stop_still_waits_for_an_open_input_admission_pg() {
     use crate::services::routines::store::INPUT_LOCK;
     let f = StopFixture::new().await;
     let app = conditional_router(f.state.clone());
-    let body = json!({
-        "script_ref": "daily.js", "schedule": "@every 5m", "agent_id": "agent-a",
-        "one_shot": true, "execution_mode": "channel",
-    });
     let peer = "127.0.0.1:1";
-    let (status, _, created) =
-        conditional_request(&app, "POST", "/api/routines", peer, &body.to_string()).await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    let id = created["routine"]["id"].as_str().unwrap();
     let store = super::helpers::routine_store(&f.state).unwrap();
-    store.claim_run_now(id).await.unwrap().unwrap();
-    let admission = format!("routine:{id}:once");
-    let admission = PooledAdvisoryLock::acquire(&f.pool, INPUT_LOCK, &admission)
-        .await
-        .unwrap();
-    let item = format!("routine:{id}");
     let none = OneInput::new(None);
-    for _ in 0..2 {
+    for (body, patch) in [
+        (json!({"script_ref": "daily.js", "one_shot": true}), None),
+        (
+            json!({"prompt": "Review notes"}),
+            Some(json!({"schedule": null})),
+        ),
+    ] {
+        let mut body = body;
+        body["schedule"] = json!("@every 5m");
+        body["agent_id"] = json!("agent-a");
+        body["execution_mode"] = json!("channel");
+        let (status, _, created) =
+            conditional_request(&app, "POST", "/api/routines", peer, &body.to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let id = created["routine"]["id"].as_str().unwrap();
+        let run = store.claim_run_now(id).await.unwrap().unwrap().run_id;
+        let mut admission = format!("routine:{id}:once");
+        if let Some(patch) = patch {
+            admission = format!("routine:{id}:run:{run}");
+            let path = format!("/api/routines/{id}");
+            let (status, _, patched) =
+                conditional_request(&app, "PATCH", &path, peer, &patch.to_string()).await;
+            assert_eq!(status, StatusCode::OK, "{patched}");
+        }
+        let admission = PooledAdvisoryLock::acquire(&f.pool, INPUT_LOCK, &admission)
+            .await
+            .unwrap();
+        let item = format!("routine:{id}");
+        for _ in 0..2 {
+            let result = f.stop(&none, &item).await.unwrap();
+            assert_eq!(result["result"], "unconfirmed", "{result}");
+        }
+        admission.unlock().await.unwrap();
         let result = f.stop(&none, &item).await.unwrap();
-        assert_eq!(result["result"], "unconfirmed", "{result}");
+        assert_eq!(result["result"], "already_ended", "{result}");
     }
-    admission.unlock().await.unwrap();
-    let result = f.stop(&none, &item).await.unwrap();
-    assert_eq!(result["result"], "already_ended", "{result}");
     f.finish().await;
 }
 
