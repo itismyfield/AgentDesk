@@ -81,3 +81,19 @@ fn finished_scope_is_not_reused_for_a_later_launch() {
     assert!(clear.overlapped_startup());
     assert!(Launching::for_launch(&owner).is_err());
 }
+
+#[test]
+fn recorded_steering_delivers_only_after_channel_clear_ends() {
+    let channel = 812806;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let clear = begin_clear("antigravity", "epoch-test", channel);
+    let send = |message| admit_recorded(channel, || sender.send(message).unwrap());
+    assert_eq!(
+        send("during").unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    drop(clear);
+    send("after").unwrap();
+    drop(sender);
+    assert_eq!(receiver.into_iter().collect::<Vec<_>>(), ["after"]);
+}
