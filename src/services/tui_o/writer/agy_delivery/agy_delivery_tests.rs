@@ -4921,7 +4921,9 @@ IFS= read -r stop
         if case == 11 {
             let (launch, running) = start(prepare());
             record_custody_scan(root, [channel]);
-            let plan = deliver(launch, first, None, false, WAIT_CAP).await.unwrap();
+            let plan = deliver(launch.clone(), first, None, false, WAIT_CAP)
+                .await
+                .unwrap();
             let effects = Effects::default();
             assert!(
                 finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &effects)
@@ -4939,6 +4941,7 @@ IFS= read -r stop
                     notice.content
                 );
             }
+            end(&launch).await;
             await_within(running, WAIT_CAP).await.unwrap().unwrap();
             return;
         }

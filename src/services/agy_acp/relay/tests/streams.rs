@@ -1064,6 +1064,11 @@ async fn agy_does_not_complete_empty_or_refused_tool_turns() {
         ),
         (&[tool()], json!({"stopReason": "refusal"}), LIMIT),
         (&[tool()], Value::Null, UNKNOWN),
+        (
+            &[text("[System Message]: notice\n[End System Message]\n")],
+            Value::Null,
+            UNKNOWN,
+        ),
     ] {
         let (outcome, journal, to_post) = sealed(Dialect::Agy, updates, ending).await;
         assert_eq!(outcome, TerminalOutcome::Failed);
