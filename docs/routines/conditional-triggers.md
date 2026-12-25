@@ -60,7 +60,7 @@ Set `one_shot: true` to finish on the first committed input and `expires_at` to 
 
 ## Schedule an agent prompt without a script
 
-Use `POST /api/routines` with `prompt` (nonblank, up to 8 KiB UTF-8), `agent_id`, and either `next_due_at` or `schedule`. Without `schedule` the prompt always runs once, even with `one_shot: false` or after a PATCH clears `schedule`. The default mode is `channel`, and the default name is a short first line of the prompt. The prompt is passed to the existing agent input route, not executed as a shell command. Omit `script_ref`, `runner`, `check_input`, `wake_on_check`, `hook`, and script mode.
+Use `POST /api/routines` with `prompt` (nonblank, up to 8 KiB UTF-8), `agent_id`, and either `next_due_at` or `schedule`. Without `schedule` the prompt always runs once, even with `one_shot: false`. To turn a repeating prompt into a single run, PATCH `schedule: null` together with `next_due_at`; clearing `schedule` alone also clears the due time, so nothing runs automatically. A run already in progress keeps the definition it started with. The default mode is `channel`, and the default name is a short first line of the prompt. The prompt is passed to the existing agent input route, not executed as a shell command. Omit `script_ref`, `runner`, `check_input`, `wake_on_check`, `hook`, and script mode.
 
 ```json
 {"agent_id":"example-agent","prompt":"Review my notes","next_due_at":"2027-01-15T09:00:00+09:00","one_shot":true}

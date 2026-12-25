@@ -3872,7 +3872,7 @@
         "type": "object"
       },
       "schedule": {
-        "description": "Set @every duration or 5-field cron, or pass null to clear it. A prompt routine without schedule runs once",
+        "description": "Set @every duration or 5-field cron, or pass null to clear it. Clearing it also clears next_due_at unless the same request sets one; a prompt routine then runs once at that time, or never on its own without it",
         "location": "body",
         "required": false,
         "type": "string|null"
