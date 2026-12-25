@@ -318,8 +318,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   - `src/services/discord/tui_prompt_relay/task_notification_prompt.rs` owns
     prompt observation.
   - `src/services/discord/gateway/outbound_messages.rs` adapts task-card
-    create/edit operations to outbound v3. `src/services/discord/gateway.rs`
-    is the TurnGateway seam, while
+    create/edit operations to outbound v3, while
     `outbound/transport.rs` maps structured Discord errors, owns the nonce-aware
     Serenity create boundary, and enforces the create nonce.
 - durable_state: PostgreSQL `task_notification_card_state` is cluster-shared
