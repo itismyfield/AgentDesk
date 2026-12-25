@@ -839,20 +839,10 @@ fn intern_model(models: &mut HashSet<Arc<str>>, name: &str) -> Arc<str> {
     model
 }
 
-fn parse_claude_file(path: &Path) -> CachedClaudeFile {
+fn for_each_line(path: &Path, mut visit: impl FnMut(&str)) {
     record_file_parse(path);
-    let mut cwds: Vec<String> = Vec::new();
-    let mut models = HashSet::new();
-    let mut sid: Option<String> = None;
-    let mut by_request: HashMap<String, CachedClaudeRecord> = HashMap::new();
-    let mut no_reqid_records: Vec<CachedClaudeRecord> = Vec::new();
-
     let Ok(file) = fs::File::open(path) else {
-        return CachedClaudeFile {
-            session_id: None,
-            cwds,
-            records: Vec::new(),
-        };
+        return;
     };
     let mut reader = BufReader::new(file);
     let mut line = String::new();
@@ -866,16 +856,28 @@ fn parse_claude_file(path: &Path) -> CachedClaudeFile {
         if trimmed.is_empty() {
             continue;
         }
+        visit(trimmed);
+    }
+}
 
-        let has_usage = trimmed.contains("\"usage\"");
-        if !has_usage {
-            let need_cwd = trimmed.contains("\"cwd\"");
-            let need_sid = sid.is_none() && trimmed.contains("\"sessionId\"");
-            if !need_cwd && !need_sid {
-                continue;
-            }
-            let Ok(meta) = serde_json::from_str::<ClaudeMetaLine<'_>>(trimmed) else {
-                continue;
+fn parse_claude_file(path: &Path) -> CachedClaudeFile {
+    let mut cwds: Vec<String> = Vec::new();
+    let mut models = HashSet::new();
+    let mut sid: Option<String> = None;
+    let mut by_request: HashMap<String, CachedClaudeRecord> = HashMap::new();
+    let mut no_reqid_records: Vec<CachedClaudeRecord> = Vec::new();
+
+    for_each_line(path, |line| {
+        let parsed = if line.contains("\"usage\"") {
+            serde_json::from_str::<ClaudeUsageLine<'_>>(line).ok()
+        } else if line.contains("\"cwd\"") || (sid.is_none() && line.contains("\"sessionId\"")) {
+            None
+        } else {
+            return;
+        };
+        let Some(parsed) = parsed else {
+            let Ok(meta) = serde_json::from_str::<ClaudeMetaLine<'_>>(line) else {
+                return;
             };
             if let Some(cwd) = meta.cwd.as_deref() {
                 push_unique_cwd(&mut cwds, cwd);
@@ -883,22 +885,7 @@ fn parse_claude_file(path: &Path) -> CachedClaudeFile {
             if sid.is_none() && meta.timestamp.as_deref().and_then(parse_ts).is_some() {
                 sid = meta.session_id.map(Cow::into_owned);
             }
-            continue;
-        }
-
-        let parsed = match serde_json::from_str::<ClaudeUsageLine<'_>>(trimmed) {
-            Ok(v) => v,
-            Err(_) => {
-                if let Ok(meta) = serde_json::from_str::<ClaudeMetaLine<'_>>(trimmed) {
-                    if let Some(cwd) = meta.cwd.as_deref() {
-                        push_unique_cwd(&mut cwds, cwd);
-                    }
-                    if sid.is_none() && meta.timestamp.as_deref().and_then(parse_ts).is_some() {
-                        sid = meta.session_id.map(Cow::into_owned);
-                    }
-                }
-                continue;
-            }
+            return;
         };
 
         if let Some(cwd) = parsed.cwd.as_deref() {
@@ -906,26 +893,26 @@ fn parse_claude_file(path: &Path) -> CachedClaudeFile {
         }
 
         let Some(ts_str) = parsed.timestamp.as_deref() else {
-            continue;
+            return;
         };
-        let Some(ts) = parse_ts(ts_str) else { continue };
+        let Some(ts) = parse_ts(ts_str) else { return };
 
         if sid.is_none() {
             sid = parsed.session_id.map(Cow::into_owned);
         }
 
         if parsed.record_type.as_deref() != Some("assistant") {
-            continue;
+            return;
         }
         let Some(message) = parsed.message else {
-            continue;
+            return;
         };
         let Some(usage) = message.usage else {
-            continue;
+            return;
         };
         let model = message.model.as_deref().unwrap_or("unknown");
         if model == "<synthetic>" {
-            continue;
+            return;
         }
 
         let rec = CachedClaudeRecord {
@@ -945,7 +932,7 @@ fn parse_claude_file(path: &Path) -> CachedClaudeFile {
         } else {
             no_reqid_records.push(rec);
         }
-    }
+    });
 
     let mut records: Vec<CachedClaudeRecord> = by_request.into_values().collect();
     records.extend(no_reqid_records);
@@ -995,7 +982,6 @@ fn materialize_claude_records(
 }
 
 fn parse_codex_file(path: &Path) -> CachedCodexFile {
-    record_file_parse(path);
     let mut cwds: Vec<String> = Vec::new();
     let mut models = HashSet::new();
     let mut sid: Option<String> = None;
@@ -1005,33 +991,15 @@ fn parse_codex_file(path: &Path) -> CachedCodexFile {
         snapshots: Vec::new(),
     };
 
-    let Ok(file) = fs::File::open(path) else {
-        return CachedCodexFile {
-            session_id: None,
-            cwds,
-            turns,
-        };
-    };
-    let mut reader = BufReader::new(file);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed.is_empty() {
-            continue;
-        }
-        if !trimmed.contains("\"session_meta\"")
-            && !trimmed.contains("\"turn_context\"")
-            && !trimmed.contains("\"token_count\"")
+    for_each_line(path, |line| {
+        if !line.contains("\"session_meta\"")
+            && !line.contains("\"turn_context\"")
+            && !line.contains("\"token_count\"")
         {
-            continue;
+            return;
         }
-        let Ok(parsed) = serde_json::from_str::<CodexLine<'_>>(trimmed) else {
-            continue;
+        let Ok(parsed) = serde_json::from_str::<CodexLine<'_>>(line) else {
+            return;
         };
         let rtype = parsed.record_type.as_deref().unwrap_or("");
 
@@ -1045,49 +1013,48 @@ fn parse_codex_file(path: &Path) -> CachedCodexFile {
             if let Some(cwd) = parsed.payload.as_ref().and_then(|p| p.cwd.as_deref()) {
                 push_unique_cwd(&mut cwds, cwd);
             }
-            continue;
+            return;
         }
         if rtype == "turn_context" {
             if !current_turn.snapshots.is_empty() {
-                let next_model = current_turn.model.clone();
-                turns.push(current_turn);
-                current_turn = CachedCodexTurn {
-                    model: next_model,
+                let next_turn = CachedCodexTurn {
+                    model: current_turn.model.clone(),
                     snapshots: Vec::new(),
                 };
+                turns.push(std::mem::replace(&mut current_turn, next_turn));
             }
             if let Some(m) = parsed.payload.and_then(|p| p.model) {
                 current_turn.model = intern_model(&mut models, &m);
             }
-            continue;
+            return;
         }
         if rtype != "event_msg" {
-            continue;
+            return;
         }
 
         let Some(payload) = parsed.payload else {
-            continue;
+            return;
         };
         if payload.payload_type.as_deref() != Some("token_count") {
-            continue;
+            return;
         }
 
         let Some(ts_str) = parsed.timestamp.as_deref() else {
-            continue;
+            return;
         };
-        let Some(ts) = parse_ts(ts_str) else { continue };
+        let Some(ts) = parse_ts(ts_str) else { return };
 
         let Some(info) = payload.info else {
-            continue;
+            return;
         };
         let Some(total_usage) = info
             .total_token_usage
             .and_then(CodexTokenUsageRaw::into_usage)
         else {
-            continue;
+            return;
         };
         current_turn.snapshots.push((ts, total_usage));
-    }
+    });
     if !current_turn.snapshots.is_empty() {
         turns.push(current_turn);
     }
@@ -1153,10 +1120,6 @@ fn find_antigravity_transcripts(gemini_root: &Path) -> Vec<PathBuf> {
 }
 
 fn parse_antigravity_file(path: &Path) -> Vec<UsageRecord> {
-    record_file_parse(path);
-    let Ok(file) = fs::File::open(path) else {
-        return Vec::new();
-    };
     let session_id = path
         .ancestors()
         .nth(3)
@@ -1164,12 +1127,12 @@ fn parse_antigravity_file(path: &Path) -> Vec<UsageRecord> {
         .map(|id| id.to_string_lossy().into_owned());
     let mut model = "antigravity".to_string();
     let mut records = Vec::new();
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        let Ok(step) = serde_json::from_str::<AntigravityStep<'_>>(&line) else {
-            continue;
+    for_each_line(path, |line| {
+        let Ok(step) = serde_json::from_str::<AntigravityStep<'_>>(line) else {
+            return;
         };
         let Some(timestamp) = parse_ts(&step.created_at) else {
-            continue;
+            return;
         };
         if let Some(named) = step.model {
             model = named.into_owned();
@@ -1186,7 +1149,7 @@ fn parse_antigravity_file(path: &Path) -> Vec<UsageRecord> {
             agent: "antigravity".into(),
             session_id: session_id.clone(),
         });
-    }
+    });
     records
 }
 
@@ -2459,9 +2422,12 @@ mod tests {
             })
             .to_string(),
         ];
+        let claude_file = claude_dir.join("transcript.jsonl");
         fs::write(
-            claude_dir.join("transcript.jsonl"),
-            claude_lines.join("\n") + "\n",
+            &claude_file,
+            claude_lines.join("\r\n")
+                + "\r\n"
+                + r#"{"type":"assistant","timestamp":"2026-10-11T09:01:00Z","message":{"usage":{"input_tokens":7000"#,
         )
         .unwrap();
 
@@ -2554,9 +2520,12 @@ mod tests {
             })
             .to_string(),
         ];
+        let codex_file = codex_dir.join("rollout.jsonl");
         fs::write(
-            codex_dir.join("rollout.jsonl"),
-            codex_lines.join("\n") + "\n",
+            &codex_file,
+            codex_lines.join("\r\n")
+                + "\r\n"
+                + r#"{"type":"event_msg","timestamp":"2026-10-12T11:01:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":9000"#,
         )
         .unwrap();
 
@@ -2602,6 +2571,11 @@ mod tests {
         assert_eq!(analytics.heatmap.len(), 91);
         let heatmap_tokens: u64 = analytics.heatmap.iter().map(|c| c.total_tokens).sum();
         assert!(heatmap_tokens >= 420);
+
+        let reread = collect_from_home(home.path(), start, end, "7d");
+        assert_receipt_equivalent(receipt, &reread);
+        assert_eq!(file_parse_count_for(&claude_file), 1);
+        assert_eq!(file_parse_count_for(&codex_file), 1);
     }
 
     #[test]
