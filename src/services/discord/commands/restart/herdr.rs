@@ -1,5 +1,4 @@
 //! The restart command consumes the existing exact termination and preserves waiting input.
-use adk_runtime::services::discord_http::admitted;
 use std::sync::Arc;
 
 use futures::{FutureExt, future::BoxFuture};
@@ -705,6 +704,7 @@ async fn prepare_resume_target(
     current: &Target,
     request: &HostedResumeRequest,
 ) -> Result<(OperatorTarget, bool), HostedResumeError> {
+    use super::super::config::provider_settings::{inherited_launch_role, resume_channel_labels};
     let owned = current.record.owner.clone();
     let (clear_generation, clear_token) =
         resume_plan::operator_clear_pg(&current.pool, &owned, request.row_id)
@@ -723,21 +723,16 @@ async fn prepare_resume_target(
         .get(&channel)
         .map(|role| *role);
     let (channel_name, parent, live_route) = if alternate.is_none() {
-        resume_channel_labels(shared, channel).await?
+        resume_channel_labels(shared, channel)
+            .await
+            .map_err(HostedResumeError::HostUnsupported)?
     } else {
         (None, None, false)
     };
     let target = tokio::task::spawn_blocking(move || {
-        let inherited = parent
-            .as_ref()
-            .map(|(id, name)| (*id, name.as_deref()))
-            .filter(|(id, name)| {
-                crate::services::discord::agentdesk_config::thread_inheritance_enabled(*id, *name)
-            });
-        let launch_role = crate::services::discord::org_schema::launch_role;
         let role = match alternate {
-            Some(role) => Some(launch_role(role, None, None).ok_or_else(resume_refusal)?),
-            None => launch_role(channel, channel_name.as_deref(), inherited),
+            Some(role) => Some(inherited_launch_role(role, None, None).ok_or_else(resume_refusal)?),
+            None => inherited_launch_role(channel, channel_name.as_deref(), parent),
         };
         if (alternate.is_some() || live_route)
             && role
@@ -779,93 +774,6 @@ async fn prepare_resume_target(
         return Err(resume_refusal());
     }
     Ok((target, auto))
-}
-
-type ResumeParent = (ChannelId, Option<String>);
-
-async fn resume_channel_labels(
-    shared: &SharedData,
-    channel: ChannelId,
-) -> Result<(Option<String>, Option<ResumeParent>, bool), HostedResumeError> {
-    use crate::services::discord::session_runtime::{
-        known_thread_parent, resolve_thread_parent_and_record,
-    };
-    use crate::services::session_host::surface_policy::VerifiedSurface;
-    use poise::serenity_prelude::{Channel, ChannelType};
-
-    let parent = known_thread_parent(channel)
-        .map(ChannelId::new)
-        .or_else(|| super::super::config::provider_settings::feature_settings_parent(channel));
-    let (channel_name, parent) = {
-        let data = shared.core.lock().await;
-        let name = |id| {
-            data.sessions
-                .get(&id)
-                .and_then(|session| session.channel_name.clone())
-        };
-        (name(channel), parent.map(|id| (id, name(id))))
-    };
-    if channel_name.is_some() && parent.as_ref().is_some_and(|(_, name)| name.is_some()) {
-        return Ok((channel_name, parent, false));
-    }
-    let Some(http) = shared.serenity_http_or_token_fallback() else {
-        return Ok((channel_name, parent, false));
-    };
-    let refuse = || {
-        HostedResumeError::HostUnsupported(
-            "the Discord channel and its thread parent could not be verified".into(),
-        )
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        let parent_id = parent.as_ref().map(|(id, _)| *id);
-        let (channel_name, checked_parent) = if channel_name.is_none() || parent_id.is_none() {
-            let read = admitted(channel.to_channel(&http))
-                .await
-                .map_err(|_| refuse())?;
-            if read.id() != channel {
-                return Err(refuse());
-            }
-            match read {
-                Channel::Guild(guild) => {
-                    let parent = match guild.kind {
-                        ChannelType::PublicThread
-                        | ChannelType::PrivateThread
-                        | ChannelType::NewsThread => Some(ChannelId::new(
-                            VerifiedSurface::checked_parent(&guild).ok_or_else(refuse)?,
-                        )),
-                        ChannelType::Unknown(_) => return Err(refuse()),
-                        _ => None,
-                    };
-                    if parent_id.is_some() && parent_id != parent {
-                        return Err(refuse());
-                    }
-                    (Some(guild.name), parent)
-                }
-                Channel::Private(_) if parent_id.is_none() => (channel_name, None),
-                _ => return Err(refuse()),
-            }
-        } else {
-            (channel_name, parent_id)
-        };
-        let parent = match (parent, checked_parent) {
-            (Some((id, name @ Some(_))), _) => Some((id, name)),
-            (Some((id, None)), _) => match admitted(id.to_channel(&http)).await {
-                Ok(Channel::Guild(guild)) if guild.id == id => Some((id, Some(guild.name))),
-                _ => return Err(refuse()),
-            },
-            (None, Some(expected)) => {
-                let confirmed = resolve_thread_parent_and_record(&http, channel)
-                    .await
-                    .filter(|(id, name)| *id == expected && name.is_some())
-                    .ok_or_else(refuse)?;
-                Some(confirmed)
-            }
-            (None, None) => None,
-        };
-        Ok((channel_name, parent, true))
-    })
-    .await
-    .map_err(|_| refuse())?
 }
 
 fn find_resume_target(
