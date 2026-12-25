@@ -535,8 +535,10 @@ def run(events):
                 else:
                     rows[0]["message"]["usage"] = {"input_tokens": 17, "cache_read_input_tokens": 5,
                                                    "cache_creation_input_tokens": 3, "output_tokens": 9}
-            for row in rows:
+            for index, row in enumerate(rows):
                 append(source, stamped(row))
+                if index == 0 and event.get("wait_after_body"):
+                    wait_file(CASE / event["wait_after_body"])
         elif kind == "dialog":
             title(ASKS)
             os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
