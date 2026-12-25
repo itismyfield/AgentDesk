@@ -88,7 +88,6 @@ Files under src/server/routes/ that mix raw SQL, json!() shaping, and crate::ser
 | warn | `src/server/routes/projects/tests/world.rs` |  | route file mixes SQL (10), json!() (20), and crate::services calls (7) |
 | warn | `src/server/routes/queue_api.rs` |  | route file mixes SQL (10), json!() (10), and crate::services calls (25) |
 | warn | `src/server/routes/stats.rs` |  | route file mixes SQL (6), json!() (1), and crate::services calls (1) |
-| warn | `src/server/routes/transcript_rotation.rs` |  | route file mixes SQL (2), json!() (1), and crate::services calls (1) |
 
 ## Server-layer backflow (`service_server_backflow`)
 
