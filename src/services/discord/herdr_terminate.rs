@@ -823,6 +823,8 @@ async fn terminate_with_scope(
                     require_resume_idle(&shared, channel, nonce).await?;
                 }
                 end_core(*core, unsent).await?;
+                #[cfg(any(test, feature = "test-support"))]
+                run_probe(&AFTER_CLOSE).await;
                 retire_confirmed(pool, &row, record).await?;
             }
             CloseTarget::Recorded(target) => {
