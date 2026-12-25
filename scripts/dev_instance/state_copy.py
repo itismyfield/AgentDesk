@@ -41,7 +41,8 @@ def _copy_budget(deadline):
 
 
 def _live_target(root, nonce, deadline):
-    candidate = open_candidate(root, root.name)
+    manifest = read_json(root / MANIFEST_NAME)
+    candidate = open_candidate(root, root.name, manifest["profile"]["channels"])
     try:
         try:
             fcntl.flock(candidate.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -57,7 +58,7 @@ def _live_target(root, nonce, deadline):
     if witness["nonce"] != nonce:
         raise InstanceError("state-copy lease changed")
     record = keeper.request(root, witness["nonce"], "witness", timeout=remaining(deadline))
-    pg = read_json(root / MANIFEST_NAME)["postgres"]
+    pg = manifest["postgres"]
     port = pg["port"]
     database = "adktest_" + root.name.replace("-", "")
     data = str(root / "postgres/data")

@@ -13,7 +13,7 @@ use crate::services::discord::{DiscordBotSettings, Error, SharedData, decision_f
 use crate::services::tui_o::repost::io::{send_limited, wire_client};
 use crate::services::tui_o::repost::send::AttemptGuard;
 
-pub(super) const BUTTON: &str = "decision:";
+pub(crate) const BUTTON: &str = "decision:";
 const FORUM_NAME: &str = "decision";
 
 #[derive(Clone, Copy)]

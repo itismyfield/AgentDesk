@@ -13,6 +13,7 @@ import sys
 import time
 
 from .files import InstanceError, _open_dir, instance_root, read_regular_text
+from .lease import seat_file
 
 LOCK_NAME = ".resources.lease"
 MARKER_NAME = ".resources.owner"
@@ -30,7 +31,8 @@ def _private(metadata):
 
 
 class ResourceLock:
-    def __init__(self, root, nonce, *, retired=False):
+    def __init__(self, root, nonce, channels, *, retired=False):
+        self.lock_name, self.marker_name = (seat_file(name, channels) for name in (LOCK_NAME, MARKER_NAME))
         self.root = instance_root(Path(root).parent, Path(root).name)
         self.parent = _open_dir(self.root.parent)
         self.fd = self.marker = None
@@ -40,7 +42,7 @@ class ResourceLock:
             if stat.S_IMODE(metadata.st_mode) != 0o700 or metadata.st_uid != os.geteuid():
                 raise InstanceError("resource pool must be private")
             self.parent_identity = _identity(metadata)
-            self.fd = os.open(LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+            self.fd = os.open(self.lock_name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
                               0o600, dir_fd=self.parent)
             if not _private(os.fstat(self.fd)):
                 raise InstanceError("invalid fixed resource lock")
@@ -48,7 +50,7 @@ class ResourceLock:
             fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.verify()
             flags = os.O_RDONLY | os.O_NONBLOCK if retired else os.O_RDWR | os.O_CREAT | os.O_EXCL
-            self.marker = os.open(MARKER_NAME, flags | os.O_NOFOLLOW, 0o600, dir_fd=self.parent)
+            self.marker = os.open(self.marker_name, flags | os.O_NOFOLLOW, 0o600, dir_fd=self.parent)
             self.marker_identity = _identity(os.fstat(self.marker))
             self.record = json.dumps({"root": str(self.root), "nonce": nonce}).encode()
             if retired:
@@ -66,7 +68,7 @@ class ResourceLock:
 
     def verify(self):
         parent = os.stat(self.root.parent, follow_symlinks=False)
-        leaf = os.stat(LOCK_NAME, dir_fd=self.parent, follow_symlinks=False)
+        leaf = os.stat(self.lock_name, dir_fd=self.parent, follow_symlinks=False)
         if (_identity(parent) != self.parent_identity or not stat.S_ISDIR(parent.st_mode)
                 or stat.S_IMODE(parent.st_mode) != 0o700 or parent.st_uid != os.geteuid()
                 or not _private(leaf) or _identity(leaf) != self.lock_identity):
@@ -74,7 +76,7 @@ class ResourceLock:
 
     def verify_marker(self):
         self.verify()
-        leaf = os.stat(MARKER_NAME, dir_fd=self.parent, follow_symlinks=False)
+        leaf = os.stat(self.marker_name, dir_fd=self.parent, follow_symlinks=False)
         if (not _private(leaf) or _identity(leaf) != self.marker_identity
                 or os.pread(self.marker, 4097, 0) != self.record):
             raise InstanceError("resource marker changed; cleanup held")
@@ -83,7 +85,7 @@ class ResourceLock:
         if self.finished:
             return
         self.verify_marker()
-        os.unlink(MARKER_NAME, dir_fd=self.parent)
+        os.unlink(self.marker_name, dir_fd=self.parent)
         self.finished = True
         os.fsync(self.parent)
 
@@ -174,7 +176,7 @@ def serve(lifeline, manifest, spec, nonce, purpose="gateway"):
     if purpose not in ("gateway", "measure"):
         raise InstanceError("invalid keeper purpose")
     probe = None
-    lock = ResourceLock(root, nonce)
+    lock = ResourceLock(root, nonce, manifest["profile"]["channels"])
     listener, owner, endpoint_parent = socket.socket(socket.AF_UNIX), None, None
     endpoint_identity, publication = None, None
     state, gateway_done, waiter = "STARTING", False, None
