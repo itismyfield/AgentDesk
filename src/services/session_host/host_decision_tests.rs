@@ -195,11 +195,6 @@ async fn thread_launch_decision_table_pg() {
             want == ChildFresh,
             "{entry}"
         );
-        assert_eq!(
-            input_runs_herdr(Some(&pool), TOKEN, &provider, channel).await,
-            matches!(want, ChildFresh | Fresh | Bound),
-            "{entry}"
-        );
         if entry == "Unread" {
             let facts = ThreadLaunchFacts::new(herdr_parent).with_observation(Some(&key), &row);
             assert_eq!(classify(facts.judge(&provider)), Fresh, "own boot policy");

@@ -242,8 +242,14 @@ impl ChannelStop {
         super::judged_stop_test_support::after_herdr_judge().await;
 
         let nonce = expected.turn_nonce.as_deref()?;
-        let mailbox = shared.mailbox_peek(channel)?;
-        let token = mailbox.cancel_token().await.ok()??;
+        let mailbox = shared.mailbox_peek(channel);
+        let token = match &mailbox {
+            Some(mailbox) => mailbox.cancel_token().await.ok()?,
+            None => None,
+        };
+        let (Some(mailbox), Some(token)) = (mailbox, token) else {
+            return restarted_stop(shared, provider, channel, Some(expected)).await;
+        };
         let state = token.herdr_interrupt_state()?;
         if token.turn_nonce() != Some(nonce)
             || state.owner != expected.execution.owner
@@ -283,9 +289,60 @@ impl ChannelStop {
                 stop(shared, provider, channel, token, "/stop").await,
             ));
         }
+        #[cfg(unix)]
+        if matches!(judgement, Ok(None)) {
+            return restarted_stop(shared, provider, channel, None).await;
+        }
         let _ = judgement;
         None
     }
+}
+
+#[cfg(unix)]
+async fn restarted_stop(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    expected: Option<&crate::services::agents::turn::AgentHerdrStop>,
+) -> Option<CommandStop> {
+    use super::codex_stop_delivery::{RestartedStop, stop_restarted};
+    use crate::services::session_host::host_decision::{HostDecision, host_decision};
+
+    if *provider == ProviderKind::Antigravity {
+        if expected.is_some() {
+            return None;
+        }
+        return match shared.cancel_restarted_agy(channel.get()).await {
+            Ok(sent) => sent.map(CommandStop::Observed),
+            Err(error) => {
+                tracing::warn!(channel_id = channel.get(), %error, "agy recorded command stop held");
+                Some(CommandStop::HostRefused)
+            }
+        };
+    }
+    let pool = shared.pg_pool.as_ref();
+    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        return None;
+    }
+    let token_hash = Some(shared.token_hash.as_str());
+    match host_decision(pool, token_hash, Some(provider), channel.get()).await {
+        HostDecision::Unconfigured => return None,
+        HostDecision::Hold(reason) => {
+            tracing::warn!(channel_id = channel.get(), %reason, "restarted stop host held");
+            return Some(CommandStop::HostRefused);
+        }
+        HostDecision::Herdr { .. } => {}
+    }
+    if !crate::services::tui_o::turn_mode::transcript_turns(channel.get()) {
+        return Some(CommandStop::NoActiveTurn);
+    }
+    Some(
+        match stop_restarted(shared, provider, channel, expected).await {
+            RestartedStop::Refused => CommandStop::HostRefused,
+            RestartedStop::Idle => CommandStop::NoActiveTurn,
+            RestartedStop::Stop(stop) => CommandStop::Herdr(stop),
+        },
+    )
 }
 
 async fn begin_judged_stop(
@@ -306,41 +363,13 @@ async fn begin_judged_stop(
         return herdr_answer(stop(shared, provider, channel, token, reason).await);
     }
     #[cfg(unix)]
-    if reason.is_some() && matches!(judgement, Ok(None)) && *provider == ProviderKind::Antigravity {
-        match shared.cancel_restarted_agy(channel.get()).await {
-            Ok(Some(sent)) => return CommandStop::Observed(sent),
-            Ok(None) => {}
-            Err(error) => {
-                tracing::warn!(channel_id = channel.get(), %error, "agy recorded command stop held");
-                return CommandStop::HostRefused;
-            }
-        }
+    if reason.is_some() && matches!(judgement, Ok(None)) {
+        return restarted_stop(shared, provider, channel, None)
+            .await
+            .unwrap_or(CommandStop::NoActiveTurn);
     }
     #[cfg(not(unix))]
     let _ = reason;
-    if matches!(judgement, Ok(None))
-        && crate::services::tui_o::turn_mode::transcript_turns(channel.get())
-    {
-        #[cfg(unix)]
-        if reason.is_some()
-            && matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
-            && crate::services::session_host::host_decision::input_runs_herdr(
-                shared.pg_pool.as_ref(),
-                &shared.token_hash,
-                provider,
-                channel.get(),
-            )
-            .await
-        {
-            use super::codex_stop_delivery::{RestartedStop, stop_restarted};
-            return match stop_restarted(shared, provider, channel).await {
-                RestartedStop::Refused => CommandStop::HostRefused,
-                RestartedStop::Idle => CommandStop::NoActiveTurn,
-                RestartedStop::Observed(sent) => CommandStop::Observed(sent),
-            };
-        }
-        return CommandStop::NoActiveTurn;
-    }
     if keeps_turn(&judgement) {
         return match judgement {
             Ok(Some(stop)) if stop.turn_in_progress() => CommandStop::ActiveTurnRefused,
