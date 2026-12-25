@@ -358,6 +358,7 @@ jobs:
               - 'src/services/discord/dl_recovery_engine_test_host.rs'
               - 'src/services/discord/dl_turn_bridge_test_host.rs'
               - 'src/services/discord/dl_turn_presence_test_host.rs'
+              - 'src/services/discord/global_stop.rs'
               - 'src/services/discord/health.rs'
               - 'src/services/discord/health/**'
               - 'src/services/discord/host_key_derivation/**'
