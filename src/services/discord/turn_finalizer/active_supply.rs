@@ -148,7 +148,7 @@ pub async fn restart_ended(
     nonce: &str,
 ) -> Result<(), String> {
     use crate::services::discord::outbound::serenity_reference::send_referenced_lifecycle_notice;
-    settle_restart(shared, channel, nonce, async |message| {
+    settle_restart(shared, channel, nonce, move |message| async move {
         let http = shared
             .serenity_http_or_token_fallback()
             .ok_or("restart reply unavailable")?;
@@ -167,11 +167,11 @@ pub async fn restart_ended(
     .await
 }
 
-pub async fn settle_restart(
+pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     nonce: &str,
-    reply: impl AsyncFn(u64) -> Result<(), String>,
+    reply: impl Fn(u64) -> R,
 ) -> Result<(), String> {
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return Ok(());

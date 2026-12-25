@@ -2638,9 +2638,9 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
         file.write_all(b"{").unwrap();
     }
     let notices = std::sync::Mutex::new(Vec::<u64>::new());
-    let reply = async |id: u64| -> Result<(), String> {
+    let reply = |id: u64| {
         notices.lock().unwrap().push(id);
-        Ok(())
+        std::future::ready(Ok::<(), String>(()))
     };
     if crash {
         mailbox
