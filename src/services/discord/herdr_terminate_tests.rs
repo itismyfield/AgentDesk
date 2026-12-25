@@ -251,72 +251,245 @@ fn m2_natural_a_then_b_late_settlement_preserves_b() {
         });
 }
 
-#[test]
-fn recorded_acp_turn_is_captured_from_its_own_delivery_record() {
+async fn start_rowless(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    id: u64,
+    nonce: Option<&str>,
+) -> Arc<CancelToken> {
+    let token = Arc::new(match nonce {
+        Some(nonce) => CancelToken::from_persisted_turn_nonce(Some(nonce.into())),
+        None => CancelToken::new(),
+    });
+    assert!(
+        super::super::mailbox_try_start_turn(
+            shared,
+            channel,
+            token.clone(),
+            UserId::new(7),
+            MessageId::new(id),
+        )
+        .await
+    );
+    super::super::increment_global_active(shared, "termination regression");
+    token
+}
+
+fn reserve_agy(root: &std::path::Path, channel: ChannelId, id: u64, nonce: uuid::Uuid) {
+    use crate::services::tui_o::ownership::OwnershipGate;
+    use crate::services::tui_o::writer::agy_delivery::{LiveReplay, TurnKey, TurnLease};
+    use std::num::NonZeroU64;
+
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let lease = TurnLease {
+        key: TurnKey {
+            destination: NonZeroU64::new(channel.get()).unwrap(),
+            id: NonZeroU64::new(id).unwrap(),
+            nonce,
+        },
+        revision: NonZeroU64::MIN,
+    };
+    LiveReplay::reserve_for_test(root, &gate, epoch, lease, (uuid::Uuid::new_v4(), &[], None));
+}
+
+#[tokio::test]
+async fn recorded_acp_turn_is_captured_from_its_own_delivery_record() {
     let root = crate::config::TestRuntimeRootGuard::new();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let shared = super::super::make_shared_data_for_tests();
-            let channel = ChannelId::new(8_339_001);
-            let nonce = "10000000-0000-4000-8000-000000000001";
-            let token = Arc::new(CancelToken::from_persisted_turn_nonce(Some(nonce.into())));
-            let mailbox = shared.mailbox(channel);
-            let started = mailbox.try_start_turn(
-                token,
-                poise::serenity_prelude::UserId::new(7),
-                poise::serenity_prelude::MessageId::new(51),
-            );
-            assert!(started.await);
-            let dir = root.path().join("o_store/8339001/agy-delivery");
-            std::fs::create_dir_all(&dir).unwrap();
-            let reserve = |nonce: &str| {
-                let record = serde_json::json!({
-                    "version": 5, "key": {"destination": 8_339_001, "id": 51, "nonce": nonce},
-                    "revision": 1, "fingerprint": vec![0_u8; 32], "last_seq": 0, "receipts": [],
-                    "footer": null, "attempt": null, "ended": null,
-                    "live": {"execution_nonce": nonce, "origin": null, "cards": []},
-                });
-                std::fs::write(dir.join("51.json"), record.to_string()).unwrap();
-            };
-            let capture = || capture_turn(&shared, &ProviderKind::Antigravity, channel);
-            reserve("20000000-0000-4000-8000-000000000002");
-            assert!(capture().await.is_err());
-            reserve(nonce);
-            let captured = capture().await.unwrap().unwrap();
-            assert_eq!(captured.nonce(), Some(nonce));
-        });
+    let mut shared = super::super::make_shared_data_for_tests();
+    Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
+    shared.settings.write().await.provider = ProviderKind::Antigravity;
+    for (channel, matches) in [(8_339_001, false), (8_339_002, true)] {
+        let channel = ChannelId::new(channel);
+        let token = start_rowless(&shared, channel, 51, None).await;
+        let nonce = token.turn_nonce().unwrap();
+        let recorded = if matches {
+            nonce.parse().unwrap()
+        } else {
+            uuid::Uuid::new_v4()
+        };
+        reserve_agy(root.path(), channel, 51, recorded);
+        let capture = capture_turn(&shared, &ProviderKind::Antigravity, channel).await;
+        if matches {
+            assert_eq!(capture.unwrap().unwrap().nonce(), Some(nonce));
+        } else {
+            assert!(capture.is_err());
+        }
+    }
 }
 
 #[tokio::test]
 async fn rowless_host_termination_releases_only_the_captured_turn() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-        let shared = super::super::make_shared_data_for_tests();
-        let channel = ChannelId::new(10_184_001);
-        let start = |nonce| test_turn::start(&shared, channel, 51, nonce);
-        let first = start("first").await;
-        let capture = || capture_turn(&shared, &provider, channel);
-        let old = capture().await.unwrap().unwrap();
-        assert_eq!(old.nonce(), Some("first"));
-        assert!(Arc::ptr_eq(&old.token, &first));
-        let duplicate = capture().await.unwrap();
-        assert_eq!(
-            settle_captured(&shared, &provider, Some(old)).await,
-            TerminationResult::Retired
-        );
-        assert!(test_turn::active(&shared, channel).await.is_none());
-        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-        let next = start("second").await;
-        let _ = settle_captured(&shared, &provider, duplicate).await;
-        assert!(Arc::ptr_eq(
-            &test_turn::active(&shared, channel).await.unwrap(),
-            &next
-        ));
-        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
+    use super::super::turn_completion_events::{
+        TurnCompletionPhase, subscribe_turn_completion_events,
+    };
+    use super::super::turn_finalizer::cleanup::{
+        begin_reaction_cleanup_recording, take_reaction_cleanup_records,
+    };
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    for provider in [
+        ProviderKind::Claude,
+        ProviderKind::Codex,
+        ProviderKind::Antigravity,
+    ] {
+        for (message, real) in [(940_000_000_000_191_u64, true), (191, false)] {
+            let mut shared = super::super::make_shared_data_for_tests();
+            Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+            shared.settings.write().await.provider = provider.clone();
+            let channel = ChannelId::new(
+                10_184_001
+                    + message % 10
+                    + match provider {
+                        ProviderKind::Claude => 0,
+                        ProviderKind::Codex => 100,
+                        _ => 200,
+                    }
+                    + if real { 10 } else { 0 },
+            );
+            let first = start_rowless(&shared, channel, message, None).await;
+            if provider == ProviderKind::Antigravity {
+                reserve_agy(
+                    root.path(),
+                    channel,
+                    message,
+                    first.turn_nonce().unwrap().parse().unwrap(),
+                );
+            }
+            let capture = || capture_turn(&shared, &provider, channel);
+            let old = capture().await.unwrap().unwrap();
+            assert_eq!(old.nonce(), first.turn_nonce());
+            assert!(Arc::ptr_eq(&old.token, &first));
+            let duplicate = capture().await.unwrap();
+            let mut events = subscribe_turn_completion_events(&shared);
+            let persistence = super::super::queue_persistence_context(&shared, &provider, channel);
+            let next_id = message + 1;
+            let item = crate::services::turn_orchestrator::pending_queue_item_to_intervention(
+                serde_json::from_value(serde_json::json!({
+                    "author_id": 7, "message_id": next_id, "source_message_ids": [next_id],
+                    "queued_generation": 1, "text": "next input",
+                }))
+                .unwrap(),
+                std::time::SystemTime::now(),
+                std::time::Instant::now(),
+            );
+            assert!(
+                shared
+                    .mailbox(channel)
+                    .enqueue(item, persistence.clone())
+                    .await
+                    .enqueued
+            );
+            begin_reaction_cleanup_recording();
+            assert_eq!(
+                settle_captured(&shared, &provider, Some(old)).await,
+                TerminationResult::Retired
+            );
+            assert!(!first.cancelled.load(Ordering::Relaxed));
+            assert!(test_turn::active(&shared, channel).await.is_none());
+            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+            let cleanup = take_reaction_cleanup_records();
+            if real {
+                assert_eq!(cleanup.len(), 1);
+                assert_eq!(cleanup[0].message_id, message);
+                assert_eq!(cleanup[0].channel_id, channel.get());
+                assert_eq!(cleanup[0].source, "turn_finalizer_cleanup");
+            } else {
+                assert!(cleanup.is_empty());
+            }
+            let mut released = 0;
+            let mut eligible = 0;
+            while let Ok(event) = events.try_recv() {
+                assert_eq!(event.channel_id, channel);
+                assert_eq!(event.turn_id, Some(message));
+                released += usize::from(event.phase == TurnCompletionPhase::MailboxReleased);
+                eligible += usize::from(event.queue_is_eligible());
+            }
+            assert_eq!((released, eligible), (1, 1));
+            let taken = shared.mailbox(channel).take_next_soft(persistence).await;
+            assert_eq!(
+                taken.intervention.as_ref().unwrap().message_id.get(),
+                next_id
+            );
+            assert_eq!(taken.intervention.as_ref().unwrap().text, "next input");
+            let next = start_rowless(&shared, channel, next_id, None).await;
+            drop(taken);
+            begin_reaction_cleanup_recording();
+            assert_eq!(
+                settle_captured(&shared, &provider, duplicate).await,
+                TerminationResult::Retired
+            );
+            assert!(take_reaction_cleanup_records().is_empty());
+            assert!(events.try_recv().is_err());
+            assert!(Arc::ptr_eq(
+                &test_turn::active(&shared, channel).await.unwrap(),
+                &next
+            ));
+            assert!(!next.cancelled.load(Ordering::Relaxed));
+            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
+        }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bridge_settlement_waiting_on_one_channel_holds_no_other_channel() {
+    use super::super::turn_completion_events::subscribe_turn_completion_events;
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within, recv_within};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = super::super::make_shared_data_for_tests();
+    let provider = ProviderKind::Claude;
+    let (a, b) = (ChannelId::new(9_054_100), ChannelId::new(9_054_200));
+    let a_token = start_rowless(&shared, a, 51, None).await;
+    let b_token = start_rowless(&shared, b, 52, None).await;
+    let captured_a = capture_turn(&shared, &provider, a).await.unwrap();
+    let captured_b = capture_turn(&shared, &provider, b).await.unwrap();
+    let duplicate = capture_turn(&shared, &provider, a).await.unwrap();
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let (entered, holding) = tokio::sync::oneshot::channel();
+    let mailbox = shared.mailbox(a);
+    let held = tokio::spawn(async move {
+        mailbox
+            .v2_request(move |_| {
+                let _ = entered.send(());
+                recv_within(&gate, WAIT_CAP);
+                Ok(())
+            })
+            .await
+    });
+    await_within(holding, WAIT_CAP).await.unwrap();
+    let mut events = subscribe_turn_completion_events(&shared);
+    let mut first = Box::pin(settle_captured(&shared, &provider, captured_a));
+    assert!(futures::poll!(first.as_mut()).is_pending());
+    drop(first);
+
+    assert_eq!(
+        await_within(settle_captured(&shared, &provider, captured_b), WAIT_CAP).await,
+        TerminationResult::Retired
+    );
+    assert!(!b_token.cancelled.load(Ordering::Relaxed));
+    assert!(test_turn::active(&shared, b).await.is_none());
+    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
+
+    release.send(()).unwrap();
+    held.await.unwrap().unwrap();
+    let mut a_eligible = 0;
+    let mut b_eligible = 0;
+    for _ in 0..4 {
+        let event = await_within(events.recv(), WAIT_CAP).await.unwrap();
+        if event.queue_is_eligible() {
+            a_eligible += usize::from(event.channel_id == a);
+            b_eligible += usize::from(event.channel_id == b);
+        }
+    }
+    assert_eq!((a_eligible, b_eligible), (1, 1));
+    assert!(!a_token.cancelled.load(Ordering::Relaxed));
+    assert!(test_turn::active(&shared, a).await.is_none());
+    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        settle_captured(&shared, &provider, duplicate).await,
+        TerminationResult::Retired
+    );
+    assert!(events.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -326,7 +499,7 @@ async fn idle_cleanup_requires_the_same_expired_rowless_turn() {
     let channel = ChannelId::new(10_184_002);
     let provider = ProviderKind::Claude;
     let mailbox = shared.mailbox(channel);
-    test_turn::start(&shared, channel, 51, "expired").await;
+    let original = start_rowless(&shared, channel, 51, Some("expired")).await;
     let turn = capture_turn(&shared, &provider, channel)
         .await
         .unwrap()
@@ -338,12 +511,8 @@ async fn idle_cleanup_requires_the_same_expired_rowless_turn() {
         .age_active_turn_for_test(std::time::Duration::from_secs(6 * 3600))
         .await;
     assert!(expired().await);
-    let replacement = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
-        "expired".into(),
-    )));
-    mailbox
-        .restore_active_turn(replacement.clone(), UserId::new(7), MessageId::new(51))
-        .await;
+    test_turn::finish_naturally(&shared, channel, 51, "expired", &original).await;
+    let replacement = start_rowless(&shared, channel, 51, Some("expired")).await;
     assert!(!expired().await);
     assert!(!same_turn(Some(&turn), Some(&mailbox)).await);
     let _ = settle_captured(&shared, &provider, Some(turn)).await;

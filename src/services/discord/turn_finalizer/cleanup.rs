@@ -53,9 +53,9 @@ fn schedule_reaction_cleanup(shared: Arc<SharedData>, request: ReactionCleanupRe
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReactionCleanupRecord {
-    pub(super) channel_id: u64,
+    pub(in crate::services::discord) channel_id: u64,
     pub message_id: u64,
-    pub(super) source: &'static str,
+    pub(in crate::services::discord) source: &'static str,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -93,54 +93,4 @@ fn record_reaction_cleanup(request: &ReactionCleanupRequest) -> bool {
         });
     }
     true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::{FinalizeOutcome, TurnKey, test_support::with_isolated_runtime_root};
-    use super::*;
-    use crate::services::discord::make_shared_data_for_tests;
-    use crate::services::provider::{CancelToken, ProviderKind};
-    use serenity::model::id::{ChannelId, MessageId, UserId};
-
-    #[tokio::test]
-    async fn host_termination_clears_its_own_real_input_reaction_once() {
-        with_isolated_runtime_root(|| async {
-            let shared = make_shared_data_for_tests();
-            let channel = ChannelId::new(3_334_190);
-            for (message, real) in [(940_000_000_000_191_u64, true), (191, false)] {
-                let token = Arc::new(CancelToken::from_persisted_turn_nonce(Some(format!(
-                    "turn-{message}"
-                ))));
-                shared
-                    .mailbox(channel)
-                    .restore_active_turn(token.clone(), UserId::new(7), MessageId::new(message))
-                    .await;
-                let key = TurnKey::new(channel, message, 0).with_episode_nonce(token.turn_nonce());
-                for first in [true, false] {
-                    begin_reaction_cleanup_recording();
-                    let outcome = shared
-                        .turn_finalizer
-                        .submit_host_terminated(
-                            key,
-                            ProviderKind::Claude,
-                            Arc::downgrade(&token),
-                            shared.clone(),
-                        )
-                        .await;
-                    assert_eq!(matches!(outcome, FinalizeOutcome::Finalized { .. }), first);
-                    let cleared = take_reaction_cleanup_records();
-                    if first && real {
-                        assert_eq!(cleared.len(), 1);
-                        assert_eq!(cleared[0].channel_id, channel.get());
-                        assert_eq!(cleared[0].message_id, message);
-                        assert_eq!(cleared[0].source, "turn_finalizer_cleanup");
-                    } else {
-                        assert!(cleared.is_empty(), "{message} {first}");
-                    }
-                }
-            }
-        })
-        .await;
-    }
 }
