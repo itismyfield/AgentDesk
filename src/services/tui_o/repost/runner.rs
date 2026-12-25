@@ -351,7 +351,9 @@ impl Runner {
             // Auto evidence whose row went before the lock proves nothing: observe, never legacy.
             GrantOutcome::NotAdmitted if auto => Admission::ObserveOnly,
             GrantOutcome::NotAdmitted => Admission::LegacyOff,
-            GrantOutcome::Resolved => Admission::AlreadyResolved,
+            GrantOutcome::Resolved | GrantOutcome::Failed(Failure::Excluded) => {
+                Admission::AlreadyResolved
+            }
             GrantOutcome::Failed(Failure::CapUnknown) => Admission::CapUnknown,
             GrantOutcome::Failed(
                 Failure::NotFound | Failure::UnknownAtCap | Failure::Rejected | Failure::Cap,
@@ -601,7 +603,12 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         let quiet = self.quiet_until(&report);
         for evidence in report.ready {
             // An excluded unit is never sent again, by the writer or by a re-post.
-            if writer.withholds(evidence.scope().key.unit()) {
+            let key = &evidence.scope().key;
+            if writer.withholds(key.unit()) {
+                if let Err(error) = o_piece_delivery::exclude(&self.runner.pool, key).await {
+                    tracing::warn!(channel = self.channel, %error, "[tui_o] re-post exclusion failed");
+                    return;
+                }
                 continue;
             }
             let intent = DispatchIntent::Auto(Box::new(evidence));

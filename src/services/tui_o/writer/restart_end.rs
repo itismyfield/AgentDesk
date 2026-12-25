@@ -7,7 +7,7 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 use super::binding::{BindingEvent, BindingEvents, bound_source};
-use super::deliver::ChannelWriter;
+use super::deliver::{ChannelWriter, PhysicalEnds};
 use super::input_notices::NoticeOrigin;
 use super::pieces::UnitDeriver;
 use super::{AlarmSink, DeliveryLease, DiscordPort, WriterAlarm};
@@ -410,6 +410,7 @@ impl Window {
 
 #[derive(Default)]
 pub(super) struct Projection {
+    pub(super) ended: PhysicalEnds,
     version: Option<(u64, u64)>,
     ends: Vec<VerifiedEnd>,
     awaiting_regrowth: Vec<SourceId>,
@@ -448,6 +449,10 @@ impl Projection {
             Some((row, range))
         });
         self.applied.insert(end.end_id.clone());
+        self.ended
+            .entry(source.clone())
+            .or_default()
+            .insert(record.end);
         let keys = std::mem::take(&mut window.keys);
         window.close();
         let release = keys
@@ -748,6 +753,7 @@ pub(super) struct BacklogScan {
     pub(super) closed: Vec<Range<u64>>,
     pub(super) progress: Vec<(ProgressKind, String, Range<u64>)>,
     pub(super) first: Option<String>,
+    pub(super) last_footer: Option<(Option<chrono::DateTime<chrono::Utc>>, String)>,
     pub(super) answers: HashSet<String>,
 }
 

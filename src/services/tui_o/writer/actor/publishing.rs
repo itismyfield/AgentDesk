@@ -379,18 +379,22 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         if !std::mem::take(&mut self.writer.confirmation_released) || self.writer.is_stopped() {
             return;
         }
+        if let Err(alarm) = self.sources.follow(&mut self.writer) {
+            self.writer.stop(alarm);
+            return;
+        }
         let owed = self
             .owed
             .iter()
             .filter_map(|item| self.deriver.owed_coord(item));
-        let owed = owed.map(|coord| coord.source).collect();
+        let owed: std::collections::HashSet<_> = owed.map(|coord| coord.source).collect();
         let suspension = self.writer.suspension.clone();
         let released = writer::restart_end::BootBacklog::released(
             self.writer.store(),
             self.deriver.provider(),
-            self.bindings.as_ref(),
             suspension,
-            &owed,
+            &self.deriver.restart_projection().ended,
+            |source| owed.contains(source),
         );
         match released {
             Ok(mut released) => {
@@ -449,6 +453,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             && self.notice_only_owed()
             && !self.writer.has_local_retry()
         {
+            let ends = &self.deriver.restart_projection().ended;
+            self.writer.physical_ends.clone_from(ends);
             self.writer.repost_turn().await;
         }
         if resumed {

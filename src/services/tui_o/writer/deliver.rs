@@ -182,6 +182,8 @@ impl<H> Drop for LeaseReturn<H> {
     }
 }
 
+pub(super) type PhysicalEnds = HashMap<SourceId, std::collections::BTreeSet<u64>>;
+
 #[derive(Default)]
 pub(super) struct StaleProgress {
     pub(super) suspension: super::suspension::Suspension,
@@ -199,6 +201,7 @@ pub struct ChannelWriter<P, L, A> {
     pub(super) boot: super::boot::Trace,
     pub(super) stale_backlog: Option<StaleProgress>,
     pub(super) confirmation_released: bool,
+    pub(super) physical_ends: PhysicalEnds,
     pub(super) undecided: std::collections::HashSet<UnitKey>,
     pub(super) suspension: super::suspension::Suspension,
     channel: u64,
@@ -265,6 +268,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             boot: super::boot::Trace::new(channel, None, 0, 0),
             stale_backlog: None,
             confirmation_released: false,
+            physical_ends: Default::default(),
             undecided: Default::default(),
             suspension: super::suspension::Suspension::default(),
             channel,
