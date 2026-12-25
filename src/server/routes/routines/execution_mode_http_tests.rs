@@ -1008,7 +1008,7 @@ async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
     .unwrap();
     let placement_store = &store;
     let claimed = store
-        .claim_placed_due_runs(1, |(id, agent, _)| async move {
+        .claim_placed_due_runs(1, |(id, agent, ..)| async move {
             Ok(agent.is_some()
                 && placement_store
                     .get_routine(&id)
@@ -1176,11 +1176,11 @@ mod placement {
         let on_worker = |candidate| is_local_routine(&store, &worker, Some(&registry), candidate);
         let agent = Some("custody-agent".into());
         assert!(
-            on_worker((id.into(), agent, Some("channel".into())))
+            on_worker((id.into(), agent, Some("channel".into()), None))
                 .await
                 .unwrap()
         );
-        let script = (id.into(), None, Some("script".into()));
+        let script = (id.into(), None, Some("script".into()), None);
         assert!(!on_worker(script).await.unwrap());
         assert!(claim().await.unwrap().is_empty());
         assert!(events().is_empty());
@@ -1244,12 +1244,19 @@ mod placement {
         crate::config_live_reload::install(config);
         sqlx::query("UPDATE worker_nodes SET process_id=$1, last_heartbeat_at=NOW(), effective_role=CASE WHEN instance_id='mac-b' THEN 'hub' ELSE 'worker' END")
             .bind(i64::from(std::process::id())).execute(&f.pool).await.unwrap();
-        sqlx::raw_sql("UPDATE agents SET discord_channel_cc=discord_channel_id, default_execution_node_id=NULL WHERE id='custody-agent';
+        sqlx::raw_sql("UPDATE agents SET discord_channel_cc=discord_channel_id, provider_channels=jsonb_build_object('antigravity','8484053'), default_execution_node_id=NULL WHERE id='custody-agent';
              INSERT INTO agents (id, name, provider, discord_channel_cc) VALUES ('ready-agent', 'ready', 'claude', '8484052')")
             .execute(&f.pool).await.unwrap();
         let registry = HealthRegistry::new();
         register_inject_runtime(&registry, &[8484052], None).await;
         let owner = register_inject_runtime(&registry, &[8484051], None).await;
+        let alternate = crate::services::discord::health::register_inject_runtime_for_provider(
+            &registry,
+            &[8484053],
+            None,
+            crate::services::provider::ProviderKind::Antigravity,
+        )
+        .await;
         let gateway =
             crate::services::discord::routine_gateway_for_test(&f.pool, &owner.token_hash).await;
         let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
@@ -1259,16 +1266,21 @@ mod placement {
         );
         let standalone =
             crate::services::cluster::node_registry::bootstrap(&Default::default(), None).await;
-        for (id, node) in [
-            ("channel", standalone),
-            ("thread", ClusterRuntime::test_node("mac-b", true)),
+        for (id, node, owner, provider) in [
+            ("channel", standalone, &alternate, Some("antigravity")),
+            (
+                "thread",
+                ClusterRuntime::test_node("mac-b", true),
+                &owner,
+                None,
+            ),
         ] {
-            let insert = async |routine: &str, agent: &str| {
-                sqlx::query("INSERT INTO routines (id, agent_id, name, script_ref, execution_mode, status, next_due_at) VALUES ($1, $2, $1, 'run.js', $3, 'enabled', '2000-01-01')")
-                    .bind(routine).bind(agent).bind(id)
+            let insert = async |routine: &str, agent: &str, provider: Option<&str>| {
+                sqlx::query("INSERT INTO routines (id, agent_id, name, script_ref, execution_mode, provider, status, next_due_at) VALUES ($1, $2, $1, 'run.js', $3, $4, 'enabled', '2000-01-01')")
+                    .bind(routine).bind(agent).bind(id).bind(provider)
                     .execute(&f.pool).await.unwrap();
             };
-            insert(id, "custody-agent").await;
+            insert(id, "custody-agent", provider).await;
             let due = store.get_routine(id).await.unwrap().unwrap();
             let claim = || {
                 store.claim_placed_due_runs(1, |candidate| {
@@ -1289,7 +1301,7 @@ mod placement {
                 assert!(store.list_runs(id, 2).await.unwrap().is_empty());
                 if !done {
                     let peer = format!("{id}-peer");
-                    insert(&peer, "ready-agent").await;
+                    insert(&peer, "ready-agent", None).await;
                     let claimed = claim().await.unwrap();
                     assert_eq!(claimed.len(), 1);
                     assert_eq!(claimed[0].routine_id, peer);
