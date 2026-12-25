@@ -19,6 +19,7 @@ pub enum Execution {
     LocalTui,
     /// A TUI on another node: placement hands it to that node's owner.
     RemoteTui,
+    Acp,
     Process,
     NonTuiProvider,
 }
@@ -147,17 +148,16 @@ impl InputOrigin {
 
 impl Execution {
     #[cfg(any(test, feature = "test-support"))]
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::LocalTui,
         Self::RemoteTui,
+        Self::Acp,
         Self::Process,
         Self::NonTuiProvider,
     ];
 
-    /// Any TUI target goes to a TUI owner whatever the origin, a remote one to its own node's
-    /// through placement; a process or non-TUI provider keeps its own path.
     pub fn owner_takes(self, _origin: InputOrigin) -> bool {
-        matches!(self, Self::LocalTui | Self::RemoteTui)
+        matches!(self, Self::LocalTui | Self::RemoteTui | Self::Acp)
     }
 }
 

@@ -11,7 +11,9 @@ use std::{
 use super::{
     CancelToken, ChannelId, ExecutionContext, HeadlessTurnStartError, IntakeExecution, MessageId,
     ProviderKind, SharedData,
-    intake_turn::replay_start::{SetupError, TRANSITION_BUSY},
+    intake_turn::replay_start::{
+        OwnedEnd, OwnedInput, SetupError, TRANSITION_BUSY, settle_owner_setup,
+    },
     serenity,
 };
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
@@ -492,8 +494,20 @@ fn recorded_failure(failure: ProduceFailure) -> SetupError {
 }
 
 impl Handoff {
-    pub(super) async fn run(self, shared: Arc<SharedData>, mut entry: Start) -> StartResult {
+    pub(super) async fn run<O: OwnedInput>(
+        self,
+        shared: Arc<SharedData>,
+        mut entry: Start,
+        owner: Option<O>,
+    ) -> StartResult {
         use HeadlessTurnStartError::Internal;
+        let owner = std::sync::Mutex::new(owner);
+        let owned = || {
+            owner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+        };
         let channel = self.candidate.destination.get();
         let projection = AgyProjection(shared.clone());
         let epoch = self.candidate.channel.epoch;
@@ -508,6 +522,9 @@ impl Handoff {
         let restart = &self.candidate.restart;
         let handoff: PromptHandedOff<'_> = Box::new(move || {
             restart.release();
+            if let Some(owner) = owned() {
+                tokio::spawn(owner.settle(OwnedEnd::HandOff));
+            }
             if let Some(started) = started {
                 let _ = started.send(());
             }
@@ -523,16 +540,19 @@ impl Handoff {
             {
                 tracing::warn!(channel, %error, "agy unsent session settlement held");
             }
-            let outcome = entry
-                .unsettled(
-                    &self.http,
-                    &shared,
-                    &self.state,
-                    &self.cancel,
-                    attempted.elapsed(),
-                    error,
-                )
-                .await;
+            let (http, state, cancel) = (&self.http, &self.state, &self.cancel);
+            let outcome = match owned() {
+                Some(owner) => {
+                    settle_owner_setup(http, &shared, state, cancel, owner, error).await;
+                    Err(HeadlessTurnStartError::original_start_deferred())
+                }
+                None => {
+                    let elapsed = attempted.elapsed();
+                    entry
+                        .unsettled(http, &shared, state, cancel, elapsed, error)
+                        .await
+                }
+            };
             projection.note_released(lease).await;
             outcome
         };
@@ -562,7 +582,12 @@ impl Handoff {
         .await;
         let plan = match plan {
             Ok(plan) => plan,
-            Err(ProduceFailure::Held(error)) => return Err(Internal(error)),
+            Err(ProduceFailure::Held(error)) => {
+                if let Some(owner) = owned() {
+                    owner.settle(OwnedEnd::NextTurn).await;
+                }
+                return Err(Internal(error));
+            }
             Err(failure) => return unsent(recorded_failure(failure)).await,
         };
         let completed = finish_recorded(
@@ -655,8 +680,18 @@ mod tests {
         assert_eq!(content, format!("{gap}{body}"));
     }
 
+    async fn owned_inputs(shared: &Arc<SharedData>, channel: ChannelId) -> Vec<u64> {
+        let read = shared.mailbox(channel).v2_request(|slot| {
+            let owner = slot.as_ref().ok_or("V2 not adopted")?;
+            let items = owner.snapshot.items.iter();
+            Ok(items.map(|item| item.message_id).collect())
+        });
+        read.await.unwrap()
+    }
+
     async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
         use crate::services::discord::health::{HealthRegistry, test_support};
+        use crate::services::discord::queue_io::input_owner::ingress::ADOPTS;
         use axum::{
             body::{Body, to_bytes},
             http::{Request, StatusCode},
@@ -708,7 +743,15 @@ mod tests {
                     .body(Body::from(body.to_owned()))
                     .unwrap(),
             );
-            tokio::spawn(async move { request.await.unwrap() })
+            tokio::spawn(ADOPTS.scope(true, async move { request.await.unwrap() }))
+        };
+        let taken = async |response: axum::response::Response, expected: &str| {
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            assert_eq!(answer["status"], expected, "{answer}");
+            answer
         };
         sqlx::query("ALTER TABLE agy_acp_steering ADD CONSTRAINT reject_unverified CHECK (original NOT LIKE '%unverified')")
             .execute(&pool).await.unwrap();
@@ -716,47 +759,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(unknown.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let silent = send(
-            r#"{"prompt":"silent steer","origin_id":"acp-silent","metadata":{"silent":true}}"#,
-        )
-        .await
-        .unwrap();
-        assert_eq!(silent.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let backlog = if with_metadata { 2 } else { 1 };
-        for index in 0..backlog {
-            let (prompt, metadata) = if source_only {
-                shared.restart.input_grants.set_stopped(true);
-                ("ordinary update", serde_json::json!({"event":"ready"}))
-            } else if index == 1 {
-                ("DISPATCH: task", serde_json::json!({"event":"ready"}))
-            } else {
-                (
-                    "routine steer",
-                    serde_json::json!({"routine_id":"fixture","event":"ready"}),
-                )
-            };
-            let waiting = serde_json::json!({
-                "prompt":prompt, "source":"wake-watch",
-                "origin_id":format!("acp-waiting-{index}"), "metadata":metadata
-            });
-            let response = send(&waiting.to_string()).await.unwrap();
-            let status = response.status();
-            let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-            let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(status, StatusCode::OK, "{answer}");
-            assert_eq!(answer["status"], "queued", "{answer}");
+        let waiting = [
+            serde_json::json!({"prompt":"silent update","origin_id":"acp-silent","metadata":{"silent":true}}),
+            serde_json::json!({"prompt":"routine update","source":"wake-watch",
+                "origin_id":"acp-waiting-0","metadata":{"routine_id":"fixture","event":"ready"}}),
+            serde_json::json!({"prompt":"DISPATCH: task","source":"wake-watch",
+                "origin_id":"acp-waiting-1","metadata":{"event":"ready"}}),
+        ];
+        for input in &waiting {
+            taken(send(&input.to_string()).await.unwrap(), "accepted").await;
         }
-        shared.restart.input_grants.set_stopped(false);
-        let pending = shared.mailbox(channel).snapshot().await.intervention_queue;
-        assert_eq!(pending.len(), backlog);
+        let pending = ["acp-silent", "acp-waiting-0", "acp-waiting-1"].map(http_id);
+        assert_eq!(owned_inputs(shared, channel).await, pending);
         let (first, second) = tokio::join!(send(&body), send(&body));
         for response in [first, second] {
-            let response = response.unwrap();
-            let status = response.status();
-            let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-            let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(status, StatusCode::OK, "{answer}");
-            assert_eq!(answer["status"], "injected", "{answer}");
+            let answer = taken(response.unwrap(), "injected").await;
             assert_eq!(answer["turn_id"], format!("discord:{channel}:{id}"));
         }
         let inputs: Vec<String> =
@@ -782,27 +799,16 @@ mod tests {
             "system"
         };
         assert_steering_input(&inputs[0], name, 1, &expected);
-        let queue = shared.mailbox(channel).snapshot().await.intervention_queue;
-        assert_eq!(queue.len(), pending.len());
-        for (entry, prior) in queue.iter().zip(pending.iter()) {
-            assert_eq!(entry.message_id, prior.message_id);
-            assert_eq!(entry.source_message_ids, prior.source_message_ids);
-            assert_eq!(entry.text, prior.text);
-            let queued = crate::services::discord::queue_io::mailbox_cancel_queued_primary_message(
-                shared,
-                &ProviderKind::Antigravity,
-                channel,
-                entry.message_id,
-            )
-            .await
-            .removed
-            .unwrap();
-            assert_eq!(queued.reply_context, prior.reply_context);
-            let context = queued.reply_context.as_deref().unwrap_or_default();
-            assert!(
-                context.contains("source: wake-watch") && context.contains("ready"),
-                "{context}"
-            );
+        assert_eq!(owned_inputs(shared, channel).await, pending);
+        for message in pending {
+            let cancelled =
+                crate::services::discord::queue_io::mailbox_cancel_queued_primary_message(
+                    shared,
+                    &ProviderKind::Antigravity,
+                    channel,
+                    MessageId::new(message),
+                );
+            assert!(cancelled.await.removed.is_some());
         }
     }
 
@@ -942,6 +948,7 @@ mod tests {
                 &shared.token_hash,
                 key.id.get(),
                 "original".into(),
+                &[],
             )
             .await,
             crate::services::agy_acp::recorded_steering::SteeringOffer::Joined
@@ -1019,7 +1026,9 @@ mod tests {
         use crate::services::discord::{
             increment_global_active, mailbox_try_start_turn,
             make_shared_data_for_tests_with_storage,
-            queue_io::mailbox_try_start_turn_behind_queue as start_next,
+            queue_io::{
+                input_owner::ingress, mailbox_try_start_turn_behind_queue as start_next,
+            },
             runtime_store::{
                 allocate_and_publish_process_generation_for_tests as boot, process_generation,
             },
@@ -1145,6 +1154,13 @@ mod tests {
         .bind(&owner.discord_token_hash).bind(&channel_name).bind(&owner.owner_node)
         .bind(sqlx::types::Json(&binding)).bind(nonce).bind(&workspace).execute(&pool).await.unwrap();
 
+        let own = async |shared: &Arc<SharedData>| {
+            let adopted = ingress::ADOPTS.scope(true, ingress::adopt(shared, &provider, channel));
+            assert_eq!(adopted.await, Ok(true));
+        };
+        if bot.is_some() {
+            own(&shared).await;
+        }
         assert!(mailbox_try_start_turn(&shared, channel, cancel.clone(), user, original).await);
         increment_global_active(&shared, "recorded AGY fixture");
         let delivery_dir = root
@@ -1210,6 +1226,7 @@ mod tests {
                 replacement = Some(boot(true));
                 shared = fixture(process_generation());
                 shared.restart.reconcile_done.store(true, Ordering::Release);
+                own(&shared).await;
                 Box::pin(recover_live(
                     &shared, root.path(), &gate, &relay_dir, &header, logical,
                 )).await;
@@ -1249,6 +1266,7 @@ mod tests {
                             if id == crate::db::turns::discord_turn_id(channel.get(), person_message)));
                 }
             })).await;
+            assert!(owned_inputs(&shared, channel).await.is_empty());
             let inputs: Vec<(String, String)> = sqlx::query_as(
                 "SELECT message_id, original FROM agy_acp_steering WHERE channel_id=$1",
             )
@@ -1591,7 +1609,12 @@ mod tests {
                 "completed delivery still holds channel {channel}"
             );
             assert!(crate::services::agy_acp::recorded_steering::active(channel.get()).is_none());
-            if restart {
+            if restart && bot.is_some() {
+                own(&shared).await;
+                let at = (channel, original);
+                Box::pin(reenter_owned(&shared, root.path(), &gate, at, logical)).await;
+                assert_eq!(*sink.0.lock().unwrap(), delivered);
+            } else if restart {
                 let (outcome, notices) = Box::pin(reenter(
                     &shared,
                     root.path(),
@@ -2008,6 +2031,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn inputs_waiting_out_a_long_previous_turn_keep_their_budget_and_run_in_order() {
         check_waiting_inputs(false).await;
+        check_owned_waiting_inputs().await;
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2152,6 +2176,217 @@ mod tests {
                 .intervention_queue
                 .is_empty()
         );
+    }
+
+    async fn attempt_owned(
+        shared: &Arc<SharedData>,
+        channel: ChannelId,
+        expected: MessageId,
+        fail: impl AsyncFnOnce(&mut ExecutionContext, &Arc<CancelToken>) -> SetupError,
+    ) {
+        use super::super::OwnerTurn;
+        use crate::services::discord::{
+            increment_global_active, queue_io::mailbox_try_start_turn_behind_queue as start_front,
+        };
+        let (owner, _result) = OwnerTurn::claimed_for_test(shared, channel).await;
+        assert_eq!(owner.front().1.message_id, expected.get());
+        let cancel = Arc::new(CancelToken::new());
+        let user = serenity::UserId::new(7);
+        let front = Some(owner.front().clone());
+        assert!(start_front(shared, channel, cancel.clone(), user, expected, front).await);
+        increment_global_active(shared, "agy owned input");
+        let mut state = ExecutionContext::new(
+            ProviderKind::Antigravity,
+            channel.get(),
+            7,
+            expected.get(),
+            "waiting".into(),
+        );
+        state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
+        let error = fail(&mut state, &cancel).await;
+        settle_owner_setup(&offline_http(), shared, &state, &cancel, owner, error).await;
+    }
+
+    async fn check_owned_waiting_inputs() {
+        use super::super::OwnerTurn;
+        use crate::db::turns::TerminalOutcome;
+        use crate::services::discord::{
+            make_shared_data_for_tests,
+            queue_io::input_owner::{
+                admission::{Admission, admit_with_context},
+                ingress::{ADOPTS, adopt, original},
+                start::{self, HeadlessProvenance},
+            },
+            runtime_store::{
+                allocate_and_publish_process_generation_for_tests as boot, process_generation,
+            },
+        };
+        use crate::services::tui_o::writer::agy_delivery::SettledInput;
+        use crate::services::turn_orchestrator::{DecisionHeld, Waiting, waiting_origin};
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _process = boot(true);
+        let mut shared = make_shared_data_for_tests();
+        let provider = ProviderKind::Antigravity;
+        let data = Arc::get_mut(&mut shared).unwrap();
+        data.provider = provider.clone();
+        data.restart.current_generation = process_generation();
+        let channel = ChannelId::new(9_307_051);
+        let waiting = [
+            MessageId::new(100_000_009_307_061),
+            MessageId::new(100_000_009_307_062),
+        ];
+        let adopted = ADOPTS.scope(true, adopt(&shared, &provider, channel));
+        assert_eq!(adopted.await, Ok(true));
+        let mailbox = shared.mailbox(channel);
+        for message in waiting {
+            let input = waiting_input(&shared, message, format!("waiting {message}"));
+            let kept = original(&provider, channel, None, &input).unwrap();
+            let admitted = kept.admit(&mailbox).await;
+            assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
+        }
+        let attempt = async |expected: MessageId, error: SetupError| {
+            attempt_owned(&shared, channel, expected, async |_, _| error).await;
+        };
+        for wait in 0..14 {
+            let error = if wait % 2 == 0 {
+                recorded_failure(ProduceFailure::TimerWoken)
+            } else {
+                SetupError::PreviousTurnOpen
+            };
+            attempt(waiting[0], error).await;
+        }
+        for charged in 1..=6 {
+            attempt(waiting[0], "session_mismatch".into()).await;
+            if charged < 6 {
+                attempt(waiting[0], "session_mismatch".into()).await;
+                let due = mailbox.v2_request(|slot| {
+                    let owner = slot.as_mut().unwrap();
+                    let due = owner.deadline_due().ok_or("no retry due")?;
+                    owner.tick(due)
+                });
+                due.await.unwrap();
+            }
+        }
+        let (next, _result) = OwnerTurn::claimed_for_test(&shared, channel).await;
+        assert_eq!(next.front().1.message_id, waiting[1].get());
+        next.settle(OwnedEnd::HandOff).await;
+        let kept = mailbox
+            .v2_request(|slot| {
+                let owner = slot.as_ref().unwrap();
+                let kept = owner.snapshot.retained_inputs.len();
+                Ok((owner.snapshot.items.len(), kept))
+            })
+            .await;
+        assert_eq!(kept, Ok((0, 1)));
+        let handed = waiting[1].get();
+        let held = mailbox
+            .v2_request(move |slot| Ok(slot.as_ref().unwrap().decision_held(handed, "")))
+            .await;
+        assert_eq!(held, Ok(DecisionHeld::Delivered));
+
+        let turn = crate::db::turns::discord_turn_id(channel.get(), 100_000_009_307_063);
+        let mut context = HeadlessProvenance {
+            owner: (7, "system"),
+            source: None,
+            metadata: Some(serde_json::json!({"human_input":{"origin_id":"acp-cleared"}})),
+            channel_hint: None,
+            dm: None,
+        }
+        .json(&turn);
+        let at = (turn.as_str(), channel.get(), "cleared input");
+        let (input, ticket) = start::original(&mailbox, at, &mut context).await.unwrap();
+        let admitted = admit_with_context(&mailbox, &input, ticket, context).await;
+        assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
+        let cleared = SetupError::AlreadySettled(SettledInput::Cleared);
+        attempt(MessageId::new(input.message_id), cleared).await;
+        let found = waiting_origin(provider.as_str(), channel.get(), "acp-cleared");
+        assert!(
+            matches!(&found, Ok(Some(Waiting::Owed(owed)))
+                if owed.outcome == TerminalOutcome::Cancelled),
+            "{found:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn text_left_in_v1_across_a_restart_runs_before_the_new_message_once_each() {
+        use crate::services::discord::{
+            idle_queue_take_next_soft_if_ready, increment_global_active,
+            mailbox_enqueue_intervention, mailbox_finish, mailbox_try_start_turn,
+            make_shared_data_for_tests,
+            queue_io::input_owner::{
+                admission::Admission,
+                ingress::{ADOPTS, adopt},
+            },
+        };
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let provider = ProviderKind::Antigravity;
+        let channel = ChannelId::new(9_307_071);
+        let messages = [1, 2, 3].map(|n| MessageId::new(100_000_009_307_080 + n));
+        let process = || {
+            let mut shared = make_shared_data_for_tests();
+            let data = Arc::get_mut(&mut shared).unwrap();
+            data.provider = provider.clone();
+            data.restart.current_generation = 1;
+            shared
+        };
+        let input = |shared: &SharedData, message: MessageId| {
+            waiting_input(shared, message, format!("input {message}"))
+        };
+        let old = process();
+        let left = input(&old, messages[0]);
+        let left = mailbox_enqueue_intervention(&old, &provider, channel, left).await;
+        assert!(left.enqueued);
+        drop(old);
+
+        let shared = process();
+        let arrived = input(&shared, messages[1]);
+        let arrived = mailbox_enqueue_intervention(&shared, &provider, channel, arrived);
+        assert!(ADOPTS.scope(true, arrived).await.enqueued);
+        for message in &messages[..2] {
+            let owned = ADOPTS.scope(true, adopt(&shared, &provider, channel));
+            assert_eq!(owned.await, Ok(false), "V1 still holds {message}");
+            let (taken, _, _lease) =
+                idle_queue_take_next_soft_if_ready(&shared, &provider, channel)
+                    .await
+                    .into_intervention()
+                    .expect("V1 drains first");
+            assert_eq!(taken.message_id, *message);
+            assert_eq!(taken.text, format!("input {message}"));
+            let cancel = Arc::new(CancelToken::for_input(taken.created_at));
+            let user = serenity::UserId::new(7);
+            assert!(mailbox_try_start_turn(&shared, channel, cancel, user, *message).await);
+            increment_global_active(&shared, "agy queued input");
+            let owned = ADOPTS.scope(true, adopt(&shared, &provider, channel));
+            assert_eq!(owned.await, Ok(false), "a V1 turn runs {message}");
+            let done = mailbox_finish::mailbox_finish_turn(&shared, &provider, channel).await;
+            assert!(done.removed_token.is_some());
+        }
+        let owned = ADOPTS.scope(true, adopt(&shared, &provider, channel));
+        assert_eq!(owned.await, Ok(true), "an empty V1 moves to V2");
+        let admit = async |shared: &SharedData, message| {
+            use crate::services::discord::queue_io::input_owner::ingress::original;
+            let input = input(shared, message);
+            let kept = original(&provider, channel, None, &input).unwrap();
+            let admitted = kept.admit(&shared.mailbox(channel)).await;
+            assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
+        };
+        admit(&shared, messages[2]).await;
+        let queued = async |shared: &SharedData| {
+            let mailbox = shared.mailbox(channel);
+            let read = mailbox.v2_request(|slot| {
+                let owner = slot.as_ref().ok_or("V2 not adopted")?;
+                let items = owner.snapshot.items.iter();
+                Ok(items.map(|item| item.message_id).collect::<Vec<_>>())
+            });
+            read.await.unwrap()
+        };
+        assert_eq!(queued(&shared).await, [messages[2].get()]);
+        drop(shared);
+
+        let restarted = process();
+        let owned = ADOPTS.scope(true, adopt(&restarted, &provider, channel));
+        assert_eq!(owned.await, Ok(true), "a moved channel stays on V2");
+        assert_eq!(queued(&restarted).await, [messages[2].get()]);
     }
 
     async fn unsettled_input(
@@ -2521,19 +2756,18 @@ mod tests {
         assert_eq!(queued, waiting);
     }
 
-    async fn reenter(
+    async fn prepare_again(
         shared: &Arc<SharedData>,
-        root: &std::path::Path,
-        gate: &Arc<OwnershipGate>,
+        (root, gate): (&std::path::Path, &Arc<OwnershipGate>),
         (channel, message): (ChannelId, MessageId),
         logical: u64,
-    ) -> (IntakeExecution, Vec<String>) {
-        let (mut state, cancel) = start_queued(shared, channel, &[message]).await;
+        (state, cancel): (&mut ExecutionContext, &Arc<CancelToken>),
+    ) -> SetupError {
         let target = cutover::with_boot_channels(|boot| boot?.agy_target(channel.get()))
             .unwrap_or_else(|| agy_target(channel));
         assert_eq!(target.logical_channel(), logical);
         let candidate = Candidate {
-            restart: RestartHold::new(&shared),
+            restart: RestartHold::new(shared),
             planned_resume: None,
             channel: ReadyChannel {
                 root: root.to_owned(),
@@ -2544,7 +2778,7 @@ mod tests {
             destination: channel,
             message,
         };
-        candidate.stamp_target(&mut state);
+        candidate.stamp_target(state);
         let input = Input {
             prompt: "same input",
             system: "",
@@ -2552,14 +2786,27 @@ mod tests {
             effort: None,
             cwd: ".",
             allowed_tools: &[],
-            cancel: &cancel,
+            cancel,
             context: &ProviderExecutionContext::default(),
         };
-        let error = candidate
-            .prepare(&offline_http(), shared, &state, input)
+        candidate
+            .prepare(&offline_http(), shared, state, input)
             .await
             .err()
-            .expect("a settled input must not start again");
+            .expect("a settled input must not start again")
+    }
+
+    async fn reenter(
+        shared: &Arc<SharedData>,
+        root: &std::path::Path,
+        gate: &Arc<OwnershipGate>,
+        (channel, message): (ChannelId, MessageId),
+        logical: u64,
+    ) -> (IntakeExecution, Vec<String>) {
+        let (mut state, cancel) = start_queued(shared, channel, &[message]).await;
+        let again = (channel, message);
+        let error =
+            prepare_again(shared, (root, gate), again, logical, (&mut state, &cancel)).await;
         let mut notices = Vec::new();
         let outcome = super::super::intake_turn::replay_start::hand_back_setup(
             shared,
@@ -2576,6 +2823,29 @@ mod tests {
         .unwrap();
         assert_channel_free(shared, channel, &[]).await;
         (outcome, notices)
+    }
+
+    async fn reenter_owned(
+        shared: &Arc<SharedData>,
+        root: &std::path::Path,
+        gate: &Arc<OwnershipGate>,
+        (channel, message): (ChannelId, MessageId),
+        logical: u64,
+    ) {
+        use crate::services::discord::queue_io::input_owner::{
+            admission::Admission, ingress::original,
+        };
+        let input = waiting_input(shared, message, "same input".into());
+        let kept = original(&ProviderKind::Antigravity, channel, None, &input).unwrap();
+        let admitted = kept.admit(&shared.mailbox(channel)).await;
+        assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
+        attempt_owned(shared, channel, message, async |state, cancel| {
+            let again = (channel, message);
+            prepare_again(shared, (root, gate), again, logical, (state, cancel)).await
+        })
+        .await;
+        assert!(owned_inputs(shared, channel).await.is_empty());
+        assert_channel_free(shared, channel, &[]).await;
     }
 
     enum FooterOverlap {
@@ -3235,15 +3505,14 @@ mod tests {
                 .collect::<Vec<_>>()
         });
         if headless {
-            let result =
-                Start::headless(
-                    move |entry| async move { Box::pin(handoff.run(actor, entry)).await },
-                )
-                .await;
+            let result = Start::headless(move |entry| async move {
+                Box::pin(handoff.run(actor, entry, None::<super::super::OwnerTurn>)).await
+            })
+            .await;
             assert!(result.is_err(), "{stage:?}");
         } else {
             let _ = Start::intake(true, move |entry| async move {
-                Box::pin(handoff.run(actor, entry)).await
+                Box::pin(handoff.run(actor, entry, None::<super::super::OwnerTurn>)).await
             })
             .await;
         }

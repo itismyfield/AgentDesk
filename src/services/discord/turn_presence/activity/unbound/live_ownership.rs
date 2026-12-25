@@ -1,5 +1,5 @@
 //! Runtime membership and exact owner evidence pinned across asynchronous observations.
-use super::super::cross_runtime_owners::OwnerEvidence;
+use super::super::routine_owner::{self, ReceiptRuntime, RoutineEvidence};
 use super::*;
 use crate::services::discord::shared_state::health_ports::{RuntimeHealth, UnboundRuntimeSnapshot};
 use crate::services::session_host::legacy_tmp_session_path;
@@ -51,6 +51,23 @@ impl Membership {
                 })
     }
 
+    fn receipt_runtimes(&self) -> Result<Vec<ReceiptRuntime>, String> {
+        self.snapshot
+            .entries
+            .iter()
+            .map(|(registered, shared)| {
+                let provider = ProviderKind::from_str(registered)
+                    .filter(ProviderKind::is_supported)
+                    .filter(|provider| *provider == shared.provider)
+                    .ok_or_else(|| "registered runtime provider identity unavailable".to_owned())?;
+                Ok(ReceiptRuntime {
+                    provider,
+                    token_hash: shared.token_hash.clone(),
+                })
+            })
+            .collect()
+    }
+
     fn current_registry(&self, shared: &SharedData) -> bool {
         match (&self.registry, shared.health_registry.upgrade()) {
             (Some(old), Some(new)) => Arc::ptr_eq(old, &new),
@@ -78,7 +95,7 @@ impl Membership {
 pub struct OwnerInputs {
     shared: Weak<SharedData>,
     membership: Membership,
-    evidence: OwnerEvidence,
+    routines: Result<RoutineEvidence, String>,
     nonces: BTreeMap<String, Result<Option<Vec<u8>>, String>>,
 }
 
@@ -114,8 +131,13 @@ impl OwnerInputs {
         channel: u64,
     ) -> Result<Self, String> {
         let pool = shared.pg_pool.as_ref().ok_or("database unavailable")?;
-        let evidence =
-            OwnerEvidence::collect(names, pool, &membership.snapshot.entries, channel).await?;
+        let routines = match membership.receipt_runtimes() {
+            Ok(runtimes) => {
+                let key = adk_session::build_namespaced_session_key;
+                routine_owner::routine_turn_evidence(pool, &runtimes, names, channel, key).await
+            }
+            Err(error) => Err(error),
+        };
         let nonces = names
             .iter()
             .map(|name| (name.clone(), nonce(name)))
@@ -123,7 +145,7 @@ impl OwnerInputs {
         let result = Self {
             shared: Arc::downgrade(shared),
             membership,
-            evidence,
+            routines,
             nonces,
         };
         result.with_current(|| ()).map_err(rejected)?;
@@ -131,24 +153,25 @@ impl OwnerInputs {
     }
 
     pub(super) fn routine_keys(&self) -> Option<impl Iterator<Item = &String>> {
-        Some(self.evidence.routines.as_ref().ok()?.keys.keys())
+        Some(self.routines.as_ref().ok()?.keys.keys())
     }
 
     pub(super) fn effective_owners(&self, target: u64) -> BTreeMap<String, Option<u64>> {
-        let mut owners = self.evidence.effective_owners(target);
-        for (name, owner) in &mut owners {
-            if *owner != Some(target) && self.nonces.get(name).is_some_and(Result::is_err) {
-                *owner = None;
-            }
-        }
-        owners
+        let claimed = |name: &str| {
+            self.routines
+                .as_ref()
+                .is_ok_and(|routines| routines.self_claim(name, target))
+        };
+        self.nonces
+            .keys()
+            .map(|name| (name.clone(), claimed(name).then_some(target)))
+            .collect()
     }
 
     /// Whether every runtime's watcher owner and routine receipt for `name` was read and names no
     /// channel but `target`; a conflicting claim or an unread source leaves the owner unresolved.
     pub(super) fn routine_thread_running(&self) -> bool {
-        self.evidence
-            .routines
+        self.routines
             .as_ref()
             .is_ok_and(|routines| routines.thread_running)
     }
@@ -158,11 +181,7 @@ impl OwnerInputs {
     }
 
     pub(super) fn admission_guard(&self, name: &str, target: u64) -> Result<(), &'static str> {
-        let routines = self
-            .evidence
-            .routines
-            .as_ref()
-            .map_err(|_| "routine_read")?;
+        let routines = self.routines.as_ref().map_err(|_| "routine_read")?;
         let mut receipts = routines.for_name(name).peekable();
         if receipts.peek().is_none() {
             return Err("routine_name_unqueried");
@@ -184,7 +203,7 @@ impl OwnerInputs {
     pub(super) fn changed_field(&self, other: &Self) -> Option<&'static str> {
         if !self.membership.same(&other.membership) {
             Some("owner.membership")
-        } else if self.evidence != other.evidence {
+        } else if self.routines != other.routines {
             Some("owner.evidence")
         } else if self.nonces != other.nonces {
             Some("spawn_nonce")
@@ -233,8 +252,7 @@ impl OwnerInputs {
         &self,
         mut names: impl Iterator<Item = &'a str>,
     ) -> bool {
-        self.evidence.routines.is_ok()
-            && names.all(|name| matches!(self.nonces.get(name), Some(Ok(_))))
+        self.routines.is_ok() && names.all(|name| matches!(self.nonces.get(name), Some(Ok(_))))
     }
 }
 
