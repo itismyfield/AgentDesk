@@ -75,7 +75,6 @@ pub fn arm_fallback_with_pairs(
     }
 }
 
-#[cfg(unix)]
 impl CancelToken {
     pub(crate) fn record_admitted_prompt(
         &self,

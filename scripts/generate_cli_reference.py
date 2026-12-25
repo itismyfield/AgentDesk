@@ -701,12 +701,14 @@ class Renderer:
 
         args: list[ArgSpec] = []
         fields = variant.fields
+        nested_enum = variant.tuple_type if command_attr.get("subcommand") else None
         if variant.tuple_type is not None:
             nested = self.items.get(last_segment(variant.tuple_type))
             if nested is None:
                 raise ParseError(f"unknown Args type {variant.tuple_type} for {variant.name}")
             fields = nested.fields
         subcommand_type, subcommand_optional = self.build_args(fields, args)
+        subcommand_type = nested_enum or subcommand_type
         path = parent + [name]
         subcommands: list[CommandSpec] = []
         if subcommand_type is not None:

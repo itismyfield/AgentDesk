@@ -95,3 +95,108 @@ fn code_mode_exec_status_line_resolves_the_card_result() {
         assert!(!posted[0].payload.contains("PRIVATE_RESULT_BODY"));
     }
 }
+
+fn timed(second: i64, kind: &str, payload: Value) -> CapturedRecord {
+    let at = DateTime::from_timestamp(1_790_812_800 + second, 0).unwrap();
+    record(json!({"type":kind,"timestamp":at.to_rfc3339(),"payload":payload}))
+}
+
+fn turn(second: i64) -> CapturedRecord {
+    timed(
+        second,
+        "event_msg",
+        json!({"type":"task_started","turn_id":"turn-1"}),
+    )
+}
+
+fn script(second: i64, id: &str) -> CapturedRecord {
+    timed(
+        second,
+        "response_item",
+        json!({
+            "type":"custom_tool_call","id":format!("native-{id}"),"call_id":id,"name":"exec",
+            "input":format!("await tools.exec_command({{cmd: \"{id}\"}});")
+        }),
+    )
+}
+
+fn script_output(second: i64, id: &str) -> CapturedRecord {
+    timed(
+        second,
+        "response_item",
+        json!({
+            "type":"custom_tool_call_output","call_id":id,
+            "output":[{"type":"input_text","text":"Script completed\nWall time 0.1 seconds\nOutput:"}]
+        }),
+    )
+}
+
+fn command(second: i64, id: &str, started: i64, exit_code: i64) -> CapturedRecord {
+    timed(
+        second,
+        "event_msg",
+        json!({
+            "type":"item_completed","turn_id":"turn-1",
+            "started_at_ms":(1_790_812_800 + started) * 1000,
+            "item":{"type":"CommandExecution","id":id,"exit_code":exit_code}
+        }),
+    )
+}
+
+#[test]
+fn a_failed_command_marks_the_script_that_started_it() {
+    let cases = [
+        (
+            "passed",
+            vec![command(1, "exec-a", 1, 0)],
+            vec![],
+            ['·', '·'],
+        ),
+        (
+            "failed",
+            vec![command(1, "exec-a", 1, 1)],
+            vec![],
+            ['✗', '·'],
+        ),
+        (
+            "failed then passed",
+            vec![command(1, "exec-a", 1, 1), command(1, "exec-b", 1, 0)],
+            vec![],
+            ['✗', '·'],
+        ),
+        ("late", vec![], vec![command(4, "exec-a", 4, 1)], ['·', '✗']),
+        (
+            "late, after the next script",
+            vec![],
+            vec![command(4, "exec-a", 1, 1)],
+            ['✗', '·'],
+        ),
+        (
+            "typed by the user",
+            vec![command(1, "48466af3", 1, 1)],
+            vec![command(4, "48466af3", 4, 1)],
+            ['·', '·'],
+        ),
+    ];
+    for (name, during, after, expected) in cases {
+        let mut derive = deriver();
+        let mut work = Vec::new();
+        let records = [turn(0), script(0, "first")]
+            .into_iter()
+            .chain(during)
+            .chain([script_output(1, "first"), script(1, "second")])
+            .chain([script_output(1, "second")])
+            .chain(after)
+            .chain([end()]);
+        for record in records {
+            work.extend(derive.derive(&record));
+        }
+        let posted = cards(&work);
+        let marks: Vec<_> = posted
+            .iter()
+            .flat_map(|card| card.payload.lines())
+            .filter_map(|line| line.chars().last())
+            .collect();
+        assert_eq!(marks, expected, "{name}: {posted:?}");
+    }
+}

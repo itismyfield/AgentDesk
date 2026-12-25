@@ -60,7 +60,7 @@ pub(in crate::services::discord::router) use attachment::{
 pub(in crate::services::discord) use boot_custody::{watch_notice_sources, writer_boot_held};
 use notice::notify_blocked_intake;
 #[cfg(unix)]
-pub(in crate::services::discord) use queued::fail_writer_front;
+pub(in crate::services::discord) use queued::fail_unstartable_front;
 pub(in crate::services::discord::router) use queued::hand_back_race_lost;
 pub(crate) use queued::{
     QueuedAdmissionDisposition, admit_queued_intake, finish_admitted_queued_intake,
@@ -84,15 +84,18 @@ pub(crate) enum IntakeOrigin {
 
 impl IntakeOrigin {
     fn should_notify_blocked(self, reason: &IntakeBlockedReason) -> bool {
-        !matches!(self, Self::QueuedDrain(_))
-            || matches!(
-                reason,
-                IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. }
-                    | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
-                    | IntakeBlockedReason::AttachmentUnavailable { .. }
-                    | IntakeBlockedReason::ExternalSessionUnbound
-            )
+        !matches!(self, Self::QueuedDrain(_)) || queue_discards(reason)
     }
+}
+
+fn queue_discards(reason: &IntakeBlockedReason) -> bool {
+    matches!(
+        reason,
+        IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. }
+            | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
+            | IntakeBlockedReason::AttachmentUnavailable { .. }
+            | IntakeBlockedReason::ExternalSessionUnbound
+    )
 }
 
 pub(crate) struct IntakeSubmission {
@@ -341,8 +344,7 @@ async fn finish_admission(
         IntakeAdmission::ReplayDeferred(defer) => {
             if defer == replay_admission::ReplayDefer::LookupFailed {
                 let reason = IntakeBlockedReason::RoutingDependencyFailed {
-                    detail: "기존 실행 여부를 확인하지 못해 새 실행을 보류했습니다. 완료 여부를 확인한 뒤 다시 시도해 주세요."
-                        .into(),
+                    detail: "기존 실행 여부를 확인하지 못해 새 실행을 보류했습니다.".into(),
                 };
                 notify_blocked_intake(deps, &submission, &reason, None).await;
             }

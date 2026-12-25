@@ -200,6 +200,113 @@ fn assert_native_claude_child_spans(first_file_count: usize, inline_only: bool) 
     assert_eq!(actual, expected);
 }
 
+fn native_claude_events(records: &[serde_json::Value]) -> Vec<SessionTranscriptEvent> {
+    let mut buffer: String = records.iter().map(|row| format!("{row}\n")).collect();
+    let mut tools = WatcherToolState::for_native_claude_run(
+        Some("2026-12-05T03:00:00Z".parse().unwrap()),
+        "native",
+    );
+    process_watcher_lines(
+        &mut buffer,
+        &mut StreamLineState::new(),
+        &mut String::new(),
+        &mut tools,
+    );
+    let temp = tempfile::tempdir().unwrap();
+    tools.attach_native_claude_tools(&temp.path().join("native.jsonl"));
+    tools.transcript_events
+}
+
+fn native_claude_row(kind: &str, ms: u64, block: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "type":kind,"sessionId":"native","uuid":format!("{kind}-{ms}"),
+        "timestamp":format!("2026-12-05T03:00:00.{ms:03}Z"),
+        "message":{"role":kind,"content":[block]}
+    })
+}
+
+#[test]
+fn native_claude_request_blobs_keep_tool_times_and_agent_usage() {
+    use serde_json::json;
+
+    let call = |id: &str, name| json!({"type":"tool_use","id":id,"name":name,"input":{}});
+    let done = |id: &str| json!({"type":"tool_result","tool_use_id":id,"content":"done"});
+    let mut agent_done = native_claude_row("user", 300, done("agent"));
+    agent_done["toolUseResult"] = json!({"agentId":"child","totalDurationMs":415,"totalTokens":23});
+    let blob = json!({"type":"api-request-blob","sessionId":"native","timestamp":null,
+    "message":{"role":"assistant","content":[
+        call("agent", "Agent"), call("before", "Bash"), call("after", "Bash"),
+        done("agent"), done("before"), done("after")
+    ]}});
+    let events = native_claude_events(&[
+        native_claude_row("assistant", 100, call("agent", "Agent")),
+        native_claude_row("assistant", 110, call("before", "Bash")),
+        native_claude_row("assistant", 120, call("after", "Bash")),
+        native_claude_row("user", 260, done("before")),
+        agent_done,
+        blob.clone(),
+        native_claude_row("user", 520, done("after")),
+        blob,
+    ]);
+    let timed: Vec<_> = events
+        .iter()
+        .map(|event| (event.span_id.as_deref(), event.exec_ms, event.tokens))
+        .collect();
+    assert_eq!(
+        timed,
+        [
+            (Some("agent"), Some(415), Some(23)),
+            (Some("before"), Some(150), None),
+            (Some("after"), Some(400), None),
+        ]
+    );
+}
+
+#[test]
+fn native_claude_repl_inner_calls_name_their_repl_without_a_false_duration() {
+    use serde_json::json;
+
+    let call = |id: &str, name| json!({"type":"tool_use","id":id,"name":name,"input":{}});
+    let done = |id: &str| json!({"type":"tool_result","tool_use_id":id,"content":"done"});
+    let inner = |kind, block| {
+        let mut row = native_claude_row(kind, 400, block);
+        row["isVirtual"] = json!(true);
+        row
+    };
+    let events = native_claude_events(&[
+        native_claude_row("assistant", 100, call("outer", "REPL")),
+        json!({"type":"data-flow-records","sessionId":"native","records":[
+            {"tool_use_id":"outer","inner_call_index":0,"tool_name":"Read"}
+        ]}),
+        inner("assistant", call("repl_proven", "Read")),
+        inner("user", done("repl_proven")),
+        inner("assistant", call("repl_unrecorded", "Bash")),
+        inner("user", done("repl_unrecorded")),
+        native_claude_row("user", 450, done("outer")),
+        native_claude_row("assistant", 500, call("instant", "Bash")),
+        native_claude_row("user", 500, done("instant")),
+    ]);
+    let spans: Vec<_> = events
+        .iter()
+        .map(|event| {
+            (
+                event.span_id.as_deref(),
+                event.parent_span_id.as_deref(),
+                event.exec_ms,
+            )
+        })
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            (Some("outer"), None, Some(350)),
+            (Some("repl_proven"), Some("outer"), None),
+            (Some("repl_unrecorded"), None, None),
+            (Some("instant"), None, Some(0)),
+        ]
+    );
+}
+
 #[test]
 fn thinking_redaction_keeps_private_text_out_of_transcript_and_response() {
     let private = "private-thinking-8705";
@@ -1062,7 +1169,8 @@ fn native_codex_completed_items_become_timed_spans() {
     assert_eq!(response, "answer");
 
     let events = serde_json::to_value(&tools.transcript_events).unwrap();
-    let (result, spans) = events.as_array().unwrap().split_last().unwrap();
+    let (result, rest) = events.as_array().unwrap().split_last().unwrap();
+    let spans: Vec<_> = rest.iter().filter(|e| e["kind"] == "task").collect();
     let span = |name: &str, id: &str, offset_ms: i64, exec_ms: u64| {
         json!({"kind":"task","tool_name":name,"is_error":false,"span_id":id,
             "offset_ms":offset_ms,"exec_ms":exec_ms})
@@ -1073,7 +1181,7 @@ fn native_codex_completed_items_become_timed_spans() {
         span("CommandExecution", "after-the-answer", 500, 400),
     ];
     assert_eq!(spans.len(), 512, "a turn keeps a bounded number of spans");
-    assert_eq!(spans[..3], expected);
+    assert!(spans.iter().copied().take(3).eq(&expected));
 
     let mut answer = result.clone();
     answer["kind"] = json!("assistant");

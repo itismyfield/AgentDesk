@@ -403,8 +403,16 @@ impl Flow {
             by.outcome == Some(Outcome::Granted) && (retried || remade)
         };
         let since = before.iter().rposition(restarts).unwrap_or(0);
+        let sent_back = before.iter().filter(|old| {
+            let mut failures = old.failures.iter().flatten();
+            old.beside(run) && failures.any(|by| by.from.is_none())
+        });
+        let restarts = sent_back.filter_map(|old| old.verdict.as_ref());
+        let restarts = restarts.flat_map(|verdict| &verdict.restarts);
+        let redone = restarts.map(|(.., attempt)| *attempt).max().unwrap_or(0);
         let mut rounds: BTreeMap<&str, u64> = BTreeMap::new();
-        for old in before[since..].iter().filter(|old| old.beside(run)) {
+        let counted = |old: &&Run| old.beside(run) && old.attempt > redone;
+        for old in before[since..].iter().filter(counted) {
             let judged = old.failures.iter().flatten().filter(|by| by.from.is_some());
             let counted = judged.filter(|by| {
                 let own = self.target(stage, &by.class) == run.stage_id;

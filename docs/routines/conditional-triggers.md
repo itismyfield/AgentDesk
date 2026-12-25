@@ -88,6 +88,20 @@ Set `AGENTDESK_WATCH_MAIL_COMMAND` to an absolute executable path on the registe
 
 One-shot inputs use `routine:{id}:once`. After an interrupted delivery, the next tick checks the previous node and recorded channel or thread before evaluating the condition. The authenticated node lookup uses `GET /api/routines/runs/{run}/receipt`. A missing response leaves `delivery_unconfirmed` and defers delivery. An accepted turn consumes the watch even when that turn later fails. Drain outstanding one-shot executions before switching from a server that used run-specific origins.
 
+## List and stop automations
+
+Pass `requester_channel_id` when an agent turn registers a routine. It must be a channel or thread of `agent_id`. The server records the person whose turn is running there. A registration without it has no known requester.
+
+`GET /api/automations` lists watches, schedules, routines, delegations, running turns and queued inputs of every node. `complete: false` means a node in `sources` did not answer. Add `caller_channel_id` and `requester=me` to see only what the person behind the current turn started.
+
+```json
+{"action":"stop","scope":"requester","caller_channel_id":"123"}
+```
+
+Send this body to `POST /api/automations/control` to stop all of it, or use `"scope":"item"` with an `id` from the list. Watches and schedules end. Recurring routines pause. The calling turn is kept. A stopped delegation no longer wakes its requester for `next_check_at`. HTTP 207 means some results are `failed` or `unconfirmed`; send the same request again. A repeated request checks an open input admission again.
+
+The caller channel narrows a request, but it does not authenticate a person. Anyone who holds the API token can act as the operator. Do not give the token to users who must not see or stop each other's work.
+
 ## Wait for a decision
 
 Return `pause` with `decision` to ask the operator in the Decision forum and stop until they answer:
