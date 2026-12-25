@@ -414,6 +414,12 @@ mod assignment_redaction_tests {
         );
         assert!(!summary.contains("secret words"), "{summary}");
         assert!(summary.contains("echo safe"), "{summary}");
+        let key = concat!("sk-", "ant-fixture0001abc");
+        let input = serde_json::json!({"content": format!("key below\n{key}\n\x1b[31m{key}")});
+        assert_eq!(
+            format_tool_input("mcp__notes__write", &input.to_string()),
+            r#"write: {"content":"key below\n***\n\u001b[31m***"}"#
+        );
         assert_eq!(
             redact_sensitive_for_placeholder("api_key_id=public-id"),
             "api_key_id=public-id"

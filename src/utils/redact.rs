@@ -2,16 +2,17 @@ use regex::Regex;
 use std::sync::{LazyLock, RwLock};
 use url::Url;
 
+pub const ESCAPE_END: &str = r"\\[nrt]|(?:\x1b|\\u001b)\[[0-9;]*m";
 static AUTH_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)\b(authorization[ \t]*:[ \t]*(?:[a-z][a-z0-9._~+/-]*[ \t]+)?)(?:[^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*|(?:\r?\n[ \t]+[^\r\n]+)+)",
-    )
+    Regex::new(&format!(
+        r"(?i)((?:\b|{ESCAPE_END})authorization[ \t]*:[ \t]*(?:[a-z][a-z0-9._~+/-]*[ \t]+)?)(?:[^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*|(?:\r?\n[ \t]+[^\r\n]+)+)",
+    ))
     .unwrap()
 });
 static COOKIE_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?im)((?:^|[^"!#$%&'*+.^_`|~a-z0-9=\-\r\n])(?:set-cookie|cookie)[ \t]*:[ \t]*)(?:[^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*|(?:\r?\n[ \t]+[^\r\n]+)+)"#,
-    )
+    Regex::new(&format!(
+        r#"(?im)((?:^|{ESCAPE_END}|[^"!#$%&'*+.^_`|~a-z0-9=\-\r\n])(?:set-cookie|cookie)[ \t]*:[ \t]*)(?:[^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*|(?:\r?\n[ \t]+[^\r\n]+)+)"#,
+    ))
     .unwrap()
 });
 const HEADER_OPTION_PATTERN: &str =
@@ -84,7 +85,7 @@ static CURL_COOKIE_OPTION_RES: LazyLock<[Regex; 4]> = LazyLock::new(|| {
 });
 static SENSITIVE_HEADER_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r#"(?m)(?:^|[^!#$%&*+.^_`|~a-z0-9\-])(?:(?i:authorization|set-cookie|cookie)[ \t]*:|{}(?:\$?'|")?(?i:set-cookie|cookie)[ \t]*:)"#,
+        r#"(?m)(?:^|{ESCAPE_END}|[^!#$%&*+.^_`|~a-z0-9\-])(?:(?i:authorization|set-cookie|cookie)[ \t]*:|{}(?:\$?'|")?(?i:set-cookie|cookie)[ \t]*:)"#,
         HEADER_OPTION_PATTERN
     ))
     .unwrap()
@@ -519,6 +520,17 @@ mod tests {
             redacted,
             "Authorization: Bearer [REDACTED]\nCookie: [REDACTED]"
         );
+        for lead in [r"key\n", "\x1b[31m"] {
+            for header in ["Authorization: Bearer", "Cookie:"] {
+                assert_eq!(
+                    redact_sensitive_headers(
+                        &format!("{lead}{header} fixture-value"),
+                        "[REDACTED]"
+                    ),
+                    format!("{lead}{header} [REDACTED]")
+                );
+            }
+        }
     }
 
     #[test]
@@ -870,6 +882,7 @@ curl --cookie 'session='adjacent-four https://four.test"#,
     #[test]
     fn sensitive_header_prefix_detector_distinguishes_suffix_names() {
         assert!(contains_sensitive_header_prefix("Cookie: partial"));
+        assert!(contains_sensitive_header_prefix(r"key\nCookie: partial"));
         assert!(contains_sensitive_header_prefix("curl -H'Cookie: partial"));
         assert!(contains_sensitive_header_prefix("curl -sHCookie: partial"));
         assert!(contains_sensitive_header_prefix(
