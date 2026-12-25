@@ -239,9 +239,6 @@ impl RunFold {
                 return Err("native completion range read short".into());
             }
             self.digest.update(line.as_bytes());
-            if !line.ends_with('\n') {
-                line.push('\n');
-            }
             if self.codex && input.limit() == 0 {
                 self.codex_time = serde_json::from_str(&line)
                     .ok()
@@ -250,7 +247,7 @@ impl RunFold {
             }
             self.record_ids.extend(typed_record_id(&line));
             let seen = self.tools.transcript_events.len();
-            process_watcher_lines(&mut line, &mut self.state, &mut self.body, &mut self.tools);
+            process_watcher_lines(&line, &mut self.state, &mut self.body, &mut self.tools);
             safe_truncate(&mut self.body, MAX_PARTIAL_BYTES);
             for event in &mut self.tools.transcript_events[seen..] {
                 safe_truncate(&mut event.content, MAX_PARTIAL_BYTES - self.kept);
@@ -394,7 +391,7 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
             .map(|opened| (closed_at - opened).num_milliseconds()),
         turn_started_at_millis: None,
     };
-    persist_ticketless_run_pg(pool, entry, &uuid, closed_at)
+    persist_ticketless_run_pg(pool, entry, &uuid, closed_at, payload.usage)
         .await
         .map_err(|error| error.to_string())
 }
