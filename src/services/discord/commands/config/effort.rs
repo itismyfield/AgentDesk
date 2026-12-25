@@ -110,7 +110,7 @@ async fn host_refusal(
     provider: &ProviderKind,
     channel: serenity::ChannelId,
 ) -> Option<String> {
-    let hosted = matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
+    let hosted = provider.supports_tui_hosting();
     if !hosted || session_endpoint(shared, provider, channel).await.is_some() {
         return None;
     }

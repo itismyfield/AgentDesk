@@ -55,10 +55,14 @@ pub(in crate::services::discord) async fn session_choices(
 ) -> Option<Vec<(String, String)>> {
     let pool = shared.pg_pool.as_ref()?;
     #[cfg(unix)]
-    let (key, recorded) = if *provider == ProviderKind::Antigravity {
-        agy_recorded(shared, channel).await?
-    } else {
-        (resume_key(shared, channel, provider).await?, None)
+    use crate::domain::provider::SessionFile::*;
+    #[cfg(unix)]
+    let (key, recorded) = match provider.session_feature(|f| f.resume).ok()? {
+        Conversations if *provider == ProviderKind::Antigravity => {
+            agy_recorded(shared, channel).await?
+        }
+        Conversations => return None,
+        Projects | Rollouts => (resume_key(shared, channel, provider).await?, None),
     };
     #[cfg(not(unix))]
     let (key, recorded) = (
