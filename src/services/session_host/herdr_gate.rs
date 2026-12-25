@@ -219,13 +219,10 @@ impl ExecutionFence {
     fn acquire(self: &Arc<Self>, mutation: Mutation) -> PermitResult {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Mutation::Cancel(wait) = mutation {
-            let released = self
-                .released
-                .wait_timeout_while(state, wait, |s| s.0 == Some(Mutation::Input) && !s.1);
-            match released.unwrap_or_else(PoisonError::into_inner) {
-                (ready, timeout) if !timeout.timed_out() => state = ready,
-                _ => return Err(HerdrGateRefusal::MutationBusy),
-            }
+            let input_active =
+                |s: &mut (Option<Mutation>, bool)| s.0 == Some(Mutation::Input) && !s.1;
+            let released = self.released.wait_timeout_while(state, wait, input_active);
+            state = released.unwrap_or_else(PoisonError::into_inner).0;
         }
         if state.0.is_some() {
             return Err(HerdrGateRefusal::MutationBusy);
