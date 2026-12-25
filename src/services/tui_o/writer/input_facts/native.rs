@@ -18,7 +18,7 @@ mod enqueued;
 #[cfg(unix)]
 mod receipt;
 #[cfg(unix)]
-pub(crate) mod receipt_note;
+pub mod receipt_note;
 #[cfg(unix)]
 pub mod terminal;
 #[cfg(unix)]
