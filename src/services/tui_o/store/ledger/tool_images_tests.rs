@@ -1,131 +1,9 @@
-//! Tool-image ledger entries, open obligations and the late-confirmation judgment.
-
-use std::path::PathBuf;
-
-use chrono::Utc;
-
-use super::tool_images::{ImageEntry, ImageObligation};
-use super::{LedgerEntry, LedgerState};
-use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKey, UnitKind};
-
-/// Discord snowflake for `ms` milliseconds after the Discord epoch.
-fn snowflake(ms: u64) -> u64 {
-    ms << 22
-}
-
-fn source() -> SourceId {
-    SourceId {
-        session_id: "session".into(),
-        path: PathBuf::from("/tmp/i8397-s2a.jsonl"),
-        dev: 1,
-        ino: 2,
-    }
-}
-
-fn unit(native_key: &str, kind: UnitKind) -> UnitKey {
-    UnitKey {
-        channel_id: 7,
-        provider: ShadowProvider::Claude,
-        native_key: native_key.into(),
-        kind,
-    }
-}
-
-fn image(turn: &str, sha256: &str) -> UnitKey {
-    unit(&format!("img:{turn}:{sha256}"), UnitKind::ToolImage)
-}
-
-fn image_entry(entry: ImageEntry) -> LedgerEntry {
-    LedgerEntry::ToolImage {
-        entry: Box::new(entry),
-    }
-}
-
-fn obligation(unit_key: &UnitKey, turn: &str, call_id: &str, display_name: &str) -> LedgerEntry {
-    image_entry(ImageEntry::ImageObligation(Box::new(ImageObligation {
-        unit_key: unit_key.clone(),
-        turn: turn.into(),
-        call_id: call_id.into(),
-        image_index: 0,
-        source: source(),
-        record_start: 10,
-        record_end: 20,
-        sha256: Some("ab".into()),
-        media_type: Some("image/png".into()),
-        size: Some(4),
-        display_name: display_name.into(),
-        marker: "marker".into(),
-    })))
-}
-
-fn opened(turn: &str, opener_offset: u64) -> LedgerEntry {
-    image_entry(ImageEntry::ImageTurnOpened {
-        source: source(),
-        opener_offset,
-        turn: turn.into(),
-    })
-}
-
-fn closed(turn: &str, end_offset: u64) -> LedgerEntry {
-    image_entry(ImageEntry::ImageTurnClosed {
-        source: source(),
-        turn: turn.into(),
-        end_offset,
-    })
-}
-
-fn apply(state: &mut LedgerState, entry: LedgerEntry) {
-    state.apply(Utc::now(), entry);
-}
-
-/// Prepares the next serial for `unit_key` against the current anchor; returns its serial.
-fn prepare(state: &mut LedgerState, unit_key: &UnitKey) -> u64 {
-    let serial = state.next_serial();
-    let entry = LedgerEntry::Prepared {
-        tool_card_members: Vec::new(),
-        reply_to: None,
-        serial,
-        unit_key: unit_key.clone(),
-        piece_index: 0,
-        payload: format!("payload {serial}"),
-        anchor_id: state.anchor(),
-        epoch: 1,
-        nonce: None,
-        local_retry: None,
-        notice_origin: None,
-    };
-    apply(state, entry);
-    serial
-}
-
-fn unresolved(state: &mut LedgerState, serial: u64) {
-    let reason = "history unreadable".into();
-    apply(state, LedgerEntry::Unresolved { serial, reason });
-}
-
-fn posted(state: &mut LedgerState, serial: u64, msg_id: u64) {
-    let confirmation = None;
-    apply(
-        state,
-        LedgerEntry::Posted {
-            tool_card_members: Vec::new(),
-            serial,
-            msg_id,
-            confirmation,
-            settled_coord: None,
-        },
-    );
-}
-
-const BASE_MS: u64 = 1_000_000;
-
 #[test]
 fn r6_rows_replay_without_violation_or_block() {
     use std::io::Write;
 
     use serde_json::{Value, json};
 
-    // Pin the on-disk rows so a serde change cannot silently update the fixture.
     let key = |native_key: &str, kind: &str| {
         json!({
             "channel_id": 7, "provider": "claude", "native_key": native_key, "kind": kind,
@@ -145,7 +23,31 @@ fn r6_rows_replay_without_violation_or_block() {
     };
     let first = key("image:ab", "tool_image");
     let second = key("image:cd", "tool_image");
+    let source = json!({"session_id": "s", "path": "/tmp/s.jsonl", "dev": 1, "ino": 2});
+    let owed = key("img:u1:ef", "tool_image");
+    let retired = |entry: Value| json!({"type": "tool_image", "entry": entry});
     let rows = [
+        retired(json!({
+            "kind": "image_turn_opened", "source": source, "opener_offset": 100, "turn": "u1",
+        })),
+        retired(json!({
+            "kind": "image_turn_opened", "source": source, "opener_offset": 50, "turn": "u0",
+        })),
+        retired(json!({
+            "kind": "image_obligation", "unit_key": owed, "turn": "u1", "call_id": "c1",
+            "image_index": 0, "source": source, "record_start": 10, "record_end": 20,
+            "sha256": "ef", "media_type": "image/png", "size": 4, "display_name": "a.png",
+            "marker": "marker",
+        })),
+        retired(json!({
+            "kind": "image_call", "source": source, "call_id": "c1", "turn": "u1",
+        })),
+        retired(json!({
+            "kind": "image_turn_closed", "source": source, "turn": "u1", "end_offset": 300,
+        })),
+        retired(json!({
+            "kind": "image_omitted", "unit_key": owed, "reason": "not_confirmed",
+        })),
         attempted(&first),
         prepared(0, &first, "first image", 100),
         json!({
@@ -191,135 +93,4 @@ fn r6_rows_replay_without_violation_or_block() {
         ledger.piece(1).unwrap().outcome,
         Some(super::PieceOutcome::Unresolved(_))
     ));
-}
-
-#[test]
-fn retry_count_ignores_not_sent() {
-    let mut state = LedgerState::starting_at(snowflake(BASE_MS));
-    let key = image("u1", "ab");
-    apply(&mut state, obligation(&key, "u1", "call-1", "a.png"));
-    for _ in 0..2 {
-        let serial = prepare(&mut state, &key);
-        apply(
-            &mut state,
-            LedgerEntry::NotSent {
-                serial,
-                retry_at: None,
-            },
-        );
-    }
-    let serial = prepare(&mut state, &key);
-    apply(&mut state, LedgerEntry::NotFound { serial });
-    assert_eq!(state.violation(), None);
-    apply(&mut state, omit(&key, "not_confirmed"));
-    assert!(state.violation().is_some());
-}
-
-#[test]
-fn replayed_closed_is_idempotent_and_a_moved_end_is_a_violation() {
-    let mut state = LedgerState::default();
-    apply(&mut state, opened("u1", 100));
-    apply(&mut state, closed("u1", 300));
-    apply(&mut state, closed("u1", 300));
-    assert_eq!(state.violation(), None);
-    apply(&mut state, closed("u1", 400));
-    assert!(state.violation().is_some());
-}
-
-#[test]
-fn a_turn_opening_inside_an_open_span_is_a_violation() {
-    let mut state = LedgerState::default();
-    apply(&mut state, opened("u1", 100));
-    apply(&mut state, opened("u2", 200));
-    assert!(state.violation().is_some());
-}
-
-fn obligation_at(unit_key: &UnitKey, call_id: &str, record_start: u64) -> LedgerEntry {
-    image_entry(ImageEntry::ImageObligation(Box::new(ImageObligation {
-        unit_key: unit_key.clone(),
-        turn: "u1".into(),
-        call_id: call_id.into(),
-        image_index: 0,
-        source: source(),
-        record_start,
-        record_end: record_start + 10,
-        sha256: Some(unit_key.native_key.clone()),
-        media_type: Some("image/png".into()),
-        size: Some(4),
-        display_name: "a.png".into(),
-        marker: "marker".into(),
-    })))
-}
-
-fn omit(unit_key: &UnitKey, reason: &str) -> LedgerEntry {
-    let (unit_key, reason) = (unit_key.clone(), reason.to_owned());
-    image_entry(ImageEntry::ImageOmitted { unit_key, reason })
-}
-
-fn call(call_id: &str, turn: &str) -> LedgerEntry {
-    let (source, call_id, turn) = (source(), call_id.to_owned(), turn.to_owned());
-    image_entry(ImageEntry::ImageCall {
-        source,
-        call_id,
-        turn,
-    })
-}
-
-#[test]
-fn call_attribution_is_durable_and_one_turn_per_call() {
-    let mut state = LedgerState::default();
-    apply(&mut state, call("c1", "u1"));
-    apply(&mut state, call("c1", "u1"));
-    assert_eq!(state.violation(), None);
-    apply(&mut state, call("c1", "u2"));
-    assert!(state.violation().is_some());
-}
-
-/// A ledger owing `key`, with the attempts `attempt` adds before the omission.
-fn omission_after(attempt: impl FnOnce(&mut LedgerState, &UnitKey), reason: &str) -> LedgerState {
-    let mut state = LedgerState::starting_at(snowflake(BASE_MS));
-    let key = image("u1", "ab");
-    apply(&mut state, obligation(&key, "u1", "call-1", "a.png"));
-    attempt(&mut state, &key);
-    apply(&mut state, omit(&key, reason));
-    state
-}
-
-#[test]
-fn omission_while_prepared_or_unresolved_is_rejected() {
-    let open = omission_after(
-        |state, key| {
-            prepare(state, key);
-        },
-        "not_confirmed",
-    );
-    assert!(open.violation().is_some());
-    let unresolved_attempt = omission_after(
-        |state, key| {
-            let serial = prepare(state, key);
-            unresolved(state, serial);
-        },
-        "not_confirmed",
-    );
-    assert!(unresolved_attempt.violation().is_some());
-}
-
-#[test]
-fn omission_after_rejected_upload_follows_the_status() {
-    let rejected = |status: u16| {
-        move |state: &mut LedgerState, key: &UnitKey| {
-            let serial = prepare(state, key);
-            apply(state, LedgerEntry::Rejected { serial, status });
-        }
-    };
-    // 400 and 413 refuse the upload itself: it ends as an omission with its notice.
-    for status in [400, 413] {
-        let state = omission_after(rejected(status), "unsupported_type");
-        assert_eq!(state.violation(), None, "{status}");
-    }
-    // 403 and 404 refuse the channel: the existing Rejected path owns them.
-    for status in [403, 404] {
-        let state = omission_after(rejected(status), "unsupported_type");
-        assert!(state.violation().is_some(), "{status}");
-    }
 }

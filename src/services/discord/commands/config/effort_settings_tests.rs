@@ -186,7 +186,7 @@ fn codex_channel_yaml_effort_reaches_launch_without_a_saved_level() {
         runtime().block_on(async {
             let provider = ProviderKind::Codex;
             let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
-            let binding = resolve_role_binding(channel, None);
+            let binding = direct_role_binding(channel, None);
             let launch = turn_launch_settings(shared, channel, binding.as_ref()).await;
             let model = launch.model_for_turn(&provider);
             codex_channel(channel, ASTRA, "ultra");
@@ -258,7 +258,7 @@ fn e2e_codex_launch_uses_yaml_instead_of_persisted_model_and_effort() {
                 Some("ultra")
             );
 
-            let binding = resolve_role_binding(channel, None).unwrap();
+            let binding = direct_role_binding(channel, None).unwrap();
             let launch = || async {
                 turn_launch_settings(shared, channel, Some(&binding))
                     .await
@@ -701,7 +701,7 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
         codex_channel(parent, LUNA, "low");
         runtime().block_on(async {
             let provider = ProviderKind::Codex;
-            let binding = resolve_role_binding(parent, None);
+            let binding = direct_role_binding(parent, None);
             let launched = || async {
                 let turn = turn_launch_settings(shared, thread, binding.as_ref()).await;
                 let turn = turn.model_and_effort(&provider).await;

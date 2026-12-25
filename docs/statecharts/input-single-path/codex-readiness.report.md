@@ -1,4 +1,5 @@
 # Codex readiness, busy, end and /stop judgment (#8082 design d3, slice A)
+<!-- doc-path-refs: removed src/services/claude_tui/hook_registry.rs hook_registry.rs claude_tui/hook_registry.rs -->
 
 Model: [`CodexReadiness.tla`](CodexReadiness.tla), view [`codex-readiness.view.mjs`](codex-readiness.view.mjs).
 Written against production code `082c77aa4e06b81c76b614f55b8fed73ce01923f`. Design: [`docs/codex-readiness-rollout.design.md`](../../codex-readiness-rollout.design.md).

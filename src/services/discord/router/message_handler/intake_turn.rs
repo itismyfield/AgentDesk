@@ -453,7 +453,12 @@ pub(super) async fn handle_text_message(
                 .sessions
                 .get(&channel_id)
                 .and_then(|session| session.channel_name.as_deref());
-            settings::resolve_dispatch_profile(channel_id, channel_name).unwrap_or(DispatchProfile::Full)
+            settings::resolve_dispatch_profile(&settings::SettingsChannel::under(
+                channel_id,
+                channel_name,
+                final_thread_parent.as_ref(),
+            ))
+            .unwrap_or(DispatchProfile::Full)
         };
 
         let fast_mode_channel_id =
