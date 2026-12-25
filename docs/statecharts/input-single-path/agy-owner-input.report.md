@@ -27,7 +27,7 @@ An agy turn is an ACP child kept in the delivery journal. The owner's front is s
 | `Send` (turn running) | `owner_input/acp_input.rs` `settle_running`, `SteeringOffer::Joined` |
 | `PreferJoiner` | `input_owner/drive.rs` `grant`, `queued_head/v2.rs` `Owner::prefer`, `origin.rs` `joins_acp_turn` |
 | `Send`, delivery unknown | `SteeringOffer::Unconfirmed`: `retain_claimed_unconfirmed` keeps the original out of the queue and owes one notice; it is never sent again |
-| `Settle` | `queued_head/v2/control.rs` `hand_off_claimed` |
+| `Settle` | `queued_head/v2/control.rs` `hand_off_claimed`: the ticket and message id stay as delivered, so the same input asked again is a duplicate; the caller's origin moves to the steering row and then to the turn receipt |
 | `PrepareFails` | `intake_turn/replay_start.rs` `settle_owner_setup`, `queued_head/v2/retry_wait.rs` `enter_retry_wait_claimed`; a wake before the retry is due may try again without a charge; the sixth charged failure goes to `retain_host_retry_front` |
 | waiting for the previous turn | `OwnedEnd::NextTurn`, held without a retry record |
 | `EndTurn` | mailbox finish, then the owner wake |
@@ -43,7 +43,7 @@ An agy turn is an ACP child kept in the delivery journal. The owner's front is s
 | Worker outbox row | `ingress.rs` `IntakeSource::RoutedWorker` | same ticket; standby refusal is before this and unchanged |
 | HTTP `turn/start` | `headless_turn/admission.rs` `owner_start` | caller ticket, answers `accepted` |
 | Agent handoff | `health/turn_deliver` `deliver_with_ports` | same as HTTP |
-| iMessage | `health/turn_deliver/prepared.rs` `deliver_prepared` | identity from the message guid; the reply claim is restored by `acp_input.rs` `imessage_claim` |
+| iMessage | `health/turn_deliver/prepared.rs` `deliver_prepared` | identity from the message guid; the reply claim is restored by `acp_input.rs` `imessage_claim`; without a matching binding and writer, or when it owes its own reply, it waits for the running turn to end |
 | Decision | `queue_io/decision_drain.rs` | person input, joins a running turn |
 | Routine | `headless_turn/admission.rs` `owner_start` | waits for the running turn |
 | Restart greeting, effort continuation | `commands/effort_restart/intent.rs` | not offered for agy, unchanged |

@@ -1106,6 +1106,7 @@ mod tests {
                 &shared.token_hash,
                 key.id.get(),
                 "original".into(),
+                &[],
             )
             .await,
             crate::services::agy_acp::recorded_steering::SteeringOffer::Joined

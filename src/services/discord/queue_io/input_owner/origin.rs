@@ -176,10 +176,15 @@ pub fn joins_acp_turn(
     use crate::domain::agent_handoff::InterruptPolicy;
     use crate::services::agy_acp::plan::independent_task;
     let metadata = kept.and_then(|context| context.get("metadata"));
-    !independent_task(
-        &crate::services::provider::ProviderKind::Antigravity,
-        &item.text,
-    ) && channel_input(InputOrigin::from_context(kept), kept)
+    let source = kept.and_then(|context| context["source"].as_str());
+    let owes_reply =
+        crate::services::imsg_reply::with_started_contract(None, source, metadata).is_some();
+    !owes_reply
+        && !independent_task(
+            &crate::services::provider::ProviderKind::Antigravity,
+            &item.text,
+        )
+        && channel_input(InputOrigin::from_context(kept), kept)
         && !InterruptPolicy::waits_for_turn(metadata)
         && !metadata.is_some_and(|fields| {
             fields["silent"] == true

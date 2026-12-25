@@ -149,6 +149,7 @@ impl Active {
         token: &str,
         message: u64,
         original: String,
+        origins: &[String],
     ) -> SteeringOffer {
         let open = self.open.lock().await;
         let gate = ownership::gate(self.dialect.id());
@@ -183,7 +184,8 @@ impl Active {
             _ => return SteeringOffer::Held,
         }
         let owner = (self.dialect.id(), token);
-        match join(pool, self.key, &self.header, owner, message, &original).await {
+        let input = (original.as_str(), origins);
+        match join(pool, self.key, &self.header, owner, message, input).await {
             Ok(Joined::AlreadyOwned) if streams => {
                 return self.judge(pool, message, std::time::Duration::ZERO).await;
             }

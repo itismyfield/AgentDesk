@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::retry_wait::RetryCause;
+use crate::services::agents::origin_metadata::metadata_receipt_origins;
 use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
 use crate::services::agy_acp::steering::owns_message;
 use crate::services::discord::queue_io::input_owner::origin::joins_acp_turn;
@@ -84,11 +85,19 @@ pub(super) async fn settle_running(
     }) else {
         return wait(None).await.map(Some);
     };
+    let imessage = InputOrigin::from_context(kept) == InputOrigin::Imessage;
+    match imessage_claim(shared, channel, &front.1).await {
+        Ok(claim) if claim.is_some() || !imessage => {}
+        _ => return wait(None).await.map(Some),
+    }
     let Some(body) = body(shared, channel, front, kept).await else {
         return wait(None).await.map(Some);
     };
     let claim = claim(mailbox, front).await?;
-    match seat.offer(pool, &shared.token_hash, message, body).await {
+    let origins: Vec<_> =
+        metadata_receipt_origins(kept.and_then(|context| context.get("metadata"))).collect();
+    let offer = seat.offer(pool, &shared.token_hash, message, body, &origins);
+    match offer.await {
         SteeringOffer::Joined => joined(shared, mailbox, channel, &claim).await,
         SteeringOffer::Queue | SteeringOffer::Held => wait(Some(claim.number())).await,
         SteeringOffer::Unconfirmed => unconfirmed(shared, mailbox, channel, &claim).await,

@@ -429,8 +429,10 @@ impl Owner {
         }
         let mut next = self.snapshot.clone();
         let taken = (1 + followers).min(next.items.len());
-        if let Some(outcome) = outcome {
-            next.owe_queued(0..taken, outcome, super::origin::now_ms());
+        let at = super::origin::now_ms();
+        match outcome {
+            Some(outcome) => next.owe_queued(0..taken, outcome, at),
+            None => source_admission::settle_handed_off(&mut next, taken, at),
         }
         if matches!(outcome, None | Some(TerminalOutcome::Completed)) {
             let members: Vec<_> = next.items[..taken].iter().map(sources::identity).collect();

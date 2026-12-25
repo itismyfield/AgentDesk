@@ -749,6 +749,24 @@ pub(super) fn settle_binds(snapshot: &mut SnapshotV2, key: &AttemptRef, now: u64
     }
 }
 
+pub(super) fn settle_handed_off(snapshot: &mut SnapshotV2, taken: usize, now: u64) {
+    for item in &mut snapshot.items[..taken] {
+        for mut bind in std::mem::take(&mut item.entry.binds) {
+            bind.at = BindAt::Settled {
+                attempt: "handed_off".into(),
+                source: None,
+                settled_at_ms: now,
+            };
+            snapshot.admission_binds.push(bind);
+        }
+        (snapshot.closed.0).push(ClosedEntry::Terminal(TerminalIdentity {
+            identity: sources::identity(item),
+            settled_at_ms: now,
+            native_attempt: None,
+        }));
+    }
+}
+
 /// Settled binds leave with the terminal identities, after the same window.
 pub(super) fn expire_binds(snapshot: &mut SnapshotV2, now: u64) {
     snapshot.admission_binds.retain(|b| match b.at {

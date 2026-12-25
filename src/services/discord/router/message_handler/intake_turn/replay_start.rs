@@ -243,13 +243,14 @@ pub(in crate::services::discord::router::message_handler) async fn settle_owner_
     let release = QueueReleaseWatch::observe(shared, &shared.provider, channel);
     crate::services::discord::mailbox_finish::release_unstarted_turn(shared, channel, cancel).await;
     match error {
-        SetupError::AlreadySettled(settled) => {
-            owner.settle(OwnedEnd::HandOff).await;
-            if settled == SettledInput::Cleared {
-                let send = crate::services::discord::http::send_channel_message;
-                if let Err(error) = send(http, channel, CLEARED_INPUT).await {
-                    tracing::warn!(channel_id = channel.get(), %error, "cleared input notice failed");
-                }
+        SetupError::AlreadySettled(SettledInput::Reported) => {
+            return owner.settle(OwnedEnd::HandOff).await;
+        }
+        SetupError::AlreadySettled(SettledInput::Cleared) => {
+            owner.settle(OwnedEnd::Cancelled).await;
+            let send = crate::services::discord::http::send_channel_message;
+            if let Err(error) = send(http, channel, CLEARED_INPUT).await {
+                tracing::warn!(channel_id = channel.get(), %error, "cleared input notice failed");
             }
             return;
         }
