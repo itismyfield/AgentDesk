@@ -17,7 +17,7 @@ import time
 
 from .files import InstanceError, _open_parent, safe_absolute, publish_runtime, instance_root, read_regular_text
 from . import discord_rest, identity
-from .lease import LEASE_ENV, LeaseBusy, acquire, acquire_bots, open_candidate
+from .lease import LEASE_ENV, LeaseBusy, acquire, acquire_bots, admit_memory, open_candidate
 from .manifest import API_PORTS, PG_PORTS, check_port, child_environment, read_json, resource_spec, validate, worktree_identity
 from .profile import same_json
 
@@ -141,11 +141,12 @@ def terminate_owned_pid(root, pid, grace, signals=(signal.SIGTERM, signal.SIGKIL
 
 def _acquire_instance(manifest, grace):
     root = Path(manifest['root'])
+    seat = root, manifest['instance_id'], manifest['profile']['channels']
     try:
-        return acquire(root, manifest['instance_id'])
+        return acquire(*seat)
     except LeaseBusy as busy:
         try:
-            candidate = open_candidate(root, manifest['instance_id'])
+            candidate = open_candidate(*seat)
             try:
                 previous = json.loads(os.pread(candidate.fd, 4097, 0))
             finally:
@@ -162,7 +163,7 @@ def _acquire_instance(manifest, grace):
             raise
         except (InstanceError, KeyError, TypeError, ValueError, OSError):
             raise busy from None
-        return acquire(root, manifest['instance_id'])
+        return acquire(*seat)
 
 
 class _PrefixedControl:
@@ -268,10 +269,15 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
         observed = identity.probe(root, admission, started+wall_timeout,
                                   declared_roles=manifest["profile"]["bots"]) if admission is not None else None
         environment = child_environment(manifest, ambient)
-        authority = acquire(root, instance_id) if measurement is not None else _acquire_instance(manifest, stop_grace)
+        channels = manifest["profile"]["channels"]
+        authority = (acquire(root, instance_id, channels) if measurement is not None
+                     else _acquire_instance(manifest, stop_grace))
         with authority as owner, ExitStack() as held:
-            bots = (held.enter_context(acquire_bots(root.parent, manifest["profile"]["bots"], ambient))
+            admit_memory(owner)
+            bots = (held.enter_context(acquire_bots(root.parent, manifest["profile"]["bots"], channels, ambient))
                     if measurement is None else None)
+            if bots is not None:
+                spawn = bots.staggered(spawn, started + wall_timeout)
             check_port(manifest["api"]["port"], API_PORTS)
             check_port(manifest["postgres"]["port"], PG_PORTS)
             owner.verify()
