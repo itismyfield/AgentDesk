@@ -143,10 +143,10 @@ fn sync_memento_hook(config: &Config, home: &Path) -> Result<(), String> {
     let entries = hooks
         .as_object_mut()
         .ok_or("Antigravity hooks must be an object")?;
-    if resolved_mcp_servers(config)
+    let guarded = resolved_mcp_servers(config)
         .get(MEMENTO_SERVER_NAME)
-        .is_some_and(|server| server.bearer_token_env_var.is_some())
-    {
+        .is_some_and(|server| server.bearer_token_env_var.is_some());
+    if cfg!(unix) && guarded {
         let exe = std::env::current_exe().map_err(|_| "AgentDesk executable is unavailable")?;
         entries.insert(
             MEMENTO_HOOK.into(),

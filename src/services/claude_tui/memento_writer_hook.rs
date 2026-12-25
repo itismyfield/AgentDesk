@@ -62,7 +62,6 @@ pub(super) fn observe(
     )
 }
 
-#[cfg(unix)]
 pub(crate) fn observe_agy_result(session: &str, update: &Value) {
     let completed = update["status"] == "completed";
     let payload = json!({

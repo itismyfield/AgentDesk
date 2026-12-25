@@ -208,14 +208,17 @@ fn antigravity_keeps_configured_bearer_over_claude_headers_helper() {
         let user_hooks = json!({"user":{"Stop":[{"command":"true"}]}});
         write(&hooks_path, &user_hooks.to_string());
         sync(&runtime).unwrap();
-        let mut hooks = read(&hooks_path);
-        let gate = hooks["agentdesk-memento"]["PreToolUse"][0].take();
-        assert_eq!(gate["matcher"], "call_mcp_tool");
-        let command = gate["hooks"][0]["command"].as_str().unwrap();
-        assert!(
-            command.contains("--provider antigravity --event PreToolUse"),
-            "{command}"
-        );
+        let hooks = read(&hooks_path);
+        #[cfg(unix)]
+        {
+            let gate = &hooks["agentdesk-memento"]["PreToolUse"][0];
+            assert_eq!(gate["matcher"], "call_mcp_tool");
+            let command = gate["hooks"][0]["command"].as_str().unwrap();
+            assert!(
+                command.contains("--provider antigravity --event PreToolUse"),
+                "{command}"
+            );
+        }
         assert_eq!(hooks["user"], user_hooks["user"]);
         let entry = &read(&config_path(home))["mcpServers"]["memento"];
         #[cfg(unix)]
