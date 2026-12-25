@@ -60,7 +60,7 @@ pub(in crate::services::discord::router) use attachment::{
 pub(in crate::services::discord) use boot_custody::{watch_notice_sources, writer_boot_held};
 use notice::notify_blocked_intake;
 #[cfg(unix)]
-pub(in crate::services::discord) use queued::fail_writer_front;
+pub(in crate::services::discord) use queued::fail_unstartable_front;
 pub(in crate::services::discord::router) use queued::hand_back_race_lost;
 pub(crate) use queued::{
     QueuedAdmissionDisposition, admit_queued_intake, finish_admitted_queued_intake,
