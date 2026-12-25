@@ -685,3 +685,175 @@ fn setting_wait_keeps_input_through_transition_and_restart_pg() {
             db.drop().await;
         });
 }
+
+struct AcpOwner {
+    shared: Arc<SharedData>,
+    mailbox: super::ChannelMailboxHandle,
+    db: crate::db::test_postgres_db::TestPostgresDb,
+    pool: sqlx::PgPool,
+    _rest: test_rest::Guard,
+}
+
+impl AcpOwner {
+    async fn finish(self) {
+        self.pool.close().await;
+        self.db.drop().await;
+    }
+}
+
+async fn admit_acp(mailbox: &super::ChannelMailboxHandle, message: u64) {
+    use crate::services::discord::queue_io::input_owner::admission::{
+        Admission, AdmissionTicket, admit,
+    };
+    let item = serde_json::from_value(json!({
+        "author_id":7,"message_id":message,"channel_id":CHANNEL,
+        "source_message_ids":[message],"queued_generation":977,"text":format!("input {message}")
+    }))
+    .unwrap();
+    let admitted = admit(mailbox, &item, AdmissionTicket::new()).await;
+    assert!(matches!(admitted, Admission::Accepted(_)));
+}
+
+async fn acp_owner(message: u64) -> AcpOwner {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (_, _rest) = rest().await;
+    let mut shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let data = Arc::get_mut(&mut shared).unwrap();
+    data.provider = ProviderKind::Antigravity;
+    data.http.cached_bot_token.set("acp-owner".into()).unwrap();
+    let channel = ChannelId::new(CHANNEL);
+    let context = crate::services::discord::queue_dispatch::persistence_context(
+        &shared,
+        &shared.provider,
+        channel,
+    );
+    let (path, namespace) =
+        crate::services::turn_orchestrator::v2_queue(&context, channel).unwrap();
+    let mailbox = shared.mailbox(channel);
+    mailbox.v2_ensure(path, namespace).await.unwrap();
+    admit_acp(&mailbox, message).await;
+    AcpOwner {
+        shared,
+        mailbox,
+        db,
+        pool,
+        _rest,
+    }
+}
+
+fn acp_test(test: impl std::future::Future<Output = ()>) {
+    let hosts = || {
+        crate::config::session_hosts::force_at_for_test(
+            Some("test-node"),
+            &[(CHANNEL, "test-node")],
+            "/adk/herdr.sock",
+            Some("herdr.default"),
+        )
+    };
+    let _hosts = hosts();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(move || std::mem::forget(hosts()))
+        .build()
+        .unwrap()
+        .block_on(test);
+}
+
+async fn answer_front(
+    shared: &Arc<SharedData>,
+    front: crate::services::discord::queue_io::input_owner::drive::Front,
+) -> (u64, String) {
+    use super::super::{install_root_recovery_launch, start_idle};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    let channel = ChannelId::new(CHANNEL);
+    let (sent, answered) = tokio::sync::oneshot::channel();
+    let _launch = install_root_recovery_launch(
+        channel,
+        Box::new(move |owner, text| {
+            let input = (owner.front().1.message_id, text.to_owned());
+            tokio::spawn(async move {
+                owner.complete_locally().await;
+                sent.send(input).unwrap();
+            });
+            Ok(())
+        }),
+    );
+    let _ = await_within(start_idle(shared.clone(), channel, front), WAIT_CAP).await;
+    await_within(answered, WAIT_CAP).await.unwrap()
+}
+
+#[test]
+fn unread_imessage_binding_leaves_the_front_for_the_next_recheck_pg() {
+    use super::super::start_idle;
+    use crate::services::discord::queue_io::input_owner::drive::grant_stalled_for_tests;
+    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    const INPUT: u64 = SYNTHETIC_KEY_BASE + 42_401;
+    let _env = env();
+    acp_test(async {
+        let fixture = acp_owner(INPUT).await;
+        let channel = ChannelId::new(CHANNEL);
+        let rename = async |from: &str, to: &str| {
+            let table = format!("ALTER TABLE {from} RENAME TO {to}");
+            sqlx::raw_sql(sqlx::AssertSqlSafe(table))
+                .execute(&fixture.pool)
+                .await
+                .unwrap();
+        };
+        rename("imsg_reply_obligations", "imsg_reply_unread").await;
+        let front = grant_front(&fixture.shared).await;
+        let start = start_idle(fixture.shared.clone(), channel, front);
+        let refused = await_within(start, WAIT_CAP).await.unwrap_err();
+        assert!(String::from(refused).contains("origin lookup failed"));
+        rename("imsg_reply_unread", "imsg_reply_obligations").await;
+
+        let front = grant_stalled_for_tests(fixture.mailbox.clone(), CHANNEL)
+            .await
+            .expect("the recheck gets the same input back");
+        let answered = answer_front(&fixture.shared, front).await;
+        assert_eq!(answered, (INPUT, format!("input {INPUT}")));
+        assert!(items(&fixture.shared).await.is_empty());
+        fixture.finish().await;
+    });
+}
+
+#[test]
+fn inputs_that_did_not_join_an_acp_turn_are_answered_once_in_order_after_it_pg() {
+    use crate::services::discord::queue_io::input_owner::drive::grant_stalled_for_tests;
+    use crate::services::discord::{mailbox_finish, mailbox_try_start_turn};
+    const INPUTS: [u64; 3] = [
+        100_000_000_042_501,
+        100_000_000_042_502,
+        100_000_000_042_503,
+    ];
+    let _env = env();
+    acp_test(async {
+        let fixture = acp_owner(INPUTS[0]).await;
+        let (shared, mailbox) = (&fixture.shared, &fixture.mailbox);
+        let channel = ChannelId::new(CHANNEL);
+        let cancel = Arc::new(crate::services::provider::CancelToken::new());
+        let running = MessageId::new(100_000_000_042_500);
+        assert!(mailbox_try_start_turn(shared, channel, cancel, UserId::new(7), running).await);
+        for later in &INPUTS[1..] {
+            admit_acp(mailbox, *later).await;
+        }
+        let granted = grant_stalled_for_tests(mailbox.clone(), CHANNEL).await;
+        assert!(granted.is_none());
+        assert_eq!(items(shared).await, INPUTS);
+
+        let ended = mailbox_finish::mailbox_finish_turn(shared, &shared.provider, channel).await;
+        assert!(ended.removed_token.is_some());
+        let mut answered = Vec::new();
+        while let Some(front) = grant_stalled_for_tests(mailbox.clone(), CHANNEL).await {
+            answered.push(answer_front(shared, front).await);
+        }
+        assert_eq!(
+            answered,
+            INPUTS.map(|input| (input, format!("input {input}")))
+        );
+        assert!(items(shared).await.is_empty());
+        fixture.finish().await;
+    });
+}
