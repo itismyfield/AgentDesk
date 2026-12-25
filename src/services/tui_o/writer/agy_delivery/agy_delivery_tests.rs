@@ -105,6 +105,7 @@ impl Fixture {
 
 #[derive(Default)]
 pub(crate) struct Wire {
+    attachments: Mutex<Vec<Vec<u8>>>,
     alarms: Option<crate::services::tui_o::alarm::AlarmRouter>,
     pub(super) messages: Arc<Mutex<Vec<Evidence>>>,
     calls: AtomicUsize,
@@ -172,6 +173,9 @@ impl Transport for Wire {
 
     async fn post(&self, channel: u64, piece: &Piece) -> Post {
         self.calls.fetch_add(1, Ordering::Relaxed);
+        if let Some((_, bytes)) = &piece.attachment {
+            self.attachments.lock().unwrap().push(bytes.clone());
+        }
         let outcome = self.next.lock().unwrap().take();
         if let Some(Post::NotSent(_)) = outcome {
             return outcome.unwrap();
@@ -603,6 +607,132 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
     assert_eq!(wire.calls.load(Ordering::Relaxed), 0);
     assert!(effects.calls.borrow().is_empty());
     assert_eq!(effects.wake_requests.get(), 0);
+}
+
+#[tokio::test]
+async fn agy_repeated_image_reads_post_once_across_delivery_restart() {
+    use crate::services::agy_acp::relay::normalization_tests::repeated_image_reads;
+    let _config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let gate = &fixture.gate;
+    let epoch = fixture.epoch();
+    let lease = fixture.lease;
+    let execution = Uuid::new_v4();
+    let wire = Wire::default();
+    let png = b"\x89PNG\r\n\x1a\noriginal";
+    let output = repeated_image_reads(png);
+    let mut live =
+        LiveReplay::reserve_recorded(root, gate, epoch, lease, (execution, &[], None), None)
+            .unwrap();
+    live.capture(root, &output, None).unwrap();
+    drop(live);
+    let reopen = || LiveReplay::open_recorded(root, gate, epoch, lease, execution, None).unwrap();
+    let mut live = reopen();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    drop(live);
+    let mut live = reopen();
+    live.capture(root, &output, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    let posted = contents(&wire);
+    assert_eq!(posted.len(), 3);
+    assert!(posted[0].contains('✓') && posted[2].contains('✓'));
+    assert!(posted[1].contains(".png"));
+    assert_eq!(*wire.attachments.lock().unwrap(), [png.to_vec()]);
+}
+
+#[tokio::test]
+async fn agy_image_finished_behind_hidden_cards_is_still_attached() {
+    use crate::services::agy_acp::relay::normalization_tests::repeated_image_reads;
+    use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
+    let _config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let turn = (Uuid::new_v4(), &[][..], None);
+    let epoch = fixture.epoch();
+    let mut live =
+        LiveReplay::reserve_recorded(root, &fixture.gate, epoch, fixture.lease, turn, None)
+            .unwrap();
+    ToolCardSwitch::Tool.set(root, 7, false, 456).unwrap();
+    let png = b"\x89PNG\r\n\x1a\nhidden";
+    let finished = repeated_image_reads(png);
+    let mut running = repeated_image_reads(png);
+    for tool in running.tools.values_mut() {
+        tool.images.clear();
+    }
+    let wire = Wire::default();
+    for output in [&running, &finished] {
+        live.capture(root, output, None).unwrap();
+        live.drain_all(&wire, &Delivery).await.unwrap();
+    }
+    assert_eq!(*wire.attachments.lock().unwrap(), [png.to_vec()]);
+    assert_eq!(contents(&wire).len(), 1);
+}
+
+#[tokio::test]
+async fn agy_unconfirmed_image_does_not_hold_the_rest_of_the_turn() {
+    use crate::services::agy_acp::relay::normalization_tests::repeated_image_reads;
+    use crate::services::tui_o::store::agy_delivery::Journal;
+    let _config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    let output = repeated_image_reads(b"\x89PNG\r\n\x1a\nunconfirmed");
+    for refused in [true, false] {
+        let fixture = Fixture::new();
+        let (root, gate, lease) = (fixture.root.path(), &fixture.gate, fixture.lease);
+        let epoch = fixture.epoch();
+        let turn = (Uuid::new_v4(), &[][..], None);
+        let wire = Wire::default();
+        let mut live = LiveReplay::reserve_recorded(root, gate, epoch, lease, turn, None).unwrap();
+        live.capture(root, &output, None).unwrap();
+        live.advance(0, &wire, &Delivery).await.unwrap();
+        if refused {
+            *wire.next.lock().unwrap() = Some(Post::NotSent("403".into()));
+        } else {
+            wire.lose_next();
+            live.advance(1, &wire, &Delivery).await.unwrap();
+            let image = contents(&wire).pop().unwrap();
+            wire.own(5000, &image);
+        }
+        drop(live);
+        let seal = Seal {
+            steered: Vec::new(),
+            key: lease.key,
+            last_seq: 51,
+            terminal: Terminal::Done {
+                conversation: lease.key.nonce,
+                body: "answer".into(),
+                sha256: hash("answer"),
+                split_version: 1,
+                posted: 0,
+            },
+        };
+        let plan = Plan::record(seal, None, Some(DONE_FOOTER.into()), None).unwrap();
+        Journal::live_recorded(root, lease, turn, None, false)
+            .unwrap()
+            .seal(plan.stamp())
+            .unwrap();
+        let effects = Effects::default();
+        effects.active.set(Some(lease));
+        effects.session.set(Some(lease));
+        let done = finish_recorded(root, gate, epoch, &plan, &wire, &Delivery, &effects);
+        assert!(done.await.unwrap(), "refused={refused}");
+        let posted = contents(&wire);
+        let [.., second, answer, _] = posted.as_slice() else {
+            panic!("{posted:?}");
+        };
+        assert!(second.contains('✓'));
+        assert_eq!(answer, "answer");
+        assert_eq!(wire.attachments.lock().unwrap().len(), 1);
+        assert_eq!(effects.releases.get(), 1);
+    }
 }
 
 #[tokio::test]
@@ -2178,6 +2308,7 @@ fn recorded_fixture_log(
         let mut update = |update, observed_ms| {
             append(
                 Record::Inbound {
+                    tool_images: Default::default(),
                     terminal_at: None,
                     raw: raw(json!({"jsonrpc":"2.0","method":"session/update",
                     "params":{"sessionId":conversation,"update":update}})),
@@ -2203,6 +2334,7 @@ fn recorded_fixture_log(
         );
         append(
             Record::Inbound {
+                tool_images: Default::default(),
                 terminal_at,
                 raw: raw(json!({"jsonrpc":"2.0","id":1,"result":result})),
             },

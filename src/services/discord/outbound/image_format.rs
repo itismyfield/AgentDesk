@@ -1,4 +1,24 @@
+use std::path::Path;
+
 pub use crate::domain::outbound::outbox::MAX_IMAGE_BYTES;
+
+pub fn is_user_upload(channel: u64, path: &Path) -> bool {
+    let channel = channel.to_string();
+    let stored = |path: &Path| {
+        let mut parts = path.iter().rev().map(|part| part.to_str().unwrap_or(""));
+        let mut next = || parts.next().unwrap_or("");
+        let (name, dir, store, runtime) = (next(), next(), next(), next());
+        runtime == "runtime"
+            && match store {
+                "discord_uploads" => dir == channel,
+                "portable_attachments" => name
+                    .split_once('-')
+                    .is_some_and(|(owner, _)| owner == channel),
+                _ => false,
+            }
+    };
+    stored(path) || path.canonicalize().is_ok_and(|path| stored(&path))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejected {

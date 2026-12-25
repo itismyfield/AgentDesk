@@ -3,6 +3,7 @@ use std::future::Future;
 use std::num::NonZeroU64;
 use std::path::Path;
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -23,8 +24,8 @@ use crate::services::agy_acp::relay::output::{
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
-    Attempt, Card, CardWrite, Journal, Receipt, Seal, Stage, State, Terminal, TranscriptSource,
-    TurnKey, TurnLease,
+    Attempt, Card, CardImage, CardWrite, Journal, Receipt, Seal, Stage, State, Terminal,
+    TranscriptSource, TurnKey, TurnLease,
 };
 use crate::services::tui_o::store::damage;
 use crate::services::tui_o::store::tool_card_switch::{self, ToolCardSwitch as Display};
@@ -333,7 +334,7 @@ impl<'a> LiveReplay<'a> {
         let mut added = Vec::new();
         for card in cards {
             let previous = self.slots();
-            self.queue(card.activity, card.show)?;
+            self.queue_card(card.activity, card.show, card.image)?;
             if card.thought
                 && let Some(new) = self.cards().get(previous)
                 && let Some(write) = &new.pending
@@ -413,10 +414,20 @@ impl<'a> LiveReplay<'a> {
         Ok(true)
     }
 
+    #[cfg(test)]
     pub(super) fn queue(
         &mut self,
         activity: RenderedActivity,
         show: bool,
+    ) -> Result<Progress, Error> {
+        self.queue_card(activity, show, None)
+    }
+
+    fn queue_card(
+        &mut self,
+        activity: RenderedActivity,
+        show: bool,
+        image: Option<CardImage>,
     ) -> Result<Progress, Error> {
         if self.journal.state().sealed() {
             return Err(damage("agy activity cannot change a sealed turn").into());
@@ -430,11 +441,24 @@ impl<'a> LiveReplay<'a> {
             .live
             .as_ref()
             .expect("open live journal");
+        if let Some(image) = &image
+            && live
+                .cards
+                .iter()
+                .any(|card| card.image.as_ref().is_some_and(|old| old.key == image.key))
+        {
+            return Ok(Progress::Complete);
+        }
         let card = live
             .cards
             .iter()
             .position(|card| card.ordinal == activity.ordinal && card.piece == activity.piece);
-        match publication(card.is_some(), live.hidden_through, activity.ordinal, show) {
+        match publication(
+            card.is_some() || image.is_some(),
+            live.hidden_through,
+            activity.ordinal,
+            show,
+        ) {
             Publication::Skip => return Ok(Progress::Complete),
             Publication::Hide => {
                 return self.commit(|state| {
@@ -477,6 +501,7 @@ impl<'a> LiveReplay<'a> {
             match card {
                 Some(index) => live.cards[index].pending = Some(write),
                 None => live.cards.push(Card {
+                    image,
                     ordinal: activity.ordinal,
                     piece: activity.piece,
                     body_offset: activity.body_offset,
@@ -853,7 +878,13 @@ impl<'a> LiveReplay<'a> {
         let Some(hold) = lease.try_acquire(channel, serial) else {
             return Ok(Progress::Held("agy delivery lease busy".into()));
         };
-        let next = self.piece(card, &pending.payload);
+        let mut next = self.piece(card, &pending.payload);
+        if let Some(image) = &card.image {
+            let bytes = STANDARD
+                .decode(&image.data)
+                .map_err(|_| damage("invalid recorded image"))?;
+            next.attachment = Some((image.filename.clone(), bytes));
+        }
         let previous = self.piece(card, &card.payload);
         let attempt = pending.attempt;
         let receipt = card.receipt.clone();
@@ -899,6 +930,9 @@ impl<'a> LiveReplay<'a> {
                         Post::Created(_) => {
                             return held(true, "receipt_already_used");
                         }
+                        Post::NotSent(reason) if next.attachment.is_some() => {
+                            return self.abandon_image(port, (index, serial), &reason);
+                        }
                         Post::NotSent(reason) => {
                             self.commit(|state| {
                                 activity_write(state, index).attempt = Attempt::Prepared
@@ -929,6 +963,13 @@ impl<'a> LiveReplay<'a> {
                             });
                         }
                         Ok(_) => return held(true, "receipt_already_used"),
+                        Err(Error::PostEvidence { ambiguous, reason })
+                            if next.attachment.is_some()
+                                && (ambiguous
+                                    || self.journal.state().reposted.contains(&serial)) =>
+                        {
+                            return self.abandon_image(port, (index, serial), reason);
+                        }
                         Err(Error::PostEvidence { ambiguous, reason }) => {
                             return held(ambiguous, reason);
                         }
@@ -943,6 +984,9 @@ impl<'a> LiveReplay<'a> {
         let result = self.commit(|state| {
             state.reposted.retain(|post| *post != serial);
             let card = activity_card(state, index);
+            if let Some(image) = &mut card.image {
+                image.data.clear();
+            }
             card.payload = pending.payload;
             card.receipt = Some(Receipt { message, bot });
             card.pending = card
@@ -959,6 +1003,26 @@ impl<'a> LiveReplay<'a> {
         }
         drop(hold);
         result
+    }
+
+    fn abandon_image(
+        &mut self,
+        port: &impl LiveTransport,
+        (index, serial): (usize, u64),
+        reason: &str,
+    ) -> Result<Progress, Error> {
+        let key = self.lease.key;
+        tracing::warn!(channel = key.destination.get(), serial, %reason, "agy tool image left unconfirmed");
+        let result = self.commit(|state| {
+            state.reposted.retain(|post| *post != serial);
+            let card = activity_card(state, index);
+            card.pending = None;
+            if let Some(image) = &mut card.image {
+                image.data.clear();
+            }
+        })?;
+        super::clear_post_alarm(port, key, Some(serial));
+        Ok(result)
     }
 
     fn discard_translation(&mut self, index: usize) -> Result<Progress, Error> {
@@ -1053,8 +1117,8 @@ enum Publication {
     Skip,
 }
 
-fn publication(existing: bool, hidden: Option<usize>, ordinal: usize, show: bool) -> Publication {
-    if existing {
+fn publication(pinned: bool, hidden: Option<usize>, ordinal: usize, show: bool) -> Publication {
+    if pinned {
         Publication::Show
     } else if hidden.is_some_and(|end| ordinal <= end) {
         Publication::Skip
@@ -1080,7 +1144,7 @@ impl CardChanges {
         let activity = &card.activity;
         let key = (activity.ordinal, activity.piece);
         match publication(
-            self.seen.contains_key(&key),
+            self.seen.contains_key(&key) || card.image.is_some(),
             self.hidden_through,
             activity.ordinal,
             card.show,
@@ -1110,6 +1174,7 @@ impl CardChanges {
 }
 
 pub(super) struct VisibleCard {
+    image: Option<CardImage>,
     pub activity: RenderedActivity,
     pub thought: bool,
     pub show: bool,
@@ -1141,19 +1206,59 @@ pub(super) fn visible_cards(
         tool_card_switch::effective(display.global_enabled(), &display.status(root, channel))
     };
     let (tools, thoughts) = (visible(Display::Tool), visible(Display::Thinking));
-    cards
-        .into_iter()
-        .map(|activity| {
-            let speech = activity.piece >= SPEECH_PIECE;
-            let thought =
-                !speech && matches!(&output.activity[activity.ordinal].1, Activity::Thought(_));
-            VisibleCard {
-                show: speech || if thought { thoughts } else { tools },
-                thought,
-                activity,
-            }
-        })
-        .collect()
+    use super::super::tool_images::{ImageBody, image_label};
+    let mut visible = Vec::new();
+    for activity in cards {
+        let RenderedActivity {
+            ordinal,
+            piece,
+            body_offset,
+            ..
+        } = activity;
+        let speech = piece >= SPEECH_PIECE;
+        let thought = !speech && matches!(&output.activity[ordinal].1, Activity::Thought(_));
+        visible.push(VisibleCard {
+            image: None,
+            show: speech || if thought { thoughts } else { tools },
+            thought,
+            activity,
+        });
+        if piece != 0 {
+            continue;
+        }
+        let Activity::Tool(id) = &output.activity[ordinal].1 else {
+            continue;
+        };
+        for (index, image) in output.tools[id].images.iter().enumerate() {
+            let ImageBody::Inline {
+                media_type,
+                sha256,
+                bytes,
+            } = &image.body
+            else {
+                continue;
+            };
+            let Some((filename, payload)) = image_label(media_type, sha256) else {
+                continue;
+            };
+            visible.push(VisibleCard {
+                show: true,
+                thought: false,
+                activity: RenderedActivity {
+                    ordinal,
+                    piece: index + 1,
+                    body_offset,
+                    payload,
+                },
+                image: Some(CardImage {
+                    key: sha256.clone(),
+                    filename,
+                    data: STANDARD.encode(bytes),
+                }),
+            });
+        }
+    }
+    visible
 }
 
 fn translation_edit(card: &Card) -> Option<CardWrite> {
