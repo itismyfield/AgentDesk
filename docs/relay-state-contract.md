@@ -210,11 +210,9 @@ the set comparison.
   nonce when the mailbox admits the turn.
 - Consumers: every release goes through one mailbox-actor step that compares
   `(user_msg_id, turn_nonce)` and the start cutoff before it takes the token.
-  Its entry points are
-  `sym:mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before`
-  and
+  Its entry point is
   `sym:mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion`,
-  which also compares the captured `Arc<CancelToken>` itself. A turn that never
+  which also compares the captured `Arc<CancelToken>` itself when given one. A turn that never
   started is given back through
   `sym:mailbox_finish::unwind_unstarted_turn`, which names its own token the same
   way.
