@@ -1968,6 +1968,7 @@ fn restart_keeps_claude_inputs_until_a_failed_settlement_recovers_pg() {
     failed_settlement_recovers(
         "restart_channel_tests::restart_keeps_claude_inputs_until_a_failed_settlement_recovers_pg",
         ProviderKind::Claude,
+        false,
     );
 }
 
@@ -1976,6 +1977,16 @@ fn restart_keeps_codex_inputs_until_a_failed_settlement_recovers_pg() {
     failed_settlement_recovers(
         "restart_channel_tests::restart_keeps_codex_inputs_until_a_failed_settlement_recovers_pg",
         ProviderKind::Codex,
+        false,
+    );
+}
+
+#[test]
+fn restart_keeps_unanswered_input_when_disconnect_also_fails_pg() {
+    failed_settlement_recovers(
+        "restart_channel_tests::restart_keeps_unanswered_input_when_disconnect_also_fails_pg",
+        ProviderKind::Codex,
+        true,
     );
 }
 
@@ -2053,7 +2064,7 @@ fn complete_launches(launched: Arc<Mutex<Vec<String>>>) {
     std::mem::forget(guard);
 }
 
-fn failed_settlement_recovers(test: &str, provider: ProviderKind) {
+fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fails: bool) {
     let Some((rig, runtime)) = rig_child(test) else {
         return;
     };
@@ -2063,15 +2074,15 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind) {
         let node = Node::bind_for(&rig, Some(herdr::HostedState::Bound), None, &provider).await;
         install_owner(&node).await;
         let _stored = steer_inputs(&node, &root, "earlier").await;
+        if disconnect_fails {
+            refuse_disconnect(&node).await;
+        }
         fail_the_queue_after_the_close(&node);
         let wakes = Wakes::observe(&node.shared);
         let response = invoke_command(&node, 900_812_830, "/restart").await;
-        assert!(
-            response
-                .last()
-                .is_some_and(|text| text.contains("답변 중 받은 글을 정리하고 있습니다")),
-            "{response:?}"
-        );
+        if disconnect_fails {
+            allow_disconnect(&node).await;
+        }
         wakes.after_reopen().await;
         queue_fault(&node.shared.mailbox(channel()), Fault::None).await;
         let (discord, server) = refusing_gateway(&node).await;
@@ -2097,6 +2108,12 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind) {
         active_supply::retry_channels(&node.shared).await;
         assert_eq!(*launched.lock().unwrap(), [GREETING, "later"]);
         told_once(&discord);
+        assert!(
+            response
+                .last()
+                .is_some_and(|text| text.contains("답변 중 받은 글을 정리하고 있습니다")),
+            "{response:?}"
+        );
         drop(wakes);
         server.abort();
         node.finish().await;
@@ -2137,10 +2154,34 @@ fn terminal_replays_unanswered_input_after_boot_without_discord_pg() {
     );
 }
 
+#[test]
+fn terminal_replays_unanswered_input_when_disconnect_also_fails_pg() {
+    recover_terminal(
+        "restart_channel_tests::terminal_replays_unanswered_input_when_disconnect_also_fails_pg",
+        Recovery::Disconnect,
+    );
+}
+
+#[derive(PartialEq)]
 enum Recovery {
     Periodic,
     Arrival,
     Boot,
+    Disconnect,
+}
+
+async fn refuse_disconnect(node: &Node) {
+    sqlx::query("ALTER TABLE sessions ADD CONSTRAINT refuse_disconnect CHECK (status <> 'disconnected') NOT VALID")
+        .execute(&node.pool)
+        .await
+        .unwrap();
+}
+
+async fn allow_disconnect(node: &Node) {
+    sqlx::query("ALTER TABLE sessions DROP CONSTRAINT refuse_disconnect")
+        .execute(&node.pool)
+        .await
+        .unwrap();
 }
 
 fn recover_terminal(test: &str, recovery: Recovery) {
@@ -2150,19 +2191,20 @@ fn recover_terminal(test: &str, recovery: Recovery) {
     runtime.block_on(async {
         let (mut node, _hosts) = terminal_node(&rig, &cores, None).await;
         let root = root.path().canonicalize().unwrap();
-        let answered = if matches!(recovery, Recovery::Boot) {
+        let answered = if matches!(recovery, Recovery::Boot | Recovery::Disconnect) {
             "later"
         } else {
             "earlier"
         };
         let stored = steer_inputs(&node, &root, answered).await;
+        if recovery == Recovery::Disconnect {
+            refuse_disconnect(&node).await;
+        }
         let told = switch_with_pending_inputs(&node).await;
-        assert!(
-            told.iter()
-                .any(|text| text.contains("답변 중 받은 글을 정리하고 있습니다")),
-            "{told:?}"
-        );
-        if matches!(recovery, Recovery::Boot) {
+        if recovery == Recovery::Disconnect {
+            allow_disconnect(&node).await;
+        }
+        if recovery == Recovery::Boot {
             use crate::services::discord::router::message_handler::owner_recover;
             use crate::services::session_host::terminal_switch::restore_choices;
             end_switch(CHANNEL, false);
@@ -2191,7 +2233,7 @@ fn recover_terminal(test: &str, recovery: Recovery) {
                 (node.shared.router_ports.owner_wake)(&node.shared, channel());
                 vec!["later", WAITING]
             }
-            Recovery::Boot => {
+            Recovery::Boot | Recovery::Disconnect => {
                 discord.allow_channel(CHANNEL);
                 active_supply::retry_channels(&node.shared).await;
                 vec!["earlier"]
@@ -2204,29 +2246,13 @@ fn recover_terminal(test: &str, recovery: Recovery) {
         active_supply::retry_channels(&node.shared).await;
         assert_eq!(*launched.lock().unwrap(), expected);
         told_once(&discord);
+        assert!(
+            told.iter()
+                .any(|text| text.contains("답변 중 받은 글을 정리하고 있습니다")),
+            "{told:?}"
+        );
         end_switch(CHANNEL, false);
         server.abort();
-        node.finish().await;
-    });
-}
-
-#[test]
-fn terminal_reports_disconnect_failure_even_when_input_return_fails_pg() {
-    let Some((rig, cores, runtime, root)) = terminal_child(
-        "restart_channel_tests::terminal_reports_disconnect_failure_even_when_input_return_fails_pg",
-        None,
-    ) else {
-        return;
-    };
-    runtime.block_on(async {
-        let (node, _hosts) = terminal_node(&rig, &cores, None).await;
-        let root = root.path().canonicalize().unwrap();
-        let _stored = steer_inputs(&node, &root, "earlier").await;
-        sqlx::query("ALTER TABLE sessions ADD CONSTRAINT refuse_disconnect CHECK (status <> 'disconnected') NOT VALID")
-            .execute(&node.pool).await.unwrap();
-        let told = switch_with_pending_inputs(&node).await;
-        assert!(told.iter().any(|text| text.contains("세션 정리를 마치지 못했습니다")), "{told:?}");
-        assert!(terminal_moves(&node.pool).await.unwrap().is_empty());
         node.finish().await;
     });
 }
