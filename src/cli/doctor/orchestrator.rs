@@ -529,7 +529,7 @@ fn highest_reason_fix_safety(reasons: &[health::ClassifiedReason]) -> FixSafety 
 mod herdr_policy;
 use herdr_policy::build_core_checks;
 
-fn core_engine_checks() -> Vec<Check> {
+fn core_engine_checks(_cfg: &config::Config) -> Vec<Check> {
     use crate::services::session_host::registry::{CoreEngineUsability, core_engine_usability};
     core_engine_usability()
         .into_iter()
@@ -554,7 +554,7 @@ fn core_engine_checks() -> Vec<Check> {
 fn build_all_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
     let mut checks = build_core_checks(cfg, snapshot);
     checks.extend(build_provider_checks(cfg, snapshot));
-    checks.extend(core_engine_checks());
+    checks.extend(core_engine_checks(cfg));
     checks.extend(optional_connector_checks::build_optional_connector_checks());
     checks
 }
@@ -840,9 +840,15 @@ mod profile_filter_tests {
         use std::os::unix::fs::PermissionsExt;
 
         let root = crate::config::TestRuntimeRootGuard::new();
-        let initial = super::core_engine_checks();
+        let config = crate::config::Config::default();
+        let initial = super::core_engine_checks(&config);
         assert_eq!(initial.len(), 2);
         assert!(initial.iter().all(|check| check.detail == "not installed"));
+        assert!(
+            initial
+                .iter()
+                .all(|check| check.status == super::CheckStatus::Pass)
+        );
         let _hc = root.set_value("HC_SOCKET", "/tmp/test-core.sock");
         let _rex = root.set_value("REX_SERVER", "ssh://fixture.invalid");
         let _secret = root.set_value("ENGINE_FIXTURE_TOKEN", "fixture-only-value");
@@ -865,7 +871,7 @@ mod profile_filter_tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
             use_core_binary_for_test(path.clone(), path);
         }
-        let checks = super::core_engine_checks();
+        let checks = super::core_engine_checks(&config);
         let hc = checks.iter().find(|check| check.id == "hc").unwrap();
         let rex = checks.iter().find(|check| check.id == "rex").unwrap();
         assert_eq!(hc.status, super::CheckStatus::Pass);
@@ -884,10 +890,67 @@ mod profile_filter_tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn doctor_asks_the_server_that_sessions_use() {
+        use crate::config::session_hosts::CoreConfig;
+        use crate::services::session_host::registry::use_core_binary_for_test;
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let _hc = root.set_value("HC_SOCKET", "/tmp/ambient-core.sock");
+        let _rex = root.set_value("REX_SERVER", "unix:///tmp/ambient-rex.sock");
+        let _state = root.set_value("XDG_STATE_HOME", "/tmp/engine-state");
+        for (name, server) in [
+            ("hc", "$HC_SOCKET $XDG_STATE_HOME $*"),
+            ("rex", "$REX_SERVER $*"),
+        ] {
+            let path = root.path().join(name);
+            let body = format!("#!/bin/sh\nprintf '%s' \"{server}\" >&2\nexit 1\n");
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            use_core_binary_for_test(path.clone(), path);
+        }
+        let unconfigured = crate::config::Config::default();
+        let mut configured = unconfigured.clone();
+        configured.cluster.instance_id = Some("here".into());
+        let hosts = &mut configured.session_hosts;
+        for (section, socket) in [
+            (&mut hosts.herdr_core, "/tmp/configured-core.sock"),
+            (&mut hosts.rex, "/tmp/configured-rex.sock"),
+        ] {
+            let core = CoreConfig {
+                execution_node: "here".into(),
+                socket_path: socket.into(),
+            };
+            section.endpoints.insert("local".into(), core);
+        }
+        let asked = [&unconfigured, &configured].map(|config| {
+            let checks = super::core_engine_checks(config).into_iter();
+            checks.map(|check| check.detail).collect::<Vec<_>>()
+        });
+        let answer = |asked: &str| format!("installed but not responding: {asked}");
+        assert_eq!(
+            asked,
+            [
+                [
+                    answer("/tmp/ambient-core.sock /tmp/engine-state ls"),
+                    answer("unix:///tmp/ambient-rex.sock --autostart=false ls"),
+                ],
+                [
+                    answer("/tmp/configured-core.sock /tmp/engine-state ls"),
+                    answer(
+                        "unix:///tmp/ambient-rex.sock -S unix:///tmp/configured-rex.sock --autostart=false ls"
+                    ),
+                ],
+            ]
+        );
+    }
+
     #[cfg(not(unix))]
     #[test]
     fn doctor_omits_engines_that_cannot_host_on_this_os() {
-        assert!(super::core_engine_checks().is_empty());
+        assert!(super::core_engine_checks(&crate::config::Config::default()).is_empty());
     }
 
     #[test]
