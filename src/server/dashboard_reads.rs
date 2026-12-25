@@ -264,6 +264,23 @@ pub(in crate::server) async fn shared(
     }
 }
 
+pub(in crate::server) async fn seated(request: Request, next: Next) -> Response {
+    let Some(reads) = DashboardReads::of(&request) else {
+        return next.run(request).await;
+    };
+    match reads.seat(Instant::now()).await {
+        Ok(_seat) => next.run(request).await,
+        Err(busy) => busy,
+    }
+}
+
+pub(in crate::server) async fn seat_own_writes(request: Request, next: Next) -> Response {
+    if is_read(&request) {
+        return next.run(request).await;
+    }
+    seated(request, next).await
+}
+
 pub(in crate::server) async fn count_own_writes(request: Request, next: Next) -> Response {
     let reads = DashboardReads::of(&request).filter(|_| !is_read(&request));
     let response = next.run(request).await;

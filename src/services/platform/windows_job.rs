@@ -3,9 +3,9 @@ use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::OnceLock;
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -14,14 +14,22 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 static RUNTIME_JOB: OnceLock<Result<OwnedHandle, String>> = OnceLock::new();
 
 pub fn own_runtime_children() -> Result<(), String> {
+    own_children(JOB_OBJECT_LIMIT_BREAKAWAY_OK)
+}
+
+pub(crate) fn own_relay_children() -> Result<(), String> {
+    own_children(0)
+}
+
+fn own_children(flags: u32) -> Result<(), String> {
     RUNTIME_JOB
-        .get_or_init(|| create_runtime_job().map_err(|error| error.to_string()))
+        .get_or_init(|| create_runtime_job(flags).map_err(|error| error.to_string()))
         .as_ref()
         .map(|_| ())
         .map_err(Clone::clone)
 }
 
-fn create_runtime_job() -> io::Result<OwnedHandle> {
+fn create_runtime_job(flags: u32) -> io::Result<OwnedHandle> {
     // SAFETY: null security attributes request a non-inheritable handle; the
     // unnamed job is private to this process, so no unrelated job is opened.
     let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
@@ -32,7 +40,7 @@ fn create_runtime_job() -> io::Result<OwnedHandle> {
     // it on every error path; successful ownership is retained in RUNTIME_JOB.
     let job = unsafe { OwnedHandle::from_raw_handle(raw) };
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | flags;
     // SAFETY: the structure and byte length match the selected Windows class;
     // the live job handle remains owned throughout both synchronous calls.
     if unsafe {

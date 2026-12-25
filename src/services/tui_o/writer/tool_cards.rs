@@ -133,7 +133,6 @@ impl ToolCardRun {
                 .filter(|block| block["type"] == "tool_use")
                 .collect(),
             ShadowProvider::Codex => value.get("payload").into_iter().collect(),
-            ShadowProvider::Antigravity => Vec::new(),
         };
         blocks
             .into_iter()
@@ -171,7 +170,7 @@ impl ToolCardRun {
                     skill,
                     detail,
                     claude_poll: claude && name == "Poll",
-                    repl_parent: self.repl_calls.parents.get(id).cloned(),
+                    repl_parent: self.repl_calls.parent(id),
                 }
             })
             .collect()
@@ -289,8 +288,8 @@ impl ToolCardRun {
     }
 }
 
-#[derive(Default)]
-struct ReplCalls {
+#[derive(Clone, Default)]
+pub struct ReplCalls {
     seen: HashSet<(String, u64)>,
     pending: Vec<(String, String)>,
     overlapped: bool,
@@ -298,7 +297,11 @@ struct ReplCalls {
 }
 
 impl ReplCalls {
-    fn observe(&mut self, value: &Value) {
+    pub fn parent(&self, id: &str) -> Option<String> {
+        self.parents.get(id).cloned()
+    }
+
+    pub fn observe(&mut self, value: &Value) {
         self.parents.clear();
         if value["type"] == "data-flow-records" {
             let live = value["snapshot"] != true;
@@ -351,7 +354,6 @@ fn piece(unit_key: UnitKey, payload: String, tool_card_members: Vec<String>) -> 
     })
 }
 
-#[cfg(unix)]
 pub fn render_activity_tool(name: &str, input: &str, cwd: Option<&str>, status: char) -> String {
     let summary = safe_tool_summary(name, input, cwd);
     let (skill, detail) = tool_card_extras(name, input, summary.as_deref());
@@ -374,7 +376,6 @@ pub fn render_activity_tool(name: &str, input: &str, cwd: Option<&str>, status: 
     )
 }
 
-#[cfg(unix)]
 pub(crate) fn render_activity_thought(text: &str) -> Vec<String> {
     use crate::domain::message_split::{
         DISCORD_MSG_LIMIT, discord_message_units, split_message_with_limit,

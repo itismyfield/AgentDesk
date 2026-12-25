@@ -147,6 +147,8 @@ impl QueueService {
                 && let Ok(Value::Object(fields)) = serde_json::to_value(fence)
             {
                 command.extend(fields);
+            } else if let Some(message) = fenced {
+                command["expected_message_id"] = json!(message.get().to_string());
             }
             #[cfg(unix)]
             if let Some(answer) = crate::services::session_forwarding::acp_cancel::cancel(
