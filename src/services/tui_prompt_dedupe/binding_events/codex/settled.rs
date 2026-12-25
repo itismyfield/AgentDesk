@@ -61,8 +61,13 @@ fn read_inner(
         return Ok(None);
     };
     let mut bare_pending = None;
-    let own = events.iter().skip_while(|e| e.execution_nonce != *nonce);
-    for event in own.copied() {
+    for event in events.into_iter().skip_while(|e| match e.new {
+        BindingTarget::Pending { .. } => codex_supersedes_pending(
+            nonce.as_deref().unwrap_or_default(),
+            e.execution_nonce.as_deref().unwrap_or_default(),
+        ),
+        _ => e.execution_nonce != *nonce,
+    }) {
         match &event.new {
             BindingTarget::Pending { .. } if herdr_nonce.is_some() && bare_pending.is_none() => {
                 bare_pending = Some(event);

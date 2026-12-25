@@ -102,6 +102,57 @@ fn restart_count(run: impl Fn(u64) -> (&'static str, String)) -> (usize, bool) {
 
 const LAST_HOP: u64 = MAX_READERS as u64 + 2;
 
+fn codex_count_after_pending(pending_nonce: &str) -> usize {
+    let (harness, ids, bindings) = fixture(2);
+    for seq in 2..=3 {
+        bindings.commit(bound(
+            seq,
+            None,
+            BindingTarget::Pending {
+                payload_session_id: "waiting".into(),
+                payload_transcript_path: ids[0].path.with_file_name("waiting.jsonl"),
+            },
+            BindingCause::Startup,
+            None,
+        ));
+    }
+    bindings.commit(event(
+        4,
+        BindingRecord::Rejected {
+            detail: "superseded_by_executed_resume".into(),
+            closes: None,
+        },
+        Utc::now(),
+    ));
+    bindings.commit(hop(5, &ids[0], &ids[1]));
+    for event in bindings.events.lock().unwrap().iter_mut() {
+        event.provider = ShadowProvider::Codex;
+        event.execution_nonce = match event.seq {
+            1 => "first",
+            5 => "current",
+            _ => pending_nonce,
+        }
+        .into();
+    }
+    let (sources, (_, _, counts), _) =
+        restarted_as(&harness, bindings, ShadowProvider::Codex, None);
+    assert_eq!(
+        crate::services::tui_o::writer::rotation::probe::reading_count(&sources),
+        2
+    );
+    *counts.lock().unwrap().last().unwrap()
+}
+
+#[test]
+fn codex_ended_execution_pending_leaves_only_current_reader_counted() {
+    assert_eq!(codex_count_after_pending("ended"), 1);
+}
+
+#[test]
+fn codex_same_execution_pending_keeps_both_readers_counted() {
+    assert_eq!(codex_count_after_pending("current"), 2);
+}
+
 #[test]
 fn restart_counts_only_sources_an_unreplaced_execution_may_still_write() {
     let each_hop_new = restart_count(|seq| ("tmux", format!("execution-{seq}")));
