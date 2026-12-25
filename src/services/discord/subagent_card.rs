@@ -820,12 +820,7 @@ async fn existing_thread(
         .await
         .ok()?
         .guild()?;
-    (thread.parent_id == Some(parent)
-        && matches!(
-            thread.kind,
-            ChannelType::PublicThread | ChannelType::NewsThread
-        ))
-    .then_some(thread.id)
+    (super::thread_api::card_parent(&thread) == Some(parent)).then_some(thread.id)
 }
 
 pub(super) async fn connect_card(
