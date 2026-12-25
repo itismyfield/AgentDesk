@@ -313,7 +313,7 @@ impl IdleCompaction {
                 };
                 Step::Open
             }
-            Self::Outside | Self::Quiet { .. } if row.meta && local_caveat(text) => {
+            Self::Outside | Self::Quiet { .. } if local_caveat(text) => {
                 *self = Self::Caveat;
                 Step::Open
             }
