@@ -439,16 +439,15 @@ impl<'a> Replay<'a> {
                             let recorded = plan.stamp().recorded;
                             let outcome = plan.outcome();
                             let body = plan.done_body();
-                            projection
-                                .confirm_delivery(
-                                    lease,
-                                    (*execution, inputs, transcript.as_ref()),
-                                    outcome,
-                                    body,
-                                    (&recorded.steered, plan.fingerprint),
-                                    (recorded.usage, metadata),
-                                )
-                                .await?;
+                            Box::pin(projection.confirm_delivery(
+                                lease,
+                                (*execution, inputs, transcript.as_ref()),
+                                outcome,
+                                body,
+                                (&recorded.steered, plan.fingerprint),
+                                (recorded.usage, metadata),
+                            ))
+                            .await?;
                         }
                         projection
                             .apply(
