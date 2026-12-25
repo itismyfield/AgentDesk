@@ -132,6 +132,7 @@ const SKILL_ACTIVITY_SQL: &str = daily_matrix_sql!(
 );
 
 #[derive(Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 struct TimeSplitTotals {
     working_ms: i64,
     waiting_human_ms: i64,
@@ -141,6 +142,7 @@ struct TimeSplitTotals {
 }
 
 #[derive(Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 struct TimeSplitCoverage {
     turns_count: i64,
     tool_timed_count: i64,
@@ -157,6 +159,7 @@ struct TimeSplitRow {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct AgentTimeSplitResponse {
     agent_id: String,
     window: &'static str,
@@ -173,6 +176,7 @@ pub(super) struct AgentTimeSplitResponse {
 }
 
 #[derive(Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 struct ToolActivitySeries {
     name: String,
     today_calls: i64,
@@ -181,6 +185,7 @@ struct ToolActivitySeries {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct ToolActivityResponse {
     agent_id: String,
     kind: &'static str,
