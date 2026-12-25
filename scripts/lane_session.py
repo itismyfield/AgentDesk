@@ -146,7 +146,7 @@ def event(folder, what, turn, detail=""):
 
 
 PUBLIC_EVENT = re.compile(
-    rb"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (?:dispatch|refused|exit|cancelled) turn=[1-9]\d{0,8}(?: code=-?\d{1,3})?"
+    rb"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (?:dispatch|refused|exit|inspect|cancelled) turn=[1-9]\d{0,8}(?: code=-?\d{1,3})?"
 )
 
 
@@ -220,10 +220,8 @@ def finished(folder, turn, said, code):
     said.seek(0)
     lines = said.read(LIMIT).decode("utf-8", "replace").splitlines()
     reason = next((line.removeprefix(REASON) for line in reversed(lines) if line.startswith(REASON)), None)
-    if reason is None:
-        event(folder, "exit", turn, f" code={code}")
-    else:
-        event(folder, "refused", turn, f" code={code} reason={reason}")
+    kind, detail = ("exit", "") if reason is None else ("refused", f" reason={reason}")
+    event(folder, kind, turn, f" code={code}{detail}")
 
 
 def attend(command, active, fds, groups, said):
@@ -416,11 +414,11 @@ class Lane:
                     args.extend((f"--{k}", v))
             active = self.folder / f"turn-{self.state['turn']}"
             env = {**os.environ, "ADK_LANE_SESSION_DIR": str(self.root / ".sessions" / sid)}
-            observed = observation(args, {}, cwd=active, env=env).get("code")
-            if type(observed) is not int or observed not in (0, 1, 65, TARGET_CHANGED, 75):
+            code = observation(args, {}, cwd=active, env=env).get("code")
+            if type(code) is not int or code not in (0, 1, 65, TARGET_CHANGED, 75):
                 raise Unobserved()
-            code = observed
             save(self.folder / "exit.json", {**end, "code": code})
+            event(self.folder, "inspect", end["turn"], f" code={code}")
         return code
 
     def stop(self, fd):

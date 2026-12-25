@@ -5,20 +5,17 @@ import { getDiscordChannelInfo } from "../../api/agentActivity";
 import type { JsonValue, ProjectItemStage, ProjectRun } from "../../api/generated/dashboardResponses";
 import { request } from "../../api/httpClient";
 import { getPipelineRevision, type ProjectItemDetail } from "../../api/projects";
+import { redactSecrets } from "../../lib/agentObservability";
 import { buildDiscordChannelLinks, isDiscordSnowflake } from "../agent-manager/discord-routing";
 import { pipelineKey } from "./projectQueries";
 import type { Tr } from "./projectView";
 
 type Props = { item: ProjectItemDetail; stage: ProjectItemStage; tr: Tr };
 const record = (v?: JsonValue): Record<string, JsonValue> => v && typeof v === "object" && !Array.isArray(v) ? v : {};
-const text = (v?: JsonValue) => typeof v === "string" ? v.trim() : "";
-const publicText = (v?: JsonValue) => {
-  const line = text(v);
-  return /[\/\\@]|native\.log|(?:token|account|secret|password|bearer|api.key|계정|토큰)|[A-Za-z0-9_-]{48,}/i.test(line) ? "" : line;
-};
-const sha = (v?: JsonValue) => /^(?:[a-f0-9]{40}|sha256:[a-f0-9]{64})$/i.test(text(v)) ? text(v) : "";
+const publicText = (v?: JsonValue) => typeof v === "string" ? redactSecrets(v.trim()) : "";
+const sha = (v?: JsonValue) => publicText(v).match(/^(?:[a-f0-9]{40}|sha256:[a-f0-9]{64})$/i)?.[0] ?? "";
 const readOnly = { retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
-const event = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (dispatch|refused|exit|cancelled) turn=[1-9]\d{0,8}( code=-?\d{1,3})?$/;
+const event = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (dispatch|refused|exit|inspect|cancelled) turn=[1-9]\d{0,8}( code=-?\d{1,3})?$/;
 
 function Thread({ id, tr }: { id: string; tr: Tr }) {
   const { data } = useQuery({ queryKey: ["discord-channel", id], queryFn: () => getDiscordChannelInfo(id), ...readOnly });
@@ -43,13 +40,12 @@ function Role({ item, run, missing }: { item: ProjectItemDetail; run: ProjectRun
   if (run.kind === "triage") return "triage";
   const stages = data && data.id === run.pipeline_revision_id && record(data.definition).stages;
   const stage = Array.isArray(stages) && stages.find((s) => record(s).id === run.stage_id);
-  return text(record(record(stage).run).agent) || missing;
+  return publicText(record(record(stage).run).agent) || missing;
 }
 
 function receipt(name: string, data: JsonValue) {
-  const value = record(data);
-  if (name === "rollout") return sha(value.commit);
-  const number = name === "pr" && text(value.url).match(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)$/)?.[1];
+  if (name === "rollout") return sha(record(data).deployed);
+  const number = name === "pr" && publicText(record(data).url).match(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)$/)?.[1];
   return number && `PR #${number}`;
 }
 
@@ -60,7 +56,7 @@ function checks(report: JsonValue) {
     return [publicText(id), pass === true ? "✓" : "✗", publicText(reason)].filter(Boolean).join(" ");
   }) : [];
   const metrics = Object.entries(record(measures)).flatMap(([name, value]) =>
-    publicText(name) && (typeof value === "number" || typeof value === "boolean") ? [`${name} = ${value}`] : []);
+    typeof value === "number" || typeof value === "boolean" ? [`${publicText(name)} = ${value}`] : []);
   return [...findings, ...metrics];
 }
 
@@ -93,12 +89,16 @@ function Results({ item, stage, tr }: Props) {
   const log = host && Array.isArray(handle.log) ? handle.log.slice(-24).filter((line) => typeof line === "string" && event.test(line)) : [];
   const evidence = record(run.evidence);
   const report = record(verdict?.report);
-  const reasons = [report.reason, evidence.error, evidence.exception,
+  const reasons = [verdict?.comment, report.reason, evidence.error, evidence.exception,
     ...(run.failures ?? []).flatMap((failure) => [failure.class, ...failure.reasons, ...failure.tests])].map(publicText);
   const results = [...checks(report), ...Object.entries(record(report.candidates)).flatMap(([name, value]) =>
-    checks(value).map((line) => `${name} · ${line}`))];
-  const outputs = run.outputs?.flatMap((draft) => Object.entries(draft.outputs).map(([name, artifact]) =>
-    [draft.name, name, artifact.kind, sha(artifact.hash), receipt(name, artifact.value)].filter(Boolean).join(" · ")));
+    checks(value).map((line) => `${publicText(name)} · ${line}`))];
+  const outputs = run.outputs?.flatMap((draft) => Object.entries(draft.outputs).map(([name, artifact]) => {
+    const hash = sha(artifact.hash);
+    const label = [draft.name, name, artifact.kind, hash, receipt(name, artifact.value)].filter(Boolean).join(" · ");
+    return <div key={JSON.stringify([draft.name, name])}>{artifact.kind === "file" && hash.startsWith("sha256:")
+      ? <a className="text-[var(--accent-fg)] underline" href={`/api/project-artifacts/${hash}`} download>{label}</a> : label}</div>;
+  }));
   const row = (label: string, value: ReactNode) => (
     <div className="grid min-w-0 grid-cols-[6rem_1fr] gap-2">
       <dt className="text-[var(--fg-muted)]">{label}</dt><dd className="m-0 min-w-0 whitespace-pre-wrap">{value || missing}</dd>
@@ -110,10 +110,11 @@ function Results({ item, stage, tr }: Props) {
       {row(tr("역할", "Role"), <Role item={item} run={run} missing={missing} />)}
       {row(tr("실행 주체", "Executor"), executor.type === "agent" ? [executor.provider, executor.agent ?? executor.lane].filter(Boolean).join(" · ") : executor.type)}
       {row(tr("호스트", "Host"), host)}
-      {row(tr("관측 모델", "Observed model"), publicText(evidence.model))}
+      {row(tr("관측 모델", "Observed model"), publicText(evidence.model) || (lane &&
+        tr("확인 불가 (레인에서 관측값을 제공하지 않음)", "Unavailable (no observation from the lane)")))}
       {row(tr("회차 / 시도", "Round / attempt"), `${stage.attempt} / ${run.attempt}`)}
       {row(tr("판정 이유", "Reasons"), [...new Set(reasons.filter(Boolean))].join("\n"))}
-      {row(tr("산출물", "Outputs"), outputs?.join("\n"))}
+      {row(tr("산출물", "Outputs"), outputs?.length ? outputs : null)}
       {row(tr("검증", "Checks"), results.join("\n"))}
       {refs.length > 0 && row(tr("참조 산출물", "References"), refs.join("\n"))}
       {row(tr("실행 로그", "Run log"), log.length ? <code>{log.join("\n")}</code> : null)}
