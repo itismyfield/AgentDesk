@@ -191,21 +191,6 @@ impl<C> ChannelOwners<C> {
         Ok(owns_attempt(&store, generation, message, same_nonce))
     }
 
-    pub(in crate::services::discord) fn holds_episode(
-        &self,
-        channel: u64,
-        generation: u64,
-        message: u64,
-        same_nonce: impl Fn(&str) -> bool,
-    ) -> bool {
-        match self.opened(channel) {
-            Some(owner) => owner.try_lock().map_or(true, |store| {
-                owns_attempt(&store, generation, message, same_nonce).is_some()
-            }),
-            None => self.knows(channel),
-        }
-    }
-
     pub(in crate::services::discord) fn activation_root(&self) -> ActivationRoot {
         self.root.clone()
     }

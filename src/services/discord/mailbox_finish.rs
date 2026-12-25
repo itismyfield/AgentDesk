@@ -267,7 +267,9 @@ pub async fn mailbox_finish_turn_if_matches_episode_started_before_with_actor_wi
     active_started_before: std::time::Instant,
     expected_actor: Option<std::sync::Arc<crate::services::provider::CancelToken>>,
 ) -> FinishTurnResult {
-    let handle = shared.mailbox(channel_id);
+    let Some(handle) = shared.mailbox_peek(channel_id) else {
+        return unavailable_finish_turn_result();
+    };
     let result = handle
         .finish_turn_if_matches_episode_and_actor_started_before(
             expected_user_message_id,

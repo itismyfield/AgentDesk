@@ -1,7 +1,5 @@
 use crate::services::discord::SharedData;
-use crate::services::discord::turn_finalizer::{
-    FinalizeOutcome, TurnKey, execution_context::ExecutionContext,
-};
+use crate::services::discord::turn_finalizer::{TurnKey, execution_context::ExecutionContext};
 use crate::services::provider::{CancelToken, ProviderKind};
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
@@ -133,17 +131,15 @@ async fn native_8148_b2b2_registered_scope_defers_host_termination() {
     r3_keyed(&shared, channel, &id, &attempt).await;
     let mailbox = shared.mailbox(key.channel_id);
     let actor = mailbox.snapshot().await.cancel_token.unwrap();
+    use crate::services::discord::herdr_terminate::{
+        TerminationResult, capture_turn, settle_captured,
+    };
     for _ in 0..2 {
-        let outcome = shared
-            .turn_finalizer
-            .submit_host_terminated(
-                key,
-                ProviderKind::Claude,
-                Arc::downgrade(&actor),
-                shared.clone(),
-            )
-            .await;
-        assert!(matches!(outcome, FinalizeOutcome::Deferred));
+        let captured = capture_turn(&shared, &ProviderKind::Claude, key.channel_id)
+            .await
+            .unwrap();
+        let outcome = settle_captured(&shared, &ProviderKind::Claude, captured).await;
+        assert!(matches!(outcome, TerminationResult::Indeterminate(_)));
     }
     assert!(Arc::ptr_eq(
         mailbox.snapshot().await.cancel_token.as_ref().unwrap(),
@@ -170,20 +166,24 @@ async fn native_8148_review_v1_partial_release_keeps_terminal_accounting() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = ChannelId::new(81489850);
     let shared = b2b_shared(None);
-    let provider = ProviderKind::Antigravity;
-    let actor = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
-        "v1-exact".into(),
-    )));
-    shared
-        .mailbox(channel)
-        .restore_active_turn(
+    use crate::services::discord::herdr_terminate::{
+        TerminationResult, capture_turn, settle_captured,
+    };
+    let provider = ProviderKind::Claude;
+    let actor = Arc::new(CancelToken::new());
+    assert!(
+        crate::services::discord::mailbox_try_start_turn(
+            &shared,
+            channel,
             actor.clone(),
             serenity::model::id::UserId::new(7),
             serenity::model::id::MessageId::new(channel.get() + 1),
         )
-        .await;
-    shared.restart.global_active.store(1, Ordering::SeqCst);
-    let key = TurnKey::new(channel, channel.get() + 1, 1).with_episode_nonce(Some("v1-exact"));
+        .await
+    );
+    crate::services::discord::increment_global_active(&shared, "v1 settlement regression");
+    let first = capture_turn(&shared, &provider, channel).await.unwrap();
+    let duplicate = capture_turn(&shared, &provider, channel).await.unwrap();
     let context = crate::services::discord::queue_persistence_context(&shared, &provider, channel);
     assert!(
         shared
@@ -195,24 +195,9 @@ async fn native_8148_review_v1_partial_release_keeps_terminal_accounting() {
     assert!(shared.mailbox(channel).snapshot().await.v2_queue.is_none());
     let mut events = turn_completion_events::subscribe_turn_completion_events(&shared);
     fail_queue_saves(channel, 1);
-    for (first, expected) in [(true, (1, 1)), (false, (0, 0))] {
-        let outcome = await_within(
-            shared.turn_finalizer.submit_host_terminated(
-                key,
-                provider.clone(),
-                Arc::downgrade(&actor),
-                shared.clone(),
-            ),
-            WAIT_CAP,
-        )
-        .await;
-        match outcome {
-            FinalizeOutcome::Finalized { removed_token } => {
-                assert!(first && Arc::ptr_eq(&removed_token, &actor))
-            }
-            FinalizeOutcome::AlreadyFinalized => assert!(!first),
-            FinalizeOutcome::Deferred => panic!("a V1 turn has no native owner"),
-        }
+    for (captured, expected) in [(first, (1, 1)), (duplicate, (0, 0))] {
+        let outcome = await_within(settle_captured(&shared, &provider, captured), WAIT_CAP).await;
+        assert_eq!(outcome, TerminationResult::Retired);
         let mut released = 0;
         let mut eligible = 0;
         while let Ok(event) = events.try_recv() {

@@ -9,7 +9,7 @@ use super::shared_state::health_ports::{RuntimeHealth, WeakRuntimeHealth};
 use super::{
     Arc, CHANNEL_ROSTER_MAX_USERS, ChannelId, ChannelMailboxHandle, DiscordBotSettings,
     DispatchRoutingState, EngineRuntime, RestartLifecycle, RuntimeHttpCache, SessionOverrideState,
-    UserId, UserRecord, shared_state, turn_completion_events, turn_finalizer, turn_view_reconciler,
+    UserId, UserRecord, shared_state, turn_completion_events, turn_view_reconciler,
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{ChannelMailboxRegistry, CoreState, ProviderKind};
@@ -37,7 +37,6 @@ pub struct SharedData {
     /// on `shared_state::RestartLifecycle`; call sites access the members via
     /// `shared.restart.<original field name>`.
     pub restart: RestartLifecycle,
-    pub turn_finalizer: Arc<turn_finalizer::TurnFinalizer>,
     pub dispatch: DispatchRoutingState,
     /// Set to true after Discord gateway ready event fires.
     pub bot_connected: std::sync::atomic::AtomicBool,
@@ -74,8 +73,6 @@ pub struct SharedData {
     pub recorded_prompt_ends:
         tokio::sync::broadcast::Sender<crate::services::tui_o::store::agy_delivery::TurnKey>,
     /// #4048 S3: canonical finalize-completion edge bus for idle-queue drain.
-    /// The TurnFinalizer publishes after the mailbox token release point, so this
-    /// is not coupled to visible status-panel/footer rendering.
     pub turn_completion_events:
         tokio::sync::broadcast::Sender<turn_completion_events::TurnCompletionEvent>,
     pub turn_view_reconciler: turn_view_reconciler::TurnViewReconciler,
@@ -336,7 +333,6 @@ pub fn make_shared_data_for_tests_with_ports(
             gateway_lease_diagnostics: Default::default(),
             gateway_handback_health: Arc::default(),
         },
-        turn_finalizer: turn_finalizer::TurnFinalizer::spawn(),
         dispatch: DispatchRoutingState {
             intake_dedup: dashmap::DashMap::new(),
         },
@@ -373,7 +369,7 @@ pub fn make_shared_data_for_tests_with_ports(
 impl SharedData {
     pub(in crate::services::discord) async fn native_episode(
         &self,
-        key: turn_finalizer::TurnKey,
+        key: super::turn_finalizer::TurnKey,
     ) -> Result<Option<bool>, String> {
         let Some(owners) = self.restart.native_channel_owners.get() else {
             return Ok(None);
@@ -386,24 +382,5 @@ impl SharedData {
                 |nonce| key.matches_episode_nonce(Some(nonce)),
             )
             .await
-    }
-
-    pub(in crate::services::discord) fn holds_native_finalizer(
-        &self,
-        provider: &crate::domain::provider::ProviderKind,
-        key: turn_finalizer::TurnKey,
-    ) -> bool {
-        if *provider != self.provider {
-            return false;
-        }
-        let Some(owners) = self.restart.native_channel_owners.get() else {
-            return false;
-        };
-        owners.holds_episode(
-            key.channel_id.get(),
-            key.generation,
-            key.user_msg_id,
-            |nonce| key.matches_episode_nonce(Some(nonce)),
-        )
     }
 }
