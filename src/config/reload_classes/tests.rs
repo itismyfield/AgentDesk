@@ -335,7 +335,7 @@ fn retired_dm_agent_is_ignored_without_changing_owner_settings() {
 fn retired_cluster_keys_keep_existing_yaml_parseable() {
     let config: Config = serde_yaml::from_str(
         "server: {}\ncluster:\n  enabled: true\n  role: hub\n  preferred_leader: node-a\n  \
-         execution_slots: 2\n  intake_routing: {enabled: true, capacity_aware: true}\n",
+         execution_slots: 2\n  intake_routing: {enabled: true}\n",
     )
     .unwrap();
     assert!(config.cluster.enabled);
@@ -346,6 +346,18 @@ fn retired_cluster_keys_keep_existing_yaml_parseable() {
             .unwrap()
             .get("preferred_leader")
             .is_none()
+    );
+}
+
+#[test]
+fn intake_routing_rejects_capacity_aware() {
+    let error = serde_yaml::from_str::<Config>(
+        "server: {}\ncluster:\n  intake_routing: {capacity_aware: true}\n",
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("unknown field `capacity_aware`"),
+        "{error}"
     );
 }
 

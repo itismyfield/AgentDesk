@@ -210,7 +210,6 @@ pub(super) fn check_file_descriptor_headroom() -> Check {
     } else {
         launchd_soft_limit
     };
-    // dcserver itself is the launchd job and inherits the per-job plist limit.
     let resolved_limit_source = if launchd_job_loaded && plist_nofile_limit.is_some() {
         "launchd_plist"
     } else {
