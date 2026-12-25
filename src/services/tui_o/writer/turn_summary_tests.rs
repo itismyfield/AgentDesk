@@ -332,13 +332,13 @@ fn codex_model_and_login_terminal_errors_name_the_cause_and_action() {
             "type":"task_complete","turn_id":"ours",
             "error":{"message":"request failed"},"codex_error_info":info
         }})));
-        assert_eq!(work.len(), 1, "{info}");
+        assert_eq!((work.len(), summaries(&work).len()), (2, 1), "{info}");
         assert_eq!(pieces(&work)[0].payload, expected, "{info}");
     }
 }
 
 #[test]
-fn bodyless_codex_quota_terminal_yields_only_its_own_guidance() {
+fn bodyless_codex_quota_terminal_yields_its_own_guidance_and_one_footer() {
     let fixture =
         include_str!("../../../../tests/fixtures/tui_input/codex-task-complete-error.jsonl");
     let mut rows = fixture
@@ -361,15 +361,21 @@ fn bodyless_codex_quota_terminal_yields_only_its_own_guidance() {
         ..source.clone()
     };
     derive.enter_source(&source);
+    let model = record(json!({"type":"turn_context","payload":{
+        "turn_id":"ours","model":"gpt-6.2-sol"
+    }}));
     assert!(derive.derive(&start).is_empty());
+    assert!(derive.derive(&model).is_empty());
     assert!(derive.derive(&foreign).is_empty());
     derive.enter_source(&other);
     assert!(derive.derive(&own).is_empty());
     derive.enter_source(&source);
     let work = derive.derive(&own);
     let pieces = pieces(&work);
-    assert_eq!(pieces.len(), 1);
+    assert_eq!(pieces.len(), 2, "{pieces:?}");
     assert_eq!(pieces[0].unit_key.native_key, "ours#terminal_error");
+    assert_eq!(pieces[1].unit_key.native_key, "ours#turn_end");
+    assert_eq!(pieces[1].payload, "-# ⚠️ 오류 · 2초 (10:01) · gpt-6.2-sol");
     assert!(
         pieces[0]
             .payload
@@ -386,6 +392,12 @@ fn bodyless_codex_quota_terminal_yields_only_its_own_guidance() {
     old.enter_source(&source);
     assert!(old.derive_with_version(&start, 11).is_empty());
     assert!(old.derive_with_version(&own, 11).is_empty());
+    old.derive_with_version(&start, 16);
+    let before_footer = old.derive_with_version(&own, 16);
+    assert_eq!(
+        (before_footer.len(), summaries(&before_footer).len()),
+        (1, 0)
+    );
 }
 
 #[test]

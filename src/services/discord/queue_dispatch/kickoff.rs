@@ -46,6 +46,9 @@ async fn kickoff_idle_queue_channel_inner(
         (shared.router_ports.owner_wake)(shared, channel_id);
         return IdleQueueKickoffChannelOutcome::default();
     }
+    if shared.restart.input_grants.stopped() {
+        return IdleQueueKickoffChannelOutcome::default();
+    }
     // No owner drives this queue, so its Decision starts settle here, at each turn boundary.
     let pool = shared.pg_pool.as_ref();
     queue_io::decision_drain::queued::settle_started(pool, channel_id.get()).await;
