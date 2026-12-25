@@ -50,7 +50,7 @@ fn report(node: &Value, trust: Trust<'_>) -> Result<Value, &'static str> {
     let probe = cached
         .filter(|p| !p.report.is_null())
         .ok_or("forwarding_not_probed")?;
-    if matches!(trust, Trust::Configured(_)) {
+    if let Trust::Configured(_) = trust {
         super::trusted_target::checked_origin(stored, advertised).map_err(|e| e.code())?;
     }
     Ok(probe.report.clone())
