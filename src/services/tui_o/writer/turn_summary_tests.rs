@@ -253,6 +253,29 @@ fn bodyless_codex_quota_terminal_yields_only_its_own_guidance() {
 }
 
 #[test]
+fn codex_abort_before_the_first_answer_yields_one_cancelled_line() {
+    let start = event("task_started", Some("ours"), Some("2026-12-25T06:00:00Z"));
+    let abort = event("turn_aborted", Some("ours"), Some("2026-12-25T06:00:02Z"));
+    let mut derive = enabled(ShadowProvider::Codex, inputs(None));
+    derive.derive(&start);
+    assert!(
+        derive
+            .derive(&event("turn_aborted", Some("foreign"), None))
+            .is_empty()
+    );
+    let work = derive.derive(&abort);
+    let lines = summaries(&work);
+    assert_eq!((work.len(), lines.len()), (1, 1), "{work:?}");
+    assert_eq!(lines[0].unit_key.native_key, "ours#turn_end");
+    assert!(lines[0].payload.contains("중단"), "{}", lines[0].payload);
+    assert!(derive.derive(&abort).is_empty());
+
+    let mut old = enabled(ShadowProvider::Codex, inputs(None));
+    old.derive_with_version(&start, 15);
+    assert!(old.derive_with_version(&abort, 15).is_empty());
+}
+
+#[test]
 fn only_the_first_turn_after_a_context_restore_reports_its_pair_count() {
     const RESTORED: u64 = 8_452_007;
     let at = |seconds| {
@@ -496,7 +519,7 @@ mod public_translations {
 
     #[tokio::test]
     async fn native_thoughts_follow_the_channel_switch_and_keep_posted_lines_after_restart() {
-        use crate::services::tui_o::shadow::IDENTITY_VERSION;
+        use crate::services::tui_o::shadow::CODEX_REASONING_SUMMARY_VERSION;
         use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
         use crate::services::tui_o::writer::actor::fresh_resume::configured_deriver;
 
@@ -568,7 +591,7 @@ mod public_translations {
         let mut derive = UnitDeriver::new(7, ShadowProvider::Codex);
         assert!(
             derive
-                .derive_with_version(&old, IDENTITY_VERSION - 1)
+                .derive_with_version(&old, CODEX_REASONING_SUMMARY_VERSION - 1)
                 .is_empty()
         );
     }
