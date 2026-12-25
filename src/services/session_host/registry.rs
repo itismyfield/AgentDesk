@@ -115,6 +115,7 @@ fn probe_engine(binary: Option<PathBuf>, args: &[&str], timeout: Duration) -> Co
     use crate::services::process::{
         GroupStop, capture_group_output, configure_child_process_group,
     };
+    use crate::utils::redact::redact_known_secrets;
     use CoreEngineUsability::*;
     use std::process::{Command, Stdio};
 
@@ -130,11 +131,15 @@ fn probe_engine(binary: Option<PathBuf>, args: &[&str], timeout: Duration) -> Co
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for key in ["XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
-        if let Some(value) = std::env::var_os(key) {
+    let paths = "XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME HC_SOCKET REX_RUNTIME_DIR REX_SERVER";
+    for key in paths.split_whitespace() {
+        if let Some(value) = std::env::var_os(key)
+            && (Path::new(&value).is_absolute() || value.to_string_lossy().starts_with("unix:///"))
+        {
             command.env(key, value);
         }
     }
+    command.envs(std::env::var_os("HC_SESSION").map(|value| ("HC_SESSION", value)));
     crate::services::platform::binary_resolver::apply_runtime_path(&mut command);
     configure_child_process_group(&mut command);
     let output = command
@@ -142,11 +147,7 @@ fn probe_engine(binary: Option<PathBuf>, args: &[&str], timeout: Duration) -> Co
         .and_then(|child| capture_group_output(child, timeout, 16 * 1024, || false));
     let output = match output {
         Ok(output) => output,
-        Err(error) => {
-            return Unanswered(crate::utils::redact::redact_known_secrets(
-                &error.to_string(),
-            ));
-        }
+        Err(error) => return Unanswered(redact_known_secrets(&error.to_string())),
     };
     if output.stop == GroupStop::Exited && output.status.success() {
         return Usable;
@@ -163,7 +164,7 @@ fn probe_engine(binary: Option<PathBuf>, args: &[&str], timeout: Duration) -> Co
             output.status.to_string()
         }
     } else {
-        crate::utils::redact::redact_known_secrets(&String::from_utf8_lossy(&stream.bytes))
+        redact_known_secrets(&String::from_utf8_lossy(&stream.bytes))
     };
     if stream.dropped() != 0 || output.capture_incomplete {
         detail.push_str("\n[output truncated]");
