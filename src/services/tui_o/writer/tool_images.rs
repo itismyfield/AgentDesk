@@ -4,7 +4,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::domain::tool_summary::code_mode::viewed_images;
+use crate::domain::tool_summary::code_mode::{ShownUploads, shown_uploads};
 use crate::services::discord::outbound::image_format::{self, Rejected};
 use crate::services::tui_o::shadow::ShadowProvider;
 
@@ -74,8 +74,16 @@ pub(crate) fn extract(provider: ShadowProvider, record: &Value) -> Vec<ToolImage
     images.collect()
 }
 
-pub(crate) fn opened_paths(provider: ShadowProvider, record: &Value) -> Vec<(&str, Vec<String>)> {
-    let path = |input: &Value, field| str_at(input, field).map(str::to_owned);
+pub(crate) fn opened_uploads(
+    provider: ShadowProvider,
+    record: &Value,
+    is_upload: impl Fn(&str) -> bool,
+) -> Vec<(&str, ShownUploads)> {
+    let opened = |input: &Value, field| {
+        str_at(input, field)
+            .is_some_and(&is_upload)
+            .then_some(ShownUploads::All)
+    };
     match provider {
         ShadowProvider::Claude => {
             let items = record.pointer("/message/content").and_then(Value::as_array);
@@ -84,25 +92,24 @@ pub(crate) fn opened_paths(provider: ShadowProvider, record: &Value) -> Vec<(&st
             });
             calls
                 .filter_map(|call| {
-                    let path = path(call.get("input")?, "file_path")?;
-                    Some((str_at(call, "id")?, vec![path]))
+                    Some((
+                        str_at(call, "id")?,
+                        opened(call.get("input")?, "file_path")?,
+                    ))
                 })
                 .collect()
         }
         ShadowProvider::Codex => {
             let call = record.get("payload").unwrap_or(&Value::Null);
-            let paths = match (str_at(call, "type"), str_at(call, "name")) {
+            let uploads = match (str_at(call, "type"), str_at(call, "name")) {
                 (Some("function_call"), Some("view_image")) => str_at(call, "arguments")
-                    .and_then(|input| path(&serde_json::from_str::<Value>(input).ok()?, "path"))
-                    .into_iter()
-                    .collect(),
+                    .and_then(|input| opened(&serde_json::from_str(input).ok()?, "path")),
                 (Some("custom_tool_call"), Some("exec")) => {
-                    str_at(call, "input").map_or_else(Vec::new, viewed_images)
+                    str_at(call, "input").and_then(|source| shown_uploads(source, &is_upload))
                 }
-                _ => return Vec::new(),
+                _ => None,
             };
-            let id = str_at(call, "call_id");
-            id.map(|id| (id, paths)).into_iter().collect()
+            str_at(call, "call_id").zip(uploads).into_iter().collect()
         }
     }
 }

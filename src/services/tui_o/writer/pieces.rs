@@ -12,6 +12,7 @@ use super::tool_cards::{ToolCardRun, ToolMeta};
 use super::tool_images::{self, ImageBody};
 pub use super::turn_summary::SummaryInputs;
 use super::turn_summary::TurnSummaryRun;
+use crate::domain::tool_summary::code_mode::ShownUploads;
 use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
 use crate::services::cluster::attachment_transfer::materialize::is_channel_upload;
 use crate::services::session_host::adopted::parent_of;
@@ -102,7 +103,7 @@ pub struct UnitDeriver {
     source: Option<SourceId>,
     child: bool,
     classifier_prompts: HashMap<Option<SourceId>, OpenPrompts>,
-    upload_reads: HashMap<String, (Option<SourceId>, Vec<bool>)>,
+    upload_reads: HashMap<String, (Option<SourceId>, ShownUploads)>,
     started_bodies: HashSet<UnitKey>,
     thinking: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     owed_coords: Option<HashMap<OwedCoordKey, Option<SettledCoord>>>,
@@ -538,12 +539,9 @@ impl UnitDeriver {
                     images.entry(image.call_id).or_default().push(image.body);
                 }
             }
-            for (call, paths) in tool_images::opened_paths(self.provider, &value) {
-                let uploads: Vec<bool> = paths
-                    .iter()
-                    .map(|path| is_channel_upload(self.channel, Path::new(path)))
-                    .collect();
-                if uploads.contains(&true) && !committed.contains(call) {
+            let is_upload = |path: &str| is_channel_upload(self.channel, Path::new(path));
+            for (call, uploads) in tool_images::opened_uploads(self.provider, &value, is_upload) {
+                if !committed.contains(call) {
                     self.upload_reads
                         .insert(call.to_owned(), (self.source.clone(), uploads));
                 }
@@ -937,9 +935,10 @@ impl UnitDeriver {
     }
 }
 
-fn without_uploads(bodies: Vec<ImageBody>, uploads: Option<Vec<bool>>) -> Vec<ImageBody> {
+fn without_uploads(bodies: Vec<ImageBody>, uploads: Option<ShownUploads>) -> Vec<ImageBody> {
     match uploads {
-        Some(uploads) if uploads.len() == bodies.len() => bodies
+        Some(ShownUploads::All) => Vec::new(),
+        Some(ShownUploads::Each(uploads)) if uploads.len() == bodies.len() => bodies
             .into_iter()
             .zip(uploads)
             .filter_map(|(body, upload)| (!upload).then_some(body))

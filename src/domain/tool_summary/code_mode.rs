@@ -37,30 +37,91 @@ pub(super) fn summary(source: &str, cwd: Option<&str>) -> Option<String> {
 }
 
 fn calls(tokens: &[Token]) -> impl Iterator<Item = (&str, Value)> {
-    (0..tokens.len().saturating_sub(4)).filter_map(move |at| {
-        let [
-            Token::Word(receiver),
-            Token::Mark('.'),
-            Token::Word(name),
-            Token::Mark('('),
-        ] = &tokens[at..at + 4]
-        else {
-            return None;
-        };
-        if receiver != "tools" || at > 0 && tokens[at - 1] == Token::Mark('.') {
-            return None;
-        }
-        let (input, end) = object(tokens, at + 4)?;
-        (tokens.get(end) == Some(&Token::Mark(')')) && tool_key(name) != "exec")
-            .then_some((name.as_str(), input))
-    })
+    (0..tokens.len()).filter_map(move |at| call_at(tokens, at))
 }
 
-pub(crate) fn viewed_images(source: &str) -> Vec<String> {
-    calls(&tokens(source))
-        .filter(|(name, _)| *name == "view_image")
-        .filter_map(|(_, input)| input["path"].as_str().map(str::to_owned))
-        .collect()
+fn call_at(tokens: &[Token], at: usize) -> Option<(&str, Value)> {
+    let [
+        Token::Word(receiver),
+        Token::Mark('.'),
+        Token::Word(name),
+        Token::Mark('('),
+    ] = tokens.get(at..at + 4)?
+    else {
+        return None;
+    };
+    if receiver != "tools" || is_member(tokens, at) {
+        return None;
+    }
+    let (input, end) = object(tokens, at + 4)?;
+    (tokens.get(end) == Some(&Token::Mark(')')) && tool_key(name) != "exec")
+        .then_some((name.as_str(), input))
+}
+
+fn is_member(tokens: &[Token], at: usize) -> bool {
+    at > 0 && tokens[at - 1] == Token::Mark('.')
+}
+
+pub(crate) enum ShownUploads {
+    All,
+    Each(Vec<bool>),
+}
+
+pub(crate) fn shown_uploads(
+    source: &str,
+    is_upload: impl Fn(&str) -> bool,
+) -> Option<ShownUploads> {
+    let mut chars = source.chars().peekable();
+    let tokens: Vec<_> = std::iter::from_fn(|| next_token(&mut chars)).collect();
+    let fully_read = chars.peek().is_none();
+    let uploads = calls(&tokens)
+        .filter(|call| viewed_path(call).is_some_and(&is_upload))
+        .count();
+    let image_sources = tokens
+        .iter()
+        .filter(|token| matches!(token, Token::Word(word) if word == "tools" || word == "load"))
+        .count();
+    if uploads == 0 {
+        return None;
+    }
+    if fully_read && uploads == image_sources {
+        return Some(ShownUploads::All);
+    }
+    let shown = (0..tokens.len()).filter(|&at| {
+        matches!(&tokens[at..], [Token::Word(name), Token::Mark('('), ..] if name == "image")
+            && !is_member(&tokens, at)
+    });
+    let each = shown.map(|at| shown_path(&tokens, at + 2).is_some_and(|path| is_upload(&path)));
+    Some(ShownUploads::Each(each.collect()))
+}
+
+fn viewed_path<'a>((name, input): &'a (&str, Value)) -> Option<&'a str> {
+    input["path"].as_str().filter(|_| *name == "view_image")
+}
+
+fn shown_path(tokens: &[Token], argument: usize) -> Option<String> {
+    let value = |mut at: usize| {
+        while matches!(tokens.get(at)?, Token::Mark('('))
+            || matches!(&tokens[at], Token::Word(word) if word == "await")
+        {
+            at += 1;
+        }
+        viewed_path(&call_at(tokens, at)?).map(str::to_owned)
+    };
+    if let Some(path) = value(argument) {
+        return Some(path);
+    }
+    let [variable @ Token::Word(_), Token::Mark(')' | ',' | '.'), ..] = tokens.get(argument..)?
+    else {
+        return None;
+    };
+    let mut assigned = (0..tokens.len()).filter(|&at| {
+        tokens[at] == *variable
+            && tokens.get(at + 1) == Some(&Token::Mark('='))
+            && !is_member(tokens, at)
+    });
+    let only = assigned.next().filter(|_| assigned.next().is_none())?;
+    value(only + 2)
 }
 
 fn literal_executable(tokens: &[Token]) -> Option<String> {
