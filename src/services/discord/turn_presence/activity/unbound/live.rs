@@ -314,31 +314,27 @@ pub struct Snapshot {
     db_digest: Option<publication::UnboundDbDigest>,
     ports: Arc<LivePorts>,
 }
+#[cfg(unix)]
 async fn unrecorded_pane(provider: &ProviderKind, channel: u64) -> bool {
-    #[cfg(unix)]
     use crate::services::tui_prompt_dedupe::binding_context::{
         BindingContext, context_of_env_path, execution_context,
     };
-    #[cfg(unix)]
-    use session_host::autostart::presence::{HostOs, Presence, classify};
-    #[cfg(unix)]
-    if let Some(host) = session_host::herdr_endpoints().launch_host() {
-        let provider = provider.clone();
-        let read = move || {
-            let ours = |context: BindingContext| {
-                context.provider == provider.as_str() && context.channel_id == Some(channel)
-            };
-            host.launch_may_run(
-                |nonce| execution_context(provider.as_str(), nonce).is_ok_and(ours),
-                |context| {
-                    context_of_env_path(context).map_or(true, |context| context.is_some_and(ours))
-                },
-                |socket| matches!(classify(socket, &HostOs), Presence::Absent(_)),
-            )
-        };
-        return tokio::task::spawn_blocking(read).await.unwrap_or(true);
-    }
-    let _ = (provider, channel);
+    let provider = provider.clone();
+    let named = provider.clone();
+    let ours = move |context: BindingContext| {
+        context.provider == named.as_str() && context.channel_id == Some(channel)
+    };
+    let owner = ours.clone();
+    session_host::unrecorded_launch_may_run(
+        move |nonce| execution_context(provider.as_str(), nonce).is_ok_and(&owner),
+        move |context| {
+            context_of_env_path(context).map_or(true, |context| context.is_some_and(&ours))
+        },
+    )
+    .await
+}
+#[cfg(not(unix))]
+async fn unrecorded_pane(_: &ProviderKind, _: u64) -> bool {
     false
 }
 impl Snapshot {
@@ -391,11 +387,10 @@ impl Snapshot {
             )
             .await
             .is_ok_and(|saved| !saved);
-        let herdr_trace =
-            |trace: &LocalTrace| trace.marker == HostKindMarker::Known(HostKind::Herdr);
+        let hosted_trace = |trace: &LocalTrace| trace.marker.names_a_session_host();
         let rowless = matches!(canonical, HostedLookup::Missing)
             && files.pristine_child.is_none()
-            && (nameless_session_free || files.traces.values().any(herdr_trace));
+            && (nameless_session_free || files.traces.values().any(hosted_trace));
         let pane_may_run = match rowless {
             true => Some(unrecorded_pane(provider, channel.get()).await),
             false => None,
