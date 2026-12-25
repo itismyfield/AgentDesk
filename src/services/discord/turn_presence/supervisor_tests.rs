@@ -604,3 +604,130 @@ async fn a_channel_leaving_supervision_ends_its_worker_and_its_typing() {
     run.abort();
     assert_eq!(fake.typed_secs(channel), typed);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn recorded_acp_presence_follows_only_the_current_destination() {
+    use crate::services::agy_acp::relay::{
+        launch::{RecordedObserver, prompt_recorded, recorded_tests::TestRelay},
+        output::RecordedPrompt,
+    };
+    use crate::services::discord::turn_presence::supervisor::turn_busy;
+    use crate::services::provider::CancelToken;
+    use crate::services::tui_o::ownership::OwnershipGate;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use tokio::sync::Notify;
+
+    struct Progress(std::sync::Arc<Notify>);
+    impl RecordedObserver for Progress {
+        async fn discard(&mut self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        async fn bind(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
+            if prompt.output.body == "running" {
+                self.0.notify_one();
+            }
+            Ok(())
+        }
+    }
+
+    let parent = 6_208_081;
+    let child = parent + 1;
+    let transcript = parent + 2;
+    let _confirmed = TestConfirmation::new(transcript);
+    let fake = Fake::new(&[transcript], BUSY);
+    let mut supervisor = Supervisor::new(fake);
+    supervisor.presence(transcript);
+    tick_settled(&supervisor, transcript).await;
+    let busy = |id: u64| turn_busy(Some(&id.to_string()));
+    let start = |channel: u64| {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let mut plan = TestRelay::plan();
+        plan.owner.channel_id = channel.to_string();
+        plan.logical_channel = parent;
+        let agent = crate::services::agy_acp::Launch {
+            program: "python3".into(),
+            resolution: None,
+            args: vec!["-u".into(), "-c".into(), r#"
+import json, sys
+sid = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+def send(**fields):
+    print(json.dumps(dict(jsonrpc="2.0", **fields)))
+for line in sys.stdin:
+    frame = json.loads(line)
+    method = frame.get("method")
+    if method == "initialize":
+        send(id=1, result=dict(protocolVersion=1, agentCapabilities={}))
+    elif method == "session/new":
+        send(id=2, result=dict(sessionId=sid))
+    elif method == "session/prompt":
+        send(id="p", method="session/request_permission", params=dict(sessionId=sid, options=[dict(kind="allow_once", optionId="once")]))
+    elif frame.get("id") == "p" and frame["result"]["outcome"]["optionId"] == "once":
+        send(method="session/update", params=dict(sessionId=sid, update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="running"))))
+    elif method == "session/cancel":
+        send(id=3, result=dict(stopReason="cancelled"))
+    else:
+        raise AssertionError(frame)
+"#.into()],
+            cwd: root.path().into(),
+            env: vec![],
+            unset_env: vec![],
+        };
+        let mut relay = TestRelay::start_approved(root.path(), &agent, plan);
+        let cancel = CancelToken::new();
+        relay.key.nonce = cancel.turn_nonce().unwrap().parse().unwrap();
+        (
+            root,
+            relay,
+            cancel,
+            Progress(std::sync::Arc::new(Notify::new())),
+        )
+    };
+    let gate = OwnershipGate::default();
+    let authority = (&gate, gate.acquired());
+    let (_parent_root, a, stop_a, mut seen_a) = start(parent);
+    let (_child_root, b, stop_b, mut seen_b) = start(child);
+    let running_a = seen_a.0.clone();
+    let running_b = seen_b.0.clone();
+    assert_eq!(busy(child), None);
+    let drive = async {
+        running_a.notified().await;
+        running_b.notified().await;
+        assert_eq!(busy(child), Some(true));
+        assert_eq!(status(child).unwrap()["reason"], "working");
+        stop_b.publish_cancel("explicit_stop");
+    };
+    let child_turn = async {
+        tokio::join!(
+            prompt_recorded(&b.launch, b.request(Some(&stop_b)), authority, &mut seen_b),
+            drive
+        )
+        .0
+        .unwrap();
+        assert_eq!(busy(child), Some(false));
+        assert_eq!(status(child).unwrap()["reason"], "idle");
+        assert_eq!(busy(parent), Some(true));
+        assert_eq!(busy(transcript), Some(true));
+        assert_eq!(b.accepted("session/cancel"), 1);
+        assert_eq!(b.accepted("session/prompt"), 1);
+        stop_a.publish_cancel("explicit_stop");
+    };
+    await_within(
+        async {
+            tokio::join!(
+                prompt_recorded(&a.launch, a.request(Some(&stop_a)), authority, &mut seen_a),
+                child_turn
+            )
+            .0
+            .unwrap();
+        },
+        WAIT_CAP,
+    )
+    .await;
+    gate.lost();
+    assert_eq!(status(child), None);
+    assert_eq!(busy(parent), None);
+}

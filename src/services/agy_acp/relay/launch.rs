@@ -508,8 +508,8 @@ pub fn run_from_env(on_tool_result: super::ToolResultObserver) -> Option<Result<
     })
 }
 
-#[cfg(test)]
-mod recorded_tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod recorded_tests {
     use super::{RecordedObserver, RecordedRequest, RelayLaunch};
     use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
     use crate::db::dispatched_sessions::hosted_execution::{HostedOwner, test_support::owner};
@@ -519,7 +519,7 @@ mod recorded_tests {
     use crate::services::herdr_launch::HerdrLaunchEndpoint;
     use crate::services::provider::CancelToken;
     use crate::services::session_host::ServerWitness;
-    #[cfg(unix)]
+    #[cfg(all(test, unix))]
     use crate::services::tui_o::ownership::OwnershipGate;
     use crate::services::tui_o::store::agy_delivery::TurnKey;
     use crate::test_support::wait::WAIT_CAP;
@@ -530,12 +530,12 @@ mod recorded_tests {
     use uuid::Uuid;
 
     #[derive(Default)]
-    pub(super) struct Observation {
-        pub(super) recover: bool,
-        pub(super) refuse_bind: bool,
-        pub(super) bound: Option<String>,
-        pub(super) terminal: Option<String>,
-        pub(super) written: Option<std::sync::Arc<tokio::sync::Notify>>,
+    pub struct Observation {
+        pub recover: bool,
+        pub refuse_bind: bool,
+        pub bound: Option<String>,
+        pub terminal: Option<String>,
+        pub written: Option<std::sync::Arc<tokio::sync::Notify>>,
     }
 
     impl RecordedObserver for Observation {
@@ -570,14 +570,14 @@ mod recorded_tests {
         }
     }
 
-    pub(super) struct TestRelay {
-        pub(super) launch: RelayLaunch,
-        pub(super) running: tokio::task::JoinHandle<std::io::Result<()>>,
-        pub(super) key: TurnKey,
+    pub struct TestRelay {
+        pub launch: RelayLaunch,
+        pub running: tokio::task::JoinHandle<std::io::Result<()>>,
+        pub key: TurnKey,
     }
 
     impl TestRelay {
-        pub(super) fn plan() -> RecordedStdio {
+        pub fn plan() -> RecordedStdio {
             RecordedStdio {
                 logical_channel: 41,
                 endpoint: HerdrLaunchEndpoint {
@@ -596,11 +596,7 @@ mod recorded_tests {
             }
         }
 
-        pub(super) fn scripted(
-            root: &Path,
-            script: &str,
-            args: impl IntoIterator<Item = String>,
-        ) -> Self {
+        pub fn scripted(root: &Path, script: &str, args: impl IntoIterator<Item = String>) -> Self {
             Self::start(
                 root,
                 &crate::services::agy_acp::Launch {
@@ -617,16 +613,17 @@ mod recorded_tests {
             )
         }
 
-        pub(super) fn start(root: &Path, provider: &crate::services::agy_acp::Launch) -> Self {
+        pub fn start(root: &Path, provider: &crate::services::agy_acp::Launch) -> Self {
             Self::start_approved(root, provider, Self::plan())
         }
 
-        pub(super) fn start_approved(
+        pub fn start_approved(
             root: &Path,
             provider: &crate::services::agy_acp::Launch,
             plan: RecordedStdio,
         ) -> Self {
-            let mut header = Header::new(41, plan.execution_nonce, "fixture".into());
+            let channel = plan.owner.channel_id.parse().unwrap();
+            let mut header = Header::new(channel, plan.execution_nonce, "fixture".into());
             header.owner_node = Some(plan.owner.owner_node.clone());
             let dir = root.join("relay");
             let relay = Relay::create(&dir, header.clone()).unwrap();
@@ -650,14 +647,14 @@ mod recorded_tests {
                 },
                 running: tokio::spawn(relay.run(child)),
                 key: TurnKey {
-                    destination: NonZeroU64::new(41).unwrap(),
+                    destination: NonZeroU64::new(channel).unwrap(),
                     id: NonZeroU64::new(19).unwrap(),
                     nonce: Uuid::new_v4(),
                 },
             }
         }
 
-        pub(super) fn request<'a>(&self, cancel: Option<&'a CancelToken>) -> RecordedRequest<'a> {
+        pub fn request<'a>(&self, cancel: Option<&'a CancelToken>) -> RecordedRequest<'a> {
             RecordedRequest {
                 key: self.key,
                 prompt: "original",
@@ -670,11 +667,11 @@ mod recorded_tests {
             }
         }
 
-        pub(super) fn accepted(&self, method: &str) -> usize {
+        pub fn accepted(&self, method: &str) -> usize {
             self.params(method).len()
         }
 
-        pub(super) fn params(&self, method: &str) -> Vec<Value> {
+        pub fn params(&self, method: &str) -> Vec<Value> {
             let mut prefix = Prefix::open(self.launch.dir(), self.launch.header()).unwrap();
             let end = prefix.durable_end().unwrap();
             let mut params = Vec::new();
@@ -953,7 +950,7 @@ mod recorded_tests {
         recorded_budget("safety").await;
     }
 
-    #[cfg(unix)]
+    #[cfg(all(test, unix))]
     async fn recorded_budget(mode: &str) {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir_in("/tmp").unwrap();
