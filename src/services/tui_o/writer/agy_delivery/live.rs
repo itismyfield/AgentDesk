@@ -281,7 +281,7 @@ impl<'a> LiveReplay<'a> {
         (execution, inputs, transcript): (Uuid, &[String], Option<&TranscriptSource>),
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
-        Self::start(gate, epoch, lease, execution, origin, || {
+        Self::start((gate, epoch), (lease, execution), origin, || {
             Journal::live_recorded(root, lease, (execution, inputs, transcript), origin, true)
         })
     }
@@ -294,16 +294,14 @@ impl<'a> LiveReplay<'a> {
         execution: Uuid,
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
-        Self::start(gate, epoch, lease, execution, origin, || {
+        Self::start((gate, epoch), (lease, execution), origin, || {
             Journal::live_recorded(root, lease, (execution, &[], None), origin, false)
         })
     }
 
-    fn start(
-        gate: &'a OwnershipGate,
-        epoch: u64,
-        lease: TurnLease,
-        execution: Uuid,
+    pub(super) fn start(
+        (gate, epoch): (&'a OwnershipGate, u64),
+        (lease, execution): (TurnLease, Uuid),
         origin: Option<&'a Origin>,
         open: impl FnOnce() -> Result<Journal<'a>, crate::services::tui_o::store::StoreError>,
     ) -> Result<Self, Error> {
