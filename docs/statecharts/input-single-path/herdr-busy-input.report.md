@@ -20,7 +20,7 @@ There is no explicit `herdr && busy => hold` rule in the existing models. This i
 
 | Model action/value | Production coordinate / required design behavior |
 |---|---|
-| `HostReady`, `Drive` | `router/message_handler/intake_turn.rs:1109-1113,1751-1766` and `router/message_handler/provider_dispatch/owner_input.rs:1060-1086`: make the existing owned busy predicates/read host-aware. `intake_gate/busy_inject.rs:82-99` is the legacy offer and retains its Herdr exclusion; `owner_takes` keeps owner traffic on one path. |
+| `HostReady`, `Drive` | `router/message_handler/intake_turn.rs,1751-1766` and `router/message_handler/provider_dispatch/owner_input.rs:1060-1086`: make the existing owned busy predicates/read host-aware. `intake_gate/busy_inject.rs:82-99` is the legacy offer and retains its Herdr exclusion; `owner_takes` keeps owner traffic on one path. |
 | `ObserveEarly`, `LegacyDiagnostic` | `intake_turn.rs`: observe an eligible common busy target before entering the legacy tmux diagnostic block. This is entry ordering, without a new host/readiness classification policy. |
 | `ClearState`, `ExistingIdle` | `claude/herdr_turn.rs:295,322,367`: a verified same-execution `awaited_clear` delegates to the existing Idle/cleared-source path in both main and the proposal. It must never be fed to strict Busy source validation. |
 | `OReady` | `tui_o/turn_mode.rs:41`, `tui_o/writer/host.rs:372`: confirmed transcript turn mode and a writer that currently accepts the channel are prerequisites for the Herdr extension. Configuration alone is insufficient. |

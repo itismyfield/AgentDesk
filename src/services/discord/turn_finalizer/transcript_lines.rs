@@ -20,7 +20,6 @@ pub struct WatcherLineOutcome {
     pub pre_turn_bytes_skipped: usize,
     pub soft_terminal_candidate: bool,
     pub is_prompt_too_long: bool,
-    pub auto_compacted: bool,
     pub assistant_text_seen: bool,
 }
 
@@ -408,32 +407,18 @@ fn scan_watcher_lines_for_turn(
                     {
                         state.last_session_id = Some(session_id.to_string());
                     }
-                    if let Some(msg) = val.get("message").and_then(|m| m.as_str()) {
-                        let lower = msg.to_ascii_lowercase();
-                        if lower.contains("compacted")
-                            || lower.contains("auto-compact")
-                            || lower.contains("conversation has been compressed")
+                    if val.get("subtype").and_then(|s| s.as_str()) == Some("stop_hook_summary") {
+                        if let Some(session_id) = val
+                            .get("session_id")
+                            .or_else(|| val.get("sessionId"))
+                            .and_then(|value| value.as_str())
                         {
-                            outcome.auto_compacted = true;
+                            state.last_session_id = Some(session_id.to_string());
                         }
-                    }
-                    if let Some(subtype) = val.get("subtype").and_then(|s| s.as_str()) {
-                        if subtype == "compact" || subtype == "auto_compact" {
-                            outcome.auto_compacted = true;
-                        }
-                        if subtype == "stop_hook_summary" {
-                            if let Some(session_id) = val
-                                .get("session_id")
-                                .or_else(|| val.get("sessionId"))
-                                .and_then(|value| value.as_str())
-                            {
-                                state.last_session_id = Some(session_id.to_string());
-                            }
-                            strip_leading_tui_response_chrome_in_place(full_response, &mut outcome);
-                            outcome.soft_terminal_candidate = true;
-                            outcome.terminal_kind = Some(WatcherTerminalKind::SoftStopHookSummary);
-                            outcome.terminal_evidence_offset = line_start_offset;
-                        }
+                        strip_leading_tui_response_chrome_in_place(full_response, &mut outcome);
+                        outcome.soft_terminal_candidate = true;
+                        outcome.terminal_kind = Some(WatcherTerminalKind::SoftStopHookSummary);
+                        outcome.terminal_evidence_offset = line_start_offset;
                     }
                 }
                 _ => {}

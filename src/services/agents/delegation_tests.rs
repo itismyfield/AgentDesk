@@ -380,10 +380,7 @@ async fn a_delegation_handoff_carries_the_origin_and_requester_route_pg() {
         user: 7,
         channel: 7_100_001,
     };
-    for (button, label) in [
-        (Click::Status, "실행 중"),
-        (Click::Stop, "중단을 요청했습니다"),
-    ] {
+    for (button, label) in [(Click::Status, "실행 중"), (Click::Stop, "중단했습니다")] {
         let (click, route) = parse_click(&button.custom_id(&caller_delegation.origin)).unwrap();
         let origin = route.resolve(Some(&pool)).await.unwrap();
         assert_eq!(click, button);
@@ -393,12 +390,7 @@ async fn a_delegation_handoff_carries_the_origin_and_requester_route_pg() {
                 .contains(label)
         );
     }
-    let fenced = ["9", "G-1", "discord:9:5"].map(str::to_string);
-    let [channel, origin, execution] = fenced;
-    assert_eq!(
-        *control.stopped.lock().unwrap(),
-        [(channel, origin, Some(execution))]
-    );
+    assert_eq!(*control.stopped.lock().unwrap(), ["G-1"]);
     let (_, retry) = admit_origin(&pool, "sec", "worker-a", true, supplied, None)
         .await
         .unwrap();
@@ -495,7 +487,7 @@ struct FakeControl {
     state: Mutex<Option<Value>>,
     reads: AtomicUsize,
     stops: AtomicUsize,
-    stopped: Mutex<Vec<(String, String, Option<String>)>>,
+    stopped: Mutex<Vec<String>>,
     answer: Mutex<Option<Value>>,
 }
 
@@ -512,19 +504,11 @@ impl DelegationControl for FakeControl {
             .clone()
             .ok_or("input_result_unavailable".into())
     }
-    async fn stop(
-        &self,
-        channel_id: &str,
-        origin_id: &str,
-        expected_execution_id: Option<&str>,
-    ) -> Result<Value, String> {
+    async fn stop(&self, origin_id: &str) -> Result<Value, String> {
         self.stops.fetch_add(1, Ordering::SeqCst);
-        self.stopped.lock().unwrap().push((
-            channel_id.to_string(),
-            origin_id.to_string(),
-            expected_execution_id.map(str::to_string),
-        ));
-        Ok(self.answer.lock().unwrap().clone().unwrap_or_default())
+        self.stopped.lock().unwrap().push(origin_id.to_string());
+        let answer = self.answer.lock().unwrap().clone();
+        Ok(answer.unwrap_or_else(|| json!({"result": "stopped"})))
     }
 }
 
@@ -616,18 +600,13 @@ async fn card_controls_obey_only_the_owner_and_stop_only_a_running_delegation() 
         "execution_id": "discord:9:5", "terminal": null});
     *control.state.lock().unwrap() = Some(running);
     assert!(press(Click::Status, 7, 42).await.contains("실행 중"));
-    assert!(
-        press(Click::Stop, 7, 42)
-            .await
-            .contains("중단을 요청했습니다")
-    );
-    let fenced =
-        |execution: Option<&str>| ("9".to_string(), origin.id(), execution.map(str::to_string));
-    assert_eq!(
-        *control.stopped.lock().unwrap(),
-        [fenced(Some("discord:9:5"))]
-    );
-    let refused = json!({"turn_status": "refused", "intent": "not_recorded"});
+    assert!(press(Click::Stop, 7, 42).await.contains("중단했습니다"));
+    assert_eq!(*control.stopped.lock().unwrap(), [origin.id()]);
+    let unconfirmed = json!({"result": "unconfirmed", "reason": "still_running"});
+    *control.answer.lock().unwrap() = Some(unconfirmed);
+    let unsure = press(Click::Stop, 7, 42).await;
+    assert!(unsure.contains("확인하지 못했습니다"), "{unsure}");
+    let refused = json!({"result": "failed", "reason": "not_recorded"});
     *control.answer.lock().unwrap() = Some(refused);
     let kept = press(Click::Stop, 7, 42).await;
     assert!(
@@ -643,15 +622,14 @@ async fn card_controls_obey_only_the_owner_and_stop_only_a_running_delegation() 
         again.contains("중단할 실행이 없습니다") && again.contains("중단됨"),
         "{again}"
     );
-    assert_eq!(count(&control.stops), 2);
+    assert_eq!(count(&control.stops), 3);
 
     let waiting = json!({"consumption": "accepted", "channel_id": "9", "execution_id": null,
         "terminal": null});
     *control.state.lock().unwrap() = Some(waiting);
-    let removed = json!({"turn_status": "cancelled_before_start"});
+    let removed = json!({"result": "cancelled_before_start"});
     *control.answer.lock().unwrap() = Some(removed);
     assert!(press(Click::Stop, 7, 42).await.contains("시작 전에 취소"));
-    assert_eq!(control.stopped.lock().unwrap().last(), Some(&fenced(None)));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -716,7 +694,7 @@ agents:
     assert!(
         press(Click::Stop, &origin, 8, 42)
             .await
-            .contains("중단을 요청했습니다")
+            .contains("중단했습니다")
     );
     assert_eq!(calls(), (2, 1));
 

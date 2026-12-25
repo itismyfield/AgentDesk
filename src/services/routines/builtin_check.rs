@@ -25,6 +25,17 @@ pub(super) fn available() -> impl Iterator<Item = &'static str> {
         .chain(mail_command().ok().map(|_| MAIL))
 }
 
+pub fn public_target(script: &str, input: &Value) -> Option<String> {
+    match script {
+        WEB => {
+            let url = Url::parse(input["url"].as_str()?).ok()?;
+            url.host_str().map(str::to_string)
+        }
+        BUILD => input["repo"].as_str().map(str::to_string),
+        _ => None,
+    }
+}
+
 fn mail_command() -> Result<PathBuf> {
     std::env::var_os("AGENTDESK_WATCH_MAIL_COMMAND").map(PathBuf::from)
         .filter(|p| {

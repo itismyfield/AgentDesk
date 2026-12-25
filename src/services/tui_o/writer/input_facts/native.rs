@@ -484,8 +484,6 @@ mod projection {
                 Err(error)
             } else if !decoder.partial.is_empty() || decoder.projection.through != through {
                 Err("native prefix ends inside a record or has incomplete coverage".into())
-            } else if decoder.projection.binding.provider == ShadowProvider::Antigravity {
-                Err("native prefix requires a TUI source".into())
             } else {
                 Ok(decoder.projection)
             };
