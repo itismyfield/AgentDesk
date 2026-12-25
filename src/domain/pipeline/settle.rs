@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::board::Case;
 use super::definition::{ChoiceResult, Work, refused};
 use super::plan::Step;
-use super::run::{Ask, Executor, Failure, Input, Kind, Outcome, Run, State, Verdict};
+use super::run::{Ask, Executor, Failure, Input, Kind, Outcome, Run, State, TOOL_INTENT, Verdict};
 use super::verdict::{Refusal, Report, Status};
 use crate::domain::decision_options::AskOption;
 
@@ -72,6 +72,10 @@ impl Case {
             }
             _ => Some(self.read(&mut run, &report)?),
         };
+        let declined = outcome.is_none() && report.started == Some(false);
+        if declined && run.agent().is_none() && run.evidence[TOOL_INTENT] == true {
+            run.evidence[TOOL_INTENT] = json!(false);
+        }
         run.verdict.get_or_insert_default().report = written.clone();
         self.runs[index] = run;
         if let Some(outcome) = outcome {
@@ -310,7 +314,10 @@ impl Case {
             let run = &self.runs[index];
             let uncertain_lane = (run.state == State::Unknown || run.evidence["cancel"] == true)
                 && run.agent().is_some_and(|by| by.lane.is_some());
-            let deferred = run.check_after.is_some() && !run.resource_held && !uncertain_lane;
+            let deferred = run.check_after.is_some()
+                && !run.resource_held
+                && !uncertain_lane
+                && !run.external_action();
             if !run.open() {
                 continue;
             } else if run.executor == Executor::Decision || deferred {
