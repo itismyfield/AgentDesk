@@ -20,6 +20,8 @@ use crate::utils::github_links::pull_request;
 const ACTOR: &str = "github-sync";
 const CLOSED: &str = "GitHub 이슈가 닫혔습니다.";
 const REOPENED: &str = "GitHub 이슈가 다시 열렸습니다.";
+const UNLISTED: &str = "다시 열린 이슈에 남은 완료 기준이 없습니다. 이슈의 `## DoD`에 \
+    체크하지 않은 기준을 적으면 그 기준으로 다시 시작합니다. 그대로 진행하면 이전 기준으로 다시 확인합니다.";
 const CALL_LIMIT: Duration = Duration::from_secs(30);
 const WITH_REOPENING: TimeDelta = TimeDelta::seconds(60);
 const CHILDREN: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -209,16 +211,18 @@ impl Child {
         })
     }
 
-    fn acceptance(&self) -> Vec<Criterion> {
-        let lines = self.body.lines().map(str::trim);
-        let listed = lines.skip_while(|line| !line.starts_with("## DoD")).skip(1);
-        let listed = listed.take_while(|line| !line.starts_with("## "));
+    fn acceptance(&self) -> Option<Vec<Criterion>> {
+        let mut lines = self.body.lines().map(str::trim);
+        lines.find(|line| line.starts_with("## DoD"))?;
+        let listed = lines.take_while(|line| !line.starts_with("## "));
         let texts = listed.filter_map(|line| line.strip_prefix("- [")?.split_once("] "));
-        let rules = texts.enumerate().map(|(index, (_, text))| Criterion {
-            id: format!("dod-{}", index + 1),
-            text: text.to_owned(),
+        let rules = texts.enumerate().filter_map(|(index, (mark, text))| {
+            (mark == " " && !text.trim().is_empty()).then(|| Criterion {
+                id: format!("dod-{}", index + 1),
+                text: text.to_owned(),
+            })
         });
-        rules.collect()
+        Some(rules.collect())
     }
 
     fn trusted_since(&self, since: DateTime<Utc>) -> Option<&Event> {
@@ -430,7 +434,7 @@ async fn follow(
             id: format!("issue-{}", child.number),
             title: child.title.clone(),
             body: child.body.clone(),
-            acceptance: child.acceptance(),
+            acceptance: child.acceptance().unwrap_or_default(),
             repo: Some(repo),
             issue_number: Some(child.number),
             closes_issue: true,
@@ -462,10 +466,19 @@ async fn follow(
         let stopped = item.status_reason.as_ref().map(|by| &by["cancelled"]);
         let action = match item.status {
             ItemStatus::Done if open && item.closes_issue => {
-                restart(conn, workspaces, &item, child, own).await?;
+                restart(conn, workspaces, project, &item, child, own).await?;
+                continue;
+            }
+            ItemStatus::NeedsDecision
+                if open && own && item.closes_issue && item.spec.acceptance.is_empty() =>
+            {
+                restart(conn, workspaces, project, &item, child, own).await?;
                 continue;
             }
             ItemStatus::Cancelled if open && stopped == Some(&json!(CLOSED)) => {
+                if own {
+                    adopt(conn, workspaces, &item, child).await?;
+                }
                 let reason = REOPENED.to_owned();
                 Action::Reopen { reason }
             }
@@ -492,10 +505,9 @@ fn changes(item: &Item, child: &Child) -> Map<String, Value> {
     }
     if item.spec.body != child.body {
         changes.insert("body".to_owned(), json!(child.body));
-        let listed = child.acceptance();
-        if !listed.is_empty() {
-            changes.insert("acceptance".to_owned(), json!(listed));
-        }
+    }
+    if let Some(listed) = child.acceptance().filter(|by| *by != item.spec.acceptance) {
+        changes.insert("acceptance".to_owned(), json!(listed));
     }
     if let Some(priority) = child.priority().filter(|_| item.priority.is_none()) {
         changes.insert("priority".to_owned(), json!(priority));
@@ -532,18 +544,13 @@ async fn by_person(conn: &mut PgConnection, item: &Item, child: &Child) -> Resul
     Ok(quiet.fetch_one(&mut *conn).await?)
 }
 
-async fn restart(
-    conn: &mut PgConnection,
-    workspaces: &Workspaces,
-    item: &Item,
-    child: &Child,
-    own: bool,
-) -> Result<()> {
+async fn returned(conn: &mut PgConnection, item: &Item, child: &Child) -> Result<Option<Action>> {
     let Some(reopened) = child.changed("ReopenedEvent") else {
-        return Ok(());
+        return Ok(None);
     };
     let (definition, again): (Value, bool) = sqlx::query_as(
-        "SELECT definition, $2 > (SELECT MAX(settled_at) FROM stage_runs WHERE item_uid = $3)
+        "SELECT definition,
+             COALESCE($2 > (SELECT MAX(settled_at) FROM stage_runs WHERE item_uid = $3), false)
          FROM project_pipeline_revisions WHERE id = $1",
     )
     .bind(item.pipeline_revision_id)
@@ -558,22 +565,44 @@ async fn restart(
         .rev()
         .find(|stage| stage.judges().is_some());
     let Some(stage) = judge.and_then(Stage::sends_back).filter(|_| again) else {
-        return Ok(());
+        return Ok(None);
     };
     let said = child.trusted_since(reopened.created_at - WITH_REOPENING);
-    let redo = Action::Redo {
+    Ok(Some(Action::Redo {
         stage: stage.to_owned(),
         key: String::new(),
         reason: match said.filter(|by| !by.body.trim().is_empty()) {
             Some(by) => format!("{REOPENED} {}", by.body),
             None => REOPENED.to_owned(),
         },
-    };
-    let at = (&*item.project_id, &*item.id);
-    if own {
+    }))
+}
+
+async fn restart(
+    conn: &mut PgConnection,
+    workspaces: &Workspaces,
+    project: &Project,
+    item: &Item,
+    child: &Child,
+    own: bool,
+) -> Result<()> {
+    let redo = returned(conn, item, child).await?;
+    let done = item.status == ItemStatus::Done;
+    if own && (redo.is_some() || !done) {
         adopt(conn, workspaces, item, child).await?;
     }
-    control::repin(conn, workspaces, at, Some(&redo), ACTOR, REOPENED).await?;
+    let Some(redo) = redo else {
+        return Ok(());
+    };
+    let at = (&*item.project_id, &*item.id);
+    let listed = child.acceptance().filter(|_| own);
+    if !listed.as_ref().unwrap_or(&item.spec.acceptance).is_empty() {
+        let redo = done.then_some(&redo);
+        control::repin(conn, workspaces, at, redo, ACTOR, REOPENED).await?;
+    } else if done && project.live() {
+        control::act(&mut *conn, workspaces, at, &redo, ACTOR).await?;
+        runs::ask_person(conn, workspaces, item.uid, UNLISTED.to_owned(), ACTOR).await?;
+    }
     Ok(())
 }
 
