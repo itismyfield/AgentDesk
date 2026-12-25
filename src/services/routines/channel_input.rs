@@ -37,7 +37,8 @@ pub(super) async fn deliver(
     let mut result = json!({});
     let mut claimed_input = false;
     let start = async {
-        let (mode, post_prompt) = store.run_delivery_spec(&claimed.run_id).await?;
+        let (mode, post_prompt, source_message_url) =
+            store.run_delivery_spec(&claimed.run_id).await?;
         let thread = match mode {
             Some(RoutineExecutionMode::Channel) => false,
             None | Some(RoutineExecutionMode::Thread) => true,
@@ -64,6 +65,10 @@ pub(super) async fn deliver(
         let origin_id = store
             .input_origin(claimed, provider, parent, channel)
             .await?;
+        let prompt = match source_message_url {
+            Some(url) if prompt.lines().next() != Some(url.as_str()) => format!("{url}\n{prompt}"),
+            _ => prompt,
+        };
         let post = post_prompt_notice(
             bot_http,
             &target,
