@@ -2080,6 +2080,35 @@ async fn a_turn_finished_without_its_start_in_memory_keeps_its_tokens_pg() {
 
 #[tokio::test]
 async fn native_completion_after_restart_records_owned_metadata_once_pg() {
+    records_owned_metadata_once_after_restart(&[
+        (
+            940_000_000_010_968,
+            ProviderKind::Claude,
+            [7, 11, 13, 42],
+            false,
+        ),
+        (
+            941_000_000_010_968,
+            ProviderKind::Codex,
+            [7, 0, 13, 42],
+            false,
+        ),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn native_completion_captured_before_the_deploy_keeps_its_metadata_pg() {
+    records_owned_metadata_once_after_restart(&[(
+        942_000_000_010_968,
+        ProviderKind::Claude,
+        [7, 11, 13, 42],
+        true,
+    )])
+    .await;
+}
+
+async fn records_owned_metadata_once_after_restart(cases: &[(u64, ProviderKind, [i64; 4], bool)]) {
     use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
     use crate::services::discord::turn_finalizer::native_effects::{
         NativeEffectPorts, capture_evidence,
@@ -2121,10 +2150,29 @@ async fn native_completion_after_restart_records_owned_metadata_once_pg() {
         shared
     }
 
-    for (channel, provider, expected_tokens) in [
-        (940_000_000_010_968, ProviderKind::Claude, [7, 11, 13, 42]),
-        (941_000_000_010_968, ProviderKind::Codex, [7, 0, 13, 42]),
-    ] {
+    let config_guard = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    for (channel, provider, expected_tokens, before_deploy) in cases.iter().cloned() {
+        let thread = provider == ProviderKind::Codex;
+        let bound_channel = if thread { channel + 3 } else { channel };
+        let bound = format!("bound-{}", provider.as_str());
+        let mut config = crate::config::Config::default();
+        config.agents = serde_json::from_value(json!([{
+            "id": bound, "name": "Bound", "provider": provider.as_str(),
+            "channels": {(provider.as_str()): {"id": bound_channel.to_string()}}
+        }]))
+        .unwrap();
+        crate::config_live_reload::install(config);
+        sqlx::query("INSERT INTO agents (id, name) VALUES ($1, $1)")
+            .bind(&bound)
+            .execute(&pool)
+            .await
+            .unwrap();
+        if thread {
+            crate::services::channel_roles::config_projection::remember_thread_parent(
+                ChannelId::new(channel),
+                ChannelId::new(bound_channel),
+            );
+        }
         let live = boot(&pool, &root, provider.clone(), 1, channel).await;
         let agent = format!("metadata-{}", provider.as_str());
         sqlx::query("INSERT INTO agents (id, name) VALUES ($1, $1)")
@@ -2144,13 +2192,16 @@ async fn native_completion_after_restart_records_owned_metadata_once_pg() {
             Some(&pool),
             Some(&key),
             provider.as_str(),
-            Some("different-configured-agent"),
+            Some(&bound),
         )
         .await;
-        assert_eq!(run.agent_id.as_deref(), Some(agent.as_str()));
         run.started_at = started.into();
         run.logical_channel_id = Some(channel + 2);
         run.thread_id = Some(channel);
+        let mut execution = run.stored();
+        if before_deploy {
+            execution.as_object_mut().unwrap().remove("agent_id");
+        }
         let (f, id, owner) = effect_fixture_with_context(
             &live,
             &root.join(format!("runtime/metadata-{channel}.json")),
@@ -2158,7 +2209,7 @@ async fn native_completion_after_restart_records_owned_metadata_once_pg() {
             run.user_msg_id,
             true,
             target,
-            Some(run.stored()),
+            Some(execution),
         )
         .await;
         let (turn, actor) = b2b_active(&f, &live).await;
@@ -2254,7 +2305,7 @@ async fn native_completion_after_restart_records_owned_metadata_once_pg() {
                 .evidence
                 .pop()
                 .expect("completed native rollout");
-            let (command, capture) = capture_evidence(
+            let (command, mut capture) = capture_evidence(
                 state.settlement().attempt(&id).unwrap(),
                 &id,
                 &evidence,
@@ -2263,6 +2314,10 @@ async fn native_completion_after_restart_records_owned_metadata_once_pg() {
                 true,
             )
             .unwrap();
+            if before_deploy {
+                let proof = capture.proof.as_mut().unwrap().as_object_mut().unwrap();
+                assert!(proof.remove("source_digest").is_some());
+            }
             state
                 .publish_effect(id.clone(), command, capture)
                 .await
@@ -2334,7 +2389,12 @@ async fn native_completion_after_restart_records_owned_metadata_once_pg() {
         }, WAIT_CAP, "restarted native metadata").await.unwrap();
         assert_eq!(
             metadata,
-            (Some(agent), Some(4000), finished, Some(channel.to_string())),
+            (
+                Some(if thread { agent } else { bound }),
+                Some(4000),
+                finished,
+                Some(channel.to_string())
+            ),
             "{provider:?}"
         );
         assert_eq!(
@@ -2371,6 +2431,7 @@ async fn native_completion_after_restart_records_owned_metadata_once_pg() {
         drop(owner);
         stop_shared(shared).await;
     }
+    drop(config_guard);
     pool.close().await;
     db.drop().await;
 }
