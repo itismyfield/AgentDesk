@@ -261,11 +261,12 @@ fn restart_common_retires_disconnects_keeps_selector_and_wakes_owner_pg() {
 }
 
 #[test]
-fn terminal_ends_the_old_session_then_queues_the_greeting_and_tells_what_became_of_it_pg() {
+fn terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting_pg() {
+    use crate::services::discord::queue_io::input_owner::drive::{self, Drive, Handoff};
     use crate::services::session_host::thread_host::{end_switch, switching};
     use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
     let Some((rig, _)) = rig_child(
-        "restart_channel_tests::terminal_ends_the_old_session_then_queues_the_greeting_and_tells_what_became_of_it_pg",
+        "restart_channel_tests::terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting_pg",
     ) else {
         return;
     };
@@ -292,9 +293,6 @@ fn terminal_ends_the_old_session_then_queues_the_greeting_and_tells_what_became_
         let data = data(&node);
         let ask = |engine, id| switch_terminal_for_tests(&data, channel(), engine, id);
 
-        ask("rex", "900812810").await.unwrap();
-        let kept = "no greeting could be queued to carry the conversation over";
-        assert!(live() && switching(CHANNEL).is_none(), "{kept}");
         install_owner(&node).await;
         node.start(51, "terminal-turn").await;
 
@@ -314,35 +312,66 @@ fn terminal_ends_the_old_session_then_queues_the_greeting_and_tells_what_became_
         let saved = "ALTER TABLE kv_meta DROP CONSTRAINT unsaved";
         sqlx::query(saved).execute(&node.pool).await.unwrap();
 
-        let settle = async {
+        let moved = async {
             while switching(CHANNEL) != Some(HostKind::Rex) {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
             assert!(!live(), "the channel moved before its old session ended");
-            end_switch(CHANNEL, false);
         };
-        let mut asked = std::pin::pin!(ask("rex", "900812812"));
-        let answered = async {
-            tokio::select! {
-                told = &mut asked => panic!("the channel never moved: {told:?}"),
-                () = settle => asked.await.unwrap(),
-            }
-        };
-        let told = tokio::time::timeout(WAIT, answered)
+        let asked = async { tokio::join!(ask("rex", "900812812"), moved).0.unwrap() };
+        let told = tokio::time::timeout(WAIT, asked)
             .await
-            .expect("the command answers once the move is settled");
+            .expect("with nothing waiting the command answers at once");
         assert!(told[0].contains("진행 중 턴 1회 손실 가능"), "{told:?}");
-        assert!(told[1].contains("기존 세션 종료를 확인"), "{told:?}");
         assert_eq!(
-            told[2..],
-            ["⚠ rex 세션을 열지 못했어요. 다음 입력은 hc에서 이어 가요."]
+            told[1..],
+            [
+                "기존 세션 종료를 확인했습니다.",
+                "다음 입력부터 rex에서 이어 가요."
+            ]
         );
         assert_eq!(herdr::row(&node.pool, &node.key).await, retired());
-        assert_eq!(items(&node).await, [GREETING]);
-        assert!(
-            rex.world().sessions.is_empty(),
-            "the greeting's turn opens the new session"
+        assert!(items(&node).await.is_empty(), "no greeting is queued");
+        assert!(rex.world().sessions.is_empty());
+
+        end_switch(CHANNEL, false);
+        let handed = Arc::new(Mutex::new(Vec::new()));
+        let seen = handed.clone();
+        let handoff: Handoff = Arc::new(move |front| {
+            let at = (front.1.text.clone(), switching(CHANNEL));
+            seen.lock().unwrap().push(at);
+            end_switch(CHANNEL, false);
+            Box::pin(async { Err("this fixture starts no session".into()) })
+        });
+        let drive = Arc::new(Drive {
+            shutdown: None,
+            mailbox: node.shared.mailbox(channel()),
+            channel: CHANNEL,
+            handoff,
+            settled: None,
+            notice: None,
+        });
+        let wake = move || {
+            if switching(CHANNEL).is_some() {
+                drive::wake(drive.clone());
+            }
+        };
+        let previous = wake_probe::set_owner_wake_for_tests(channel(), Some(Arc::new(wake)));
+        waiting(&node).await;
+        let told = tokio::time::timeout(WAIT, ask("rex", "900812814"))
+            .await
+            .expect("the waiting input settles the move")
+            .unwrap();
+        assert_eq!(
+            told,
+            [
+                "기존 세션은 이미 종료되어 있습니다.",
+                "⚠ rex 세션을 열지 못했어요. 다음 입력은 hc에서 이어 가요."
+            ]
         );
+        let first = handed.lock().unwrap().first().cloned();
+        assert_eq!(first, Some((WAITING.into(), Some(HostKind::Rex))));
+        wake_probe::set_owner_wake_for_tests(channel(), previous);
         assert!(rig.writes().is_empty(), "{:?}", rig.writes());
         assert!(test_turn::active(&node.shared, channel()).await.is_none());
         node.finish().await;
