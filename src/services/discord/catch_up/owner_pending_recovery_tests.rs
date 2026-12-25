@@ -629,15 +629,7 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
         // End the first process's actors and drives before the second boot adopts their files.
         drop(runtime);
         runtime = new_runtime();
-        fx.shared = runtime.block_on(async {
-            let shared = crate::services::discord::make_shared_data_for_tests();
-            {
-                let mut settings = shared.settings.write().await;
-                settings.owner_user_id = Some(OWNER_ID);
-                settings.allow_all_users = true;
-            }
-            shared
-        });
+        runtime.block_on(fx.restart());
     }
     let captured = logs.finish();
     let diagnostics: Vec<_> = captured
