@@ -12,12 +12,6 @@ pub enum IdleRelay {
     Pending,
 }
 
-#[derive(Clone, Copy)]
-pub enum RelayRetirement {
-    IdleLimit,
-    Quiet,
-}
-
 struct IdleScope {
     root: PathBuf,
     source: String,
@@ -61,7 +55,6 @@ pub async fn poll_idle_relay(
     channel: u64,
     owner: &str,
     nonce: Uuid,
-    retirement: RelayRetirement,
 ) -> io::Result<IdleRelay> {
     let scope = IdleScope {
         root: root.to_owned(),
@@ -71,11 +64,7 @@ pub async fn poll_idle_relay(
         nonce,
     };
     let (dir, header, prefix, end) = tokio::task::spawn_blocking(move || scope.inspect()).await??;
-    let asked = match retirement {
-        RelayRetirement::IdleLimit => relay::retire_idle(&dir, header, end).await,
-        RelayRetirement::Quiet => relay::retire_quiet(&dir, header, end).await,
-    };
-    match asked {
+    match relay::retire_idle(&dir, header, end).await {
         Ok(true) => Ok(IdleRelay::Retiring),
         Ok(false) => Ok(IdleRelay::Pending),
         Err(error)

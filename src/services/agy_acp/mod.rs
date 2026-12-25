@@ -7,7 +7,7 @@ mod child_record;
 pub mod dialect;
 mod idle;
 pub mod retention;
-pub use idle::{IdleRelay, RelayRetirement, poll_idle_relay};
+pub use idle::{IdleRelay, poll_idle_relay};
 mod model;
 pub mod plan;
 pub mod protocol;

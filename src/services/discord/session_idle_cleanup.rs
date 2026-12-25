@@ -445,7 +445,7 @@ async fn retire_idle_agy(
         self, HostedCasOutcome, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
     };
     use crate::domain::intake_identity::OwnerIdentity;
-    use crate::services::agy_acp::{RelayRetirement, session_files};
+    use crate::services::agy_acp::{IdleRelay, session_files};
 
     let raw = channel.get().to_string();
     let identity = CanonicalSessionIdentity {
@@ -514,14 +514,9 @@ async fn retire_idle_agy(
     {
         return Ok(());
     }
-    let ended = end_agy_relay(
-        channel,
-        record,
-        RelayRetirement::IdleLimit,
-        selector.is_none(),
-    )
-    .await?;
-    if !ended || !idle_agy_local(shared, channel).await {
+    if end_agy_relay(channel, record, selector.is_none()).await? != IdleRelay::Sealed
+        || !idle_agy_local(shared, channel).await
+    {
         return Ok(());
     }
     if hosted_execution::retire_pg(&mut *tx, &row, &record.owner, candidate_nonce)
@@ -564,28 +559,26 @@ pub(super) async fn agy_custody_settled(
 pub(super) async fn end_agy_relay(
     channel: ChannelId,
     record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-    retirement: crate::services::agy_acp::RelayRetirement,
     setup_only: bool,
-) -> Result<bool, String> {
+) -> Result<crate::services::agy_acp::IdleRelay, String> {
     use crate::services::agy_acp::{IdleRelay, poll_idle_relay};
     let (Ok(nonce), Some(source)) = (
         uuid::Uuid::parse_str(&record.execution_nonce),
         record.source_ref.initial_source.as_deref(),
     ) else {
-        return Ok(false);
+        return Ok(IdleRelay::Pending);
     };
     let (channel, owner) = (channel.get(), &record.owner);
     let root = std::path::Path::new(&owner.runtime_root);
     if !agy_custody_settled(record, setup_only).await {
-        return Ok(false);
+        return Ok(IdleRelay::Pending);
     }
-    let poll_relay =
-        || poll_idle_relay(root, source, channel, &owner.owner_node, nonce, retirement);
+    let poll_relay = || poll_idle_relay(root, source, channel, &owner.owner_node, nonce);
     let initial = poll_relay().await.map_err(|error| error.to_string())?;
     if initial == IdleRelay::Pending {
-        return Ok(false);
+        return Ok(initial);
     }
-    tokio::time::timeout(std::time::Duration::from_secs(6), async {
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(6), async {
         let mut sealed = initial == IdleRelay::Sealed;
         loop {
             if sealed {
@@ -596,18 +589,17 @@ pub(super) async fn end_agy_relay(
                 .await
                 .unwrap_or(false)
                 {
-                    return Ok::<_, std::io::Error>(true);
+                    return;
                 }
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             if !sealed {
-                sealed = poll_relay().await? == IdleRelay::Sealed;
+                sealed = matches!(poll_relay().await, Ok(IdleRelay::Sealed));
             }
         }
     })
-    .await
-    .unwrap_or(Ok(false))
-    .map_err(|error| error.to_string())
+    .await;
+    Ok(ended.map_or(IdleRelay::Retiring, |()| IdleRelay::Sealed))
 }
 
 #[cfg(unix)]
@@ -635,6 +627,13 @@ async fn idle_agy_selector(
 }
 
 #[cfg(unix)]
+pub(super) fn agy_delivery_idle(shared: &SharedData, channel: ChannelId) -> bool {
+    crate::services::agy_acp::recorded_steering::active(channel.get()).is_none()
+        && !crate::services::tui_o::writer::agy_delivery::custody_open(channel.get())
+        && !shared.delivery_lease(channel).is_held()
+}
+
+#[cfg(unix)]
 async fn idle_agy_local(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     use crate::services::provider::ProviderKind::Antigravity;
     use crate::services::turn_orchestrator::{
@@ -654,9 +653,7 @@ async fn idle_agy_local(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
         None => true,
     };
     mailbox_idle
-        && crate::services::agy_acp::recorded_steering::active(channel.get()).is_none()
-        && !crate::services::tui_o::writer::agy_delivery::custody_open(channel.get())
-        && !shared.delivery_lease(channel).is_held()
+        && agy_delivery_idle(shared, channel)
         && shared
             .core
             .lock()
