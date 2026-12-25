@@ -41,7 +41,6 @@ fn test_slot_binds_only_its_dedicated_directory_and_admits_by_metadata() {
     assert!(!super::super::slots::claude_logged_in(&slot));
     let credentials = slot.join(".credentials.json");
     std::fs::write(&credentials, "SYNTHETIC_SLOT_LOGIN").unwrap();
-    // Write-only bytes: admission succeeds without any read of the login material.
     std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o200)).unwrap();
     assert!(super::super::slots::claude_logged_in(&slot));
     std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o644)).unwrap();

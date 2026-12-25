@@ -1,6 +1,3 @@
-//! Test-instance fixtures upper-crate tests reuse once KRX is its own crate: the instance generator, its child
-//! command and the single-pass assertion; the subprocess runners stay with the unit tests.
-
 use super::*;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
