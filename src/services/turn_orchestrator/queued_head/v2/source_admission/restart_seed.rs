@@ -41,6 +41,16 @@ impl SnapshotV2 {
     }
 }
 
+impl PendingQueueItem {
+    fn waits_as_verified_human(&self) -> bool {
+        let sources = &self.source_message_queued_generations;
+        self.entry.start_failures == 0
+            && self.entry.retry.is_none()
+            && !sources.is_empty()
+            && sources.iter().all(|source| source.verified_human)
+    }
+}
+
 impl Owner {
     /// Whether the unattempted front is a restart's greeting, which nothing may overtake.
     pub(in super::super) fn seed_front(&self) -> bool {
@@ -92,16 +102,26 @@ impl Owner {
         at
     }
 
-    pub(super) fn place_recovered(&self, next: &mut SnapshotV2) -> bool {
+    fn tried_unit(&self) -> usize {
+        let behind = self.snapshot.items.iter().skip(1);
+        self.front_hold()
+            .map_or(usize::from(self.front_outstanding()), |hold| {
+                1 + hold.matching_followers(behind).count()
+            })
+    }
+
+    pub(super) fn place_by_message(&self, next: &mut SnapshotV2, history: bool) -> bool {
         let last = next.items.len() - 1;
         let fresh = &next.items[last];
         let mut at = last;
-        let protected = self.protected_unit().max(usize::from(self.seed_front()));
-        while at > protected {
+        let tried = if history { 0 } else { self.tried_unit() };
+        let protected = tried.max(self.protected_unit().max(usize::from(self.seed_front())));
+        while at > protected && (history || fresh.waits_as_verified_human()) {
             let before = &next.items[at - 1];
             if before.queued_generation != fresh.queued_generation
                 || before.message_id <= fresh.message_id
                 || !self.person_at(at - 1)
+                || !(history || before.waits_as_verified_human())
             {
                 break;
             }
