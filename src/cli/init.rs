@@ -787,7 +787,10 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
     println!("  {} (agents)", agents_root.display());
     println!("\n다음 단계:");
     println!("  1. 프롬프트 파일을 편집하여 에이전트 성격을 정의하세요");
-    println!("  2. Discord에서 봇에게 메시지를 보내 동작을 확인하세요");
+    println!(
+        "  2. agentdesk.yaml의 해당 에이전트 channels.{provider}.id에 Discord 채널 ID를 연결하고 agentdesk restart-dcserver를 실행하세요"
+    );
+    println!("  3. Discord에서 봇에게 메시지를 보내 동작을 확인하세요");
     Ok(())
 }
 
@@ -1012,19 +1015,7 @@ mod tests {
         use crate::services::discord::prompt_builder::{DispatchProfile, build_system_prompt};
         use poise::serenity_prelude::ChannelId;
 
-        for (answers, lines) in [
-            (
-                ["대장", "존댓말", "한국어", "Asia/Seoul", "낮음"],
-                &[
-                    "- 사용자를 부르는 호칭은 “대장”입니다.",
-                    "- 말투는 “존댓말”입니다.",
-                    "- 답할 때 쓰는 언어는 “한국어”입니다.",
-                    "- 날짜와 시간의 기준 시간대는 “Asia/Seoul”입니다.",
-                    "- 먼저 제안하는 강도는 “낮음”입니다.",
-                ][..],
-            ),
-            ([""; 5], &[][..]),
-        ] {
+        for kind in [OnboardingAgentKind::General, OnboardingAgentKind::Secretary] {
             let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
             init::PrimaryBot {
                 guild_id: "123",
@@ -1039,7 +1030,7 @@ mod tests {
                     name: "help".into(),
                     role: "assistant".into(),
                 }],
-                &BTreeMap::from([("assistant".into(), Some(OnboardingAgentKind::Secretary))]),
+                &BTreeMap::from([("assistant".into(), Some(kind))]),
                 "test",
                 &crate::config::DatabaseConfig::default(),
                 false,
@@ -1047,15 +1038,25 @@ mod tests {
             .unwrap();
             let channel = ChannelId::new(101);
             let settings = SettingsChannel::of(channel, Some("help"));
-            let binding = crate::services::discord::settings::resolve_role_binding(&settings);
-            let binding = binding.expect("the new channel is bound");
+            let binding = crate::services::discord::settings::resolve_role_binding(&settings)
+                .expect("the new channel is bound");
             let path = crate::services::agent_prompt::resolve_agent_prompt_path(
                 "assistant",
                 Some("claude"),
             )
             .unwrap();
             assert_eq!(Path::new(&binding.prompt_file), path);
-            write_prompt_if_missing(&path, &default_agent_prompt("assistant")).unwrap();
+            let base = default_agent_prompt("assistant");
+            let blank: [Option<String>; 5] = std::array::from_fn(|_| Some(String::new()));
+            let changes = if kind == OnboardingAgentKind::Secretary {
+                &blank[..]
+            } else {
+                &[]
+            };
+            assert!(!path.exists());
+            secretary::save(&path, &base, changes).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), base);
+
             let assembled = || {
                 build_system_prompt(
                     "ctx",
@@ -1074,11 +1075,34 @@ mod tests {
             };
             let before = assembled();
             assert!(before.contains("- role: assistant"), "{before}");
-            let answers = answers.map(|answer| Some(answer.to_owned()));
-            secretary::save(&path, "", &answers).unwrap();
-            let after = assembled();
-            assert_eq!(after == before, lines.is_empty());
-            assert!(after.contains(&lines.join("\n")), "{after}");
+            assert!(!before.contains("## 비서 응대 설정"), "{before}");
+            if kind == OnboardingAgentKind::Secretary {
+                let filled = ["대장", "존댓말", "한국어", "Asia/Seoul", "낮음"]
+                    .map(|answer| Some(answer.to_owned()));
+                secretary::save(&path, &base, &filled).unwrap();
+                let after = assembled();
+                for line in [
+                    "- 사용자를 부르는 호칭은 “대장”입니다.",
+                    "- 말투는 “존댓말”입니다.",
+                    "- 답할 때 쓰는 언어는 “한국어”입니다.",
+                    "- 날짜와 시간의 기준 시간대는 “Asia/Seoul”입니다.",
+                    "- 먼저 제안하는 강도는 “낮음”입니다.",
+                ] {
+                    assert!(after.contains(line), "{after}");
+                }
+                assert_ne!(after, before);
+                secretary::save(&path, &base, &blank).unwrap();
+                assert_eq!(fs::read_to_string(&path).unwrap(), base);
+                assert_eq!(assembled(), before);
+            }
+
+            let edited = format!("{base}\n- hand-edited fixture instruction\n");
+            fs::write(&path, &edited).unwrap();
+            let edited_prompt = assembled();
+            assert!(edited_prompt.contains("hand-edited fixture instruction"));
+            secretary::save(&path, "another nonblank base", changes).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+            assert_eq!(assembled(), edited_prompt);
         }
     }
 

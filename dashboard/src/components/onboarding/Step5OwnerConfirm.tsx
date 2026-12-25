@@ -1,4 +1,5 @@
 import type { Dispatch, RefObject, SetStateAction } from "react";
+import { useI18n } from "../../i18n";
 
 import {
   clearOnboardingDraft,
@@ -91,6 +92,7 @@ export function Step5OwnerConfirm({
   stepHeadingRef,
   tr,
 }: Step5OwnerConfirmProps) {
+  const { t } = useI18n();
   return (
     <div className={stepBox}>
       <StepIntro headingRef={stepHeadingRef} title={tr("소유자 정하고 마치기", "Owner Setup & Confirm")}>
@@ -174,9 +176,9 @@ export function Step5OwnerConfirm({
 
       {completionChecklist && (
         <p role="status" className="m-0 text-[13px] leading-5 break-keep text-[var(--fg)]">
-          {tr("저장했어요. 터미널에서 ", "Setup is saved. To apply it to the Discord bot, restart the server with ")}
+          {t({ ko: "저장했어요. Discord 봇 설정을 적용하려면 터미널에서 ", en: "Setup is saved. To apply the Discord bot configuration, run ", ja: "保存しました。Discord ボットの設定を適用するには、ターミナルで ", zh: "设置已保存。要应用 Discord 机器人配置，请在终端运行 " })}
           <code className="font-mono text-xs">agentdesk restart-dcserver</code>
-          {tr("를 실행하면 Discord 봇에 적용돼요.", ", then return to the dashboard.")}
+          {t({ ko: "를 실행하세요. 역할 안내문은 /restart 또는 새 대화부터 적용돼요.", en: " to restart the server. Role instructions take effect after /restart or in a new conversation.", ja: " を実行してください。役割の指示文は /restart 後、または新しい会話から適用されます。", zh: " 重启服务器。角色指令在 /restart 后或新对话中生效。" })}
         </p>
       )}
 
