@@ -162,6 +162,9 @@ where
     Start: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<(), super::super::router::HeadlessTurnStartError>>,
 {
+    use super::super::router::HeadlessTurnStartError::{
+        Conflict, Internal, InvalidTarget, SetupFailed,
+    };
     const MAX_ATTEMPTS: usize = 2;
     const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -169,18 +172,13 @@ where
     for attempt in 0..MAX_ATTEMPTS {
         match start().await {
             Ok(_) => return RestartSeedStatus::Started,
-            Err(super::super::router::HeadlessTurnStartError::Conflict(_))
-                if attempt + 1 < MAX_ATTEMPTS =>
-            {
+            Err(Conflict(_) | SetupFailed(_)) if attempt + 1 < MAX_ATTEMPTS => {
                 tokio::time::sleep(RETRY_DELAY).await;
             }
-            Err(super::super::router::HeadlessTurnStartError::Conflict(_)) => {
+            Err(Conflict(_) | SetupFailed(_)) => {
                 return RestartSeedStatus::Busy;
             }
-            Err(
-                super::super::router::HeadlessTurnStartError::Internal(error)
-                | super::super::router::HeadlessTurnStartError::InvalidTarget(error),
-            ) => {
+            Err(Internal(error) | InvalidTarget(error)) => {
                 return if attempt == 0 {
                     RestartSeedStatus::Failed(error)
                 } else {
