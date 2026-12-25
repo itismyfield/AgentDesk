@@ -31,10 +31,6 @@ fn payload(channel: &str, msg: &str) -> InsertPendingPayload {
     }
 }
 
-/// Idempotently seed `agent-x` with provider='claude' so the
-/// `claim_pending_for_target` provider-JOIN finds a match. Phase 5
-/// codex P0 #1: all helper tests that exercise the claim path call
-/// this once near the top.
 async fn seed_default_test_agent(pool: &PgPool) {
     sqlx::query(
         "INSERT INTO agents (id, name, provider, discord_channel_id)
@@ -144,7 +140,6 @@ async fn preserve_on_cancel_round_trips_true_false_and_legacy_null() {
     pg_db.drop().await;
 }
 
-/// Parameter types of each claim candidate statement the server prepared on the connection.
 async fn prepared_claim_parameters(pool: &PgPool) -> Vec<Vec<String>> {
     let mut prepared: Vec<Vec<String>> = sqlx::query_scalar(
         "SELECT parameter_types::TEXT[] FROM pg_prepared_statements
@@ -232,13 +227,11 @@ async fn claim_pending_for_target_filters_by_target_instance_id() {
         .await
         .expect("seed for other worker");
 
-    // Worker-1 polls — must NOT receive the row destined for worker-OTHER.
     let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "worker-1.local")
         .await
         .expect("claim ok");
     assert!(claimed.is_none(), "must not steal cross-target rows");
 
-    // worker-OTHER polls — picks it up.
     let claimed = claim_pending_for_target(&pool, "worker-OTHER", "claude", "worker-OTHER.local")
         .await
         .expect("claim ok")
@@ -315,7 +308,6 @@ async fn mark_accepted_rejects_wrong_claim_owner() {
         .expect("claim")
         .expect("row");
 
-    // Wrong owner — must be a no-op AND `Ok(false)`.
     let advanced = mark_accepted(&pool, claimed.id, "owner-WRONG")
         .await
         .expect("mark_accepted ok (no-op for wrong owner)");
@@ -521,8 +513,6 @@ async fn issue_5057_pr1_capability_loss_rotates_source_then_next_tick_progresses
             .await
             .expect("read source before capability race"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] postgres module
 
-    // Hold an uncommitted worker snapshot update. The sweep's first statement
-    // sees the prior capable version, then its FOR SHARE re-check waits here.
     let mut capability_update = pool.begin().await.expect("begin capability update"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] postgres module
     let capability_update_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut *capability_update)
@@ -541,8 +531,6 @@ async fn issue_5057_pr1_capability_loss_rotates_source_then_next_tick_progresses
     let sweep_pool = pool.clone();
     let sweep =
         tokio::spawn(async move { sweep_failed_pre_accept_once(&sweep_pool, 5, 60, None).await });
-    // The old FOR UPDATE NOWAIT probe could lock rotated_id, making the sweep's
-    // FOR UPDATE ... SKIP LOCKED pick later_id. Observe the held worker row instead.
     let wait_for_worker_lock = async {
         loop {
             let blocked: bool = sqlx::query_scalar(
@@ -773,9 +761,6 @@ async fn issue_5057_pr1_leader_maintenance_inputs_route_to_current_owner() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mark_accepted_returns_false_when_sweep_already_reset_the_claim() {
-    // Race: leader sweep reset the row to `pending` between claim
-    // and accept. Worker MUST see `Ok(false)` so it can abort
-    // instead of spawning a turn behind a no-longer-owned row.
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     seed_default_test_agent(&pool).await;
@@ -788,7 +773,6 @@ async fn mark_accepted_returns_false_when_sweep_already_reset_the_claim() {
         .expect("claim")
         .expect("row");
 
-    // Simulate sweep racing in: revert to pending.
     sqlx::query(
         "UPDATE intake_outbox SET status='pending', claim_owner=NULL, claimed_at=NULL
          WHERE id = $1",
@@ -816,8 +800,6 @@ async fn classify_insert_pending_error_distinguishes_the_two_unique_violations()
     let pool = pg_db.connect_and_migrate().await;
     seed_default_test_agent(&pool).await;
 
-    // First INSERT — succeeds. Drive it terminal so the partial
-    // unique index does not mask the 3-tuple violation we want.
     let id = insert_pending(&pool, &payload("ch-classify", "msg-classify"), 1, None)
         .await
         .expect("first insert");
@@ -827,8 +809,6 @@ async fn classify_insert_pending_error_distinguishes_the_two_unique_violations()
         .await
         .expect("terminate");
 
-    // Duplicate (channel_id, user_msg_id, attempt_no) — must trip
-    // the 3-tuple constraint.
     let dup_err = insert_pending(&pool, &payload("ch-classify", "msg-classify"), 1, None)
         .await
         .expect_err("dup attempt_no must reject");
@@ -837,8 +817,6 @@ async fn classify_insert_pending_error_distinguishes_the_two_unique_violations()
         Some(IntakeInsertConflict::DuplicateMessageAttempt)
     );
 
-    // OPEN-route violation: insert a fresh OPEN row, then try a
-    // SECOND distinct user_msg_id on the same channel.
     let _open_id = insert_pending(&pool, &payload("ch-open", "msg-A"), 1, None)
         .await
         .expect("first open insert");
@@ -890,7 +868,6 @@ async fn mark_failed_post_accept_works_from_accepted_or_spawned() {
     let pool = pg_db.connect_and_migrate().await;
     seed_default_test_agent(&pool).await;
 
-    // Setup A: fail from accepted.
     insert_pending(&pool, &payload("ch-postA", "msg-A"), 1, None)
         .await
         .expect("insert A");
@@ -911,7 +888,6 @@ async fn mark_failed_post_accept_works_from_accepted_or_spawned() {
         .expect("read");
     assert_eq!(status, "failed_post_accept");
 
-    // Setup B: fail from spawned.
     insert_pending(&pool, &payload("ch-postB", "msg-B"), 1, None)
         .await
         .expect("insert B");
@@ -945,8 +921,6 @@ async fn sweep_stale_pre_accept_claims_resets_only_stale_rows() {
     let pool = pg_db.connect_and_migrate().await;
     seed_default_test_agent(&pool).await;
 
-    // Insert + claim one row, then push claimed_at backwards to simulate
-    // staleness. A SECOND row is claimed fresh and must NOT be reset.
     insert_pending(&pool, &payload("ch-stale", "msg-stale"), 1, None)
         .await
         .expect("insert stale");
@@ -995,11 +969,6 @@ async fn sweep_stale_pre_accept_claims_resets_only_stale_rows() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn force_fail_and_retry_as_new_terminates_stuck_row_and_inserts_attempt_2() {
-    // Phase 5 transition 12: a row stuck in 'spawned' (worker hung
-    // mid-turn) is force-failed by the operator, and a fresh row
-    // is inserted with attempt_no=2 + parent_outbox_id pointing
-    // at the stuck row. Both writes happen in one transaction so
-    // the partial unique index never sees both rows OPEN.
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     seed_default_test_agent(&pool).await;
@@ -1024,7 +993,6 @@ async fn force_fail_and_retry_as_new_terminates_stuck_row_and_inserts_attempt_2(
         .await
         .expect("force-fail");
 
-    // Stuck row → failed_post_accept with operator reason embedded.
     let stuck: (String, Option<String>) =
         sqlx::query_as("SELECT status, last_error FROM intake_outbox WHERE id = $1")
             .bind(claimed.id)
@@ -1039,7 +1007,6 @@ async fn force_fail_and_retry_as_new_terminates_stuck_row_and_inserts_attempt_2(
         "last_error must record original status + operator reason: {last_error}"
     );
 
-    // New row → pending, attempt_no=2, parent points at stuck.
     let new_row: (String, i32, Option<i64>, String, String, Option<bool>) = sqlx::query_as(
         "SELECT status, attempt_no, parent_outbox_id, channel_id, user_msg_id,
                     preserve_on_cancel
@@ -1062,8 +1029,6 @@ async fn force_fail_and_retry_as_new_terminates_stuck_row_and_inserts_attempt_2(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn force_fail_and_retry_as_new_on_already_terminal_row_just_appends_attempt() {
-    // Preserve the original failed-post-accept regression proof alongside
-    // the new official-unknown proof below: both are terminal evidence.
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     seed_default_test_agent(&pool).await;
@@ -1120,8 +1085,6 @@ async fn force_fail_and_retry_as_new_on_already_terminal_row_just_appends_attemp
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn force_fail_and_retry_as_new_preserves_unknown_source_and_appends_pending_attempt()
 -> Result<(), ForceFailError> {
-    // Official unknown is terminal evidence, not a failure alias. Operator
-    // retry appends a child but must not rewrite the source status/error.
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     seed_default_test_agent(&pool).await;
@@ -1188,10 +1151,6 @@ async fn force_fail_and_retry_as_new_preserves_unknown_source_and_appends_pendin
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn force_fail_and_retry_as_new_refuses_done_row_to_prevent_double_emit() {
-    // Codex Phase 5 P0 #2: a worker `mark_done` racing with the
-    // operator CLI could otherwise rewrite a completed row into
-    // `failed_post_accept` and trigger a re-execution that
-    // double-emits a Discord turn. The helper MUST refuse `done`.
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     seed_default_test_agent(&pool).await;
@@ -1222,7 +1181,6 @@ async fn force_fail_and_retry_as_new_refuses_done_row_to_prevent_double_emit() {
         other => panic!("expected DisallowedStatus, got {other:?}"),
     }
 
-    // Family did NOT grow — the rejection is total.
     let family_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM intake_outbox
          WHERE channel_id = 'ch-done' AND user_msg_id = 'msg-done'",
@@ -1303,14 +1261,6 @@ async fn force_fail_and_retry_as_new_refuses_pending_and_claimed_states() -> Res
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claim_scopes_on_row_provider_not_agent_provider_for_paired_agent() {
-    // #4349 regression. A cc/cdx paired agent has ONE `agents.provider`
-    // but TWO bots. `project-agentdesk` is stored with provider='codex'
-    // while its `discord_channel_cc` is served by the claude bot.
-    //
-    // Claiming on `agents.provider` handed the claude bot's row to the
-    // codex worker, which then ran the turn with the codex token — a
-    // Codex reply in a Claude channel. Claim must key on the provider
-    // that actually forwarded the row.
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
 
@@ -1322,7 +1272,6 @@ async fn claim_scopes_on_row_provider_not_agent_provider_for_paired_agent() {
     .await
     .expect("seed paired agent"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
 
-    // The claude bot forwards a message from the agent's cc channel.
     let mut cc_row = payload("ch-cc", "msg-cc");
     cc_row.agent_id = "agent-paired".to_string();
     cc_row.provider = "claude".to_string();
@@ -1330,8 +1279,6 @@ async fn claim_scopes_on_row_provider_not_agent_provider_for_paired_agent() {
         .await
         .expect("insert cc row"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
 
-    // The codex worker shares `target_instance_id`. It must NOT claim
-    // this row even though `agents.provider = 'codex'` matches it.
     let stolen = claim_pending_for_target(&pool, "worker-1", "codex", "owner-codex")
         .await
         .expect("codex claim ok"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
@@ -1340,7 +1287,6 @@ async fn claim_scopes_on_row_provider_not_agent_provider_for_paired_agent() {
         "codex worker must not claim a row forwarded by the claude bot"
     );
 
-    // The claude worker claims it, despite `agents.provider = 'codex'`.
     let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "owner-claude")
         .await
         .expect("claude claim ok") // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
@@ -1438,9 +1384,6 @@ async fn list_recent_rows_supports_channel_filter_and_orders_descending() {
     pg_db.drop().await;
 }
 
-/// #5320: no retention reader yet. Migration 0115 offers sweep ordering
-/// bounded by failed_pre_accept rows. Pin both indexes' ordered keys and
-/// predicates in the real catalog, without claiming a forced planner choice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn intake_outbox_terminal_retention_index_catalog_pg() {
     let pg_db = TestPostgresDb::create().await;
@@ -1544,7 +1487,6 @@ async fn residual_home_rows_do_not_route_new_input_and_historical_stamps_stay_he
             .execute(&pool)
             .await?;
         let holding = matches!(state, "releasing" | "worker" | "reclaiming");
-        // Poison values conflict with normal placement, but satisfy the retained schema.
         sqlx::query(
             "INSERT INTO o_channel_homes (channel_id,provider,state,holder,target,epoch,renewed_at)
             VALUES ($1,'codex',$2,$3,$4,900001,NOW()-INTERVAL '1 day')",
@@ -1624,7 +1566,6 @@ async fn residual_home_rows_do_not_route_new_input_and_historical_stamps_stay_he
             "routing and claim never mutate residual home rows"
         );
 
-        // Even a perfectly matching old Worker row must not revive a historical input.
         sqlx::query("UPDATE o_channel_homes SET provider='claude',state='worker',holder='worker-1',target=NULL WHERE channel_id=$1")
             .bind(&channel).execute(&pool).await?;
         sqlx::query("UPDATE intake_outbox SET home_epoch=900001 WHERE id=$1")

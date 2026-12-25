@@ -22,7 +22,6 @@ pub(super) fn check_mailbox_consistency(snapshot: &HealthSnapshot) -> Vec<Check>
                 let mut check = unmeasured_check(finding.id, issue).with_evidence(finding.evidence);
                 check.group = CheckGroup::ProviderRuntime;
                 check.subsystem = "provider_runtime";
-                // Reads the request deadline left unread are warnings; a failed read stays a failure.
                 if matches!(
                     finding.id,
                     "mailbox_observation_unavailable" | "mailbox_session_lookup_not_started"

@@ -524,16 +524,17 @@ mod tests {
             assert!(matches!(outcome, PostOutcome::Refused(400)));
         }
 
-        let piece = |source| Piece {
+        let piece = |source, reply_to| Piece {
             source,
             payload: content.into(),
             payload_hash: hash(content),
             attachment: None,
             nonce: "agy:preview-test".into(),
             output_origin: None,
+            reply_to,
         };
-        let card = piece(0..0);
-        for p in [piece(0..content.len()), piece(0..0)] {
+        let card = piece(0..0, None);
+        for p in [piece(0..content.len(), Some(4242)), piece(0..0, None)] {
             let outcome = await_within(Transport::post(&port, channel, &p), WAIT_CAP).await;
             assert!(matches!(outcome, Post::NotSent(_)));
         }
@@ -543,15 +544,17 @@ mod tests {
         )
         .await;
         assert!(matches!(outcome, Post::NotSent(_)));
-        let flags: Vec<_> = mock
+        let (flags, replies): (Vec<_>, Vec<_>) = mock
             .requests()
             .iter()
             .map(|(_, body)| {
                 let payload: serde_json::Value = serde_json::from_slice(body).unwrap();
-                payload["flags"].as_u64().unwrap()
+                let reply = payload["message_reference"]["message_id"].as_str();
+                (payload["flags"].as_u64().unwrap(), reply.map(str::to_owned))
             })
-            .collect();
+            .unzip();
         assert_eq!(flags, [0, 4, 0, 4, 4]);
+        assert_eq!(replies, [None, None, Some("4242".into()), None, None]);
         drop(live);
     }
 

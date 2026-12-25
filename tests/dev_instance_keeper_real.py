@@ -168,7 +168,7 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
         self.assertEqual([item["kind"] for item in record["resources"]], self.kinds)
         self.assertNotIn("SYNTHETIC_NEVER_FORWARD", json.dumps(capture))
         with self.assertRaises(lease.LeaseBusy):
-            lease.acquire(self.root, self.instance_id)
+            lease.acquire(self.root, self.instance_id, self.manifest["profile"]["channels"])
         return record, capture
 
     def finish_fixture(self):
@@ -188,7 +188,7 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
 
     def _lease_free(self):
         try:
-            with lease.acquire(self.root, self.instance_id):
+            with lease.acquire(self.root, self.instance_id, self.manifest["profile"]["channels"]):
                 return True
         except lease.LeaseBusy:
             return False
@@ -274,7 +274,7 @@ from pathlib import Path
 with open({str(capture)!r},"a") as log: print(json.dumps([os.getpid(),*sys.argv[1:]]),file=log)
 if sys.argv[1:]==["release-migrate-postgres"]:
     if {failure!r}=="foreign":
-        marker=Path(os.environ["AGENTDESK_ROOT_DIR"]).parent/".resources.owner"
+        marker=next(Path(os.environ["AGENTDESK_ROOT_DIR"]).parent.glob(".resources*.owner"))
         marker.rename(marker.with_suffix(".original"))
         marker.write_text("foreign")
         sys.exit(17)
@@ -371,7 +371,7 @@ raise SystemExit(main())
             return result, run.stdout
         if failure == "foreign":
             self.assertEqual((run.returncode, result["status"]), (6, "HOLD"), run.stdout)
-            self.assertEqual((self.base / keeper.MARKER_NAME).read_text(), "foreign")
+            self.assertEqual((self.base / lease.seat_file(keeper.MARKER_NAME, self.manifest["profile"]["channels"])).read_text(), "foreign")
             record = self.record()
             self.assertEqual(record["state"], "HOLD")
             self.assertFalse(record["gateway_exit_confirmed"])
@@ -390,7 +390,7 @@ raise SystemExit(main())
         self.assertTrue(result["known_resources_closed"])
         self.assertEqual(result["close_order"], self.kinds[::-1])
         self.assertFalse(self.root.exists())
-        self.assertFalse((self.base / keeper.MARKER_NAME).exists())
+        self.assertFalse((self.base / lease.seat_file(keeper.MARKER_NAME, self.manifest["profile"]["channels"])).exists())
         self.assertTrue(self._lease_free())
         with self.assertRaises(ProcessLookupError):
             os.kill(result["keeper_pid"], 0)
@@ -536,8 +536,8 @@ raise SystemExit(main())
         self.assertEqual(result["close_order"], self.kinds[::-1])
         self.assertFalse(result["live_ready"])
         self.assertTrue(all(item["exitcode"] is not None for item in result["resources"]))
-        self.assertFalse((self.base / keeper.MARKER_NAME).exists())
-        self.assertTrue((self.base / keeper.LOCK_NAME).exists())
+        self.assertFalse((self.base / lease.seat_file(keeper.MARKER_NAME, self.manifest["profile"]["channels"])).exists())
+        self.assertTrue((self.base / lease.seat_file(keeper.LOCK_NAME, self.manifest["profile"]["channels"])).exists())
         self.assertEqual(json.loads(stdout)["status"], "STOPPED")
         self.report("normal-caller-down", result)
 
@@ -556,7 +556,7 @@ raise SystemExit(main())
         self.assertEqual(credential.read_text(), "SYNTHETIC_PRIVATE_CREDENTIAL\n")
         self.assertFalse((self.root / "child-exit.json").exists())
         with self.assertRaises(lease.LeaseBusy):
-            lease.acquire(self.root, self.instance_id)
+            lease.acquire(self.root, self.instance_id, self.manifest["profile"]["channels"])
         (self.root / "cooperative-stop").write_text("fixture self exit")
         exited = self.wait_for(lambda: json.loads((self.root / "child-exit.json").read_text()), "cooperative Gateway exit")
         self.assertEqual(exited["pid"], capture["pid"])
@@ -594,7 +594,7 @@ raise SystemExit(main())
         self.assertTrue(all(item["exitcode"] is not None for item in record["resources"]))
         self.assertEqual(record["close_order"], self.kinds[::-1])
         self.assertFalse((self.root / "child-capture.json").exists())
-        self.assertFalse((self.base / keeper.MARKER_NAME).exists())
+        self.assertFalse((self.base / lease.seat_file(keeper.MARKER_NAME, self.manifest["profile"]["channels"])).exists())
         self.report("caller-partial-start-rollback", record)
 
     def test_actual_caller_reap_uses_same_current_run_and_waits_for_exit(self):
@@ -612,7 +612,7 @@ raise SystemExit(main())
     def test_replaced_global_marker_never_reports_successful_down(self):
         self.run_wrapper()
         record, _ = self.ready()
-        marker = self.base / keeper.MARKER_NAME
+        marker = self.base / lease.seat_file(keeper.MARKER_NAME, self.manifest["profile"]["channels"])
         marker.rename(self.base / "original-owned-marker")
         marker.write_text("FOREIGN_REPLACEMENT_PRESERVED")
         marker.chmod(0o600)
@@ -626,14 +626,14 @@ raise SystemExit(main())
         self.report("finalization-refusal-hold", self.record())
 
     def test_actual_live_resources_and_lost_lock_marker_refuse_another_keeper(self):
-        owner_lock = keeper.ResourceLock(self.root, str(uuid.uuid4()))
+        owner_lock = keeper.ResourceLock(self.root, str(uuid.uuid4()), self.manifest["profile"]["channels"])
         owner = self.owner().start()
         try:
             with self.assertRaises(InstanceError):
-                keeper.ResourceLock(self.root, str(uuid.uuid4()))
+                keeper.ResourceLock(self.root, str(uuid.uuid4()), self.manifest["profile"]["channels"])
             owner_lock.close()  # Controlled kernel-FD loss; original resource handles retained by fixture.
             with self.assertRaises(InstanceError):
-                keeper.ResourceLock(self.root, str(uuid.uuid4()))
+                keeper.ResourceLock(self.root, str(uuid.uuid4()), self.manifest["profile"]["channels"])
             self.assertTrue(all(child.poll() is None for child in owner.items))
             self.assertEqual(len(owner.items), len(self.kinds))
         finally:

@@ -37,7 +37,7 @@ fn build_fast_relaunch_notice(
         ""
     };
     format!(
-        "`/fast` 설정 저장: {} TUI의 fast mode를 {state} 저장했습니다.\n다음 새 턴 시작 때 같은 세션으로 TUI를 재기동해 설정을 전달합니다(맥락 유지, 수 초). 진행 중인 턴에 합류하는 메시지는 기존 설정으로 처리됩니다.\n실제 활성 여부와 추가 사용량은 계정과 모델에 따라 달라집니다.{scope}",
+        "`/fast` 설정 저장: {} TUI의 fast mode를 {state} 저장했습니다.\n다음 새 턴 시작 때 같은 세션에 적용하고, 실행 중에 바꿀 수 없으면 TUI를 재기동합니다(맥락 유지, 수 초). 진행 중인 턴에 합류하는 메시지는 기존 설정으로 처리됩니다.\n실제 활성 여부와 추가 사용량은 계정과 모델에 따라 달라집니다.{scope}",
         provider.display_name()
     )
 }
@@ -105,26 +105,23 @@ pub(in crate::services::discord) async fn fast_save_notice(
     shared
         .check_settings_owner(effective_provider, channel_id)
         .await?;
-    let host = super::super::admin_host_guard::host_decision_of;
-    let host = host(shared, effective_provider, channel_id.get()).await;
-    if matches!(effective_provider, ProviderKind::Claude) && host.is_herdr() {
-        // A thread's pane takes the value its settings channel keeps, as its tmux path does.
-        let store = herdr_store_channel(channel_id, settings_channel).await;
-        if super::tui_passthrough::herdr_settings::dormant(shared, channel_id).await {
-            let next = !channel_fast_mode_setting(shared, store)
-                .await
-                .unwrap_or(false);
-            let (provider, runtime) = (effective_provider, channel_id);
-            update_channel_fast_mode(shared, token, store, provider, next, runtime).await?;
-            return Ok(format!(
-                "fast mode를 `{next}`로 저장했습니다. 다음 글부터 적용됩니다."
-            ));
+    let endpoint = super::config::session_endpoint(shared, effective_provider, channel_id).await;
+    if matches!(effective_provider, ProviderKind::Claude) && endpoint.is_some() {
+        use super::tui_passthrough::herdr_settings;
+        let store = settings_store_channel(channel_id, settings_channel).await;
+        if !herdr_settings::dormant(shared, channel_id).await {
+            let applied = herdr_settings::fast(shared, token, (channel_id, store), None).await;
+            let (enabled, _) = applied.map_err(std::io::Error::other)?;
+            return Ok(format!("fast mode를 `{enabled}`로 적용했습니다."));
         }
-        let fast = super::tui_passthrough::herdr_settings::fast;
-        return fast(shared, token, (channel_id, store), None)
+        let next = !channel_fast_mode_setting(shared, store)
             .await
-            .map(|(enabled, _)| format!("fast mode를 `{enabled}`로 적용했습니다."))
-            .map_err(std::io::Error::other);
+            .unwrap_or(false);
+        let (provider, runtime) = (effective_provider, channel_id);
+        update_channel_fast_mode(shared, token, store, provider, next, runtime).await?;
+        return Ok(format!(
+            "fast mode를 `{next}`로 저장했습니다. 다음 글부터 적용됩니다."
+        ));
     }
     let runtime_channel_id = channel_id;
     let channel_id = settings_channel.await;
@@ -142,7 +139,7 @@ pub(in crate::services::discord) async fn fast_save_notice(
     )
     .await?;
 
-    if super::config::herdr_codex(effective_provider, runtime_channel_id, host.is_herdr()) {
+    if endpoint.is_some() {
         let shared_with_parent = runtime_channel_id != channel_id;
         return Ok(build_fast_relaunch_notice(
             effective_provider,
@@ -160,9 +157,7 @@ pub(in crate::services::discord) async fn fast_save_notice(
     Ok(format!("{notice}{scope}"))
 }
 
-/// The channel a Herdr pane's fast setting is kept in: a thread's settings channel, else the
-/// channel itself, whose settings channel is itself.
-pub(super) async fn herdr_store_channel(
+pub(super) async fn settings_store_channel(
     channel: poise::serenity_prelude::ChannelId,
     settings_channel: impl std::future::Future<Output = poise::serenity_prelude::ChannelId>,
 ) -> poise::serenity_prelude::ChannelId {

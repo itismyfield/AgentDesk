@@ -1031,8 +1031,8 @@ class CancelledPathExpressionTests(unittest.TestCase):
 
 
 class WorkflowWiringTests(unittest.TestCase):
-    def test_ci_main_ignores_runtime_guide_only_pushes(self) -> None:
-        path = REPO_ROOT / ".github/workflows/ci-main.yml"
+    def test_ci_main_build_ignores_runtime_guide_only_pushes(self) -> None:
+        path = REPO_ROOT / ".github/workflows/ci-main-build.yml"
         workflow = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
         ignored_paths = workflow["on"]["push"].get("paths-ignore", [])
         assets = (REPO_ROOT / "scripts/runtime-assets.txt").read_text(encoding="utf-8").splitlines()

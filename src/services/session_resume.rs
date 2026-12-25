@@ -366,7 +366,7 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
         let decided =
             host_decision_for_key(Some(pool), session_key, provider.as_ref(), channel).await;
         #[cfg(unix)]
-        if let crate::services::session_host::host_decision::HostDecision::Herdr {
+        if let crate::services::session_host::host_decision::HostDecision::Hosted {
             endpoint_key,
             execution_node,
         } = &decided

@@ -176,8 +176,7 @@ pub(crate) fn observe_successor(
             || context.launch_mode != "fresh"
             || context.expected_native_session_id.is_some()
             || !row.location.as_ref().is_some_and(|location| {
-                location.host == "herdr"
-                    && location.execution_node == endpoint.execution_node
+                location.execution_node == endpoint.execution_node
                     && location.endpoint_config_key == endpoint.config_key
                     && location.socket_addr == endpoint.socket_addr
                     && location.named_session == endpoint.herdr_session

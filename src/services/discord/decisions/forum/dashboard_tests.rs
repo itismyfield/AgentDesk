@@ -203,6 +203,34 @@ impl Rig {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decision_button_is_answered_only_by_the_seat_that_owns_its_request_pg() {
+    let rig = Rig::new().await;
+    let id = rig.ask().await;
+    rig.sweep().await;
+    let open = rig.read(id).await;
+    let posted = open.publication.forum_thread_id.as_deref().unwrap();
+    let posted = serenity::ChannelId::new(posted.parse().unwrap());
+    let unknown = serenity::ChannelId::new(posted.get() + 1);
+    for (thread, allowed, answered) in [
+        (unknown, CHANNEL, 0),
+        (posted, CHANNEL + 90, 0),
+        (posted, CHANNEL, 1),
+    ] {
+        rig.shared.settings.write().await.allowed_channel_ids = vec![allowed];
+        let mut pressed = click(&open, OWNER, &open.button_handles[1], 800);
+        pressed.guild_id = Some(serenity::GuildId::new(GUILD));
+        pressed.channel_id = thread;
+        rig.gateway(serenity::FullEvent::InteractionCreate {
+            interaction: serenity::Interaction::Component(pressed),
+        })
+        .await;
+        assert_eq!(rig.mock.lock().unwrap().callbacks, answered);
+    }
+    assert_eq!(rig.read(id).await.selected_option, Some(2));
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dashboard_pairing_by_dm_button_gives_only_the_asking_browser_one_session_pg() {
     let rig = Rig::new().await;
     let app = rig.api(Some(OWNER));

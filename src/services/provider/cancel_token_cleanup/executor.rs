@@ -1,10 +1,3 @@
-//! Authorized destructive cleanup for cancellation tokens.
-//!
-//! The session slot guard obtained here is deliberately retained across every
-//! destructive primitive. A newer Claude incarnation must publish into the
-//! same slot before it can become reachable, so it cannot appear between the
-//! generation check and a kill.
-
 use super::authority::{
     self, KillAuthorization, KillAuthorizationState, SessionKillGuard, TmuxBinding,
 };
@@ -12,16 +5,13 @@ use super::target::CapturedProcess;
 use crate::services::provider::CancelToken;
 use std::sync::atomic::Ordering;
 
-/// Cleanup intent for a managed tmux turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TmuxCleanupIntent {
     PreserveSession,
-    /// A PID-only escalation; it must not consume the tmux-name claim.
     PidOnly,
     CleanupSession,
 }
 
-/// One authorized cleanup request. Callers must not compose PID and tmux kills.
 #[derive(Clone, Debug)]
 pub struct CleanupRequest {
     pub cancel_source: String,
@@ -30,12 +20,9 @@ pub struct CleanupRequest {
     pub hard_stop_target: Option<CapturedProcess>,
 }
 
-/// The binding a stop decided on; a destructive cleanup kills only while the token still names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExpectedBinding<'a> {
-    /// The stop's own target: its `.host_kind` marker must still admit tmux.
     Decided(Option<&'a str>),
-    /// A force-kill verdict's session, whose host, marker included, that verdict already read.
     Approved(Option<&'a str>),
 }
 
@@ -47,8 +34,6 @@ impl<'a> ExpectedBinding<'a> {
     }
 }
 
-/// Why a destructive cleanup of `name` kills nothing: the binding moved off `expected`, or its
-/// host marker is not tmux. A force-kill's verdict judged the host once, so only others read it.
 fn host_refusal(name: Option<&str>, expected: Option<ExpectedBinding<'_>>) -> Option<String> {
     if expected.is_some_and(|expected| expected.name() != name) {
         return Some("binding moved".into());
@@ -56,7 +41,6 @@ fn host_refusal(name: Option<&str>, expected: Option<ExpectedBinding<'_>>) -> Op
     name.map(|_| "named execution requires its own host authority".into())
 }
 
-/// Observable result of a cleanup request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CleanupOutcome {
     pub(crate) authorization: KillAuthorizationState,
@@ -65,7 +49,6 @@ pub struct CleanupOutcome {
     pub(crate) tmux_killed: bool,
     pub(crate) duplicate: bool,
     pub(crate) termination_recorded: bool,
-    /// No claim was taken: the binding is not a confirmed legacy tmux one.
     pub host_refused: bool,
 }
 
@@ -76,13 +59,10 @@ impl CleanupOutcome {
 }
 
 impl CancelToken {
-    /// Whether a forced stop was admitted; a cancel cause alone never sets it.
     pub(crate) fn termination_requested(&self) -> bool {
         self.termination_requested.load(Ordering::Acquire)
     }
 
-    /// Records a forced stop ahead of its cancel, so the turn never ends on a plain cancel;
-    /// a stale generation or a refused or moved host records nothing.
     pub fn intend_termination(&self, expected: Option<ExpectedBinding<'_>>) {
         let binding = self
             .tmux_binding
@@ -98,13 +78,10 @@ impl CancelToken {
         }
     }
 
-    /// Execute all token-owned destructive cleanup behind one generation fence.
     pub fn request_cleanup(&self, request: CleanupRequest) -> CleanupOutcome {
         self.request_cleanup_inner(request, None)
     }
 
-    /// As [`Self::request_cleanup`], with no PID or tmux kill unless the binding still
-    /// names `expected`, the target a stop decided on.
     pub fn request_cleanup_expecting(
         &self,
         request: CleanupRequest,
@@ -181,11 +158,8 @@ impl CancelToken {
         authorization: KillAuthorizationState,
         guard: Option<SessionKillGuard>,
     ) -> CleanupOutcome {
-        // `guard` intentionally remains live through this function. Do not call a
-        // public cleanup/bind API from here: those APIs can try to lock this slot.
         let _guard = guard;
         let name = binding.as_ref().map(TmuxBinding::name);
-        // Checked before either claim, so a refused host leaves both kills untaken.
         let destructive = !matches!(request.intent, TmuxCleanupIntent::PreserveSession);
         let refusal = destructive.then(|| host_refusal(name, expected)).flatten();
         if refusal.is_some() {
@@ -212,15 +186,11 @@ impl CancelToken {
             request.intent,
             TmuxCleanupIntent::PidOnly | TmuxCleanupIntent::CleanupSession
         ) {
-            // Detaching a child waits for any PID dispatch before its owner reaps it.
             let child = self
                 .child_pid
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             if let Some(target) = child.as_ref().or(request.hard_stop_target.as_ref()) {
-                // A claim is consumed only when this request actually dispatches its
-                // PID primitive. In particular, an early watchdog with no target must
-                // not prevent a later CleanupSession from claiming a newly bound PID.
                 let identity_allows_dispatch = target.identity.map_or_else(
                     || child.as_ref().is_some(),
                     |identity| identity.matches(target.pid),
@@ -270,16 +240,11 @@ impl CancelToken {
             PID_KILL_DISPATCHES.fetch_add(1, Ordering::Relaxed);
             return PID_KILL_SUCCEEDS.load(Ordering::Relaxed);
         }
-        // Read while the wrapper still owns them: once it dies they belong to init.
         let cli_groups = crate::services::session_backend::owned_cli_groups(target.pid);
         let killed = match target.identity {
             Some(identity) => {
                 crate::services::process::kill_pid_tree_if_identity_matches(target.pid, identity)
             }
-            // A current-generation cleanup must retain legacy PID delivery when
-            // registration could not capture a platform identity baseline. The
-            // generation slot still fences another managed incarnation; this is
-            // deliberately distinct from an identity mismatch, which is skipped.
             None => {
                 crate::services::process::kill_pid_tree(target.pid);
                 true
@@ -317,7 +282,6 @@ pub(crate) fn real_pid_kill_enabled_for_test() -> bool {
     REAL_PID_KILL.with(std::cell::Cell::get)
 }
 
-/// Runs `test` with this thread's PID kills sent for real instead of counted.
 #[cfg(any(test, feature = "test-support"))]
 pub fn with_real_pid_kill<T>(test: impl FnOnce() -> T) -> T {
     struct Restore(bool);
@@ -330,7 +294,6 @@ pub fn with_real_pid_kill<T>(test: impl FnOnce() -> T) -> T {
     test()
 }
 
-/// The intents this thread has requested since the last call.
 #[cfg(any(test, feature = "test-support"))]
 pub fn take_requested_intents_for_test() -> Vec<TmuxCleanupIntent> {
     REQUESTED_INTENTS.with(|intents| std::mem::take(&mut *intents.borrow_mut()))

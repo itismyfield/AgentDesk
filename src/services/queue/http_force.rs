@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::cancel_effects::herdr::{HERDR_TERMINATE, HerdrForceEffects, herdr_force_effects};
-use crate::db::dispatched_sessions::hosted_execution::http_force::herdr_execution;
+use crate::db::dispatched_sessions::hosted_execution::http_force::placed_execution;
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult};
 use crate::services::provider::ProviderKind;
@@ -56,7 +56,7 @@ pub(super) async fn herdr_force<R: HttpTerminate>(
     let registry = health_registry?;
     #[cfg(any(test, feature = "test-support"))]
     crate::services::dispatched_sessions::herdr_probe_tests::run_before_selection_probe().await;
-    let record = herdr_execution(hosted.as_ref(), &identity)?;
+    let record = placed_execution(hosted.as_ref(), &identity)?;
     ProviderKind::from_str(&record.owner.provider)?;
     let chosen = info.match_rank == 0 && record.owner.channel_id == channel_id;
     if !chosen {

@@ -49,7 +49,7 @@ async fn old_build(o: &OStore, port: &Arc<Port>) {
 }
 
 /// A notice the legacy hook posted for `prompt`.
-fn legacy(port: &Port, prompt: &str) -> u64 {
+fn legacy(port: &Port, prompt: &str) {
     let mut messages = port.messages.lock().unwrap();
     let id = 1000 + messages.len() as u64;
     messages.push(SeenMessage {
@@ -57,7 +57,6 @@ fn legacy(port: &Port, prompt: &str) -> u64 {
         author_id: 42,
         content: crate::services::discord::input_notice_content(prompt).unwrap(),
     });
-    id
 }
 
 fn notice(prompt: &str) -> String {
@@ -107,15 +106,6 @@ fn notices(o: &OStore) -> crate::services::tui_o::store::ledger::input_notices::
         .unwrap()
         .unwrap();
     store.ledger().input_notices().clone()
-}
-
-fn debt_candidates(
-    state: &crate::services::tui_o::store::ledger::input_notices::NoticeState,
-    id: &str,
-) -> Option<Vec<u64>> {
-    let key = input_key(id);
-    let (record, _) = (state.evidence.iter()).find(|(_, e)| e.unit_key.as_ref() == Some(&key))?;
-    Some(state.unresolved.get(record)?.candidates.clone())
 }
 
 fn append_value(path: &std::path::Path, value: serde_json::Value) {
@@ -220,7 +210,7 @@ async fn first_activation_freezes_the_gap_before_resume_and_notices_each_new_inp
     let port = Arc::new(Port::default());
     legacy(&port, "old input");
     // The old hook announced a queued input while the previous turn ran, before its answer.
-    let announced = legacy(&port, "announced gap input");
+    legacy(&port, "announced gap input");
     old_build(&o, &port).await;
     assert_eq!(*port.posts.lock().unwrap(), ["old answer"]);
     // The queued input's row lands after the old writer stopped; the next one had no hook at all.
@@ -231,21 +221,16 @@ async fn first_activation_freezes_the_gap_before_resume_and_notices_each_new_inp
 
     let _confirmed = TestConfirmation::new(CHANNEL);
     let first = spawn(&o, port.clone());
-    settle(&port, 3).await;
+    settle(&port, 2).await;
     append(&path, &row("after", "input after activation"));
-    settle(&port, 4).await;
+    settle(&port, 3).await;
     finish(first).await;
-    let posted = port.posts.lock().unwrap().clone();
-    assert_eq!(posted.len(), 4, "{posted:?}");
-    assert_eq!(posted[0], "old answer");
-    for (expected, count) in [
-        (notice("silent gap input"), 1),
-        ("gap answer".into(), 1),
-        (notice("input after activation"), 1),
-        (notice("announced gap input"), 0),
-    ] {
-        assert_eq!(posted.iter().filter(|p| **p == expected).count(), count);
-    }
+    let expected = [
+        "old answer".to_string(),
+        "gap answer".into(),
+        notice("input after activation"),
+    ];
+    assert_eq!(*port.posts.lock().unwrap(), expected);
     let state = notices(&o);
     let snapshot = state.migration.clone().unwrap();
     assert_eq!(
@@ -257,20 +242,21 @@ async fn first_activation_freezes_the_gap_before_resume_and_notices_each_new_inp
             prefix_hash: hex::encode(Sha256::digest(&old)),
         }]
     );
-    assert_eq!(
-        debt_candidates(&state, "gap"),
-        Some(vec![announced]),
-        "an announced gap input stays migration debt, never reposted nor settled"
-    );
-    assert_eq!(state.unresolved.len(), 1);
-    assert!(state.imported.is_empty());
+    for id in ["gap", "silent"] {
+        assert_eq!(
+            closed_as(&o, id).as_deref(),
+            Some("input_notice_migration_floor"),
+            "{id}"
+        );
+    }
+    assert!(state.unresolved.is_empty());
 
     let again = spawn(&o, port.clone());
-    settle(&port, 5).await;
+    settle(&port, 4).await;
     finish(again).await;
     assert_eq!(
-        port.posts.lock().unwrap().len(),
-        4,
+        *port.posts.lock().unwrap(),
+        expected,
         "a restart re-posts no notice or Body"
     );
     assert_eq!(
@@ -312,11 +298,13 @@ async fn an_unreadable_binding_log_holds_the_first_freeze_and_resume_without_hal
         "nothing past the old cursor is captured before the cohort is frozen"
     );
     std::fs::write(&log, &intact).unwrap();
-    settle(&port, 3).await;
+    settle(&port, 2).await;
     finish(run).await;
-    let posted = port.posts.lock().unwrap().clone();
-    assert_eq!(posted.len(), 3, "{posted:?}");
-    assert!(posted.contains(&notice("gap input")) && posted.contains(&"gap answer".into()));
+    assert_eq!(*port.posts.lock().unwrap(), ["old answer", "gap answer"]);
+    assert_eq!(
+        closed_as(&o, "gap").as_deref(),
+        Some("input_notice_migration_floor")
+    );
     assert!(notices(&o).migration.is_some());
 }
 

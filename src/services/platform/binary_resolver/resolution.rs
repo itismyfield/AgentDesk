@@ -1,4 +1,3 @@
-//! Final provider executable selection and provenance.
 use super::*;
 
 pub(super) fn finalize_resolution(
@@ -7,9 +6,6 @@ pub(super) fn finalize_resolution(
     source: String,
     attempts: Vec<String>,
 ) -> BinaryResolution {
-    // The stock npm batch shim adds cmd.exe's 8191-character limit to every
-    // prompt. Resolve the executable from that same installation on Windows;
-    // explicit registry/env launchers retain their operator-defined semantics.
     #[cfg(windows)]
     let resolved_path = if requested_binary == "codex"
         && matches!(
@@ -21,7 +17,6 @@ pub(super) fn finalize_resolution(
     } else {
         resolved_path
     };
-    // Launches pair this program with current_dir, so a relative PATH hit is anchored to our cwd.
     let resolved_path = if resolved_path.is_relative() {
         match std::path::absolute(&resolved_path) {
             Ok(path) => path,
@@ -50,7 +45,6 @@ pub(super) fn finalize_resolution(
     }
 }
 
-/// Finalize a provider-specific fallback hit exactly like a PATH or override hit.
 pub(crate) fn finalize_fallback_resolution(
     unresolved: BinaryResolution,
     path: PathBuf,

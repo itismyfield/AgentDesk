@@ -259,6 +259,38 @@ fn boot_entries_select_approved_hosts_pg() {
                 },
             );
         }
+        let restores_quota = entry != "cli" && scenario == "first";
+        let _tmp = restores_quota.then(|| _root.set_value("TMPDIR", root.to_str().unwrap()));
+        let account_footer = || {
+            use crate::services::turn_summary_line::{Footer, Outcome, quota::snapshot, render};
+            let quota =
+                snapshot("claude", 41, None, Some("before-boot"), Some("boot-quota"), true).quota;
+            let footer = Footer {
+                elapsed_ms: Some(2_000),
+                quota,
+                ..Footer::default()
+            };
+            render(Outcome::Completed, footer)
+        };
+        if restores_quota {
+            let now = chrono::Utc::now().timestamp();
+            let data = serde_json::json!({"buckets": [
+                {"name": "5h", "used": 13, "limit": 100, "reset": now + 18_000}
+            ]});
+            sqlx::query("INSERT INTO rate_limit_cache (provider,profile_id,data,fetched_at) VALUES ('claude','boot-account',$1,$2)")
+                .bind(data.to_string())
+                .bind(now - 30)
+                .execute(&pool)
+                .await
+                .unwrap();
+            crate::services::tmux_common::write_claude_session_auth(
+                "boot-quota",
+                "before-boot",
+                "boot-account",
+            )
+            .unwrap();
+            assert!(!account_footer().contains("5h"));
+        }
         let passed_pool = (scenario != "no-pool").then_some(&pool);
         if entry == "cli" {
             crate::cli::herdr::install_observation_hosts(&candidate, &pool)
@@ -275,6 +307,10 @@ fn boot_entries_select_approved_hosts_pg() {
             crate::bootstrap::prepare_and_install_boot_snapshots(&candidate, passed_pool)
                 .await
                 .unwrap();
+        }
+        if restores_quota {
+            let footer = account_footer();
+            assert!(footer.contains("5h 13%"), "{entry} boot: {footer}");
         }
         if matches!(scenario, "first" | "unchanged" | "unchanged-not-durable") {
             session_hosts::with_boot(|boot| {
@@ -326,10 +362,6 @@ fn boot_entries_select_approved_hosts_pg() {
                 let before = crate::services::session_host::HerdrRegistry::build(&old);
                 let after = crate::services::session_host::HerdrRegistry::build(boot);
                 assert_eq!(before.is_empty(), after.is_empty());
-                assert_eq!(
-                    before.sole_host_for_test().is_some(),
-                    after.sole_host_for_test().is_some()
-                );
                 let mut row = record(&owner("41"), "registry", HostedState::Bound);
                 row.location.as_mut().unwrap().socket_addr =
                     root.join("old.sock").display().to_string();
@@ -349,7 +381,7 @@ fn boot_entries_select_approved_hosts_pg() {
             assert_eq!(health["configured_channels"], serde_json::json!(["41"]));
             assert!(matches!(
                 for_observation(Some(&pool), &Claude, 41, vacant).await,
-                TurnHost::Herdr(_)
+                TurnHost::Hosted(_)
             ));
             assert!(matches!(
                 for_observation(Some(&pool), &Codex, 42, vacant).await,
@@ -358,7 +390,7 @@ fn boot_entries_select_approved_hosts_pg() {
             let _thread = force_relation_for_test(43, Relation::Child { parent: 41 });
             assert!(matches!(
                 for_observation(Some(&pool), &Claude, 43, vacant).await,
-                TurnHost::Herdr(_)
+                TurnHost::Hosted(_)
             ));
             if entry != "cli" {
                 let Loaded::Known(approved, None) = store.load() else {
@@ -513,7 +545,7 @@ async fn migration_row_query_preserves_all_channel_records_pg() {
     sqlx::query("UPDATE sessions SET discord_token_hash = 'discord_fedcba9876543210' WHERE channel_id = '44'")
         .execute(&pool).await.unwrap();
     let rows = PgRows(Some(&pool))
-        .rows(&[41, 42, 43, 44].into())
+        .rows(&[41, 42, 43, 44].into(), &[])
         .await
         .unwrap();
     assert_eq!(
@@ -531,6 +563,17 @@ async fn migration_row_query_preserves_all_channel_records_pg() {
         matches!(rows[3].record, HostedRecord::Unknown(_)),
         "an internally valid Retired payload with a different row owner must remain protected"
     );
+    let moved = session_hosts::ChannelEndpoint {
+        host: crate::domain::host_observation::HostKind::Herdr,
+        key: "herdr.default".into(),
+        execution_node: "remote-node".into(),
+        socket_path: Default::default(),
+        herdr_home: Default::default(),
+        herdr_session: String::new(),
+    };
+    let placed = PgRows(Some(&pool)).rows(&[].into(), &[moved]).await;
+    let placed: Vec<_> = placed.unwrap().iter().map(|row| row.channel).collect();
+    assert_eq!(placed, [42, 44]);
     pool.close().await;
     db.drop().await;
 }

@@ -276,8 +276,10 @@ impl Rig {
                 "unexpected non-callback HTTP write"
             );
             let mut replies = self.replies.lock().unwrap();
-            assert_eq!(replies.len(), 1, "autocomplete must answer exactly once");
-            let mut response = replies.pop().unwrap();
+            assert!(replies.len() <= 1, "autocomplete must answer at most once");
+            let Some(mut response) = replies.pop() else {
+                return Value::Null;
+            };
             assert_eq!(
                 response["type"], 8,
                 "autocomplete cannot send a command reply"
@@ -760,14 +762,93 @@ fn wrong_provider_autocomplete_answers_empty_without_running_the_handler() {
 }
 
 #[test]
+fn restricted_bot_is_silent_for_slash_commands_outside_its_channels() {
+    isolated(async {
+        for (thread, payload, failed) in [
+            (false, false, false),
+            (false, true, false),
+            (true, false, false),
+            (true, true, false),
+            (false, false, true),
+        ] {
+            let network = Network {
+                thread,
+                payload,
+                failed,
+                ..Default::default()
+            };
+            let rig = Rig::network("example-cc", network).await;
+            let data = data(ProviderKind::Claude);
+            data.shared.settings.write().await.owner_user_id = Some(42);
+            data.shared.settings.write().await.allowed_channel_ids =
+                vec![discord_mock::CHANNEL_ID + 20];
+            let denied = rig.invoke(&data, "pwd", None).await;
+            assert_eq!(denied["allowed"], false);
+            assert_eq!(denied["replies"], json!([]));
+            let choices = rig.invoke(&data, "skill", Some(("skill", ""))).await;
+            assert_eq!(choices, Value::Null);
+            if thread {
+                data.shared.settings.write().await.allowed_channel_ids =
+                    vec![discord_mock::CHANNEL_ID + 10];
+                let allowed = rig.invoke(&data, "pwd", None).await;
+                assert_eq!(allowed["allowed"], true);
+            }
+        }
+    });
+}
+
+#[test]
+fn restricted_bot_is_silent_for_components_and_modals_outside_its_channels() {
+    isolated(async {
+        let rig = Rig::new().await;
+        let data = data(ProviderKind::Claude);
+        data.shared.settings.write().await.owner_user_id = Some(42);
+        let mut user = serenity::User::default();
+        user.id = serenity::UserId::new(42);
+        let common = json!({
+            "id": "7678009", "application_id": discord_mock::BOT_ID.to_string(),
+            "guild_id": "96326000999", "channel_id": discord_mock::CHANNEL_ID.to_string(),
+            "user": user, "token": "fixture-token", "version": 1, "locale": "ko",
+            "entitlements": [], "attachment_size_limit": 8388608,
+            "message": discord_mock::history_message_json(7678003, "", true),
+        });
+        let mut component = common.clone();
+        component["data"] = json!({"custom_id": "sidecar:connect", "component_type": 2});
+        let mut modal = common;
+        modal["data"] = json!({"custom_id": "a2m:unknown", "components": []});
+        let events = [
+            serenity::Interaction::Component(serde_json::from_value(component).unwrap()),
+            serenity::Interaction::Modal(serde_json::from_value(modal).unwrap()),
+        ]
+        .map(|interaction| serenity::FullEvent::InteractionCreate { interaction });
+        for (channel, answered) in [
+            (discord_mock::CHANNEL_ID + 20, 0),
+            (discord_mock::CHANNEL_ID, 1),
+        ] {
+            data.shared.settings.write().await.allowed_channel_ids = vec![channel];
+            for event in &events {
+                rig.replies.lock().unwrap().clear();
+                Box::pin(crate::services::discord::router::handle_event(
+                    &rig.ctx, event, &data,
+                ))
+                .await
+                .unwrap();
+                assert_eq!(rig.replies.lock().unwrap().len(), answered);
+            }
+        }
+    });
+}
+
+#[test]
 fn registered_choices_cover_every_fixed_slash_parameter() {
     let commands = run_bot_build_slash_commands();
-    assert_eq!(commands.len(), 23);
+    assert_eq!(commands.len(), 24);
     for (command, parameter, expected) in [
         ("tool-call", "action", vec!["on", "off", "status"]),
         ("thinking", "action", vec!["on", "off", "status"]),
         ("allowall", "action", vec!["on", "off", "status"]),
         ("usage", "period", vec!["ratelimit", "month"]),
+        ("terminal", "engine", vec!["hc", "rex"]),
     ] {
         let registered = commands.iter().find(|c| c.name == command).unwrap();
         let parameter = registered

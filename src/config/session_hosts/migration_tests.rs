@@ -101,7 +101,11 @@ impl Rows {
 }
 
 impl RowSource for Rows {
-    async fn rows(&self, channels: &BTreeSet<u64>) -> Result<Vec<MigrationRow>, String> {
+    async fn rows(
+        &self,
+        channels: &BTreeSet<u64>,
+        _: &[ChannelEndpoint],
+    ) -> Result<Vec<MigrationRow>, String> {
         self.requested.borrow_mut().push(channels.clone());
         self.result
             .replace(Err("unexpected second row lookup".into()))
@@ -277,6 +281,75 @@ async fn migration_endpoint_identity_changes_and_endpoint_removal_refuse_live_ro
             "{name}"
         );
         assert!(store.saved.borrow().is_empty(), "{name}");
+    }
+}
+
+fn on_core(host: &str) -> BootSessionHosts {
+    let hosts = serde_json::json!({host: {
+        "endpoints": {"one": {"execution_node": "test-node", "socket_path": "/fixture/core.sock"}},
+        "channels": {"41": "one"}
+    }});
+    Projection {
+        hosts: serde_json::from_value(hosts).unwrap(),
+        local_node: Some("test-node".into()),
+    }
+    .into_hosts()
+    .unwrap()
+}
+
+#[tokio::test]
+async fn migration_to_from_and_between_session_cores_waits_for_the_live_execution() {
+    let (herdr, hc, rex) = (fixture(), on_core("herdr_core"), on_core("rex"));
+    assert_eq!(Projection::of(&hc).into_hosts().unwrap(), hc);
+    for (old, new) in [(&herdr, &hc), (&hc, &rex), (&rex, &herdr)] {
+        for (state, refuses) in [
+            (HostedState::Pending, true),
+            (HostedState::Bound, true),
+            (HostedState::Retired, false),
+        ] {
+            let store = Store::new(Some(old.clone()));
+            let rows = Rows::new(vec![row(located(state))]);
+            let selected = select(new.clone(), &store, &rows, false).await.into_hosts();
+            let expected = if refuses { old } else { new };
+            assert_eq!(*selected, *expected, "{state:?}");
+            assert_eq!(selected.migration().is_some(), refuses, "{state:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_core_a_channel_was_moved_to_keeps_its_socket_while_the_session_lives() {
+    let hosts = |rex: &str| {
+        let core = |socket: &str| serde_json::json!({"one": {"execution_node": "test-node", "socket_path": socket}});
+        let hosts = serde_json::json!({
+            "herdr_core": {"endpoints": core("/fixture/core.sock"), "channels": {"41": "one"}},
+            "rex": {"endpoints": core(rex)}
+        });
+        let hosts = serde_json::from_value(hosts).unwrap();
+        let local_node = Some("test-node".into());
+        Projection { hosts, local_node }.into_hosts().unwrap()
+    };
+    let (old, new) = (
+        hosts("/fixture/rex-old.sock"),
+        hosts("/fixture/rex-new.sock"),
+    );
+    for (state, refuses) in [(HostedState::Bound, true), (HostedState::Retired, false)] {
+        let mut moved = located(state);
+        let HostedRecord::Known(record) = &mut moved else {
+            unreachable!();
+        };
+        let at = record.location.as_mut().unwrap();
+        (at.host, at.endpoint_config_key) = ("rex".into(), "one".into());
+        at.socket_addr = "/fixture/rex-old.sock".into();
+        let (store, rows) = (Store::new(Some(old.clone())), Rows::new(vec![row(moved)]));
+        let selected = select(new.clone(), &store, &rows, false).await.into_hosts();
+        let refused = refuses.then_some("session_hosts_migration_refused");
+        assert_eq!(reason(&selected), refused, "{state:?}");
+        assert_eq!(
+            *selected,
+            if refuses { old.clone() } else { new.clone() },
+            "{state:?}"
+        );
     }
 }
 
@@ -516,7 +589,6 @@ fn migration_file_store_round_trips_user_default_and_recognizes_newer_schema() {
     let after = crate::services::session_host::HerdrRegistry::build(&decoded);
     assert!(!before.is_empty());
     assert_eq!(before.is_empty(), after.is_empty());
-    assert_eq!(before.sole_host().is_some(), after.sole_host().is_some());
     let HostedRecord::Known(row) = located(HostedState::Bound) else {
         panic!("fixture must contain a located Bound record");
     };

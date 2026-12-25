@@ -2,7 +2,7 @@
 use super::super::fresh_notice::{Lost, announce_herdr};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::resume_plan;
-use crate::services::herdr_launch::{ResumePreparation, launch_with_preparation};
+use crate::services::herdr_launch::{ResumePreparation, Start, launch_from_predecessor};
 use crate::services::session_host;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match, same_file};
 use crate::services::tui_prompt_dedupe::{binding_context as context, binding_events as events};
@@ -309,14 +309,30 @@ pub(super) fn launch_planned(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
     ports: &dyn HerdrTurnPorts,
-    child: Option<(
-        crate::services::herdr_launch::ChildLaunchPlan,
-        Option<(u64, u64)>,
-    )>,
+    child: Option<dispatch::Child>,
 ) -> Result<Attached, String> {
+    let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
+    let turn = &HerdrTurn {
+        force_fresh: turn.force_fresh || child.is_some(),
+        ..turn.clone()
+    };
+    launch_on(turn, runtime, ports, child, &|launch, prepare, resume| {
+        let host = host.clone();
+        runtime.block_on(launch_from_predecessor(
+            turn.pool, launch, prepare, host, resume,
+        ))
+    })
+}
+
+pub(crate) fn launch_on<T: Seat>(
+    turn: &HerdrTurn<'_>,
+    runtime: &Handle,
+    ports: &dyn HerdrTurnPorts,
+    child: Option<dispatch::Child>,
+    start: &Start<'_>,
+) -> Result<Attached<T>, String> {
     use crate::db::dispatched_sessions::provider_resume_fence;
     let deadline = chrono::Utc::now() + chrono::TimeDelta::seconds(180);
-    let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
     let working_dir = Path::new(turn.working_dir);
     let hook_endpoint = turn
         .hook_endpoint
@@ -406,7 +422,7 @@ pub(super) fn launch_planned(
         let (selection, resumed) = select_operator(turn, &overlay, &operator.target)
             .map_err(|error| launch_error("operator_resume", error))?;
         (selection, Decision::resume(resumed))
-    } else if child.is_some() || turn.force_fresh || fence.is_some() {
+    } else if turn.force_fresh || fence.is_some() {
         Default::default()
     } else if stale {
         let prior = switched.map(|spent| spent.session.as_str());
@@ -433,7 +449,11 @@ pub(super) fn launch_planned(
             .map_err(|e| launch_error("fresh_session", e))?
             .session_id
     };
-    let prepare = |prepared: &PreparedIncarnation| {
+    if T::moved(channel).is_some_and(|moved| moved.native_session != session_id) {
+        let why = format!("session {session_id} is not the conversation being moved");
+        return Err(launch_error("moved_session", why));
+    }
+    let prepare = |prepared: &PreparedIncarnation, _: &HostedRecord| {
         // A greeting's own execution is known before its Pending row or pane can exist.
         crate::services::claude_tui::owner_input::record_successor(
             &prepared.context.execution_nonce,
@@ -549,8 +569,7 @@ pub(super) fn launch_planned(
     };
     // Subscribe before the create so SessionStart cannot pass unseen.
     let mut hooks = ports.hook_events();
-    let launch = launch_with_preparation(turn.pool, launch, prepare, host, Some(preparation));
-    let outcome = runtime.block_on(launch);
+    let outcome = start(launch, Box::new(prepare), Some(preparation));
     if let Ok(HerdrLaunchOutcome::Launched {
         execution_nonce,
         evidence: Err(EvidenceGap::NoneYet),
@@ -567,7 +586,7 @@ pub(super) fn launch_planned(
         ));
     }
     let nonce = launched(outcome).map_err(|e| launch_error("admit_create_evidence", e))?;
-    session_started(
+    session_started::<T>(
         turn,
         runtime,
         &mut hooks,
@@ -645,6 +664,17 @@ fn select_session(
     });
     let (pin, history) =
         events::claude_history_at(channel, logical, nonce).map_err(|e| e.to_string())?;
+    let unprompted = |refused: &str| match prior.row {
+        Some(HostedRecord::Known(record))
+            if nonce.is_some_and(|nonce| prior.retired(nonce)) && never_spoke(record) =>
+        {
+            Ok(Selection {
+                binding: Some(latest.clone()),
+                ..Selection::default()
+            })
+        }
+        _ => Err(refused.to_string()),
+    };
     if history.awaiting.is_some() {
         if let (Some(nonce), Some((missing, _))) = (nonce, pin)
             && prior.retired(nonce)
@@ -656,7 +686,7 @@ fn select_session(
                 ..Selection::default()
             });
         }
-        return Err("handoff native session is still Pending".into());
+        return unprompted("handoff native session is still Pending");
     }
     let needs_pin = pin.is_none();
     let pin = match pin {
@@ -664,17 +694,17 @@ fn select_session(
         None => pin_retired_resume(channel, logical, latest, prior)?,
     };
     let legacy = pin.is_none();
-    let (source, pinned_at) = pin
-        .or_else(|| match &latest.new {
-            events::BindingTarget::Source(source)
-            | events::BindingTarget::Resolved { source, .. }
-                if latest.evidence.hook_event.is_none() =>
-            {
-                Some((source.clone(), Some(latest.committed_at)))
-            }
-            _ => None,
-        })
-        .ok_or("handoff native session has no verified durable binding")?;
+    let found = pin.or_else(|| match &latest.new {
+        events::BindingTarget::Source(source) | events::BindingTarget::Resolved { source, .. }
+            if latest.evidence.hook_event.is_none() =>
+        {
+            Some((source.clone(), Some(latest.committed_at)))
+        }
+        _ => None,
+    });
+    let Some((source, pinned_at)) = found else {
+        return unprompted("handoff native session has no verified durable binding");
+    };
     if legacy {
         use crate::services::tui_prompt_dedupe::binding_context::{
             SpawnNonceMarker, observe_spawn_nonce_marker,

@@ -1,5 +1,5 @@
 use super::super::effort_capability::for_model;
-use super::provider_settings::{ProviderSettingsExt, herdr_claude_tui};
+use super::provider_settings::{ProviderSettingsExt, session_endpoint};
 use super::*;
 use crate::services::discord::model_catalog::effort::LEVELS as EFFORT_LEVELS;
 use std::io;
@@ -18,6 +18,7 @@ pub(super) async fn session_facts(
 }
 
 pub(super) fn model_for_write(
+    shared: &SharedData,
     provider: &ProviderKind,
     channel: serenity::ChannelId,
     channel_name: Option<&str>,
@@ -31,8 +32,13 @@ pub(super) fn model_for_write(
     let dispatch = dispatch_role
         .and_then(|id| resolve_role_binding(id, None))
         .and_then(|binding| binding.model);
-    let role = resolve_role_binding(channel, channel_name).and_then(|binding| binding.model);
-    let (model, source) = resolve_effective_model(explicit, dispatch.as_deref(), role.as_deref());
+    let role = settings_role_binding(channel, channel_name).and_then(|binding| binding.model);
+    let inherited = inherited_settings_parent(channel)
+        .map(|(parent, _)| parent)
+        .filter(|parent| !ignores_saved_settings(channel, Some(*parent)))
+        .and_then(|parent| Some(shared.overrides.model_overrides.get(&parent)?.clone()));
+    let saved = explicit.or(inherited.as_deref());
+    let (model, source) = resolve_effective_model(saved, dispatch.as_deref(), role.as_deref());
     runtime_model_for_turn(provider, &model, source)
 }
 
@@ -109,20 +115,9 @@ pub(in crate::services::discord) async fn channel_effort_level(
     })
 }
 
-/// Whether `channel`'s operation acts on a Herdr execution now.
-pub(in crate::services::discord) async fn herdr_now(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: serenity::ChannelId,
-) -> bool {
-    super::super::super::admin_host_guard::host_decision_of(shared, provider, channel.get())
-        .await
-        .is_herdr()
-}
-
-fn not_local(provider: &ProviderKind) -> String {
+fn hostless(provider: &ProviderKind) -> String {
     format!(
-        "/effort는 Herdr {} TUI 채널에서만 저장할 수 있습니다.",
+        "/effort는 세션 호스트가 있는 {} TUI 채널에서만 저장할 수 있습니다.",
         provider.display_name()
     )
 }
@@ -141,20 +136,13 @@ async fn read_entry_capability<T: Send + 'static>(
     }
     let model = resolve_model_for_turn(shared, channel, provider).await;
     let (_, cwd) = session_facts(shared, channel).await;
-    let herdr = herdr_now(shared, provider, channel).await;
-    let codex = herdr_codex(provider, channel, herdr);
+    let endpoint = session_endpoint(shared, provider, channel).await;
 
     let provider = provider.clone();
     tokio::task::spawn_blocking(move || {
         let known = matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
-        let capability = if known && herdr {
-            if herdr_claude_tui(&provider, channel, herdr) || codex {
-                for_model(&provider, model.as_deref(), channel, cwd.as_deref())
-            } else {
-                refused("Herdr /effort는 live Claude TUI pane에서만 지원합니다.".into())
-            }
-        } else if known {
-            refused(not_local(&provider))
+        let capability = if known && endpoint.is_none() {
+            refused(hostless(&provider))
         } else {
             for_model(&provider, model.as_deref(), channel, cwd.as_deref())
         };
@@ -206,10 +194,9 @@ pub(in crate::services::discord) async fn update_channel_effort(
     level: &str,
 ) -> io::Result<bool> {
     shared.check_settings_owner(provider, channel).await?;
-    let herdr = herdr_now(shared, provider, channel).await;
-    let claude_launch = herdr_claude_tui(provider, channel, herdr);
-    if !claude_launch && !herdr_codex(provider, channel, herdr) {
-        return Err(io::Error::other(not_local(provider)));
+    let known = matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
+    if !known || session_endpoint(shared, provider, channel).await.is_none() {
+        return Err(io::Error::other(hostless(provider)));
     }
     if !EFFORT_LEVELS.contains(&level) {
         return Err(io::Error::other(format!(
@@ -226,6 +213,7 @@ pub(in crate::services::discord) async fn update_channel_effort(
         .get(&channel)
         .map(|value| value.clone());
     let model = model_for_write(
+        shared,
         provider,
         channel,
         name.as_deref(),

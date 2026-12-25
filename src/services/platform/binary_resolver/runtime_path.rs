@@ -2,7 +2,6 @@ use super::*;
 
 static PREPARED_RUNTIME_PATH: OnceLock<OsString> = OnceLock::new();
 
-/// Read a completed PATH snapshot without starting or waiting for shell discovery.
 pub fn prepared_runtime_path() -> Option<&'static OsStr> {
     if crate::config::test_instance::requested() {
         return crate::config::test_instance::environment::runtime_path()
@@ -35,7 +34,6 @@ pub(super) fn runtime_path_entries() -> Vec<PathBuf> {
     entries
 }
 
-/// Build a `Command` for `program` that runs with the merged runtime PATH.
 pub fn runtime_command(program: impl AsRef<OsStr>) -> std::io::Result<Command> {
     let path = merged_runtime_path().map(OsString::from);
     if crate::config::test_instance::requested() && path.is_none() {
@@ -47,8 +45,6 @@ pub fn runtime_command(program: impl AsRef<OsStr>) -> std::io::Result<Command> {
     command_with_path(program.as_ref(), path.as_deref())
 }
 
-/// Build a `Command` for `program` with `path` as its PATH. A bare name must resolve to an
-/// absolute path first: std forks instead of posix_spawn when PATH changes for a bare name.
 pub fn command_with_path(program: &OsStr, path: Option<&OsStr>) -> std::io::Result<Command> {
     let mut command = Command::new(spawn_program(program, path)?);
     if let Some(path) = path {
@@ -64,14 +60,12 @@ fn spawn_program(program: &OsStr, path: Option<&OsStr>) -> std::io::Result<OsStr
     let Some(path) = path else {
         return Ok(program.to_os_string());
     };
-    // A relative program or PATH entry names a path under the cwd the child inherits from us.
     if program.as_bytes().contains(&b'/') {
         return Ok(std::path::absolute(program)?.into_os_string());
     }
     let Some(resolved) =
         resolve_in_paths(program, Some(path.to_os_string()), &current_dir_fallback())
     else {
-        // Like execvp: a present but unrunnable match fails as EACCES, no match as ENOENT.
         let present = std::env::split_paths(path).any(|dir| dir.join(program).exists());
         return Err(std::io::Error::new(
             if present {
@@ -88,7 +82,6 @@ fn spawn_program(program: &OsStr, path: Option<&OsStr>) -> std::io::Result<OsStr
     Ok(std::path::absolute(resolved)?.into_os_string())
 }
 
-// Windows has no fork, so the bare name keeps its existing lookup there.
 #[cfg(not(unix))]
 fn spawn_program(program: &OsStr, _path: Option<&OsStr>) -> std::io::Result<OsString> {
     Ok(program.to_os_string())

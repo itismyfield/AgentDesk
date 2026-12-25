@@ -379,12 +379,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 
     fn publish_unsettled(&mut self, unsettled: &Unsettled, cache: &mut UnsettledCache) -> bool {
-        // Herdr clear uses this projection even when no transcript bytes changed.
-        let herdr = crate::services::session_host::thread_host::runs_herdr(self.writer.channel());
-        if herdr {
+        let hosted = crate::services::session_host::thread_host::current_execution_cached(
+            self.writer.channel(),
+        )
+        .endpoint()
+        .is_some();
+        if hosted {
             unsettled.send_replace(self.unsettled_with_cache(cache));
         }
-        herdr
+        hosted
     }
 
     /// No debt, or only input notices each waiting on its retry or an unchanged dependency, so

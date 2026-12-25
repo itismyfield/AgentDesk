@@ -16,13 +16,6 @@ use sha2::Digest;
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! { pub static EVALUATIONS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) }; }
-#[cfg(any(test, feature = "test-support"))]
-thread_local! { pub static PENDING_PROBES: std::cell::RefCell<(usize, Vec<UnitKey>)> = const { std::cell::RefCell::new((0, Vec::new())) }; }
-fn probed<T>(value: T) -> T {
-    #[cfg(any(test, feature = "test-support"))]
-    PENDING_PROBES.with(|p| p.borrow_mut().0 += 1);
-    value
-}
 
 fn notice(item: &Derived) -> Option<&PieceWork> {
     match item {
@@ -312,7 +305,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 
     pub(super) async fn prepare_notices(
         &mut self,
-        fresh: &[UnitKey],
+        _fresh: &[UnitKey],
         native: Option<&super::native_input::NativePort>,
     ) {
         if !self.deriver.input_notices_enabled() || self.writer.is_stopped() {
@@ -322,23 +315,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         if changed.is_empty() {
             return;
         }
-        // Hash lookups keep membership linear in the replayed notices; `pending` keeps its order.
-        let fresh: HashSet<&UnitKey> = fresh.iter().collect();
-        let owed: Vec<&UnitKey> = (self.owed.iter().filter_map(notice))
-            .map(|p| &p.unit_key)
-            .filter(|key| !probed(fresh.contains(key)))
-            .collect();
-        let mut seen: HashSet<&UnitKey> = owed.iter().copied().collect();
-        let mut pending: Vec<UnitKey> = owed.into_iter().cloned().collect();
         let ledger = self.writer.store().ledger();
         let state = ledger.input_notices();
-        for key in state.evidence.values().filter_map(|e| e.unit_key.as_ref()) {
-            if ledger.latest_piece(key, 0).is_some() && probed(seen.insert(key)) {
-                pending.push(key.clone());
-            }
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        PENDING_PROBES.with(|p| p.borrow_mut().1.clone_from(&pending));
         let evidence = state
             .evidence
             .iter()
@@ -413,16 +391,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.writer.notice_cache = cache;
         self.writer.notice_owners = owners;
         let mut eligible = Vec::new();
-        let mut deferred: Vec<_> = self
-            .writer
-            .store()
-            .ledger()
-            .input_notices()
-            .evidence
-            .iter()
-            .filter(|(id, _)| !changed.contains(*id))
-            .filter_map(|(_, e)| e.unit_key.clone())
-            .collect();
         for evidence in evidence {
             if self.settle_notice(&evidence) {
                 continue;
@@ -498,7 +466,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                         _ => "ownership_pending",
                     };
                     self.defer_notice(id, reason, true);
-                    deferred.push(piece.unit_key);
                 }
                 Err(NoticeRefusal::Busy) => self.defer_notice(id, "authority_busy", false),
                 Err(NoticeRefusal::Withheld(reason)) => {
@@ -516,21 +483,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             }
         }
 
-        let complete = {
-            let store = self.writer.store();
-            store
-                .ledger()
-                .input_notices()
-                .migration
-                .as_ref()
-                .is_some_and(|snapshot| {
-                    snapshot.sources.iter().all(|s| {
-                        store
-                            .cursor(&s.source)
-                            .is_some_and(|c| c.captured_through >= s.upper)
-                    })
-                })
-        };
         eligible.sort_by_key(|piece| {
             piece
                 .notice_origin
@@ -538,11 +490,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 .map(|origin| (origin.binding_seq, origin.record.start))
         });
         let keys: Vec<_> = eligible.iter().map(|p| p.unit_key.clone()).collect();
-        let Ok(ready) = self
-            .writer
-            .reconcile_notice_migration(complete, &pending, &keys, &deferred)
-            .await
-        else {
+        let Ok(ready) = self.writer.reconcile_notice_migration(&keys) else {
             return;
         };
         let ledger = self.writer.store().ledger();

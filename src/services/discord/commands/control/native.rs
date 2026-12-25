@@ -80,7 +80,7 @@ pub(super) const CLEAR_ACTIONS: settlement::ClearActions = settlement::ClearActi
             super::discard_native_cleared(shared, channel, discarded);
         })
     },
-    herdr_hosted: super::native_clear_is_herdr,
+    session_endpoint: super::native_clear_endpoint,
     retire: |shared, pool, host| {
         use adk_discord::services::discord::herdr_terminate::{
             OperatorTerminate, TerminationResult, terminate_explicit_herdr,

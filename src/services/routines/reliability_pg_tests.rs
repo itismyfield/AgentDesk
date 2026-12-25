@@ -706,6 +706,23 @@ async fn decision_pause_resumes_once_and_ends_on_reject_or_expiry_pg() {
             .unwrap();
         }
     };
+    let settle = |run: String| {
+        let pool = &pool;
+        async move {
+            let before: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+            assert_eq!(restarted().settle_decision_waits().await.unwrap(), 1);
+            let finished: chrono::DateTime<Utc> =
+                sqlx::query_scalar("SELECT finished_at FROM routine_runs WHERE id = $1")
+                    .bind(run)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            assert!(finished >= before, "{finished} < {before}");
+        }
+    };
     let tick_now = || async {
         sqlx::query("UPDATE routines SET next_due_at = NOW() WHERE status = 'enabled'")
             .execute(&pool)
@@ -722,7 +739,7 @@ async fn decision_pause_resumes_once_and_ends_on_reject_or_expiry_pg() {
     let first = asked[0].run_id.clone();
     select(first.clone(), 1).await;
     expire(first.clone()).await;
-    assert_eq!(restarted().settle_decision_waits().await.unwrap(), 1);
+    settle(first.clone()).await;
     assert_eq!(restarted().settle_decision_waits().await.unwrap(), 0);
     assert_eq!(run_row(&pool, &first).await.0, "succeeded");
     let interrupted = store.claim_due_runs(1).await.unwrap().pop().unwrap();
@@ -753,7 +770,7 @@ async fn decision_pause_resumes_once_and_ends_on_reject_or_expiry_pg() {
             true => select(waiting.run_id.clone(), 2).await,
             false => expire(waiting.run_id.clone()).await,
         }
-        assert_eq!(restarted().settle_decision_waits().await.unwrap(), 1);
+        settle(waiting.run_id.clone()).await;
         let (status, _, result) = run_row(&pool, &waiting.run_id).await;
         assert_eq!(status, "skipped");
         assert_eq!(result.unwrap()["reason"], format!("decision_{outcome}"));

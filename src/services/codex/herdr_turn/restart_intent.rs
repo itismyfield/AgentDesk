@@ -1,13 +1,20 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Utc};
+
 use super::CodexHerdrTurn;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, HostedState,
 };
+use crate::domain::host_observation::EffortResume;
 use crate::services::tui_o::store::OStore;
-use crate::services::tui_prompt_dedupe::binding_context::{ResumeStart, execution_context};
-use crate::services::tui_prompt_dedupe::binding_events::SourceId;
+use crate::services::tui_prompt_dedupe::binding_context::{
+    BindingContext, ResumeStart, execution_context,
+};
+use crate::services::tui_prompt_dedupe::binding_events::{
+    BindingTarget, SourceId, binding_events_since,
+};
 
 thread_local! {
     static OPERATION: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -29,34 +36,34 @@ pub fn scope<R>(operation: Option<String>, turn: impl FnOnce() -> R) -> R {
     turn()
 }
 
-/// The thread an effort restart ended with execution `retired_nonce`, which the next launch from
-/// that retired row resumes. `required`: a continuation waits for it and runs nowhere else.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EffortResume {
-    pub operation: String,
-    pub native_session: String,
-    pub retired_nonce: String,
-    pub required: bool,
-}
-
 pub(super) enum StartIntent {
     Fresh,
     Resume(String, ResumeStart),
     Fallback(Previous),
 }
 
+pub(super) type ClearedSince<'a> = &'a dyn Fn(DateTime<Utc>) -> Result<bool, String>;
+
 pub(super) fn resume_of(
     turn: &CodexHerdrTurn<'_>,
+    moved: Option<EffortResume>,
     effort: impl FnOnce() -> Result<Option<EffortResume>, String>,
+    cleared_since: ClearedSince<'_>,
     provider_root: &Path,
 ) -> Result<StartIntent, String> {
-    if let Some(operation) = OPERATION.with(|slot| slot.borrow().clone()) {
-        return Ok(match capture(turn, operation) {
-            Ok((id, boundary)) => StartIntent::Resume(id, boundary),
-            Err(_) => fresh_after(turn, provider_root),
-        });
+    if moved.is_none()
+        && let Some(operation) = OPERATION.with(|slot| slot.borrow().clone())
+    {
+        let resumed = match capture(turn, operation.clone()) {
+            Ok(resumed) => Some(resumed),
+            Err(_) => handed_on(turn, Some(operation), cleared_since)?,
+        };
+        return Ok(resumed.map_or_else(
+            || fresh_after(turn, provider_root),
+            |(id, boundary)| StartIntent::Resume(id, boundary),
+        ));
     }
-    if let Some(intent) = effort()? {
+    if let Some(intent) = moved.map_or_else(effort, |moved| Ok(Some(moved)))? {
         let retired = retired_predecessor(turn).ok();
         if retired.is_some_and(|record| record.execution_nonce == intent.retired_nonce) {
             let (session, start) = capture(turn, intent.operation)?;
@@ -65,9 +72,7 @@ pub(super) fn resume_of(
             }
             return Ok(StartIntent::Resume(session, start));
         }
-        if let Some(record) = retired.filter(|row| row.location.is_none())
-            && let Ok(context) = execution_context("codex", &record.execution_nonce)
-            && let Some(start) = context.resume_start
+        if let Some((context, start)) = unused_start(turn)
             && start.operation == intent.operation
         {
             if context.launch_mode != "resume"
@@ -83,7 +88,53 @@ pub(super) fn resume_of(
             return Err("codex resume: the row is not the execution the restart ended".into());
         }
     }
-    Ok(fresh_after(turn, provider_root))
+    Ok(handed_on(turn, None, cleared_since)?.map_or_else(
+        || fresh_after(turn, provider_root),
+        |(id, boundary)| StartIntent::Resume(id, boundary),
+    ))
+}
+
+fn unused_start(turn: &CodexHerdrTurn<'_>) -> Option<(BindingContext, ResumeStart)> {
+    let nonce = &retired_predecessor(turn).ok()?.execution_nonce;
+    if super::hook_logged(turn.channel_id, &turn.owner.logical_key, nonce).unwrap_or(true) {
+        return None;
+    }
+    let context = execution_context("codex", nonce).ok()?;
+    let start = context.resume_start.clone()?;
+    Some((context, start))
+}
+
+fn handed_on(
+    turn: &CodexHerdrTurn<'_>,
+    operation: Option<String>,
+    cleared_since: ClearedSince<'_>,
+) -> Result<Option<(String, ResumeStart)>, String> {
+    let Some((context, start)) = unused_start(turn) else {
+        return Ok(None);
+    };
+    let Some(session_id) = context.expected_native_session_id else {
+        return Ok(None);
+    };
+    if context.launch_mode != "resume"
+        || context.tmux_session != turn.owner.logical_key
+        || context.channel_id != Some(turn.channel_id)
+        || cleared_since(context.created_at)
+            .map_err(|error| format!("codex resume: clear boundary unreadable: {error}"))?
+    {
+        return Ok(None);
+    }
+    let source = SourceId {
+        session_id,
+        path: start.path,
+        dev: start.dev,
+        ino: start.ino,
+    };
+    let store = crate::config::runtime_root().and_then(|root| OStore::existing(&root));
+    let captured = store.and_then(|store| {
+        let operation = operation.unwrap_or(start.operation);
+        ResumeStart::capture(operation, turn.channel_id, &source, &store).ok()
+    });
+    Ok(captured.map(|start| (source.session_id, start)))
 }
 
 fn fresh_after(turn: &CodexHerdrTurn<'_>, provider_root: &Path) -> StartIntent {
@@ -120,6 +171,45 @@ pub(super) fn operator_resume(
         return Err("Codex operator resume target does not match the launch".into());
     }
     crate::services::herdr_launch::operator_codex_start(target)
+}
+
+pub fn moved_conversation(
+    record: &HostedExecution,
+    operation: String,
+) -> Result<Option<EffortResume>, String> {
+    let (owner, nonce) = (&record.owner, &record.execution_nonce);
+    let channel = owner.channel_id.parse().map_err(|_| "no channel")?;
+    let native_session = if owner.provider == "claude" {
+        let logged = binding_events_since(channel, 0).map_err(|error| error.to_string())?;
+        let own = logged.into_iter().rev().find(|event| {
+            event.tmux_session == owner.logical_key
+                && event.execution_nonce.as_ref() == Some(nonce)
+                && !matches!(event.new, BindingTarget::Rejected { .. })
+        });
+        match own.map(|event| event.new) {
+            Some(BindingTarget::Source(source) | BindingTarget::Resolved { source, .. })
+                if record.state != HostedState::Retired =>
+            {
+                source.session_id
+            }
+            _ => return Ok(None),
+        }
+    } else {
+        if !super::hook_logged(channel, &owner.logical_key, nonce)? {
+            return Ok(None);
+        }
+        match live_source(channel, record) {
+            Ok((_, source)) => source.session_id,
+            Err(_) if record.state == HostedState::Retired => return Ok(None),
+            Err(unread) => return Err(unread),
+        }
+    };
+    Ok(Some(EffortResume {
+        operation,
+        native_session,
+        retired_nonce: nonce.clone(),
+        required: true,
+    }))
 }
 
 /// The live O cursor of the exact execution, while older sources can still be draining.

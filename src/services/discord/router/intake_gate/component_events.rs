@@ -9,6 +9,26 @@ pub(super) fn is_model_picker_component_custom_id(
         .is_some()
 }
 
+pub(super) async fn interaction_allowed(
+    ctx: &serenity::Context,
+    data: &Data,
+    channel: ChannelId,
+    payload: Option<&serenity::PartialChannel>,
+) -> bool {
+    let settings = data.shared.settings.read().await.clone();
+    if settings::bot_settings_allow_channel(&settings, channel) {
+        return true;
+    }
+    let binding = match session_runtime::interaction_binding(channel, payload) {
+        None => session_runtime::checked_thread_parent(&ctx.http, channel)
+            .await
+            .ok()
+            .flatten(),
+        known => known,
+    };
+    binding.is_some_and(|binding| settings::bot_settings_allow_channel(&settings, binding))
+}
+
 pub(super) async fn handle_component_if_applicable(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,

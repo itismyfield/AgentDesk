@@ -17,6 +17,7 @@ use super::model_ui::{
     build_model_picker_options, build_model_picker_summary_lines, has_pending_model_change,
     provider_card_color,
 };
+use crate::services::channel_roles::config_projection::inherited_settings_parent;
 use crate::services::provider::ProviderKind;
 
 const MODEL_PICKER_PENDING_TTL: Duration = Duration::from_secs(30 * 60);
@@ -93,6 +94,16 @@ fn resolve_dispatch_role_model(
         .get(&channel_id)
         .map(|value| *value)?;
     resolve_role_binding(override_channel, None).and_then(|binding| binding.model)
+}
+
+fn settings_role_binding(
+    channel: serenity::ChannelId,
+    channel_name: Option<&str>,
+) -> Option<RoleBinding> {
+    resolve_role_binding(channel, channel_name).or_else(|| {
+        let (parent, name) = inherited_settings_parent(channel)?;
+        resolve_role_binding(parent, name.as_deref())
+    })
 }
 
 pub(in crate::services::discord) async fn effective_provider_for_channel(
@@ -196,46 +207,55 @@ async fn channel_launch_settings(
     channel: serenity::ChannelId,
 ) -> ChannelLaunchSettings {
     let (name, _) = effort::session_facts(shared, channel).await;
-    let binding = resolve_role_binding(channel, name.as_deref());
+    let binding = settings_role_binding(channel, name.as_deref());
     let dispatch = resolve_dispatch_role_model(shared, channel);
-    launch_settings(shared, channel, channel, binding.as_ref(), dispatch).await
+    launch_settings(shared, channel, binding.as_ref(), dispatch).await
 }
 
 pub(in crate::services::discord) async fn turn_launch_settings(
     shared: &Arc<SharedData>,
     channel: serenity::ChannelId,
-    model_channel: serenity::ChannelId,
     binding: Option<&RoleBinding>,
 ) -> ChannelLaunchSettings {
-    launch_settings(shared, channel, model_channel, binding, None).await
+    launch_settings(shared, channel, binding, None).await
+}
+
+fn ignores_saved_settings(
+    channel: serenity::ChannelId,
+    parent: Option<serenity::ChannelId>,
+) -> bool {
+    is_e2e_channel(channel) || parent.is_some_and(is_e2e_channel)
 }
 
 async fn launch_settings(
     shared: &Arc<SharedData>,
     channel: serenity::ChannelId,
-    model_channel: serenity::ChannelId,
     binding: Option<&RoleBinding>,
     dispatch_role_model: Option<String>,
 ) -> ChannelLaunchSettings {
     let role_model = binding.and_then(|role| role.model.clone());
     let yaml_effort = binding.and_then(|role| role.reasoning_effort.clone());
-    let (override_model, saved_effort) = if is_e2e_channel(channel) || is_e2e_channel(model_channel)
+    let parent = inherited_settings_parent(channel).map(|(parent, _)| parent);
+    let (override_model, inherited_model, saved_effort) = if ignores_saved_settings(channel, parent)
     {
-        (None, None)
+        (None, None, None)
     } else {
         let settings = shared.settings.read().await;
         let models = &shared.overrides.model_overrides;
-        let saved = models.get(&model_channel).map(|v| v.clone());
+        let model = |id: serenity::ChannelId| models.get(&id).map(|v| v.clone());
         let levels = &settings.channel_effort_levels;
-        (saved, levels.get(&channel.to_string()).cloned())
+        let level = |id: serenity::ChannelId| levels.get(&id.to_string()).cloned();
+        (
+            model(channel),
+            parent.and_then(model),
+            level(channel).or_else(|| parent.and_then(level)),
+        )
     };
-    let (effective, source) = resolve_effective_model(
-        override_model.as_deref(),
-        dispatch_role_model.as_deref(),
-        role_model.as_deref(),
-    );
-    let (default_model, default_source) =
-        resolve_effective_model(None, dispatch_role_model.as_deref(), role_model.as_deref());
+    let resolve = |saved: Option<&str>| {
+        resolve_effective_model(saved, dispatch_role_model.as_deref(), role_model.as_deref())
+    };
+    let (effective, source) = resolve(override_model.as_deref().or(inherited_model.as_deref()));
+    let (default_model, default_source) = resolve(inherited_model.as_deref());
 
     let model = EffectiveModelSnapshot {
         override_model,
@@ -295,11 +315,10 @@ pub(super) mod provider_settings;
 #[cfg(test)]
 pub(in crate::services::discord) use effort::channel_model_and_effort;
 pub(in crate::services::discord) use effort::{
-    channel_effort_level, effort_entry_choices, herdr_now, update_channel_effort,
-    validate_effort_entry,
+    channel_effort_level, effort_entry_choices, update_channel_effort, validate_effort_entry,
 };
 pub(in crate::services::discord) use provider_settings::{
-    herdr_codex, update_channel_fast_mode, update_channel_model_override,
+    session_endpoint, update_channel_fast_mode, update_channel_model_override,
 };
 
 pub(in crate::services::discord) fn would_channel_model_override_change(

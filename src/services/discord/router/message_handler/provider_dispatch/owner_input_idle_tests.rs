@@ -303,7 +303,7 @@ pub(crate) fn claimed_root_recovery_launch(
                 "expected_transcript":null,"binding_watermark":null}}),
         sources,
         transcript: std::path::PathBuf::new(),
-        herdr: None,
+        pane: None,
         author: original.author_id.to_string(),
         name: "recovery fixture".into(),
         clock: Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),

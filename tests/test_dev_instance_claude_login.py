@@ -425,7 +425,7 @@ class ClaudeLoginTests(TestCase):
             code, blocked = invoke(up)
         self.assertFalse(source.exists())
         with self.subTest(path='identity lookup'):
-            self.assertEqual((code, blocked['status'], (self.fixture.base / '.gateway.lease').exists(),
+            self.assertEqual((code, blocked['status'], any(self.fixture.base.glob('.gateway*.lease')),
                               (root / 'runtime/agentdesk').exists()), (4, 'BLOCKED', False, False))
         return up
 

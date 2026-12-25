@@ -123,13 +123,14 @@ def main() -> int:
             raise RuntimeError("candidate SHA is not checked-out HEAD")
         if event == "workflow_dispatch":
             selector = "reject"
+            main_head = oid("refs/remotes/origin/main")
             if (repository != "itismyfield/AgentDesk" or env.get("GFP_REF") != "refs/heads/main"
                     or env.get("GFP_REF_PROTECTED") != "true"
-                    or candidate_sha != oid("refs/remotes/origin/main")):
-                raise RuntimeError("dispatch requires protected main head in itismyfield/AgentDesk")
+                    or str(git("merge-base", candidate_sha, main_head)).strip() != candidate_sha):
+                raise RuntimeError("dispatch requires a protected main commit in itismyfield/AgentDesk")
             selector = "main_giant_record"
             payload.update({"ref": env["GFP_REF"], "ref_protected": True,
-                            "main_head_sha": candidate_sha})
+                            "main_head_sha": main_head})
         if event == "pull_request":
             selector = "pr_giant_warnings"
             # Fork PRs use the same immutable candidate provenance checks.
