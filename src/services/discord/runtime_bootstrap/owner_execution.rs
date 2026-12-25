@@ -5,6 +5,7 @@ use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
 use crate::services::tui_o::{cutover, ownership::execution};
+use futures::StreamExt as _;
 use std::future::Future;
 use std::time::Instant;
 use tracing::Instrument as _;
@@ -112,8 +113,10 @@ pub(in crate::services::discord) async fn prepare(
     }
     let local =
         super::o_writer_host::local_id(snapshot.configured_id(), Duration::from_secs(10)).await;
-    for channel in channels {
-        let result = match (pool, &local) {
+    let local = &local;
+    let limit = pool.map_or(1, |pool| pool.options().get_max_connections() / 2);
+    let read = |channel| async move {
+        let result = match (pool, local) {
             (Some(pool), Ok(local)) => {
                 let read =
                     execution::read_observation(pool, provider.as_str(), channel, local, || {
@@ -131,6 +134,12 @@ pub(in crate::services::discord) async fn prepare(
             )),
             (_, Err(reason)) => Err(execution::ReadError::temporary(reason)),
         };
+        (channel, result)
+    };
+    let mut reads = futures::stream::iter(channels)
+        .map(read)
+        .buffer_unordered(limit.clamp(1, 8) as usize);
+    while let Some((channel, result)) = reads.next().await {
         if let Err(error) = &result {
             record_hold(provider.as_str(), channel);
             tracing::warn!(provider=provider.as_str(),channel_id=channel,reason=%error.reason,"execution restore held");
