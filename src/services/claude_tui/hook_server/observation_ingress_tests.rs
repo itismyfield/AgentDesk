@@ -94,6 +94,7 @@ impl Ingress {
         set_discovery_pending_for_tests(false);
         let root = tempfile::tempdir().unwrap();
         set_test_root(Some(root.path()));
+        let log_root = root.path().to_path_buf();
         let state = HookServerState::new();
         Self {
             _root: root,
@@ -103,6 +104,7 @@ impl Ingress {
             pins: Default::default(),
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_all()
+                .on_thread_start(move || set_test_root(Some(&log_root)))
                 .build()
                 .unwrap(),
             _rotations: rotations,
@@ -837,6 +839,7 @@ fn a_herdr_refusal_waits_for_a_hook_already_past_its_check() {
 
 #[test]
 fn claude_stop_failure_closes_current_turn_once() {
+    use crate::services::claude_tui::hook_bundle::statusline::{record_dir, record_path};
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
     use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
     use crate::services::tui_o::store::{InitSource, restart_end};
@@ -923,47 +926,94 @@ fn claude_stop_failure_closes_current_turn_once() {
             .0
     };
     let mut posted = Vec::new();
-    for (turn, (error, cause, action)) in [
+    let mut fanout = ingress.state.subscribe();
+    for (turn, (error, raw, cause, action, reset)) in [
         (
-            "rate_limit",
+            Some("rate_limit"),
+            "HTTP 429",
             "계정 사용량 한도에 도달했어요.",
             "다른 계정으로 전환",
+            false,
         ),
         (
-            "model_not_found",
+            Some("model_not_found"),
+            "API Error: model unavailable",
             "잠시 모델을 부르지 못했어요. 같은 글을 다시 보내 주세요.",
             "계속되면 `/model`에서 모델을 확인해 주세요.",
+            false,
         ),
         (
-            "authentication_failed",
+            Some("authentication_failed"),
+            "API Error: invalid credentials",
             "계정 인증에 실패했어요.",
             "다시 로그인",
+            false,
         ),
+        (
+            None,
+            "The provider rate limit was reached",
+            "계정 사용량 한도에 도달했어요.",
+            "다른 계정으로 전환",
+            false,
+        ),
+        (
+            None,
+            "You've hit your 5-hour limit · resets 3pm (Asia/Seoul)",
+            "계정 사용량 한도에 도달했어요.",
+            "다른 계정으로 전환",
+            true,
+        ),
+        (None, "HTTP 429", "", "", false),
+        (Some("api_error"), "API connection timed out", "", "", false),
     ]
     .into_iter()
     .enumerate()
     {
+        let _statusline = reset.then(|| {
+            let guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "TMPDIR",
+                harness._runtime.path(),
+            );
+            let records = record_dir();
+            fs::create_dir_all(&records).unwrap();
+            let record = json!({"session_id": session, "rate_limits": {
+                "five_hour": {"used_percentage": 100, "resets_at": 4_102_444_837_i64}}});
+            fs::write(record_path(&records, &session), record.to_string()).unwrap();
+            guard
+        });
         payload["error"] = json!(error);
+        while fanout.try_recv().is_ok() {}
         payload["prompt_id"] = json!(format!("id-{turn}"));
         let (id, asked) = (uuid(), chrono::Utc::now());
         if turn == 1 {
-            assert_eq!(fail(&payload, &id, &current), 425, "{error}: no input row");
+            assert_eq!(
+                fail(&payload, &id, &current),
+                425,
+                "{error:?}: no input row"
+            );
             let mut unnamed = payload.clone();
             unnamed.as_object_mut().unwrap().remove("prompt_id");
             assert_eq!(
                 fail(&unnamed, &uuid(), &current),
-                425,
-                "{error}: the closed turn is not the one that failed"
+                202,
+                "{error:?}: unnamed failure is detached"
             );
         }
         write(
             json!({"type": "user", "uuid": format!("prompt-{turn}"), "promptId": format!("id-{turn}"),
             "timestamp": asked, "message": {"role": "user", "content": "question"}}),
         );
+        for invalid in [Value::Null, json!(""), json!(" ")] {
+            let mut unnamed = payload.clone();
+            unnamed["prompt_id"] = invalid;
+            assert_eq!(fail(&unnamed, &uuid(), &current), 202);
+            assert!(fanout.try_recv().is_err(), "unnamed failure was broadcast");
+            assert_eq!(restart_end::read(&root, channel).unwrap().len(), turn);
+        }
         let hook_first = turn < 2;
         let refused = hook_first && fail(&payload, &id, &current) == 425;
-        assert_eq!(settle(), posted, "{error}: the turn still runs");
-        let text = format!("API Error: {error}");
+        assert_eq!(settle(), posted, "{error:?}: the turn still runs");
+        let text = raw.to_owned();
         write(json!({"type": "assistant", "uuid": format!("error-{turn}"),
             "isApiErrorMessage": true, "error": error, "message": {"id": format!("m-{turn}"),
             "role": "assistant", "content": [{"type": "text", "text": text}]}}));
@@ -972,31 +1022,46 @@ fn claude_stop_failure_closes_current_turn_once() {
             assert_eq!(
                 settle(),
                 posted,
-                "{error}: the error text is posted as it is"
+                "{error:?}: the error text is posted as it is"
             );
+            while fanout.try_recv().is_ok() {}
             fail(&payload, &uuid(), &previous);
+            assert!(fanout.try_recv().is_err(), "old execution was broadcast");
             assert_eq!(
                 settle(),
                 posted,
-                "{error}: a previous execution closes nothing"
+                "{error:?}: a previous execution closes nothing"
             );
         }
         if refused || !hook_first {
-            assert_eq!(fail(&payload, &id, &current), 202, "{error}");
+            assert_eq!(fail(&payload, &id, &current), 202, "{error:?}");
         }
         if hook_first {
             write(json!({"type": "last-prompt"}));
         }
         let posts = settle();
-        assert_eq!(posts.len(), posted.len() + 1, "{error}: {posts:?}");
+        assert_eq!(posts.len(), posted.len() + 1, "{error:?}: {posts:?}");
         let footer = posts.last().unwrap();
         assert!(footer.starts_with("-# ⚠️ 오류"), "{footer}");
         assert!(
             footer.contains(cause) && footer.contains(action),
             "{footer}"
         );
+        assert_eq!(
+            footer
+                .lines()
+                .filter(|line| line.starts_with("재설정 시각은"))
+                .collect::<Vec<_>>(),
+            reset
+                .then_some("재설정 시각은 2100-01-01 09:00:37 KST입니다.")
+                .as_slice(),
+        );
+        assert_eq!(
+            footer.contains("계정 사용량 한도"),
+            cause.starts_with("계정 사용량")
+        );
         posted = posts;
-
+        while fanout.try_recv().is_ok() {}
         let ends = restart_end::read(&root, channel).unwrap();
         assert_eq!(ends.len(), turn + 1);
         let bytes = fs::read(&path).unwrap();
@@ -1008,14 +1073,18 @@ fn claude_stop_failure_closes_current_turn_once() {
             },
             bytes.len() as u64,
             &hex::encode(Sha256::digest(&bytes)),
-            ends.iter().map(|end| end.open_after).collect(),
+            ends.iter().map(|end| end.cutoff).collect(),
         );
-        assert!(native.unwrap().1.unwrap().idle(), "{error}");
+        assert!(native.unwrap().1.unwrap().idle(), "{error:?}");
 
         assert_eq!(
             fail(&payload, &uuid(), &current),
             202,
-            "{error}: resent at once"
+            "{error:?}: resent at once"
+        );
+        assert!(
+            fanout.try_recv().is_err(),
+            "duplicate failure was broadcast"
         );
         write(
             json!({"type": "user", "uuid": format!("next-{turn}"), "promptId": format!("next-id-{turn}"),
@@ -1025,8 +1094,22 @@ fn claude_stop_failure_closes_current_turn_once() {
         let mut pin = ingress.pins.borrow()[&id].clone();
         pin.2.insert(RELAY_REQUEST_ID_HEADER, late.parse().unwrap());
         ingress.pins.borrow_mut().insert(late.clone(), pin);
-        assert_eq!(fail(&payload, &late, &current), 202, "{error}: resent late");
-        assert_eq!(settle(), posted, "{error}: the next turn stays open");
+        assert_eq!(
+            fail(&payload, &late, &current),
+            202,
+            "{error:?}: resent late"
+        );
+        assert!(fanout.try_recv().is_err(), "late failure was broadcast");
+        let stop_uri = format!("/hooks/claude/Stop?session_id={session}");
+        let stop_payload = json!({"session_id": session, "transcript_path": path,
+            "prompt_id": payload["prompt_id"], "stop_hook_active": true});
+        ingress.send_envelope(
+            &stop_uri,
+            &stop_payload,
+            Some(&uuid()),
+            Some(&current.encode().unwrap()),
+        );
+        assert_eq!(settle(), posted, "{error:?}: the next turn stays open");
         assert_eq!(restart_end::read(&root, channel).unwrap().len(), turn + 1);
         write(
             json!({"type": "assistant", "uuid": format!("answer-{turn}"), "apiBlockIndex": 0,
@@ -1035,10 +1118,67 @@ fn claude_stop_failure_closes_current_turn_once() {
         );
         write(json!({"type": "system", "subtype": "stop_hook_summary"}));
         let posts = settle();
-        assert_eq!(posts.len(), posted.len() + 2, "{error}: {posts:?}");
+        assert_eq!(posts.len(), posted.len() + 2, "{error:?}: {posts:?}");
         assert!(posts.last().unwrap().starts_with("-# ⏱️"), "{posts:?}");
         posted = posts;
     }
+    while fanout.try_recv().is_ok() {}
+    let count = restart_end::read(&root, channel).unwrap().len();
+    write(json!({"type":"user", "uuid":"unnamed-opener",
+        "message":{"role":"user","content":"question without promptId"}}));
+    payload["prompt_id"] = json!("old-id");
+    assert_eq!(fail(&payload, &uuid(), &current), 425);
+    assert!(
+        fanout.try_recv().is_err(),
+        "failure for a nameless opener was broadcast"
+    );
+    assert_eq!(restart_end::read(&root, channel).unwrap().len(), count);
+    assert_eq!(settle(), posted);
+    write(json!({"type":"system","subtype":"turn_duration","durationMs":100}));
+    assert_eq!(settle(), posted);
+    write(
+        json!({"type":"user","uuid":"before-steer","promptId":"before-steer",
+        "message":{"role":"user","content":"first question"}}),
+    );
+    payload["prompt_id"] = json!("before-steer");
+    payload["error"] = json!("rate_limit");
+    assert_eq!(fail(&payload, &uuid(), &current), 202);
+    assert_eq!(restart_end::read(&root, channel).unwrap().len(), count + 1);
+    write(
+        json!({"type":"user","uuid":"after-steer","promptId":"after-steer",
+        "message":{"role":"user","content":"next question"}}),
+    );
+    write(
+        json!({"type":"assistant","uuid":"steer-error","isApiErrorMessage":true,
+        "error":"model_not_found","message":{"role":"assistant",
+        "content":[{"type":"text","text":"API Error: next model unavailable"}]}}),
+    );
+    posted.push("API Error: next model unavailable".to_owned());
+    assert_eq!(
+        settle(),
+        posted,
+        "a prior root proof cannot close the newer prompt"
+    );
+    let bytes = fs::read(&path).unwrap();
+    let ends = restart_end::read(&root, channel).unwrap();
+    let native = Projection::reopen_with_failures(
+        SourceBinding {
+            channel_id: channel,
+            provider: ShadowProvider::Claude,
+            source: source.clone(),
+        },
+        bytes.len() as u64,
+        &hex::encode(Sha256::digest(&bytes)),
+        ends.iter().map(|end| end.cutoff).collect(),
+    );
+    assert!(!native.unwrap().1.unwrap().idle());
+    payload["prompt_id"] = json!("after-steer");
+    payload["error"] = json!("model_not_found");
+    assert_eq!(fail(&payload, &uuid(), &current), 202);
+    let posts = settle();
+    assert_eq!(posts.len(), posted.len() + 1);
+    assert!(posts.last().unwrap().contains("/model"));
+    assert_eq!(restart_end::read(&root, channel).unwrap().len(), count + 2);
     assert_eq!(harness.alarms.taken(), []);
     ingress.runtime.block_on(halt(stop, task));
 }
