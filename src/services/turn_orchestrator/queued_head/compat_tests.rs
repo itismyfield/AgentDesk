@@ -329,8 +329,14 @@ fn ownerless_v2_queue_keeps_a_new_input_and_its_retained_record() {
         let held = super::super::v2_held_sources(&agy.provider, &agy.token_hash, channel);
         assert!(held.owed.contains(&100) && held.owed.contains(&301));
 
-        let (_, owners) = persistence::boot_queue_channels(&agy.provider, &agy.token_hash);
-        assert_eq!(owners, [channel]);
+        let (queues, owners) = persistence::boot_queue_channels(&agy.provider, &agy.token_hash);
+        if cfg!(unix) {
+            assert!(queues.is_empty());
+            assert_eq!(owners, [channel]);
+        } else {
+            assert_eq!(queues, [channel]);
+            assert!(owners.is_empty());
+        }
         let restarted = ChannelMailboxRegistry::default().handle(channel);
         restarted.v2_ensure_drained(&agy, channel).await.unwrap();
         let taken = restarted.v2_request(|slot| Ok(slot.as_ref().unwrap().front()));
