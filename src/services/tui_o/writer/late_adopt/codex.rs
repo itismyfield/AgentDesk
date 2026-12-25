@@ -44,7 +44,6 @@ impl Taken {
     }
 }
 
-/// One provider's takeover: its prefix judge and the origin its init records.
 pub(super) struct Takeover<'a, I: HostIo> {
     pub(super) io: &'a I,
     pub(super) channel: u64,
@@ -53,10 +52,8 @@ pub(super) struct Takeover<'a, I: HostIo> {
     pub(super) candidate: &'a Candidate,
     pub(super) gate: &'a OwnershipGate,
     pub(super) provider: ShadowProvider,
-    pub(super) judge: fn(&SourceId) -> Verdict,
     pub(super) origin: InitOrigin,
     pub(super) protected_parent: Option<u64>,
-    pub(super) predecessor: Option<super::claude::Predecessor<'a>>,
 }
 
 /// Waits for a rollout bound after the baseline that holds no output yet and commits it; false
@@ -79,10 +76,8 @@ pub(super) async fn activate<I: HostIo>(
         candidate,
         gate,
         provider: ShadowProvider::Codex,
-        judge: prefix::judge,
         origin: InitOrigin::LateCodexTakeover,
         protected_parent: None,
-        predecessor: None,
     };
     let mut changes = candidate.first_changes();
     let (mut baseline, mut logged) = (None, None);
@@ -90,54 +85,52 @@ pub(super) async fn activate<I: HostIo>(
         if candidate.peek() != Adoption::Deferred {
             return false;
         }
-        if io.late_adopt_enabled() {
-            until_owned(gate).await;
-            let sampled = baseline.map_or_else(|| takeover.baseline(), Ok);
-            let parts = ((store, log), candidate, gate);
-            if let Some(done) = super::unbound(io, (channel, takeover.provider), parts).await {
-                return done;
+        until_owned(gate).await;
+        let sampled = baseline.map_or_else(|| takeover.baseline(), Ok);
+        let parts = ((store, log), candidate, gate);
+        if let Some(done) = super::unbound(io, (channel, takeover.provider), parts).await {
+            return done;
+        }
+        let outcome = match sampled {
+            Ok(after) => {
+                baseline = Some(after);
+                match eof::take(&takeover, after).await {
+                    Ok(false) => takeover.attempt(after).await,
+                    Ok(true) => {
+                        tracing::info!(channel, "[tui_o] Codex takeover committed at EOF");
+                        return true;
+                    }
+                    Err(refused) => Err(refused),
+                }
             }
-            let outcome = match sampled {
-                Ok(after) => {
-                    baseline = Some(after);
-                    match eof::take(&takeover, after).await {
-                        Ok(false) => takeover.attempt(after).await,
-                        Ok(true) => {
-                            tracing::info!(channel, "[tui_o] Codex takeover committed at EOF");
-                            return true;
-                        }
-                        Err(refused) => Err(refused),
-                    }
-                }
-                Err(taken) => Err(taken),
-            };
-            match outcome {
-                Ok(()) => {
-                    tracing::info!(channel, baseline, "[tui_o] Codex takeover committed");
-                    return true;
-                }
-                Err(Taken::Final(detail)) => {
-                    release(candidate, &alarms, channel, &detail);
-                    return false;
-                }
-                Err(Taken::Again(_)) => continue,
-                Err(Taken::Skip(detail)) => {
-                    tracing::info!(
-                        channel,
-                        detail,
-                        baseline,
-                        "[tui_o] Codex takeover skips this rollout"
-                    );
-                    baseline = None;
-                    #[cfg(test)]
-                    tokio::task::yield_now().await;
-                    continue;
-                }
-                Err(Taken::Retry(detail)) => {
-                    if logged.as_ref() != Some(&detail) {
-                        tracing::info!(channel, detail, "[tui_o] Codex takeover waits");
-                        logged = Some(detail);
-                    }
+            Err(taken) => Err(taken),
+        };
+        match outcome {
+            Ok(()) => {
+                tracing::info!(channel, baseline, "[tui_o] Codex takeover committed");
+                return true;
+            }
+            Err(Taken::Final(detail)) => {
+                release(candidate, &alarms, channel, &detail);
+                return false;
+            }
+            Err(Taken::Again(_)) => continue,
+            Err(Taken::Skip(detail)) => {
+                tracing::info!(
+                    channel,
+                    detail,
+                    baseline,
+                    "[tui_o] Codex takeover skips this rollout"
+                );
+                baseline = None;
+                #[cfg(test)]
+                tokio::task::yield_now().await;
+                continue;
+            }
+            Err(Taken::Retry(detail)) => {
+                if logged.as_ref() != Some(&detail) {
+                    tracing::info!(channel, detail, "[tui_o] Codex takeover waits");
+                    logged = Some(detail);
                 }
             }
         }
@@ -173,7 +166,7 @@ impl<I: HostIo> Takeover<'_, I> {
         let Some(bound) = bound_after(&events, after) else {
             return Err(Taken::Retry("no rollout bound since the baseline".into()));
         };
-        match (self.judge)(&bound.0) {
+        match prefix::judge(&bound.0) {
             // Turn mode is confirmed after the taken turn, so a rollout with no prompt is not taken yet.
             Verdict::Eligible(prefix) if prefix.prompt_end.is_none() => Err(Taken::Retry(
                 "the takeover rollout has no first user prompt yet".into(),
@@ -283,20 +276,6 @@ impl<I: HostIo> Takeover<'_, I> {
         let prefix = &checked.prefix;
         self.clear_excludes()?;
         let events = self.events()?;
-        match self.predecessor.as_ref() {
-            Some(super::claude::Predecessor::Closed(snapshot)) => snapshot
-                .verify(super::claude::predecessor_log(&events, after))
-                .map_err(|detail| Taken::Retry(detail.to_string()))?,
-            Some(super::claude::Predecessor::First(proof))
-                if !proof.still_holds(self.store, self.candidate, self.channel, &events) =>
-            {
-                return Err(Taken::Skip(
-                    "the first Claude successor no longer has a proven output-free predecessor"
-                        .into(),
-                ));
-            }
-            _ => {}
-        }
         if let Some((parent, checked)) = self.protected_parent.zip(checked.protected.as_ref()) {
             let (again, sources) = super::claude::thread::plan(&events, parent)
                 .ok_or_else(|| Taken::Retry("protected Claude binding disappeared".into()))?;
@@ -308,17 +287,13 @@ impl<I: HostIo> Takeover<'_, I> {
             super::claude::thread::verify(&sources).map_err(Taken::Retry)?;
             return Ok(sources);
         }
-        let now = if self.provider == ShadowProvider::Claude {
-            super::claude::takeover_binding(&events, after)
-        } else {
-            bound_after(&events, after)
-        };
+        let now = bound_after(&events, after);
         if now.as_ref().is_none_or(|(s, q)| s != source || q != seq) {
             return Err(Taken::Retry(
                 "the binding moved while O fenced the takeover".into(),
             ));
         }
-        match (self.judge)(source) {
+        match prefix::judge(source) {
             Verdict::Eligible(now) if now == *prefix => {}
             Verdict::Eligible(_) => {
                 return Err(Taken::Again(

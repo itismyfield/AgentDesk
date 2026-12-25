@@ -69,7 +69,7 @@ tui-o-writer/WriterAgyShort.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyStaleChild.cfg	WriterAdoption	AgyInputIdentity	-
 tui-o-writer/WriterAgyTwoTurns.cfg	WriterAdoption	-	-
 tui-o-writer/WriterClaudeFirstAfter.cfg	WriterAdoption	-	-
-tui-o-writer/WriterClaudeFirstBefore.cfg	WriterAdoption	-	LateClaudeEligibleCommits
+tui-o-writer/WriterClaudeFirstBefore.cfg	WriterAdoption	-	ClaudeRootReady,ClaudeFirstDelivered
 tui-o-writer/WriterCodexLateBefore.cfg	WriterAdoption	LateBindingPrecedesOutput	LateModalExplained
 tui-o-writer/WriterCodexLateBufferedAdmissionHoldMut.cfg	WriterAdoption	-	LateEligibleCommits
 tui-o-writer/WriterCodexLateBufferedCheckedRecheckMut.cfg	WriterAdoption	LateNoUnsafeCommit	-

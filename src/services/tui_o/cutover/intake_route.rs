@@ -4,7 +4,6 @@
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_router_hook::{TransientIntake, owner_record::OwnerIdentity};
-use crate::services::session_host::thread_host::reattach_route;
 use crate::services::tui_o::ownership::{self, GatewayOwnership};
 use crate::services::tui_o::writer::host::{self, WriterState};
 
@@ -353,7 +352,6 @@ fn prelaunch_in(snapshot: &super::BootChannels, channel: u64) -> bool {
         && snapshot.hosts_output(channel)
         && matches!(snapshot.site(channel), super::Site::Home)
         && snapshot.kind(channel) == Some(RuntimeHandoffKind::ClaudeTui)
-        && reattach_route(channel).is_some()
 }
 
 fn judge_with(

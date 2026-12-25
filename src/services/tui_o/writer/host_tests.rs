@@ -87,7 +87,7 @@ fn abort(tasks: Vec<tokio::task::JoinHandle<()>>) {
 async fn a_gate_lost_while_activation_facts_are_read_creates_nothing_until_owned_again() {
     let (harness, _) = fresh(startup);
     harness.gate.acquired();
-    let _selected = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
+    let _selected = test_override::reserve_channels(&[(CHANNEL, ClaudeTui)]);
     let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
     let gate = Arc::clone(&harness.gate);
     *io.on_facts.lock().unwrap() = Some(Box::new(move || gate.lost()));
@@ -119,7 +119,7 @@ async fn a_closed_bound_turn_is_pinned_at_eof_without_reposting() {
     append(&path, &history);
     let eof = std::fs::metadata(&path).unwrap().len();
     harness.gate.acquired();
-    let _selected = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
+    let _selected = test_override::reserve_channels(&[(CHANNEL, ClaudeTui)]);
     let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
     let tasks = start_host(&harness, &io, &ready);
     polls(3).await;

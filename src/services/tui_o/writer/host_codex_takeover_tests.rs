@@ -35,7 +35,7 @@ fn booted(
         "server": {},
         "agents": [{"id": "w", "name": "W",
             "channels": {"codex": {"id": channel.to_string(), "runtime": "tui"}}}],
-        "tui_o": {"writer": {"channels": [channel], "late_adopt": true},
+        "tui_o": {"writer": {"channels": [channel]},
             "turn": {"channels": [channel]}}
     }))
     .unwrap();
@@ -78,7 +78,6 @@ async fn hosted_over_old(channel: u64) -> Takeover {
     let (old, _) = rollout(&harness, "rollout-old.jsonl", &old);
     bind_late(channel, &old);
     let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
-    io.late_enabled.store(true, Ordering::SeqCst);
     let tasks = start_codex(&harness, &io, &ready);
     polls(3).await;
     assert_eq!(
@@ -178,7 +177,7 @@ async fn unbound_codex_confirms_turns_or_reports_a_failed_era_seal() {
         let era = harness._runtime.path().join("o_store/o_era");
         let _cut =
             fail.then(|| fault::plant(&era, fault::Step::Write, std::io::ErrorKind::Other, None));
-        let io = TestIo::for_late_adoption(&harness);
+        let io = TestIo::over(&harness);
         let tasks = start_codex(&harness, &io, &Arc::default());
         polls(3).await;
         if fail {
@@ -282,7 +281,7 @@ async fn fresh_codex_thread_prelaunch_commits_empty_o_init_before_first_key_and_
         }
         sqlx::query("INSERT INTO intake_outbox(target_instance_id,forwarded_by_instance_id,channel_id,user_msg_id,request_owner_id,user_text,turn_kind,agent_id,provider,status) VALUES ('first-fixture','leader',$1,$1,'user','hi','standard','agent','codex','pending')")
             .bind(channel.to_string()).execute(&pool).await.unwrap();
-        let io = TestIo::for_late_adoption(&harness);
+        let io = TestIo::over(&harness);
         *io.intake_pool.lock().unwrap() = Some(pool.clone());
         let tasks = start_codex(&harness, &io, &Arc::default());
         polls(3).await;

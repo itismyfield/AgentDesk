@@ -448,6 +448,10 @@ pub mod test_override {
     }
 
     fn unadopted(channels: &[(u64, RuntimeHandoffKind)]) -> BootChannels {
+        BootChannels::validate(&channel_config(channels)).unwrap()
+    }
+
+    fn channel_config(channels: &[(u64, RuntimeHandoffKind)]) -> crate::config::Config {
         let agents: Vec<_> = channels
             .iter()
             .map(|(id, kind)| {
@@ -462,12 +466,20 @@ pub mod test_override {
             })
             .collect();
         let ids: Vec<_> = channels.iter().map(|(id, _)| *id).collect();
-        let config = serde_json::from_value(serde_json::json!({
+        serde_json::from_value(serde_json::json!({
             "server": {}, "agents": agents,
             "tui_o": {"writer": {"channels": ids, "all_tui": false}, "turn": {"all_owned": false}}
         }))
-        .unwrap();
-        BootChannels::validate(&config).unwrap()
+        .unwrap()
+    }
+
+    pub fn reserve_channels(channels: &[(u64, RuntimeHandoffKind)]) -> ChannelsGuard {
+        let config = channel_config(channels);
+        let boot = BootChannels::validate(&config).unwrap();
+        let fresh = |selected: &std::collections::BTreeSet<u64>, _| {
+            Ok(selected.iter().map(|&id| (id, Adoption::Pending)).collect())
+        };
+        force_snapshot(boot.seeded_for_test(&config, fresh).unwrap())
     }
 
     pub struct ChannelsGuard {

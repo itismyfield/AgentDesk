@@ -1,19 +1,21 @@
 use super::codex::prefix::Verdict;
-use super::codex::{Taken, Takeover, bound_after};
-use crate::services::tui_o::channel_policy::Candidate;
-use crate::services::tui_o::ownership::OwnershipGate;
-use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
-use crate::services::tui_o::store::{InitOrigin, OStore};
-use crate::services::tui_o::writer::adoption::Snapshot;
-use crate::services::tui_o::writer::binding::{
-    BindingCause, BindingEvent, BindingRecord, BindingTarget,
-};
-use crate::services::tui_o::writer::deferred;
+use super::codex::{Taken, Takeover};
+use crate::services::tui_o::writer::binding::BindingEvent;
 use crate::services::tui_o::writer::host::HostIo;
-use crate::services::tui_o::writer::rotation::bound_source;
 
-pub(super) mod first_successor;
-mod prefix;
+pub(super) async fn attempt<I: HostIo>(
+    takeover: &Takeover<'_, I>,
+    events: &[BindingEvent],
+    parent: u64,
+) -> Option<Result<(), Taken>> {
+    let (bound, _) = thread::plan(events, parent)?;
+    Some(match thread::source(&bound.0) {
+        Verdict::Eligible(prefix) => takeover.commit(0, &bound, &prefix).await,
+        Verdict::Wait(detail) => Err(Taken::Retry(detail)),
+        Verdict::Refuse(detail) => Err(Taken::Skip(detail)),
+    })
+}
+
 pub mod thread {
     use sha2::{Digest, Sha256};
     use std::collections::HashSet;
@@ -34,16 +36,6 @@ pub mod thread {
     use crate::services::tui_prompt_dedupe::binding_events::{self as p5, claude_fold};
 
     use super::super::codex::prefix::{Prefix, Verdict};
-
-    pub(in crate::services::tui_o::writer) fn is_protected(events: &[BindingEvent]) -> bool {
-        events.first().is_some_and(|event| {
-            !claude_fold::read_thread_resumes(event.channel_id)
-                .is_ok_and(|entries| entries.is_empty())
-        }) || events.iter().any(|event| {
-            !matches!(event.record, BindingRecord::Rejected { .. })
-                && protected_launch(event).is_some()
-        })
-    }
 
     pub fn plan(
         events: &[BindingEvent],
@@ -213,199 +205,4 @@ pub mod thread {
         }
         Ok(())
     }
-}
-
-/// What one takeover look found.
-pub(super) enum Look {
-    Committed,
-    Final(String),
-    /// The same bind may still be taken; it is judged again.
-    Wait(String),
-    /// Nothing is taken over; the deferred handoff goes on.
-    Pass(String),
-}
-
-impl Look {
-    pub(super) fn adoption_reason(&self) -> Option<&'static str> {
-        let (detail, fallback) = match self {
-            Self::Committed => return None,
-            Self::Final(detail) => (detail, "Claude takeover blocked"),
-            Self::Wait(detail) => (detail, "Claude takeover waits"),
-            Self::Pass(detail) => (detail, "Claude takeover skips this source"),
-        };
-        Some(safe_reason(detail, fallback))
-    }
-}
-
-/// Log details can contain paths, transcript content, or errors from the host.
-pub(super) fn safe_reason(detail: &str, fallback: &'static str) -> &'static str {
-    const EXACT: &[&str] = &[
-        "no unique transcript bound since the floor",
-        "no record of the bound session yet",
-        "the transcript ends inside a record",
-        "the reserved transcript was replaced",
-        "gateway ownership changed before O activation",
-        "the binding moved while O fenced the takeover",
-        "the rollout grew while O fenced the takeover",
-        "protected Claude binding has no durable frontier",
-        "protected Claude binding changed",
-        "protected Claude binding disappeared",
-        "protected Claude source frontier changed",
-    ];
-    const PREFIXES: &[&str] = &[
-        "old source completion unproven",
-        "the reserved transcript is unavailable",
-        "node override",
-        "a second user prompt",
-        "malformed record",
-        "a turn end",
-        "output",
-    ];
-    if detail.starts_with("source ") {
-        return "the bound transcript could not be read or verified";
-    }
-    if detail.starts_with("record at ") {
-        return "record does not name the bound session";
-    }
-    if detail.ends_with(" sessions on another node") {
-        return "sessions on another node";
-    }
-    EXACT
-        .iter()
-        .copied()
-        .find(|&reason| detail == reason)
-        .or_else(|| {
-            PREFIXES
-                .iter()
-                .copied()
-                .find(|&reason| detail.starts_with(reason))
-        })
-        .unwrap_or(fallback)
-}
-
-pub(super) struct Channel<'a, I: HostIo> {
-    pub(super) io: &'a I,
-    pub(super) channel: u64,
-    pub(super) store: &'a OStore,
-    pub(super) log: &'a I::Bindings,
-    pub(super) candidate: &'a Candidate,
-    pub(super) gate: &'a OwnershipGate,
-}
-
-pub(super) enum Predecessor<'a> {
-    Closed(&'a Snapshot),
-    First(&'a first_successor::Proof),
-}
-
-pub(super) fn predecessor_log(events: &[BindingEvent], seq: u64) -> &[BindingEvent] {
-    &events[..events.partition_point(|event| event.seq <= seq)]
-}
-
-/// Commits the transcript bound after `floor` while its bytes hold no output, from its first byte.
-pub(super) async fn look<I: HostIo>(
-    at: &Channel<'_, I>,
-    events: &[BindingEvent],
-    floor: u64,
-) -> Look {
-    let protected_parent = at.candidate.child_surface().map(|surface| surface.parent());
-    let bound = if let Some(parent) = protected_parent {
-        thread::plan(events, parent).map(|(bound, _)| bound)
-    } else {
-        takeover_binding(events, floor)
-    };
-    let Some(bound) = bound else {
-        return Look::Pass("no unique transcript bound since the floor".into());
-    };
-    let prior = predecessor_log(events, floor);
-    let snapshot = if protected_parent.is_none()
-        && prior.iter().any(|event| bound_source(event).is_some())
-    {
-        match deferred::pin(prior.to_vec(), at.channel, true).await {
-            Ok(snapshot) => Some(snapshot),
-            Err(detail) => return Look::Pass(format!("old source completion unproven: {detail}")),
-        }
-    } else {
-        None
-    };
-    let predecessor = snapshot.as_ref().map(Predecessor::Closed);
-    commit(at, floor, bound, protected_parent, predecessor).await
-}
-
-pub(super) async fn look_first_successor<I: HostIo>(
-    at: &Channel<'_, I>,
-    events: &[BindingEvent],
-) -> Option<Look> {
-    let proof = first_successor::Proof::read(at.store, at.candidate, at.channel, events)?;
-    let bound = proof.bound();
-    let predecessor = Some(Predecessor::First(&proof));
-    Some(commit(at, proof.after(), bound, None, predecessor).await)
-}
-
-async fn commit<I: HostIo>(
-    at: &Channel<'_, I>,
-    floor: u64,
-    bound: (SourceId, u64),
-    protected_parent: Option<u64>,
-    predecessor: Option<Predecessor<'_>>,
-) -> Look {
-    let takeover = Takeover {
-        io: at.io,
-        channel: at.channel,
-        store: at.store,
-        log: at.log,
-        candidate: at.candidate,
-        gate: at.gate,
-        provider: ShadowProvider::Claude,
-        judge: if protected_parent.is_some() {
-            thread::source
-        } else {
-            prefix::judge
-        },
-        origin: InitOrigin::LateClaudeTakeover,
-        protected_parent,
-        predecessor,
-    };
-    let prefix = match (takeover.judge)(&bound.0) {
-        Verdict::Eligible(prefix) => prefix,
-        Verdict::Wait(detail) => return Look::Wait(detail),
-        Verdict::Refuse(detail) => return Look::Pass(detail),
-    };
-    match takeover.commit(floor, &bound, &prefix).await {
-        Ok(()) => Look::Committed,
-        Err(Taken::Final(detail)) => Look::Final(detail),
-        Err(Taken::Skip(detail)) => Look::Pass(detail),
-        Err(Taken::Retry(detail) | Taken::Again(detail)) => Look::Wait(detail),
-    }
-}
-
-/// Source verification can confirm a bind without introducing another execution.
-pub(super) fn takeover_binding(events: &[BindingEvent], after: u64) -> Option<(SourceId, u64)> {
-    let (source, _) = bound_after(events, after)?;
-    let mut binds = events.iter().filter(|event| {
-        bound_source(event).is_some_and(|bound| bound == &source || event.seq > after)
-    });
-    let root = binds.next()?;
-    (root.seq > after
-        && bound_source(root) == Some(&source)
-        && !matches!(
-            root.record,
-            BindingRecord::Bound {
-                cause: BindingCause::SameSessionVerified,
-                ..
-            }
-        )
-        && binds.all(|event| confirms(root, event, &source)))
-    .then_some((source, root.seq))
-}
-
-fn confirms(root: &BindingEvent, event: &BindingEvent, source: &SourceId) -> bool {
-    !root.execution_nonce.is_empty()
-        && event.execution_nonce == root.execution_nonce
-        && event.tmux_session == root.tmux_session
-        && event.channel_id == root.channel_id
-        && event.provider == root.provider
-        && matches!(&event.record, BindingRecord::Bound {
-            old: Some(old), new: BindingTarget::Source(new), cause: BindingCause::SameSessionVerified,
-            parent_hint: None, evidence,
-        } if old == source && new == source && !evidence.reclaims)
 }

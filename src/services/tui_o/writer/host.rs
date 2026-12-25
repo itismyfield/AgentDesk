@@ -97,10 +97,6 @@ pub trait HostIo: Send + Sync + 'static {
     }
     fn alarms(&self) -> Self::Alarms;
     fn bindings(&self, channel: u64, provider: ShadowProvider) -> Arc<Self::Bindings>;
-    /// Enables new late-adoption attempts; a reserved channel stays Legacy while off.
-    fn late_adopt_enabled(&self) -> bool {
-        false
-    }
     /// Asked only for a channel with no store yet, before its first `init`, while the gate is Owned.
     fn activation_facts(
         &self,
@@ -125,7 +121,6 @@ pub trait HostIo: Send + Sync + 'static {
     }
     /// Legacy custody under its adoption lock before first `init`; never judges TUI output.
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String>;
-    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send;
     /// Called once a first activation committed the channel, before it is ready for intake.
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
         let pane = match provider {
