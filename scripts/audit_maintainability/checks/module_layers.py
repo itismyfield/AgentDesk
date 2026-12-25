@@ -149,6 +149,9 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
                 else:
                     scoped_items[(owner, scope, name)] = token.value
         code = _code(tokens)
+        if structure is not None:
+            structure_ratchet.observe_state(structure, rel, {node(owner) for owner, _scope in metadata} | {node(outer)},
+                                            tokens, inv.source_texts[source])
         if structure is not None and "pub" in values and (source, outer) not in public_sources:
             structure_public.collect(tokens, metadata, node, structure["public"], inv.source_texts[source],
                                      code, defer_export)
@@ -518,7 +521,8 @@ def analyze(repo: Path, *, occurrence_projection: list[dict] | None = None,
     targets = {target for aliases in aliases_by_package.values() for target in aliases.values() if target}
     nodes, edges, census, pending = set(), defaultdict(set), [], []
     dependencies, resolvers, library_files = {}, {}, {}
-    structure = ({"public": {}, "export_targets": {}, "workspace_exports": {}, "hub_routes": set(), "files": {}}
+    structure = ({"public": {}, "export_targets": {}, "workspace_exports": {}, "hub_routes": set(),
+                  **structure_ratchet.new_state()}
                  if measure_structure else None)
     # Physical token provenance preserves repeated references and removes repeated cfg visits.
     occurrences = set() if occurrence_projection is not None else None
@@ -597,6 +601,7 @@ def analyze(repo: Path, *, occurrence_projection: list[dict] | None = None,
                     if owner in public:
                         public[owner].setdefault("members", set()).add((item, kind, name))
         graph["structure"] = structure_ratchet.measure(graph, structure["hub_routes"])
+        graph["structure"] |= structure_ratchet.measure_state(graph, structure)
         graph["structure"]["public"] = structure_public.surface(public)
         graph["structure"]["giants"] = structure_ratchet.giant_files(structure["files"])
     return graph
