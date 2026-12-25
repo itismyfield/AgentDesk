@@ -625,6 +625,58 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
 }
 
 #[tokio::test]
+async fn reopening_one_issue_does_not_wait_for_another_live_worker_pg() {
+    let mut world = World::open().await;
+    world.channels(json!({"codex":"4343"})).await;
+    world
+        .project("code", json!({"agent":"lab-agent","provider":"codex"}))
+        .await;
+    let server = world.serve(SOON);
+    world.sync("OPEN", "", "").await;
+    let first = world.turn().await;
+    world.write(&first).await;
+    assert_eq!(world.steps("code", "issue-7").await, PASSED);
+    world.sync("CLOSED", "ClosedEvent", "").await;
+    world.status("code", "issue-7", "done").await;
+
+    world.add("code", "other", "다른 일감").await;
+    let other = world.turn().await;
+    let before = world
+        .until(&other.run(), "run", |run| run["state"] == "started")
+        .await;
+    world
+        .site
+        .send(
+            "POST",
+            "/projects/code/items/issue-7/repin",
+            json!({"reason":"manual"}),
+        )
+        .await
+        .refused(409, "project_session_live");
+
+    world.body = "## DoD\n- [x] 눌린다\n- [ ] 저장된다";
+    world.event_at = Some(Utc::now());
+    world
+        .sync("OPEN", "ReopenedEvent", "아직 저장되지 않습니다")
+        .await;
+    assert!(world.site.get("/projects/code/items").await["sources"]["github"]["error"].is_null());
+    let reopened = world.turn().await;
+    assert_ne!(reopened.run(), other.run());
+    let work = world.write(&reopened).await;
+    assert_eq!(work["criteria"][0]["text"], "저장된다");
+    let after = world.site.get(&other.run()).await["run"].clone();
+    assert_eq!(
+        (&after["id"], &after["state"]),
+        (&before["id"], &before["state"])
+    );
+    assert_eq!(after["state"], "started");
+    world.write(&other).await;
+    assert_eq!(world.steps("code", "other").await, PASSED);
+    assert_eq!(world.steps("code", "issue-7").await[4..], PASSED);
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn an_issue_closed_by_a_merge_or_by_its_own_tool_cancels_nothing_pg() {
     let mut world = World::open().await;
     world.flag("land-issue-7.hold");

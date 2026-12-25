@@ -25,14 +25,23 @@ pub struct Hold {
     pub condition: Option<Condition>,
 }
 
-pub(super) async fn validate(
+pub(super) enum Progress {
+    Pending,
+    Satisfied,
+    Impossible(String),
+}
+
+pub(super) async fn progress(
     conn: &mut PgConnection,
     project: &str,
     uid: Uuid,
     condition: &Condition,
-) -> Result<()> {
-    let valid: bool = match condition {
-        Condition::After { .. } => true,
+) -> Result<Progress> {
+    let result: Option<String> = match condition {
+        Condition::After { at } => {
+            sqlx::query_scalar("SELECT CASE WHEN clock_timestamp() >= $1 THEN 'ready' ELSE 'pending' END")
+                .bind(at).fetch_optional(&mut *conn).await?
+        }
         Condition::ItemReleased { uid: other } => {
             sqlx::query_scalar("WITH RECURSIVE needs(uid) AS (
                 SELECT $2::uuid UNION
@@ -42,27 +51,60 @@ pub(super) async fn validate(
                     SELECT uid, (hold_condition->>'uid')::uuid FROM project_items
                     WHERE project_id=$1 AND hold_condition->>'kind'='item_released'
                 ) edges ON edges.item_uid=n.uid
-            ) SELECT EXISTS (SELECT 1 FROM project_items WHERE project_id=$1 AND uid=$2 AND eval IS NULL)
-               AND NOT EXISTS (SELECT 1 FROM needs WHERE uid=$3)")
-                .bind(project).bind(other).bind(uid).fetch_one(conn).await?
+            ) SELECT CASE WHEN status='cancelled' THEN '기다리던 일감이 취소됐습니다.'
+                          WHEN released_at IS NOT NULL THEN 'ready' ELSE 'pending' END
+                FROM project_items WHERE project_id=$1 AND uid=$2 AND eval IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM needs WHERE uid=$3)")
+                .bind(project).bind(other).bind(uid).fetch_optional(&mut *conn).await?
         }
         Condition::Deployment { run_id } => {
-            sqlx::query_scalar("SELECT EXISTS (
-                SELECT 1 FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
+            sqlx::query_scalar("SELECT CASE
+                  WHEN r.revoked_at IS NOT NULL THEN '기다리던 배포 실행이 취소됐습니다.'
+                  WHEN r.state <> 'settled' THEN 'pending'
+                  WHEN r.outcome <> 'passed' THEN '기다리던 배포 실행이 ' || r.outcome || '로 끝났습니다.'
+                  WHEN r.accepted_by IS NOT NULL THEN 'ready' ELSE 'pending' END
+                FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
                 WHERE i.project_id=$1 AND i.uid<>$2 AND r.id=$3
                   AND r.kind='work' AND r.executor->>'type'='tool'
-                  AND r.executor->>'tool'='deploy_release')")
-                .bind(project).bind(uid).bind(run_id).fetch_one(conn).await?
+                  AND r.executor->>'tool'='deploy_release'")
+                .bind(project).bind(uid).bind(run_id).fetch_optional(&mut *conn).await?
         }
         Condition::Decision { request_id, option } => {
-            sqlx::query_scalar("SELECT EXISTS (
-                SELECT 1 FROM decision_requests d JOIN stage_runs r ON r.id=d.stage_run_id
+            sqlx::query_scalar("SELECT CASE
+                  WHEN e.event_id IS NOT NULL AND NOT (o.ordinal=ANY(e.option_ordinals))
+                      THEN '기다리던 결정이 다른 선택으로 끝났습니다.'
+                  WHEN e.event_id IS NOT NULL AND r.state='settled' AND r.outcome IN ('granted','passed')
+                      THEN 'ready'
+                  WHEN r.state='settled' THEN '기다리던 결정 실행이 ' || r.outcome || '로 끝났습니다.'
+                  WHEN e.event_id IS NULL AND d.closed_at IS NOT NULL
+                      THEN '기다리던 결정이 선택 없이 닫혔습니다.'
+                  ELSE 'pending' END
+                FROM decision_requests d JOIN stage_runs r ON r.id=d.stage_run_id
                 JOIN project_items i ON i.uid=r.item_uid JOIN decision_options o USING (request_id)
-                WHERE i.project_id=$1 AND i.uid<>$2 AND d.request_id=$3 AND o.option_key=$4)")
-                .bind(project).bind(uid).bind(request_id).bind(option).fetch_one(conn).await?
+                LEFT JOIN decision_input_events e ON e.request_id=d.request_id AND e.kind='selection'
+                WHERE i.project_id=$1 AND i.uid<>$2 AND d.request_id=$3 AND o.option_key=$4")
+                .bind(project).bind(uid).bind(request_id).bind(option).fetch_optional(&mut *conn).await?
         }
     };
-    if !valid {
+    Ok(match result.as_deref() {
+        Some("ready") => Progress::Satisfied,
+        Some("pending") => Progress::Pending,
+        _ => Progress::Impossible(
+            result.unwrap_or_else(|| "풀릴 조건이 더 이상 유효하지 않습니다.".to_owned()),
+        ),
+    })
+}
+
+pub(super) async fn validate(
+    conn: &mut PgConnection,
+    project: &str,
+    uid: Uuid,
+    condition: &Condition,
+) -> Result<()> {
+    if matches!(
+        progress(conn, project, uid, condition).await?,
+        Progress::Impossible(_)
+    ) {
         return Err(invalid(
             "waiting_condition_invalid",
             "같은 프로젝트의 풀릴 조건을 다시 확인하세요.",
@@ -71,43 +113,31 @@ pub(super) async fn validate(
     Ok(())
 }
 
+pub(super) async fn question(
+    conn: &mut PgConnection,
+    uid: Uuid,
+    condition: &Condition,
+    why: &str,
+) -> Result<String> {
+    let text: Option<String> =
+        sqlx::query_scalar("SELECT hold_text FROM project_items WHERE uid=$1")
+            .bind(uid)
+            .fetch_one(conn)
+            .await?;
+    Ok(format!(
+        "{}\n{why}\n기다리던 조건: {}",
+        text.unwrap_or_default(),
+        json!(condition)
+    ))
+}
+
 pub(super) async fn release(
     conn: &mut PgConnection,
     project: &str,
     uid: Uuid,
     condition: &Condition,
     actor: &str,
-) -> Result<bool> {
-    let ready: bool = match condition {
-        Condition::After { at } => {
-            sqlx::query_scalar("SELECT clock_timestamp() >= $1").bind(at).fetch_one(&mut *conn).await?
-        }
-        Condition::ItemReleased { uid: other } => {
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM project_items WHERE project_id=$1 AND uid=$2 AND released_at IS NOT NULL AND status <> 'cancelled')")
-                .bind(project).bind(other).fetch_one(&mut *conn).await?
-        }
-        Condition::Deployment { run_id } => {
-            sqlx::query_scalar("SELECT EXISTS (
-                SELECT 1 FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
-                WHERE i.project_id=$1 AND r.id=$2 AND r.state='settled' AND r.kind='work'
-                  AND r.executor->>'type'='tool' AND r.executor->>'tool'='deploy_release'
-                  AND r.outcome='passed' AND r.accepted_by IS NOT NULL AND r.revoked_at IS NULL)")
-                .bind(project).bind(run_id).fetch_one(&mut *conn).await?
-        }
-        Condition::Decision { request_id, option } => {
-            sqlx::query_scalar("SELECT EXISTS (
-                SELECT 1 FROM decision_input_events e JOIN decision_options o
-                ON o.request_id=e.request_id AND o.ordinal=ANY(e.option_ordinals)
-                JOIN decision_requests d ON d.request_id=e.request_id
-                JOIN stage_runs r ON r.id=d.stage_run_id JOIN project_items i ON i.uid=r.item_uid
-                WHERE i.project_id=$1 AND r.state='settled' AND r.outcome IN ('granted','passed')
-                  AND e.request_id=$2 AND e.kind='selection' AND o.option_key=$3)")
-                .bind(project).bind(request_id).bind(option).fetch_one(&mut *conn).await?
-        }
-    };
-    if !ready {
-        return Ok(false);
-    }
+) -> Result<()> {
     sqlx::query("UPDATE project_items SET hold_reason=NULL, hold_text=NULL, hold_condition=NULL, revision=revision+1 WHERE uid=$1")
         .bind(uid).execute(&mut *conn).await?;
     let at = Place {
@@ -123,5 +153,5 @@ pub(super) async fn release(
         json!({"condition": condition, "to": null}),
     )
     .await?;
-    Ok(true)
+    Ok(())
 }

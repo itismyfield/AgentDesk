@@ -6,13 +6,13 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::types::Json;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{Acquire, PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::db::campaigns::stale::OPEN_ISSUES_REFRESHED_AT_KEY;
 use crate::db::projects::control::{self, Action};
 use crate::db::projects::items::{self, Item, ItemInput, Priority};
-use crate::db::projects::{Project, Workspaces, pipelines, runs};
+use crate::db::projects::{Cause, Project, ProjectError, Workspaces, pipelines, runs};
 use crate::domain::pipeline::{Criterion, ItemStatus, Stage};
 use crate::github::GitHubAdapter;
 use crate::utils::github_links::pull_request;
@@ -378,8 +378,31 @@ pub(super) async fn save_project(
     };
     let mut refused = None;
     for child in &children {
-        if !follow(&mut tx, workspaces, &project, child).await? {
-            refused = Some(ELSEWHERE);
+        let mut savepoint = tx.begin().await?;
+        match follow(&mut savepoint, workspaces, &project, child).await {
+            Ok(ours) => {
+                savepoint.commit().await?;
+                if !ours {
+                    refused = Some(ELSEWHERE);
+                }
+            }
+            Err(error) => {
+                let reason = error
+                    .downcast_ref::<ProjectError>()
+                    .filter(|error| error.cause == Cause::Conflict)
+                    .and_then(|error| error.context.get("reason"))
+                    .and_then(Value::as_str);
+                if matches!(reason, Some("project_session_live" | "item_files_pinned")) {
+                    savepoint.rollback().await?;
+                    tracing::warn!(
+                        issue = child.number,
+                        reason = reason.unwrap_or_default(),
+                        "sub-issue change deferred"
+                    );
+                } else {
+                    return Err(error);
+                }
+            }
         }
     }
     let state = umbrella["state"].as_str().map(str::to_lowercase);
@@ -476,7 +499,8 @@ async fn follow(
                 if !unlisted(&item, child, own)
                     && control::answer(conn, workspaces, item.uid, go, ACTOR).await?
                 {
-                    control::repin(&mut *conn, workspaces, at, None, ACTOR, REOPENED).await?;
+                    control::repin_synced(&mut *conn, workspaces, at, None, ACTOR, REOPENED)
+                        .await?;
                 }
                 continue;
             }
@@ -604,7 +628,7 @@ async fn restart(
     }
     let at = (&*item.project_id, &*item.id);
     if !unlisted(item, child, own) {
-        control::repin(conn, workspaces, at, Some(&redo), ACTOR, REOPENED).await?;
+        control::repin_synced(conn, workspaces, at, Some(&redo), ACTOR, REOPENED).await?;
     } else if project.live() {
         control::act(&mut *conn, workspaces, at, &redo, ACTOR).await?;
         runs::ask_person(conn, workspaces, item.uid, UNLISTED.to_owned(), ACTOR).await?;
