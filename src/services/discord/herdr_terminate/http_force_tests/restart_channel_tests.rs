@@ -911,7 +911,7 @@ async fn clear_before_seed(
     ));
     let replies = text_clear(&node).await;
     assert!(
-        matches!(replies.as_slice(), [reply] if reply.contains("대기 메시지 0건을 비웠어요.")),
+        matches!(replies.as_slice(), [reply] if reply.contains("세션을 초기화했어요.") && !reply.contains("대기 메시지")),
         "{replies:?}"
     );
     assert_eq!(
@@ -1519,6 +1519,11 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
             .await
             .unwrap();
 
+        let offered = crate::services::discord::commands::session_choices(
+            &node.shared, &provider, channel(), "", std::time::Instant::now() + WAIT,
+        )
+        .await;
+        assert_eq!(offered, Some(vec![("기록된 대화 · own".into(), conversation.to_string())]));
         let resumed = resume(ResumePreviousOptions::default()).await.unwrap();
         let other = Some("01234567-1234-4123-8123-0123456789ab".into());
         assert!(resume(ResumePreviousOptions { session_id: other, cwd: None }).await.is_err());
