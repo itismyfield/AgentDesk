@@ -1833,6 +1833,8 @@ mod catch_up_recovery_tests {
         assert_eq!(frontier.newest(), Some(150));
         let barrier = frontier.retained_barrier(Some(100), false).unwrap();
         assert_eq!((barrier.barrier, barrier.retry_after), (200, 150));
+        let behind_scan = frontier.retained_barrier(Some(180), false).unwrap();
+        assert_eq!(behind_scan.retry_after, 180);
         finish(
             &shared,
             channel_id,
