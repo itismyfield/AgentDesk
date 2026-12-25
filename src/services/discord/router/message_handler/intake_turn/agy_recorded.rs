@@ -681,7 +681,8 @@ mod tests {
     }
 
     async fn owned_inputs(shared: &Arc<SharedData>, channel: ChannelId) -> Vec<u64> {
-        let read = shared.mailbox(channel).v2_request(|slot| {
+        let mailbox = shared.mailbox(channel);
+        let read = mailbox.v2_request(|slot| {
             let owner = slot.as_ref().ok_or("V2 not adopted")?;
             let items = owner.snapshot.items.iter();
             Ok(items.map(|item| item.message_id).collect())
@@ -948,7 +949,6 @@ mod tests {
                 &shared.token_hash,
                 key.id.get(),
                 "original".into(),
-                &[],
             )
             .await,
             crate::services::agy_acp::recorded_steering::SteeringOffer::Joined
