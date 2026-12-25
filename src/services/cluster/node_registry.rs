@@ -182,11 +182,7 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
         config.cluster.heartbeat_interval_secs,
         config.cluster.api_base_url.as_deref(),
     );
-    crate::services::session_forwarding::probe::spawn(
-        config.clone(),
-        pool.clone(),
-        instance_id.clone(),
-    );
+    crate::services::session_forwarding::probe::spawn(config.clone(), instance_id.clone());
     super::attachment_transfer::temporary::spawn_cleanup();
     if let Err(error) = boot
         .publish(&pool, &instance_id, configured_role, effective_role)
