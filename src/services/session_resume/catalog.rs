@@ -168,12 +168,12 @@ pub async fn provider_choices(
     partial: String,
     deadline: Instant,
 ) -> Vec<ResumeChoice> {
-    use crate::services::{
-        codex_tui::{rollout_index::cached_indexed_rollouts, rollout_tail::default_codex_home},
-        provider::ProviderKind,
+    use crate::domain::provider::SessionFile;
+    use crate::services::codex_tui::{
+        rollout_index::cached_indexed_rollouts, rollout_tail::default_codex_home,
     };
-    match provider {
-        ProviderKind::Claude => {
+    match provider.session_feature(|f| f.resume) {
+        Ok(SessionFile::Projects) => {
             let home = claude_home();
             let others = transcript_homes();
             tokio::task::spawn_blocking(move || {
@@ -197,7 +197,7 @@ pub async fn provider_choices(
                 )
             })
         }
-        ProviderKind::Codex => tokio::task::spawn_blocking(move || {
+        Ok(SessionFile::Rollouts) => tokio::task::spawn_blocking(move || {
             let homes = crate::services::discord::org_schema::launch_homes(
                 crate::services::provider::ProviderKind::Codex,
                 Some(channel),
@@ -250,10 +250,10 @@ pub async fn provider_choices(
             }
             result
         }),
-        ProviderKind::Antigravity => tokio::task::spawn_blocking(move || {
+        Ok(SessionFile::Conversations) => tokio::task::spawn_blocking(move || {
             agy_choices(&cwd, current.as_deref(), &live, &partial, deadline)
         }),
-        ProviderKind::Unsupported(_) => return Vec::new(),
+        Err(_) => return Vec::new(),
     }
     .await
     .unwrap_or_default()

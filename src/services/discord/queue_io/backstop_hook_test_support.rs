@@ -1,6 +1,5 @@
 use super::{Arc, ChannelId};
 
-/// Runs in a slow cycle between the owner check's answer and the cycle acting on it.
 pub type OwnerAnsweredHook = Arc<
     dyn Fn(bool) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync,
 >;
@@ -22,9 +21,4 @@ pub fn set_owner_answered_hook(channel: ChannelId, hook: Option<OwnerAnsweredHoo
     } else {
         OWNER_ANSWERED_HOOKS.remove(&channel);
     }
-}
-
-pub fn request_unobserved(shared: &super::SharedData, channel: ChannelId) {
-    let slot = shared.restart.deferred_hook_channels.get(&channel).unwrap();
-    slot.request(super::Schedule::Slow, channel);
 }
