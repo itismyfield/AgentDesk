@@ -2504,9 +2504,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .open(&source)
                 .unwrap()
                 .set_times(
-                    fs::FileTimes::new().set_modified(
-                        std::time::SystemTime::now() - Duration::from_secs(2 * 86_400),
-                    ),
+                    fs::FileTimes::new()
+                        .set_modified(std::time::SystemTime::now() - Duration::from_secs(86_400)),
                 )
                 .unwrap();
 

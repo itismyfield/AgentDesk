@@ -130,7 +130,14 @@ async fn record(
     let source = Source::Discord(message.id.get());
     let picks = classify(request, said);
     let input = (by(&message.author), source);
-    admit(pool, request, input, picks.as_deref(), &message.content).await?;
+    let admission = admit(pool, request, input, picks.as_deref(), &message.content).await?;
+    let taken = matches!(
+        admission,
+        Admission::Recorded(_) | Admission::Repeated { .. }
+    );
+    if taken && !message.attachments.is_empty() {
+        followup::notify_files_dropped(pool, request.request_id, message.id).await?;
+    }
     Ok(())
 }
 

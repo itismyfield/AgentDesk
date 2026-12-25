@@ -1,4 +1,3 @@
-use serde_json::Value;
 use sqlx::PgPool;
 
 pub use crate::config::channel_snowflake;
@@ -27,7 +26,6 @@ pub struct ProviderRoute {
 
 pub struct AgentProviderChannels {
     bindings: AgentChannelBindings,
-    configured: Option<Value>,
 }
 
 impl AgentProviderChannels {
@@ -38,44 +36,7 @@ impl AgentProviderChannels {
                 ProviderRouteError::Database(format!("load agent bindings for {agent_id}: {error}"))
             })?
             .ok_or_else(|| ProviderRouteError::AgentNotFound(agent_id.into()))?;
-        Self::with_bindings(pool, agent_id, bindings).await
-    }
-
-    pub async fn with_bindings(
-        pool: &PgPool,
-        agent_id: &str,
-        bindings: AgentChannelBindings,
-    ) -> Result<Self, ProviderRouteError> {
-        let configured: Option<Option<Value>> =
-            sqlx::query_scalar("SELECT provider_channels FROM agents WHERE id = $1")
-                .bind(agent_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|error| {
-                    ProviderRouteError::Database(format!(
-                        "load provider channels for {agent_id}: {error}"
-                    ))
-                })?;
-        Ok(Self {
-            bindings,
-            configured: configured.flatten(),
-        })
-    }
-
-    fn channel(&self, provider: &ProviderKind) -> Option<String> {
-        let owned = self
-            .bindings
-            .provider_specific_channel(provider)
-            .filter(|channel| {
-                self.bindings
-                    .provider_for_channel(|candidate| candidate == channel)
-                    .as_ref()
-                    == Some(provider)
-            });
-        owned.or_else(|| {
-            let configured = self.configured.as_ref()?.get(provider.as_str())?.as_str()?;
-            Some(configured.trim().to_string()).filter(|channel| !channel.is_empty())
-        })
+        Ok(Self { bindings })
     }
 
     pub(super) fn primary_provider(&self) -> Option<ProviderKind> {
@@ -94,15 +55,9 @@ impl AgentProviderChannels {
                 owners.push((provider, channel.trim().to_owned()));
             }
         };
-        for (name, value) in self
-            .configured
-            .as_ref()
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-        {
-            if let (Ok(provider), Some(channel)) =
-                (parse_provider(name), value.as_str().filter(|c| matches(c)))
+        for (name, channel) in &self.bindings.provider_channels {
+            if matches(channel)
+                && let Ok(provider) = parse_provider(name)
             {
                 own(provider, channel);
             }
@@ -142,18 +97,18 @@ impl AgentProviderChannels {
 
     pub(super) fn owner_providers(&self) -> Vec<ProviderKind> {
         let configured = self
-            .configured
-            .as_ref()
-            .and_then(Value::as_object)
-            .into_iter()
-            .flat_map(|map| map.keys())
+            .bindings
+            .provider_channels
+            .keys()
             .filter_map(|name| parse_provider(name).ok());
         let mut owners: Vec<ProviderKind> = self.primary_provider().into_iter().collect();
         for provider in [ProviderKind::Claude, ProviderKind::Codex]
             .into_iter()
             .chain(configured)
         {
-            if !owners.contains(&provider) && self.channel(&provider).is_some() {
+            if !owners.contains(&provider)
+                && self.bindings.bound_parent_channel(&provider).is_some()
+            {
                 owners.push(provider);
             }
         }
@@ -172,12 +127,15 @@ impl AgentProviderChannels {
         };
         let provider = match chosen {
             Some(provider) if primary.as_ref() != Some(&provider) => {
-                let channel = self.channel(&provider).ok_or_else(|| {
-                    ProviderRouteError::MissingProviderChannel(format!(
-                        "agent {agent_id} has no {} provider channel for this routine",
-                        provider.as_str()
-                    ))
-                })?;
+                let channel = self
+                    .bindings
+                    .bound_parent_channel(&provider)
+                    .ok_or_else(|| {
+                        ProviderRouteError::MissingProviderChannel(format!(
+                            "agent {agent_id} has no {} provider channel for this routine",
+                            provider.as_str()
+                        ))
+                    })?;
                 return Ok(ProviderRoute {
                     provider,
                     channel,
@@ -201,6 +159,23 @@ impl AgentProviderChannels {
             model: choice.model.clone(),
         })
     }
+}
+
+pub(super) async fn routine_thread_route(
+    pool: &PgPool,
+    routine_id: &str,
+    agent_id: &str,
+) -> anyhow::Result<(ProviderChoice, ProviderRoute, AgentProviderChannels)> {
+    let choice: ProviderChoice =
+        sqlx::query_as("SELECT provider, model FROM routines WHERE id = $1")
+            .bind(routine_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| anyhow::anyhow!("load routine {routine_id} provider choice: {error}"))?
+            .unwrap_or_default();
+    let channels = AgentProviderChannels::load(pool, agent_id).await?;
+    let route = channels.route(agent_id, &choice)?;
+    Ok((choice, route, channels))
 }
 
 pub async fn read_thread_parent(
@@ -227,7 +202,7 @@ pub fn parse_provider(raw: &str) -> Result<ProviderKind, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn channels(
         provider: &str,
@@ -237,14 +212,12 @@ mod tests {
     ) -> AgentProviderChannels {
         let bindings = AgentChannelBindings {
             provider: Some(provider.into()),
+            provider_channels: serde_json::from_value(configured).unwrap(),
             discord_channel_id: id.map(str::to_string),
             discord_channel_cc: cc.map(str::to_string),
             ..AgentChannelBindings::default()
         };
-        AgentProviderChannels {
-            bindings,
-            configured: Some(configured),
-        }
+        AgentProviderChannels { bindings }
     }
 
     #[test]
