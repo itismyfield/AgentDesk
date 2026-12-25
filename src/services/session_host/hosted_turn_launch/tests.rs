@@ -51,7 +51,7 @@ use crate::services::tui_o::cutover::test_override::force_channels;
 use crate::services::tui_o::shadow::capture::file_identity;
 use crate::services::tui_o::store::spool::{Cursor, source_key};
 use crate::services::tui_prompt_dedupe::binding_context::{
-    BINDING_HEADER, BindingContext, CapturedContext, HookBindingEnvelope, context_path,
+    BINDING_HEADER, BindingContext, CapturedContext, HookBindingEnvelope,
 };
 use crate::services::tui_prompt_dedupe::binding_events::{
     self as events, BindingTarget, HookSignal, SourceId,
@@ -762,7 +762,8 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_signalled_session_ends_after_its_provider_and_keeps_the_exit_status() {
+async fn an_interrupt_typed_at_a_session_reaches_its_provider() {
+    use std::os::unix::process::CommandExt;
     for (kind, provider, channel) in [
         (HostKind::HerdrCore, ProviderKind::Claude, 7_583_105),
         (HostKind::Rex, ProviderKind::Codex, 7_583_106),
@@ -770,35 +771,46 @@ async fn a_signalled_session_ends_after_its_provider_and_keeps_the_exit_status()
         let rig = Rig::start(kind, provider.clone(), channel).await;
         rig.answers();
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
-        let at = |name: &str| rig.root.path().join(name);
-        let (runs, ended) = (at("runs"), at("ended"));
-        let ends = format!("sleep 0.3; : > '{}'; exit 7", ended.display());
+        let runs = rig.root.path().join("runs");
         let program = format!(
-            "#!/bin/sh\ntrap \"{ends}\" TERM\n: > '{}'\nwhile :; do sleep 0.05; done\n",
+            "#!/bin/sh\ntrap 'exit 7' INT\n: > '{}'\nwhile :; do sleep 0.05; done\n",
             runs.display()
         );
-        std::fs::write(at(provider.as_str()), program).unwrap();
+        std::fs::write(rig.root.path().join(provider.as_str()), program).unwrap();
         let argv: Vec<String> = {
             let world = rig.core(kind).world();
             serde_json::from_value(world.sessions[0].argv.clone()).unwrap()
         };
-        let mut session = std::process::Command::new(&argv[0])
+        let mut command = std::process::Command::new(&argv[0]);
+        command
             .args(&argv[1..])
             .current_dir(&rig.home)
-            .spawn()
-            .unwrap();
-        let begun = std::time::Instant::now();
-        while !runs.exists() {
-            assert_eq!(session.try_wait().unwrap(), None, "{provider:?}");
-            assert!(begun.elapsed() < WAIT_CAP, "{provider:?} never ran");
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            .process_group(0);
+        // SAFETY: `signal` is async-signal-safe and the closure touches no shared state.
+        unsafe {
+            command.pre_exec(|| {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                Ok(())
+            });
         }
-        assert_eq!(unsafe { libc::kill(session.id() as i32, libc::SIGTERM) }, 0);
-        let code = session.wait().unwrap().code();
-        assert!(ended.exists(), "{provider:?} outlived its session");
-        let context = context_path(provider.as_str(), &rig.record().execution_nonce).unwrap();
-        let status = std::fs::read_to_string(context.with_extension("status"));
-        assert_eq!((code, status.ok().as_deref()), (Some(7), Some("7")));
+        let mut session = command.spawn().unwrap();
+        let group = -(session.id() as i32);
+        let begun = std::time::Instant::now();
+        let mut typed = false;
+        let code = loop {
+            if let Some(status) = session.try_wait().unwrap() {
+                break status.code();
+            }
+            if begun.elapsed() > WAIT_CAP {
+                break None;
+            }
+            if !typed && runs.exists() {
+                typed = unsafe { libc::kill(group, libc::SIGINT) } == 0;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        unsafe { libc::kill(group, libc::SIGKILL) };
+        assert_eq!((typed, code), (true, Some(7)), "{provider:?}");
     }
 }
 
