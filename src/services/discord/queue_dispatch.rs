@@ -306,8 +306,8 @@ pub async fn mailbox_take_next_automatic_intervention(
             if result.persistence_error.is_none()
                 && result.has_more
                 && let Some(message_id) = selected_message_id
+                && excluded_stale_primary_message_ids.insert(message_id)
             {
-                excluded_stale_primary_message_ids.insert(message_id);
                 continue;
             }
             return result;

@@ -1215,8 +1215,7 @@ struct ChannelMailboxState {
     claim_log: claim_observation::ClaimLog,
     pending_user_dispatch_lease: Option<std::sync::Weak<DispatchLease>>,
     pending_user_dispatch_persistence: Option<QueuePersistenceContext>,
-    pending_user_dispatch_uploads:
-        Option<crate::services::cluster::attachment_transfer::uploads::PendingUploads>,
+    pending_user_dispatch_original: Option<Intervention>,
     pending_user_dispatch_wake: Option<QueueWake>,
     pending_user_dispatch_orphaned_at: Option<Instant>,
     inbound_stall_ends_at: Option<Instant>,

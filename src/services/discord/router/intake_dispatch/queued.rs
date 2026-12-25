@@ -157,11 +157,11 @@ pub(crate) async fn admit_queued_intake(
         )
         .await
         {
-            Ok(()) if retire(&dispatch_lease, provider).await => {
+            Ok(()) => {
+                let _ = retire(&dispatch_lease, provider).await;
                 decision_queue::end(pool, journaled, decision_queue::Ended::Cleared).await;
                 return QueuedAdmissionDisposition::RejectedWriterStartup;
             }
-            Ok(()) => {}
             Err(error) => {
                 tracing::warn!(channel_id = channel_id.get(), input_id = input.get(), %error,
                 "writer startup failure notice will be retried")

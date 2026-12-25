@@ -78,7 +78,7 @@ pub(super) fn restore_dequeued(
 ) -> super::RequeueInterventionResult {
     use super::{
         RequeueInterventionResult, absorb_disk_queue_error, clear_pending_user_dispatch,
-        consume_pending_dispatch_marker_if_matches, inbound_order, persist_queue_or_restore,
+        dispatch_reservation::settle_pending_dispatch, inbound_order, persist_queue_or_restore,
     };
     state.last_persistence = Some(persistence.clone());
     if dispatch_lease
@@ -105,9 +105,9 @@ pub(super) fn restore_dequeued(
             .then_some(pending)
     });
     if authorized_pending_restore.is_some()
-        && let Some(uploads) = &mut state.pending_user_dispatch_uploads
+        && let Some(original) = &mut state.pending_user_dispatch_original
     {
-        uploads.clone_from(&intervention.pending_uploads);
+        original.clone_from(&intervention);
     }
     if let Some(error) = absorb_disk_queue_error(state, channel_id, &persistence) {
         return RequeueInterventionResult::absorb_failed(error);
@@ -150,15 +150,10 @@ pub(super) fn restore_dequeued(
         }
     } else {
         if let Some(pending) = authorized_pending_restore {
-            if preserve_marker
-                || consume_pending_dispatch_marker_if_matches(
-                    state,
-                    channel_id,
-                    pending,
-                    "restore_dequeued_head",
-                )
-            {
+            if preserve_marker {
                 clear_pending_user_dispatch(state);
+            } else {
+                settle_pending_dispatch(state, channel_id, pending, "restore_dequeued_head");
             }
         }
         // A restore ends a drain round, up to a cap of unclaimed returns per head.

@@ -211,6 +211,7 @@ impl QueueReleaseWatch {
         let Some(owner) = shared.upgrade() else {
             return;
         };
+        let slot = owner.restart.queue_release_waits.entry(channel);
         let wait = super::task_supervisor::spawn_observed("queued_gate_release", async move {
             let has_pg = pg.is_some();
             let pg_changed = async {
@@ -222,14 +223,19 @@ impl QueueReleaseWatch {
                 open = pg_changed, if has_pg => open,
                 () = released => true,
             };
-            if changed && let Some(shared) = shared.upgrade() {
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
+            let waits = &shared.restart.queue_release_waits;
+            waits.remove_if(&channel, |_, wait| wait.id() == tokio::task::id());
+            if changed {
                 schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);
             }
         });
-        let waits = &owner.restart.queue_release_waits;
-        if let Some(previous) = waits.insert(channel, wait.abort_handle()) {
-            previous.abort();
+        if let dashmap::Entry::Occupied(previous) = &slot {
+            previous.get().abort();
         }
+        slot.insert(wait.abort_handle());
     }
 }
 

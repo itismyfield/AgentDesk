@@ -62,7 +62,7 @@ pub(super) fn set_pending_user_dispatch(
     state.pending_user_dispatch_wake = Some(wake);
     state.pending_user_dispatch_lease = Some(Arc::downgrade(&lease));
     state.pending_user_dispatch_persistence = state.last_persistence.clone();
-    state.pending_user_dispatch_uploads = Some(head.pending_uploads.clone());
+    state.pending_user_dispatch_original = Some(head.clone());
     // Only reached after this head's marker was written, so the marker file is this actor's own.
     if let Some(persistence) = &state.last_persistence {
         let namespace = super::remint_fence::namespace(persistence);
@@ -89,7 +89,7 @@ pub(super) fn clear_pending_user_dispatch(state: &mut ChannelMailboxState) -> Op
     state.pending_user_dispatch_wake = None;
     state.pending_user_dispatch_lease = None;
     state.pending_user_dispatch_persistence = None;
-    state.pending_user_dispatch_uploads = None;
+    state.pending_user_dispatch_original = None;
     cleared
 }
 
@@ -114,7 +114,7 @@ pub(super) fn settle_pending_dispatch_on_claim(
             .filter(|id| *id != user_message_id)
             .collect();
         let reserved = state.pending_user_dispatch.unwrap_or(user_message_id);
-        let _ = abandon_pending_dispatch_reservation(state, channel_id, reserved, "try_start_turn");
+        settle_pending_dispatch(state, channel_id, reserved, "try_start_turn");
     } else {
         let _ = consume_pending_dispatch_marker_if_matches(
             state,
@@ -262,6 +262,16 @@ pub(super) fn consume_pending_dispatch_marker_if_matches(
     }
 }
 
+pub(super) fn settle_pending_dispatch(
+    state: &mut ChannelMailboxState,
+    channel_id: ChannelId,
+    reserved: MessageId,
+    operation: &str,
+) {
+    let _ = consume_pending_dispatch_marker_if_matches(state, channel_id, reserved, operation);
+    clear_pending_user_dispatch(state);
+}
+
 pub(super) fn abandon_pending_dispatch_reservation(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
@@ -269,7 +279,7 @@ pub(super) fn abandon_pending_dispatch_reservation(
     operation: &str,
 ) -> bool {
     if state.pending_user_dispatch == Some(user_message_id) {
-        state.pending_user_dispatch_uploads = None;
+        state.pending_user_dispatch_original = None;
     }
     if !consume_pending_dispatch_marker_if_matches(state, channel_id, user_message_id, operation) {
         return false;
@@ -299,42 +309,43 @@ pub(super) fn release_unclaimed(state: &mut ChannelMailboxState, channel_id: Cha
         return false;
     };
     let operation = "dispatch_lease_dropped";
-    if let Some(uploads) = state.pending_user_dispatch_uploads.clone() {
-        let Some(persistence) = state.pending_user_dispatch_persistence.clone() else {
-            return false;
-        };
-        if absorb_disk_queue_error(state, channel_id, &persistence).is_some() {
-            return false;
-        }
-        use super::pending_queue_persistence::load_channel_pending_dispatch_marker_checked;
-        match load_channel_pending_dispatch_marker_checked(
-            &persistence.provider,
-            &persistence.token_hash,
-            channel_id,
-        ) {
-            Ok(Some((mut marker, over))) if marker.message_id == message => {
-                marker.pending_uploads = uploads;
-                let restored = merge_pending_dispatch_marker_into_state(
-                    state,
-                    channel_id,
-                    marker,
-                    persistence,
-                    over,
-                    operation,
-                    false,
-                );
-                if restored.persistence_error.is_some() {
-                    return false;
-                }
-            }
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(%channel_id, %error, "dispatch lease release kept unreadable marker");
+    let Some(original) = state.pending_user_dispatch_original.clone() else {
+        return abandon_pending_dispatch_reservation(state, channel_id, message, operation);
+    };
+    let Some(persistence) = state.pending_user_dispatch_persistence.clone() else {
+        return false;
+    };
+    if absorb_disk_queue_error(state, channel_id, &persistence).is_some() {
+        return false;
+    }
+    use super::pending_queue_persistence::load_channel_pending_dispatch_marker_checked;
+    match load_channel_pending_dispatch_marker_checked(
+        &persistence.provider,
+        &persistence.token_hash,
+        channel_id,
+    ) {
+        Ok(Some((marker, over))) if marker.message_id == message => {
+            let restored = merge_pending_dispatch_marker_into_state(
+                state,
+                channel_id,
+                original,
+                persistence,
+                over,
+                operation,
+                false,
+            );
+            if restored.persistence_error.is_some() {
                 return false;
             }
         }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(%channel_id, %error, "dispatch lease release kept unreadable marker");
+            return false;
+        }
     }
-    abandon_pending_dispatch_reservation(state, channel_id, message, operation)
+    settle_pending_dispatch(state, channel_id, message, operation);
+    true
 }
 
 pub(super) fn clear_stale_pending_dispatch_reservation(
