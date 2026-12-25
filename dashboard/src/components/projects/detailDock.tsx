@@ -1,11 +1,6 @@
-import { ChevronDown, Folder, PanelRight } from "lucide-react";
-import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { EmptyState } from "../../kit/free/empty-state-clean";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
-
-// Shared by the campaign and queue tabs: the kit task-list layout (group rows, task rows, a pinned detail pane).
-// Lists are `@container/tasks`, so a row folds to two lines when its list is 35rem or narrower.
 
 const DOCK_GAP = 16;
 
@@ -103,32 +98,9 @@ export function useDetailDock(minContentWidth = 520) {
   return { root, rootStyle, frame, dock, id, setHost };
 }
 
-/** The pinned pane itself; until something is opened it says how to fill it. */
-export function DetailDockPane({ dock, label, empty }: {
-  dock: ReturnType<typeof useDetailDock>; label: string; empty: { title: string; text: string } | null;
-}) {
+export function DetailDockPane({ dock, label }: { dock: ReturnType<typeof useDetailDock>; label: string }) {
   const { frame, id, setHost } = dock;
   return frame && createPortal(<aside ref={setHost} id={id} aria-label={label}
     className="fixed z-10 flex flex-col overflow-hidden border-l border-[var(--line-soft)] bg-[var(--bg-1)] shadow-[var(--shadow-sm)]"
-    style={{ top: frame.top, bottom: frame.bottom, right: frame.right, width: frame.width }}>
-    {empty && <div className="grid flex-1 place-items-center p-6">
-      <EmptyState bare icon={<PanelRight aria-hidden />} title={empty.title} text={empty.text} />
-    </div>}
-  </aside>, frame.portal);
-}
-
-/** A collapsible group row: chevron, icon, name and count, then whatever the group adds at the end. */
-export function TaskGroupHeading({ open, controls, label, title, count, icon, className = "", onToggle, children }: {
-  open: boolean; controls: string; label: ReactNode; title?: string; count: ReactNode; icon?: ReactNode; className?: string;
-  onToggle: () => void; children?: ReactNode;
-}) {
-  return <button type="button" data-list-nav aria-expanded={open} aria-controls={controls} onClick={onToggle}
-    className={`!m-0 flex w-full min-w-0 items-center gap-1.5 !rounded-[var(--r-sm)] !border-0 !bg-transparent !px-2 !py-1.5 text-left !text-[13px] font-medium text-[var(--fg)] hover:!bg-[color-mix(in_oklch,var(--fg)_5%,transparent)] ${className}`}>
-    <ChevronDown aria-hidden className={`size-3.5 shrink-0 text-[var(--fg-muted)] transition-transform motion-reduce:transition-none ${open ? "" : "-rotate-90"}`} />
-    {icon ?? <Folder aria-hidden className="size-3.5 shrink-0 text-[var(--fg-muted)]" />}
-    <span className="min-w-0 truncate" title={title}>{label}</span>
-    {/* The space keeps the count a separate word for readers; a flex item drops it visually. */}
-    <span className="shrink-0 text-xs font-normal tabular-nums text-[var(--fg-faint)]"> {count}</span>
-    {children}
-  </button>;
+    style={{ top: frame.top, bottom: frame.bottom, right: frame.right, width: frame.width }} />, frame.portal);
 }

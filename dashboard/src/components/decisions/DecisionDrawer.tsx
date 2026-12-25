@@ -238,6 +238,7 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
       {connecting ? (
         <ConnectDeviceDialog
           tr={tr}
+          next={tr("누르면 고른 답이 이어서 전달돼요.", "Your answer is sent right after that.")}
           onClose={() => setConnecting(null)}
           onConnected={() => {
             setConnecting(null);

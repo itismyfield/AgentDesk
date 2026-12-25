@@ -1,0 +1,66 @@
+import { ApiRequestError, request } from "./httpClient";
+import type * as Wire from "./generated/dashboardResponses";
+
+export type Workspace = Wire.ProjectWorkspace;
+export type Project = Wire.ProjectCard;
+export type ProjectItem = Wire.ProjectItemCard;
+export type ProjectItemDetail = Wire.ProjectItemResponse["item"];
+export type Pipeline = Wire.PipelineRevision;
+export type DashboardUser = Wire.DashboardUser;
+
+const QUIET = { suppressErrorToast: true } as const;
+const PAGE = "200";
+const DONE_PAGE = "50";
+const at = (id: string) => `/api/projects/${encodeURIComponent(id)}`;
+
+async function everyPage<T>(read: (cursor: string | null) => Promise<{ rows: T[]; next: string | null }>): Promise<T[]> {
+  const rows: T[] = [];
+  let cursor: string | null = null;
+  do {
+    const page = await read(cursor);
+    rows.push(...page.rows);
+    cursor = page.next;
+  } while (cursor);
+  return rows;
+}
+
+export const listWorkspaces = async (signal?: AbortSignal) =>
+  (await request("/api/workspaces", { ...QUIET, signal }, "ProjectWorkspacesResponse")).workspaces;
+
+export const listUsers = async (signal?: AbortSignal) =>
+  (await request("/api/users", { ...QUIET, signal }, "UserListResponse")).users;
+
+export const listProjects = (signal?: AbortSignal) => everyPage(async (cursor) => {
+  const query = new URLSearchParams({ limit: PAGE, ...(cursor && { cursor }) });
+  const page = await request(`/api/projects?${query}`, { ...QUIET, signal }, "ProjectListResponse");
+  return { rows: page.projects, next: page.next_cursor };
+});
+
+export const getProject = async (id: string) =>
+  (await request(at(id), { ...QUIET, shareInflight: false }, "ProjectResponse")).project;
+
+async function itemPage(id: string, filter: Record<string, string>, cursor: string | null, signal?: AbortSignal) {
+  const query = new URLSearchParams({ ...filter, ...(cursor && { cursor }) });
+  const page = await request(`${at(id)}/items?${query}`, { ...QUIET, signal }, "ProjectItemListResponse");
+  return { rows: page.items, next: page.next_cursor };
+}
+
+export const listStageItems = (id: string, stage: string, signal?: AbortSignal) =>
+  everyPage((cursor) => itemPage(id, { board_stage: stage, limit: PAGE }, cursor, signal));
+
+export const listFinishedItems = (id: string, stage: string, cursor: string | null, signal?: AbortSignal) =>
+  itemPage(id, { board_stage: stage, limit: DONE_PAGE }, cursor, signal);
+
+export const listWaitingItems = (id: string, signal?: AbortSignal) =>
+  everyPage((cursor) => itemPage(id, { waiting: "true", limit: PAGE }, cursor, signal));
+
+export const getProjectItem = async (id: string, item: string) =>
+  (await request(`${at(id)}/items/${encodeURIComponent(item)}`, { ...QUIET, shareInflight: false }, "ProjectItemResponse")).item;
+
+export const getPipeline = async (id: string, signal?: AbortSignal) =>
+  (await request(`${at(id)}/pipeline`, { ...QUIET, signal }, "PipelineResponse")).pipeline;
+
+export const savePipeline = (id: string, body: { definition: unknown; expected_revision: number; reason: string }) =>
+  request(`${at(id)}/pipeline`, { ...QUIET, method: "PUT", body: JSON.stringify(body) }, "PipelineSaveResponse");
+
+export const isMissing = (error: unknown) => error instanceof ApiRequestError && error.status === 404;

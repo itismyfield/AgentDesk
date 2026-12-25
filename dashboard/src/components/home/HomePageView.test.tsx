@@ -7,12 +7,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDispatchedSessions } from "../../api/agentActivity";
 import type { Agent, DispatchedSession } from "../../types";
 import HomePageView from "./HomePageView";
-import { loadHomeCampaigns, loadHomeHealth, loadHomeRoutines, reconcileStaleSessionTurn, stopAgentTurn } from "./useHomeData";
+import { loadHomeHealth, loadHomeRoutines, reconcileStaleSessionTurn, stopAgentTurn } from "./useHomeData";
 
 const setSessionsMock = vi.fn();
 let mockSessions: DispatchedSession[] = [];
 let mockWorkspaceAgents: Agent[] = [];
-const usePolledMock = vi.hoisted(() => vi.fn((_load?: unknown) => ({ data: null as unknown, failed: false, at: 1 })));
+const useLiveReadMock = vi.hoisted(() => vi.fn((_load?: unknown) => ({ data: null as unknown, failed: false, at: 1 })));
 
 vi.mock("../../api/agentActivity", () => ({
   getDispatchedSessions: vi.fn(async () => mockSessions),
@@ -31,11 +31,16 @@ vi.mock("../decisions/decisionModel", async (importOriginal) => ({
   ...await importOriginal<typeof import("../decisions/decisionModel")>(),
   useOpenDecisions: () => ({ data: { open_count: 0, decisions: [], next_cursor: null }, isError: false }),
 }));
+vi.mock("../projects/projectQueries", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../projects/projectQueries")>(),
+  useProjects: () => ({ data: [], isError: false }),
+  useWaitingItems: () => ({ items: [], state: "ok" }),
+}));
 vi.mock("./useHomeData", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./useHomeData")>();
   return {
     ...actual,
-    usePolled: (load: unknown) => usePolledMock(load),
+    useLiveRead: (load: unknown) => useLiveReadMock(load),
     useAgentTurns: () => new Map(),
     reconcileStaleSessionTurn: vi.fn(async () => ({ ok: true, reconciled: false, reason: "still live" })),
     stopAgentTurn: vi.fn(async () => ({ ok: true, session_key: "s1" })),
@@ -50,7 +55,7 @@ describe("HomePageView stale session cleanup", () => {
     vi.useRealTimers();
     vi.clearAllMocks();
     setSessionsMock.mockReset();
-    usePolledMock.mockImplementation(() => ({ data: null, failed: false, at: 1 }));
+    useLiveReadMock.mockImplementation(() => ({ data: null, failed: false, at: 1 }));
     mockSessions = [];
     mockWorkspaceAgents = [];
     document.body.innerHTML = "";
@@ -224,7 +229,7 @@ describe("HomePageView stale session cleanup", () => {
 
   it("hides duplicate HomeSystemCard on mobile when health is degraded and other system rows are healthy, while rendering both on desktop", async () => {
     let queueDepth = 0;
-    usePolledMock.mockImplementation((load: unknown) => {
+    useLiveReadMock.mockImplementation((load: unknown) => {
       if (load === loadHomeHealth) {
         return {
           data: {
@@ -232,15 +237,6 @@ describe("HomePageView stale session cleanup", () => {
             degraded_reasons: ["turn_presence_unknown:claude:123:none:1:60"],
             providers: [{ name: "claude", connected: true }],
             queue_depth: queueDepth,
-          },
-          failed: false,
-          at: 1,
-        };
-      }
-      if (load === loadHomeCampaigns) {
-        return {
-          data: {
-            legacy: [],
           },
           failed: false,
           at: 1,
@@ -293,7 +289,7 @@ describe("HomePageView stale session cleanup", () => {
     vi.useFakeTimers();
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     let broken = true;
-    usePolledMock.mockImplementation((load) => ({ data: load === loadHomeRoutines && broken ? { unexpected: true } : null, failed: false, at: 1 }));
+    useLiveReadMock.mockImplementation((load) => ({ data: load === loadHomeRoutines && broken ? { unexpected: true } : null, failed: false, at: 1 }));
     const ada = { id: "ada", name: "Ada", name_ko: "아다", status: "working" } as Agent;
     const container = document.createElement("div");
     const root = createRoot(container);
@@ -308,7 +304,7 @@ describe("HomePageView stale session cleanup", () => {
       const failed = container.querySelectorAll<HTMLElement>('[data-testid="card-boundary"]');
       expect(failed).toHaveLength(1);
       expect(failed[0].textContent).toContain("오늘 루틴");
-      for (const id of ["home-agents", "home-campaigns", "home-usage"]) expect(container.querySelector(`[data-testid="${id}"]`)).not.toBeNull();
+      for (const id of ["home-agents", "home-projects", "home-usage"]) expect(container.querySelector(`[data-testid="${id}"]`)).not.toBeNull();
       broken = false;
       await act(async () => failed[0].querySelector("button")!.click());
       expect(container.querySelector('[data-testid="card-boundary"]')).toBeNull();

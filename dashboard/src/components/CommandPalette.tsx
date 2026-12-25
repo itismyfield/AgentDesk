@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { CalendarClock, Hash, Layers, Play, Settings, Terminal } from "lucide-react";
-import { getCampaigns, type Campaign } from "../api/campaigns";
 import { request } from "../api/httpClient";
 import { runNowResponse, type RoutineRecord } from "../api/routines";
 import { getSettingsConfig } from "../api/settingsRuntime";
@@ -9,10 +9,11 @@ import { localeName } from "../i18n";
 import { isTestAgent } from "../lib/agentHelpers";
 import { CommandMenu, type CommandMenuCommand, type CommandMenuGroup, type CommandMenuLabels } from "../kit/pro/command-menu";
 import AgentPersona from "./AgentPersona";
-import { campaignLocationQuery } from "./campaigns/relationsEditorModel";
 import { filterCommandGroups } from "./commandPaletteSearch";
 import { unlinkedSessionTitle } from "./home/homeModel";
 import type { Notification } from "./NotificationCenter";
+import { boardOptions, useProjects } from "./projects/projectQueries";
+import { countsLine, isFinished, isOpenProject, itemNumber, projectPath } from "./projects/projectView";
 import { SETTINGS_CATEGORIES, settingKeyMeta } from "./settings/SettingsCopy";
 import type { ConfigEntry } from "./settings/SettingsModel";
 
@@ -32,7 +33,6 @@ interface PaletteRoute {
 export interface CommandPaletteProps {
   agents: Agent[];
   sessions?: DispatchedSession[];
-  campaigns?: Campaign[];
   routines?: RoutineRecord[];
   configEntries?: ConfigEntry[];
   isKo: boolean;
@@ -73,7 +73,6 @@ const IDLE_PREVIEW_LIMIT = 8;
 export default function CommandPalette({
   agents,
   sessions = [],
-  campaigns: suppliedCampaigns,
   routines: suppliedRoutines,
   configEntries: suppliedConfigEntries,
   isKo,
@@ -90,17 +89,11 @@ export default function CommandPalette({
     if (opener?.isConnected && opener !== document.body) opener.focus({ preventScroll: true });
   }, [opener]);
 
-  const [fetchedCampaigns, setFetchedCampaigns] = useState<Campaign[]>([]);
   const [fetchedRoutines, setFetchedRoutines] = useState<RoutineRecord[]>([]);
   const [fetchedConfig, setFetchedConfig] = useState<ConfigEntry[]>([]);
 
   useEffect(() => {
     let active = true;
-    if (!suppliedCampaigns) {
-      getCampaigns()
-        .then((res) => { if (active) setFetchedCampaigns(res.campaigns ?? []); })
-        .catch(() => {});
-    }
     if (!suppliedRoutines) {
       request("/api/routines", { suppressErrorToast: true }, "RoutineListResponse")
         .then((res) => { if (active) setFetchedRoutines(res.routines ?? []); })
@@ -112,9 +105,16 @@ export default function CommandPalette({
         .catch(() => {});
     }
     return () => { active = false; };
-  }, [suppliedCampaigns, suppliedRoutines, suppliedConfigEntries]);
+  }, [suppliedRoutines, suppliedConfigEntries]);
 
-  const legacyCampaigns = suppliedCampaigns ?? fetchedCampaigns;
+  const hasQuery = query.trim().length > 0;
+  const client = useQueryClient();
+  const allProjects = useProjects().data;
+  const projects = useMemo(() => (allProjects ?? []).filter(isOpenProject), [allProjects]);
+  const tasks = useQueries({
+    queries: projects.map((project) => ({ ...boardOptions(client, project.id), enabled: hasQuery })),
+    combine: (reads) => reads.flatMap((read, index) => (read.data?.items ?? []).flatMap((item) => (isFinished(item) ? [] : [{ item, project: projects[index].name }]))),
+  });
   const routines = suppliedRoutines ?? fetchedRoutines;
   const configEntries = suppliedConfigEntries ?? fetchedConfig;
 
@@ -141,41 +141,28 @@ export default function CommandPalette({
       });
   }, [onClose, onNotify, tr]);
 
-  const hasQuery = query.trim().length > 0;
-
   const groups = useMemo<CommandMenuGroup[]>(() => {
     const realAgents = agents.filter(
       (agent) => !agent.id.startsWith("dispatched:") && (hasQuery || !isTestAgent(agent) || agent.status === "working"),
     );
 
-    const openLegacy = legacyCampaigns
-      .filter((campaign) => campaign.status === "active" || campaign.status === "paused" || campaign.status === "planned")
-      .map((campaign): CommandMenuCommand => ({
-        id: `legacy-campaign:${campaign.id}`,
-        label: campaign.title,
-        hint: tr(`프로젝트 · 작업 ${campaign.nodes?.length ?? 0}개`, `Ledger project · ${campaign.nodes?.length ?? 0} tasks`),
-        icon: <Layers />,
-        keywords: searchTerms(campaign.id, campaign.title, campaign.status),
-        onSelect: pick(() => onNavigate(`/projects${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: null })}`)),
-      }));
+    const projectCommands = projects.map((project): CommandMenuCommand => ({
+      id: `project:${project.id}`,
+      label: project.name,
+      hint: countsLine(project, tr),
+      icon: <Layers />,
+      keywords: searchTerms(project.id, project.name, project.repo),
+      onSelect: pick(() => onNavigate(projectPath(project.id))),
+    }));
 
-    const taskCommands: CommandMenuCommand[] = [];
-    for (const campaign of legacyCampaigns) {
-      if (campaign.status !== "active" && campaign.status !== "paused" && campaign.status !== "planned") continue;
-      for (const node of campaign.nodes ?? []) {
-        if (node.status === "completed" || node.status === "skipped") continue;
-        const issueNum = (node as { github_issue_number?: number | null }).github_issue_number;
-        const issueTag = issueNum ? `#${issueNum}` : null;
-        taskCommands.push({
-          id: `node:${campaign.id}:${node.id}`,
-          label: issueTag ? `${issueTag} ${node.title}` : node.title,
-          hint: searchTerms(campaign.title, node.status).join(" · ") || undefined,
-          icon: <Hash />,
-          keywords: searchTerms(node.id, issueTag, issueNum, node.title, campaign.title, node.status),
-          onSelect: pick(() => onNavigate(`/projects${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: node.id })}`)),
-        });
-      }
-    }
+    const taskCommands = tasks.map(({ item, project }): CommandMenuCommand => ({
+      id: `item:${item.project_id}:${item.id}`,
+      label: item.issue ? `${itemNumber(item)} ${item.title}` : item.title,
+      hint: project,
+      icon: <Hash />,
+      keywords: searchTerms(item.id, itemNumber(item), item.issue?.number, item.title, project, ...item.labels),
+      onSelect: pick(() => onNavigate(projectPath(item.project_id, item.id))),
+    }));
 
     const sessionCommands: CommandMenuCommand[] = sessions
       .filter((session) => !session.linked_agent_id && session.status !== "disconnected")
@@ -268,10 +255,10 @@ export default function CommandPalette({
         commands: limitIdle(sessionCommands),
       },
       {
-        id: "campaigns",
+        id: "projects",
         label: tr("프로젝트", "Projects"),
         recommended: false,
-        commands: limitIdle(openLegacy),
+        commands: limitIdle(projectCommands),
       },
       {
         id: "tasks",
@@ -292,7 +279,7 @@ export default function CommandPalette({
         commands: limitIdle(settingCommands),
       },
     ].filter((group) => group.commands.length > 0);
-  }, [agents, configEntries, hasQuery, isKo, legacyCampaigns, onNavigate, onSelectAgent, pick, routes, routines, runRoutineNow, sessions, tr]);
+  }, [agents, configEntries, hasQuery, isKo, onNavigate, onSelectAgent, pick, projects, routes, routines, runRoutineNow, sessions, tasks, tr]);
 
   const labels: Partial<CommandMenuLabels> = {
     launch: tr("명령 팔레트 열기", "Open command palette"),

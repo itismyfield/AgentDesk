@@ -8,7 +8,7 @@ import { Cap, CardNote, CardSkeleton, MeterBar, Num, SectionCard, StatusDot } fr
 import { formatClock } from "../dashboard/routineModel";
 import type { TFunction } from "../dashboard/model";
 import { autoPauseRule, pauseMeterScale } from "../home/homeModel";
-import { loadRuntimeConfig, usePolled } from "../home/useHomeData";
+import { NO_TOPICS, loadRuntimeConfig, useLiveRead } from "../home/useHomeData";
 import { msg } from "./statsModel";
 
 const usageWindow = z.object({ pct: z.number().nullish(), resetsAt: z.string().nullish() });
@@ -98,7 +98,7 @@ export function StatsAccountLimits({ t, allowSwitch = false, className }: { t: T
   const [confirmAccount, setConfirmAccount] = useState<ClaudeAccount | null>(null);
   const [switching, setSwitching] = useState(false);
   const [switchFeedback, setSwitchFeedback] = useState<{ tone: "ok" | "err"; message: string } | null>(null);
-  const pauseRule = autoPauseRule(usePolled(loadRuntimeConfig, 300_000).data);
+  const pauseRule = autoPauseRule(useLiveRead(loadRuntimeConfig, NO_TOPICS).data);
   const { warnAt, dangerAt } = pauseMeterScale(pauseRule);
   const pausePct = pauseRule?.enabled && pauseRule.pct !== null && pauseRule.pct < 100 ? Math.round(dangerAt * 100) : null;
 

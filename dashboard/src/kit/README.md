@@ -6,6 +6,6 @@
 - `free/` files are adapted from affectUI (MIT, see `free/LICENSE.affectui` and the root `NOTICE`). `pro/` files are the kit's clean-room implementations written from public preview specs; they hold no affectUI Pro source.
 - Files are copied verbatim — only relative import paths may change. Keep each file's attribution header; do not restyle them here (Tailwind rules do not apply to this folder).
 - To update: select the source checkout explicitly using `--kit-repo <dir>` or `AGENTDESK_UI_KIT_DIR`, then re-copy the file with `git show <commit>:src/kit/<path>` from that kit commit, bump that folder's commit above, and re-run `npm run build`, `npx vitest run` and the affected e2e specs.
-- Per-file imports: `pro/command-menu.tsx` from `b6d2ab1`, used by `components/CommandPalette.tsx` (⌘K); `pro/agent-state-machine.tsx`, `pro/breakdown-chart.tsx`, and `pro/gantt-timeline.tsx` synced from `8d013f6368` (`itismyfield/agentdesk-ui-kit` `main`).
+- Per-file imports: `pro/command-menu.tsx` from `b6d2ab1`, used by `components/CommandPalette.tsx` (⌘K); `pro/breakdown-chart.tsx` synced from `8d013f6368` (`itismyfield/agentdesk-ui-kit` `main`).
 - `pro/token-budget.tsx` vendored from `764099e82b` (`itismyfield/agentdesk-ui-kit` `main`).
 - `free/dialog-clean.tsx` and `free/select-clean.tsx` carry the upstream fixes from `11fee972e6` (Escape in an open list closes only that list; lists never scroll sideways).

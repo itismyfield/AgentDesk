@@ -29,7 +29,7 @@ export interface AppShellRoutesContext {
 
 const StatsPageView = lazyRoute(() => import("../components/StatsPageView"));
 const RoutinesPageView = lazyRoute(() => import("../components/RoutinesPageView"));
-const CampaignsPanel = lazyRoute(() => import("../components/campaigns/CampaignsPanel"));
+const ProjectsPage = lazyRoute(() => import("../components/projects/ProjectsPage"));
 const AgentManagerView = lazyRoute(() => import("../components/AgentManagerView"));
 const SettingsView = lazyRoute(() => import("../components/SettingsView"));
 const AuditPageView = lazyRoute(() => import("../components/audit/AuditPageView"));
@@ -104,7 +104,7 @@ export default function AppShellRoutes({ ctx }: { ctx: AppShellRoutesContext }) 
       <Route path="/my-tasks" element={<MyTasksPage isKo={isKo} />} />
       <Route path="/calendar" element={<CalendarPage isKo={isKo} isMobileViewport={isMobileViewport} />} />
       <Route path="/members" element={<MembersPage isKo={isKo} />} />
-      <Route path="/projects" element={<CampaignsPanel language={settings.language} />} />
+      <Route path="/projects" element={<ProjectsPage language={settings.language} />} />
       <Route path="/agents/prompts" element={<AuditPageView isKo={isKo} agents={agents} isMobileViewport={isMobileViewport} />} />
       <Route path="/settings" element={<SettingsView isKo={isKo} language={settings.language} theme={settings.theme} onSaveSettings={handleSettingsSave} onNotify={pushNotification} />} />
       {LEGACY_ROUTE_REDIRECTS.map((redirect) => (

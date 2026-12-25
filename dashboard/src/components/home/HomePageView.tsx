@@ -5,7 +5,7 @@ import type { Notification } from "../NotificationCenter";
 import { useWorkspace } from "../../contexts/WorkspaceContext";
 import type { Agent } from "../../types";
 import { isSameSessionRow } from "../session-panel/SessionPanelModel";
-import { HomeCampaignsCard, HomeRoutinesCard, HomeUsageCard } from "./HomeActivityCards";
+import { HomeProjectsCard, HomeRoutinesCard, HomeUsageCard } from "./HomeActivityCards";
 import { HomeAgentsCard, HomeSystemCard, HomeTodoCard } from "./HomeSummaryCards";
 import {
   agentName,
@@ -16,8 +16,8 @@ import {
   buildUsageRows,
 } from "./homeModel";
 import {
-  campaignTodoSource,
-  loadHomeCampaigns,
+  NO_TOPICS,
+  TURN_TOPICS,
   loadHomeHealth,
   loadHomeMemento,
   loadHomeUsage,
@@ -25,13 +25,13 @@ import {
   reconcileStaleSessionTurn,
   stopAgentTurn,
   useAgentTurns,
-  usePolled,
+  useLiveRead,
 } from "./useHomeData";
 import { useOpenDecisions } from "../decisions/decisionModel";
+import { useProjects, useWaitingItems } from "../projects/projectQueries";
 import { useProjectScope } from "../projects/workspaces";
 import { CardBoundary } from "../common/CardBoundary";
 
-/** v3 home: 3-second unified triage + collapsed empty banner, agents & unlinked lanes, campaigns, routines, usage. */
 export default function HomePageView({
   isKo,
   isMobileViewport,
@@ -48,14 +48,12 @@ export default function HomePageView({
   const tr = useCallback((ko: string, en: string) => (isKo ? ko : en), [isKo]);
   const { sessions, setSessions, sessionsFailed, refreshAgents, refreshSessions } = useWorkspace();
   const scope = useProjectScope();
-  const shared = scope?.digest;
-  const ownCampaigns = usePolled(loadHomeCampaigns, 60_000, !shared);
-  const campaigns = shared ?? ownCampaigns;
-  const workspaceCampaigns = scope && campaigns.data ? { ...campaigns, data: { legacy: scope.projects } } : campaigns;
+  const projects = useProjects();
+  const waiting = useWaitingItems();
   const decisions = useOpenDecisions();
-  const health = usePolled(loadHomeHealth, 30_000);
-  const usage = usePolled(loadHomeUsage, 60_000);
-  const runtime = usePolled(loadRuntimeConfig, 300_000);
+  const health = useLiveRead(loadHomeHealth, TURN_TOPICS);
+  const usage = useLiveRead(loadHomeUsage, TURN_TOPICS);
+  const runtime = useLiveRead(loadRuntimeConfig, NO_TOPICS);
 
   const agentsRef = useRef(agents);
   agentsRef.current = agents;
@@ -67,7 +65,7 @@ export default function HomePageView({
     [agents],
   );
   const readMemento = useCallback(() => loadHomeMemento(agentsRef.current), [mementoKey]);
-  const memento = usePolled(readMemento, 60_000);
+  const memento = useLiveRead(readMemento, NO_TOPICS);
 
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
   const [stopTarget, setStopTarget] = useState<Agent | null>(null);
@@ -85,11 +83,11 @@ export default function HomePageView({
     () =>
       buildTodoItems({
         decisions: decisions.data?.decisions,
-        legacy: campaigns.data?.legacy,
+        waiting: waiting.items,
         tr,
         isKo,
       }),
-    [decisions.data, campaigns.data, tr, isKo],
+    [decisions.data, waiting.items, tr, isKo],
   );
   const usageRows = useMemo(() => buildUsageRows(usage.data ?? [], isKo), [usage.data, isKo]);
   const rule = useMemo(() => autoPauseRule(runtime.data), [runtime.data]);
@@ -167,9 +165,8 @@ export default function HomePageView({
     }
   }, [isKo, onNotify, refreshAgents, setSessions, tr]);
 
-  const campaignsSource = campaignTodoSource(campaigns);
   const decisionsSource = decisions.isError ? "failed" : decisions.data ? "ok" : "loading";
-  const todoCollapsed = todo.length === 0 && triageAlerts.length === 0 && campaignsSource === "ok" && decisionsSource === "ok";
+  const todoCollapsed = todo.length === 0 && triageAlerts.length === 0 && waiting.state === "ok" && decisionsSource === "ok";
   const stopName = stopTarget ? agentName(stopTarget, isKo) : "";
 
   return (
@@ -186,7 +183,7 @@ export default function HomePageView({
               alerts={triageAlerts}
               agents={agents}
               decisions={decisionsSource}
-              campaigns={campaignsSource}
+              projects={waiting.state}
               tr={tr}
               onReconcileSession={handleReconcileSession}
               busySessionKeys={busyKeys}
@@ -204,7 +201,7 @@ export default function HomePageView({
               alerts={triageAlerts}
               agents={agents}
               decisions={decisionsSource}
-              campaigns={campaignsSource}
+              projects={waiting.state}
               tr={tr}
               onReconcileSession={handleReconcileSession}
               busySessionKeys={busyKeys}
@@ -229,7 +226,7 @@ export default function HomePageView({
         </CardBoundary>
         <div className="flex min-w-0 flex-wrap items-stretch gap-3 sm:gap-4">
           <CardBoundary name={tr("프로젝트", "projects")} isKo={isKo}>
-          <HomeCampaignsCard campaigns={workspaceCampaigns} tr={tr} className="flex-[3_1_26.25rem]" />
+          <HomeProjectsCard projects={projects.data ? scope?.projects ?? projects.data : null} failed={projects.isError} tr={tr} className="flex-[3_1_26.25rem]" />
           </CardBoundary>
           <CardBoundary name={tr("오늘 루틴", "today's routines")} isKo={isKo}>
           <HomeRoutinesCard tr={tr} isKo={isKo} className="flex-[2_1_18.75rem]" />

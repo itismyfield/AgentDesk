@@ -2,21 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { RoutineRecord } from "../../api/routines";
 import { mergeAgentStatus } from "../../contexts/session-overlay";
 import type { Agent, DispatchedSession } from "../../types";
+import { projectFixture, projectItemFixture } from "../projects/projectFixtures";
 import {
-  agentLine, autoPauseRule, buildCampaignRows, buildSystemRows, buildTodayRoutines, buildTodoItems, buildTriageAlerts, buildUsageRows, classifyAgents, describeHealthReasons, monitorView, pauseMeterScale, systemNeedsAttention, todoHeaderLink, todoStatus, usageDetail,
+  agentLine, autoPauseRule, buildProjectRows, buildSystemRows, buildTodayRoutines, buildTodoItems, buildTriageAlerts, buildUsageRows, classifyAgents, describeHealthReasons, monitorView, pauseMeterScale, systemNeedsAttention, todoHeaderLink, todoStatus, usageDetail,
   type HomeHealth,
-  type HomeLegacySummary,
 } from "./homeModel";
 
 const tr = (ko: string) => ko;
-function ledger(id: string, status: HomeLegacySummary["status"], counts: Partial<HomeLegacySummary["node_counts"]> = {}): HomeLegacySummary {
-  const node_counts = { pending: 0, running: 0, blocked: 0, completed: 0, failed: 0, skipped: 0, ...counts };
-  return {
-    id, title: id, status, workspace: "agentdesk", updated_at: "2026-11-18T00:00:00Z",
-    node_counts, node_total: Object.values(node_counts).reduce((a, b) => a + b),
-    pending_approvals: [],
-  };
-}
 const agent = (id: string, extra: Partial<Agent> = {}) => ({ id, name: id, name_ko: id, status: "idle", ...extra }) as Agent;
 const session = (agentId: string, status: string, lastSeen = "2026-11-18T00:00:00Z", info: string | null = null) =>
   ({ id: `${agentId}-${status}`, linked_agent_id: agentId, status, last_seen_at: lastSeen, session_info: info }) as unknown as DispatchedSession;
@@ -78,45 +70,22 @@ describe("home agents", () => {
 });
 
 describe("home to-dos", () => {
-  it("lists ledger LAND_READY approval and leaves work the scheduler assigns", () => {
-    const approval = { id: "n1", title: "착지 대상", assignee: "ada", issue_url: "https://github.com/o/r/issues/812" };
-    const legacy = [{
-      ...ledger("ledger-1", "active", { running: 3, completed: 1 }),
-      title: "레거시 프로젝트",
-      pending_approvals: [{ ...approval, updated_at: "2026-11-18T00:00:00Z" }],
-    }];
-    const items = buildTodoItems({ legacy, tr, isKo: true });
-    expect(items.map((item) => [item.key, item.kind, item.chip])).toEqual([
-      ["legacy:ledger-1:n1", "approve", "승인 대기"],
-    ]);
-    expect(items[0]).toMatchObject({ title: "#812 착지 대상", agentId: "ada", tone: "warn", to: "/projects?mode=legacy&campaign=ledger-1&node=n1" });
-  });
-
-  it("lists open decisions first and links each to its detail", () => {
+  it("lists open decisions first, then waiting items, and never the same decision twice", () => {
     const decisions = [{ request_id: "d-1", title: "링크 미리보기를 끌까요?", created_at: "2026-12-22T00:00:00Z", agent_id: "ada" }];
-    const legacy = [{ ...ledger("ledger-1", "active"), pending_approvals: [{ id: "n1", title: "착지 대상", assignee: null, issue_url: null, updated_at: null }] }] as unknown as HomeLegacySummary[];
-    const items = buildTodoItems({ decisions, legacy, tr, isKo: true });
-    expect(items.map((item) => item.kind)).toEqual(["decide", "approve"]);
-    expect(items[0]).toMatchObject({ title: "링크 미리보기를 끌까요?", to: "/decisions?id=d-1", agentId: "ada", chip: "결정" });
-  });
-
-  it("strips duplicate leading issue prefixes on ledger campaign approval items", () => {
-    const legacy = [{
-      ...ledger("ledger-dup", "active", { blocked: 1 }),
-      title: "레거시 프로젝트",
-      pending_approvals: [{
-        id: "n-8299",
-        title: "#8299 agy 채널을 Claude·Codex처럼 권한 우회로 실행",
-        assignee: null,
-        issue_url: "https://github.com/itismyfield/AgentDesk/issues/8299",
-        updated_at: "2026-11-18T00:00:00Z",
-      }],
-    }];
-    const items = buildTodoItems({ legacy, tr, isKo: true });
-    expect(items.map((item) => [item.key, item.title])).toEqual([
-      ["legacy:ledger-dup:n-8299", "#8299 agy 채널을 Claude·Codex처럼 권한 우회로 실행"],
+    const project = projectFixture({ id: "p1", name: "새 대시보드" });
+    const waiting = [
+      { project, item: projectItemFixture({ id: "a", waiting: { reason: "approval", text: "목록에 있는 결정", decision_request_id: "d-1" } }) },
+      { project, item: projectItemFixture({ id: "b", waiting: { reason: "approval", text: "다른 결정", decision_request_id: "d-2" } }) },
+      { project, item: projectItemFixture({ id: "c", title: "#812 권한 확인", agent: { id: "ada", working: false }, waiting: { reason: "blocked", text: "권한이 필요해요", decision_request_id: null } }) },
+    ];
+    waiting[2].item.issue = { repo: "o/r", number: 812, url: "https://github.com/o/r/issues/812", title: null, state: null };
+    const items = buildTodoItems({ decisions, waiting, tr, isKo: true });
+    expect(items.map((item) => [item.chip, item.to])).toEqual([
+      ["결정", "/decisions?id=d-1"], ["결정 대기", "/decisions?id=d-2"], ["막힘", "/projects?id=p1&item=c"],
     ]);
-    expect(todoHeaderLink(items, [], tr)).toEqual({ to: "/decisions", label: "결정에서 보기" });
+    expect(items[2]).toMatchObject({ title: "#812 권한 확인", agentId: "ada", tone: "warn" });
+    expect(items[2].detail).toContain("새 대시보드 · 권한이 필요해요");
+    expect(todoHeaderLink(items.slice(2), [], tr).to).toBe("/projects");
   });
 
   it("surfaces stalled linked agents in triage alerts, aggregates health reasons, and resolves dynamic header links", () => {
@@ -149,8 +118,6 @@ describe("home to-dos", () => {
     ]);
     expect(todoHeaderLink([], alerts, tr)).toEqual({ to: "/settings?category=connections", label: "연결 상태 보기" });
     expect(todoHeaderLink([], [{ ...alerts[0], kind: "quota", to: "/stats" }], tr)).toEqual({ to: "/stats", label: "통계에서 보기" });
-    expect(todoHeaderLink([{ key: "legacy:1:n1", kind: "approve", tone: "warn", chip: "승인 대기", title: "#8299 agy", detail: "d", to: "/projects?mode=legacy&campaign=1&node=n1", agentId: null }], alerts, tr))
-      .toEqual({ to: "/decisions", label: "결정에서 보기" });
   });
 
   it("shows the empty state only once every source answered", () => {
@@ -201,24 +168,14 @@ describe("home system", () => {
   });
 });
 
-describe("home campaigns", () => {
-  it("shows ledger completion for open campaigns", () => {
-    const { rows, shown } = buildCampaignRows({
-      legacy: [ledger("planned", "planned"), ledger("done", "completed", { completed: 1 }), ledger("live", "active", { completed: 1, running: 1, pending: 2 })],
-      tr,
-      limit: 2,
-    });
-    expect([rows.map((row) => row.key), shown]).toEqual([["legacy:live", "legacy:planned"], 2]);
-    expect(rows[0]).toMatchObject({ ratio: 0.25, line: "4개 중 1개 끝남 · 진행 중 1" });
-    expect(rows[1]).toMatchObject({ ratio: null, line: "0개 중 0개 끝남" });
-  });
-
-  it("leads with ledger campaigns under way and keeps all of them shown", () => {
-    const running = ["a", "b", "c", "d", "e"].map((id) => ledger(id, "active"));
-    const { rows, shown } = buildCampaignRows({ legacy: [ledger("planned", "planned"), ...running], tr, limit: 4 });
-    expect(shown).toBe(5);
-    expect(rows.slice(0, shown).every((row) => row.live)).toBe(true);
-    expect(rows.at(-1)?.key).toBe("legacy:planned");
+describe("home projects", () => {
+  it("leads with every project under way and leaves out finished ones", () => {
+    const counts = { total: 4, todo: 2, active: 1, done: 1, waiting: 0 };
+    const running = ["a", "b", "c"].map((id) => projectFixture({ id, counts }));
+    const done = projectFixture({ id: "done", counts: { total: 1, todo: 0, active: 0, done: 1, waiting: 0 } });
+    const { rows, shown } = buildProjectRows({ projects: [projectFixture({ id: "planned", status: "planned", counts }), done, ...running], tr, limit: 2 });
+    expect([rows.map((row) => row.key), shown]).toEqual([["a", "b", "c", "planned"], 3]);
+    expect(rows[0]).toMatchObject({ ratio: 0.25, line: "진행 1 · 시작 전 2 · 끝남 1" });
   });
 });
 
