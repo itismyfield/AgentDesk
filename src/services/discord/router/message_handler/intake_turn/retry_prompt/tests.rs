@@ -81,8 +81,6 @@ async fn a_borrowed_reminder_survives_six_requeues_and_a_disk_restart_pg() {
         );
         assert_eq!(prepared.context.raw.as_deref(), Some(raw));
         let prompt = TurnContext {
-            provider: &provider,
-            session_id: None,
             uploads: &[],
             trigger: None,
             reply: prepared.rendered.as_deref(),

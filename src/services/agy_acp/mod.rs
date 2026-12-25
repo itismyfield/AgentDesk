@@ -1,23 +1,16 @@
-#[cfg(unix)]
 mod actor {
     pub mod recorded_steering;
 }
-#[cfg(unix)]
 pub use actor::recorded_steering;
-#[cfg(unix)]
 mod child;
 mod child_record;
 pub mod dialect;
-#[cfg(unix)]
 mod idle;
 pub mod retention;
-#[cfg(unix)]
 pub use idle::{IdleRelay, RelayRetirement, poll_idle_relay};
-#[cfg(unix)]
 mod model;
 pub mod plan;
 pub mod protocol;
-#[cfg(unix)]
 pub mod relay;
 mod rpc;
 pub mod session_files;

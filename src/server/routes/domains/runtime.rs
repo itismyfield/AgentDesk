@@ -7,7 +7,9 @@ use super::super::{
     provider_cli_api, queue_api, queued_inputs_api, request_actor::DashboardState,
     transcript_rotation, user_session, users,
 };
-use crate::server::dashboard_reads::{Topic, Topics, count_own_writes, shared};
+use crate::server::dashboard_reads::{
+    Topic, Topics, count_own_writes, seat_own_writes, seated, shared,
+};
 use axum::{
     Router,
     middleware::{from_fn, from_fn_with_state},
@@ -97,6 +99,12 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route(
                 "/channels/{id}/queued-inputs/cancel",
                 post(queued_inputs_api::cancel_queued_inputs),
+            )
+            .route("/automations", get(queued_inputs_api::list_automations))
+            .route("/automations/inputs", get(queued_inputs_api::node_inputs))
+            .route(
+                "/automations/control",
+                post(queued_inputs_api::control_automations),
             )
             .route(
                 "/channels/{id}/clear",
@@ -198,7 +206,8 @@ pub(crate) fn personal(state: AppState) -> ApiRouter {
             "/my-tasks/{task_id}",
             patch(my_tasks::update).delete(my_tasks::remove),
         )
-        .route_layer(from_fn(count_own_writes));
+        .route_layer(from_fn(count_own_writes))
+        .route_layer(from_fn(seat_own_writes));
     protected_api_domain(routes.with_state(site), state)
 }
 
@@ -248,6 +257,7 @@ fn decision_inbox_routes() -> Router<DashboardState> {
             post(decision_inbox::opine),
         )
         .route_layer(from_fn(count_own_writes))
+        .route_layer(from_fn(seat_own_writes))
 }
 
 fn user_routes() -> Router<DashboardState> {
@@ -260,6 +270,7 @@ fn user_routes() -> Router<DashboardState> {
         )
         .route("/users/{user_id}", patch(users::update))
         .route_layer(from_fn(count_own_writes))
+        .route_layer(from_fn(seat_own_writes))
 }
 
 fn user_session_routes() -> Router<DashboardState> {
@@ -278,6 +289,7 @@ fn user_session_routes() -> Router<DashboardState> {
             "/user-session/pairings/{pairing_id}",
             get(user_session::pairing),
         )
+        .route_layer(from_fn(seated))
 }
 
 /// Herdr hosting exists only on unix; elsewhere `/herdr/terminate` answers 404.
