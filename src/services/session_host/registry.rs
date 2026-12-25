@@ -131,7 +131,8 @@ fn probe_engine(binary: Option<PathBuf>, args: &[&str], timeout: Duration) -> Co
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let paths = "XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME HC_SOCKET REX_RUNTIME_DIR REX_SERVER";
+    let paths =
+        "XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME HC_SOCKET REX_RUNTIME_DIR REX_SERVER";
     for key in paths.split_whitespace() {
         if let Some(value) = std::env::var_os(key)
             && (Path::new(&value).is_absolute() || value.to_string_lossy().starts_with("unix:///"))
