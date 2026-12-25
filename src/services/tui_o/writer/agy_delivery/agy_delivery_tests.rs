@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::plan::{Seal, Terminal};
@@ -117,6 +117,7 @@ pub(crate) struct Wire {
     next: Mutex<Option<Post>>,
     lose_ack_for: Mutex<Option<String>>,
     minted: Mutex<Option<NonZeroU64>>,
+    last_issued: AtomicU64,
     after_created: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     blocked: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
@@ -188,9 +189,11 @@ impl Transport for Wire {
         let message = {
             let mut wire = self.messages.lock().unwrap();
             let message = self.minted.lock().unwrap().take().unwrap_or_else(|| {
+                let after_deleted = self.last_issued.load(Ordering::Relaxed) + 1;
                 let unused = wire.iter().map(|sent| sent.id.get() + 1);
-                id(unused.fold(1000 + wire.len() as u64, u64::max))
+                id(unused.fold(after_deleted.max(1000 + wire.len() as u64), u64::max))
             });
+            self.last_issued.fetch_max(message.get(), Ordering::Relaxed);
             wire.push(Evidence {
                 id: message,
                 channel,
