@@ -40,6 +40,13 @@ pub struct RetirementRequest {
     writer: u64,
 }
 
+impl RetirementRequest {
+    fn hosted(ticket: RetirementTicket) -> Option<Self> {
+        let writer = process_readiness().hosted_by(ticket.channel())?;
+        Some(Self { ticket, writer })
+    }
+}
+
 /// This process's child stores, as the thread GC boundary reaches them.
 pub struct ChildStores;
 
@@ -48,9 +55,14 @@ impl ChildStore for ChildStores {
 
     /// None unless `thread` is an active child this process hosts a writer for.
     fn pin(&self, thread: u64) -> Option<RetirementRequest> {
-        let ticket = cutover::child_retirement_ticket(thread)?;
-        let writer = process_readiness().hosted_by(thread)?;
-        Some(RetirementRequest { ticket, writer })
+        RetirementRequest::hosted(cutover::child_retirement_ticket(thread)?)
+    }
+
+    fn pin_unused(&self) -> Vec<(u64, RetirementRequest)> {
+        cutover::unused_child_tickets()
+            .into_iter()
+            .filter_map(|ticket| Some((ticket.channel(), RetirementRequest::hosted(ticket)?)))
+            .collect()
     }
 
     fn retire<'a>(
