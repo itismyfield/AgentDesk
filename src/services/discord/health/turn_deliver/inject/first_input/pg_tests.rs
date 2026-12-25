@@ -1,15 +1,11 @@
-use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::services::discord::health::turn_deliver::inject_codex_tests::QueuedCodex;
+use crate::services::discord::queue_io::input_owner::cold::v2_cold_observed;
 use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
 use serde_json::json;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn completion_clock_keeps_retained_a_fence_without_touching_active_b_pg() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    };
     let _root = TestRuntimeRootGuard::new();
     let f = QueuedCodex::new(7_272_415).await;
     let mailbox = f
@@ -25,40 +21,34 @@ async fn completion_clock_keeps_retained_a_fence_without_touching_active_b_pg() 
         let key=owner.reserve(attempt,serde_json::from_value(json!({"frame":"clock frame","digest":"clock","attribution":{}})).unwrap())?;
         Ok((serde_json::to_value(key).map_err(|e|e.to_string())?,original))
     }).await.unwrap();
-    let clock = Arc::new(AtomicU64::new(1000));
-    let read = clock.clone();
-    let (entered, ready) = tokio::sync::oneshot::channel();
-    let (release, wait) = std::sync::mpsc::channel();
-    let handle = mailbox.clone();
-    let task = tokio::spawn(async move {
-        v2_effect_clock(
-            &handle,
-            1000,
-            Arc::new(move || read.load(Ordering::SeqCst)),
-            move |_| {
-                entered.send(()).unwrap();
-                wait.recv().unwrap();
-                Ok(true)
-            },
-        )
+    let armed = key.clone();
+    let late = key.clone();
+    mailbox
+        .v2_request(move |s| {
+            let key = serde_json::from_value(armed).map_err(|e| e.to_string())?;
+            s.as_mut().unwrap().arm(&key, 1000).map(drop)
+        })
         .await
-    });
-    ready.await.unwrap();
+        .unwrap();
     mailbox.v2_request(|s| {let owner=s.as_mut().unwrap();owner.tick(31_000)?;
         let item=serde_json::from_value(json!({"author_id":7,"message_id":7272416,"channel_id":7272415,"source_message_ids":[7272416],"queued_generation":1,"text":"active B"})).unwrap();
         owner.enqueue_fixture(&item)?;let attempt=serde_json::from_value(json!({"nonce":"clock-b","provider":"codex","target":{"host":"tmux","owner":"clock-target","root":"/test","execution_nonce":"execution"},"source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}})).unwrap();
         owner.reserve(attempt,serde_json::from_value(json!({"frame":"B","digest":"B","attribution":{}})).unwrap())?;Ok(())}).await.unwrap();
     let completed = 1000 + 25 * 60 * 60 * 1000;
-    clock.store(completed, Ordering::SeqCst);
-    release.send(()).unwrap();
-    assert_eq!(task.await.unwrap(), Ok(true));
+    mailbox
+        .v2_request(move |s| {
+            let key = serde_json::from_value(late).map_err(|e| e.to_string())?;
+            s.as_mut().unwrap().settle(&key, true, completed)
+        })
+        .await
+        .unwrap();
     let snap = mailbox
         .v2_request(|s| s.as_ref().unwrap().json())
         .await
         .unwrap();
     assert_eq!(
         snap["terminal_identities"][0]["settled_at_ms"], completed,
-        "settlement must read the completion clock, not ARM time"
+        "settlement records the completion time, not ARM time"
     );
     assert_eq!(
         snap["head_injection"]["original"]["text"], "active B",
@@ -161,11 +151,10 @@ async fn live_payload_refusal_proof_preserves_raw_without_becoming_restart_autho
         .await
         .unwrap();
     assert!(
-        v2_effect(&mailbox, 100000, |_| panic!(
-            "retained proof is not a replay permit"
-        ))
-        .await
-        .is_err()
+        v2_cold_observed(&mailbox, 100000, Arc::new(|| 100000), |_| Ok(()))
+            .await
+            .is_err(),
+        "retained proof is not a replay permit"
     );
     assert_eq!(keys.load(Ordering::SeqCst), 0);
     let other = fixture

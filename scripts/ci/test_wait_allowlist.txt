@@ -21,7 +21,6 @@ src/services/codex_tui/rollout_tail.rs
 src/services/codex_tui/session/source_observation_tests.rs
 src/services/discord/health/recovery/self_watchdog/tests/mod.rs
 src/services/discord/health/snapshot/health_observation_tests.rs
-src/services/discord/health/turn_deliver/inject/first_input/pg_tests.rs
 src/services/discord/http.rs
 src/services/discord/inject_disposition_test_support.rs
 src/services/discord/inject_disposition_tests.rs

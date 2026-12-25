@@ -4740,7 +4740,7 @@ IFS= read -r stop
                 .into(),
                 None,
                 ToolPolicy::default(),
-                (None, None),
+                (None, None, None),
                 root.into(),
                 budget,
                 Some(channel),

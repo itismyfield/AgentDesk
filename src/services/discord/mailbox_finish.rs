@@ -280,33 +280,6 @@ async fn mailbox_finish_turn_if_matches_episode_started_before_inner(
     result
 }
 
-pub async fn mailbox_finish_turn_if_matches_episode_started_before(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    expected_user_message_id: serenity::model::id::MessageId,
-    expected_turn_nonce: Option<String>,
-    active_started_before: std::time::Instant,
-) -> FinishTurnResult {
-    let result = mailbox_finish_turn_if_matches_episode_started_before_inner(
-        shared,
-        provider,
-        channel_id,
-        expected_user_message_id,
-        expected_turn_nonce,
-        active_started_before,
-        None,
-    )
-    .await;
-    turn_completion_events::publish_mailbox_release_completion_event(
-        shared,
-        channel_id,
-        Some(expected_user_message_id.get()),
-        &result,
-    );
-    result
-}
-
 pub async fn mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -417,7 +390,6 @@ pub fn legacy_restitution_refusal(refusal: MailboxRefusal) -> HydratePendingQueu
 mod relay_state_contract_refs {
     #[test]
     fn contract_symbols_exist() {
-        let _ = super::mailbox_finish_turn_if_matches_episode_started_before;
         let _ = super::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion;
         let _ = super::unwind_unstarted_turn;
         let _ = crate::services::provider::CancelToken::turn_nonce;
