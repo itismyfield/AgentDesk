@@ -249,6 +249,12 @@ fn command(config: &Config, workspace: &str, run: &Run, log: File) -> Result<Com
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::from(log));
+    #[cfg(unix)]
+    {
+        let user = crate::utils::home_path::effective_login_user()
+            .ok_or_else(|| anyhow::anyhow!("could not resolve effective login user"))?;
+        command.env("USER", &user).env("LOGNAME", &user);
+    }
     configure_child_process_group(&mut command);
     Ok(command)
 }
