@@ -9,12 +9,14 @@ use uuid::Uuid;
 use super::runtime::DecisionRuntime;
 use crate::db::decisions::discussion;
 use crate::db::decisions::requests::{self, Lifecycle, PublicationOutcome, RequestRow};
+use crate::services::discord::http::ArchivedPublicPage;
 use crate::services::discord::{DiscordBotSettings, Error, SharedData, decision_forums};
 use crate::services::tui_o::repost::io::{send_limited, wire_client};
 use crate::services::tui_o::repost::send::AttemptGuard;
 
 pub(super) const BUTTON: &str = "decision:";
 const FORUM_NAME: &str = "decision";
+const CLOCK_SKEW_SECS: i64 = 300;
 
 #[derive(Clone, Copy)]
 pub(super) struct Audience {
@@ -185,11 +187,24 @@ pub(super) async fn reconcile(
     };
     let active = admitted(http.get_guild_active_threads(channel.guild_id)).await?;
     let mut threads = active.threads;
-    let archived = Route::ChannelArchivedPublicThreads { channel_id: forum };
-    let archived =
-        Request::new(archived, LightMethod::Get).params(Some(vec![("limit", "100".into())]));
-    let archived = admitted(http.fire::<discord::ThreadsData>(archived)).await?;
-    threads.extend(archived.threads);
+    let since = request.created_at.timestamp() - CLOCK_SKEW_SECS;
+    let mut before: Option<discord::Timestamp> = None;
+    let mut all_read = loop {
+        let mut params = vec![("limit", "100".to_owned())];
+        params.extend(before.map(|at| ("before", at.to_string())));
+        let route = Route::ChannelArchivedPublicThreads { channel_id: forum };
+        let page = Request::new(route, LightMethod::Get).params(Some(params));
+        let page = admitted(http.fire::<ArchivedPublicPage>(page)).await?;
+        let archived_at = |t: &discord::GuildChannel| t.thread_metadata?.archive_timestamp;
+        let oldest = page.threads.iter().filter_map(archived_at).min();
+        threads.extend(page.threads);
+        match oldest {
+            _ if !page.has_more => break true,
+            Some(at) if at.unix_timestamp() < since => break true,
+            Some(at) if before.is_none_or(|last| at < last) => before = Some(at),
+            _ => break false,
+        }
+    };
     for thread in threads {
         let author = thread.owner_id.map(|id| id.to_string());
         if thread.parent_id != Some(forum) || author != request.provider_bot_id {
@@ -199,6 +214,7 @@ pub(super) async fn reconcile(
         let Ok(starter) =
             crate::services::discord::http::channel_message_value(http, thread.id, starter).await
         else {
+            all_read &= thread.id.created_at().unix_timestamp() < since;
             continue;
         };
         let marker = marker(request.request_id);
@@ -213,7 +229,9 @@ pub(super) async fn reconcile(
             return Ok(());
         }
     }
-    discussion::scanned(pool, request.request_id, None).await?;
+    if !all_read || !requests::withdraw_unposted(pool, request.request_id).await? {
+        discussion::scanned(pool, request.request_id, None).await?;
+    }
     Ok(())
 }
 
