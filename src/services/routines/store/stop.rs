@@ -25,6 +25,7 @@ pub struct AutomationRow {
     pub id: String,
     pub name: String,
     pub agent_id: Option<String>,
+    pub provider: Option<String>,
     pub script_ref: Option<String>,
     pub status: String,
     pub pause_reason: Option<String>,
@@ -50,7 +51,7 @@ impl RoutineStore {
         Ok(sqlx::query_as(concat!(
             "SELECT r.*, run.status AS run_status, run.action AS run_action,
                     run.result_json->>'reason' AS run_reason
-             FROM (SELECT id, name, agent_id, script_ref, status, pause_reason, wake_on_check,
+             FROM (SELECT id, name, agent_id, provider, script_ref, status, pause_reason, wake_on_check,
                           one_shot, next_due_at, expires_at, requester_user_id, requester_agent_id,
                           runner #> '{$adk,check_input}' AS check_input, created_at, ",
             stoppable!(),

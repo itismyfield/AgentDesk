@@ -58,6 +58,28 @@ Exit 0 sends the registered prompt and bounded stdout as one input. Exit nonzero
 
 Set `one_shot: true` to finish on the first committed input and `expires_at` to an RFC 3339 time with an offset to stop without sending at or after that time. The routine shows `pause_reason: "completed"` or `"expired"` and cannot be resumed. An input accepted before the cutoff can still reach its channel afterward. Register a new routine to watch again.
 
+## Schedule an agent prompt without a script
+
+Use `POST /api/routines` with `prompt` (nonblank, up to 8 KiB UTF-8), `agent_id`, and either `next_due_at` or `schedule`. Without `schedule` the prompt always runs once, even with `one_shot: false` or after a PATCH clears `schedule`. The default mode is `channel`, and the default name is a short first line of the prompt. The prompt is passed to the existing agent input route, not executed as a shell command. Omit `script_ref`, `runner`, `check_input`, `wake_on_check`, `hook`, and script mode.
+
+```json
+{"agent_id":"example-agent","prompt":"Review my notes","next_due_at":"2027-01-15T09:00:00+09:00","one_shot":true}
+```
+
+```json
+{"agent_id":"example-agent","prompt":"Remind me to stretch","schedule":"@every 2h","one_shot":true}
+```
+
+```json
+{"agent_id":"example-agent","prompt":"Summarize my notes","schedule":"30 9 * * 1-5"}
+```
+
+```json
+{"agent_id":"example-agent","prompt":"Review my checklist","schedule":"@every 10m","provider":"antigravity","execution_mode":"thread"}
+```
+
+These are separate requests: a specified time once, two hours from registration once, weekdays at 09:30 in the routine timezone, and every ten minutes. Set `provider` to choose another registered provider channel of the agent; a missing requested channel is rejected with 422. With `thread` the parent is that provider's channel. Omit `provider` for the primary channel. An existing conversation receives the prompt and an absent session is started by the normal channel input path. `run-now` uses the same claimed path; one-shot routines finish when an input is accepted.
+
 ## Built-in watches
 
 Use `POST /api/routines` with a scheduled check. Choose a name that tells the agent what to do when the condition holds. The name becomes the prompt.
