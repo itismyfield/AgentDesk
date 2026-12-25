@@ -775,6 +775,7 @@ async fn start_reserved_headless_turn_admitted(
                 prompt: &context_prompt,
                 system: &system_prompt_owned,
                 model: model_for_turn.as_deref(),
+                effort: effort_for_turn.as_deref(),
                 cwd: &current_path,
                 allowed_tools: &allowed_tools,
                 cancel: &cancel_token,

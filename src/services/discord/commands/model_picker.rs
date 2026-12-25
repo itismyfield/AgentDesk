@@ -22,22 +22,24 @@ async fn build_model_picker_view(
     shared: &Arc<SharedData>,
     target_channel_id: serenity::ChannelId,
     provider: &ProviderKind,
-) -> ModelPickerView {
+) -> Result<ModelPickerView, Error> {
     let snapshot = effective_model_snapshot(shared, target_channel_id).await;
-    let pending_model = snapshot.override_model.as_deref();
+    let override_model = snapshot.override_model.clone();
+    let pending_model = override_model.as_deref();
     let embed = build_model_picker_embed_from_snapshot(&snapshot, provider, pending_model, None);
     let components = build_model_picker_components_from_snapshot(
-        &snapshot,
+        snapshot,
         target_channel_id,
-        provider,
-        pending_model,
-    );
+        provider.clone(),
+        override_model.clone(),
+    )
+    .await?;
 
-    ModelPickerView {
-        override_model: snapshot.override_model,
+    Ok(ModelPickerView {
+        override_model,
         embed,
         components,
-    }
+    })
 }
 
 async fn run_model_command(ctx: Context<'_>) -> Result<(), Error> {
@@ -72,7 +74,8 @@ async fn run_model_command(ctx: Context<'_>) -> Result<(), Error> {
         "/model",
         provider = ctx.data().provider.as_str()
     );
-    let view = build_model_picker_view(&ctx.data().shared, channel_id, &ctx.data().provider).await;
+    let view =
+        build_model_picker_view(&ctx.data().shared, channel_id, &ctx.data().provider).await?;
     let posted = ctx
         .send(
             CreateReply::default()
