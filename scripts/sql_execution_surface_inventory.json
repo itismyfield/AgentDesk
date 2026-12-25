@@ -15674,15 +15674,6 @@
     {
       "root": "src",
       "kind": "RUST",
-      "path": "src/services/discord/completion_footer_metadata.rs",
-      "api": "sqlx::query",
-      "symbol": "query",
-      "classification": "STATIC",
-      "fingerprint": "sha256:13fcacdbb65a4ab9fd7651e0d1cd07ce4289d9f401b8d077ffa6bb7425e4c4e1"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
       "path": "src/services/discord/health/o_transition/codex_context_tests.rs",
       "api": "sqlx::query",
       "symbol": "query",
@@ -18707,24 +18698,6 @@
     {
       "root": "src",
       "kind": "RUST",
-      "path": "src/services/discord/task_notification_delivery/metadata_retirement_pg_tests.rs",
-      "api": "sqlx::query",
-      "symbol": "query",
-      "classification": "STATIC",
-      "fingerprint": "sha256:00527fb3b8c699c53b36aaf86ffae87d454f4c07322bb2ba8412b83d6f8629f2"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
-      "path": "src/services/discord/task_notification_delivery/metadata_retirement_pg_tests.rs",
-      "api": "sqlx::query",
-      "symbol": "query",
-      "classification": "STATIC",
-      "fingerprint": "sha256:30a4f2511b9a784a4f296f46b9c563b620249e6eef8cccacc3d183ad59202ebb"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
       "path": "src/services/discord/task_notification_delivery/store.rs",
       "api": "sqlx::query",
       "symbol": "query",
@@ -19279,24 +19252,6 @@
       "symbol": "query",
       "classification": "STATIC",
       "fingerprint": "sha256:f56b125b4ce328a4298af1d8ba85577cc1e291398055ce046a348c1e7ade8357"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
-      "path": "src/services/discord/task_notification_delivery/store/retired_metadata.rs",
-      "api": "sqlx::query",
-      "symbol": "query",
-      "classification": "STATIC",
-      "fingerprint": "sha256:44fd99aad01fdd649c28a4ea91f72f763a13f0fcc15577e72c6024b431a875fb"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
-      "path": "src/services/discord/task_notification_delivery/store/retired_metadata.rs",
-      "api": "sqlx::query",
-      "symbol": "query",
-      "classification": "STATIC",
-      "fingerprint": "sha256:8f72efedb7659e42032367744319d3cc280c76ebdc032cd00aafbe17ac8004a8"
     },
     {
       "root": "src",

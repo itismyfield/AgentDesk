@@ -7,14 +7,7 @@ use super::{
 };
 
 pub fn format_task_notification_card(note: &TaskNotification, update_count: u64) -> String {
-    render(note, update_count, has_completion_body(note))
-}
-
-pub fn format_legacy(note: &TaskNotification, update_count: u64) -> String {
-    render(note, update_count, false)
-}
-
-fn render(note: &TaskNotification, update_count: u64, completion: bool) -> String {
+    let completion = has_completion_body(note);
     let status = note.status.as_deref().unwrap_or("");
     let mut header = if completion {
         let summary = decode_entities_once(note.summary.as_deref().unwrap_or(""));
