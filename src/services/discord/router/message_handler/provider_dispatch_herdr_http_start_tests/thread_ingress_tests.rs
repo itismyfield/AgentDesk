@@ -60,6 +60,8 @@ async fn thread_app(fx: &Fixture, intake: &Intake) -> Router {
 
 #[test]
 fn external_thread_http_start_and_deliver_use_live_child_pg() {
+    use crate::services::discord::response_sanitizer::{PromptSection, RUNTIME_GUIDE_HEADER};
+
     let fx = Fixture::new("thread-http-live", None);
     let launcher = Arc::new(Launcher::default());
     let (_, started) = reconnect::launch(&fx, &launcher);
@@ -69,6 +71,17 @@ fn external_thread_http_start_and_deliver_use_live_child_pg() {
     let hosting = HostingFixture::new();
     let intake = Intake::new_thread(&fx, &started, THREAD_PARENT);
     hosting.install();
+    let guide = crate::config::runtime_root()
+        .unwrap()
+        .join("prompts/agentdesk-runtime-guide.md");
+    std::fs::create_dir_all(guide.parent().unwrap()).unwrap();
+    std::fs::write(guide, "Thread guide.{{#if channel.cards}} Cards on.{{/if}}").unwrap();
+    let mut config = (*crate::config_live_reload::current().unwrap()).clone();
+    config.agents[0].kind = Some(crate::config::AgentKind::Secretary);
+    let mut parent = config.agents[0].channels.get("claude").unwrap().clone();
+    parent.a2ui_enabled = true;
+    config.agents[0].channels.insert("claude", parent);
+    crate::config_live_reload::install(config);
     let heads = answer_input(&fx, &intake, &started);
     intake.runtime.block_on(async {
         let app = thread_app(&fx, &intake).await;
@@ -121,6 +134,61 @@ fn external_thread_http_start_and_deliver_use_live_child_pg() {
                     .store(true, Ordering::Release);
             }
         }
+        let card_guide =
+            PromptSection::RuntimeGuide.frame(&format!("{RUNTIME_GUIDE_HEADER}\nThread guide. Cards on."));
+        let recorded = async || -> Vec<(String, Option<String>, Option<String>, bool)> {
+            sqlx::query_as(
+                "SELECT t.channel_id, t.thread_id, t.thread_title,
+                        EXISTS (SELECT 1 FROM prompt_manifest_layers l
+                                 WHERE l.manifest_id = m.id
+                                   AND l.layer_name = 'agentdesk_runtime_guide'
+                                   AND l.content_sha256 = encode(sha256(convert_to($1, 'UTF8')), 'hex'))
+                   FROM turns t JOIN prompt_manifests m USING (turn_id)
+                  WHERE t.duration_ms IS NOT NULL
+                    AND array_to_string(t.consumed_origin_ids, ' ') LIKE '%external-thread-%'",
+            )
+            .bind(&card_guide)
+            .fetch_all(&fx.pool)
+            .await
+            .unwrap()
+        };
+        let rows = tokio::time::timeout(LIMIT, async {
+            loop {
+                let rows = recorded().await;
+                if rows.len() == cases.len() {
+                    break rows;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("thread turns recorded");
+        for row in rows {
+            assert_eq!(
+                row,
+                (
+                    THREAD_PARENT.to_string(),
+                    Some(CHANNEL.to_string()),
+                    Some("busy-thread".into()),
+                    true
+                )
+            );
+        }
+        let policies: (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*) FILTER (WHERE l.layer_name = 'secretary_policy'),
+                    COUNT(*) FILTER (WHERE l.full_content LIKE '%접수를 알린%')
+               FROM turns t JOIN prompt_manifests m USING (turn_id)
+               JOIN prompt_manifest_layers l ON l.manifest_id = m.id
+              WHERE array_to_string(t.consumed_origin_ids, ' ') LIKE '%external-thread-%'",
+        )
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            policies,
+            (cases.len() as i64, 0),
+            "an API turn keeps the secretary policy without the human acknowledgement"
+        );
         assert!(intake.posts.to(THREAD_PARENT).is_empty());
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
     });

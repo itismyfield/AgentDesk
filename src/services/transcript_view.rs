@@ -304,7 +304,7 @@ async fn transcript_page(
                  FROM page p
                  JOIN turns t ON t.turn_id = p.turn_id AND (t.agent_id IS NULL OR t.agent_id = $1)
                  CROSS JOIN LATERAL unnest(t.consumed_origin_ids) AS o(origin)
-                 JOIN targets a ON a.entity_id = o.origin AND a.action = 'channel=' || t.channel_id
+                 JOIN targets a ON a.entity_id = o.origin AND a.action = 'channel=' || COALESCE(t.thread_id, t.channel_id)
                 WHERE a.parent_id <> p.turn_id
                 GROUP BY p.id HAVING COUNT(DISTINCT a.parent_id) = 1
            ), children AS (
@@ -312,7 +312,7 @@ async fn transcript_page(
                  FROM page p
                  JOIN targets a ON a.parent_id = p.turn_id
                  JOIN turns ct ON ct.consumed_origin_ids @> ARRAY[a.entity_id]::TEXT[]
-                              AND a.action = 'channel=' || ct.channel_id
+                              AND a.action = 'channel=' || COALESCE(ct.thread_id, ct.channel_id)
                 WHERE ct.turn_id <> p.turn_id
                 GROUP BY p.id
            )

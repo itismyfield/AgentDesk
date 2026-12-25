@@ -529,7 +529,7 @@ mod greeting {
                 channel,
                 "test",
                 None,
-                PromptProfiles::headless(DispatchProfile::Full),
+                PromptProfiles::foreground(DispatchProfile::Full),
                 None,
                 None,
                 None,
