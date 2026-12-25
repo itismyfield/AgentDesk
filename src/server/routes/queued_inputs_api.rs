@@ -333,16 +333,20 @@ pub async fn control_automations(
         AppError::new(status, ErrorCode::Validation, message)
     };
     let Json(body) = body.map_err(|error| invalid(error.body_text()))?;
+    if matches!(body.scope, ScopeName::All) {
+        if body.id.is_some() || body.requester_user_id.is_some() {
+            return Err(invalid(
+                "scope all takes neither id nor requester_user_id".into(),
+            ));
+        }
+        if body.caller_channel_id.is_some() || !super::is_local_operator(&mut parts, &state).await {
+            return Err(forbidden("global_stop_local_operator_only"));
+        }
+        return control_all(&state, body.action, body.reason.as_deref()).await;
+    }
     let service = Automations::new(&state)?;
     let caller = caller(&service, body.caller_channel_id.as_deref()).await?;
     let (name, scope) = match (body.scope, body.id, body.requester_user_id) {
-        (ScopeName::All, None, None) => {
-            let local = super::is_local_operator(&mut parts, &state).await;
-            if !local || caller.viewer != Viewer::Operator {
-                return Err(forbidden("global_stop_local_operator_only"));
-            }
-            return control_all(&state, body.action, body.reason.as_deref()).await;
-        }
         _ if body.action == Action::Resume || body.reason.is_some() => {
             return Err(invalid("resume and reason take scope all".into()));
         }

@@ -114,6 +114,13 @@ impl RoutineStore {
         .await
         .map_err(|e| anyhow!("claim due routines: select candidates: {e}"))?;
 
+        if sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM global_stop)")
+            .fetch_one(&mut *tx)
+            .await?
+        {
+            tx.commit().await?;
+            return Ok(Vec::new());
+        }
         let mut claimed = Vec::with_capacity(candidates.len());
         for candidate in candidates {
             claimed.push(Self::insert_scheduled_run(&mut tx, candidate).await?);

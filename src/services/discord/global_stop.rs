@@ -1,11 +1,10 @@
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-use super::{SharedData, internal_api, pg_wakeup, queue_io};
+use super::{ChannelId, SharedData, internal_api, mailbox_probe, pg_wakeup, queue_io};
 use crate::db::global_stop;
 
 const RETRY: Duration = Duration::from_secs(5);
@@ -47,6 +46,7 @@ async fn apply(
     let mark = global_stop::current(pool).await?;
     let changed = shared.restart.input_grants.set_stopped(mark.is_some());
     let Some(mark) = mark else {
+        *interrupted = None;
         if changed {
             queue_io::backstop::reconcile_all_ready_idle_queues(
                 shared,
@@ -64,6 +64,10 @@ async fn apply(
     if !recovered || !internal_api::listening().await {
         return Ok(false);
     }
+    let running = mailbox_probe::settled_turn_channels(shared).await;
+    if !running.complete() {
+        return Ok(false);
+    }
     let hosted = sqlx::query_scalar::<_, String>(
         "SELECT COALESCE(thread_channel_id, channel_id) FROM sessions
           WHERE provider = $1 AND identity_kind = 'discord_channel'
@@ -77,14 +81,11 @@ async fn apply(
     .bind(crate::config::session_hosts::local_node())
     .fetch_all(pool)
     .await?;
-    let mut channels = BTreeSet::new();
-    for (channel, turn) in shared.mailboxes.snapshot_all().await {
-        if turn.cancel_token.is_some() {
-            channels.insert(channel.get());
-        }
-    }
-    channels.extend(hosted.iter().filter_map(|id| id.parse::<u64>().ok()));
-    let stops = channels.into_iter().map(|channel_id| async move {
+    let mailboxes = shared.mailboxes.snapshot_all().await;
+    let mut channels = running.with_mailboxes(&mailboxes).channels;
+    channels.extend(hosted.iter().filter_map(|id| id.parse::<ChannelId>().ok()));
+    let stops = channels.into_iter().map(|channel| async move {
+        let channel_id = channel.get();
         if let Err(error) = internal_api::end_channel_turn(channel_id).await {
             tracing::warn!(channel_id, %error, "global stop left a running turn");
         }
