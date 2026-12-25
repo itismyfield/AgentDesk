@@ -482,7 +482,9 @@ where
         .filter(|turn| explicit_clear || !turn.sealed && !watched(channel, turn.execution))
     {
         let nonce = turn.execution.simple().to_string();
-        let mut retry = super::recovery::LockRetry::new();
+        let mut retry = super::recovery::LockRetry::new(
+            tokio::time::Instant::now() + std::time::Duration::from_millis(200),
+        );
         loop {
             if launch_in_flight(&nonce) || mailbox_active(channel).await? {
                 break;
@@ -504,7 +506,7 @@ where
             tx.rollback().await.map_err(|error| error.to_string())?;
             match closed? {
                 Some(Err(error)) => {
-                    if !retry.wait(&error).await {
+                    if !error.would_block() || !retry.wait().await {
                         return Err(format!("{error:?}"));
                     }
                 }

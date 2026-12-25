@@ -187,6 +187,43 @@ fn record_herdr_end(
 }
 
 #[cfg(unix)]
+pub(super) async fn settle_agy_before_clear(
+    shared: &Arc<SharedData>,
+    channel: serenity::ChannelId,
+    deadline: tokio::time::Instant,
+) -> Result<(), String> {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedRecord, load_channel_hosted_executions_pg as load,
+    };
+    use crate::services::discord::turn_stop::ChannelStop;
+    use crate::services::tui_o::writer::agy_delivery::wait_for_execution;
+    let provider = ProviderKind::Antigravity;
+    let mut turn = None;
+    if let Ok(Some(stop)) = ChannelStop::judge(shared, &provider, channel, None).await {
+        let token = stop.token();
+        turn = token.turn_nonce().and_then(|nonce| nonce.parse().ok());
+        if !stop.refused() && !token.is_completion_cleanup() {
+            stop.cancel_user().await;
+        }
+    }
+    let (Some(root), Some(pool)) = (crate::config::runtime_root(), shared.pg_pool.as_ref()) else {
+        return Err("agy clear storage unavailable".into());
+    };
+    let channel = channel.get();
+    let rows = load(pool, provider.as_str(), &shared.token_hash, &[channel]).await;
+    let execution = if let Some(HostedLookup::Found(row)) = rows.get(&channel)
+        && let HostedRecord::Known(record) = &row.record
+    {
+        record.execution_nonce.parse().ok()
+    } else {
+        None
+    };
+    wait_for_execution(root, channel, (turn, execution), deadline)
+        .await
+        .map_err(|error| format!("{error:?}"))
+}
+
+#[cfg(unix)]
 pub(super) async fn close_agy_journal(
     shared: &SharedData,
     provider: &ProviderKind,

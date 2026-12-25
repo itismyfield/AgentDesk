@@ -464,21 +464,46 @@ pub(super) struct LockRetry {
 }
 
 impl LockRetry {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(deadline: tokio::time::Instant) -> Self {
         Self {
             release: crate::services::tui_o::store::agy_delivery::journal_release(),
-            deadline: tokio::time::Instant::now() + std::time::Duration::from_millis(200),
+            deadline,
         }
     }
 
-    pub(super) async fn wait(&mut self, error: &StoreError) -> bool {
-        if !matches!(error, StoreError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock)
-            || tokio::time::Instant::now() >= self.deadline
-        {
+    pub(super) async fn wait(&mut self) -> bool {
+        if tokio::time::Instant::now() >= self.deadline {
             return false;
         }
         let _ = tokio::time::timeout_at(self.deadline, self.release.changed()).await;
         true
+    }
+}
+
+pub async fn wait_for_execution(
+    root: PathBuf,
+    channel: u64,
+    (mut turn, mut execution): (Option<Uuid>, Option<Uuid>),
+    deadline: tokio::time::Instant,
+) -> Result<(), StoreError> {
+    let mut retry = LockRetry::new(deadline);
+    loop {
+        let root = root.clone();
+        let turns = tokio::task::spawn_blocking(move || unfinished_all(&root, channel))
+            .await
+            .map_err(|error| StoreError::Rejected(error.to_string()))??;
+        execution = turns
+            .iter()
+            .find(|p| Some(p.lease.key.nonce) == turn)
+            .map(|p| p.execution)
+            .or(execution);
+        turn = None;
+        if !turns.into_iter().any(|p| Some(p.execution) == execution) {
+            return Ok(());
+        }
+        if !retry.wait().await {
+            return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
+        }
     }
 }
 
@@ -493,9 +518,10 @@ pub async fn close_for_clear(
         .into_iter()
         .filter(|turn| turn.execution == expected_exec)
     {
-        let mut retry = LockRetry::new();
+        let mut retry =
+            LockRetry::new(tokio::time::Instant::now() + std::time::Duration::from_millis(200));
         while let Err(error) = close_turn(root, gate, epoch, turn, false) {
-            if !retry.wait(&error).await {
+            if !error.would_block() || !retry.wait().await {
                 return Err(error);
             }
         }
