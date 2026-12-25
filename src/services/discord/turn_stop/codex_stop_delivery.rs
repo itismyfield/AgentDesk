@@ -201,7 +201,7 @@ pub(super) async fn stop_restarted(
     {
         Ok(Authority::Claimed(claim)) => Some(claim),
         Ok(Authority::Ordinary) => None,
-        Ok(Authority::AlreadyRequested | Authority::Settled) => {
+        Ok(Authority::AlreadyRequested | Authority::Settled(..)) => {
             return RestartedStop::Stop(HerdrStop::AlreadyRequested);
         }
         Err(detail) => {
@@ -435,10 +435,10 @@ pub(super) async fn herdr_command_stop_on_row(
     .await
     {
         Ok(Authority::Ordinary) => None,
-        Ok(Authority::Settled) if !token.cancelled.load(Ordering::Acquire) => {
+        Ok(Authority::Settled(..)) if !token.cancelled.load(Ordering::Acquire) => {
             return None;
         }
-        Ok(Authority::AlreadyRequested | Authority::Settled) => {
+        Ok(Authority::AlreadyRequested | Authority::Settled(..)) => {
             return Some(HerdrStop::AlreadyRequested);
         }
         Ok(Authority::Claimed(claim)) => Some(claim),

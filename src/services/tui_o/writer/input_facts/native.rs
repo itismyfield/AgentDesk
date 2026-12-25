@@ -501,7 +501,7 @@ mod projection {
         pub fn analyze(&self, registrations: &[Registration]) -> Result<Analysis, String> {
             self.analyze_closed(registrations, None)
         }
-        pub(crate) fn analyze_for_settlement(
+        pub fn analyze_for_settlement(
             &self,
             registrations: &[Registration],
             raw: Option<&terminal::RawWitness>,
@@ -560,7 +560,7 @@ mod projection {
             }
             Ok(analysis)
         }
-        pub(crate) fn receipts(&self, registrations: &[Registration]) -> Vec<MembershipReceipt> {
+        pub fn receipts(&self, registrations: &[Registration]) -> Vec<MembershipReceipt> {
             if self.binding.provider == ShadowProvider::Codex {
                 return self.rollout.receipts(&self.binding, registrations);
             }

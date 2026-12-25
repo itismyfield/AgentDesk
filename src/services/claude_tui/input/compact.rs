@@ -36,11 +36,11 @@ pub fn submit(
     let still_ready = || current() && at_rest(observe()) && ready() && Instant::now() < deadline;
     loop {
         if !current() {
-            return replaced();
+            return replaced("current");
         }
         let seen = observe();
         if seen == HostStatusObservation::Exited {
-            return replaced();
+            return replaced("exited");
         }
         if at_rest(seen)
             && ready()
@@ -55,14 +55,15 @@ pub fn submit(
             return if current() {
                 Outcome::TimedOut
             } else {
-                replaced()
+                replaced("current")
             };
         }
         std::thread::sleep(poll);
     }
 }
 
-fn replaced() -> Outcome {
+fn replaced(branch: &str) -> Outcome {
+    tracing::warn!(branch, "compact execution unconfirmed");
     Outcome::Refused("채널의 현재 실행을 확인하지 못했습니다".into())
 }
 
@@ -75,7 +76,7 @@ fn outcome(run: InputRun) -> Outcome {
     match run {
         InputRun::Applied => Outcome::Sent,
         InputRun::Cancelled { .. } => Outcome::Cancelled,
-        InputRun::Refused(InputRefusal::IdentityMismatch) => replaced(),
+        InputRun::Refused(InputRefusal::IdentityMismatch) => replaced("identity_mismatch"),
         InputRun::Refused(reason) => refused(reason),
         InputRun::Indeterminate { cause, .. } => Outcome::Indeterminate(format!("{cause:?}")),
     }
