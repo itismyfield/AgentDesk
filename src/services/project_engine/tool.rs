@@ -246,15 +246,14 @@ fn command(config: &Config, workspace: &str, run: &Run, log: File) -> Result<Com
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
         .envs(std::env::var_os("HOME").map(|home| ("HOME", home)))
+        .envs(
+            crate::utils::home_path::env_first_login_identity()
+                .into_iter()
+                .flatten(),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::from(log));
-    #[cfg(unix)]
-    {
-        let identity = crate::utils::home_path::env_first_login_identity()
-            .ok_or_else(|| anyhow::anyhow!("could not resolve login user"))?;
-        command.envs(identity);
-    }
     configure_child_process_group(&mut command);
     Ok(command)
 }

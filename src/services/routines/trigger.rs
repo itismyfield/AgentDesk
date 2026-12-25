@@ -118,7 +118,7 @@ fn check_output(
     if !metadata.is_file() || !executable {
         return Err("not_executable");
     }
-    capture(isolated_command(&path, &root)?, input)
+    capture(isolated_command(&path, &root), input)
 }
 
 pub(super) fn capture(
@@ -146,22 +146,21 @@ pub(super) fn capture(
     }
 }
 
-fn isolated_command(program: &Path, cwd: &Path) -> Result<Command, &'static str> {
+fn isolated_command(program: &Path, cwd: &Path) -> Command {
     let mut command = Command::new(program);
     command
         .current_dir(cwd)
         .env_clear()
-        .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin");
+        .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin")
+        .envs(
+            crate::utils::home_path::env_first_login_identity()
+                .into_iter()
+                .flatten(),
+        );
     if let Some(home) = std::env::var_os("HOME") {
         command.env("HOME", home);
     }
-    #[cfg(unix)]
-    {
-        let identity =
-            crate::utils::home_path::env_first_login_identity().ok_or("login_user_unavailable")?;
-        command.envs(identity);
-    }
-    Ok(command)
+    command
 }
 
 #[cfg(all(test, unix))]
@@ -198,7 +197,7 @@ mod tests {
                 }
             }
             let shell = std::path::Path::new("/bin/sh");
-            let mut command = isolated_command(shell, cwd.path()).unwrap();
+            let mut command = isolated_command(shell, cwd.path());
             assert!(command.args(["-c", check]).status().unwrap().success());
         }
     }
