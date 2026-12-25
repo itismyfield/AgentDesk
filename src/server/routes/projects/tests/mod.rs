@@ -582,21 +582,24 @@ async fn unconsumed_reservations_over_the_project_cap_hold_no_extra_lane_pg() {
 #[tokio::test]
 async fn a_capped_thread_reservation_leaves_its_slot_to_the_next_project_pg() {
     let (world, config) = overbooked_after_pause(world::thread()).await;
-    world.shaped("talk", world::thread(), observes).await;
-    world.add("talk", "t1", "초안").await;
+    world.shaped("probe", world::thread(), observes).await;
+    world.add("probe", "p1", "초안").await;
     let mut roomy = config.clone();
     roomy.projects.max_agent_runs = 2;
     let quiet = tick_engine(&world, None);
     quiet.tick(&roomy).await.unwrap();
     assert_eq!(
-        item_runs(&world, "talk", "t1").await[0]["state"],
+        item_runs(&world, "probe", "p1").await[0]["state"],
         "reserved"
     );
     let live = tick_engine(&world, Some(world.bots()));
     live.tick(&config).await.unwrap();
     let second = item_runs(&world, "code", "second").await;
     assert_eq!(second[0]["state"], "reserved");
-    assert_eq!(item_runs(&world, "talk", "t1").await[0]["state"], "started");
+    assert_eq!(
+        item_runs(&world, "probe", "p1").await[0]["state"],
+        "started"
+    );
     world.site.close().await;
 }
 
