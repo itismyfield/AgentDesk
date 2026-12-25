@@ -35,6 +35,7 @@ export interface AgentDef {
   prompt: string;
   custom?: boolean;
   kind?: AgentKind;
+  secretaryAnswers?: (string | null)[] | null;
 }
 
 export interface ChannelAssignment {
@@ -187,6 +188,7 @@ export function agentToServerDraft(agent: AgentDef): Wire.OnboardingDraftAgent {
     prompt: agent.prompt,
     custom: Boolean(agent.custom),
     ...(agent.kind ? { kind: agent.kind } : {}),
+    ...(agent.secretaryAnswers ? { secretary_answers: agent.secretaryAnswers } : {}),
   };
 }
 
@@ -221,6 +223,7 @@ export function serverDraftToLocalDraft(serverDraft: ServerOnboardingDraft | nul
         prompt: agent.prompt ?? "",
         custom: agent.custom ?? false,
         ...(agent.kind ? { kind: agent.kind } : {}),
+        ...(agent.secretary_answers ? { secretaryAnswers: agent.secretary_answers } : {}),
       })) ?? [],
     customName: serverDraft.custom_name ?? "",
     customDesc: serverDraft.custom_desc ?? "",

@@ -142,6 +142,7 @@ describe("onboarding form semantics", () => {
         customName=""
         customNameEn=""
         expandedAgent="reviewer"
+        chooseAgentKind={asyncNoop}
         generateAiPrompt={asyncNoop}
         generatingPrompt={false}
         goToStep={noop}

@@ -14,7 +14,7 @@ use crate::services::session_host::surface_policy::{Relation, VerifiedSurface, r
 pub use crate::services::session_host::surface_policy::{
     known_thread_parent, remember_thread_parent,
 };
-use crate::utils::format::expand_tilde_string as expand_tilde;
+use crate::utils::format::{expand_tilde_path, expand_tilde_string as expand_tilde};
 
 pub fn default_prompt_path(role_id: &str) -> Option<String> {
     let root = crate::config::runtime_root()?;
@@ -279,6 +279,7 @@ pub(crate) fn org_role_binding(
     channel_id: ChannelId,
     channel_name: Option<&str>,
 ) -> Option<RoleProjection> {
+    let root = crate::config::runtime_root()?;
     let schema = super::load_org_document()?;
     let (ch_binding, agent_def) = resolve_channel_binding(&schema, channel_id, channel_name)?;
 
@@ -299,14 +300,12 @@ pub(crate) fn org_role_binding(
     // Explicit prompt_file > auto-derived from prompts_root > empty
     let prompt_file = agent_def
         .prompt_file
-        .as_deref()
-        .map(expand_tilde)
+        .clone()
         .or_else(|| {
-            schema.prompts_root.as_deref().map(|root| {
-                let base = expand_tilde(root);
-                format!("{}/agents/{}/IDENTITY.md", base, ch_binding.agent)
-            })
+            let base = schema.prompts_root.as_deref()?;
+            Some(format!("{base}/agents/{}/IDENTITY.md", ch_binding.agent))
         })
+        .map(|file| root.join(expand_tilde_path(&file)).display().to_string())
         .unwrap_or_default();
 
     let auth_profile = configured_auth_profile(
