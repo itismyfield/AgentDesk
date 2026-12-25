@@ -340,36 +340,6 @@ async fn original_bot_and_human_rights_survive_the_real_queue_entry() {
     }
 }
 
-#[tokio::test]
-async fn antigravity_intake_does_not_use_an_installed_owner() {
-    let _root = TestRuntimeRootGuard::new();
-    seed_generation();
-    let mut shared = make_shared_data_for_tests();
-    std::sync::Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
-    let mut req = request(727_461, 727_461_001);
-    let (handle, _) = adopt(&shared, req.channel_id.get()).await;
-    let before = snapshot(&handle).await;
-    let provider = &shared.provider;
-    assert_eq!(
-        crate::services::discord::queue_io::input_owner::ingress::adopt(
-            &shared,
-            provider,
-            req.channel_id,
-        )
-        .await,
-        Ok(false)
-    );
-    for kind in [TurnKind::BackgroundTrigger, TurnKind::Foreground] {
-        req.turn_kind = kind;
-        assert!(
-            intake(&shared, provider, &req, vec![], IntakeSource::Live)
-                .await
-                .is_none()
-        );
-    }
-    assert_eq!(snapshot(&handle).await, before);
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
     use crate::services::discord::health::{

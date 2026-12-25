@@ -372,7 +372,7 @@ fn boot_readopts_only_v2_queue_files_that_still_hold_an_input() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn antigravity_boot_keeps_native_settlement_and_queue_file_without_input_owners() {
+async fn antigravity_boot_keeps_native_settlement_and_the_waiting_input() {
     use crate::services::discord::shared_state::ChannelOwners;
     use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
 
@@ -395,28 +395,8 @@ async fn antigravity_boot_keeps_native_settlement_and_queue_file_without_input_o
     assert!(shared.restart.native_channel_owners.set(owners).is_ok());
     let (scratch, path) = owner_file(&shared, kept.get()).await;
     attempted(&scratch, Some(queued(kept.get(), 1)), None).await;
-    let before = std::fs::read(&path).unwrap();
-    register_candidates(&shared, &provider, Default::default());
-    let owner_work = shared.remaining_restart_work(RestartWork::Owner);
     let http = Arc::new(serenity::Http::new("Bot test-token"));
     restore_queued_work(&http, &shared, &provider).await;
-    for channel in [native, kept] {
-        assert_eq!(
-            shared
-                .mailbox(channel)
-                .v2_request(|slot| Ok(slot.is_some()))
-                .await,
-            Ok(false)
-        );
-    }
-    assert!(owner_work.is_empty());
-    let (_, adopted) = crate::services::discord::queue_io::waiting_inputs::adopt_waiting_queue(
-        &shared, &provider, kept,
-    )
-    .await
-    .unwrap();
-    assert!(!adopted);
-    assert_eq!(std::fs::read(&path).unwrap(), before);
     let cleared = shared
         .mailbox(kept)
         .clear_or_refused(shared.queue_persistence_context(&provider))

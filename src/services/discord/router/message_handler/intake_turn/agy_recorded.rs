@@ -654,6 +654,11 @@ mod tests {
             .0
     }
 
+    fn http_origin(id: u64) -> &'static str {
+        let origins = ["acp-http-steer", "acp-with-source", "acp-source-only"];
+        origins.into_iter().find(|o| http_id(o) == id).unwrap()
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn busy_http_start_with_source_steers_once_past_two_queued_inputs_pg() {
         for origin in ["acp-with-source", "acp-source-only"] {
@@ -665,6 +670,64 @@ mod tests {
             ))
             .await;
         }
+    }
+
+    async fn input_result(
+        pool: &sqlx::PgPool,
+        channel: ChannelId,
+        origin: &str,
+    ) -> Option<crate::services::agents::input_result::InputResult> {
+        use crate::services::agents::input_result::{OriginChannel, lookup};
+        let channels = [OriginChannel {
+            provider: "antigravity".into(),
+            channel_id: channel.get(),
+        }];
+        lookup(pool, "", origin, &channels).await.unwrap()
+    }
+
+    async fn assert_running(shared: &Arc<SharedData>, channel: ChannelId, origin: &str) {
+        use crate::services::agents::input_result::InputResult;
+        let found = input_result(shared.pg_pool.as_ref().unwrap(), channel, origin).await;
+        assert!(
+            matches!(found, Some(InputResult::Running { .. })),
+            "{origin}: {found:?}"
+        );
+    }
+
+    async fn bind_person(
+        shared: &Arc<SharedData>,
+        request: &crate::services::discord::health::turn_deliver::HumanInputRequest,
+        (id, logical): (u64, u64),
+    ) {
+        use crate::db::imsg_reply::{
+            AdmissionIdentity, bind_episode, reserve_admission_for_source,
+        };
+        use crate::services::imsg_reply::{AdmissionInput, agy_input::request_hash, episode};
+        let pool = shared.pg_pool.as_ref().unwrap();
+        let channel = request.channel_id.get();
+        let input = AdmissionInput {
+            origin_id: "steering-fixture",
+            agent_id: "fixture",
+            provider: "antigravity",
+            channel_id: channel,
+            author_id: request.author_id,
+            source: "imessage",
+            text: &request.text,
+        };
+        let hash = request_hash(&input, logical);
+        let identity = AdmissionIdentity {
+            origin_id: input.origin_id,
+            agent_id: input.agent_id,
+            channel_id: &channel.to_string(),
+            person_id: request.author_id as i64,
+            request_hash: &hash,
+        };
+        let reserved = reserve_admission_for_source(pool, &identity, "external").await;
+        assert!(reserved.unwrap());
+        let episode = episode::turn(&request.provider, channel, id);
+        bind_episode(pool, input.origin_id, &episode, None)
+            .await
+            .unwrap();
     }
 
     fn assert_steering_input(input: &str, name: &str, author: u64, body: &str) {
@@ -743,12 +806,16 @@ mod tests {
     async fn steer_person(
         shared: &Arc<SharedData>,
         request: &crate::services::discord::health::turn_deliver::HumanInputRequest,
-        id: u64,
+        (id, logical): (u64, u64),
     ) {
         use crate::services::discord::queue_io::input_owner::{
             admission::{Admission, admit_with_context},
             start::{HeadlessProvenance, original},
         };
+        crate::services::imsg_reply::agy_input::install_writer_lookup(
+            crate::services::discord::runtime_bootstrap::agy_imessage_writer,
+        );
+        bind_person(shared, request, (id, logical)).await;
         let channel = request.channel_id;
         let mailbox = shared.mailbox(channel);
         let turn = crate::db::turns::discord_turn_id(channel.get(), id);
@@ -768,10 +835,11 @@ mod tests {
                 .unwrap();
             assert_eq!(input.message_id, id);
             let admitted = admit_with_context(&mailbox, &input, ticket, context).await;
-            assert!(matches!(admitted, Admission::Accepted(_)));
+            assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
             (shared.router_ports.owner_wake)(shared, channel);
             joined(shared, channel, id).await;
         }
+        assert_running(shared, channel, "steering-fixture").await;
     }
 
     async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
@@ -865,6 +933,7 @@ mod tests {
             assert_eq!(answer["turn_id"], format!("discord:{channel}:{id}"));
         }
         joined(shared, channel, id).await;
+        assert_running(shared, channel, http_origin(id)).await;
         let inputs: Vec<String> =
             sqlx::query_scalar("SELECT original FROM agy_acp_steering WHERE channel_id=$1")
                 .bind(channel.to_string())
@@ -1331,7 +1400,7 @@ mod tests {
                 Box::pin(assert_bot_recovery(&message, false)).await;
                 steered_bot = Some(message);
             }
-            Box::pin(steer_person(&shared, &steering_person, person_message)).await;
+            Box::pin(steer_person(&shared, &steering_person, (person_message, logical))).await;
             let inputs: Vec<(String, String)> = sqlx::query_as(
                 "SELECT message_id, original FROM agy_acp_steering WHERE channel_id=$1",
             )
@@ -1599,6 +1668,19 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(receipt.turn_id, turn_id);
+        }
+        if let Some(id) = bot {
+            use crate::services::agents::input_result::InputResult;
+            let http = id >= crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+            let origins = http.then(|| http_origin(id)).into_iter();
+            for origin in origins.chain(["steering-fixture"]) {
+                let found = input_result(&pool, ChannelId::new(logical), origin).await;
+                assert!(
+                    matches!(&found, Some(InputResult::Terminal(receipt))
+                        if receipt.turn_id == turn_id && receipt.terminal_outcome == "completed"),
+                    "{origin}: {found:?}"
+                );
+            }
         }
         let delivered = sink.0.lock().unwrap().clone();
         if answered {
@@ -2231,14 +2313,30 @@ mod tests {
 
     async fn check_owned_waiting_inputs() {
         use super::super::OwnerTurn;
+        use crate::db::turns::TerminalOutcome;
         use crate::services::discord::{
-            increment_global_active, mailbox_try_start_turn, make_shared_data_for_tests,
-            queue_io::input_owner::ingress::{ADOPTS, adopt, original},
+            increment_global_active, make_shared_data_for_tests,
+            queue_io::{
+                input_owner::{
+                    admission::{Admission, admit_with_context},
+                    ingress::{ADOPTS, adopt, original},
+                    start::{self, HeadlessProvenance},
+                },
+                mailbox_try_start_turn_behind_queue as start_front,
+            },
+            runtime_store::{
+                allocate_and_publish_process_generation_for_tests as boot, process_generation,
+            },
         };
+        use crate::services::tui_o::writer::agy_delivery::SettledInput;
+        use crate::services::turn_orchestrator::{DecisionHeld, Waiting, waiting_origin};
         let _root = crate::config::TestRuntimeRootGuard::new();
+        let _process = boot(true);
         let mut shared = make_shared_data_for_tests();
         let provider = ProviderKind::Antigravity;
-        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+        let data = Arc::get_mut(&mut shared).unwrap();
+        data.provider = provider.clone();
+        data.restart.current_generation = process_generation();
         let channel = ChannelId::new(9_307_051);
         let waiting = [
             MessageId::new(100_000_009_307_061),
@@ -2249,17 +2347,17 @@ mod tests {
         let mailbox = shared.mailbox(channel);
         for message in waiting {
             let input = waiting_input(&shared, message, format!("waiting {message}"));
-            original(&provider, channel, None, &input)
-                .unwrap()
-                .admit(&mailbox)
-                .await;
+            let kept = original(&provider, channel, None, &input).unwrap();
+            let admitted = kept.admit(&mailbox).await;
+            assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
         }
         let attempt = async |expected: MessageId, error: SetupError| {
             let (owner, _result) = OwnerTurn::claimed_for_test(&shared, channel).await;
             assert_eq!(owner.front().1.message_id, expected.get());
             let cancel = Arc::new(CancelToken::new());
             let user = serenity::UserId::new(7);
-            assert!(mailbox_try_start_turn(&shared, channel, cancel.clone(), user, expected).await);
+            let front = Some(owner.front().clone());
+            assert!(start_front(&shared, channel, cancel.clone(), user, expected, front).await);
             increment_global_active(&shared, "agy owned input");
             let mut state = ExecutionContext::new(
                 provider.clone(),
@@ -2310,6 +2408,33 @@ mod tests {
             })
             .await;
         assert_eq!(kept, Ok((0, 1)));
+        let handed = waiting[1].get();
+        let held = mailbox
+            .v2_request(move |slot| Ok(slot.as_ref().unwrap().decision_held(handed, "")))
+            .await;
+        assert_eq!(held, Ok(DecisionHeld::Delivered));
+
+        let turn = crate::db::turns::discord_turn_id(channel.get(), 100_000_009_307_063);
+        let mut context = HeadlessProvenance {
+            owner: (7, "system"),
+            source: None,
+            metadata: Some(serde_json::json!({"human_input":{"origin_id":"acp-cleared"}})),
+            channel_hint: None,
+            dm: None,
+        }
+        .json(&turn);
+        let at = (turn.as_str(), channel.get(), "cleared input");
+        let (input, ticket) = start::original(&mailbox, at, &mut context).await.unwrap();
+        let admitted = admit_with_context(&mailbox, &input, ticket, context).await;
+        assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
+        let cleared = SetupError::AlreadySettled(SettledInput::Cleared);
+        attempt(MessageId::new(input.message_id), cleared).await;
+        let found = waiting_origin(provider.as_str(), channel.get(), "acp-cleared");
+        assert!(
+            matches!(&found, Ok(Some(Waiting::Owed(owed)))
+                if owed.outcome == TerminalOutcome::Cancelled),
+            "{found:?}"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2318,7 +2443,10 @@ mod tests {
             idle_queue_take_next_soft_if_ready, increment_global_active,
             mailbox_enqueue_intervention, mailbox_finish, mailbox_try_start_turn,
             make_shared_data_for_tests,
-            queue_io::input_owner::ingress::{ADOPTS, adopt},
+            queue_io::input_owner::{
+                admission::Admission,
+                ingress::{ADOPTS, adopt},
+            },
         };
         let _root = crate::config::TestRuntimeRootGuard::new();
         let provider = ProviderKind::Antigravity;
@@ -2326,7 +2454,9 @@ mod tests {
         let messages = [1, 2, 3].map(|n| MessageId::new(100_000_009_307_080 + n));
         let process = || {
             let mut shared = make_shared_data_for_tests();
-            Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+            let data = Arc::get_mut(&mut shared).unwrap();
+            data.provider = provider.clone();
+            data.restart.current_generation = 1;
             shared
         };
         let input = |shared: &SharedData, message: MessageId| {
@@ -2367,7 +2497,8 @@ mod tests {
             use crate::services::discord::queue_io::input_owner::ingress::original;
             let input = input(shared, message);
             let kept = original(&provider, channel, None, &input).unwrap();
-            kept.admit(&shared.mailbox(channel)).await;
+            let admitted = kept.admit(&shared.mailbox(channel)).await;
+            assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
         };
         admit(&shared, messages[2]).await;
         let queued = async |shared: &SharedData| {
