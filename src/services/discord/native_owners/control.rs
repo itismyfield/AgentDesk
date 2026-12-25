@@ -1,13 +1,14 @@
 use std::sync::Arc;
 
 use super::{ChannelOwner, ChannelOwners};
-use crate::db::dispatched_sessions::hosted_execution::{HERDR_HOST, HostedExecution};
+use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, ControlFence, NativeControlKind, NativeControlPermit,
     NativeControlResult,
 };
 use adk_runtime::services::provider::CancelToken;
+use serde_json::json;
 
 pub(in crate::services::discord) enum Authority {
     Ordinary,
@@ -141,12 +142,8 @@ pub(in crate::services::discord) async fn begin<C>(
                     execution,
                     turn_nonce,
                 } => {
-                    let target = &attribution.key.attempt.target;
                     episode.turn_nonce == turn_nonce
-                        && target.host == HERDR_HOST
-                        && target.owner == execution.owner.logical_key
-                        && target.root == execution.owner.runtime_root
-                        && target.execution_nonce == execution.execution_nonce
+                        && execution.holds_target(&json!(attribution.key.attempt.target))
                         && candidate.phase.may_have_sent()
                         && candidate.phase.unresolved()
                 }

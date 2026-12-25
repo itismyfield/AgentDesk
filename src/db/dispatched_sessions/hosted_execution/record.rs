@@ -174,6 +174,15 @@ impl HostedExecution {
         bound == *current
     }
 
+    pub fn holds_target(&self, target: &Value) -> bool {
+        self.location.as_ref().is_some_and(|at| {
+            target["host"] == at.host
+                && target["owner"] == self.owner.logical_key
+                && target["root"] == at.socket_addr
+                && target["execution_nonce"] == self.execution_nonce
+        })
+    }
+
     pub fn pending(owner: HostedOwner, execution_nonce: String, source_ref: SourceRef) -> Self {
         Self {
             ownership: HostedOwnership::Managed,

@@ -99,7 +99,7 @@ pub(super) fn probe_provider(
         .filter_map(|(channel, observation)| Some((*channel, observation.as_ref().ok()?.clone())))
         .collect();
     let running = stored.with_mailboxes(&mailbox_snapshots);
-    let runtime_state_complete = running.complete
+    let runtime_state_complete = running.complete()
         && !observations
             .values()
             .any(|observation| matches!(observation, Err(MailboxObservationFailure::Unreachable)));

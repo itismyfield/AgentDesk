@@ -153,10 +153,10 @@ pub(super) async fn stop_restarted(
     else {
         return RestartedStop::Refused;
     };
-    let session = found.session_id();
-    let HostedRecord::Known(record) = found.record else {
+    let HostedRecord::Known(record) = &found.record else {
         return RestartedStop::Refused;
     };
+    let record = record.clone();
     if record.state != HostedState::Bound
         || record.execution_nonce != nonce
         || record.owner.discord_token_hash != shared.token_hash
@@ -167,14 +167,7 @@ pub(super) async fn stop_restarted(
     {
         return RestartedStop::Refused;
     }
-    let turn_nonce = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT active_turn_nonce FROM sessions WHERE id = $1 AND hosted_execution = $2",
-    )
-    .bind(session)
-    .bind(sqlx::types::Json(record.as_ref()))
-    .fetch_one(pool)
-    .await;
-    let Ok(Some(turn_nonce)) = turn_nonce else {
+    let Ok(Some(turn_nonce)) = found.turn_nonce(pool).await else {
         return RestartedStop::Refused;
     };
     if let Some(expected) = expected

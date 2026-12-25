@@ -9,29 +9,47 @@ use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 
 pub struct RunningTurns {
     pub channels: HashSet<ChannelId>,
-    pub complete: bool,
+    unread: HashSet<ChannelId>,
+    scanned: bool,
 }
 
 impl RunningTurns {
-    fn read(complete: bool) -> Self {
+    fn read(scanned: bool) -> Self {
         Self {
             channels: HashSet::new(),
-            complete,
+            unread: HashSet::new(),
+            scanned,
         }
+    }
+
+    pub fn complete(&self) -> bool {
+        self.scanned && self.unread.is_empty()
+    }
+
+    pub fn holds(&self, channel: ChannelId) -> Option<bool> {
+        if self.channels.contains(&channel) {
+            return Some(true);
+        }
+        (self.scanned && !self.unread.contains(&channel)).then_some(false)
     }
 
     #[cfg(unix)]
     fn stored(owners: &super::native_owners::ChannelOwners<SharedData>) -> Self {
         let mut turns = Self::read(true);
-        for channel in owners.delivery_channels() {
-            match owners.has_active_turn(channel) {
-                Ok(true) => turns
-                    .channels
-                    .extend(std::num::NonZeroU64::new(channel).map(ChannelId::from)),
+        let channels = owners.delivery_channels().into_iter();
+        for channel in channels.filter_map(std::num::NonZeroU64::new) {
+            match owners.has_active_turn(channel.get()) {
+                Ok(true) => {
+                    turns.channels.insert(channel.into());
+                }
                 Ok(false) => {}
                 Err(error) => {
-                    tracing::warn!(channel_id = channel, ?error, "stored settlement unreadable");
-                    turns.complete = false;
+                    tracing::warn!(
+                        channel_id = channel.get(),
+                        ?error,
+                        "stored settlement unreadable"
+                    );
+                    turns.unread.insert(channel.into());
                 }
             }
         }

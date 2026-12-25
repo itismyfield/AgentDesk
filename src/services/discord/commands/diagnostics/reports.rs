@@ -74,7 +74,7 @@ pub(in crate::services::discord) async fn build_health_report(
     let running = settled_turn_channels(shared)
         .await
         .with_mailboxes(&mailbox_snapshots);
-    let active_request_count = match running.complete {
+    let active_request_count = match running.complete() {
         true => running.channels.len().to_string(),
         false => "unknown".to_string(),
     };
@@ -98,7 +98,7 @@ pub(in crate::services::discord) async fn build_health_report(
             data.sessions.len(),
         )
     };
-    let active_request = observed_channel_turn(shared, channel_id).await;
+    let active_request = running.holds(channel_id);
     let queued_count = channel_snapshot.queue_depth();
 
     let runtime_root = crate::config::runtime_root();
