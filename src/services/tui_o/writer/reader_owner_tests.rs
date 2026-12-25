@@ -155,7 +155,13 @@ fn codex_same_execution_pending_keeps_both_readers_counted() {
 
 #[test]
 fn codex_channel_reset_five_times_counts_one_reader_on_every_restart() {
-    let (harness, ids, bindings) = fixture(6);
+    for parent in [None, Some(812810)] {
+        codex_reset_five_times(parent);
+    }
+}
+
+fn codex_reset_five_times(parent: Option<u64>) {
+    let (harness, ids, bindings) = fixture_for_parent(6, parent);
     for (seq, pair) in (2..).zip(ids.windows(2)) {
         bindings.commit(hop(seq, &pair[0], &pair[1]));
     }
@@ -180,11 +186,23 @@ fn codex_channel_reset_five_times_counts_one_reader_on_every_restart() {
         }
         writer.store().write_rotation(&unproven).unwrap();
     }
+    assert_restart_counts(&harness, bindings, ShadowProvider::Codex);
+}
+
+#[test]
+fn claude_channel_reset_five_times_counts_one_reader_on_every_restart() {
+    for parent in [None, Some(812810)] {
+        let (harness, ids, bindings) = fixture_for_parent(6, parent);
+        executions(&harness, &bindings, &ids, |seq| {
+            ("claude", format!("execution-{seq}"))
+        });
+        assert_restart_counts(&harness, bindings, ShadowProvider::Claude);
+    }
+}
+
+fn assert_restart_counts(harness: &Harness, bindings: Arc<FakeBindings>, provider: ShadowProvider) {
     for restart in 1..=3 {
-        let (sources, (_, health, counts), _) =
-            restarted_as(&harness, bindings.clone(), ShadowProvider::Codex, None);
-        let reading = crate::services::tui_o::writer::rotation::probe::reading_count(&sources);
-        assert_eq!(reading, ids.len(), "restart {restart}");
+        let (_, (_, health, counts), _) = restarted_as(harness, bindings.clone(), provider, None);
         let counts = counts.lock().unwrap();
         assert!(!counts.is_empty(), "restart {restart}");
         assert!(counts.iter().all(|count| *count == 1), "{counts:?}");

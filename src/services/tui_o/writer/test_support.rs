@@ -409,12 +409,20 @@ impl Harness {
     }
 
     pub fn initialize(self, sources: impl FnOnce(&std::path::Path) -> Vec<InitSource>) -> Self {
+        self.initialize_for_parent(None, sources)
+    }
+
+    pub(super) fn initialize_for_parent(
+        self,
+        policy_parent: Option<u64>,
+        sources: impl FnOnce(&std::path::Path) -> Vec<InitSource>,
+    ) -> Self {
         let sources = sources(self._runtime.path());
         let init = |channel| {
             let (initial_anchor, build_digest, at) = (100, "b".to_string(), Utc::now());
             Ok(Initialized {
                 initial_binding_seq: None,
-                policy_parent: None,
+                policy_parent,
                 channel,
                 sources: sources.clone(),
                 initial_anchor,

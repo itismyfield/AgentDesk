@@ -195,7 +195,6 @@ fn a_first_turn_binds_its_late_rollout_without_another_hook() {
     assert_eq!(events().len(), 1, "an unwritten rollout stays pending");
 
     std::fs::rename(&unwritten, &fixture.source.path).unwrap();
-    fixture.restore_registry();
     resolve_pending_codex_sources();
     resolve_pending_codex_sources();
     let bound = events();
@@ -209,6 +208,29 @@ fn a_first_turn_binds_its_late_rollout_without_another_hook() {
         fixture.binding().output_path,
         fixture.source.path.display().to_string()
     );
+}
+
+#[test]
+fn replaced_execution_cannot_publish_a_late_rollout() {
+    let fixture = Fixture::new(false, false);
+    let unwritten = fixture.source.path.with_extension("unwritten");
+    std::fs::rename(&fixture.source.path, &unwritten).unwrap();
+    assert_eq!(
+        fixture.hook(&fixture.source),
+        IngressOutcome::Durable(DurableKind::Pending)
+    );
+    let pending = binding_events::binding_events_since(812812, 0).unwrap();
+    let logical = &fixture.context.tmux_session;
+    install_herdr_execution(logical, "later-nonce");
+    std::fs::rename(unwritten, &fixture.source.path).unwrap();
+    resolve_pending_codex_sources();
+    release_herdr_execution(logical, "later-nonce");
+    assert_eq!(
+        binding_events::binding_events_since(812812, 0).unwrap(),
+        pending
+    );
+    assert!(fixture.marker().is_none());
+    assert!(fixture.binding().output_path.is_empty());
 }
 
 /// Another test thread holding STATE or REVISIONS is not marker IO under this thread's binding
