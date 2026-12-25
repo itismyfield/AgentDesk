@@ -305,7 +305,7 @@ fn agy_compact_without_a_conversation_keeps_waiting_files_and_the_clear_mark_pg(
             .restart
             .reconcile_done
             .store(true, std::sync::atomic::Ordering::Release);
-        let waiting = vec!["waiting-file".to_owned()];
+        let waiting = vec!["waiting-file".into()];
         {
             let mut core = host.shared.core.lock().await;
             let session = core.sessions.get_mut(&channel).unwrap();
