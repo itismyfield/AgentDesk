@@ -219,7 +219,7 @@ pub(crate) fn rename_write_through(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub(crate) fn publish_keyless_history(path: &Path, data: &str) -> Result<FlushStatus, String> {
+pub(crate) fn publish_write_through(path: &Path, data: &str) -> Result<FlushStatus, String> {
     write_and_rename(
         path,
         |file| file.write_all(data.as_bytes()),

@@ -23,7 +23,6 @@ pub enum Veto {
     TranscriptUnavailable,
     LoadFailed,
     LedgerFull,
-    AmbiguousIdenticalPending,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,9 +53,6 @@ pub struct Request<'a> {
 pub trait Ledger {
     fn register(&self) -> bool;
     fn withdraw(&self);
-    fn message_id(&self) -> Option<u64> {
-        None
-    }
     fn admitted(&self) {}
 }
 
@@ -128,23 +124,16 @@ pub(crate) fn inject_locked_with<P: PartialEq>(
         drop_buffer();
         return not_sent(Veto::LedgerFull);
     }
-    if let Err(error) = crate::services::tui_input::human_frame::history::append::register(
-        (request.session, request.nonce, request.author),
+    if let Err(error) = crate::services::tui_input::human_frame::history::register(
+        ("codex", request.session, request.nonce, request.author),
         request.rollout,
         offset,
         text,
-        request.target_turn,
-        ledger.message_id(),
-        false,
     ) {
         tracing::warn!(%error, "busy frame ledger registration failed");
         ledger.withdraw();
         drop_buffer();
-        return not_sent(if error == "identical frame still unconfirmed" {
-            Veto::AmbiguousIdenticalPending
-        } else {
-            Veto::LedgerFull
-        });
+        return not_sent(Veto::LedgerFull);
     }
     let final_veto = turn(request)
         .err()
@@ -166,19 +155,10 @@ pub(crate) fn inject_locked_with<P: PartialEq>(
     if let Some(veto) = final_veto {
         drop_buffer();
         ledger.withdraw();
-        crate::services::tui_input::human_frame::history::withdraw(request.nonce, request.rollout);
         return not_sent(veto);
-    }
-    use crate::services::tui_input::human_frame::history::append::{self, Admission};
-    if append::mark(request.nonce, request.rollout, Admission::EffectPossible).is_err() {
-        ledger.withdraw();
-        crate::services::tui_input::human_frame::history::withdraw(request.nonce, request.rollout);
-        drop_buffer();
-        return not_sent(Veto::LedgerFull);
     }
     if crate::services::claude_tui::owner_input::start_payload().is_err() {
         ledger.withdraw();
-        crate::services::tui_input::human_frame::history::withdraw(request.nonce, request.rollout);
         drop_buffer();
         return not_sent(Veto::LockContended);
     }
@@ -186,60 +166,14 @@ pub(crate) fn inject_locked_with<P: PartialEq>(
     match send() {
         Outcome::NotSent(veto) => {
             ledger.withdraw();
-            crate::services::tui_input::human_frame::history::withdraw(
-                request.nonce,
-                request.rollout,
-            );
             drop_buffer();
             return not_sent(veto);
         }
         Outcome::Unconfirmed(reason) => {
-            let _ = append::mark(request.nonce, request.rollout, Admission::Uncertain);
             return Err(Outcome::Unconfirmed(reason));
         }
         Outcome::Injected => {}
     }
-    if append::mark(request.nonce, request.rollout, Admission::Admitted).is_ok() {
-        ledger.admitted();
-    } else {
-        tracing::warn!(
-            nonce = request.nonce,
-            "Codex admission retained without durable confirmation"
-        );
-    }
+    ledger.admitted();
     Ok(offset)
-}
-
-pub(crate) fn observe_native_record(
-    path: &Path,
-    start: u64,
-    json: &serde_json::Value,
-) -> Option<crate::services::tui_input::human_frame::history::append::Receipt> {
-    let receipt = crate::services::tui_input::human_frame::history::append::bind_record_at(
-        path, start, json,
-    )?;
-    observe_receipt(&receipt);
-    Some(receipt)
-}
-
-pub fn observe_native_file(
-    file: &std::fs::File,
-    start: u64,
-    json: &serde_json::Value,
-) -> Option<crate::services::tui_input::human_frame::history::append::Receipt> {
-    let receipt = crate::services::tui_input::human_frame::history::append::bind_open_record(
-        file, start, json,
-    )?;
-    observe_receipt(&receipt);
-    Some(receipt)
-}
-
-fn observe_receipt(receipt: &crate::services::tui_input::human_frame::history::append::Receipt) {
-    crate::services::tui_prompt_dedupe::observe_codex_prompt_in_turn_at(
-        &receipt.session,
-        &receipt.prompt,
-        Some(&receipt.row),
-        receipt.native_turn.as_deref(),
-        chrono::Utc::now(),
-    );
 }

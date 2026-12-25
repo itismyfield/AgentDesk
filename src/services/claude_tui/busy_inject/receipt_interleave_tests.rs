@@ -72,70 +72,67 @@ fn scanner_ignores_nonprompt_evidence_and_incomplete_or_prior_records() {
         .unwrap();
     let offset = fs::metadata(path).unwrap().len();
     let session = format!("scanner-{}", uuid::Uuid::new_v4());
-    crate::services::tui_input::human_frame::history::register(
-        ("claude", &session, NONCE, "200"),
-        path,
-        offset,
-        &expected,
-    )
-    .unwrap();
-    for record in [
-        serde_json::json!({"type": "assistant", "message": {"content": expected}}),
-        serde_json::json!({"type": "user", "isMeta": true, "message": {"content": expected}}),
-        serde_json::json!({"type": "user", "isSidechain": true, "message": {"content": expected}}),
-        serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": expected}]}}),
-        serde_json::json!({"type": "queue-operation", "operation": "remove", "content": expected}),
-        serde_json::json!({"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "bash", "prompt": expected}}),
-        serde_json::json!({"type": "queue-operation", "operation": "enqueue", "content": frame("iMessage", "200", "ann", "ffff0000", "are you there?")}),
-    ] {
-        writeln!(file, "{}", real(record.clone())).unwrap();
+    let owner = ("claude", session.as_str(), NONCE, "200");
+    let in_attempt = crate::services::tui_input::human_frame::history::v2::in_attempt;
+    in_attempt(owner, path, offset, &expected, || {
+        for record in [
+            serde_json::json!({"type": "assistant", "message": {"content": expected}}),
+            serde_json::json!({"type": "user", "isMeta": true, "message": {"content": expected}}),
+            serde_json::json!({"type": "user", "isSidechain": true, "message": {"content": expected}}),
+            serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": expected}]}}),
+            serde_json::json!({"type": "queue-operation", "operation": "remove", "content": expected}),
+            serde_json::json!({"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "bash", "prompt": expected}}),
+            serde_json::json!({"type": "queue-operation", "operation": "enqueue", "content": frame("iMessage", "200", "ann", "ffff0000", "are you there?")}),
+        ] {
+            writeln!(file, "{}", real(record.clone())).unwrap();
+            assert_eq!(
+                transcript_submission(path, offset, NONCE, &expected),
+                None,
+                "this record cannot acknowledge or contaminate a prompt: {record}"
+            );
+        }
+        write!(file, "{}", enqueue_record(&expected).trim_end_matches('\n')).unwrap();
+        assert_eq!(transcript_submission(path, offset, NONCE, &expected), None);
+        writeln!(file).unwrap();
         assert_eq!(
             transcript_submission(path, offset, NONCE, &expected),
-            None,
-            "this record cannot acknowledge or contaminate a prompt: {record}"
+            Some(true)
         );
-    }
-    write!(file, "{}", enqueue_record(&expected).trim_end_matches('\n')).unwrap();
-    assert_eq!(transcript_submission(path, offset, NONCE, &expected), None);
-    writeln!(file).unwrap();
-    assert_eq!(
-        transcript_submission(path, offset, NONCE, &expected),
-        Some(true)
-    );
-    assert_eq!(
-        transcript_submission(
-            path,
-            fs::metadata(path).unwrap().len() + 1,
-            NONCE,
-            &expected
-        ),
-        None
-    );
-    let split_offset = fs::metadata(path).unwrap().len();
-    let blocks: Vec<_> = expected
-        .lines()
-        .map(|text| serde_json::json!({"type": "text", "text": text}))
-        .collect();
-    assert!(blocks.len() > 1);
-    writeln!(
-        file,
-        "{}",
-        real(serde_json::json!({"type": "user", "message": {"content": blocks}}))
-    )
-    .unwrap();
-    assert_eq!(
-        transcript_submission(path, split_offset, NONCE, &expected),
-        Some(true),
-        "a complete frame split across text blocks is an exact receipt"
-    );
-    assert_eq!(
-        transcript_submission(&directory.path().join("missing"), 0, NONCE, &expected),
-        None
-    );
-    let old = directory.path().join("old.jsonl");
-    fs::rename(path, &old).unwrap();
-    fs::copy(old, path).unwrap();
-    assert_eq!(transcript_submission(path, offset, NONCE, &expected), None);
+        assert_eq!(
+            transcript_submission(
+                path,
+                fs::metadata(path).unwrap().len() + 1,
+                NONCE,
+                &expected
+            ),
+            None
+        );
+        let split_offset = fs::metadata(path).unwrap().len();
+        let blocks: Vec<_> = expected
+            .lines()
+            .map(|text| serde_json::json!({"type": "text", "text": text}))
+            .collect();
+        assert!(blocks.len() > 1);
+        writeln!(
+            file,
+            "{}",
+            real(serde_json::json!({"type": "user", "message": {"content": blocks}}))
+        )
+        .unwrap();
+        assert_eq!(
+            transcript_submission(path, split_offset, NONCE, &expected),
+            Some(true),
+            "a complete frame split across text blocks is an exact receipt"
+        );
+        assert_eq!(
+            transcript_submission(&directory.path().join("missing"), 0, NONCE, &expected),
+            None
+        );
+        let old = directory.path().join("old.jsonl");
+        fs::rename(path, &old).unwrap();
+        fs::copy(old, path).unwrap();
+        assert_eq!(transcript_submission(path, offset, NONCE, &expected), None);
+    });
 }
 
 #[test]
@@ -148,7 +145,7 @@ fn the_current_frame_beside_an_image_is_its_own_mixed_receipt() {
     std::fs::write(&path, "").unwrap();
     let session = format!("receipt-image-{}", uuid::Uuid::new_v4());
     let text = frame("discord", "720205", "ann", "ca720281", "그림과 함께");
-    history::register(("claude", &session, "ca720281", "720205"), &path, 0, &text).unwrap();
+    let owner = ("claude", session.as_str(), "ca720281", "720205");
     let mut file = std::fs::OpenOptions::new()
         .append(true)
         .open(&path)
@@ -157,8 +154,8 @@ fn the_current_frame_beside_an_image_is_its_own_mixed_receipt() {
         {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ""}}]);
     let record = json!({"type": "user", "message": {"content": content}});
     writeln!(file, "{record}").unwrap();
-    assert_eq!(
-        transcript_submission(&path, 0, "ca720281", &text),
-        Some(false)
-    );
+    let submission = history::v2::in_attempt(owner, &path, 0, &text, || {
+        transcript_submission(&path, 0, "ca720281", &text)
+    });
+    assert_eq!(submission, Some(false));
 }

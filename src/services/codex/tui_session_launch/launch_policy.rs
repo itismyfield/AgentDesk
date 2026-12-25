@@ -64,6 +64,9 @@ pub fn codex_tui_option_args(options: &CodexLaunchOptions) -> Vec<String> {
         "-c".to_string(),
         "model_reasoning_summary=detailed".to_string(),
     ]);
+    if options.still_screen {
+        args.extend(["-c".to_string(), "tui.animations=false".to_string()]);
+    }
     append_codex_sandbox_args(&mut args, options.readonly_mode);
     if let Some(session_id) = options.resume_session_id.as_deref() {
         args.push(session_id.to_string());
@@ -209,8 +212,7 @@ pub fn prepare_codex_herdr_launch(
         .push_str(&crate::services::provider_auth_profile::overlay_shell_env_lines(auth_overlay)?);
     env_lines.push_str(&prepared.env_lines());
     env_lines.push_str(&format!(
-        "export AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE={}\nexport CODEX_HOME={}\n",
-        shell_escape(launchable.policy),
+        "export CODEX_HOME={}\n",
         shell_escape(&home.to_string_lossy())
     ));
     env_lines.push_str("printf '\\033]0;\\007'\n");

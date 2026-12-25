@@ -225,8 +225,6 @@ pub use shadow_peek::peek_tmux_runtime_binding;
 pub(crate) use shadow_peek::try_peek_transcript_paths;
 
 pub(crate) use extract::is_discord_relayed_user_prompt;
-#[cfg(test)]
-use extract::native_turn_is_open;
 pub(in crate::services) use extract::starts_with_xmlish_tag;
 pub use extract::*;
 use extract::{
@@ -236,6 +234,7 @@ use extract::{
 pub use injected_steer::retain_injected_steer;
 use injected_steer::{Claim, InjectedSteer, claim_injected_steer};
 pub use injected_steer::{register_injected_steer, withdraw_injected_steer};
+#[cfg(any(test, feature = "test-support"))]
 pub use observation::*;
 #[cfg(any(test, feature = "test-support"))]
 pub use prompt_identity::age_observed_prompt_records_for_tests;
@@ -368,17 +367,6 @@ fn with_dedupe_key<R: Default>(
         return R::default();
     };
     op(&mut live_state(), key)
-}
-fn with_scoped_dedupe_key<R: Default>(
-    provider: &str,
-    tmux: &str,
-    channel: u64,
-    op: impl FnOnce(&mut TuiPromptDedupeState, PromptKey) -> R,
-) -> R {
-    if channel == 0 {
-        return R::default();
-    }
-    with_dedupe_key(provider, tmux, op)
 }
 fn live_state() -> std::sync::MutexGuard<'static, TuiPromptDedupeState> {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());

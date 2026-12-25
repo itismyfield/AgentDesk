@@ -6,7 +6,6 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::HookSessionUpsert;
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::codex::{CodexSourceMode, SOURCE_MODE_TEST};
 use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
 use crate::services::provider_hosting::ForcedHosting;
 use crate::services::session_host;
@@ -23,14 +22,6 @@ const NATIVE_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c743";
 const PROMPT: &str = "canary clear before the first new input\n한글";
 const TEST_BOT: &str = "e51-isolated-test-bot";
 
-struct SourceMode(Option<CodexSourceMode>);
-
-impl Drop for SourceMode {
-    fn drop(&mut self) {
-        SOURCE_MODE_TEST.with(|mode| mode.set(self.0));
-    }
-}
-
 struct Isolation {
     _dedupe: std::sync::MutexGuard<'static, ()>,
     _live: crate::config_live_reload::TestLiveGuard,
@@ -41,11 +32,9 @@ pub(in crate::services::discord) struct CanaryFixture {
     pub(in crate::services::discord) old_source: p5::SourceId,
     pub(in crate::services::discord) root: tempfile::TempDir,
     _confirmation: TestConfirmation,
-    _mode: SourceMode,
     _database: TestPostgresDb,
     _hosts: crate::config::session_hosts::ForcedSessionHosts,
     _env: [crate::config::TestEnvVarGuard; 2],
-    _source_env: crate::config::TestEnvVarGuard,
     _host_env: Option<crate::config::TestEnvVarGuard>,
     _binding_env: crate::config::TestEnvVarGuard,
     _hosting: ForcedHosting,
@@ -109,12 +98,6 @@ impl CanaryFixture {
         let binding_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
             "AGENTDESK_TEST_CODEX_BINDING_ROOT",
             root.path(),
-        );
-        let process_mode = CodexSourceMode::Legacy;
-        let mode = SourceMode(SOURCE_MODE_TEST.with(|mode| mode.replace(Some(process_mode))));
-        let source_env = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-            "AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE",
-            "legacy".as_ref(),
         );
         let sessions = root.path().join("sessions");
         fs::create_dir(&sessions).unwrap();
@@ -225,11 +208,9 @@ impl CanaryFixture {
             old_source,
             root,
             _confirmation: TestConfirmation::new(CANARY_CHANNEL),
-            _mode: mode,
             _database: database,
             _hosts: hosts,
             _env: env,
-            _source_env: source_env,
             _host_env: host_env,
             _binding_env: binding_env,
             _hosting: hosting,
