@@ -23,7 +23,6 @@ use crate::services::session_host::{
 };
 
 pub const CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT: &str = "claude-tui-settings.json";
-pub const CLAUDE_TUI_DIALOG_TEMP_EXT: &str = "claude-tui-dialog.json";
 pub const CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT: &str = "claude-tui.sh";
 pub(crate) const CODEX_TUI_HOME_TEMP_EXT: &str = "codex-tui-home";
 pub const TMUX_RUNTIME_KIND_TEMP_EXT: &str = "runtime-kind";
@@ -86,7 +85,6 @@ pub fn cleanup_session_temp_files_under_source_authority(
         TMUX_RUNTIME_KIND_TEMP_EXT,
         TMUX_CHANNEL_TEMP_EXT,
         CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT,
-        CLAUDE_TUI_DIALOG_TEMP_EXT,
         CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
         CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
     ];

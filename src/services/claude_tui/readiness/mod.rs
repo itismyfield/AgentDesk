@@ -97,12 +97,13 @@ struct Dialog {
     open: bool,
 }
 impl Dialog {
-    fn path(session: &str) -> PathBuf {
-        use crate::services::tmux_common::CLAUDE_TUI_DIALOG_TEMP_EXT;
-        crate::services::session_host::session_temp_path(session, CLAUDE_TUI_DIALOG_TEMP_EXT).into()
+    fn path(session: &str) -> Option<PathBuf> {
+        let name = blake3::hash(session.as_bytes()).to_hex();
+        let root = crate::config::runtime_root()?;
+        Some(root.join(format!("runtime/claude_dialogs/{name}.json")))
     }
     fn persist(&self, session: &str) -> std::io::Result<()> {
-        let path = Self::path(session);
+        let path = Self::path(session).ok_or(std::io::ErrorKind::NotFound)?;
         if self.open {
             let text = serde_json::to_string(self)?;
             return crate::domain::atomic_write::prepare(&path, &text)
@@ -116,7 +117,7 @@ impl Dialog {
         }
     }
     fn restore(session: &str, nonce: &str) -> Option<Self> {
-        serde_json::from_slice(&std::fs::read(Self::path(session)).ok()?)
+        serde_json::from_slice(&std::fs::read(Self::path(session)?).ok()?)
             .ok()
             .filter(|dialog: &Self| dialog.open && dialog.nonce == nonce)
     }
