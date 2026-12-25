@@ -55,7 +55,8 @@ ZERO_PINNED = {"append_completed_turn", "append_completed_episode"}
 LEDGER = "src/services/discord/outbound/completed_turn_ledger.rs"
 MANUAL_CLASSIFICATION = [
     ("src/services/discord/queue_io/turn_admission.rs", "record_merged_alias", 1, 1),
-    ("src/services/discord/queue_io.rs", "settle_agy_cancellations", 1, 1),
+    ("src/services/discord/queue_io.rs", "settle_without_turn", 1, 1),
+    ("src/services/discord/router/intake_dispatch/notice.rs", "settle_without_turn", 1, 1),
     (LEDGER, "append_completed_episode", 0, 1),
     (LEDGER, "append_at", 0, 5),
     (LEDGER, "record_alias_at", 1, 4),
@@ -397,8 +398,8 @@ class DiscriminationTests(unittest.TestCase):
         write(
             root,
             "src/services/discord/queue_io.rs",
-            "fn a() { settle_agy_cancellations(); }\n"
-            "fn b() { settle_agy_cancellations(); }\n",
+            "fn a() { settle_without_turn(); }\n"
+            "fn b() { settle_without_turn(); }\n",
         )
         return root
 
@@ -406,7 +407,7 @@ class DiscriminationTests(unittest.TestCase):
         base = {symbol: {} for symbol in guard.EXPECTED_CALL_SITES}
         for symbol in ("record_merged_alias", "append_completed_turn"):
             base[symbol] = {"src/services/discord/queue_io/turn_admission.rs": 1}
-        base["settle_agy_cancellations"] = {"src/services/discord/queue_io.rs": 2}
+        base["settle_without_turn"] = {"src/services/discord/queue_io.rs": 2}
         base.update(overrides)
         return base
 
@@ -736,12 +737,12 @@ class DiscriminationTests(unittest.TestCase):
         rel = "src/services/discord/queue_io.rs"
         (root / rel).write_text(
             (root / rel).read_text(encoding="utf-8")
-            + "fn c() { settle_agy_cancellations(); }\n",
+            + "fn c() { settle_without_turn(); }\n",
             encoding="utf-8",
         )
         ok, message = self.run_guard(root)
         self.assertFalse(ok)
-        self.assertIn("settle_agy_cancellations: " + rel + " has 3x, expected 2x", message)
+        self.assertIn("settle_without_turn: " + rel + " has 3x, expected 2x", message)
 
     # --- M2: one call DELETED ------------------------------------------------
 
@@ -749,7 +750,7 @@ class DiscriminationTests(unittest.TestCase):
         root = self.fixture()
         rel = "src/services/discord/queue_io.rs"
         (root / rel).write_text(
-            "fn a() { settle_agy_cancellations(); }\nfn b() {}\n", encoding="utf-8"
+            "fn a() { settle_without_turn(); }\nfn b() {}\n", encoding="utf-8"
         )
         ok, message = self.run_guard(root)
         self.assertFalse(ok)
@@ -1056,7 +1057,7 @@ class DiscriminationTests(unittest.TestCase):
             "    record_merged_alias_at();\n"
             "    record_merged_alias_guarded_at_with_before_lock();\n"
             "    append_completed_episode_inner_probe();\n"
-            "    settle_agy_cancellations_for_generation();\n"
+            "    settle_without_turn_for_generation();\n"
             "}\n",
         )
         ok, message = self.run_guard(root)

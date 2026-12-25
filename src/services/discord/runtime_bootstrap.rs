@@ -280,6 +280,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         let _ = shared.restart.replay_restart.set(root);
     }
     let _ = shared.http.cached_bot_token.set(token.to_string());
+    super::task_supervisor::spawn_observed("global_stop", super::global_stop::follow(&shared));
     // Sole boot owner of loader-verdict row retirement: every runtime shape
     // passes here after the generation is allocated and before any mint surface.
     // Only the utility branch leaves earlier: it builds no runtime or mint surface. Its

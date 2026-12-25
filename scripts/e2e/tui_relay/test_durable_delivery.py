@@ -313,7 +313,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
     def _args(self, root: str) -> Namespace:
         return Namespace(
             base_url="http://agentdesk.test",
-            cell="claude-tui",
+            cell="antigravity-acp",
             channel_id="99",
             thread_channel_id=None,
             reset_before_each=True,
@@ -329,16 +329,26 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
             "id": "E-35",
             "agent_mode": "none",
             "coverage_class": "live",
-            "cells": ["claude-tui"],
+            "cells": ["antigravity-acp"],
             "durable_delivery_probe": True,
             "steps": [{"send_discord_prompt": "marker"}],
             "assertions": [],
         }
 
+    def test_probe_uses_supported_antigravity_acp_cell(self):
+        with tempfile.TemporaryDirectory() as root:
+            args = self._args(root)
+            cells = self._scenario()["cells"]
+        self.assertIn(args.cell, driver.SUPPORTED_CELLS)
+        self.assertIn(args.cell, cells)
+        self.assertTrue(set(cells).issubset(driver.SUPPORTED_CELLS))
+        self.assertEqual(driver.cell_provider(args.cell), "antigravity")
+        self.assertEqual(driver.cell_runtime(args.cell), "acp")
+
     def test_preexisting_active_mailbox_is_unevaluable_without_reset(self):
         scenario = {**self._scenario()}
         busy_mailbox = {
-            "provider": "claude",
+            "provider": "antigravity",
             "channel_id": "99",
             "agent_turn_status": "active",
             "queue_holds_input": False,
@@ -357,7 +367,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
         ) as read_detail, patch.object(
             driver.lease,
             "_read_lease",
-            return_value={"run_id": "claude-tui-fixture", "acquired_at": 1.0},
+            return_value={"run_id": "antigravity-acp-fixture", "acquired_at": 1.0},
         ), patch.object(driver, "reset_channel_state") as reset, patch.object(
             driver, "run_one_cell", return_value={}
         ) as run_one:

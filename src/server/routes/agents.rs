@@ -7,10 +7,12 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::agents_turn_target::rotation;
 use super::{AppState, agents_turn_target::start_metadata, respond::require_db_pool};
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::error::{AppError, AppResult};
+use crate::services::agents::input_result::metadata_origin_id;
 use crate::services::agents::query::{
     AgentQueryLookupError, agent_exists_pg, find_diag_session_pg, list_agent_skills_pg,
     load_agent_dispatched_sessions_pg, load_agent_timeline_pg,
@@ -333,7 +335,15 @@ pub async fn start_agent_turn(
             Json(json!({"ok": false, "error": "prompt is required"})),
         );
     }
-    let metadata = match start_metadata(body.metadata, body.origin_id, body.dm_user_id) {
+    let metadata =
+        start_metadata(body.metadata, body.origin_id, body.dm_user_id).and_then(|metadata| {
+            if body.new_session && metadata_origin_id(metadata.as_ref()).is_none() {
+                start_metadata(metadata, Some(rotation::new_origin()), None)
+            } else {
+                Ok(metadata)
+            }
+        });
+    let metadata = match metadata {
         Ok(metadata) => metadata,
         Err(response) => {
             super::imessage_input_notice::not_echoed(
@@ -462,7 +472,23 @@ pub async fn start_agent_turn(
         );
     };
 
-    let origin = crate::services::agents::input_result::metadata_origin_id(metadata.as_ref());
+    let origin = metadata_origin_id(metadata.as_ref());
+    let caller = principal
+        .and_then(|Extension(principal)| principal.claimed_agent_id)
+        .unwrap_or_else(|| "anonymous".into());
+    let rotation = body.new_session.then(|| rotation::Rotation {
+        node: state.cluster_instance_id.clone().unwrap_or_default(),
+        agent: id.clone(),
+        provider: provider_override.map(str::to_owned),
+        channel_id: channel_id_num,
+        actor: format!("api:{caller}"),
+        prompt: prompt.to_owned(),
+        source: body.source.clone(),
+        metadata: metadata.clone(),
+        cleared: false,
+        attempts: 0,
+        round: uuid::Uuid::new_v4(),
+    });
     let start = match target
         .prepare_http_start(registry, body.source, metadata)
         .await
@@ -486,10 +512,7 @@ pub async fn start_agent_turn(
         (StatusCode::OK, Json(response))
     };
     let _origin_guard = if let Some(origin) = origin {
-        use crate::server::single_flight::KeyedLocks;
-        static STARTS: std::sync::LazyLock<KeyedLocks> =
-            std::sync::LazyLock::new(KeyedLocks::default);
-        let guard = STARTS
+        let guard = rotation::STARTS
             .lock_for(&format!("{channel_id_num}:{origin}"))
             .lock_owned()
             .await;
@@ -512,11 +535,24 @@ pub async fn start_agent_turn(
     } else {
         None
     };
-    if body.new_session {
-        let caller = principal
-            .and_then(|Extension(principal)| principal.claimed_agent_id)
-            .unwrap_or_else(|| "anonymous".into());
-        if let Err(error) = Box::pin(start.clear(&format!("api:{caller}"))).await {
+    if let Some(rotation) = rotation {
+        match rotation.defer(pool, start.hold().await.is_some()).await {
+            Ok(true) => return success(start.turn_id(), "queued", false),
+            Ok(false) => {}
+            Err(error) => {
+                super::imessage_input_notice::not_echoed(
+                    notice.as_deref(),
+                    channel_id_num,
+                    "start",
+                    "backend_error",
+                );
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"ok":false,"error":error,"retryable":true})),
+                );
+            }
+        }
+        if let Err(error) = Box::pin(start.clear(&rotation.actor)).await {
             super::imessage_input_notice::not_echoed(
                 notice.as_deref(),
                 channel_id_num,
