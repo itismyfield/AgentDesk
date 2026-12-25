@@ -27,6 +27,7 @@ pub mod discord;
 pub mod dispatched_sessions;
 pub mod docs;
 mod domains;
+mod e2e_continuous;
 pub(crate) mod e2e_control;
 pub(super) mod etag;
 mod execution_requirements;

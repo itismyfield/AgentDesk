@@ -229,7 +229,7 @@ async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
     let channel = 81480482;
     let (f, id, owner) = effect_fixture(
         &shared,
-        &root.join("runtime/injected_frames.json"),
+        &root.join("runtime/frames.json"),
         channel,
         true,
         effect_target(&root),
@@ -762,7 +762,7 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
     let ticket = owner.lock().await.native_ticket(&id).unwrap();
     let f = Fixture {
         history: crate::services::tui_input::human_frame::history::v2::Registry::at(
-            dir.join("injected_frames.json"),
+            dir.join("frames.json"),
         ),
         ticket,
         input: serde_json::Value::Null,
@@ -1052,7 +1052,7 @@ async fn a_codex_exit_mid_turn_resumes_its_thread_for_the_next_message_pg() {
     let ticket = owner.lock().await.native_ticket(&id).unwrap();
     let f = Fixture {
         history: crate::services::tui_input::human_frame::history::v2::Registry::at(
-            root.join("runtime/injected_frames.json"),
+            root.join("runtime/frames.json"),
         ),
         ticket,
         input: serde_json::Value::Null,
@@ -1268,7 +1268,7 @@ async fn check_writer_rejection(fault: PollFault) {
     let channel = 81480640;
     let (f, id, owner) = effect_fixture(
         &shared,
-        &root.join("runtime/injected_frames.json"),
+        &root.join("runtime/frames.json"),
         channel,
         true,
         effect_target(rig.socket()),

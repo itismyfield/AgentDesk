@@ -110,34 +110,18 @@ pub async fn ingress_ready(shared: &SharedData, channel: ChannelId) -> bool {
 pub fn adopt_legacy(
     active: &crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot,
 ) -> Result<(), crate::services::turn_orchestrator::native_settlement::StoreError> {
-    use crate::services::tui_input::human_frame::history::v2::native::legacy_activation_records;
     use crate::services::tui_o::writer::host::process_readiness;
     use crate::services::turn_orchestrator::native_settlement::{
         StoreError, boot::confirm_legacy_file,
     };
     let base = active.legacy_root()?;
-    let history_path = base.join("runtime/injected_frames.json");
-    let history = match std::fs::symlink_metadata(&history_path) {
-        Ok(metadata) if metadata.is_file() => {
-            confirm_legacy_file(base, &history_path)?;
-            legacy_activation_records(&history_path, "claude").map_err(StoreError::Reservation)?
-        }
-        Ok(_) => {
-            return Err(StoreError::Corrupt(
-                "legacy native history not a file".into(),
-            ));
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(StoreError::Unconfirmed(error.to_string())),
-    };
     let custody = native_activation_custody(base, &ProviderKind::Claude, |file| {
         confirm_legacy_file(base, file).map_err(LegacyCustodyError)
     })
     .map_err(|error| error.0)?;
     let writer = process_readiness();
-    for record in history
+    for record in custody
         .iter()
-        .chain(&custody)
         .filter(|record| record.namespace == active.namespace())
     {
         let channel = record.settlement.ticket.channel_id;

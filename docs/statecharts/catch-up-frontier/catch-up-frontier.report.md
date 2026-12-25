@@ -1,4 +1,5 @@
 # Catch-up cursor over a V2 queue channel
+<!-- doc-path-refs: removed src/services/tui_input/human_frame/history/v2/retention.rs -->
 
 <!-- doc-path-refs: removed turn_orchestrator/queued_head/v2/claude_handoff.rs -->
 

@@ -68,6 +68,7 @@ fixture·known-gap·retired와 미구현 witness는 live coverage로 세지 않�
 
 needs_live: `true`
 
+- 기존 시험 정의: `tests/e2e/smoke_test.rs::fake_discord_direct_injection_joins_with_only_plus_pg`
 
 | 적용 조합·qualifier/source | 필수 단언 | live 명세 | 상태 |
 | --- | --- | --- | --- |
@@ -173,6 +174,7 @@ needs_live: `true`
 
 needs_live: `true`
 
+- 기존 시험 정의: `tests/e2e/smoke_test.rs::fake_discord_direct_injection_joins_with_only_plus_pg`
 
 | 적용 조합·qualifier/source | 필수 단언 | live 명세 | 상태 |
 | --- | --- | --- | --- |
@@ -217,6 +219,8 @@ needs_live: `true`
 
 needs_live: `true`
 
+- 기존 시험 정의: `tests/e2e/smoke_test.rs::fake_discord_default_node_new_thread_pg`
+- 기존 시험 정의: `tests/e2e/smoke_test.rs::fake_discord_herdr_parent_new_thread_claude_pg`
 
 | 적용 조합·qualifier/source | 필수 단언 | live 명세 | 상태 |
 | --- | --- | --- | --- |

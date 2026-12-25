@@ -352,8 +352,8 @@ mod projection {
     use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
     use std::io;
 
-    use fold::{BodyIndex, reduce, same_body};
-    mod notice_absorption;
+    use fold::{BodyIndex, reduce};
+    mod window;
 
     #[derive(Clone)]
     enum Event {
@@ -390,7 +390,7 @@ mod projection {
         event: Option<Event>,
         boundaries: Vec<Edge>,
         receipt: Option<receipt::Fact>,
-        notice_absorption: Option<Box<notice_absorption::Removal>>,
+        absorbed_hashes: Option<Vec<String>>,
         interrupt: Option<Vec<String>>,
     }
     impl Fact {
@@ -408,7 +408,7 @@ mod projection {
                     partial_refusal: None,
                 }],
                 receipt: None,
-                notice_absorption: None,
+                absorbed_hashes: None,
                 interrupt: None,
             }
         }
@@ -554,14 +554,7 @@ mod projection {
             let raw = self.raw_closer(raw);
             let closer = raw.map(|raw| Fact::closing(raw.range(), self.closed_as(raw.aborted)));
             let facts = (self.facts.as_slice(), closer.as_ref());
-            let mut analysis = reduce(
-                &self.binding,
-                facts,
-                registrations,
-                self.through,
-                None,
-                None,
-            )?;
+            let mut analysis = reduce(&self.binding, facts, registrations, self.through, None)?;
             if let Some(raw) = raw {
                 terminal::attach(&mut analysis.evidence, raw);
             }
@@ -607,7 +600,6 @@ mod projection {
                             && admitted_range == range
                             && admitted_row == Some(row);
                     }),
-                    None,
                 )
                 .is_ok()
                     && matched;
@@ -873,7 +865,7 @@ mod projection {
                     receipt: (!strict)
                         .then(|| receipt::read(value, line, range))
                         .flatten(),
-                    notice_absorption: notice_absorption::removal(value, line),
+                    absorbed_hashes: window::absorbed_hashes(value),
                     interrupt: strict.then(|| terminal::interrupt_hashes(value)).flatten(),
                     event,
                     boundaries,
@@ -911,6 +903,7 @@ mod projection {
     }
     #[test]
     fn native_8385_index_candidates_equal_a_linear_same_body_scan() {
+        use self::fold::same_body;
         fn hashes(names: &[&str]) -> Vec<String> {
             names.iter().map(|name| name.to_string()).collect()
         }

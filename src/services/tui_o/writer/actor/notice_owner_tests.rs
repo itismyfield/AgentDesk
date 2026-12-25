@@ -1,14 +1,11 @@
 use super::*;
-use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use crate::services::tui_input::human_frame::plain_inject;
+use crate::services::tui_o::writer::actor::native_input::NoticeOwner;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
 
 const OWNER_NONCE: &str = "73320000000000000000000000000092";
-const NAMESPACE: &str = "notice-owner-tests";
-
-#[path = "notice_cache_tests.rs"]
-mod cache_tests;
-#[path = "notice_resume_tests.rs"]
-mod resume_tests;
 
 struct Case {
     path: PathBuf,
@@ -16,24 +13,10 @@ struct Case {
     logical: String,
     o: OStore,
     port: Arc<Port>,
+    record: Arc<Mutex<HashMap<&'static str, NoticeOwner>>>,
     _binding: crate::services::discord::krx_tui_o_test_host::admission::BindingRoot,
     _runtime: tempfile::TempDir,
     _guard: crate::config::TestRuntimeRootGuard,
-}
-
-fn registration(path: &Path, logical: &str, nonce: &str, id: u64, pre: bool) -> Value {
-    let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(
-        &crate::services::tui_o::shadow::capture::stat::path(path).unwrap(),
-    );
-    json!({"identity":{"primary":id,"queued_generation":5,"sources":[{"message_id":id,"queued_generation":5}]},
-        "attempt":{"nonce":format!("notice-attempt-{id}"),"provider":"claude",
-            "target":{"host":"tmux","owner":logical,"root":"/tmp","execution_nonce":nonce},
-            "source":if pre { json!({"kind":"pre_source","expected_session_id":"native","expected_transcript":path}) }
-                else { json!({"kind":"existing","session_id":"native","transcript":path,"file":[dev,ino],"offset":0}) }}})
-}
-
-fn registered_input(key: &Value, frame: &str) -> Value {
-    json!({"identity":key["identity"],"attempt":key["attempt"],"original":{"author_id":1},"payload":{"frame":frame}})
 }
 
 impl Case {
@@ -56,6 +39,7 @@ impl Case {
             logical,
             o,
             port: Arc::new(Port::default()),
+            record: Arc::default(),
             _binding: binding,
             _runtime: runtime,
             _guard: guard,
@@ -63,29 +47,19 @@ impl Case {
     }
 
     fn frame(&self) -> String {
-        format!(
-            "[User: imessage (ID: 1)]\n[아이메시지 요청 · 시험]\n{}",
-            self.logical
-        )
+        let body = format!("[아이메시지 요청 · 시험]\n{}", self.logical);
+        plain_inject("d", "1", "imessage", "abcdef12", &body)
     }
 
-    fn register(&self, frame: &str) {
-        history::v2::seed_old_entry(
-            ("claude", &self.logical, "notice-attempt", "1"),
-            &self.path,
-            0,
-            frame,
-        )
-        .unwrap();
+    fn owned(&self, id: &'static str, owner: NoticeOwner) {
+        self.record.lock().unwrap().insert(id, owner);
     }
 
-    fn v2(&self, frame: &str, id: u64, pre: bool) -> (history::v2::Registry, Value) {
-        let registry = history::v2::Registry::runtime().unwrap();
-        let key = registration(&self.path, &self.logical, OWNER_NONCE, id, pre);
-        registry
-            .prepare(NAMESPACE, &registered_input(&key, frame))
-            .unwrap();
-        (registry, key)
+    fn follow_record(&self, actor: &mut Host) {
+        let record = Arc::clone(&self.record);
+        actor.answer_notices_for_test(move |id| {
+            (record.lock().unwrap().get(id).copied()).unwrap_or(NoticeOwner::Unowned)
+        });
     }
 
     fn input(&self, id: &str, text: &str) {
@@ -98,6 +72,7 @@ impl Case {
 
     fn open(&self) -> Host {
         let mut actor = host(&self.o, self.port.clone(), Alarms::default(), u64::MAX);
+        self.follow_record(&mut actor);
         if actor
             .writer_mut_for_test()
             .store()
@@ -117,8 +92,8 @@ impl Case {
             .refresh_for_test(ShadowProvider::Claude)
             .await
             .unwrap();
-        let fresh = actor.read_sources_for_test();
-        actor.prepare_notices_for_test(&fresh).await;
+        actor.read_sources_for_test();
+        actor.prepare_notices_for_test().await;
         actor
             .deliver_owed_for_test(&crate::services::tui_o::writer::progress::Publisher::new(
                 CHANNEL,
@@ -154,8 +129,8 @@ impl Case {
 async fn direct_twin_of_registered_frame_posts_once() {
     let c = Case::new("body-twin");
     let text = "same body";
-    let frame = format!("[User: imessage (ID: 1)]\n{text}");
-    c.register(&frame);
+    let frame = plain_inject("d", "1", "imessage", "abcdef12", text);
+    c.owned("injected", NoticeOwner::Injected);
     c.input("injected", &frame);
     c.input("direct", text);
     let mut actor = c.open();
@@ -179,11 +154,12 @@ async fn direct_twin_of_registered_frame_posts_once() {
 async fn direct_full_frame_twin_after_registered_owner_posts_once() {
     let c = Case::new("full-frame-twin");
     let frame = c.frame();
-    c.register(&frame);
+    c.owned("injected", NoticeOwner::Injected);
     c.input("injected", &frame);
     let mut actor = c.open();
     c.run(&mut actor).await;
-    c.excluded(&mut actor, "injected");
+    assert_eq!(c.notices(), 0);
+    assert_eq!(actor.notice_debt_extra_for_test(), 0);
     c.input("direct", &frame);
     c.run(&mut actor).await;
     assert_eq!(c.notices(), 1);
@@ -196,23 +172,6 @@ async fn direct_full_frame_twin_after_registered_owner_posts_once() {
             .is_none()
     );
     assert_eq!(actor.notice_debt_extra_for_test(), 0);
-}
-
-#[tokio::test(start_paused = true)]
-async fn notice_owner_migrated_v1_registration_keeps_its_historical_scope() {
-    let c = Case::new("migrated-v1");
-    let frame = c.frame();
-    c.register(&frame);
-    c.v2(
-        "[User: routine (ID: 1)] another registered input",
-        8821,
-        false,
-    );
-    c.input("migrated", &frame);
-    let mut actor = c.open();
-    c.run(&mut actor).await;
-    assert_eq!(notice_evidence(&mut actor, &input_key("migrated")), 1);
-    c.excluded(&mut actor, "migrated");
 }
 
 #[path = "notice_settlement_tests.rs"]

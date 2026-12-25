@@ -1,4 +1,5 @@
 # Withheld input notice retry investigation
+<!-- doc-path-refs: removed src/services/tui_input/human_frame/history/notice_owner/generation.rs -->
 
 Code SHA: `5726d52ca8e3bae256e6955f3464262632287110`.
 Status: implementation approved after DESIGN_DELTA; Before remains frozen to main. After/Floor/Late/Ledger now describe the writer-local wait and exact floor exclusion in this change. Rust evidence is recorded in the lane report.
@@ -21,11 +22,11 @@ A single `(source,start,end)` is sufficient to reproduce this bug. Presence of e
 | `store/ledger/input_notices.rs:201-259` MigrationStarted freezes bounds; Materialized merges optional fields and inserts evidence | Floor proof and `ObserveEvidence`; production evidence is never removed by these actions |
 | `store/ledger/input_notices.rs:264-331` LegacyImported / MigrationUnresolved | imported terminal entry maps to `ObserveLedger`; unresolved preserves pending evidence, no retry permission by itself |
 | `writer/input_notices/migration.rs,239-278` emits MigrationUnresolved and reconciles terminal receipts through store writes | ledger-change scenario; no invented evidence deletion |
-| `writer/actor/notice_settlement.rs:100-162`, `store/ledger/input_notices/settlement.rs:86-141,146-194` Policy/Owned settlement; retains evidence, sets exclusion, refuses settlement of prepared work | `ObserveLedger`, `excluded = TRUE`; evidence remains present if already materialized |
+| `writer/actor/notice_settlement.rs`, `store/ledger/input_notices/settlement.rs:86-141,146-194` Policy/Owned settlement; retains evidence, sets exclusion, refuses settlement of prepared work | `ObserveLedger`, `excluded = TRUE`; evidence remains present if already materialized |
 | `store/ledger.rs:583-610`, `writer/confirm.rs:89-99`, `writer/deliver.rs:860-875` Posted/Excluded, delivery reconciliation and SpoolGc | `posted`, `excluded`; SpoolGc changes retention metadata, never deletes durable evidence |
 | `writer/input_notices/admission.rs:56-69,90-99,269-283` reads evidence before checking migration floor; existing Excluded path | `Deliver` refuses absent evidence in Before; After uses the existing floor policy only with proven floor evidence |
 | `writer/deliver.rs:696-725`, `writer/input_notices/retry.rs:24-34`, `tui_input/human_frame/history/notice_owner/generation.rs:133-154` Withheld creates a five-second delivery timer | `delayed = TRUE`, `withheld = TRUE`; the model omits timer expiry since immediate erasure already suffices |
-| `writer/actor/notice_settlement.rs:82-98`, `tui_input/human_frame/history/notice_owner/generation.rs:36-61` select removes delivery timers whose evidence is absent | `Select` in Before resets `delayed` without a wake |
+| `writer/actor/notice_settlement.rs`, `tui_input/human_frame/history/notice_owner/generation.rs:36-61` select removes delivery timers whose evidence is absent | `Select` in Before resets `delayed` without a wake |
 | `deliver_owed` in `writer/actor.rs` rotates an unacked input once per finite pass, lets later Body run | `Deliver`, `Rotate`, `bodyPosted`; no infinite inner pass is assumed |
 | `writer/actor.rs:350-405`, `writer/rotation/readers.rs:198-263`, `writer/replay.rs:16-55`, `writer/deliver.rs:269-271` restart reconstructs owed from retained raw and restores durable terminal acknowledgements, resets cache | one optional `Restart`; one fresh boot observation is allowed, then the same no-retry rule |
 | `writer/rotation/owe.rs:126-178`, `writer/input_notices/admission.rs:101-147` historical binding creates origin; admission has no live tmux-session existence predicate | optional `SessionGone` does not change evidence eligibility; late historical evidence must remain deliverable |

@@ -248,7 +248,7 @@ pub mod codex_retention;
 #[cfg(any(test, feature = "test-support"))]
 mod test_access;
 #[cfg(any(test, feature = "test-support"))]
-pub use test_access::{WAIT_LIMIT_FOR_TEST, notice_boundary_for_test};
+pub use test_access::WAIT_LIMIT_FOR_TEST;
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
     fn project_operator_resumes(&mut self) {

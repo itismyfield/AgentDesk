@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/tui_input/human_frame/history/v2_tests.rs -->
 <!-- doc-path-refs: removed policies/review-automation.cap.yaml scripts/check_policy_db_capabilities.py -->
 # #8276 커밋된 생성물 전수표와 처분 설계
 
@@ -28,7 +29,7 @@
 | 09 | `docs/generated/worker-inventory.md` | 04와 동일 (`scripts/generate_inventory_docs.py:2008,2068`) | 워커 리뷰와 루틴 추천 프롬프트의 경로 참조(`src/services/routines/loader/tests/mod.rs:2003–2032`에서 검증). P·L·야간·주간, M `:40,81`; `.gitattributes:27` | 0*(E3) / 0* | **자동**. 자동화의 소스 체크아웃 경로와 추천 프롬프트의 참조가 계속 맞는지 검증한다. 등록·실행 주기·소유 변화 diff를 남긴다. |
 | 10 | `docs/generated/env-reference.md` | `python3 scripts/generate_env_reference.py` (`:419`) | README·운영자, P·L·주간, M `:40,81`. 야간 inventory warning 경로에는 빠짐 | 0*(E3) / 0* | **자동**. env 이름과 소비 위치의 변화가 패치에 남는다. 선언·해석 오류는 PR에서 계속 실패한다. |
 | 11 | `docs/generated/cli-reference.md` | `python3 scripts/generate_cli_reference.py` (`:837`) | README·CLI 사용자, P·L·주간, M `:40,81`. 야간 inventory warning 경로에는 빠짐 | 0*(E3) / 0* | **자동**. 플래그·명령·기본값 변화가 패치에 남는다. derive·별칭 파싱 오류는 PR에서 계속 실패한다. |
-| 12 | `docs/e2e-continuous/bundles.schema1.json`의 `scenario_catalog` | `python3 scripts/e2e/generate_continuous_catalog.py --write` (`:19,49`) | `scripts/e2e/continuous/plan.py:12,37,47` 및 release host runner가 경로·해시를 읽는다. L의 `MIXED_JSON`. M 미등록. 생성기가 `--check`와 한 줄 명령 제공 | 0*(E3) / 0* | **자동**. L의 자동 재생성 유지. 카탈로그만 갱신하고 runner 계약·witness·control은 수기 diff로 유지한다. 후보 head에서 YAML 해시·dispatch 범위를 담은 패치를 제공한다. |
+| 12 | `docs/e2e-continuous/bundles.schema1.json`의 `scenario_catalog` | `python3 scripts/e2e/generate_continuous_catalog.py --write` (`:19,49`) | `scripts/e2e/continuous/plan.py`의 `MANIFEST`·`load` 및 release host runner가 경로·해시를 읽는다. L의 `MIXED_JSON`. M 미등록. 생성기가 `--check`와 한 줄 명령 제공 | 0*(E3) / 0* | **자동**. L의 자동 재생성 유지. 카탈로그만 갱신하고 runner 계약·witness·control은 수기 diff로 유지한다. 후보 head에서 YAML 해시·dispatch 범위를 담은 패치를 제공한다. |
 | 13 | `docs/generated/maintainability-audit.md` | `python3 scripts/audit_maintainability.py --write-report` (`:409,463–472`) | 감사 리뷰. cargo shard `:905–909`는 실제 검사와 YAML 산출물, PR/main artifact 업로드. Markdown freshness gate·L·M 등록 없음 | 0* / 0* | **중단**. 같은 검사 실행의 Markdown과 기존 YAML을 업로드하고 유형·경로별 증감을 요약한다. 기존 severity/ratchet을 유지한다. |
 | 14 | `README.md`의 runtime setting precedence 표 | `ADK_WRITE_SETTINGS_PRECEDENCE_DOC=1 cargo test --lib services::settings::resolve::` (`src/services/settings/resolve/tests.rs:332,359`) | 서비스 운영자·정책 작성자, Rust lib 시험이 문서 바이트 대조. L·M 미등록 | 0* / 0* | **유지**. 운영 동작 표를 커밋 diff로 리뷰한다. 기존 시험에 렌더러가 있어 buildless 착지 단계와 독립적이다. |
 | 15 | `docs/adr-settings-precedence.md`의 같은 표 | 14와 동일. 한 렌더러가 두 파일을 갱신 | ADR 독자. 동일 Rust lib 시험. L·M 미등록 | 0* / 0* | **유지**. ADR과 README의 동시 변경을 한 diff로 검토한다. |

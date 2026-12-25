@@ -222,7 +222,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     remap(&mut at.source);
                 }
             }
-            self.writer.notice_owners = Default::default();
             self.writer.notice_cache = Default::default();
             self.writer.notice_pending.clear();
         }
@@ -303,11 +302,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         fresh
     }
 
-    pub(super) async fn prepare_notices(
-        &mut self,
-        _fresh: &[UnitKey],
-        native: Option<&super::native_input::NativePort>,
-    ) {
+    pub(super) async fn prepare_notices(&mut self) {
         if !self.deriver.input_notices_enabled() || self.writer.is_stopped() {
             return;
         }
@@ -364,32 +359,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 }
             }
         }
-        let mut owners = std::mem::take(&mut self.writer.notice_owners);
-        if native.is_none() {
-            let store = self.writer.store();
-            #[cfg(unix)]
-            let lookup = |origin: &_, stamp: &_, consumed: &_| {
-                super::super::input_notices::absorption::authenticated_proofs(
-                    store,
-                    &self.sources,
-                    origin,
-                    stamp,
-                    consumed,
-                )
-            };
-            #[cfg(unix)]
-            owners.refresh(store, Some(&lookup));
-            #[cfg(not(unix))]
-            owners.refresh(store, None);
-        }
         let mut cache = std::mem::take(&mut self.writer.notice_cache);
-        cache.track_contexts(
-            &owners,
-            &changed,
-            self.writer.store().ledger().input_notices(),
-        );
+        cache.track_revisions(&changed, self.writer.store().ledger().input_notices());
         self.writer.notice_cache = cache;
-        self.writer.notice_owners = owners;
         let mut eligible = Vec::new();
         for evidence in evidence {
             if self.settle_notice(&evidence) {
@@ -414,7 +386,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 self.defer_notice(id, "migration_unresolved", false);
                 continue;
             }
-            let command_row_uuid = evidence.command_row_uuid();
             let (Some(unit_key), Some(payload), Some(origin)) =
                 (evidence.unit_key, evidence.payload, evidence.origin)
             else {
@@ -430,17 +401,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 notice_origin: Some(origin),
                 reply: None,
             };
-            let owners = std::mem::take(&mut self.writer.notice_owners);
             let native = self.writer.native_notices.clone();
-            let admission = admit_notice(
-                &piece,
-                self.writer.store(),
-                Some(&owners),
-                native.as_ref(),
-                None,
-                |_| (),
-            );
-            self.writer.notice_owners = owners;
+            let admission =
+                admit_notice(&piece, self.writer.store(), native.as_ref(), None, |_| ());
             match admission {
                 Ok(()) => {
                     if let Some((_, since)) = self.writer.notice_pending.get_mut(&id) {
@@ -457,15 +420,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     return;
                 }
                 Err(NoticeRefusal::OwnershipPending) => {
-                    let receipt_uuid = command_row_uuid
-                        .as_deref()
-                        .unwrap_or(&piece.unit_key.native_key);
-                    let reason = match native.is_none().then(|| self.writer.notice_owners.decision(piece.notice_origin.as_deref().unwrap(),
-                        receipt_uuid, evidence.prompt.as_deref().unwrap_or(""))) {
-                        Some(crate::services::tui_input::human_frame::history::notice_owner::Decision::Pending(reason)) => reason,
-                        _ => "ownership_pending",
-                    };
-                    self.defer_notice(id, reason, true);
+                    self.defer_notice(id, "ownership_pending", true);
                 }
                 Err(NoticeRefusal::Busy) => self.defer_notice(id, "authority_busy", false),
                 Err(NoticeRefusal::Withheld(reason)) => {
@@ -523,10 +478,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 
     fn defer_notice(&mut self, id: (SourceId, u64, u64), reason: &str, ownership_pending: bool) {
-        if reason != "registration_source_mismatch" {
-            let transient = self.writer.notice_owners.transient(&id.0);
-            self.writer.notice_cache.retry(&id, transient);
-        }
+        self.writer.notice_cache.retry(&id);
         let previous = self
             .writer
             .notice_pending
@@ -644,8 +596,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.persist_notice_evidence()
     }
 
-    pub async fn prepare_notices_for_test(&mut self, fresh: &[UnitKey]) {
-        self.prepare_notices(fresh, None).await;
+    pub async fn prepare_notices_for_test(&mut self) {
+        self.prepare_notices().await;
     }
 
     pub fn notice_debt_extra_for_test(&mut self) -> usize {

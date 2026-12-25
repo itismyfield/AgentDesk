@@ -6,19 +6,15 @@ async fn pending_notice_does_not_raise_waiting_alarm() {
     let c = Case::new("pending-waiting-alarm");
     let mut actor = c.open();
     let frame = c.frame();
-    let key = registration(&c.path, &c.logical, "foreign", 8911, false);
-    history::v2::Registry::runtime()
-        .unwrap()
-        .prepare(NAMESPACE, &registered_input(&key, &frame))
-        .unwrap();
+    c.owned("pending-notice", NoticeOwner::Pending);
     append(&c.path, &row("pending-notice", &frame));
-    let fresh = actor.read_sources_for_test();
-    actor.prepare_notices_for_test(&fresh).await;
+    actor.read_sources_for_test();
+    actor.prepare_notices_for_test().await;
     actor.observe_waiting_for_test(true);
 
     let overdue = WAIT_LIMIT_FOR_TEST + std::time::Duration::from_secs(1);
     tokio::time::advance(overdue).await;
-    actor.prepare_notices_for_test(&[]).await;
+    actor.prepare_notices_for_test().await;
     actor.observe_waiting_for_test(true);
     assert!(actor.waiting_incident_for_test().is_none());
     let pending = actor.progress_for_test().notice_pending;
@@ -26,8 +22,8 @@ async fn pending_notice_does_not_raise_waiting_alarm() {
     assert_eq!(pending.oldest_since.unwrap().elapsed(), overdue);
 
     append(&c.path, &body("body-after-pending", "later answer"));
-    let fresh = actor.read_sources_for_test();
-    actor.prepare_notices_for_test(&fresh).await;
+    actor.read_sources_for_test();
+    actor.prepare_notices_for_test().await;
     actor.observe_waiting_for_test(true);
     tokio::time::advance(overdue).await;
     actor.observe_waiting_for_test(true);
@@ -36,21 +32,19 @@ async fn pending_notice_does_not_raise_waiting_alarm() {
 
 async fn evaluations(actor: &mut Host) -> usize {
     EVALUATIONS.with(|c| c.set((0, 0)));
-    actor.prepare_notices_for_test(&[]).await;
+    actor.prepare_notices_for_test().await;
     EVALUATIONS.with(|c| c.get().0)
 }
 
 #[tokio::test(start_paused = true)]
-async fn unchanged_unavailable_scope_retries_less_often_until_its_inputs_change() {
+async fn unchanged_pending_notice_retries_less_often_until_its_inputs_change() {
     let c = Case::new("settle-backoff");
     let frame = c.frame();
-    c.register(&frame);
+    c.owned("missing", NoticeOwner::Pending);
     c.input("missing", &frame);
     let mut actor = c.open();
-    let fresh = actor.read_sources_for_test();
-    let parked = c.path.with_extension("parked");
-    std::fs::rename(&c.path, &parked).unwrap();
-    actor.prepare_notices_for_test(&fresh).await;
+    actor.read_sources_for_test();
+    actor.prepare_notices_for_test().await;
     // Each retry on the same inputs waits twice as long: 5, 10, 20, 40, then a 60 second cap.
     for wait in [5, 10, 20, 40, 60, 60] {
         tokio::time::advance(std::time::Duration::from_secs(wait - 1)).await;
@@ -64,7 +58,7 @@ async fn unchanged_unavailable_scope_retries_less_often_until_its_inputs_change(
         assert_eq!(evaluations(&mut actor).await, 1, "due after {wait}s");
     }
     // A dependency change reopens it at once and starts the waits over.
-    std::fs::write(&c.path, b"").unwrap();
+    append(&c.path, &body("later-body", "later answer"));
     assert_eq!(
         evaluations(&mut actor).await,
         1,
@@ -78,9 +72,9 @@ async fn unchanged_unavailable_scope_retries_less_often_until_its_inputs_change(
         "the wait is back to five seconds"
     );
     assert_eq!(actor.notice_debt_extra_for_test(), 1);
-    std::fs::remove_file(&c.path).unwrap();
-    std::fs::rename(parked, &c.path).unwrap();
-    actor.prepare_notices_for_test(&[]).await;
+    c.owned("missing", NoticeOwner::Injected);
+    tokio::time::advance(std::time::Duration::from_secs(10)).await;
+    actor.prepare_notices_for_test().await;
     c.excluded(&mut actor, "missing");
 }
 
@@ -91,16 +85,12 @@ async fn ownership_pending_notice_lets_the_idle_poll_skip_until_it_is_due() {
     let c = Case::new("pending-skip");
     let mut actor = c.open();
     let frame = c.frame();
-    let key = registration(&c.path, &c.logical, "foreign", 8926, false);
-    history::v2::Registry::runtime()
-        .unwrap()
-        .prepare(NAMESPACE, &registered_input(&key, &frame))
-        .unwrap();
+    c.owned("pending-skip", NoticeOwner::Pending);
     append(&c.path, &row("pending-skip", &frame));
-    let fresh = actor.read_sources_for_test();
-    actor.prepare_notices_for_test(&fresh).await;
+    actor.read_sources_for_test();
+    actor.prepare_notices_for_test().await;
     tokio::time::advance(std::time::Duration::from_secs(1)).await;
-    actor.prepare_notices_for_test(&[]).await;
+    actor.prepare_notices_for_test().await;
     assert_eq!(actor.progress_for_test().notice_pending.count, 1);
     assert!(actor.progress_for_test().debt > 0);
     assert!(
@@ -122,8 +112,8 @@ async fn ownership_pending_notice_lets_the_idle_poll_skip_until_it_is_due() {
 
     append(&c.path, &body("body-after-skip", "skip answer"));
     assert!(!actor.debt_waits_for_test(), "new output ends the skip");
-    let fresh = actor.read_sources_for_test();
-    actor.prepare_notices_for_test(&fresh).await;
+    actor.read_sources_for_test();
+    actor.prepare_notices_for_test().await;
     assert!(
         !actor.debt_waits_for_test(),
         "an owed body is never skipped"
@@ -137,11 +127,7 @@ async fn body_after_pending_notice_posts_once_when_native_analysis_stops_advanci
     let c = Case::new("stale-anchor");
     let mut actor = c.open();
     let frame = c.frame();
-    let key = registration(&c.path, &c.logical, "foreign", 8912, false);
-    history::v2::Registry::runtime()
-        .unwrap()
-        .prepare(NAMESPACE, &registered_input(&key, &frame))
-        .unwrap();
+    c.owned("pending-stale", NoticeOwner::Pending);
     append(&c.path, &row("pending-stale", &frame));
     let through = std::fs::metadata(&c.path).unwrap().len();
     let resettle = actor.stalled_native_anchors_for_test(&c.source, through);
@@ -175,11 +161,7 @@ async fn body_first_attempted_after_analysis_went_stale_posts_on_first_attempt()
     let c = Case::new("stale-before-body");
     let mut actor = c.open();
     let frame = c.frame();
-    let key = registration(&c.path, &c.logical, "foreign", 8913, false);
-    history::v2::Registry::runtime()
-        .unwrap()
-        .prepare(NAMESPACE, &registered_input(&key, &frame))
-        .unwrap();
+    c.owned("pending-late", NoticeOwner::Pending);
     append(&c.path, &row("pending-late", &frame));
     let through = std::fs::metadata(&c.path).unwrap().len();
     let resettle = actor.stalled_native_anchors_for_test(&c.source, through);
@@ -207,14 +189,11 @@ async fn waiting_alarm_from_a_held_body_clears_when_the_stalled_body_posts() {
     let router = Arc::new(AlarmRouter::new(None, None, health.clone()));
     let alarms = Alarms(Default::default(), Some(router));
     let mut actor = host(&c.o, c.port.clone(), alarms.clone(), u64::MAX);
+    c.follow_record(&mut actor);
     start_migration(&mut actor);
     resume(&mut actor);
     let frame = c.frame();
-    let key = registration(&c.path, &c.logical, "foreign", 8914, false);
-    history::v2::Registry::runtime()
-        .unwrap()
-        .prepare(NAMESPACE, &registered_input(&key, &frame))
-        .unwrap();
+    c.owned("pending-alarm", NoticeOwner::Pending);
     append(&c.path, &row("pending-alarm", &frame));
     let through = std::fs::metadata(&c.path).unwrap().len();
     let settle = actor.stalled_native_anchors_for_test(&c.source, through);
@@ -328,7 +307,7 @@ async fn closed_non_posted_notice_outcome_clears_boot_debt_while_body_keeps_debt
         let alarms = Alarms(Default::default(), Some(router));
         let mut actor = host(&c.o, c.port.clone(), alarms.clone(), u64::MAX);
         resume(&mut actor);
-        actor.prepare_notices_for_test(&[]).await;
+        actor.prepare_notices_for_test().await;
         assert!(actor.owed_for_test().is_empty(), "{label}");
         assert_eq!(actor.progress_for_test().debt, 0, "{label}");
         assert_eq!(actor.notice_debt_extra_for_test(), 0, "{label}");
@@ -405,7 +384,7 @@ async fn closed_non_posted_notice_outcome_clears_boot_debt_while_body_keeps_debt
             ]
         });
         let mut actor = retry.open();
-        actor.prepare_notices_for_test(&[]).await;
+        actor.prepare_notices_for_test().await;
         let pending = local_retry::pending(actor.writer_mut_for_test().store().ledger())
             .expect("budgeted NotFound keeps local retry");
         assert!(actor.progress_for_test().debt > 0);

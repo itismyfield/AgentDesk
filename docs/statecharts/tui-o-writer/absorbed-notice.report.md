@@ -1,4 +1,5 @@
 # 턴 도중 흡수된 사람 입력의 공지
+<!-- doc-path-refs: removed src/services/tui_input/human_frame/history/notice_owner.rs src/services/tui_input/human_frame/history/notice_owner/absorption.rs src/services/tui_input/human_frame/history/v2/read_stamp.rs src/services/tui_o/writer/input_facts/native/projection/notice_absorption.rs src/services/tui_o/writer/input_notices/absorption.rs -->
 
 코드 기준은 `b04ea56650e5397989d33f1be199be21a83c8d0e`와 #8437 수리다.
 [기존 공지 정산 모델](notice-evidence.report.md)은 Materialized 이후의 소유권과 보류를 검증한다.
@@ -7,6 +8,7 @@ Materialized append, Posted 확인과 재시작 재생을 연결한다.
 
 ## 진입점
 
+소유 판정이 지금 읽는 곳은 [소유 근거를 읽는 곳](notice-evidence.report.md#소유-근거를-읽는-곳-9054)에 있다.
 아래 표는 기준 SHA의 동작을 기록한다. writer 좌표는 publishing 모듈 분리를 반영한다.
 
 | 모델 행동 | 코드 진입점과 효과 |
@@ -84,7 +86,7 @@ W1 기준 `819d1338a5a37cf74342b084816c07987ab4e282`. 위 W1 초기 3개 설정�
 | Enqueue / native absorption | `src/services/tui_o/writer/input_facts/native.rs:20–68` | `claude_absorbed_input`이 적격 remove의 `commandUuid`를 읽는다. `may_be_input`이 흡수 행을 선별하며 enqueue의 게시 의무는 0건이다. |
 | Project / command / user | `src/services/tui_prompt_dedupe/extract.rs:176–236`, `src/services/tui_o/writer/input_notices.rs:95–106,192–217`, `src/services/tui_o/writer/input_notices/evidence.rs:8–54` | `extract_claude_writer_input_with_entry_id`, `Projection::project`, `project_record`가 writer 후보·raw range·키를 보존한다. Known command는 evidence를 경유한다. |
 | RecordPhysicalReceipt | `src/services/tui_o/writer/rotation/owe.rs:589–631`, `src/services/tui_input/human_frame/history/notice_owner.rs:288–304,589–645` | 기존 `offer_native`와 owner census. receipt는 실제 command 행의 물리 UUID에 묶인다. |
-| SettleOwned | `src/services/tui_o/writer/actor/notice_settlement.rs:102–163`, `src/services/tui_o/writer/actor/notice_work.rs:285–437`, `src/services/tui_o/store/ledger/input_notices.rs:215–230` | `settle_notice`의 `Settled::Owned`와 기존 ledger exclude. `NoticeEvidence::validate`가 raw evidence와 canonical key를 대조한다. |
+| SettleOwned | `src/services/tui_o/writer/actor/notice_settlement.rs`, `src/services/tui_o/writer/actor/notice_work.rs:285–437`, `src/services/tui_o/store/ledger/input_notices.rs:215–230` | `settle_notice`의 `Settled::Owned`와 기존 ledger exclude. `NoticeEvidence::validate`가 raw evidence와 canonical key를 대조한다. |
 | Prepare / first drain | `src/services/tui_o/writer/actor.rs:389–405,442–450`, `src/services/tui_o/writer/input_notices/admission.rs:121–133` | `prepare_notices`는 known-owner proof를 정산한다. 다음 native receipt 보완 전에도 같은 canonical key의 제외가 준비·전송을 막는다. |
 | Replay | `src/services/tui_o/writer/rotation/readers.rs:94–123`, `src/services/tui_o/writer/replay.rs:15–48` | 기존 raw spool 재생과 Posted·Excluded 확인 |
 
@@ -143,7 +145,7 @@ W3의 소유권 정산과 기존 기록·재생 경로를 함께 연결한다.
 | Project | `src/services/tui_prompt_dedupe/extract.rs:244–270`, `src/services/tui_o/writer/input_notices.rs:97–141,175–222`, `src/services/tui_o/writer/input_notices/evidence.rs:8–54`, `src/services/tui_o/writer/actor/notice_work.rs:213–261` | remove의 commandUuid를 논리 공지 키로 기록한다. 등록 소유권이 미확정인 원본이 Materialized 된다. |
 | RecordPhysicalReceipt | `src/services/tui_o/writer/input_facts/native/receipt.rs:49–75`, `src/services/tui_o/writer/rotation/owe.rs:618–655` | 기존 command/user receipt 경로를 보존한다. W3 교차 scope에 필요한 remove 근거는 새 물리 receipt를 기록하지 않는다. |
 | NativeExecuted | `src/services/tui_o/writer/input_facts/native/projection/fold.rs:140–214,316–355,391–414`, `src/services/tui_o/writer/rotation/owe.rs:699–730` | 원본 등록이 해당 턴에 흡수된 사실과 정상 종료를 실행 경로에 제안한다. |
-| ReviewAbsorption, SettleOwned | `src/services/tui_input/human_frame/history/notice_owner/absorption.rs:12–91`, `src/services/tui_o/writer/input_notices/absorption.rs:11–94`, `src/services/tui_o/writer/input_facts/native/projection/notice_absorption.rs:11–69`, `src/services/tui_input/human_frame/history/notice_owner.rs:338–390,627–701`, `src/services/tui_o/writer/actor/notice_settlement.rs:124–163` | W3는 source가 검증한 등록과 remove 범위를 흡수 증거로 대조한다. 일치하면 `settle_notice`에서 같은 논리 키의 `Settled::Owned`를 기록한다. |
+| ReviewAbsorption, SettleOwned | `src/services/tui_input/human_frame/history/notice_owner/absorption.rs:12–91`, `src/services/tui_o/writer/input_notices/absorption.rs:11–94`, `src/services/tui_o/writer/input_facts/native/projection/notice_absorption.rs:11–69`, `src/services/tui_input/human_frame/history/notice_owner.rs:338–390,627–701`, `src/services/tui_o/writer/actor/notice_settlement.rs` | W3는 source가 검증한 등록과 remove 범위를 흡수 증거로 대조한다. 일치하면 `settle_notice`에서 같은 논리 키의 `Settled::Owned`를 기록한다. |
 | Prepare, Post, Confirm | `src/services/tui_o/writer/actor/notice_work.rs:285–495`, `src/services/tui_o/writer/input_notices/admission.rs:121–135`, `src/services/tui_o/writer/deliver.rs:550–606,690–714` | 등록 Pending은 POST를 막는다. 정산된 키도 이후 준비와 게시에서 배제한다. |
 | Restart, Replay | `src/services/tui_o/writer/actor/publishing.rs:165–205`, `src/services/tui_o/writer/rotation/readers.rs:94–123`, `src/services/tui_o/store/ledger/input_notices/settlement.rs:72–85,87–142,146–183` | 원본을 재생하고 durable terminal 및 canonical 제외를 보존한다. |
 | ReadRetirement | `src/services/tui_o/writer/actor/notice_work.rs:541–564`, `src/services/tui_o/writer/actor.rs:580–595`, `src/services/tui_o/writer/host/child_retirement.rs:112–129` | fresh `notice_owed`가 0일 때 공지 부채 거부를 피한다. |
@@ -187,8 +189,8 @@ A의 과거 membership을 보존하고 이후 행의 경쟁에서는 A를 제외
 | 행동 | 코드 위치와 결과 |
 | --- | --- |
 | FirstCapture, NextCapture | `src/services/tui_o/writer/actor.rs:442–450` → `src/services/tui_o/writer/rotation/retained_capture.rs:35–119` → `src/services/tui_o/writer/actor/notice_work.rs:213–261`에서 캡처하고 공지 근거를 기록한다. |
-| FirstClose, NextClose, NativeExecuted | `src/services/tui_o/writer/input_facts/native/projection/fold.rs:140–214,287–340`와 `src/services/tui_o/writer/input_facts/native/projection/notice_absorption.rs:30–92`에서 해당 턴의 종료와 흡수 membership을 확인한다. 실행 원장의 receipt 요구는 `src/services/tui_input/human_frame/history/v2/native.rs:590–604`다. |
-| FirstSettle, ReviewAbsorption | `src/services/tui_o/writer/actor/notice_settlement.rs:124–163` → `src/services/tui_o/store/ledger/input_notices/settlement.rs:87–142,146–183`가 remove 원본의 논리 키를 제외하고 등록 identity와 범위를 durable하게 남긴다. |
+| FirstClose, NextClose, NativeExecuted | `src/services/tui_o/writer/input_facts/native/projection/fold.rs:140–214,287–340`와 `src/services/tui_o/writer/input_facts/native/projection/notice_absorption.rs:30–92`에서 해당 턴의 종료와 흡수 membership을 확인한다. 실행 원장의 receipt 요구는 `src/services/tui_input/human_frame/history/v2/native.rs`다. |
+| FirstSettle, ReviewAbsorption | `src/services/tui_o/writer/actor/notice_settlement.rs` → `src/services/tui_o/store/ledger/input_notices/settlement.rs:87–142,146–183`가 remove 원본의 논리 키를 제외하고 등록 identity와 범위를 durable하게 남긴다. |
 | NextEnqueue | `src/services/tui_input/human_frame/history/v2/read_stamp.rs:174–195`가 열린 등록을 제공하며 `src/services/tui_o/writer/input_facts/native/projection/fold.rs:218–254`가 해당 범위의 enqueue를 귀속한다. |
 | ReviewNext | `src/services/tui_input/human_frame/history/notice_owner/absorption.rs:23–83`의 `collect`가 이미 소비된 범위를 인증 경로에 전달한다. `src/services/tui_o/writer/input_notices/absorption.rs`의 `authenticated_proofs` → `src/services/tui_o/writer/input_facts/native/projection/notice_absorption.rs`의 `notice_absorptions` → `src/services/tui_o/writer/input_facts/native.rs`의 `reduce`가 공지 전용 상한을 적용한다. `src/services/tui_input/human_frame/history/notice_owner.rs:627–680`의 일반 census 예약 계약과 함께 확인한다. |
 | PrepareNext, PostNext, ConfirmNext | `src/services/tui_o/writer/input_notices/admission.rs:121–136`에서 `Batch::absorbed_unowned`가 허용한 입력이 `src/services/tui_o/writer/deliver.rs:550–606,690–714`의 Prepared·POST·Posted를 거친다. |
