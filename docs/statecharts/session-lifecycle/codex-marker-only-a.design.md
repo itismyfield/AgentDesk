@@ -308,7 +308,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | [T3 이전 claude restore](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/claude_restore.rs#L83) | claude_tui_restore_fallback_modified_since | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/host_liveness.rs` | tui_structurally_idle | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `herdr_launch/runtime_marker.rs:34,78` | clear_owned / runtime_paths | AObserve registry guard; 기존 process 효과 별도 |
-| `provider/session_probe.rs:34` | tmux | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
+| [삭제 전 session probe](https://github.com/itismyfield/AgentDesk/blob/9830ec7d9c2494c00534ba416ac9444c9fb871b3/src/services/provider/session_probe.rs#L32) | tmux | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `qwen.rs` (removed), former lines 44,45 | (module) | AObserve registry guard; 기존 process 효과 별도 |
 | `qwen/session_lifecycle.rs` (removed), former lines 378,445,469 | execute_streaming_local_process | AObserve registry guard; 기존 process 효과 별도 |
 | `session_activity.rs:79` | resolve | AObserve/ARecheck evidence; 기존 reader 권한 유지 |

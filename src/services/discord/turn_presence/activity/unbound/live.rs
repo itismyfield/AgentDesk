@@ -48,14 +48,9 @@ pub fn local_trace(name: &str) -> LocalTrace {
             Err(error) => Err(error.to_string()),
         }
     };
-    let marker = match std::fs::read_to_string(marker_path(name, "host_kind")) {
-        Ok(raw) => match HostKind::from_persisted(raw.trim()) {
-            Some(kind) => HostKindMarker::Known(kind),
-            None if raw.trim() == "tmux" => HostKindMarker::Absent,
-            None => HostKindMarker::Unrecognized(raw),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => HostKindMarker::Absent,
-        Err(error) => HostKindMarker::ReadFailed(error.to_string()),
+    let marker = match session_host::stored_host_kind(name) {
+        HostKindMarker::Unrecognized(raw) if raw.trim() == "tmux" => HostKindMarker::Absent,
+        stored => stored,
     };
     LocalTrace {
         marker,

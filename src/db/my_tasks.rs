@@ -8,6 +8,8 @@ pub const WORKER_LOCK: i64 = 7_801_104;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "MyTaskFields"))]
 pub struct TaskFields {
     pub list_id: String,
     pub title: String,
@@ -44,6 +46,8 @@ impl DeviceTask {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, sqlx::FromRow)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "MyTaskList"))]
 pub struct DeviceList {
     pub id: String,
     pub name: String,
@@ -58,18 +62,26 @@ pub struct DeviceSnapshot {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "MyTaskSyncFailure"))]
 pub enum SyncFailure {
     ChangedOnDevice,
     UnconfirmedDeviceChange,
 }
 
 #[derive(Clone, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "MyTask"))]
 pub struct Task {
     pub id: Uuid,
     #[serde(flatten)]
     pub fields: TaskFields,
     pub completed_at: Option<DateTime<Utc>>,
     pub revision: i64,
+    #[cfg_attr(
+        feature = "dashboard-ts",
+        ts(type = "\"synced\" | \"pending\" | \"failed\"")
+    )]
     pub sync_state: String,
     pub sync_error: Option<SyncFailure>,
     pub updated_at: DateTime<Utc>,

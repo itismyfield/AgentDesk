@@ -16,6 +16,7 @@ use super::respond::{
     cursor_position, database_unavailable, default_limit, next_cursor, page_limit, refusal,
     strict_body, strict_query,
 };
+use crate::db::integration_sync::{Source, SourceError, SourceStatus};
 use crate::db::my_tasks::{self, DeviceList, Failure, Patch, Task, TaskFields};
 use crate::error::{AppError, AppResult, ErrorCode};
 
@@ -65,29 +66,18 @@ async fn writer(state: &Site, origin: &OriginRule, headers: &HeaderMap) -> AppRe
 }
 
 #[derive(Serialize)]
-struct TaskPage {
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct MyTaskPage {
     tasks: Vec<Task>,
     lists: Vec<DeviceList>,
-    sources: Sources,
+    sources: MyTaskSources,
     next_cursor: Option<String>,
 }
 
 #[derive(Serialize)]
-struct Sources {
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct MyTaskSources {
     reminders: Source,
-}
-
-#[derive(Serialize)]
-struct Source {
-    status: &'static str,
-    as_of: Option<DateTime<Utc>>,
-    error: Option<SourceError>,
-}
-
-#[derive(Serialize)]
-struct SourceError {
-    reason: &'static str,
-    message: &'static str,
 }
 
 #[derive(Deserialize)]
@@ -129,11 +119,11 @@ pub(super) async fn list(
         .await
         .map_err(|_| database_unavailable("reminders storage unavailable"))?;
         let status = if page.fresh {
-            "ok"
+            SourceStatus::Ok
         } else if page.as_of.is_some() {
-            "stale"
+            SourceStatus::Stale
         } else {
-            "unavailable"
+            SourceStatus::Unavailable
         };
         let error = (!page.fresh).then_some(SourceError {
             reason: "reminders_unreachable",
@@ -149,23 +139,15 @@ pub(super) async fn list(
             },
         )
     } else {
-        (
-            Vec::new(),
-            Vec::new(),
-            Source {
-                status: "disabled",
-                as_of: None,
-                error: None,
-            },
-        )
+        (Vec::new(), Vec::new(), SourceStatus::Disabled.into())
     };
     let next_cursor = next_cursor(&mut tasks, limit, &scope, |row| json!(row.id));
     Ok(user.answer(revalidated(
         &headers,
-        TaskPage {
+        MyTaskPage {
             tasks,
             lists,
-            sources: Sources { reminders: source },
+            sources: MyTaskSources { reminders: source },
             next_cursor,
         },
     )?))
@@ -209,7 +191,8 @@ pub(super) struct Delete {
 }
 
 #[derive(Serialize)]
-struct MutationResponse {
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct MyTaskResponse {
     task: Task,
 }
 
@@ -259,7 +242,7 @@ fn mutation(result: my_tasks::Mutation) -> AppResult<impl IntoResponse> {
             "invalid task fields",
         ),
     })?;
-    Ok((StatusCode::ACCEPTED, Json(MutationResponse { task })))
+    Ok((StatusCode::ACCEPTED, Json(MyTaskResponse { task })))
 }
 
 fn task_id(id: &str) -> AppResult<Uuid> {

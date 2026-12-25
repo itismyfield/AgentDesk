@@ -1,7 +1,6 @@
 enum_labels!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum HostKind {
-        Process => "process",
         Herdr => "herdr",
         HerdrCore => "herdr_core",
         Rex => "rex",
@@ -11,13 +10,9 @@ enum_labels!(
 
 impl HostKind {
     pub fn from_persisted(value: &str) -> Option<Self> {
-        match value {
-            "process" => Some(Self::Process),
-            "herdr" => Some(Self::Herdr),
-            "herdr_core" => Some(Self::HerdrCore),
-            "rex" => Some(Self::Rex),
-            _ => None,
-        }
+        [Self::Herdr, Self::HerdrCore, Self::Rex]
+            .into_iter()
+            .find(|kind| kind.as_str() == value)
     }
 
     pub fn label(self) -> &'static str {
@@ -25,10 +20,6 @@ impl HostKind {
             Self::HerdrCore => "hc",
             host => host.as_str(),
         }
-    }
-
-    pub fn is_hosted(self) -> bool {
-        self != Self::Process
     }
 }
 
@@ -41,7 +32,7 @@ pub struct EffortResume {
 }
 
 pub fn hosts_sessions(persisted: &str) -> bool {
-    HostKind::from_persisted(persisted).is_some_and(HostKind::is_hosted)
+    HostKind::from_persisted(persisted).is_some()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,7 +45,7 @@ pub enum HostKindMarker {
 
 impl HostKindMarker {
     pub fn names_a_session_host(&self) -> bool {
-        matches!(self, Self::Known(host) if host.is_hosted())
+        matches!(self, Self::Known(_))
     }
 }
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginAuthentication } from "./authState";
 import { ApiRequestError, onApiError } from "./httpClient";
-import { getReleaseNote, getReleaseNotes } from "./releaseNotes";
+import { getReleaseNote } from "./releaseNotes";
 
 const fetchMock = vi.fn<typeof fetch>();
 const response = (payload: unknown, status = 200) =>
@@ -16,16 +16,6 @@ beforeEach(() => {
 afterEach(() => {
   onApiError(null);
   vi.unstubAllGlobals();
-});
-
-it("lists every page of notes and treats a numeric key as an opaque string", async () => {
-  fetchMock.mockResolvedValueOnce(response({ notes: [{ id: 7, ...summary }], next_cursor: "a&b" }));
-  fetchMock.mockResolvedValueOnce(response({ notes: [{ id: 3, ...summary }], next_cursor: null }));
-  await expect(getReleaseNotes()).resolves.toEqual([{ id: "7", ...summary }, { id: "3", ...summary }]);
-  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-    "/api/release-notes?limit=200",
-    "/api/release-notes?limit=200&cursor=a%26b",
-  ]);
 });
 
 it("reads one note with its messages and data model", async () => {
