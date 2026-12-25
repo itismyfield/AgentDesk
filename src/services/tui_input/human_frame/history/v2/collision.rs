@@ -1,5 +1,6 @@
 //! Native collision candidates, kept apart from live slot accounting: returning a slot after a
 //! local submit never releases a candidate; only a native event or an exact abandon does.
+#[cfg(any(test, feature = "test-support"))]
 use super::*;
 
 /// Passive state of a registration the queue proved was never sent; it can own no native row.
@@ -14,24 +15,6 @@ pub(super) fn contested(
     offset: u64,
 ) -> bool {
     candidates(state).any(|other| challenges(other, (registration, entry), (kind, offset)))
-}
-
-/// Whether a V2 registration could still own the row a keyless `entry` binds; other keyless
-/// entries are left to the V1 rules.
-pub(super) fn contests_migrated(state: &Snapshot, entry: &Entry, kind: &str, offset: u64) -> bool {
-    candidates(state)
-        .filter(|other| other.0.is_some())
-        .any(|other| {
-            rival(
-                other,
-                |r| {
-                    r.frame.hash == entry.hash
-                        && r.key.provider() == Some(entry.provider.as_str())
-                        && r.key.owner() == Some(entry.session.as_str())
-                },
-                (entry, kind, offset),
-            )
-        })
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -50,8 +33,10 @@ pub(super) fn challenges(
         )
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(super) type Candidate<'a> = (Option<&'a Registration>, Option<&'a Entry>, &'a str, usize);
 
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn passive(at: usize, p: &Passive) -> Candidate<'_> {
     (
         p.registration.as_ref(),
@@ -61,6 +46,7 @@ pub(super) fn passive(at: usize, p: &Passive) -> Candidate<'_> {
     )
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn candidates(state: &Snapshot) -> impl Iterator<Item = Candidate<'_>> {
     let live = state
         .live
@@ -76,6 +62,7 @@ pub(super) fn candidates(state: &Snapshot) -> impl Iterator<Item = Candidate<'_>
     )
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn rival(
     (owner, other, status, _): Candidate<'_>,
     planned_rival: impl FnOnce(&Registration) -> bool,

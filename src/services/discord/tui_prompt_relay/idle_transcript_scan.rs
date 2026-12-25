@@ -30,13 +30,6 @@ pub(super) fn scan_codex_records(
         }
         offset = offset.saturating_add(bytes_read as u64);
         let json = serde_json::from_str::<serde_json::Value>(line.trim()).ok();
-        if let Some(json) = &json {
-            let _ = crate::services::codex_tui::busy_inject::observe_native_file(
-                reader.get_ref().get_ref(),
-                line_start_offset,
-                json,
-            );
-        }
         stats.observe(bytes_read, json.as_ref());
     }
 }

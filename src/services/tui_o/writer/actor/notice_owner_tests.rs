@@ -70,7 +70,7 @@ impl Case {
     }
 
     fn register(&self, frame: &str) {
-        history::register(
+        history::v2::seed_old_entry(
             ("claude", &self.logical, "notice-attempt", "1"),
             &self.path,
             0,
