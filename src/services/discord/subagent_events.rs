@@ -40,6 +40,12 @@ pub struct Batch {
     pub modified: Option<SystemTime>,
 }
 
+fn timed(line: &[u8]) -> Option<(Value, DateTime<Utc>)> {
+    let row: Value = serde_json::from_slice(line).ok()?;
+    let at = row["timestamp"].as_str()?.parse::<DateTime<Utc>>().ok()?;
+    (row["isSidechain"] != true).then_some((row, at))
+}
+
 pub fn read_events(
     path: &Path,
     offset: Option<u64>,
@@ -49,11 +55,6 @@ pub fn read_events(
     let mut file = std::fs::File::open(path)?;
     let metadata = file.metadata()?;
     let len = metadata.len();
-    let timed = |line: &[u8]| {
-        let row: Value = serde_json::from_slice(line).ok()?;
-        let at = row["timestamp"].as_str()?.parse::<DateTime<Utc>>().ok()?;
-        (row["isSidechain"] != true).then_some((row, at))
-    };
     let start = match offset {
         None if len > BATCH_BYTES => {
             let (mut boundary, mut first) = (None, None);
@@ -105,10 +106,7 @@ pub(super) fn recorded_launch(
     }
     find_last_complete_line(&mut file, offset, |end, line| {
         let mut events = Vec::new();
-        if end == offset && let Ok(row) = serde_json::from_slice::<Value>(line)
-            && row["isSidechain"] != true
-            && row["timestamp"].as_str().and_then(|at| at.parse::<DateTime<Utc>>().ok()) == Some(launched)
-        {
+        if end == offset && let Some((row, at)) = timed(line) && at == launched {
             record_events(&row, end, launched, &mut events);
         }
         Some(events.into_iter().find(|event| matches!(event, Event::Start { agent: a, tool: t, .. } if a == agent && t == tool)))
@@ -245,20 +243,11 @@ pub fn terminal_status(success: bool, stopped: bool) -> &'static str {
 }
 
 pub fn notification_is_terminal(status: &str) -> bool {
-    matches!(
-        status.trim().to_ascii_lowercase().as_str(),
-        "completed"
-            | "done"
-            | "finished"
-            | "success"
-            | "failed"
-            | "error"
-            | "aborted"
-            | "killed"
-            | "stopped"
-            | "cancelled"
-            | "canceled"
-    )
+    notification_is_error(status)
+        || matches!(
+            status.trim().to_ascii_lowercase().as_str(),
+            "completed" | "done" | "finished" | "success"
+        )
 }
 
 pub fn notification_is_error(status: &str) -> bool {
