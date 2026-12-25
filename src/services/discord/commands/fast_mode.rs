@@ -127,12 +127,10 @@ pub(in crate::services::discord) async fn fast_save_notice(
             let (enabled, applied) = applied.map_err(std::io::Error::other)?;
             #[cfg(unix)]
             if let Some(model) = applied.relaunch {
-                let (said, provider) = (std::sync::OnceLock::new(), effective_provider);
-                let id = uuid::Uuid::new_v4().to_string();
+                let (runtime, provider) = (shared.clone(), effective_provider);
+                let (id, said) = (uuid::Uuid::new_v4().to_string(), std::sync::OnceLock::new());
                 let (by, warn) = ((&*id, "/fast", "/fast"), async || Ok(()));
-                let (runtime, say) = (shared.clone(), async |text| {
-                    said.set(text).map_err(Error::from)
-                });
+                let say = async |text| said.set(text).map_err(Error::from);
                 let run = super::restart::herdr::run;
                 let ran = run(runtime, provider.clone(), channel_id, by, None, warn, say).await;
                 ran.map_err(std::io::Error::other)?;
