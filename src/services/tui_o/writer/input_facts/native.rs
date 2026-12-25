@@ -428,6 +428,7 @@ mod projection {
         open_after: u64,
         failure: Option<(u64, u64)>,
         failed_openers: Vec<u64>,
+        latest_prompt: Option<u64>,
     }
     struct Decoder {
         projection: Projection,
@@ -474,6 +475,7 @@ mod projection {
                     open_after: 0,
                     failure: None,
                     failed_openers,
+                    latest_prompt: None,
                 },
                 partial: Vec::new(),
                 error: None,
@@ -678,7 +680,10 @@ mod projection {
         }
         fn close_failed(&mut self, superseded: bool) -> bool {
             let open = matches!(self.state, super::super::TurnState::Open { .. })
-                && (superseded || self.failed_openers.contains(&self.open_after));
+                && (superseded
+                    || self.latest_prompt.is_some_and(|end| {
+                        end >= self.open_after && self.failed_openers.contains(&end)
+                    }));
             let Some(range) = self.failure.filter(|_| open) else {
                 return false;
             };
@@ -717,6 +722,7 @@ mod projection {
             }
             if ClaudeRecord::new(&value).root_prompt() {
                 self.close_failed(true);
+                self.latest_prompt = Some(range.1);
             }
             let (facts, partial) = super::super::scoped_facts(
                 &self.binding,
