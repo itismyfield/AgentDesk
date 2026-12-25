@@ -1266,7 +1266,7 @@ mod tests {
         };
         assert_eq!(footer(8_734_001), None);
 
-        super::super::rate_limit_profiles::publish_shared_codex_quotas(&pool)
+        crate::services::turn_summary_line::quota::publish_shared_profile_quotas(&pool)
             .await
             .unwrap();
 
@@ -1282,6 +1282,117 @@ mod tests {
         let held = footer(8_734_004).expect("newer in-memory quota");
         assert!(held.contains("5h 21%") && held.contains("7d 42%"), "{held}");
         pool.close().await;
+        db.drop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_footer_uses_shared_quota_after_restart_and_429_pg() {
+        use super::super::rate_limit_profiles::cache_named_profile_result;
+        use crate::config::TestRuntimeRootGuard;
+        use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::services::tmux_common::write_claude_session_auth;
+        use crate::services::tui_o::shadow::{CapturedRecord, IDENTITY_VERSION, ShadowProvider};
+        use crate::services::tui_o::writer::pieces::{Derived, SummaryInputs, UnitDeriver};
+        use crate::services::turn_summary_line::quota::publish;
+        use crate::services::turn_summary_line::quota::restore_profile_quotas_on_startup;
+        use serde_json::{Value, json};
+
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        let _tmp = root.set_value("TMPDIR", root.path().to_str().unwrap());
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let id = uuid::Uuid::new_v4();
+        let session = id.to_string();
+        let logical = format!("quota-restart-{id}");
+        let fresh = format!("quota-fresh-{id}");
+        let expired = format!("quota-expired-{id}");
+        let missing = format!("quota-missing-{id}");
+        let held = format!("quota-held-{id}");
+        let codex = format!("quota-codex-{id}");
+        let now = chrono::Utc::now().timestamp();
+        let data = |used: u8| {
+            serde_json::json!({"buckets":[
+                {"name":"5h","used":used,"limit":100,"reset":now + 18_000},
+                {"name":"7d","used":used + 1,"limit":100,"reset":now + 604_800}
+            ]})
+            .to_string()
+        };
+        for (provider, profile, used, age) in [
+            ("claude", &fresh, 13, 30),
+            ("claude", &expired, 62, 901),
+            ("claude", &held, 83, 60),
+            ("codex", &codex, 91, 0),
+        ] {
+            sqlx::query("INSERT INTO rate_limit_cache (provider,profile_id,data,fetched_at) VALUES ($1,$2,$3,$4)")
+                .bind(provider).bind(profile).bind(data(used)).bind(now - age)
+                .execute(&pool).await.unwrap();
+        }
+        write_claude_session_auth(&logical, &session, &fresh).unwrap();
+        let restarted_footer = || {
+            let at = chrono::Utc::now();
+            let answer = uuid::Uuid::new_v4().to_string();
+            let mut deriver = UnitDeriver::new(8_734_099, ShadowProvider::Claude)
+                .with_turn_summary(SummaryInputs {
+                    turn_marks: Default::default(),
+                    disposed: Default::default(),
+                    context_window: None,
+                });
+            let mut derive = |value: Value| {
+                deriver.derive_with_session(
+                    &CapturedRecord {
+                        start: 0,
+                        end: 1,
+                        line: serde_json::to_vec(&value).unwrap(),
+                    },
+                    IDENTITY_VERSION,
+                    || Some(logical.clone()),
+                )
+            };
+            derive(
+                json!({"type":"user","sessionId":session,"timestamp":at.to_rfc3339(),"message":{"content":"request"}}),
+            );
+            derive(
+                json!({"type":"assistant","sessionId":session,"timestamp":at.to_rfc3339(),"uuid":answer,"apiBlockIndex":0,"message":{"id":answer,"content":[{"type":"text","text":"answer"}]}}),
+            );
+            let terminal = derive(
+                json!({"type":"system","subtype":"stop_hook_summary","sessionId":session,"timestamp":(at+chrono::Duration::seconds(1)).to_rfc3339()}),
+            );
+            let [Derived::Piece(footer)] = terminal.as_slice() else {
+                panic!("{terminal:?}")
+            };
+            footer.payload.clone()
+        };
+        publish("claude", &fresh, &data(13), now - 30);
+        assert!(restarted_footer().contains("5h 13%"));
+        publish("claude", &fresh, "{}", now - 30);
+        pool.close().await;
+        let pool = db.connect_and_migrate().await;
+        assert!(!restarted_footer().contains("5h"));
+        let error = claude_usage_rate_limited_error(&HeaderMap::new(), vec![]);
+        cache_named_profile_result(&pool, "claude", &fresh, Err(error.into()), now).await;
+        let stored: (String, i64) = sqlx::query_as("SELECT data,fetched_at FROM rate_limit_cache WHERE provider='claude' AND profile_id=$1")
+            .bind(&fresh).fetch_one(&pool).await.unwrap();
+        assert_eq!(stored, (data(13), now - 30));
+        publish("claude", &held, &data(21), now);
+        restore_profile_quotas_on_startup(&pool).await;
+        let restored = restarted_footer();
+        assert!(
+            restored.contains("5h 13%") && restored.contains("7d 14%"),
+            "{restored}"
+        );
+        for profile in [&expired, &missing, &codex] {
+            write_claude_session_auth(&logical, &session, profile).unwrap();
+            assert!(!restarted_footer().contains("5h"), "{profile}");
+        }
+        write_claude_session_auth(&logical, &session, &held).unwrap();
+        assert!(restarted_footer().contains("5h 21%"));
+        write_claude_session_auth(&logical, "successor", &fresh).unwrap();
+        assert!(!restarted_footer().contains("5h"));
+        write_claude_session_auth(&logical, &session, "default").unwrap();
+        assert!(!restarted_footer().contains("5h"));
+        pool.close().await;
+        restore_profile_quotas_on_startup(&pool).await;
         db.drop().await;
     }
 
@@ -1362,7 +1473,7 @@ mod tests {
             }
         }
         let _clear_default_quota = ClearDefaultQuota(now.timestamp());
-        super::super::rate_limit_profiles::publish_shared_codex_quotas(&pool)
+        crate::services::turn_summary_line::quota::publish_shared_profile_quotas(&pool)
             .await
             .unwrap();
         for (index, (case, profile, expected)) in [
