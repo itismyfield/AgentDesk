@@ -17,7 +17,7 @@ export function ExistingItem(props: Props & { task: TaskState }) {
   const { task, project, tr } = props;
   const read = useProjectItem(project.id, task.id);
   const item = read.data;
-  const stale = read.isError || read.isStale || item?.revision !== task.revision || item.project_id !== project.id || item.id !== task.id;
+  const stale = !item || read.isError || read.isStale || item.revision !== task.revision || item.project_id !== project.id || item.id !== task.id;
   return <>
     {stale && !read.isFetching && <Button variant="ghost" onClick={() => void read.refetch()}>{tr("작업 다시 읽기", "Refresh task")}</Button>}
     {item && <ProjectItemForm {...props} item={item} locked={props.locked || stale || read.isFetching} />}
@@ -57,7 +57,7 @@ export function ProjectItemForm({ project, item, task, locked, busy, run, tr }: 
   const issue = Number(data.issue_number);
   const invalid = !/^[a-z0-9_-]{1,64}$/.test(data.id) ? tr("ID는 소문자, 숫자, -, _ 1~64자입니다.", "Use 1–64 lowercase letters, digits, - or _.")
     : !item && controls.tasks.some((t) => t.id === data.id) ? tr("이미 쓰는 ID입니다.", "Duplicate ID.")
-    : !data.title.trim() || !data.priority || !data.repo.trim() || !Number.isSafeInteger(issue) || issue < 1 ? tr("제목, 저장소, 이슈 번호와 우선순위를 입력하세요.", "Enter a title, repository, positive issue number and priority.")
+    : !data.title.trim() || !data.priority || (!item || data.issue_number !== base.issue_number || data.repo !== base.repo) && (!data.repo.trim() || !/^\d+$/.test(data.issue_number) || !Number.isSafeInteger(issue) || issue < 1) ? tr("제목, 저장소, 이슈 번호와 우선순위를 입력하세요.", "Enter a title, repository, positive issue number and priority.")
     : !pinned && rules.some((line) => !line) ? tr("비어 있는 완료 기준이 있습니다.", "Each criterion needs text.")
     : new Set(needs).size !== needs.length ? tr("중복된 선행입니다.", "Duplicate dependency.")
     : needs.some((id) => !id || !controls.tasks.some((t) => t.id === id)) ? tr("선행 ID를 확인하세요.", "Unknown dependency.")

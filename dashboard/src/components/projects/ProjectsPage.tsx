@@ -64,6 +64,11 @@ function ProjectWork({ query, projectId, view, selectedId, onOpen, onClose, lang
   const moreFinished = () => void readMoreFinished(client, projectId).catch(() => client.invalidateQueries({ queryKey: boardOptions(client, projectId).queryKey }));
   const View = view === "list" ? ProjectTaskList : ProjectBoard;
   const label = tr("선택한 작업", "Selected task");
+  const states = new Map(project.controls?.tasks.map((task) => [task.id, task]));
+  const board = query.data && { ...query.data, items: query.data.items.map((item) => {
+    const observation = states.get(item.id);
+    return observation?.revision === item.revision ? { ...item, observation } : item;
+  }) };
   return (
     <div ref={dock.root} className="grid min-w-0 content-start gap-3" style={selectedId ? dock.rootStyle : undefined}>
       {query.isError ? (
@@ -73,7 +78,7 @@ function ProjectWork({ query, projectId, view, selectedId, onOpen, onClose, lang
           onRetry={() => void query.refetch()}
         />
       ) : null}
-      {query.data ? <View project={project} board={query.data} selectedId={selectedId} controls={controls} onOpen={onOpen} onMoreFinished={moreFinished} language={language} tr={tr} />
+      {board ? <View project={project} board={board} selectedId={selectedId} controls={controls} onOpen={onOpen} onMoreFinished={moreFinished} language={language} tr={tr} />
         : query.isError ? null : <KitCard><CardSkeleton label={tr("작업을 불러오는 중", "Loading tasks")} /></KitCard>}
       {selectedId ? <DetailDockPane dock={dock} label={label} /> : null}
       <DrawerDockContext.Provider value={dock.dock}>
@@ -81,7 +86,7 @@ function ProjectWork({ query, projectId, view, selectedId, onOpen, onClose, lang
           <Drawer open onClose={close} ariaLabel={label} width="min(520px, 100vw)">
             {dock.dock ? <div className="-mt-1 mb-1 flex justify-end"><IconButton variant="ghost" size="sm" icon={<X aria-hidden />} label={tr("상세 닫기", "Close details")} onClick={close} /></div> : null}
             <CardBoundary key={selectedId} name={tr("작업 내용", "the task")} isKo={language === "ko"}>
-              <ProjectItemPanel project={project} id={selectedId} listed={query.data?.items.find((item) => item.id === selectedId)} language={language} tr={tr} />
+              <ProjectItemPanel project={project} id={selectedId} listed={board?.items.find((item) => item.id === selectedId)} language={language} tr={tr} />
             </CardBoundary>
           </Drawer>
         ) : null}

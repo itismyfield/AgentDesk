@@ -216,3 +216,19 @@ it("shows validation and server cycle paths while protecting pinned criteria and
   expect(el.textContent).toContain("a → b → a");
   expect(sent).toEqual([{ expected_revision: 1, depends_on: ["b"] }]);
 });
+
+it("copies only the link, observation, revision, event and state, and never turns an unknown run into completion", async () => {
+  project.status = "active";
+  const a = task("a");
+  Object.assign(a, { run_state: "unknown", status: "running", title: "private title", waiting: "private note" });
+  Object.assign(project.controls, { tasks: [a], unknown: 1, unsettled: 1 });
+  Object.assign(project.counts, { done: 1, active: 0 });
+  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  await show();
+  await fill("task", "a");
+  await click("상태 복사");
+  const parts = copy.mock.calls[0][0].split(" · ");
+  expect(parts).toEqual([expect.stringMatching(/\/projects\?id=p1&item=a$/), expect.stringMatching(/^\d{4}-.*Z$/), "r1", "#7", "관측 불명"]);
+  expect(el.querySelector("header")?.textContent).not.toContain("100%");
+  copy.mockRestore();
+});
