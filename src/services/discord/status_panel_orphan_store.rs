@@ -55,6 +55,17 @@ impl SubagentSource {
                 None => !self.resumed && identified && agent.is_some(),
             }
     }
+
+    pub fn closing_summary(
+        &self,
+        summary: Option<SubagentSummary>,
+        ended: chrono::DateTime<chrono::Utc>,
+    ) -> SubagentSummary {
+        let elapsed = (ended - self.launched).to_std().ok();
+        let mut summary = summary.unwrap_or_default();
+        summary.duration_secs = summary.duration_secs.or(elapsed.map(|time| time.as_secs()));
+        summary
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -93,9 +104,10 @@ impl Cursor {
             Err(_) => return None,
         };
         let file = file_identity(&meta);
-        if self.file.replace(file).is_some_and(|prior| prior != file)
-            || self.offset.unwrap_or(source.offset) > meta.len()
-        {
+        if self.file.replace(file).is_some_and(|prior| prior != file) {
+            self.offset = None;
+        }
+        if self.offset.unwrap_or(source.offset) > meta.len() {
             return fallback(self.waiting);
         }
         if self.offset.is_none() {
@@ -114,6 +126,7 @@ impl Cursor {
                 Err(_) => return None,
             };
             self.offset = Some(source.offset);
+            self.waiting = false;
         }
         while let Some(start) = self.offset.filter(|offset| *offset < meta.len()) {
             let batch = match read_events(&source.parent, Some(start), source.launched) {
@@ -142,7 +155,7 @@ impl Cursor {
                         stopped,
                         waiting,
                         summary,
-                        ..
+                        at,
                     } if source.matches_end(
                         tool.as_deref(),
                         agent.as_deref(),
@@ -155,7 +168,7 @@ impl Cursor {
                         if !waiting {
                             return Some(Projection::end(
                                 Some(terminal_status(success, stopped)),
-                                summary,
+                                Some(source.closing_summary(summary, at)),
                             ));
                         }
                         self.waiting = true;

@@ -85,15 +85,19 @@ fn relay_output(row: &Value, pending: &mut VecDeque<Output>) {
     }
 }
 
+fn is_rejection(error: &serenity::Error) -> bool {
+    matches!(error,
+        serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
+        if response.status_code.is_client_error() && response.status_code.as_u16() != 429
+    )
+}
+
 impl Relay {
     async fn relay(&mut self, http: &serenity::Http, limit: usize) {
         self.deferred = match self.flush(http, limit).await {
             Ok(more) => more,
             Err(error) => {
-                let terminal = matches!(&error,
-                    serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
-                    if response.status_code.is_client_error() && response.status_code.as_u16() != 429
-                );
+                let terminal = is_rejection(&error);
                 tracing::warn!(%error, terminal, "background subagent relay failed");
                 if terminal && let Some(thread) = self.channel.take() {
                     self.tools.clear();
@@ -288,7 +292,7 @@ fn observe_tail(
                 .as_ref()
                 .is_some_and(|token| *token != owner.token_hash);
             if changed {
-                *tail = Tail::default();
+                tail.hand_over();
             }
             tail.token_hash
                 .get_or_insert_with(|| owner.token_hash.clone());
@@ -312,11 +316,12 @@ pub(super) struct Tail {
     invocations: HashMap<String, String>,
     agents: HashMap<String, Agent>,
     completed_notice_ids: HashSet<String>,
-    recovered: Vec<RecordedCard>,
+    recovered: Option<Vec<RecordedCard>>,
 }
 
-#[derive(Default)]
 struct Agent {
+    http: Arc<serenity::Http>,
+    handed_over: bool,
     description: String,
     thread: ThreadBinding,
     running: Option<Running>,
@@ -379,30 +384,41 @@ impl Tail {
         path: &Path,
         since: DateTime<Utc>,
     ) -> serenity::Result<()> {
-        if self.offset.is_none()
+        if self.recovered.is_none()
             && let Some(token) = self.token_hash.clone()
         {
             let parent = path.to_owned();
-            self.recovered = tokio::task::spawn_blocking(move || {
+            let recovered = tokio::task::spawn_blocking(move || {
                 status_panel_orphan_store::for_observation(&token, channel.get(), &parent, since)
-            })
-            .await
-            .map_err(std::io::Error::other)?;
+            });
+            self.recovered = Some(recovered.await.map_err(std::io::Error::other)?);
         }
-        let mut index = 0;
-        while let Some(card) = self.recovered.get(index) {
-            if card.update(http, None).await {
-                self.recovered.swap_remove(index);
-            } else {
-                index += 1;
+        if let Some(recovered) = &mut self.recovered {
+            let mut index = 0;
+            while let Some(card) = recovered.get(index) {
+                if card.update(http, None).await {
+                    recovered.swap_remove(index);
+                } else {
+                    index += 1;
+                }
             }
         }
         let batch = Self::scan(path, self.offset, since).await?;
         self.apply_batch(http, channel, path, batch).await
     }
 
+    fn hand_over(&mut self) {
+        self.token_hash = None;
+        self.recovered = None;
+        for agent in self.agents.values_mut() {
+            agent.handed_over = true;
+        }
+    }
+
     fn has_running(&self) -> bool {
-        !self.recovered.is_empty()
+        self.recovered
+            .as_ref()
+            .is_some_and(|cards| !cards.is_empty())
             || self.agents.values().any(|agent| {
                 agent.running.is_some()
                     || agent.final_flush
@@ -433,12 +449,12 @@ impl Tail {
             self.apply_event(http, channel, path, event).await?;
         }
         for (id, agent) in &mut self.agents {
-            agent.refresh(http, path, id).await?;
+            agent.refresh(path, id).await?;
             if let Ok(mut relay) = agent.thread.clone().try_lock_owned() {
                 let flush = agent.running.is_some() || agent.final_flush || relay.deferred;
                 agent.final_flush = false;
                 if flush && relay.channel.is_some() {
-                    let http = http.clone();
+                    let http = agent.http.clone();
                     tokio::spawn(async move { relay.relay(&http, 4).await });
                 }
             }
@@ -469,6 +485,12 @@ impl Tail {
                     return Ok(());
                 }
                 let child = self.agents.entry(agent.clone()).or_insert_with(|| Agent {
+                    http: http.clone(),
+                    handed_over: false,
+                    description: String::new(),
+                    running: None,
+                    early: None,
+                    final_flush: false,
                     thread: Arc::new(Mutex::new(Relay {
                         parent: path.to_owned(),
                         agent: agent.clone(),
@@ -476,11 +498,10 @@ impl Tail {
                         launched: at,
                         ..Relay::default()
                     })),
-                    ..Agent::default()
                 });
-                child.refresh(http, path, &agent).await?;
+                child.refresh(path, &agent).await?;
                 if resumed && child.running.is_some() {
-                    child.finish(http, "알 수 없음", None, true).await?;
+                    child.finish("알 수 없음", None, true).await?;
                 }
                 if child.running.is_none() {
                     if let Some(run) = child.early.take() {
@@ -499,6 +520,7 @@ impl Tail {
                         child.description = super::session_notice::preview(&description);
                     }
                     let (destination, message, view) = child.post(http, channel, at).await?;
+                    (child.http, child.handed_over) = (http.clone(), false);
                     let source = SubagentSource {
                         parent: path.to_owned(),
                         origin: Some(channel.get()),
@@ -554,10 +576,10 @@ impl Tail {
                     return Ok(());
                 }
                 if waiting {
-                    return child.wait(http).await;
+                    return child.wait().await;
                 }
                 child
-                    .finish(http, terminal_status(success, stopped), summary, true)
+                    .finish(terminal_status(success, stopped), summary, true)
                     .await?;
                 self.completed_notice_ids.extend(notice_uuid);
             }
@@ -570,12 +592,19 @@ impl Running {
     async fn show(
         &self,
         http: &serenity::Http,
+        handed_over: bool,
         status: &'static str,
         detail: String,
     ) -> serenity::Result<bool> {
         let mut view = self.view.lock().await;
         (view.status, view.detail) = (status, detail);
-        view.edit(http, (self.channel, self.message)).await
+        match view.edit(http, (self.channel, self.message)).await {
+            Err(error) if handed_over && is_rejection(&error) => {
+                tracing::warn!(%error, "previous owner can no longer edit its subagent card");
+                Ok(false)
+            }
+            shown => shown,
+        }
     }
 
     fn forget(&self) {
@@ -601,12 +630,7 @@ impl Running {
 }
 
 impl Agent {
-    async fn refresh(
-        &mut self,
-        http: &serenity::Http,
-        path: &Path,
-        id: &str,
-    ) -> serenity::Result<()> {
+    async fn refresh(&mut self, path: &Path, id: &str) -> serenity::Result<()> {
         let Some(run) = &mut self.running else {
             return Ok(());
         };
@@ -623,7 +647,7 @@ impl Agent {
             run.child = child;
             if let Some(success) = status {
                 return self
-                    .finish(http, terminal_status(success, false), None, false)
+                    .finish(terminal_status(success, false), None, false)
                     .await;
             }
         }
@@ -632,17 +656,16 @@ impl Agent {
 
     async fn finish(
         &mut self,
-        http: &serenity::Http,
         status: &'static str,
         summary: Option<SubagentSummary>,
         confirmed: bool,
     ) -> serenity::Result<()> {
         if let Some(run) = self.running.as_ref().or(self.early.as_ref()) {
-            let elapsed = (Utc::now() - run.source.launched).to_std().ok();
-            let mut summary = summary.unwrap_or_default();
-            summary.duration_secs = summary.duration_secs.or(elapsed.map(|time| time.as_secs()));
+            let summary = run.source.closing_summary(summary, Utc::now());
             let detail = render_subagent_usage(&summary).unwrap_or_default();
-            let exists = run.show(http, status, detail).await?;
+            let exists = run
+                .show(&self.http, self.handed_over, status, detail)
+                .await?;
             if confirmed || !exists {
                 run.forget();
                 self.running = None;
@@ -655,12 +678,15 @@ impl Agent {
         Ok(())
     }
 
-    async fn wait(&mut self, http: &serenity::Http) -> serenity::Result<()> {
+    async fn wait(&mut self) -> serenity::Result<()> {
         let Some(run) = self.running.as_mut().or(self.early.as_mut()) else {
             return Ok(());
         };
         let detail = started(run.source.launched);
-        if run.show(http, SUBAGENT_WAITING, detail).await? {
+        if run
+            .show(&self.http, self.handed_over, SUBAGENT_WAITING, detail)
+            .await?
+        {
             run.record();
             run.native = None;
             run.source.resumed = false;
