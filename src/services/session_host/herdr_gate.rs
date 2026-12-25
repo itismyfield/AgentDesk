@@ -109,7 +109,7 @@ pub enum Mutation {
 
 /// How long a read-only confirmation reads a pane again past a gap a short-lived process leaves.
 const CONFIRM_WINDOW: Duration = Duration::from_secs(2);
-pub const HERDR_MUTATION_WAIT: Duration = Duration::from_secs(2);
+pub const HERDR_MUTATION_WAIT: Duration = contract::HERDR_IO_TIMEOUT;
 pub(super) const CORE_MUTATION_WAIT: Duration = Duration::from_secs(15);
 
 /// Herdr key names a cancel judgment may carry.
