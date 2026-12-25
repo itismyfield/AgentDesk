@@ -18,11 +18,11 @@ use super::super::{HealthRegistry, ProviderEntry};
 use super::{
     DiscordHealthSnapshot, HealthStatus, relay_active_turn, trace_relay_health_classification,
 };
+use crate::services::discord;
 use crate::services::discord::mailbox_probe::RunningTurns;
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::hold_once;
 use crate::services::discord::relay_health::FrontierProvenanceReport;
-use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::persisted_holds_input;
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
