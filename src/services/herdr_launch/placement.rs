@@ -10,7 +10,7 @@ pub(super) fn verify_parent(
     if parent == 0
         || channel == parent
         || !matches!(parent_policy(channel),
-            PolicyHost::Herdr { via_parent: Some(id), endpoint: current }
+            PolicyHost::Hosted { via_parent: Some(id), endpoint: current }
                 if id == parent && current.key == endpoint.config_key
                     && current.execution_node == endpoint.execution_node
                     && current.herdr_session == endpoint.herdr_session

@@ -3,8 +3,10 @@ use std::sync::Arc;
 use poise::serenity_prelude::ChannelId;
 
 use super::{COMPACT, CompactAdapter, ProviderKind, SharedData, herdr_settings};
-use crate::services::claude_tui::input::compact::{Outcome, Target};
+use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
+use crate::services::claude_tui::input::compact::Outcome;
 use crate::services::session_host::host_decision::HostDecision;
+use crate::services::session_host::hosted_run;
 
 pub(super) async fn agy_notice(ctx: super::Context<'_>) -> String {
     use crate::services::turn_orchestrator::{HeadlessTurnStartError, HeadlessTurnStartStatus};
@@ -32,8 +34,8 @@ const BUSY: &str = "지금은 /compact를 보낼 수 없어요. 현재 작업이
 pub(super) struct Approved {
     provider: ProviderKind,
     logical: String,
-    native: Option<String>,
-    target: Target,
+    native: String,
+    record: HostedExecution,
 }
 
 pub(super) async fn prepare(
@@ -44,11 +46,11 @@ pub(super) async fn prepare(
 ) -> Result<Approved, String> {
     let host = super::super::super::admin_host_guard::host_decision_of;
     match host(shared, provider, channel.get()).await {
-        HostDecision::Herdr {
+        HostDecision::Hosted {
             endpoint_key,
             execution_node,
         } => {
-            let (pane, owned_logical, native) = herdr_settings::target_at(
+            let (record, owned_logical, native) = herdr_settings::target_at(
                 shared,
                 provider,
                 channel,
@@ -61,8 +63,8 @@ pub(super) async fn prepare(
             Ok(Approved {
                 provider: provider.clone(),
                 logical: owned_logical,
-                native: Some(native),
-                target: Target::Herdr(pane),
+                native,
+                record,
             })
         }
         HostDecision::Unconfigured => Err(super::live_session_required_notice(provider)),
@@ -80,13 +82,13 @@ impl Approved {
                     .block_on(prepare(&shared, &self.provider, channel, &self.logical))
                     .is_ok_and(|target| target == self)
             };
-            match (CompactAdapter::for_provider(&self.provider), &self.target) {
-                (Some(CompactAdapter::Claude), target) => target.send(&self.logical, &current),
-                (Some(CompactAdapter::Codex), Target::Herdr(pane)) => {
-                    crate::services::codex_tui::input::compact::send(pane, &self.logical, &current)
-                }
-                _ => Outcome::Refused(super::unsupported_notice(&self.provider)),
-            }
+            let Some(adapter) = CompactAdapter::for_provider(&self.provider) else {
+                return Outcome::Refused(super::unsupported_notice(&self.provider));
+            };
+            let Some(run) = hosted_run::of(&self.record) else {
+                return Outcome::Refused("pane endpoint 미확인".into());
+            };
+            run.compact(adapter == CompactAdapter::Claude, &self.logical, &current)
         })
         .await
         .unwrap_or_else(|error| Outcome::Indeterminate(error.to_string()))

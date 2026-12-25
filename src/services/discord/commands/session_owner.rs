@@ -54,7 +54,7 @@ async fn reject_foreign_session(
     let herdr_local =
         crate::config::session_hosts::local_node().unwrap_or_else(|| local.to_owned());
     let mut execution_nodes = Vec::new();
-    if let HostDecision::Herdr { execution_node, .. } =
+    if let HostDecision::Hosted { execution_node, .. } =
         host_decision_of(shared, provider, channel.get()).await
     {
         execution_nodes.push(execution_node);

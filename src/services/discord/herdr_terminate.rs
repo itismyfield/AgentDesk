@@ -36,6 +36,9 @@ use adk_runtime::services::session_host::EXTERNAL_OWNED;
 use adk_runtime::services::session_host::TerminationFence;
 use adk_runtime::services::session_host::herdr_gate::placed_pending::PlacedPendingTarget;
 use adk_runtime::services::session_host::herdr_host::HostedIdleGuard;
+use adk_runtime::services::session_host::registry::{
+    CoreExecution, Execution, NotEnded, execution_host,
+};
 use adk_runtime::services::session_host::{HerdrTarget, herdr_endpoints};
 use futures::FutureExt;
 use sqlx::PgPool;
@@ -266,7 +269,7 @@ pub async fn capture_turn(
 const PROVIDER_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const PROVIDER_EXIT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
-pub(super) async fn read_end(
+async fn read_end(
     target: HerdrTarget,
     record: HostedExecution,
 ) -> Result<&'static str, TerminationResult> {
@@ -335,13 +338,39 @@ pub enum ExecutionEnd {
     Unconfirmed,
 }
 
-/// `read_end` for a caller that sent no close.
-pub async fn execution_end(target: HerdrTarget, record: HostedExecution) -> ExecutionEnd {
-    match read_end(target, record).await {
+pub(super) async fn ended_as(record: HostedExecution) -> Result<&'static str, TerminationResult> {
+    use TerminationResult::Indeterminate;
+    match execution_host(&record) {
+        Some(Execution::Core(core)) => {
+            match tokio::task::spawn_blocking(move || core.gone()).await {
+                Ok(true) => Ok("session_ended"),
+                _ => Err(Indeterminate("the session core reports no end".into())),
+            }
+        }
+        Some(Execution::Herdr(target)) => read_end(target, record).await,
+        None => Err(Indeterminate("no local endpoint".into())),
+    }
+}
+
+pub async fn execution_end(record: HostedExecution) -> ExecutionEnd {
+    match ended_as(record).await {
         Ok(_) => ExecutionEnd::Ended,
         Err(TerminationResult::ProviderSurvivedClose) => ExecutionEnd::ProviderAlive,
         Err(_) => ExecutionEnd::Unconfirmed,
     }
+}
+
+async fn end_core(core: CoreExecution, unsent: UnsentClose) -> Result<(), TerminationResult> {
+    use TerminationResult::{Indeterminate, ProviderSurvivedClose, Refused};
+    let ended = match tokio::task::spawn_blocking(move || core.end()).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(NotEnded::Refused(why))) => return Err(Refused(why)),
+        Ok(Err(NotEnded::StillRuns)) => Err(ProviderSurvivedClose),
+        Ok(Err(NotEnded::Unanswered)) => Err(Indeterminate("session host did not answer".into())),
+        Err(error) => Err(Indeterminate(error.to_string())),
+    };
+    unsent.disarm();
+    ended
 }
 
 const RETIRE_CAS_RETRIES: usize = 3;
@@ -788,6 +817,14 @@ async fn terminate_with_scope(
                 retire_confirmed(pool, &row, record).await?;
             }
             CloseTarget::Retired => {}
+            CloseTarget::Core(core) => {
+                if idle_only {
+                    let nonce = &record.execution_nonce;
+                    require_resume_idle(&shared, channel, nonce).await?;
+                }
+                end_core(*core, unsent).await?;
+                retire_confirmed(pool, &row, record).await?;
+            }
             CloseTarget::Recorded(target) => {
                 end_recorded(
                     target,
@@ -866,6 +903,7 @@ async fn terminate_with_scope(
 #[cfg(unix)]
 enum CloseTarget {
     Retired,
+    Core(Box<CoreExecution>),
     Recorded(HerdrTarget),
     Placed(Box<PlacedPendingTarget>, std::time::SystemTime),
 }
@@ -908,7 +946,27 @@ impl CloseTarget {
             return Err(Refused("unknown execution".into()));
         };
         let retired = record.state == HostedState::Retired;
-        let (target, fence) = if placed_pending && !retired {
+        let (target, fence) = if let Some(core) = CoreExecution::of(record) {
+            if matches!(proof, ExplicitProof::Idle(_)) {
+                return Err(Refused("idle cleanup is unavailable on this host".into()));
+            }
+            let fence = match never_started {
+                Some(asked) => {
+                    asked
+                        .fence(shared, channel, record, || core.fence())
+                        .await?
+                }
+                None => core
+                    .fence()
+                    .map_err(|error| Refused(format!("{error:?}")))?,
+            };
+            let target = if retired {
+                CloseTarget::Retired
+            } else {
+                CloseTarget::Core(Box::new(core))
+            };
+            (target, Arc::new(fence))
+        } else if placed_pending && !retired {
             if let Some(asked) = never_started {
                 asked.qualify(shared, channel, true).await?;
             }
@@ -948,7 +1006,10 @@ impl CloseTarget {
                 target
             };
             let shut = match never_started {
-                Some(asked) => asked.fence(shared, channel, record, &target).await,
+                Some(asked) => {
+                    let shut = || target.termination_fence();
+                    asked.fence(shared, channel, record, shut).await
+                }
                 None => target
                     .termination_fence()
                     .map_err(|error| Refused(format!("{error:?}"))),
@@ -1264,31 +1325,33 @@ pub(crate) async fn close_execution(
     if !authority.enabled() {
         return Err(TerminationResult::Disabled);
     }
+    let core = CoreExecution::of(record).map(|core| Execution::Core(Box::new(core)));
     let target = match &authority {
-        CloseAuthority::Operator => herdr_endpoints()
-            .target(record)
-            .ok_or_else(|| Refused("missing launch evidence".into()))?,
-        CloseAuthority::Replacement(proof) => proof.target().clone(),
+        _ if core.is_some() => core,
+        CloseAuthority::Operator => execution_host(record),
+        CloseAuthority::Replacement(proof) => proof.pane().cloned().map(Execution::Herdr),
         CloseAuthority::Expired(_) => return Err(Refused("missing expiry target".into())),
     };
+    let target = target.ok_or_else(|| Refused("missing launch evidence".into()))?;
     close_target_execution(record, target, holds, authority).await
 }
 
 async fn close_target_execution(
     record: &HostedExecution,
-    target: HerdrTarget,
+    target: Execution,
     holds: impl std::future::Future<Output = bool>,
     authority: CloseAuthority,
 ) -> Result<Arc<TerminationFence>, TerminationResult> {
     use TerminationResult::Refused;
-    let fence = match target.termination_fence() {
-        Ok(fence) => Arc::new(fence),
-        Err(e) => return Err(Refused(format!("{e:?}"))),
-    };
+    let fence = Arc::new((target.fence()).map_err(|e| Refused(format!("{e:?}")))?);
     let unsent = UnsentClose(Some(fence.clone()));
     if !holds.await {
         return Err(Refused("row changed under fence".into()));
     }
+    let target = match target {
+        Execution::Core(core) => return end_core(*core, unsent).await.map(|()| fence),
+        Execution::Herdr(target) => target,
+    };
     let read_target = target.clone();
     match tokio::task::spawn_blocking(move || read_target.revalidate_termination_reads()).await {
         Ok(Ok(_)) => {}

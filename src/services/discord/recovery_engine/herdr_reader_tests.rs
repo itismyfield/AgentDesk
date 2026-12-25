@@ -27,6 +27,7 @@ fn record(rig: &HerdrRig) -> HostedExecution {
     };
     HostedExecution {
         ownership: Default::default(),
+        launch: None,
         schema: 1,
         state: HostedState::Bound,
         execution_nonce: NONCE.into(),

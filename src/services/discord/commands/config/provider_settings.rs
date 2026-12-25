@@ -184,7 +184,7 @@ impl ProviderSettingsExt for SharedData {
         use crate::services::session_host::host_decision::{HoldReason, HostDecision};
         let host = super::super::super::admin_host_guard::host_decision_of;
         match host(self, provider, channel_id.get()).await {
-            HostDecision::Herdr { execution_node, .. } => {
+            HostDecision::Hosted { execution_node, .. } => {
                 reject_foreign_owner(&local, &[execution_node], "설정을 변경하세요")?;
             }
             HostDecision::Unconfigured | HostDecision::Hold(HoldReason::RelationUnresolved) => {}
@@ -198,31 +198,13 @@ impl ProviderSettingsExt for SharedData {
     }
 }
 
-pub(super) fn tui_driver(provider: &ProviderKind, channel: serenity::ChannelId) -> bool {
-    use crate::services::provider_hosting::{
-        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
-    };
-    resolve_provider_session_selection_with_channel(provider, true, Some(channel.get())).driver
-        == ProviderSessionDriver::TuiHosting
-}
-
-pub(in crate::services::discord) fn herdr_codex(
+pub(in crate::services::discord) async fn session_endpoint(
+    shared: &SharedData,
     provider: &ProviderKind,
     channel: serenity::ChannelId,
-    herdr: bool,
-) -> bool {
-    matches!(provider, ProviderKind::Codex)
-        && herdr
-        && crate::services::turn_host::herdr_turn_switched_on_for(provider)
-        && tui_driver(provider, channel)
-}
-
-pub(in crate::services::discord::commands) fn herdr_claude_tui(
-    provider: &ProviderKind,
-    channel: serenity::ChannelId,
-    herdr: bool,
-) -> bool {
-    matches!(provider, ProviderKind::Claude) && herdr && tui_driver(provider, channel)
+) -> Option<String> {
+    let decide = super::super::super::admin_host_guard::host_decision_of;
+    decide(shared, provider, channel.get()).await.endpoint()
 }
 
 pub(in crate::services::discord) async fn update_channel_model_override(
@@ -234,8 +216,7 @@ pub(in crate::services::discord) async fn update_channel_model_override(
 ) -> io::Result<bool> {
     shared.check_settings_owner(provider, channel_id).await?;
     let (channel_name, cwd) = super::effort::session_facts(shared, channel_id).await;
-    let host = super::super::super::admin_host_guard::host_decision_of;
-    let host = host(shared, provider, channel_id.get()).await;
+    let endpoint = session_endpoint(shared, provider, channel_id).await;
     let mut settings = shared.settings.write().await;
     let current = shared
         .overrides
@@ -256,7 +237,7 @@ pub(in crate::services::discord) async fn update_channel_model_override(
     );
     let next = (model.as_deref(), cwd.as_deref());
     super::effort::check_saved_model(&settings, channel_id, provider, next)?;
-    let reset = !host.is_herdr()
+    let reset = endpoint.is_none()
         && session_reset_required_for_model_change(
             provider,
             current.as_deref(),
@@ -309,28 +290,26 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
     shared
         .check_settings_owner(provider, runtime_channel_id)
         .await?;
-    let host = super::super::super::admin_host_guard::host_decision_of;
-    let herdr = host(shared, provider, runtime_channel_id.get())
-        .await
-        .is_herdr();
+    let endpoint = session_endpoint(shared, provider, runtime_channel_id).await;
     let transition;
-    let mut asleep = None;
-    if matches!(provider, ProviderKind::Claude) && herdr {
+    let mut _held = None;
+    if matches!(provider, ProviderKind::Claude) && endpoint.is_some() {
         use super::super::tui_passthrough::herdr_settings;
-        channel_id =
-            super::super::fast_mode::herdr_store_channel(runtime_channel_id, async { channel_id })
-                .await;
+        channel_id = super::super::fast_mode::settings_store_channel(runtime_channel_id, async {
+            channel_id
+        })
+        .await;
         transition = shared.session_transition_locks.lock(runtime_channel_id);
         let held = transition.lock().await;
         if !herdr_settings::dormant(shared, runtime_channel_id).await {
             drop(held);
             let channels = (runtime_channel_id, channel_id);
-            return herdr_settings::fast(shared, token, channels, Some(enabled))
-                .await
+            let applied = herdr_settings::fast(shared, token, channels, Some(enabled)).await;
+            return applied
                 .map(|(_, changed)| changed)
                 .map_err(io::Error::other);
         }
-        asleep = Some(held);
+        _held = Some(held);
     }
     if runtime_channel_id != channel_id {
         shared.check_settings_owner(provider, channel_id).await?;
@@ -352,7 +331,7 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
     candidate
         .channel_fast_mode_reset_pending
         .retain(|entry| !fast_mode_reset_entry_matches_provider(entry, channel_id, provider));
-    let reset = asleep.is_none() && !herdr_codex(provider, runtime_channel_id, herdr);
+    let reset = endpoint.is_none();
     if reset {
         candidate
             .channel_fast_mode_reset_pending

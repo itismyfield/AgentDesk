@@ -1,7 +1,7 @@
 //! The launch an effort restart owes resumes exactly the thread it ended, once.
 use super::greeting::{ended_source, launch_owing, retired};
 use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
-use crate::services::codex::herdr_turn::restart_intent::EffortResume;
+use crate::domain::host_observation::EffortResume;
 use crate::services::session_host;
 
 pub(super) fn owed(native: &str, retired_nonce: &str, required: bool) -> Option<EffortResume> {
