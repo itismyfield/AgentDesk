@@ -5,13 +5,11 @@ use crate::domain::human_input::native_source::Ticket;
 use crate::services::discord::SharedData;
 use crate::services::discord::herdr_terminate::{ExecutionEnd, execution_end};
 use crate::services::discord::recovery_engine::host_reconcile::claude_row;
-use crate::services::tui_input::human_frame::history::v2::{Source, native::Disposition};
+use crate::services::tui_input::human_frame::history::v2::Source;
 use crate::services::tui_o::shadow::capture::{Fingerprint, MAX_PARTIAL_BYTES, SourceCapture};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding, SourceId};
 use crate::services::tui_o::writer::input_facts::native::terminal::{RawWitness, Tail, raw_closer};
-use crate::services::tui_o::writer::input_facts::native::{
-    Evidence, Observation, Projection, Registration,
-};
+use crate::services::tui_o::writer::input_facts::native::{Observation, Projection};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Take};
 
@@ -24,7 +22,7 @@ fn source_id(source: &Source) -> SourceId {
     }
 }
 
-pub(crate) fn answered(ticket: &Ticket, registrations: &[Registration]) -> Option<Evidence> {
+pub(crate) fn ended_rows(ticket: &Ticket) -> Option<(Projection, u64)> {
     let source = ticket.source.as_ref()?;
     let binding = SourceBinding {
         channel_id: ticket.channel_id,
@@ -34,10 +32,7 @@ pub(crate) fn answered(ticket: &Ticket, registrations: &[Registration]) -> Optio
     let end = std::fs::metadata(&source.transcript).ok()?.len();
     let prefix = SourceCapture::open(source_id(source), end).ok()?;
     let (_, read) = Projection::reopen(binding, end, &prefix.prefix_hash()).ok()?;
-    let ended = read.ok()?.analyze(registrations).ok()?.evidence;
-    ended
-        .into_iter()
-        .find(|it| it.ticket == *ticket && it.disposition == Disposition::Executed)
+    Some((read.ok()?, end))
 }
 
 pub(crate) fn unanswered(source: Option<Source>, hash: &str) -> Option<bool> {

@@ -35,7 +35,7 @@ use crate::services::session_host::terminal_switch::Switch;
 use crate::services::session_host::thread_host::order;
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
-const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.";
+const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.\n인사말 turn은 시작하지 못했습니다.";
 const UNMOVED: &str =
     "터미널 엔진을 바꾸지 않았습니다. 이어 갈 대화를 확인하지 못해 현재 세션을 그대로 둡니다.";
 const UNSAVED: &str =
@@ -59,7 +59,7 @@ where
 {
     let operation = match Operation::new(provider.as_str(), &shared.token_hash, channel.get(), id) {
         Ok(operation) => operation,
-        Err(_) => return say(REFUSED.into()).await,
+        Err(_) => return say(refused(switch.is_some(), REFUSED.into())).await,
     };
     if let Some(response) = restart_gate::completed(&operation) {
         return say(response).await;
@@ -111,6 +111,7 @@ where
     let (answer, answered) = tokio::sync::oneshot::channel::<()>();
     let (result, finished) = tokio::sync::oneshot::channel();
     let outcome = switch.as_ref().map(|switch| switch.outcome.clone());
+    let switching = outcome.is_some();
     tokio::spawn(async move {
         let request = Request {
             shared,
@@ -124,7 +125,7 @@ where
         let (response, failed) = std::panic::AssertUnwindSafe(restart(request))
             .catch_unwind()
             .await
-            .unwrap_or_else(|_| (FAILED.into(), None));
+            .unwrap_or_else(|_| (refused(switching, FAILED.into()), None));
         // The detached worker remembers the result before delivery can resume.
         restart_gate::remember(&operation, response.clone());
         let ended = if failed.is_some() {
@@ -148,7 +149,8 @@ where
         }
         drop(gate);
     });
-    let said = say(finished.await.unwrap_or_else(|_| FAILED.into())).await;
+    let response = finished.await;
+    let said = say(response.unwrap_or_else(|_| refused(switching, FAILED.into()))).await;
     drop(answer);
     said
 }
@@ -1180,7 +1182,9 @@ impl Applied {
             Self::Ended => "기존 세션 종료를 확인했습니다.",
             Self::Pending => "기존 세션을 종료했습니다. 답변 중 받은 글을 정리하고 있습니다.",
             Self::Cleared => "겹친 비우기 요청으로 재시작을 중단했습니다.",
-            Self::Failed => "기존 세션 종료를 확인했습니다.\n세션 정리를 마치지 못했습니다.",
+            Self::Failed => {
+                "기존 세션 종료를 확인했습니다.\n세션 정리를 마치지 못했습니다. 인사말 turn은 시작하지 못했습니다."
+            }
         }
     }
 }
@@ -1248,8 +1252,14 @@ async fn clear_selector(held: &RetiredExclusion, pool: &PgPool, id: i64) -> Appl
 }
 
 fn refused(switching: bool, response: String) -> String {
-    let kept = "터미널 엔진을 바꾸지 않았습니다. 지금 세션이 이어집니다.\n";
-    format!("{}{response}", if switching { kept } else { "" })
+    if !switching {
+        return response;
+    }
+    let mut said = response.replace("인사말 turn은 시작하지 못했습니다.", "");
+    if !said.starts_with(Applied::Ended.response()) {
+        said.insert_str(0, "지금 세션이 이어집니다.\n");
+    }
+    format!("터미널 엔진을 바꾸지 않았습니다.\n{}", said.trim_end())
 }
 
 fn failure(result: TerminationResult) -> String {

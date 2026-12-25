@@ -766,12 +766,15 @@ mod stop_contract {
         }
 
         fn fence_in(&self, state: &State, id: &AttemptId) -> Option<ControlFence> {
+            (self.fence_of(state, id)).filter(|_| state.attempts[id].phase.unresolved())
+        }
+
+        fn fence_of(&self, state: &State, id: &AttemptId) -> Option<ControlFence> {
             let attempt = state.attempts.get(id)?;
             let attribution = attempt.attribution.as_ref()?;
             let episode = attribution.owning_episode.as_ref()?;
             let target = &attribution.key.attempt.target;
-            (attempt.phase.unresolved()
-                && attempt.phase.may_have_sent()
+            (attempt.phase.may_have_sent()
                 && !episode.turn_nonce.is_empty()
                 && !target.host.is_empty()
                 && !target.owner.is_empty()
@@ -784,6 +787,15 @@ mod stop_contract {
                 binding: attribution.key.clone(),
                 episode: episode.clone(),
             })
+        }
+
+        fn settled_claim(&self, state: &State, fence: &ControlFence, claim: (u64, u64)) -> bool {
+            (state.attempts.get(&fence.attempt)).is_some_and(|input| !input.phase.unresolved())
+                && self.fence_of(state, &fence.attempt).as_ref() == Some(fence)
+                && claim.0 == self.epoch()
+                && claim.1 <= state.revision
+                && (state.controls.active.get(&fence.attempt))
+                    .is_none_or(|held| held.fence == *fence && held.claim == Some(claim))
         }
 
         fn current_claim<'a>(
@@ -967,11 +979,7 @@ mod stop_contract {
                     claim,
                     result,
                 } => {
-                    if next.attempts.get(&fence.attempt).is_some_and(|input| {
-                        !input.phase.unresolved()
-                            && (input.attribution.as_ref())
-                                .is_some_and(|attribution| attribution.key == fence.binding)
-                    }) {
+                    if self.settled_claim(next, &fence, claim) {
                         return Ok(false);
                     }
                     if self.current_claim(next, &fence, claim).is_none() {
