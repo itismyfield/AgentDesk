@@ -193,7 +193,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 .as_ref()
                 .is_some_and(|boot| boot.is_stale_retry(&root.piece))
             {
-                return self.record_stale_piece(&root.piece, None);
+                return self.record_stale(&root.piece.unit_key, None);
             }
             if now < root.due
                 || self.undecided.contains(&root.piece.unit_key)

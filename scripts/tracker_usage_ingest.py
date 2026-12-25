@@ -4,6 +4,7 @@ import os
 import plistlib
 import re
 import stat
+import subprocess
 import sys
 import time
 import urllib.error
@@ -76,25 +77,48 @@ def read_accounts(raw):
     return accounts
 
 
-def payloads(raw, mapping, observed):
+def active_slot(cswap):
+    try:
+        status = subprocess.run([str(cswap), "status", "--json"], check=True, timeout=30,
+                                env={"HOME": str(Path.home()), "PATH": "/opt/homebrew/bin:/usr/bin:/bin"},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        slot = decode_json(status.stdout)["active"]["number"]
+        if type(slot) is not int:
+            raise ValueError("no active managed account")
+        return slot
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        print("tracker ingest: active cswap account unavailable", file=sys.stderr)
+        return None
+
+
+def payloads(raw, mapping, observed, cswap=None):
     if not isinstance(mapping, dict) or not mapping:
         raise ValueError("invalid account mapping")
     targets = set()
+    slots = set()
     for account_id, target in mapping.items():
-        if (not isinstance(account_id, str) or not account_id.strip() or not isinstance(target, list) or len(target) != 2
-                or not all(isinstance(x, str) and x.strip() and x == x.strip() for x in target)):
+        if (not isinstance(account_id, str) or not account_id.strip() or not isinstance(target, list) or len(target) not in (2, 3)
+                or not all(isinstance(x, str) and x.strip() and x == x.strip() for x in target[:2])):
             raise ValueError("invalid account mapping")
         if (target[0] not in WINDOWS or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", target[1])
-                or tuple(target) in targets):
+                or tuple(target[:2]) in targets):
             raise ValueError("unsupported provider or duplicate target")
-        targets.add(tuple(target))
+        targets.add(tuple(target[:2]))
+        for slot in target[2:]:
+            if target[0] != "claude" or type(slot) is not int or slot < 1 or slot in slots:
+                raise ValueError("invalid or duplicate cswap account number")
+            slots.add(slot)
+    if slots and ("claude", "default") in targets:
+        raise ValueError("claude default follows the active cswap account")
     try:
         accounts = read_accounts(raw)
     except (ValueError, KeyError, TypeError, plistlib.InvalidFileException, ExpatError):
         accounts = {}
         print("tracker ingest: snapshot unavailable", file=sys.stderr)
+    active = active_slot(cswap) if slots else None
+    default = {"provider": "claude", "profile_id": "default", "observed_at_millis": observed, "available": False}
     result = []
-    for account_id, (provider, profile_id) in mapping.items():
+    for account_id, (provider, profile_id, *slot) in mapping.items():
         report = {"provider": provider, "profile_id": profile_id, "observed_at_millis": observed}
         try:
             account = accounts[account_id]
@@ -107,6 +131,10 @@ def payloads(raw, mapping, observed):
         except (ValueError, KeyError, TypeError, AttributeError):
             report["available"] = False
         result.append(report)
+        if slot == [active] and "windows" in report:
+            default = {**report, "profile_id": "default", "source_profile_id": profile_id}
+    if slots:
+        result.append(default)
     return result
 
 
@@ -166,6 +194,7 @@ def main():
     parser.add_argument("--mapping", required=True, type=Path)
     parser.add_argument("--token-file", type=Path)
     parser.add_argument("--server", required=True)
+    parser.add_argument("--cswap", type=Path, default=Path.home() / ".local/bin/cswap")
     args = parser.parse_args()
     try:
         mapping = decode_json(args.mapping.read_bytes())
@@ -174,7 +203,7 @@ def main():
             raw = args.plist.read_bytes()
         except OSError:
             raw = None
-        snapshots = payloads(raw, mapping, time.time_ns() // 1_000_000)
+        snapshots = payloads(raw, mapping, time.time_ns() // 1_000_000, args.cswap)
         return int(post_snapshots(args.server, token, snapshots) != 0)
     except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException, ExpatError):
         print("tracker ingest: could not read inputs or validate endpoint", file=sys.stderr)

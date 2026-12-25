@@ -17,7 +17,7 @@ pub fn emit_turn_finished(
     session_key: Option<&str>,
     turn_id: Option<&str>,
     outcome: &str,
-    duration_ms: i64,
+    duration_ms: Option<i64>,
     tmux_handoff: bool,
 ) {
     let normalized_outcome = normalize_string(outcome);
@@ -43,7 +43,7 @@ pub fn emit_turn_finished(
             ..CounterDelta::default()
         },
         json!({
-            "duration_ms": duration_ms.max(0),
+            "duration_ms": duration_ms.map(|ms| ms.max(0)),
             "tmux_handoff": tmux_handoff,
             "dispatch_kind": null,
         }),

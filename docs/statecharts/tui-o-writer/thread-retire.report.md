@@ -20,6 +20,7 @@ Values come only from the entry table below. `Observe` is the pin taken before t
 | Boot rehydration | `channel_policy/children/lifecycle.rs:52`, called from `children.rs` `seeded_from_store` |
 | Input: placement, claimed row (`Arrive`, `Replay`) | `src/services/tui_o/cutover.rs:279` (`claimed_child_input`), `:330` (`claim_for_placement`), `cutover/intake_route.rs:71` (`routed_home_ready`), `:177` (`route_claimed`), `cutover/intake_route/input.rs:80,100`, `src/services/cluster/intake_worker/o_input.rs:76,78` |
 | Input: thread start by a routine, handoff worker, HTTP `turn/start` or requester wake (`Arrive`) | `src/services/discord/health/thread_turn.rs:173` (`wait_start_ready`), callers `health/routine_delivery.rs:141`, `agent_handoff/thread_worker.rs:77`, `src/server/routes/agents_turn_target.rs:434` |
+| Input: queued front, also replayed after a restart (`Arrive`, `Replay`) | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:194` (`writer_boot_held`, through placement), `:887` (`start_granted_front`) |
 | Input: Decision and A2UI cold delivery (`Arrive`) | `src/services/discord/health/turn_deliver/prepared.rs:118` |
 | Supersede | `channel_policy/children/lifecycle.rs:197,220` |
 | Writer and refresh candidacy | `cutover.rs:48`, `runtime_bootstrap/owner_execution.rs:107,470`, read-only hold `cutover/intake_route.rs:264` |

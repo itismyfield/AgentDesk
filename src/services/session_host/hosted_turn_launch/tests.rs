@@ -762,8 +762,8 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_interrupt_typed_at_a_session_reaches_its_provider() {
-    use std::os::unix::process::CommandExt;
+async fn an_interrupt_ends_a_session_as_it_ends_its_provider() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
     for (kind, provider, channel) in [
         (HostKind::HerdrCore, ProviderKind::Claude, 7_583_105),
         (HostKind::Rex, ProviderKind::Codex, 7_583_106),
@@ -772,10 +772,7 @@ async fn an_interrupt_typed_at_a_session_reaches_its_provider() {
         rig.answers();
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
         let runs = rig.root.path().join("runs");
-        let program = format!(
-            "#!/bin/sh\ntrap 'exit 7' INT\n: > '{}'\nwhile :; do sleep 0.05; done\n",
-            runs.display()
-        );
+        let program = format!("#!/bin/sh\n: > '{}'\nexec sleep 60\n", runs.display());
         std::fs::write(rig.root.path().join(provider.as_str()), program).unwrap();
         let argv: Vec<String> = {
             let world = rig.core(kind).world();
@@ -797,9 +794,9 @@ async fn an_interrupt_typed_at_a_session_reaches_its_provider() {
         let group = -(session.id() as i32);
         let begun = std::time::Instant::now();
         let mut typed = false;
-        let code = loop {
+        let ended_by = loop {
             if let Some(status) = session.try_wait().unwrap() {
-                break status.code();
+                break status.signal();
             }
             if begun.elapsed() > WAIT_CAP {
                 break None;
@@ -810,7 +807,11 @@ async fn an_interrupt_typed_at_a_session_reaches_its_provider() {
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
         unsafe { libc::kill(group, libc::SIGKILL) };
-        assert_eq!((typed, code), (true, Some(7)), "{provider:?}");
+        assert_eq!(
+            (typed, ended_by),
+            (true, Some(libc::SIGINT)),
+            "{provider:?}"
+        );
     }
 }
 

@@ -38,7 +38,6 @@ impl WriterTurn {
             launched,
         } = self;
         let channel_id = ChannelId::new(turn.channel_id);
-        let started = shared.turn_start_times.get(&channel_id).map(|entry| *entry);
         tokio::spawn(async move {
             let submitted = producer.await.unwrap_or(false);
             let mut selector = None;
@@ -136,9 +135,6 @@ impl WriterTurn {
                 .await;
             }
             if (submitted && !primary) || unwind {
-                shared
-                    .turn_start_times
-                    .remove_if(&channel_id, |_, current| Some(*current) == started);
                 #[cfg(unix)]
                 native_completion::post_terminal_idle(&shared, &turn, usage).await;
             }

@@ -61,7 +61,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     .as_ref()
                     .is_some_and(|boot| boot.is_stale(piece, settled_coord.as_ref())) =>
             {
-                return self.record_stale_piece(piece, settled_coord);
+                return self.record_stale(&piece.unit_key, settled_coord);
             }
             PieceDisposition::Fresh | PieceDisposition::Authorized { .. }
                 if ledger

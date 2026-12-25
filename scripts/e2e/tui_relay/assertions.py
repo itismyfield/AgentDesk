@@ -451,10 +451,10 @@ def no_duplicate_content(window: Window) -> None:
         seen[key] = message_id
 
 
-def author_relay_body(message: dict[str, Any], author_id: str) -> str | None:
-    """Relay body only for ``author_id`` posts that are not shaped as the direct-input notice."""
+def author_relay_body(message: dict[str, Any], author_id: str | None) -> str | None:
+    """Relay body; a given ``author_id`` admits only its posts that are not the direct-input notice."""
     author = str((message.get("author") or {}).get("id") or "")
-    if author != author_id or DIRECT_INPUT_NOTICE.match(message.get("content") or ""):
+    if author_id is not None and (author != author_id or DIRECT_INPUT_NOTICE.match(message.get("content") or "")):
         return None
     return relay_body(message)
 

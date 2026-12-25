@@ -14,7 +14,6 @@
 # Python FastCheckCiWiringTests.test_cross_os_derived_selectors_match_source | removed | #9549: 선택자 목록의 문자열·순서 일치는 실제 소비자 누락을 뜻하지 않으며 전체 소스와 릴레이 소비자의 Windows 선택 시험은 유지한다.
 # Python ExitBranchTests.test_ci_below_baseline_fails | removed | #9549: 감소를 거절하는 옛 CI 계약 대신 기존 시험이 감소 NOTE와 초과 FAIL을 각각 검증한다.
 # Python MessageOutboxInsertAuditTests.test_circuit_authority_fixture_is_allowed | removed | #9307: 허용하던 펜스 시험 파일을 삭제해 예외도 없앴다.
-# Python InstanceDeclarationTests.test_shared_profiles_that_still_carry_the_retired_capacity_switch_load | removed | #9307: 옛 키 허용을 폐기하고 test_profiles_reject_inline_secrets_external_overrides_and_channel_wildcards에서 불리언 값도 거절하는지 검증한다.
 # Shell test_deploy_rollback_health_4348 > single relay reason is deploy-ready | removed | keep-essential-tests-1202 (#8476): relay-only readiness already covers the allow rule across multiple reasons.
 # Shell test_deploy_rollback_health_4348 > #5736 predicate boundaries | removed | keep-essential-tests-1202 (#8476): readiness covers relay-only, mixed, and malformed relay reasons at the deploy boundary.
 # Vitest discord-routing > parses tmux-backed session keys into channel names | removed | keep-essential-tests-1202 (#8476): dispatch fallback covers session-key parsing at the dashboard boundary.
@@ -135,6 +134,30 @@
 # Python RuntimeSettingsContractTest.test_runtime_modes_are_public_through_config | removed | #9307: it checked only the export of the deleted RelayVerdictSource enum.
 # Python AdmissionTest.test_claim_reasons_follow_the_decision_under_the_adoption_lock | removed | #9307: 제품 호출자가 없는 옛 본문 점유와 사유 값을 삭제했다.
 # Shell test_deploy_rollback_health_4348 > #5736 relay-verdict deploy allowance | removed | #9307: no code emits relay_verdict reasons; test_deploy_verdict_health_axis_6092 keeps the mixed and unknown reason rules.
+# Python AcpCell::* | removed | #8120: 시험 서버 입력기를 삭제했다. 운영 채널 입력은 배포 스모크와 같은 하네스가 보낸다.
+# Python AgyDriverAdmissionTests::* | removed | #8120: agy 시험 서버 입력기의 허용 검사를 삭제했다.
+# Python AgyIdentityAdmissionTests::* | removed | #8120: agy 시험 서버의 봇·키 선언 검사를 삭제했다. Claude·Codex 검사는 유지한다.
+# Python AgyRecordedObservationTests::* | removed | #8120: agy 시험 서버의 observe-agy-acp 명령을 삭제했다.
+# Python AgyRotation::* | removed | #8120: 시험 서버 설정으로 돌던 주기 실행을 삭제했다. 주기·예산·유예·중단 복구·시간 한도·집계 만료는 DailyRun 시험이 확인한다.
+# Python AgySingleTurnDriverTests::* | removed | #8120: agy 시험 서버의 한 턴 입력과 비홈·홈 이동 명령을 삭제했다.
+# Python AgySmokeContract::* | removed | #8120: 시험 서버의 선언·교체·요청 큐 계약을 삭제했다. 채널 조회와 실행 거절은 Binding·Driver 시험이 확인한다.
+# Python ControlProtocolTests.test_only_an_authenticated_and_reaped_restart_consumes_the_stop_ack | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python DeployRequests::* | removed | #8120: 배포 요청 큐와 시험 서버 준비를 삭제했다. 배포 뒤 확인은 test_deploy_smoke_turn_scenarios_6561.sh의 agy 시험이 맡는다.
+# Python E65Verdict::* | removed | #8120: 별도 시험 서버용 E-65 판정기를 삭제했다. 답 0회·2회 판정은 TurnSmokeFromCollectedEvidence의 agy 시험이 확인한다.
+# Python InstanceDeclarationTests.test_agy_acp_dry_run_declares_a_separate_relay_instance | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python InstanceDeclarationTests.test_agy_declaration_refuses_foreign_app_or_login_and_an_mcp_login_home | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python InstanceDeclarationTests.test_agy_profile_declares_one_default_runtime_agent_run_from_its_login_home | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python InstanceDeclarationTests.test_down_removes_an_agy_acp_root_written_before_its_owner_declaration | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python InstanceDeclarationTests.test_down_removes_legacy_agy_model_roots_and_rejects_tampered_model | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python InstanceDeclarationTests.test_only_recorded_acp_declares_an_isolated_standby | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python InstanceDeclarationTests.test_shared_profiles_that_still_carry_the_retired_capacity_switch_load | removed | #9307: 옛 키 허용을 폐기하고 test_profiles_reject_inline_secrets_external_overrides_and_channel_wildcards에서 불리언 값도 거절하는지 검증한다.
+# Python InstanceDownTests.test_down_unlinks_the_agy_log_alias_before_its_target | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python InstanceLiveFilesTests.test_agy_log_link_refuses_a_lexically_valid_but_unsafe_destination | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python InstanceLiveFilesTests.test_publication_accepts_only_the_exact_relative_agy_log_link | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python StopCommand::* | removed | #8120: 답하는 중 멈춤과 온 글은 test_agy_daily의 Driver 시험으로 옮겼다. 재시작 확인은 운영 서버를 재시작하지 않으므로 삭제했다.
+# Python VerifiedSupervisorWiringTests.test_home_cycle_does_not_start_standby_on_changed_database | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python VerifiedSupervisorWiringTests.test_home_cycle_reaps_each_gateway_but_keeps_one_owned_database | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python VerifiedSupervisorWiringTests.test_opt_in_planned_restart_keeps_the_keeper_and_requires_exact_turn_after_old_exit | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
 adk-base domain::lifecycle::tests::* | removed | #7651: 값을 읽던 곳이 옛 중계 본체와 행뿐이라 enum·토큰 필드를 함께 지웠다
 adk-discord services::discord::a2ui::tests::a2ui_fence_only_reply_has_one_notice | removed | Refs #8603 removes inline fence notices. Explicit publications use marked text chunks tested by oversize_surface_posts_fallback.
 adk-discord services::discord::a2ui::tests::a2ui_fence_recognizes_top_level_creates_in_order | removed | Refs #8603 removes inline fence detection in favor of explicit JSON publication.
@@ -534,6 +557,7 @@ adk-discord services::discord::queue_io::input_owner::effect::tests::input_behin
 adk-discord services::discord::queue_io::input_owner::routine::tests::committed_unknown_never_readmits_or_observes_a_stale_completion | removed | #7651: 호출하는 곳이 없는 루틴 소유 입력 경로와 함께 지웠다.
 adk-discord services::discord::queue_io::ledger_settlement_tests::i7441b_real_late_settle_open_preserves_requeued_input_and_us_boundary | removed | #7651: Renamed to a_requeue_at_or_after_the_answer_survives_and_an_earlier_one_is_retired. 보류 전달 투영이 사라져 정산 기록을 직접 만들고 재입력 시각 경계만 확인한다.
 adk-discord services::discord::queue_io::presleep_tests::abandoned_presence_auto_reconcile_releases_idle_queue_gate_but_keeps_durable_record | removed | #7651: 직접 입력 시작 대기 폴더는 쓰는 곳이 없어 읽는 코드와 함께 지웠다.
+adk-discord services::discord::queue_io::retained_notice::retained_notice_provenance_prevents_allowed_bot_turn_admission | removed | #9307: 중복. retained_notice_tests가 게시된 안내의 비턴 표식을 확인한다.
 adk-discord services::discord::queue_io::turn_admission::tests::an_adopting_claim_is_fenced_on_the_named_episode | removed | #7651: 호출하는 곳이 없는 채택형 턴 시작과 함께 지웠다.
 adk-discord services::discord::queue_marker::tests::persisted_v1_dispatch_promotion_clears_orphan_queue_marker | removed | #7651: 옛 V1 대기열의 처리 표시 승격을 옛 중계가 했고 그 경로를 삭제했다.
 adk-discord services::discord::queue_overflow_dlq::tests::placeholder_backed_overflow_is_excluded_from_the_orphan_notice | removed | #9307: 카드가 있는 입력만 넘침 안내에서 빼던 분기를 삭제했다. 안내 자체의 시험은 유지한다.
@@ -1279,6 +1303,10 @@ adk-engine services::agents::turn::tests::loop_suspicion_reports_repeated_tail |
 adk-engine services::agents::turn::tests::normalize_recent_output_masks_folded_header_continuations_before_line_selection | removed | #7651: 턴 행에서 읽던 최근 출력과 반복 의심 값을 삭제했다. 헤더 가림은 utils::redact 시험이 지킨다.
 adk-engine services::agents::turn::tests::normalize_recent_output_masks_sensitive_headers_and_key_assignments | removed | #7651: 턴 행에서 읽던 최근 출력과 반복 의심 값을 삭제했다. 헤더 가림은 utils::redact 시험이 지킨다.
 adk-engine services::discord::busy_followup_retry_store::tests::clear_keeps_spent_retries_and_refuses_zero_ids | removed | #7651: a_notice_binding_refuses_zero_ids(으)로 이름을 바꿔 남은 계약을 확인한다. 안내 해제 부분은 옛 중계와 함께 지웠다.
+adk-engine services::discord::inject_disposition::tests::a_claim_holds_its_message_until_its_guard_drops_and_the_drop_removes_it | removed | #9307: 제품 호출이 없는 claim_source와 진행 중 주입 점유를 삭제해 지킬 동작이 없다.
+adk-engine services::discord::inject_disposition::tests::a_claim_left_with_a_dead_lease_blocks_nothing | removed | #9307: 진행 중 주입 점유의 lease를 삭제해 죽은 lease 상태가 생기지 않는다.
+adk-engine services::discord::inject_disposition::tests::a_dropped_guard_keeps_a_terminal_and_a_later_claim | removed | #9307: 점유 guard를 삭제했다. 완료 기록 유지는 a_table_terminal_answers_until_its_ttl이 확인한다.
+adk-engine services::discord::inject_disposition::tests::a_thread_intake_blocks_a_parent_claim_until_it_expires | removed | #9307: 부모 점유를 삭제해 스레드 접수가 막을 대상이 없다.
 adk-engine services::discord_config_audit::config_secret_write_tests::only_a_writable_audit_promotes_an_existing_provider_bot | removed | #9307: The audit no longer rewrites a command provider slot because both hosts already use provider slots. Startup accepts only the canonical slots.
 adk-engine services::discord_config_audit::config_secret_write_tests::runtime_config_write_keeps_disk_secrets | removed | i10202-unused-features-delete-mm-2-mm-fx (landing train): test removed by the item, justification row restored at assembly
 adk-engine services::dispatched_sessions::hosted_cleanup::thread_gc::tests_pg::gc_stale_fixed_working_sessions_db_pg_preserves_provider_selectors | removed | The removed fixed-working GC forcibly disconnected turn-active rows and cleared dispatch ownership based on local tmux liveness while preserving selectors. Absence of a legacy pane is no longer cleanup authority; native idle retirement rechecks hosted evidence and selector conservation instead.
@@ -1350,6 +1378,10 @@ adk-runtime config::session_hosts::migration::consent_holds::* | removed | #1020
 adk-runtime config::session_hosts::migration::tests::migration_file_store_old_schema_decodes_same_hosts_and_new_schema_is_not_corrupt | removed | #10202 N-SH2: LegacyDedicated snapshot의 승인 decode 경로 삭제. user_default schema roundtrip 및 폐기 mode decode 거부 시험으로 변경.
 adk-runtime config::session_hosts::migration::tests::migration_hold_blocks_even_without_rows_and_hold_failure_is_unverified | removed | #10202 N-SH1: 동의 카드 전용 unresolved hold를 migration blocker로 읽는 경로 삭제.
 adk-runtime config::snapshot_reader_tests::snapshot_facades_keep_published_value_and_preserve_boot_fallback | removed | [platform=windows] keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-runtime config::test_instance::agy_cell::tests::agy_child_gets_only_declared_env_and_the_mcp_free_login_home | removed | #8120: 별도 agy 시험 서버를 삭제했다. 운영 키가 agy 자식에게 넘어가지 않는지는 recorded_acp_spawn_keeps_operating_keys_out_of_agy가 확인한다.
+adk-runtime config::test_instance::agy_cell::tests::agy_login_declaration_refuses_foreign_homes_and_profile_mismatch | removed | #8120: agy 시험 서버의 로그인 선언 형식을 삭제했다.
+adk-runtime config::test_instance::agy_cell::tests::test_slot_binds_only_its_dedicated_directory_and_admits_by_metadata | removed | #8120: config::test_instance::tests로 그대로 옮겼다.
+adk-runtime config::test_instance::tests::standby_requires_the_receipted_acp_profile_and_unchanged_home_resources | removed | #8120: agy 시험 서버만 쓰던 standby 설정을 삭제했다.
 adk-runtime config::tool_activity_display::tests::tool_activity_modes_round_trip_without_accepting_unknown_detail | removed | #7651: 옛 중계의 진행 표시만 쓰던 도구 출력 가림과 표시 설정을 삭제했다.
 adk-runtime config_live_reload::tests::reload_ignores_retired_placeholder_panel_switches | removed | #7651: reload_ignores_a_retired_placeholder_section_and_runtime_switches(으)로 이름을 바꿔 남은 계약을 확인한다.
 adk-runtime db::campaigns::tests::postgres_live_status_keeps_older_worker_with_latest_pending_sidecar_pg | removed | #8468 옛 dispatch에서 작업 세션을 고르는 경로를 삭제한다. 카드와 원장 보존은 postgres_live_status_reads_the_issue_card_without_touching_the_ledger_pg에서 확인한다.
@@ -1438,6 +1470,7 @@ adk-runtime services::agy_acp::lifecycle_tests::* | removed | #8339: Retired the
 adk-runtime services::agy_acp::plan::tests::channel_input_uses_acp_regardless_of_author_but_dispatch_does_not | removed | #7651: agy_channel_input_uses_acp_only_while_it_is_enabled(으)로 이름을 바꿔 남은 계약을 확인한다.
 adk-runtime services::agy_acp::protocol::tests::agy_native_command_terminal_output | removed | #8339: The direct stream-event adapter is gone; the recorded card decoder owns native command updates.
 adk-runtime services::agy_acp::protocol::tests::native_questions_read_their_choices_and_answer_with_an_option_id | removed | #10161: 제품 호출 0인 함수 삭제에 따른 전용 시험
+adk-runtime services::agy_acp::relay::lifecycle_tests::recorded_relay::test_instance_recorded_acp_spawn_uses_declared_tmpdir | removed | #8120: 시험 서버의 agy 선언을 삭제했다. 자식 환경 차단은 recorded_acp_spawn_keeps_operating_keys_out_of_agy가 확인한다.
 adk-runtime services::agy_acp::retention::retention_tests::pins_verified_unsettled_discord_and_imessage_conversation_ids | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
 adk-runtime services::agy_acp::session_files::tests::a_meta_sidecar_decides_ownership_by_its_exact_cwd | removed | #10161: 제품 호출 0인 세션 파일 소유 판정·삭제 함수 삭제에 따른 전용 시험
 adk-runtime services::agy_acp::session_files::tests::a_non_utf8_profile_path_removes_the_files_it_names | removed | #10161: 제품 호출 0인 세션 파일 소유 판정·삭제 함수 삭제에 따른 전용 시험
@@ -1816,6 +1849,7 @@ adk-runtime services::session_host::herdr::provenance::tests::e7_reads_off_only_
 adk-runtime services::session_host::herdr_gate::hold_bound_capture::tests::rollout_changed_after_the_screen_check_names_activity_apart_from_lost_evidence | removed | i9469-idle-simplify (landing train): test removed by the item, justification row restored at assembly
 adk-runtime services::session_host::herdr_host::windows_tests::an_unconfigured_herdr_host_refuses_every_operation | removed | #7583: 엔드포인트 없는 Herdr를 대신하던 UnconfiguredHerdrHost를 삭제했다. 호스트는 설정된 엔드포인트와 기록된 실행에서만 만든다.
 adk-runtime services::session_host::host_decision::tests::a_legacy_key_in_hand_and_a_rowless_thread_decide_without_a_token_pg | removed | #7651: Renamed to a_legacy_key_in_hand_decides_without_a_token_pg. 호출하는 곳이 없는 행 없는 스레드 경로를 뺐다.
+adk-runtime services::session_host::hosted_turn_launch::tests::an_interrupt_typed_at_a_session_reaches_its_provider | removed | i7583-rex-p2-events-exec-switch-fx (landing train): test removed by the item, justification row restored at assembly
 adk-runtime services::session_host::resolve::tests::a_retired_herdr_record_is_a_legacy_row_only_once_its_marker_names_tmux | removed | #8705 T3: Legacy tmux is now unconfigured; new tests keep lookup Hold and configured Herdr.
 adk-runtime services::session_host::resolve::tests::durable_tmux_with_registry_hit_is_a_conflict | removed | #8705 T3: Legacy tmux is now unconfigured; new tests keep lookup Hold and configured Herdr.
 adk-runtime services::session_host::resolve::tests::herdr_record_outlives_marker_and_inflight_loss | removed | #7651: 호출하는 곳이 없는 세션 호스트 판정과 함께 지웠다.
@@ -1994,6 +2028,8 @@ adk-runtime services::tui_o::writer::tests::actor::rotation::recovery_tests::rea
 adk-runtime services::tui_o::writer::tests::actor::rotation::retire_tests::transition_actor_tests::* | removed | #10394: 호출자 없는 옛 o_transition 자동 정리 및 전용 요청·감사 쓰기 경로 삭제
 adk-runtime services::tui_o::writer::tests::actor::tool_cards::a_card_edit_waits_for_an_open_post_and_ends_with_an_unsent_one | removed | i7651-audit-f1-f5-f6-writer-boundaries-fx-fx-fx (landing train): test removed by the item, justification row restored at assembly
 adk-runtime services::tui_o::writer::tests::actor::tool_cards::summaries::boot_posts_two_ended_answers_and_excludes_six_stale_progress_units | removed | #8487: Renamed to boot_posts_two_ended_answers_with_footers_and_excludes_four_stale_progress_units. 푸터는 생략하지 않고 답과 함께 올린다.
+adk-runtime services::tui_o::writer::tests::actor::tool_cards::summaries::boot_posts_two_ended_answers_and_only_the_last_footer | removed | #8487: Renamed to boot_posts_two_ended_answers_with_footers_and_excludes_four_stale_progress_units. 마지막 턴만이 아니라 답마다 푸터를 올린다.
+adk-runtime services::tui_o::writer::tests::actor::tool_cards::summaries::restart_posts_only_the_footer_of_the_last_turn_ended_while_down | removed | #8487: Renamed to restart_posts_the_footer_of_every_turn_ended_while_down. 마지막 턴만이 아니라 답마다 푸터를 올린다.
 adk-runtime services::tui_o::writer::tests::actor::tool_cards::summaries::second_boot_reposts_neither_excluded_progress_nor_answers_or_notice | removed | #8487: Renamed to second_boot_reposts_neither_excluded_progress_nor_answers_or_footers. 생략 안내 문구 게시를 삭제했다.
 adk-runtime services::tui_o::writer::tests::codex_launch_cause::unproven_contexts_never_promote_discovery_to_startup | removed | #7651: 시작 원인을 옛 중계의 바인딩 등록으로 넘기던 경로를 삭제했다. 원인 판정은 tui_o writer의 바인딩 기록 시험이 지킨다.
 adk-runtime services::tui_o::writer::tests::tool_result_tests::tool_image_post_skips_current_user_upload_and_settles_results | removed | i8964-reupload-by-path-fx (landing train): test removed by the item, justification row restored at assembly
@@ -2078,6 +2114,7 @@ agentdesk ke_services_unix_test_host::resume_background_tests::a_stale_active_co
 agentdesk ke_services_unix_test_host::resume_background_tests::the_lookup_reads_the_named_home_the_next_launch_uses_pg | removed | The old no-host PG request is refused before running account-home lookup. The active hosted background command still reads predicted_launch_home and explicitly sets CLAUDE_CONFIG_DIR; removal is of the old transport fixture, not evidence that the account-specific subprocess case has been replayed through Herdr.
 agentdesk krx_claude_tests::tui_session_launch_tests::claude_launch_marks_its_tmux_host_where_session_cleanup_looks_and_a_failed_mark_still_launches | removed | #8705 T3: Removed Claude tmux launcher writes to the old host file hint. Herdr execution recording is separate. Former case: claude launch marks its tmux host where session cleanup looks and a failed mark still launches.
 agentdesk krx_config_unix_tests::environment_tests::instance_owner_paste_uses_logical_outer_target_and_preserves_pinned_action | removed | #8705 T3: Retired agent-session paste; test isolation keeps the detached manifest roundtrip.
+agentdesk krx_config_unix_tests::lifecycle_tests::agy_lease_without_a_verified_run_is_refused | removed | #8120: agy 시험 서버의 실행 임대 분기를 삭제했다. Claude·Codex 시험 서버의 임대 시험은 유지한다.
 agentdesk krx_db_tests::canonical_identity_pg::hosted_execution_explicit_delete_sees_a_marker_written_during_its_lock_wait_pg | removed | #8705 T3: The host marker file is no longer read when a session row is deleted; the stored record decides, and a row without one is refused before the lock wait.
 agentdesk launch::ke_turn_tests::session_resume_host_rebind::production_resume_lock_blocks_effective_intake_snapshot_until_rebind_finishes | removed | #8705 T3: Resuming a session on a tmux host is deleted; the Herdr resume keeps its refusal, lock and rebind tests.
 agentdesk launch::ke_turn_tests::session_resume_host_rebind::resume_production_path_clears_stale_binding_and_rebinds_runtime | removed | #8705 T3: Resuming no longer clears a name-keyed tmux runtime binding. Native resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg proves exact Herdr retirement, durable target pin and runtime selector/cwd rebind.
@@ -2819,6 +2856,7 @@ agentdesk services::discord::tui_prompt_relay::tests::codex_direct_owner_tests::
 agentdesk services::discord::tui_prompt_relay::tests::codex_direct_owner_tests::codex_idle_scan_leaves_ownerless_and_rebinding_claims_untouched | removed | #8705 T3: Removed the Codex idle observer and its raw tmux binding cursor/claim mutations; there is no fallback adopter. Current native input ownership and source replacement are separately protected by ownerless_tui_turn_confirms_only_executed_discord_joins_pg and a_rekey_and_replacement_in_one_batch_preserve_proof_and_retire_the_reader.
 agentdesk services::discord::tui_prompt_relay::tests::contending_turn_identities_keep_exactly_one_relay_owner | removed | #8705: 삭제된 watcher-vs-bridge 선택 검사만 제거. task_notification_repeat_lease_clear_preserves_newer_turn은 같은 provider/session 슬롯에 서로 다른 세대의 두 실제 lease를 기록하고, 이전 정리가 새 소유권을 삭제하지 못함을 검증.
 agentdesk services::discord::tui_prompt_relay::tests::deferred_claim_adopts_watcher_owner_exactly_one_relayer_no_gap | removed | #8705 T3: Removed the managed watcher-owner adoption mechanism; keeps native receipt ownership separate. Former case: deferred claim adopts watcher owner exactly one relayer no gap.
+agentdesk services::discord::tui_prompt_relay::tests::durable_channel_binding_wins_over_stale_rehydration_mirror | removed | #9307: 제품 호출이 없는 resolve_known_tmux_channel_id를 삭제해 우선순위 판정이 없다.
 agentdesk services::discord::tui_prompt_relay::tests::failed_synthetic_placeholder_cleanup_spares_terminal_cleanup_protected_anchor | removed | #8705: 실패한 tmux synthetic-start의 임시 placeholder 삭제 호출은 퇴역. 현역 terminal_cleanup_delete_protection_distinguishes_commit_and_retry는 완료·재시도 보류 anchor의 삭제 금지와 이유를 각각 검증.
 agentdesk services::discord::tui_prompt_relay::tests::fenced_admission_tests::claim_over_an_exactly_released_row_is_refused | removed | #8705: 현역 only_the_exact_dormant_episode_can_reacquire_its_existing_actor_slot로 이동. 동일 actor가 살아 있어도 완료 후 durable row·mailbox·active count 변경 없이 stale snapshot과 완료 row 모두 재획득을 거절.
 agentdesk services::discord::tui_prompt_relay::tests::fenced_admission_tests::only_the_exact_dormant_episode_can_reacquire_its_existing_actor_slot | removed | #7651: 직접 입력을 옛 중계 턴으로 합성해 시작하던 경로를 삭제했다.
