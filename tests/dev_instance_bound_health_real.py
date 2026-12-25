@@ -223,7 +223,7 @@ class BoundHealthRealTests(RealKeeperTests):
                                'actual PG/Herdr rollback')
         self.assertEqual(record['close_order'],['herdr','postgres'])
         self.assertTrue(all(item['state']=='STOPPED' for item in record['resources']))
-        with lease.acquire(self.root,self.instance_id): pass
+        with lease.acquire(self.root, self.instance_id, self.manifest["profile"]["channels"]): pass
         for path in [*self.root.joinpath('runtime').rglob('*.json'), *self.root.joinpath('logs').glob('*')]:
             if path.is_file():
                 data = path.read_bytes()
@@ -341,7 +341,7 @@ class BoundHealthRealTests(RealKeeperTests):
         self.gateway_nonce = receipt['nonce']
         old_manifest, old_root = self.manifest, self.root
         credentials = {name:(old_root/'credential'/name).stat().st_ino for name in NAMES}
-        lease_inode = (self.base/lease.LEASE_NAME).stat().st_ino
+        lease_inode = (self.base/lease.seat_file(lease.LEASE_NAME, self.manifest["profile"]["channels"])).stat().st_ino
         retain = {'home':False, 'reclaimed':False}
         # Preserve the private witness root if its recorded process cannot be reclaimed.
         for index, (function, args, kwargs) in enumerate(self._cleanups):
@@ -365,7 +365,7 @@ class BoundHealthRealTests(RealKeeperTests):
         self.assertEqual(self.wrapper.wait(timeout=10), -signal.SIGKILL)
         self.assertTrue(lifecycle._pid_alive(receipt['pid']))
         try:
-            with lease.acquire(old_root, self.instance_id):
+            with lease.acquire(old_root, self.instance_id, old_manifest['profile']['channels']):
                 self.fail('the surviving Gateway must retain the global lease')
         except lease.LeaseBusy:
             pass
@@ -386,8 +386,8 @@ class BoundHealthRealTests(RealKeeperTests):
             retain['reclaimed'] = True
             self.assertFalse(lifecycle._pid_alive(receipt['pid']))
             events.append('recorded-exit')
-        def acquire(root, instance_id):
-            handle = original_acquire(root, instance_id)
+        def acquire(root, instance_id, channels):
+            handle = original_acquire(root, instance_id, channels)
             self.assertEqual((Path(root), instance_id), (fresh_root, fresh_id))
             events.append('fresh-lease')
             return handle

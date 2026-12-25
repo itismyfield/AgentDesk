@@ -21,6 +21,8 @@ pub struct TestInstance {
     pub instance_id: String,
     pub(crate) node_id: String,
     #[cfg(unix)]
+    channels: Vec<String>,
+    #[cfg(unix)]
     pub(crate) head: String,
     #[cfg(unix)]
     pub(crate) worktree: PathBuf,
@@ -315,6 +317,9 @@ fn load_instance_declaration(
         config_path: config_path.into(),
         instance_id: id.into(),
         node_id,
+        #[cfg(unix)]
+        channels: serde_json::from_value(manifest["profile"]["channels"].clone())
+            .map_err(|_| rejected("declaration.channels"))?,
         #[cfg(unix)]
         head: head.into(),
         #[cfg(unix)]
