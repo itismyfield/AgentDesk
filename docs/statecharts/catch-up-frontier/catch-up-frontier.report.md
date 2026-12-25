@@ -93,3 +93,21 @@ The snapshot proof considers one effective V2 arm per source ID. A simultaneousl
 | Finish | `src/services/discord/catch_up/phase2_sweep.rs:175` (`SettledFrontier::newest`) bounds the persisted checkpoint; membership is not dispatch. |
 
 Before, the second scan used only a recorded command ID: with a matching own reply, no record and fresh injection evidence, the command occupied the single slot instead of the fresh input. Fixed distinguishes that reply from a foreign or unrelated one. The model covers custody, reply matching, one recoverable slot and the open barrier; it does not simulate a Discord turn or replace the Rust integration test.
+
+## #8620: an input refused for good
+
+`CatchUpRefusedInput` follows one input from its notice to the next scan.
+
+| Action | Code |
+|---|---|
+| Notice | `src/services/discord/router/intake_dispatch/notice.rs` (`notify_blocked_intake`) posts the refusal or hold notice; the post may fail. |
+| Record, RecordFails | `settle_refused` in the same file calls `settle_without_turn` in `src/services/discord/outbound/completed_turn_ledger.rs` after a posted refusal the queue would discard. |
+| Scan | `src/services/discord/catch_up/settled_ledger_consult.rs` (`ScanLedger::settle`) skips a settled input; any other input is queued again. |
+
+| Config | Result |
+|---|---|
+| `CatchUpRefusedInputBefore.cfg` | Counterexample. The refusal is posted but not recorded, so `ToldRefusalStaysClosed` fails. |
+| `CatchUpRefusedInputFixed.cfg` | All rules pass. An unposted notice or a failed record still returns the input. |
+| `CatchUpRefusedInputMutHeld.cfg` | Counterexample. Recording a held input would lose it: `HeldInputReturns` fails. |
+
+The model covers one input and one scan. It does not model the ledger's 48-hour retention, which is longer than the 24-hour recovery window.
