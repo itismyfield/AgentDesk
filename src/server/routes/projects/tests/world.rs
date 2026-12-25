@@ -390,6 +390,7 @@ pub(super) async fn registered_lanes() -> World {
     })
     .await;
     for (mode, expected) in [
+        ("lane-user-contract", "3\n"),
         ("adapter-contract", "3\n"),
         ("account-contract", "12\n"),
         ("quota-contract", "15\n"),

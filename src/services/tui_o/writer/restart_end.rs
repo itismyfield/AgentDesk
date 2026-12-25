@@ -374,6 +374,7 @@ struct Window {
     keys: BTreeSet<UnitKey>,
     last: Option<CapturedRecord>,
     failure: Option<(serde_json::Value, Range<u64>)>,
+    latest_prompt: Option<u64>,
     idle: bool,
     prefix: Option<Sha256>,
     through: u64,
@@ -397,7 +398,11 @@ impl Window {
 
     fn ends_at(&self, end: &VerifiedEnd, source: &SourceId, through: u64) -> bool {
         let reached = match end.failure {
-            Some(_) => self.failure.is_some() && (end.captured || end.snapshot.is_some()),
+            Some(_) => {
+                self.failure.is_some()
+                    && self.latest_prompt == Some(end.cutoff)
+                    && (end.captured || end.snapshot.is_some())
+            }
             None => {
                 end.cutoff == through
                     && end.accepts_prefix(self.prefix.as_ref(), source)
@@ -521,14 +526,18 @@ impl Projection {
                 keys: BTreeSet::new(),
                 last: None,
                 failure: None,
+                latest_prompt: None,
                 open_after: None,
                 native_id: None,
             });
         record.hash_into(&mut window.prefix, &mut window.through);
         if let Some((value, facts)) = parsed {
             let row = row_key(value);
-            if window.failure.is_some() && ClaudeRecord::new(value).root_prompt() {
-                window.close();
+            if ClaudeRecord::new(value).root_prompt() {
+                if window.failure.is_some() {
+                    window.close();
+                }
+                window.latest_prompt = Some(record.end);
             }
             if !facts.is_empty() {
                 window.failure = ClaudeRecord::new(value)
@@ -585,7 +594,7 @@ impl Projection {
         self.ends
             .iter()
             .filter(|end| end.failure.is_some())
-            .map(|end| (end.source.clone(), end.open_after))
+            .map(|end| (end.source.clone(), end.cutoff))
             .collect()
     }
 

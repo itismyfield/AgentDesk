@@ -30,6 +30,11 @@ pub struct HoldNoticeRequest {
     pub delivered: bool,
 }
 
+pub enum HoldNoticeAnswer {
+    Sent(Option<u64>),
+    Completed,
+}
+
 impl HoldNoticeRequest {
     pub fn correlation_id(&self) -> String {
         let stable = serde_json::to_vec(&(&self.member.identity, &self.member.fingerprint))
@@ -254,7 +259,7 @@ impl Owner {
     pub fn finish_hold_notice(
         &mut self,
         request: &HoldNoticeRequest,
-        posted: Option<u64>,
+        answer: HoldNoticeAnswer,
     ) -> Result<bool, String> {
         let mut next = self.snapshot.clone();
         let Some(at) = (next.hold_notices.iter()).position(|n| n.names(&request.member)) else {
@@ -266,14 +271,17 @@ impl Owner {
         {
             return Ok(false);
         }
-        notice.message_id = posted.or(notice.message_id);
+        match answer {
+            HoldNoticeAnswer::Completed => notice.stage = HOLD_NOTICE_MS.len() as u8,
+            HoldNoticeAnswer::Sent(posted) => notice.message_id = posted.or(notice.message_id),
+        }
         if std::mem::take(&mut notice.episode_ended) {
             notice.started_at_ms = None;
         }
         notice.pending = None;
         notice.next_try_ms = None;
         notice.tries = 0;
-        if request.stage == DELIVERED_STAGE {
+        if request.stage == DELIVERED_STAGE || (notice.delivered && notice.message_id.is_none()) {
             next.hold_notices.remove(at);
         }
         self.commit(next)?;

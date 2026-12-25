@@ -151,6 +151,39 @@ pub async fn recover_ended(
     recover_channel(shared, channel, owner, clear, false).await
 }
 
+fn active_herdr(
+    state: &ChannelStore,
+    provider: &str,
+    keyed: bool,
+    receipted: bool,
+) -> Vec<(AttemptId, Ticket)> {
+    let settlement = state.settlement();
+    settlement
+        .attempts()
+        .filter_map(|(id, input)| {
+            let running = match input.phase {
+                AttemptPhase::Keyed { .. } => keyed,
+                AttemptPhase::Receipted { .. } => receipted,
+                _ => false,
+            };
+            if !running || settlement.native_control_ends(id) {
+                return None;
+            }
+            let attr = input.attribution.as_ref()?;
+            attr.owning_episode.as_ref()?;
+            (attr.key.attempt.provider == provider && attr.key.attempt.target.host == "herdr")
+                .then_some(())?;
+            Some((id.clone(), state.native_ticket(id)?))
+        })
+        .collect()
+}
+
+async fn recover_exits(shared: &Arc<SharedData>, channel: ChannelId, owner: &ChannelOwner) {
+    if let Err(detail) = recover_channel(shared, channel, owner, None, true).await {
+        tracing::warn!(channel_id = channel.get(), %detail, "native execution recovery pending");
+    }
+}
+
 async fn recover_channel(
     shared: &Arc<SharedData>,
     channel: ChannelId,
@@ -169,24 +202,7 @@ async fn recover_channel(
     }
     let provider = shared.provider.as_str();
     let mut candidates = settlement.held_recovery_candidates(provider);
-    let active = settlement
-        .attempts()
-        .filter_map(|(id, input)| {
-            let running = match input.phase {
-                AttemptPhase::Keyed { .. } => clear.is_none(),
-                AttemptPhase::Receipted { .. } => observe_exit,
-                _ => false,
-            };
-            if !running || settlement.native_control_ends(id) {
-                return None;
-            }
-            let attr = input.attribution.as_ref()?;
-            attr.owning_episode.as_ref()?;
-            (attr.key.attempt.provider == provider && attr.key.attempt.target.host == "herdr")
-                .then_some(())?;
-            Some((id.clone(), state.native_ticket(id)?))
-        })
-        .collect::<Vec<_>>();
+    let active = active_herdr(&state, provider, clear.is_none(), observe_exit);
     if candidates.is_empty() && active.is_empty() {
         return Ok(Some(deferred));
     }
@@ -339,10 +355,7 @@ pub async fn retry_channels(shared: &Arc<SharedData>) {
     for channel in owners.delivery_channels() {
         if let Ok(Some(owner)) = owners.existing(channel).await {
             drain_reactions(shared, &owner).await;
-            let id = ChannelId::new(channel);
-            if let Err(detail) = recover_channel(shared, id, &owner, None, true).await {
-                tracing::warn!(channel_id = channel, %detail, "native execution recovery pending");
-            }
+            recover_exits(shared, ChannelId::new(channel), &owner).await;
         }
     }
 }
@@ -817,6 +830,17 @@ impl Port {
                 return;
             }
         };
+        let provider = self.shared.provider.as_str();
+        let exited = active_herdr(&*owner.lock().await, provider, true, true)
+            .iter()
+            .filter_map(|(_, ticket)| ticket.key.execution_nonce())
+            .any(|nonce| provider_exit::shell_status(provider, nonce).is_some());
+        if exited {
+            let (shared, channel, owner) = (self.shared.clone(), self.channel, owner.clone());
+            tokio::spawn(async move {
+                recover_exits(&shared, ChannelId::new(channel), &owner).await;
+            });
+        }
         if let Err(detail) = recover_terminated(&owner, &deferred).await {
             tracing::debug!(channel_id = self.channel, %detail, "native termination recovery pending");
         }

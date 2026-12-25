@@ -19,7 +19,8 @@ use crate::services::tui_prompt_dedupe::{
     binding_context::verified_codex_execution_root, binding_events as p5,
 };
 use crate::services::turn_summary_line::{
-    Footer, Model, Outcome, codex_terminal_notice, quota, recovery, render, reset_notice,
+    Footer, Model, Outcome, claude_model_name, codex_terminal_notice, model_name, quota, recovery,
+    render, reset_notice,
 };
 
 use super::translate::Thoughts;
@@ -57,7 +58,8 @@ struct Turn {
     eligible: bool,
     used: Option<u128>,
     context_window: Option<u64>,
-    codex_model: Option<summary_context::CodexModel>,
+    model: Option<String>,
+    effort: Option<String>,
     failure: Option<FailureEvidence>,
 }
 
@@ -157,19 +159,20 @@ impl TurnSummaryRun {
     }
 
     fn open(&mut self, value: &Value, id: Option<String>, codex_source: Option<&SourceId>) {
-        let codex_model = self
+        let (model, effort) = self
             .pending_codex_model
             .take()
             .filter(|(candidate, _)| id.as_ref() == Some(candidate))
-            .map(|(_, model)| model);
+            .map(|(_, model)| (model.model, model.effort))
+            .unwrap_or_default();
         self.open = Some(Turn {
             thoughts: Default::default(),
             source: self.current_source.clone(),
             codex_source: codex_source.cloned(),
             id,
-            session_id: value
-                .get("sessionId")
-                .and_then(Value::as_str)
+            session_id: value["sessionId"]
+                .as_str()
+                .filter(|_| value["type"] != "assistant")
                 .map(str::to_owned),
             started: timestamp(value),
             first: None,
@@ -178,7 +181,8 @@ impl TurnSummaryRun {
             context_window: value
                 .pointer("/payload/model_context_window")
                 .and_then(Value::as_u64),
-            codex_model,
+            model,
+            effort,
             failure: None,
         });
     }
@@ -222,11 +226,34 @@ impl TurnSummaryRun {
         let Some(turn) = self.open.as_mut() else {
             return;
         };
-        if let Some(session) = value.get("sessionId").and_then(Value::as_str) {
-            turn.session_id = Some(session.to_owned());
-        }
         if value["isSidechain"] != true {
             turn.failure = claude_failure(value);
+            let session = value["sessionId"].as_str();
+            if value["isMeta"] != true
+                && session
+                    .zip(turn.session_id.as_deref())
+                    .is_none_or(|(row, open)| row == open)
+            {
+                if turn.session_id.is_none() {
+                    turn.session_id = session.map(str::to_owned);
+                }
+                if turn.failure.is_none() && value["message"]["model"] != "<synthetic>" {
+                    if let Some(name) = value["message"]["model"].as_str().and_then(model_name)
+                        && turn.model.as_deref() != Some(name)
+                    {
+                        if turn.model.is_some() {
+                            turn.effort = None;
+                        }
+                        turn.model = Some(name.to_owned());
+                    }
+                    if let Some(effort) = ["perTurnEffort", "effort"]
+                        .into_iter()
+                        .find_map(|field| quota::claude_effort(value[field].as_str()?))
+                    {
+                        turn.effort = Some(effort.to_owned());
+                    }
+                }
+            }
         }
         if let Some(usage) = value
             .pointer("/message/usage")
@@ -260,12 +287,8 @@ impl TurnSummaryRun {
                 && turn.id.as_deref() == Some(id)
                 && turn.source == self.current_source
             {
-                if let Some(existing) = &mut turn.codex_model {
-                    existing.model = model.model.or(existing.model.take());
-                    existing.effort = model.effort.or(existing.effort.take());
-                } else {
-                    turn.codex_model = Some(model);
-                }
+                turn.model = model.model.or(turn.model.take());
+                turn.effort = model.effort.or(turn.effort.take());
             } else {
                 self.pending_codex_model = Some((id.to_owned(), model));
             }
@@ -485,16 +508,19 @@ impl TurnSummaryRun {
         } else {
             snapshot.as_ref().and_then(|snapshot| snapshot.quota)
         };
-        let model = if let Some(codex) = &turn.codex_model {
-            Model {
-                name: codex.model.as_deref(),
-                effort: codex.effort.as_deref(),
-                fast: false,
-            }
-        } else {
-            snapshot.as_ref().map_or_else(Model::default, |snapshot| {
-                snapshot.model_between(turn.started.zip(ended))
-            })
+        let model = Model {
+            name: turn.model.as_deref(),
+            effort: turn.effort.as_deref(),
+            fast: false,
+        };
+        let model = match &snapshot {
+            Some(snapshot) => snapshot.model_between(turn.started.zip(ended), model),
+            None => model,
+        };
+        let claude_name = snapshot.as_ref().and(model.name).map(claude_model_name);
+        let model = Model {
+            name: claude_name.as_deref().or(model.name),
+            ..model
         };
         let mut payload = render(
             outcome,

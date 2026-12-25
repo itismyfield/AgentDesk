@@ -15,7 +15,7 @@ from pathlib import Path
 LIVE_CREDENTIAL_NAMES = frozenset({"claude_bot_token", "codex_bot_token", "command_bot_token", "notify_bot_token"})
 LAYOUT_DIRS = (
     "config", "runtime", "data", "logs", "outputs", "credential",
-    "postgres", "postgres/data", "postgres/socket", "routines", "config/agents",
+    "postgres", "postgres/data", "postgres/socket", "routines", "config/agents", "prompts",
     "data/memory", "data/memory/shared", "data/memory/long-term", "data/memory/auto",
     "home", "home/workspaces", "home/workspaces/claude", "home/workspaces/codex",
     "tmp", "xdg", "home/.adk", "home/.adk/profiles",
@@ -421,7 +421,7 @@ def read_regular_text(path: str | Path, *, private=False) -> str:
             metadata = os.fstat(source.fileno())
             if private and (metadata.st_nlink != 1 or metadata.st_uid != os.geteuid()
                             or stat.S_IMODE(metadata.st_mode) != 0o600):
-                raise InstanceError("role copy must be a private single-link file")
+                raise InstanceError("copy must be a private single-link file")
             if not stat.S_ISREG(metadata.st_mode):
                 raise InstanceError("declaration must be a regular file")
             data = source.read(1024 * 1024 + 1)

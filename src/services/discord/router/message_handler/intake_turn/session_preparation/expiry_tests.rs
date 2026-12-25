@@ -755,6 +755,24 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                 .await
                 .unwrap();
             let (mut session, mut memento, mut reason) = (Some(id.clone()), true, "resume");
+            #[cfg(unix)]
+            if provider != ProviderKind::Antigravity {
+                use crate::services::discord::runtime_store::channel_prefs::{
+                    TerminalMove, begin_terminal_move,
+                };
+                use crate::services::session_host::{HostKind, thread_host};
+                let note = TerminalMove {
+                    host: "rex".into(),
+                    resume: Some(crate::domain::host_observation::EffortResume {
+                        native_session: id.clone(),
+                        operation: "terminal-switch".into(),
+                        retired_nonce: "expired".into(),
+                        required: true,
+                    }),
+                };
+                begin_terminal_move(&pool, number, &note).await.unwrap();
+                thread_host::begin_switch(number, HostKind::Rex, note.resume);
+            }
             let expired = expire_before_resume(
                 &shared,
                 &provider,
@@ -772,6 +790,18 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
             )
             .await;
             assert_eq!(expired, Ok(true), "{provider:?}");
+            #[cfg(unix)]
+            if provider != ProviderKind::Antigravity {
+                use crate::services::session_host::thread_host;
+                let notes =
+                    crate::services::discord::runtime_store::channel_prefs::terminal_moves(&pool)
+                        .await
+                        .unwrap();
+                let (_, note) = notes.into_iter().find(|(at, _)| *at == number).unwrap();
+                assert_eq!(note.host, "rex");
+                assert!(note.resume.is_none());
+                thread_host::end_switch(number, false);
+            }
             if !present {
                 std::fs::remove_file(&path)?;
             }

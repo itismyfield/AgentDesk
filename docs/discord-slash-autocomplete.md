@@ -31,7 +31,7 @@
 | `/help` | 없음 | 대상 인자 없음 | `commands/help.rs:83` | #7678-1 |
 | `/system-prompt` | 없음 | 대상 인자 없음 | `commands/system_prompt.rs:97` | #7678-1 |
 | `/restart` | 없음 | 대상 인자 없음 | `commands/restart.rs` (`cmd_restart`) | #7678-1 |
-| `/terminal` | `engine` | 필수 choices: hc / rex. 세션을 끝내고 고른 엔진에서 같은 대화를 다시 연다 | `commands/restart.rs` (`cmd_terminal`) | #7583 |
+| `/terminal` | `engine` | 필수 choices: hc / rex. 세션을 끝내고 다음 입력부터 고른 엔진에서 같은 대화를 이어 간다 | `commands/restart.rs` (`cmd_terminal`) | #7583 |
 
 등록 계약 시험은 `run_bot_build_slash_commands`가 만든 Discord 등록 JSON의 모든 명령·하위 명령·인자를 이 표와 대조한다.
 문자열 인자는 autocomplete나 choices가 필요하며, 명시적 예외는 임의 프롬프트인 `skill.args`다.

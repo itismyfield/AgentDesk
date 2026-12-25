@@ -205,7 +205,6 @@ fn assistant(id: &str, text: &str) -> Vec<u8> {
     }))
 }
 
-/// Registers `transcript` as `logical`'s source the way a launch handoff does; it is logged.
 fn bind_source(logical: &str, session: &str, transcript: &Path) {
     dedupe::register_tmux_channel(logical, CHANNEL_ID);
     let binding = TuiRuntimeBinding {
@@ -217,7 +216,7 @@ fn bind_source(logical: &str, session: &str, transcript: &Path) {
         last_offset: 0,
         relay_last_offset: None,
     };
-    dedupe::register_launched_tmux_runtime_binding(logical, binding);
+    dedupe::register_tmux_runtime_binding(logical, binding);
     let logged = binding_events::binding_events_since(CHANNEL_ID, 0).unwrap();
     assert!(!logged.is_empty(), "the source bind is logged");
 }

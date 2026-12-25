@@ -135,9 +135,17 @@ impl View {
 pub struct ReadError {
     pub reason: String,
     pub temporary: bool,
-    pub(crate) remote_owner: Option<(String, bool)>,
+    pub remote_owner: Option<(String, bool)>,
 }
 impl ReadError {
+    fn remote(executor: String, routed: bool) -> Self {
+        Self {
+            reason: format!("channel execution owner is {executor}"),
+            temporary: false,
+            remote_owner: (!executor.trim().is_empty()).then_some((executor, routed)),
+        }
+    }
+
     pub fn temporary(reason: impl ToString) -> Self {
         Self {
             reason: reason.to_string(),
@@ -174,6 +182,96 @@ pub async fn read(
     read_observation(pool, provider, channel, local, legacy_present)
         .await
         .map_err(|e| e.reason)
+}
+
+pub const OWNER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+type Observation = Result<Option<Arc<OwnerPermit>>, ReadError>;
+
+pub async fn adopted_remote(
+    conn: &mut PgConnection,
+    id: &OwnerIdentity,
+    owner: &crate::services::cluster::intake_router_hook::owner_record::OwnerRecordSnapshot,
+) -> Result<Option<ReadError>, sqlx::Error> {
+    use crate::db::dispatched_sessions::hosted_execution::external;
+    let Some(session) = external::load_external_by_thread_pg(conn, id.raw_channel_id()).await?
+    else {
+        return Ok(None);
+    };
+    Ok(match session.record {
+        HostedRecord::Known(record)
+            if record.adopted_by(
+                id.provider(),
+                id.raw_channel_id(),
+                &owner.owner_instance_id,
+                owner.generation,
+            ) =>
+        {
+            Some(ReadError::remote(owner.owner_instance_id.clone(), true))
+        }
+        _ => None,
+    })
+}
+
+pub async fn read_refresh(
+    runtime_pool: &sqlx::PgPool,
+    read_pool: &sqlx::PgPool,
+    provider: &str,
+    channel: u64,
+    local: &str,
+    legacy_present: impl FnOnce() -> Result<bool, String>,
+) -> (Observation, u64, Option<u64>) {
+    let started = std::time::Instant::now();
+    let mut acquired_at = None;
+    let result = tokio::time::timeout(OWNER_READ_TIMEOUT, async {
+        let mut conn = read_pool.acquire().await?;
+        acquired_at = Some(std::time::Instant::now());
+        Ok(read_observation_on(
+            &mut conn,
+            runtime_pool,
+            provider,
+            channel,
+            local,
+            legacy_present,
+        )
+        .await)
+    })
+    .await;
+    let finished = std::time::Instant::now();
+    let pool_wait_us = acquired_at
+        .unwrap_or(finished)
+        .duration_since(started)
+        .as_micros() as u64;
+    let execution_us = acquired_at.map(|at| finished.duration_since(at).as_micros() as u64);
+    let (observation, outcome) = match result {
+        Err(_) | Ok(Err(sqlx::Error::PoolTimedOut)) => (
+            Err(ReadError::temporary("execution owner PG read timed out")),
+            "timeout",
+        ),
+        Ok(Err(error)) => (Err(ReadError::temporary(error)), "failure"),
+        Ok(Ok(observation)) => {
+            let outcome = if observation.is_ok() {
+                "success"
+            } else {
+                "failure"
+            };
+            (observation, outcome)
+        }
+    };
+    crate::logging::pg_census::record_owner_refresh(
+        "owner_cleanup.execution_refresh",
+        outcome,
+        pool_wait_us,
+        execution_us,
+    );
+    tracing::debug!(
+        provider,
+        channel_id = channel,
+        pool_wait_us,
+        ?execution_us,
+        outcome,
+        "execution owner refresh read timing"
+    );
+    (observation, pool_wait_us, execution_us)
 }
 
 pub async fn read_observation(
@@ -226,12 +324,7 @@ pub async fn read_observation_on(
         })
     })?;
     if executor != local {
-        return Err(ReadError {
-            reason: format!("channel execution owner is {executor}"),
-            temporary: false,
-            remote_owner: (!executor.trim().is_empty())
-                .then_some((executor, managed.unwrap_or(true))),
-        });
+        return Err(ReadError::remote(executor, managed.unwrap_or(true)));
     }
     if let Some(adopted) = adopted {
         let HostedRecord::Known(record) = HostedRecord::decode(Some(&adopted)) else {

@@ -407,6 +407,7 @@ pub(crate) async fn start_owner_front(
         return Ok(super::super::IntakeExecution::Executed);
     }
     let at = (intervention.author_id, request_owner_name);
+    let release = QueueReleaseWatch::observe(deps.shared, &provider, channel_id);
     let mut submission = queued_submission(provider, channel_id, intervention, at, (false, false));
     match admit_text_intake(deps, &submission).await {
         IntakeAdmission::Local(permit) => {
@@ -420,7 +421,18 @@ pub(crate) async fn start_owner_front(
             super::boot_custody::watch_transient(deps, &submission, reason);
             Err(held(Cause::CustodyRetry, "intake_transient_held"))
         }
-        _ => Err(held(Cause::FrontChanged, "owner_front_not_admitted")),
+        IntakeAdmission::Forwarded { .. }
+        | IntakeAdmission::SkippedDuplicate
+        | IntakeAdmission::ConsumedToHold => {
+            owner.complete_locally().await;
+            Ok(super::super::IntakeExecution::Executed)
+        }
+        decision => {
+            if matches!(decision, IntakeAdmission::DeferredOpenRoute { .. }) {
+                release.arm("queued_route_released");
+            }
+            Err(held(Cause::FrontChanged, "owner_front_not_admitted"))
+        }
     }
 }
 

@@ -69,7 +69,6 @@ pub enum BindingTarget {
 pub struct BindingEvidence {
     pub hook_event: String,
     pub received_at: DateTime<Utc>,
-    /// The binding writer judged this prompt to supersede its pane's waiting Pending.
     #[serde(default)]
     pub reclaims: bool,
 }
@@ -126,9 +125,9 @@ impl BindingEvent {
         match new {
             BindingTarget::Pending { .. } => true,
             BindingTarget::Source(source) => {
-                !evidence.hook_event.is_empty()
-                    && (evidence.reclaims
-                        || old
+                evidence.reclaims
+                    || (!evidence.hook_event.is_empty()
+                        && old
                             .as_ref()
                             .is_none_or(|old| old.session_id != source.session_id))
             }

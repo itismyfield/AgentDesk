@@ -436,30 +436,38 @@ pub struct Snapshot {
     statusline: Option<statusline::Record>,
 }
 
+pub(crate) fn claude_effort(raw: &str) -> Option<&str> {
+    super::effort_name(raw).map(|level| if level == "ultracode" { "ultra" } else { level })
+}
+
 impl Snapshot {
     pub fn model(&self) -> Model<'_> {
         self.statusline
             .as_ref()
             .map_or_else(Model::default, |record| Model {
-                name: record.model(),
+                name: record.model_id(),
                 effort: record.effort(),
                 fast: record.fast(),
             })
     }
 
-    pub(crate) fn model_between(&self, turn: Option<(DateTime<Utc>, DateTime<Utc>)>) -> Model<'_> {
-        if self
-            .statusline
-            .as_ref()
-            .zip(turn)
-            .is_some_and(|(record, (start, end))| {
-                (start..=end + STATUSLINE_SETTLE).contains(&record.observed_at())
-            })
+    pub(crate) fn model_between<'a>(
+        &'a self,
+        turn: Option<(DateTime<Utc>, DateTime<Utc>)>,
+        mut model: Model<'a>,
+    ) -> Model<'a> {
+        if let Some((record, (start, end))) = self.statusline.as_ref().zip(turn)
+            && (start..=end + STATUSLINE_SETTLE).contains(&record.observed_at())
+            && model
+                .name
+                .is_none_or(|name| record.model_id() == Some(name))
         {
-            self.model()
-        } else {
-            Model::default()
+            let sampled = self.model();
+            model.name = model.name.or(sampled.name);
+            model.effort = model.effort.or(sampled.effort);
+            model.fast = sampled.fast;
         }
+        model
     }
 }
 

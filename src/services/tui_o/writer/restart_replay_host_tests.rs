@@ -764,3 +764,234 @@ async fn writer_restarts_replay_only_sources_bound_before_shutdown() {
         }
     }
 }
+
+struct RetainedBody {
+    piece: (crate::services::tui_o::shadow::UnitKey, u32),
+    text: &'static str,
+    range: std::ops::Range<u64>,
+}
+
+fn retain_answer(
+    harness: &Harness,
+    source: &SourceId,
+    (id, prompt, text): (&str, &str, &'static str),
+    stopped: bool,
+) -> RetainedBody {
+    let mut store = harness.channel();
+    let cursor = store.cursor(source).unwrap();
+    let mut capture =
+        SourceCapture::reopen(source.clone(), cursor.captured_through, &cursor.prefix_hash)
+            .unwrap();
+    let input = serde_json::json!({"type":"user","uuid":format!("user-{id}"),
+        "message":{"role":"user","content":prompt}});
+    let input = format!("{input}\n");
+    let body = row(id, text);
+    let start = cursor.captured_through + input.len() as u64;
+    let range = start..start + body.len() as u64;
+    append(&source.path, input.as_bytes());
+    append(&source.path, &body);
+    if stopped {
+        append(
+            &source.path,
+            b"{\"type\":\"system\",\"subtype\":\"stop_hook_summary\"}\n",
+        );
+    }
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("unposted {id} must be captured");
+    };
+    assert_eq!(batch.records.len(), 2 + usize::from(stopped));
+    assert_eq!(batch.records[1].start..batch.records[1].end, range);
+    assert_eq!(batch.source, *source);
+    store.append_spool(&batch, &capture.prefix_hash()).unwrap();
+    let mut key = unit(&format!("{id}:0"));
+    key.channel_id = harness.channel_id;
+    RetainedBody {
+        piece: (key, 0),
+        text,
+        range,
+    }
+}
+
+async fn drain_retained_answers(harness: &Harness, expected: &[RetainedBody]) {
+    let channel = harness.channel_id;
+    let runtime = harness._runtime.path();
+    p5::set_test_root(Some(runtime));
+    p5::forget_channel_for_tests(channel);
+    boot::capture();
+    let io = TestIo::over(harness);
+    let mut handles = managed(harness, &io, &Arc::new(Readiness::default()));
+    assert_eq!(handles.len(), 1, "actual managed writer");
+    let result = poll_within(
+        async || {
+            let replayed = boot::events().iter().any(|event| {
+                event.channel == channel && event.stage == "resume_replay" && event.status == "ok"
+            });
+            (replayed
+                && io.repost_turns.load(Ordering::SeqCst) > 0
+                && expected
+                    .iter()
+                    .all(|body| confirmed_post(runtime, channel, &body.piece, BOT).is_some()))
+            .then_some(())
+            .ok_or_else(|| format!("unsettled replay: {:?}", io.alarms.halted()))
+        },
+        WAIT_CAP,
+        "all retained bodies delivered",
+    )
+    .await;
+    await_within(handles.pop().unwrap().stop_and_join(), WAIT_CAP)
+        .await
+        .unwrap();
+    p5::set_test_root(None);
+    result.unwrap();
+    assert!(io.alarms.halted().is_empty());
+}
+
+fn assert_retained_deliveries(harness: &Harness, source: &SourceId, bodies: &[RetainedBody]) {
+    #[derive(serde::Deserialize)]
+    struct Observed {
+        entry: LedgerEntry,
+    }
+    let posted = std::fs::read_to_string(ledger_path(harness))
+        .unwrap()
+        .lines()
+        .filter_map(
+            |line| match serde_json::from_str::<Observed>(line).unwrap().entry {
+                LedgerEntry::Posted {
+                    serial,
+                    msg_id,
+                    settled_coord: Some(coord),
+                    ..
+                } => Some((serial, msg_id, coord)),
+                _ => None,
+            },
+        )
+        .collect::<Vec<_>>();
+    let channel = harness.channel();
+    assert_eq!(channel.ledger().violation(), None);
+    let posts = harness.port.posts();
+    let edits = harness.port.edits();
+    let messages = harness.port.history.lock().unwrap();
+    assert_eq!(posts.len(), messages.len());
+    for body in bodies {
+        let (serial, _) = channel
+            .ledger()
+            .latest_piece(&body.piece.0, body.piece.1)
+            .unwrap();
+        let id = confirmed_post(
+            harness._runtime.path(),
+            harness.channel_id,
+            &body.piece,
+            BOT,
+        )
+        .unwrap();
+        let coordinates: Vec<_> = posted
+            .iter()
+            .filter(|(s, _, _)| *s == serial)
+            .map(|(_, message, coord)| (*message, &coord.source, &coord.range))
+            .collect();
+        assert_eq!(coordinates, [(id, source, &body.range)]);
+        let deliveries: Vec<_> = messages
+            .iter()
+            .zip(&posts)
+            .filter(|(seen, post)| {
+                seen.id == id || post.contains(body.text) || seen.content.contains(body.text)
+            })
+            .map(|(seen, post)| (seen.id, post.as_str(), seen.content.as_str()))
+            .collect();
+        assert_eq!(deliveries, [(id, body.text, body.text)]);
+        for (message, content) in &edits {
+            if *message == id || content.contains(body.text) {
+                assert_eq!((*message, content.as_str()), (id, body.text));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn unpublished_claude_resume_keeps_each_body_at_its_own_source_range() {
+    use crate::services::tui_o::shadow::UnitKind;
+    use crate::services::tui_o::store::restart_end;
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Case {
+        Settled,
+        Released,
+        Unreleased,
+        Partial,
+    }
+    const CHANNEL_ID: u64 = 7_651_006_253;
+    const X: (&str, &str, &str) = ("x", "X PROMPT", "X OWN BODY");
+    const Y: (&str, &str, &str) = ("y", "SUCCESSOR PROMPT", "SUCCESSOR BODY");
+    let _selected = test_override::force_candidates(&[(CHANNEL_ID, ClaudeTui)]);
+    for case in [
+        Case::Settled,
+        Case::Released,
+        Case::Unreleased,
+        Case::Partial,
+    ] {
+        let (harness, path, source) = switched_over_on(CHANNEL_ID, b"");
+        harness.gate.acquired();
+        let runtime = harness._runtime.path();
+        let mut event: p5::BindingEvent = serde_json::from_slice(&p5_event(
+            CHANNEL_ID,
+            "claude",
+            p5::BindingTarget::Source(source.clone()),
+        ))
+        .unwrap();
+        event.execution_nonce = Some("e".repeat(32));
+        let binding_line = serde_json::to_string(&event).unwrap() + "\n";
+        p5_log(runtime, CHANNEL_ID, binding_line.as_bytes());
+        let mut bodies = vec![retain_answer(&harness, &source, X, case == Case::Settled)];
+        if case == Case::Released {
+            p5::set_test_root(Some(runtime));
+            let history = ChannelBindingLog::new(CHANNEL_ID, ShadowProvider::Claude)
+                .binding_history(CHANNEL_ID)
+                .unwrap();
+            let [binding] = history.as_slice() else {
+                panic!("missing startup binding")
+            };
+            append_restart_end(&harness, &path, binding, None);
+            p5::set_test_root(None);
+        }
+        let ends = restart_end::read_durable(runtime, CHANNEL_ID).unwrap();
+        let boundaries: Vec<_> = ends.iter().map(|end| (&end.source, end.cutoff)).collect();
+        if case == Case::Released {
+            assert_eq!(boundaries, [(&source, bodies[0].range.end)]);
+        } else {
+            assert!(boundaries.is_empty());
+        }
+        assert!(harness.port.posts().is_empty());
+        assert!(
+            harness
+                .channel()
+                .ledger()
+                .latest_piece(&bodies[0].piece.0, 0)
+                .is_none()
+        );
+        if case == Case::Settled {
+            drain_retained_answers(&harness, &bodies).await;
+            assert_retained_deliveries(&harness, &source, &bodies);
+        }
+        if case != Case::Partial {
+            bodies.push(retain_answer(&harness, &source, Y, true));
+            assert!(bodies[0].range.end < bodies[1].range.start);
+        }
+        drain_retained_answers(&harness, &bodies).await;
+        assert_retained_deliveries(&harness, &source, &bodies);
+        if case == Case::Released {
+            let mark = crate::services::tui_o::shadow::UnitKey {
+                kind: UnitKind::Tool,
+                native_key: "y:0#turn".into(),
+                ..bodies[1].piece.0.clone()
+            };
+            assert!(
+                harness.channel().ledger().excluded(&mark).is_some(),
+                "new turn after the recorded cutoff"
+            );
+        }
+        let prior = (harness.port.posts(), harness.port.edits());
+        drain_retained_answers(&harness, &bodies).await;
+        assert_retained_deliveries(&harness, &source, &bodies);
+        assert_eq!((harness.port.posts(), harness.port.edits()), prior);
+    }
+}

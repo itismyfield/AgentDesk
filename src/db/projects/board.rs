@@ -256,8 +256,15 @@ pub async fn projects(
 ) -> Read<Vec<ProjectCard>> {
     let (at, last) = before.unzip();
     let rows: Vec<CardRow> = sqlx::query_as(
-        "SELECT to_jsonb(p) || jsonb_build_object(
-                    'owner', to_jsonb(u),
+        "SELECT jsonb_build_object(
+                    'id', p.id, 'workspace_id', p.workspace_id, 'name', p.name,
+                    'status', p.status, 'control', p.control, 'stop_mode', p.stop_mode,
+                    'control_epoch', p.control_epoch, 'stage_owners', p.stage_owners,
+                    'max_active_items', p.max_active_items, 'decision_agent', p.decision_agent,
+                    'paid_cap_usd', p.paid_cap_usd, 'private', p.private, 'repo', p.repo,
+                    'revision', p.revision, 'pipeline_revision', p.pipeline_revision,
+                    'created_at', p.created_at, 'updated_at', p.updated_at,
+                    'owner', jsonb_build_object('id', u.id, 'name', u.name, 'color', u.color),
                     'umbrella_issue', CASE WHEN p.umbrella_issue IS NOT NULL AND p.repo IS NOT NULL
                         THEN jsonb_build_object(
                             'repo', p.repo, 'number', p.umbrella_issue, 'title', p.umbrella_title,
@@ -293,7 +300,6 @@ pub async fn projects(
         mine.push((StageCount { board_stage, count }, waiting));
     }
     let cards = rows.into_iter().map(|(Json(mut card), synced, failed)| {
-        card.description = None;
         for (stage, waiting) in stages.remove(&card.id).unwrap_or_default() {
             let counts = &mut card.counts;
             counts.total += stage.count;
@@ -410,29 +416,42 @@ pub async fn items(
     .bind(limit)
     .fetch_all(&mut *conn)
     .await?;
-    let working = working_agents(conn).await?;
-    let cards = rows.into_iter().map(|(seq, Json(mut card))| {
-        let active = ![TODO, DONE].contains(&&*card.board_stage);
-        if let Some(agent) = &mut card.agent {
-            agent.working = active && working.contains(&agent.id);
-        }
-        (seq, card)
-    });
-    Ok(cards.collect())
+    let mut cards: Vec<_> = rows
+        .into_iter()
+        .map(|(seq, Json(card))| (seq, card))
+        .collect();
+    mark_working(conn, &mut cards).await?;
+    Ok(cards)
 }
 
-pub async fn working_agents(conn: &mut PgConnection) -> Read<BTreeSet<String>> {
-    let ids: Vec<String> = sqlx::query_scalar(
+async fn mark_working(conn: &mut PgConnection, cards: &mut [(i64, ProjectItemCard)]) -> Read<()> {
+    let agents: Vec<_> = cards
+        .iter_mut()
+        .filter(|(_, card)| !matches!(card.board_stage.as_str(), TODO | DONE))
+        .filter_map(|(_, card)| card.agent.as_mut())
+        .collect();
+    if agents.is_empty() {
+        return Ok(());
+    }
+    let mut ids: Vec<_> = agents.iter().map(|agent| agent.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let working: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT agent_id FROM sessions
-         WHERE closed_at IS NULL AND agent_id IS NOT NULL AND status IN ($1, $2)
-           AND last_heartbeat > NOW() - make_interval(secs => $3)",
+         WHERE closed_at IS NULL AND agent_id = ANY($1) AND status IN ($2, $3)
+           AND last_heartbeat > NOW() - make_interval(secs => $4)",
     )
+    .bind(ids)
     .bind(TURN_ACTIVE)
     .bind(AWAITING_BG)
     .bind(STALE_TURN_GRACE.as_secs_f64())
     .fetch_all(conn)
     .await?;
-    Ok(ids.into_iter().collect())
+    let working: BTreeSet<_> = working.into_iter().collect();
+    for agent in agents {
+        agent.working = working.contains(&agent.id);
+    }
+    Ok(())
 }
 
 pub async fn workspace_counts(pool: &PgPool) -> Read<BTreeMap<String, i64>> {

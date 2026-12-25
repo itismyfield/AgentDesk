@@ -12,7 +12,7 @@ pub(super) fn cause_and_action(cause: FailureCause) -> Option<(&'static str, &'s
     match cause {
         FailureCause::Limit => Some((
             "계정 사용량 한도에 도달했어요.",
-            "한도가 재설정된 뒤 다시 시도하거나, 사용 가능한 다른 계정으로 전환해 주세요.",
+            "한도가 재설정될 때까지 기다리거나, 사용 가능한 다른 계정으로 전환해 주세요.",
         )),
         FailureCause::Model => Some((
             "잠시 모델을 부르지 못했어요.",

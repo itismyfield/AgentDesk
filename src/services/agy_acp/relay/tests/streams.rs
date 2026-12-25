@@ -1051,7 +1051,7 @@ async fn agy_compact_posts_confirmation_after_empty_end_turn() {
 
 const UNKNOWN: &str = "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요.";
 const LIMIT: &str = "-# ⚠️ 오류\nAntigravity 계정 사용량 한도에 도달했어요.\n\
-    한도가 재설정된 뒤 다시 시도하거나, 사용 가능한 다른 계정으로 전환해 주세요.";
+    한도가 재설정될 때까지 기다리거나, 사용 가능한 다른 계정으로 전환해 주세요.";
 
 #[tokio::test]
 async fn agy_does_not_complete_empty_or_refused_tool_turns() {

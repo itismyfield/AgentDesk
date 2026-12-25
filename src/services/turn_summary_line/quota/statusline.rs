@@ -14,23 +14,14 @@ impl Record {
         self.observed_at
     }
 
-    pub(super) fn model(&self) -> Option<&str> {
-        ["/model/display_name", "/model/id"]
-            .into_iter()
-            .find_map(|pointer| {
-                self.value
-                    .pointer(pointer)?
-                    .as_str()
-                    .and_then(super::super::model_name)
-            })
+    pub(super) fn model_id(&self) -> Option<&str> {
+        self.value["model"]["id"]
+            .as_str()
+            .and_then(super::super::model_name)
     }
 
     pub(super) fn effort(&self) -> Option<&str> {
-        match self.value.pointer("/effort/level")?.as_str()?.trim() {
-            "" => None,
-            "ultracode" => Some("ultra"),
-            effort => Some(effort),
-        }
+        super::claude_effort(self.value.pointer("/effort/level")?.as_str()?)
     }
 
     pub(super) fn fast(&self) -> bool {

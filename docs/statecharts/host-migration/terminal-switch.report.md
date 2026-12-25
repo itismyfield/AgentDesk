@@ -1,6 +1,6 @@
 # `/terminal` — moving a channel to another session core (#7583)
 
-Code SHA: `f3537abffe5ccd79c95348e0907ab2523fbe2afd`. Model: [TerminalSwitch.tla](TerminalSwitch.tla). One channel, one move from its
+Code SHA: `b3597d302539bba979bc23f334ce4a740e3334b6`. Model: [TerminalSwitch.tla](TerminalSwitch.tla). One channel, one move from its
 session host (`Old`) to another session core (`New`), two user inputs, one daemon restart at any
 point, and two calls to a host that go wrong (a lost create reply, a refused create or a first
 input that began no turn). In half of the behaviours `New` refuses every create.
@@ -11,27 +11,29 @@ input that began no turn). In half of the behaviours `New` refuses every create.
 |---|---|
 | `NoDualLiveHost` | Never two sessions of the channel at once |
 | `CreateIndeterminateRecovered` | A retired row left no session behind, also after a create nobody heard of |
-| `SessionIdPreserved` | The greeting and the launches after it keep the conversation |
+| `SessionIdPreserved` | The first launch after the move and the ones after it keep the conversation |
+| `ClearedStaysGone` | A clear requested during retirement or after the move drops the conversation before launch |
 | `PreferenceMatchesCommittedBind` | The choice is saved only after a session was bound on `New` |
 | `FifoAcrossSwitch` | Inputs reach a session in the order they came, each once |
 | `InputsDelivered` | A waiting input is delivered in the end |
 | `MoveSettles` | While an input waits, a move is saved or dropped in the end |
 | `EventualRecovery` | While an input waits, the channel gets a bound session again |
 
-## Results (TLC 1.7.4, one worker)
+## Results before RequestClear (TLC 1.7.4, one worker)
 
-`TerminalSwitchMain.cfg`: 1,662 distinct states (3,375 generated), no rule breaks.
+`TerminalSwitchMain.cfg`: 1,491 distinct states (2,597 generated), no rule breaks.
 
 | cfg | What it changes | Breaks |
 |---|---|---|
 | Before | Boot restores a move for placed rows only, and any host may judge an unplaced launch | `NoDualLiveHost`, `CreateIndeterminateRecovered` |
 | MutRestorePlacedOnly | The first half of Before; the other host refuses to judge | `InputsDelivered`, `EventualRecovery` |
-| MutNoRestore | Boot restores no unsaved move | `InputsDelivered`, `EventualRecovery` |
+| MutNoRestore | Boot restores no unsaved move | `SessionIdPreserved`, `InputsDelivered`, `EventualRecovery` |
 | MutNoKeyLookup | A launch nobody heard of is given up without asking for its key | `NoDualLiveHost`, `CreateIndeterminateRecovered` |
 | MutCreateBeforeEnd | The old session is given up before it is proven to be over | `NoDualLiveHost`, `CreateIndeterminateRecovered` |
 | MutNoHandOn | A launch that took no prompt does not hand its resume start on (Codex) | `SessionIdPreserved` |
 | MutSaveAtCommand | The command saves the choice at once | `PreferenceMatchesCommittedBind`, `InputsDelivered`, `EventualRecovery` |
 | MutBypassGate | An input that arrives during the move goes straight to the old session | `FifoAcrossSwitch` |
+| MutClearKeepsTalk | A clear leaves the moved conversation in the note | `ClearedStaysGone` |
 | MutKeepMove | A refused launch keeps the move | `InputsDelivered`, `MoveSettles`, `EventualRecovery` |
 
 Before and MutNoHandOn were defects of this change, found while the model was written and fixed with
@@ -43,9 +45,12 @@ their own tests: `a_restart_while_the_new_core_creates_goes_on_there_and_leaves_
 | Model step | Code |
 |---|---|
 | Command, KeepOld, EndOld, RetireOld | `src/services/discord/commands/restart/herdr.rs` (the flow `/restart` runs under the channel's gate) after `Switch::admit` in `src/services/session_host/terminal_switch.rs` |
-| BeginMove | `Switch::begin` → `begin_switch` in `src/services/session_host/thread_host.rs` |
+| BeginMove | `Moving::settle` → `begin_switch` in `src/services/session_host/thread_host.rs`; no greeting is queued, the next input launches |
+| `noted` | `Switch::begin` → `begin_terminal_move` in `src/services/discord/runtime_store/channel_prefs.rs`, written before the old session is ended |
+| RequestClear | A clear waits on the channel lock held from `Switch::admit` through `Moving::settle`, ahead of the command, which takes that lock again before it opens the gate. A failed move releases the lock on the old host. |
+| Clear | `clear_session_memory` in `control/native.rs` drops the conversation via `forget_conversation` while preserving the engine. Expiry also drops the conversation. |
 | Target | `chosen_host` in `src/services/session_host/thread_host.rs` |
-| Reserve, Create* | `Place::create` in `src/services/session_host/hosted_turn_launch.rs`; `retire_unsent` for a refused one |
+| Reserve, Create* | The gate opens in `restart/herdr.rs` only after a waiting clear is done, so the guard on `asked` holds; `Place::create` in `src/services/session_host/hosted_turn_launch.rs`; `retire_unsent` for a refused one |
 | Recover | `Place::earlier` → `end_unrecorded`; `Place::running` refuses a launch another host made |
 | FirstInput, FirstInputLost | `first_prompt` in `hosted_turn_launch.rs` over `FirstInput` in `src/services/session_host/event_stream.rs` |
 | Settle, Drop | `Place::settle` |
@@ -54,14 +59,13 @@ their own tests: `a_restart_while_the_new_core_creates_goes_on_there_and_leaves_
 
 ## Accepted limits
 
-- A daemon restart between the end of the old session and the greeting's launch drops the move without
-  a message: the channel goes on at its old host. Claude resumes the conversation; Codex opens a new
-  one that names the old one, as after any restart that lost its greeting (`cut`).
+- A daemon restart after the old session ended but before its row was retired drops the move without a
+  message: the channel goes on at its old host. Claude resumes the conversation; Codex opens a new
+  one that names the old one (`cut`).
 - A create that a dead daemon sent is assumed to be processed before the next turn asks for its key.
 - The model tries an input again when its session took it and began no turn. That is Claude's path. A
   Codex input is kept instead and the channel is told, so `InputsDelivered` reads "delivered or
   reported" there.
-- The greeting is an ordinary queued input. When `New` opens no session, its next try opens one on
-  the old host; the command itself never does.
+- When `New` opens no session, the next input opens one on the old host; the command itself never does.
 
 No chart is generated: the `statechart` skill is not installed on the WSL lane.

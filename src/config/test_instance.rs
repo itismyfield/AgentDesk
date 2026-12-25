@@ -553,7 +553,7 @@ mod owner {
         let directory = PrivateDirectory::open(&instance.root.join("runtime"))
             .map_err(|_| rejected("begin_herdr_create.runtime"))?;
         let lock = directory
-            .lock("herdr-owner.lock")
+            .lock("herdr-owner.lock", std::time::Duration::from_secs(2))
             .map_err(|_| rejected("begin_herdr_create.lock"))?;
         let baseline = read(instance, &directory)?;
         if !baseline.matches_witness(witness) {

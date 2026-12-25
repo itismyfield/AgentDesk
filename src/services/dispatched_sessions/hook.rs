@@ -31,9 +31,6 @@ async fn hook_session_pg<R>(
 
     let status = normalize_incoming_session_status(body.status.as_deref());
     let provider = body.provider.as_deref().unwrap_or("claude");
-    // `None` here means "metadata-only hook" — the upsert must preserve the
-    // existing `sessions.tokens` (#2045 follow-up: `save_provider_session_id`
-    // and similar callers used to zero this column on every metadata update).
     let tokens = body.tokens.map(|t| t as i64);
     let turn_start_nonce = body
         .turn_start_nonce

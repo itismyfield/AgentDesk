@@ -27,6 +27,8 @@ pub enum PolicyHost {
 
 #[derive(Default)]
 struct Choices {
+    #[cfg(unix)]
+    orders: HashMap<u64, std::sync::Weak<tokio::sync::Mutex<()>>>,
     saved: HashMap<u64, HostKind>,
     switching: HashMap<u64, (HostKind, Option<EffortResume>)>,
     live: HashMap<u64, HostKind>,
@@ -36,6 +38,19 @@ static CHOICES: LazyLock<Mutex<Choices>> = LazyLock::new(Default::default);
 
 fn choices() -> std::sync::MutexGuard<'static, Choices> {
     CHOICES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(unix)]
+pub async fn order(channel: u64) -> tokio::sync::OwnedMutexGuard<()> {
+    let lock = {
+        let orders = &mut choices().orders;
+        orders.retain(|_, lock| lock.strong_count() > 0);
+        let slot = orders.entry(channel).or_default();
+        let lock = slot.upgrade().unwrap_or_default();
+        *slot = std::sync::Arc::downgrade(&lock);
+        lock
+    };
+    lock.lock_owned().await
 }
 
 pub fn install_choices(saved: HashMap<u64, HostKind>) {
@@ -78,6 +93,7 @@ fn chosen_host(channel: u64, parent: Option<u64>) -> Option<HostKind> {
         saved,
         switching,
         live,
+        ..
     } = &*choices;
     let live = parent.and_then(|_| live.get(&channel));
     let moving = |channel| switching.get(&channel).map(|(host, _)| host);

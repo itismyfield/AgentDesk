@@ -85,6 +85,25 @@ def host() -> None:
     pathlib.Path("result.json").write_text(json.dumps(result), encoding="utf-8")
 
 
+def lane_user_contract() -> None:
+    import pwd
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as directory:
+        probe = pathlib.Path(directory) / "python3"
+        probe.write_text('#!/bin/sh\nprintf %s "$USER"\n', encoding="utf-8")
+        probe.chmod(0o700)
+        env = {"HOME": directory, "PATH": directory + os.pathsep + os.defpath}
+        current = pwd.getpwuid(os.geteuid()).pw_name
+        cases = [(None, current), ("", current), ("fixture-user", "fixture-user")]
+        for supplied, expected in cases:
+            child_env = env if supplied is None else dict(env, USER=supplied)
+            seen = subprocess.check_output([HERE / "lane_run.sh"], env=child_env, text=True)
+            assert seen == expected, (supplied, seen, expected)
+    print(len(cases))
+
+
 def account_contract() -> None:
     from lane_accounts import pick
 
@@ -430,6 +449,9 @@ def main() -> None:
         sys.exit(lane_host_adapter.main())
     if sys.argv[1:2] == ["engine"]:
         engine()
+        return
+    if sys.argv[1:] == ["lane-user-contract"]:
+        lane_user_contract()
         return
     if sys.argv[1:] == ["adapter-contract"]:
         adapter_contract()
