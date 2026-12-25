@@ -1982,18 +1982,20 @@ fn restart_keeps_codex_inputs_until_a_failed_settlement_recovers_pg() {
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::turn_orchestrator::queued_head::v2::Fault;
 
-async fn steer_inputs(node: &Node, root: &std::path::Path) {
-    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::answered_then_waiting_inputs;
+use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
+use crate::services::discord::turn_finalizer::active_supply;
+
+async fn steer_inputs(node: &Node, root: &std::path::Path, answered: &str) -> StoredRuntime {
+    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::steered_pair;
     node.shared
         .turn_view_reconciler
         .record_test_reactions(Arc::new(serenity::Http::new("")));
-    crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(
-        &node.shared,
-        root,
-    );
+    let stored = StoredRuntime::at(root);
+    stored.attach(&node.shared);
     let target = json!({"host":"herdr", "root":crate::config::runtime_root().unwrap(),
         "owner":node.key.rsplit_once(':').unwrap().1, "execution_nonce":herdr::EXECUTION});
-    answered_then_waiting_inputs(&node.shared, root, CHANNEL, target).await;
+    steered_pair(&node.shared, root, CHANNEL, target, answered).await;
+    stored
 }
 
 fn fail_the_queue_after_the_close(node: &Node) {
@@ -2052,7 +2054,6 @@ fn complete_launches(launched: Arc<Mutex<Vec<String>>>) {
 }
 
 fn failed_settlement_recovers(test: &str, provider: ProviderKind) {
-    use crate::services::discord::turn_finalizer::active_supply;
     let Some((rig, runtime)) = rig_child(test) else {
         return;
     };
@@ -2061,7 +2062,7 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind) {
     runtime.block_on(async {
         let node = Node::bind_for(&rig, Some(herdr::HostedState::Bound), None, &provider).await;
         install_owner(&node).await;
-        steer_inputs(&node, &root).await;
+        let _stored = steer_inputs(&node, &root, "earlier").await;
         fail_the_queue_after_the_close(&node);
         let wakes = Wakes::observe(&node.shared);
         let response = invoke_command(&node, 900_812_830, "/restart").await;
@@ -2102,59 +2103,131 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind) {
     });
 }
 
+async fn switch_with_pending_inputs(node: &Node) -> Vec<String> {
+    fail_the_queue_after_the_close(node);
+    let wakes = Wakes::observe(&node.shared);
+    let data = data(node);
+    let asked = switch_terminal_for_tests(&data, channel(), "rex", "900812831");
+    let told = tokio::time::timeout(WAIT, asked).await.unwrap().unwrap();
+    wakes.after_reopen().await;
+    told
+}
+
 #[test]
 fn terminal_keeps_claude_inputs_until_a_failed_settlement_recovers_pg() {
-    use crate::services::discord::turn_finalizer::active_supply;
-    let Some((rig, cores, runtime, _guard)) = terminal_child(
+    recover_terminal(
         "restart_channel_tests::terminal_keeps_claude_inputs_until_a_failed_settlement_recovers_pg",
-        None,
-    ) else {
+        Recovery::Periodic,
+    );
+}
+
+#[test]
+fn terminal_returns_older_input_before_a_new_arrival_pg() {
+    recover_terminal(
+        "restart_channel_tests::terminal_returns_older_input_before_a_new_arrival_pg",
+        Recovery::Arrival,
+    );
+}
+
+#[test]
+fn terminal_replays_unanswered_input_after_boot_without_discord_pg() {
+    recover_terminal(
+        "restart_channel_tests::terminal_replays_unanswered_input_after_boot_without_discord_pg",
+        Recovery::Boot,
+    );
+}
+
+enum Recovery {
+    Periodic,
+    Arrival,
+    Boot,
+}
+
+fn recover_terminal(test: &str, recovery: Recovery) {
+    let Some((rig, cores, runtime, root)) = terminal_child(test, None) else {
         return;
     };
     runtime.block_on(async {
-        let root = crate::config::runtime_root()
-            .unwrap()
-            .canonicalize()
-            .unwrap();
-        let (node, _hosts) = terminal_node(&rig, &cores, None).await;
-        steer_inputs(&node, &root).await;
-        fail_the_queue_after_the_close(&node);
-        let wakes = Wakes::observe(&node.shared);
-        let data = data(&node);
-        let asked = switch_terminal_for_tests(&data, channel(), "rex", "900812831");
-        let told = tokio::time::timeout(WAIT, asked).await.unwrap().unwrap();
+        let (mut node, _hosts) = terminal_node(&rig, &cores, None).await;
+        let root = root.path().canonicalize().unwrap();
+        let answered = if matches!(recovery, Recovery::Boot) {
+            "later"
+        } else {
+            "earlier"
+        };
+        let stored = steer_inputs(&node, &root, answered).await;
+        let told = switch_with_pending_inputs(&node).await;
         assert!(
             told.iter()
                 .any(|text| text.contains("답변 중 받은 글을 정리하고 있습니다")),
             "{told:?}"
         );
-        assert_eq!(switching(CHANNEL), Some(HostKind::Rex));
-        wakes.after_reopen().await;
-        queue_fault(&node.shared.mailbox(channel()), Fault::None).await;
+        if matches!(recovery, Recovery::Boot) {
+            use crate::services::discord::router::message_handler::owner_recover;
+            use crate::services::session_host::terminal_switch::restore_choices;
+            end_switch(CHANNEL, false);
+            node.registry = Arc::new(HealthRegistry::new());
+            node.shared = stored.restart(node.shared);
+            assert_ne!(runtime_store::allocate_process_generation(), 0);
+            restore_choices(&node.pool).await.unwrap();
+            assert!(owner_recover(&node.shared, channel()).await);
+        } else {
+            queue_fault(&node.shared.mailbox(channel()), Fault::None).await;
+        }
         let (discord, server) = refusing_gateway(&node).await;
         let launched = Arc::new(Mutex::new(Vec::new()));
         complete_launches(launched.clone());
-        active_supply::retry_channels(&node.shared).await;
-        assert_eq!(items(&node).await, ["later"]);
-        owner_pass(&node).await;
-        assert!(
-            launched.lock().unwrap().is_empty(),
-            "no input opens the next session before the old inputs are settled"
-        );
-
-        discord.allow_channel(CHANNEL);
-        active_supply::retry_channels(&node.shared).await;
-        wake_drive_for_test(&node.shared, channel());
-        until("the waiting input starts", async || {
-            !launched.lock().unwrap().is_empty() && items(&node).await.is_empty()
+        let expected = match recovery {
+            Recovery::Periodic => {
+                active_supply::retry_channels(&node.shared).await;
+                assert_eq!(items(&node).await, ["later"]);
+                assert!(launched.lock().unwrap().is_empty());
+                discord.allow_channel(CHANNEL);
+                active_supply::retry_channels(&node.shared).await;
+                vec!["later"]
+            }
+            Recovery::Arrival => {
+                discord.allow_channel(CHANNEL);
+                waiting(&node).await;
+                (node.shared.router_ports.owner_wake)(&node.shared, channel());
+                vec!["later", WAITING]
+            }
+            Recovery::Boot => {
+                discord.allow_channel(CHANNEL);
+                active_supply::retry_channels(&node.shared).await;
+                vec!["earlier"]
+            }
+        };
+        until("the waiting inputs start", async || {
+            launched.lock().unwrap().len() >= expected.len() && items(&node).await.is_empty()
         })
         .await;
         active_supply::retry_channels(&node.shared).await;
-        assert_eq!(*launched.lock().unwrap(), ["later"]);
+        assert_eq!(*launched.lock().unwrap(), expected);
         told_once(&discord);
         end_switch(CHANNEL, false);
-        drop(wakes);
         server.abort();
+        node.finish().await;
+    });
+}
+
+#[test]
+fn terminal_reports_disconnect_failure_even_when_input_return_fails_pg() {
+    let Some((rig, cores, runtime, root)) = terminal_child(
+        "restart_channel_tests::terminal_reports_disconnect_failure_even_when_input_return_fails_pg",
+        None,
+    ) else {
+        return;
+    };
+    runtime.block_on(async {
+        let (node, _hosts) = terminal_node(&rig, &cores, None).await;
+        let root = root.path().canonicalize().unwrap();
+        let _stored = steer_inputs(&node, &root, "earlier").await;
+        sqlx::query("ALTER TABLE sessions ADD CONSTRAINT refuse_disconnect CHECK (status <> 'disconnected') NOT VALID")
+            .execute(&node.pool).await.unwrap();
+        let told = switch_with_pending_inputs(&node).await;
+        assert!(told.iter().any(|text| text.contains("세션 정리를 마치지 못했습니다")), "{told:?}");
+        assert!(terminal_moves(&node.pool).await.unwrap().is_empty());
         node.finish().await;
     });
 }

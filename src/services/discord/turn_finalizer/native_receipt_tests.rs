@@ -2566,11 +2566,12 @@ fn busy_rows(file: &mut File, codex: bool, n: u64, body: &str) {
     }
 }
 
-pub(in crate::services::discord) async fn answered_then_waiting_inputs(
+pub(in crate::services::discord) async fn steered_pair(
     shared: &Arc<SharedData>,
     root: &Path,
     channel: u64,
     target: Value,
+    answered: &str,
 ) {
     let codex = shared.provider == ProviderKind::Codex;
     let path = root.join("runtime/steered.json");
@@ -2598,7 +2599,7 @@ pub(in crate::services::discord) async fn answered_then_waiting_inputs(
     for (n, body) in [(2, "earlier"), (3, "later")] {
         let (id, key) = reserve_receipt(shared, channel, channel + n, &source, body, false).await;
         r3_keyed(shared, channel, &id, &key).await;
-        busy_rows(&mut file, codex, n, body);
+        busy_rows(&mut file, codex, if body == answered { 2 } else { 3 }, body);
         joins.push(id);
     }
     if codex {
