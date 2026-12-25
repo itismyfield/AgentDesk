@@ -249,23 +249,18 @@ pub(in crate::services::tui_o::writer) struct ReplacementHistory {
 }
 
 fn superseded_pending(events: &[BindingEvent]) -> HashMap<u64, u64> {
-    let (mut pending, mut dropped) = (HashMap::new(), HashMap::new());
+    let mut pending = HashMap::<_, Vec<&BindingEvent>>::new();
+    let mut dropped = HashMap::new();
     for row in events {
-        let pane = row.tmux_session.as_str();
-        if let Some(waiting) = pending.get(pane).copied()
-            && row.supersedes_pending(waiting)
-        {
-            dropped.insert(waiting.seq, row.seq);
-            pending.remove(pane);
+        let BindingRecord::Bound { new, .. } = &row.record else {
+            continue;
+        };
+        let waiting = pending.entry(row.tmux_session.as_str()).or_default();
+        for event in waiting.extract_if(.., |event| row.supersedes_pending(event)) {
+            dropped.insert(event.seq, row.seq);
         }
-        if matches!(
-            row.record,
-            BindingRecord::Bound {
-                new: BindingTarget::Pending { .. },
-                ..
-            }
-        ) {
-            pending.insert(pane, row);
+        if matches!(new, BindingTarget::Pending { .. }) {
+            waiting.push(row);
         }
     }
     dropped
