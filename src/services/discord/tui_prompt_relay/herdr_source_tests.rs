@@ -1069,10 +1069,9 @@ fn a_message_after_a_first_turn_exit_resumes_only_a_written_transcript_pg() {
             &transcript,
             &reader,
         ));
-        assert!(
-            matches!(attached, HerdrSourceAttach::Published { bound, .. } if bound == (written || case == "unfinished prompt")),
-            "{case}: {attached:?}"
-        );
+        let HerdrSourceAttach::Published { bound, .. } = attached else {
+            panic!("{case}: {attached:?}");
+        };
         if let Some(body) = at_exit {
             std::fs::write(&transcript, body).unwrap();
         }
@@ -1134,19 +1133,19 @@ fn a_message_after_a_first_turn_exit_resumes_only_a_written_transcript_pg() {
             )
         });
         let notices = crate::services::claude::fresh_notice::posted_for_tests(&session);
-        answered.push((case, relaunched.ok_or(error), notices));
+        answered.push((case, bound, relaunched.ok_or(error), notices));
     }
     let fresh = Ok((false, false));
     assert_eq!(
         answered,
         [
-            ("written", Ok((true, true)), 0),
-            ("missing", fresh.clone(), 0),
-            ("empty", fresh.clone(), 0),
-            ("unfinished first line", fresh.clone(), 0),
-            ("empty at attach", fresh.clone(), 0),
-            ("unfinished first line at attach", fresh.clone(), 0),
-            ("unfinished prompt", fresh, 0),
+            ("written", true, Ok((true, true)), 0),
+            ("missing", false, fresh.clone(), 0),
+            ("empty", false, fresh.clone(), 0),
+            ("unfinished first line", false, fresh.clone(), 0),
+            ("empty at attach", false, fresh.clone(), 0),
+            ("unfinished first line at attach", false, fresh.clone(), 0),
+            ("unfinished prompt", true, fresh, 0),
         ]
     );
 }
