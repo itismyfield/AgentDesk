@@ -155,7 +155,7 @@ async fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary()
     assert!(check().is_ok());
     let offered = |partial: &str| {
         provider_choices(
-            crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
+            crate::services::provider::ProviderKind::Codex,
             42,
             f.current.display().to_string(),
             None,

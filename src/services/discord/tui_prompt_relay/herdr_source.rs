@@ -161,7 +161,8 @@ pub(in crate::services::discord) async fn attach_launched_herdr_source(
             via_parent: Some(_),
             ..
         }
-    );
+    ) && !dedupe::binding_context::execution_context("claude", nonce)
+        .is_ok_and(|context| context.launch_mode == "resume");
     let published = with_tmux_source_authority(logical, |authority| {
         if session_host::execution_closing(nonce) {
             return false;
