@@ -579,6 +579,7 @@ mod projection {
                     .filter_map(|f| f.receipt.as_ref())
                     .collect::<Vec<_>>(),
                 registrations,
+                self.closed_through,
             )
             .into_iter()
             .filter(|receipt| {
@@ -587,7 +588,7 @@ mod projection {
                 let mut scoped = registrations.to_vec();
                 for registration in &mut scoped {
                     let registration = std::sync::Arc::make_mut(registration);
-                    registration.candidate =
+                    registration.candidate &=
                         registration.namespace == namespace && registration.ticket == *ticket;
                     registration.barrier = None;
                     if registration.candidate {

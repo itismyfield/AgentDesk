@@ -7,7 +7,7 @@ use crate::services::claude_tui::owner_input;
 pub(crate) use rollout::user_input;
 pub use rollout::{
     NativeEnd, TurnVerdict, read_latest_turn, read_native_end, read_turn, read_turn_detail,
-    records_activity, submitted,
+    records_activity,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,13 +124,13 @@ pub(crate) fn inject_locked_with<P: PartialEq>(
         drop_buffer();
         return not_sent(Veto::LedgerFull);
     }
-    if let Err(error) = crate::services::tui_input::human_frame::history::register(
-        ("codex", request.session, request.nonce, request.author),
+    if let Err(error) = crate::services::tui_input::human_frame::history::v2::validate_prepared_frame(
+        ("codex", request.session, request.nonce),
         request.rollout,
         offset,
         text,
     ) {
-        tracing::warn!(%error, "busy frame ledger registration failed");
+        tracing::warn!(%error, "busy prepared frame validation failed");
         ledger.withdraw();
         drop_buffer();
         return not_sent(Veto::LedgerFull);

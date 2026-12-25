@@ -129,6 +129,11 @@ async fn active_owner(shared: &SharedData, channel: u64) -> EffectOwner {
         .unwrap()
 }
 
+async fn reactions_committed(owner: &EffectOwner) {
+    poll_within(async || if owner.lock().await.has_pending_reactions() { Err("reaction not acknowledged".to_owned()) } else { Ok(()) },
+        WAIT_CAP, "receipt acknowledges the original reactions").await.unwrap();
+}
+
 async fn retired(owner: &EffectOwner, id: &AttemptId, expected: ResultKind) {
     let store = owner.lock().await;
     assert!(matches!(
@@ -367,7 +372,7 @@ async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
         )
         .await
         .unwrap();
-        crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
+        native_poll(&mut capture, &shared).await;
         assert_eq!(observed(), settled);
     }
 
@@ -635,7 +640,7 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
     ];
     expected.sort();
     assert_eq!(saved, vec![(expected, Some("completed".into()))]);
-    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
+    reactions_committed(&owner).await;
     let joined = shared
         .turn_view_reconciler
         .ops()
@@ -805,6 +810,100 @@ async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
     assert_eq!(receipts(&pool, turn).await, completed(turn, origin));
     pool.close().await;
     db.drop().await;
+}
+
+#[tokio::test]
+async fn native_receipt_debt_retries_on_next_committed_source_seal_pg() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    let channel = crate::test_support::synthetic_channel_id();
+    let origin = "dlg:9054:next-publication";
+    let (f, id, owner, turn, _) = receipt_primary(&shared, &root, channel, origin).await;
+    primary_rows(&f, true);
+    receipt_outage(&pool, true).await;
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &shared).await;
+    assert_receipt_debt(&owner, &id, turn, origin).await;
+    assert!(receipts(&pool, turn).await.is_empty());
+    assert_eq!(owned_receipts(&owner, &id).await, ["own"]);
+    let (source, before) = {
+        let store = owner.lock().await;
+        let source = store
+            .settlement()
+            .attempt(&id)
+            .unwrap()
+            .phase
+            .source()
+            .unwrap()
+            .source
+            .clone();
+        assert!(store.source_route(&source).unwrap().seal.is_none());
+        (source, store.settlement().revision())
+    };
+    receipt_outage(&pool, false).await;
+    assert_receipt_debt(&owner, &id, turn, origin).await;
+    shared
+        .restart
+        .native_channel_owners
+        .get()
+        .unwrap()
+        .seal_execution_for_tests(channel, "fixture-pane", "incarnation-1")
+        .await
+        .unwrap();
+    {
+        let store = owner.lock().await;
+        assert!(store.settlement().revision() > before);
+        let seal = store.source_route(&source).unwrap().seal.as_ref().unwrap();
+        assert_eq!(seal.through, std::fs::metadata(&source.path).unwrap().len());
+    }
+    let settled = poll_within(
+        async || {
+            let store = owner.lock().await;
+            let state = store.settlement();
+            let retired = matches!(
+                state.attempt(&id).unwrap().phase,
+                AttemptPhase::Retired {
+                    disposition: ResultKind::Executed,
+                    ..
+                }
+            );
+            (retired
+                && !state.pending_effects().any(|(key, _)| *key == id)
+                && store.pending_reactions().is_empty())
+            .then_some(())
+            .ok_or_else(|| {
+                "native receipt and delivery debt not retired after the next publication"
+                    .to_string()
+            })
+        },
+        WAIT_CAP,
+        "next native publication settles the failed receipt without a writer poll",
+    )
+    .await;
+    let saved = receipts(&pool, turn).await;
+    let membership = owned_receipts(&owner, &id).await;
+    let delivered = shared
+        .turn_view_reconciler
+        .ops()
+        .into_iter()
+        .filter(|op| op.add && op.emoji == '✅' && op.target.message_id.get() == turn.user_msg_id)
+        .count();
+    drop(capture);
+    drop(owner);
+    stop_shared(shared).await;
+    pool.close().await;
+    db.drop().await;
+    settled.unwrap();
+    assert_eq!(saved, completed(turn, origin));
+    assert_eq!(membership, ["own"]);
+    assert_eq!(delivered, 1);
 }
 
 #[tokio::test]
@@ -1712,7 +1811,7 @@ async fn codex_rollout_completes_and_marks_the_original_input_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 940_000_000_008_705;
-    let (shared, f, _id, _owner) = codex_primary(&pool, &root, channel).await;
+    let (shared, f, _id, owner) = codex_primary(&pool, &root, channel).await;
     shared
         .turn_view_reconciler
         .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
@@ -1720,7 +1819,7 @@ async fn codex_rollout_completes_and_marks_the_original_input_pg() {
     codex_rollout(&f);
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     native_poll(&mut capture, &shared).await;
-    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
+    reactions_committed(&owner).await;
     let saved = receipts(&pool, turn).await;
     let completed = shared
         .turn_view_reconciler
@@ -1754,7 +1853,7 @@ async fn a_codex_exit_whose_row_the_next_input_replaced_posts_one_notice_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedCasOutcome, HostedRecord, retire_pg,
     };
-    use crate::services::discord::turn_finalizer::active_supply::retry_channels;
+    use crate::services::discord::pg_wakeup::listening_for_tests;
 
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
@@ -1788,7 +1887,7 @@ async fn a_codex_exit_whose_row_the_next_input_replaced_posts_one_notice_pg() {
     crate::services::tui_o::writer::host::drained(channel, WAIT_CAP)
         .await
         .unwrap();
-    retry_channels(&shared).await;
+    let _listener = listening_for_tests(&pool).await;
     assert!(notices().await.is_empty(), "a live provider ends no turn");
 
     let row = hosted_row(&shared, &pool, channel).await;
@@ -1800,8 +1899,11 @@ async fn a_codex_exit_whose_row_the_next_input_replaced_posts_one_notice_pg() {
         Ok(HostedCasOutcome::Written)
     );
     install_next_execution(&shared, &pool, channel).await;
-    retry_channels(&shared).await;
-    retry_channels(&shared).await;
+    poll_within(async || {
+        let store = owner.lock().await;
+        matches!(store.settlement().attempt(&id).unwrap().phase, AttemptPhase::Retired { .. })
+            .then_some(()).ok_or_else(|| "replacement notification did not settle the retired execution".to_owned())
+    }, WAIT_CAP, "retire and replacement settle without a periodic scan").await.unwrap();
     finish_writer().await;
     let notices = notices().await;
     assert_eq!(notices.len(), 1, "{notices:?}");
@@ -1933,7 +2035,6 @@ async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
             matches!(refused, Some(HerdrStop::Refused(_))),
             "{refused:?}"
         );
-        crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
         for message in originals {
             assert_eq!(
                 hourglass_and_stop(&shared, channel, message),
@@ -1992,7 +2093,7 @@ async fn an_interrupted_codex_turn_marks_its_original_stopped_pg() {
         .turn_view_reconciler
         .queue_test_deliveries(vec![TurnViewDelivery::Delivered, TurnViewDelivery::Failed]);
     native_poll(&mut capture, &shared).await;
-    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
+    crate::services::discord::turn_finalizer::active_supply::recover_unwitnessed(&shared).await;
     shows_stopped(&shared, channel, channel + 1).await;
     retired(&owner, &id, ResultKind::Cancelled).await;
     pool.close().await;

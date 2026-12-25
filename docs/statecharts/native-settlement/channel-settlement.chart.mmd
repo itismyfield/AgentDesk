@@ -197,6 +197,26 @@ stateDiagram-v2
     ob2 --> ob4: After, initial floor 0
     ob4 --> ob5: Exact bound evidence and own offset guard
   }
+  state "Recovery triggered by channel evidence (#9054)" as eventRecovery {
+    er0: Pending exact execution check
+    er1: Inspect canonical row and source evidence
+    er2: Held without terminal evidence
+    er3: Commit debt
+    er4: Terminal receipt durable
+    er5: Reaction or ACK debt
+    er6: Done, exact reaction ACK
+    [*] --> er0
+    er0 --> er1: End, replacement, boot
+    er0 --> er1: Fallback only if no observation or no writer
+    er1 --> er2: Missing, unread or foreign evidence
+    er1 --> er3: Exact evidence, store write fails
+    er1 --> er4: Exact evidence and durable commit
+    er3 --> er4: Next successful publication, recheck
+    er4 --> er5: REST or ACK fails
+    er4 --> er6: Reaction and exact ACK
+    er5 --> er6: Next successful publication or external failure fallback
+    er6 --> er6: Duplicate notification, no duplicate terminal
+  }
   class ob3 breaks
   class s1 breaks
   class h3 breaks

@@ -1542,7 +1542,13 @@ mod tests {
             );
         }
         assert!(idle_clear(root.path(), channel.get(), execution));
-        crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
+        crate::test_support::wait::poll_within(async || {
+            let owners = shared.restart.native_channel_owners.get().unwrap();
+            let Some(owner) = owners.existing(channel.get()).await? else {
+                return Ok(());
+            };
+            (!owner.lock().await.has_pending_reactions()).then_some(()).ok_or_else(|| "native reaction acknowledgement pending".to_string())
+        }, WAIT_CAP, "agy receipt clears the recorded originals").await.unwrap();
         let joined = shared
             .turn_view_reconciler
             .ops()

@@ -220,15 +220,14 @@ fn history_v2_five_thousand_registrations_return_slots_and_keep_old_recognition(
             writeln!(file, "{}", json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn", "item":{"type":"UserMessage","id":format!("row-{id}"),"content":[{"type":"input_text","text":frame}]}}})).unwrap();
             file.flush().unwrap();
             let nonce = k["attempt"]["nonce"].as_str().unwrap();
-            assert_eq!(
+            assert!(
                 with_channel_attempt(
                     "history-test",
                     &history.scope_ticket("history-test", &k),
                     &frame,
-                    || { crate::services::codex_tui::busy_inject::submitted(&path, offset, nonce) }
+                    || matches_prepared_frame_at(nonce, &path, offset, &frame)
                 )
-                .unwrap(),
-                Some(Some("turn".into()))
+                .unwrap()
             );
         }
         pending.push(k);
@@ -281,8 +280,8 @@ fn history_v2_scope_validates_the_prepared_frame_and_is_removed_after_unwind() {
             frame,
             || {
                 assert!(
-                    super::super::register(
-                        ("codex", "history-pane", "nonce700", "7"),
+                    validate_prepared_frame(
+                        ("codex", "history-pane", "nonce700"),
                         &path,
                         0,
                         frame
@@ -290,8 +289,8 @@ fn history_v2_scope_validates_the_prepared_frame_and_is_removed_after_unwind() {
                     .is_ok()
                 );
                 assert!(
-                    super::super::register(
-                        ("codex", "history-pane", "other", "7"),
+                    validate_prepared_frame(
+                        ("codex", "history-pane", "other"),
                         &path,
                         0,
                         frame
@@ -299,8 +298,8 @@ fn history_v2_scope_validates_the_prepared_frame_and_is_removed_after_unwind() {
                     .is_err()
                 );
                 assert!(
-                    super::super::register(
-                        ("codex", "history-pane", "nonce700", "7"),
+                    validate_prepared_frame(
+                        ("codex", "history-pane", "nonce700"),
                         &path,
                         0,
                         "other body"

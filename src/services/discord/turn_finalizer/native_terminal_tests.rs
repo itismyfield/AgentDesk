@@ -255,7 +255,6 @@ async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
         .unwrap()
         .write_all(b"\n")
         .unwrap();
-    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
     capture
         .sources
         .capture(&mut capture.writer, &mut capture.deriver, &mut capture.owed)
@@ -714,7 +713,7 @@ pub(super) fn serve_writer(
 
 async fn claude_exit_mid_turn(row: RowAtNotice) {
     use super::native_redesign_red::{r3_boot, r3_channel, r3_keyed, r3_reserve, stop_shared};
-    use crate::services::discord::turn_finalizer::active_supply::retry_channels;
+    use crate::services::discord::turn_finalizer::active_supply::resume_channel;
     use serde_json::json;
     use std::os::unix::fs::MetadataExt;
 
@@ -801,7 +800,7 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
             .with_writer(move || writer.try_clone().unwrap())
             .finish(),
     );
-    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
+    let _listener = crate::services::discord::pg_wakeup::listening_for_tests(&pool).await;
     assert!(notices().await.is_empty(), "a live provider ends no turn");
 
     let path = &f.ticket.source.as_ref().unwrap().transcript;
@@ -820,8 +819,11 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
     if row == RowAtNotice::Replaced {
         install_next_execution(&shared, &pool, channel).await;
     }
-    retry_channels(&shared).await;
-    retry_channels(&shared).await;
+    adk_test_support::test_support::wait::poll_within(async || {
+        let state = owner.lock().await;
+        matches!(state.settlement().attempt(&id).unwrap().phase, settlement::AttemptPhase::Retired { .. })
+            .then_some(()).ok_or_else(|| "execution event has not retired its original".to_owned())
+    }, adk_test_support::test_support::wait::WAIT_CAP, "execution end settles without a periodic scan").await.unwrap();
     drop(logged);
     finish_writer().await;
 
@@ -833,7 +835,7 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
         drop(owner);
         stop_shared(shared).await;
         shared = r3_boot(&root, &authority, &pool, 3);
-        retry_channels(&shared).await;
+        resume_channel(&shared, channel).await;
     }
     let notices = notices().await;
     let log = fs::read_to_string(log.path()).unwrap();

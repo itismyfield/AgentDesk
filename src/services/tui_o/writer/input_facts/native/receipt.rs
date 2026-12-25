@@ -109,6 +109,7 @@ pub(super) fn candidates(
     binding: &SourceBinding,
     facts: &[&Fact],
     registrations: &[Registration],
+    closed_through: u64,
 ) -> Vec<MembershipReceipt> {
     let eligible: Vec<_> = registrations.iter().filter(|r| !r.not_sent).collect();
     if eligible.is_empty() {
@@ -141,7 +142,10 @@ pub(super) fn candidates(
         }
         // Rows before a ticket's offset are never its candidates, so they name no hold.
         let held = |step| {
-            for r in eligible.iter().filter(|r| owns_after(r, fact)) {
+            for r in eligible
+                .iter()
+                .filter(|r| r.candidate && owns_after(r, fact))
+            {
                 let note = format!("{} row {} at {}", fact.kind, fact.row, fact.range.0);
                 super::receipt_note::held(binding.channel_id, (Some(&r.ticket), 0), step, &note);
             }
@@ -177,6 +181,9 @@ pub(super) fn candidates(
             });
             continue;
         };
+        if !owner.candidate {
+            continue;
+        }
         if !owner.matches(binding) {
             held("binding_mismatch");
             continue;
@@ -219,16 +226,21 @@ pub(super) fn candidates(
     }
     // A waiting ticket with prompts after its offset but none carrying its exact body.
     let prompt = |f: &&&Fact| matches!(f.kind.as_str(), "user" | "command");
-    for r in super::receipt_note::pending(binding.channel_id, registrations) {
+    for r in super::receipt_note::pending(binding.channel_id, registrations)
+        .into_iter()
+        .filter(|r| r.matches(binding))
+    {
         let offset = r.ticket.source.as_ref().map_or(u64::MAX, |s| s.offset);
         let later = facts.iter().filter(prompt).filter(|f| f.range.0 >= offset);
         if !facts.iter().filter(prompt).any(|f| owns_after(r, f)) && later.clone().count() > 0 {
+            let warn = later.clone().any(|f| f.range.1 <= closed_through);
             let note = format!("{} prompt rows after offset {offset}", later.count());
-            super::receipt_note::held(
+            super::receipt_note::report(
                 binding.channel_id,
                 (Some(&r.ticket), 0),
                 "no_exact_row",
                 &note,
+                warn,
             );
         }
     }
@@ -246,9 +258,9 @@ mod tests {
     use super::*;
     use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
     use serde_json::json;
-    fn fixture() -> (crate::config::TestRuntimeRootGuard, Fixture, SourceBinding) {
+    fn fixture(channel: u64) -> (crate::config::TestRuntimeRootGuard, Fixture, SourceBinding) {
         let guard = crate::config::TestRuntimeRootGuard::new();
-        let f = Fixture::at(guard.path().join("runtime/receipt.json"), 81489981, true);
+        let f = Fixture::at(guard.path().join("runtime/receipt.json"), channel, true);
         let source = f.ticket.source.as_ref().unwrap();
         let binding = SourceBinding {
             channel_id: f.ticket.channel_id,
@@ -265,7 +277,7 @@ mod tests {
 
     #[test]
     fn native_8148_receipt_exact_fact_rejects_normalized_mixed_meta_and_duplicate_uuid() {
-        let (_guard, f, binding) = fixture();
+        let (_guard, f, binding) = fixture(81489981);
         let regs = f.history.native_classification_registrations().unwrap();
         for (body, meta, count) in [
             (json!("한국어 원본 입력"), false, 1),
@@ -288,19 +300,71 @@ mod tests {
             let line = serde_json::to_vec(&row).unwrap();
             let fact = read(&row, &line, (0, line.len() as u64 + 1));
             let facts: Vec<_> = fact.iter().collect();
-            assert_eq!(candidates(&binding, &facts, &regs).len(), count, "{row}");
+            assert_eq!(candidates(&binding, &facts, &regs, 0).len(), count, "{row}");
             if let Some(mut second) = read(&row, &line, (1, line.len() as u64 + 2)) {
                 second.range.0 += 1;
-                assert!(candidates(&binding, &[fact.as_ref().unwrap(), &second], &regs).is_empty());
+                assert!(
+                    candidates(&binding, &[fact.as_ref().unwrap(), &second], &regs, 0).is_empty()
+                );
             }
         }
         let mut unresolved = regs.clone();
         std::sync::Arc::make_mut(&mut unresolved[0]).ticket.source = None;
         let row = json!({"type":"user","uuid":"own","message":{"content":"한국어 원본 입력"}});
         let fact = read(&row, b"row", (0, 4)).unwrap();
-        assert!(candidates(&binding, &[&fact], &unresolved).is_empty());
+        assert!(candidates(&binding, &[&fact], &unresolved, 0).is_empty());
         unresolved.extend(regs);
         unresolved.reverse();
-        assert!(candidates(&binding, &[&fact], &unresolved).is_empty());
+        assert!(candidates(&binding, &[&fact], &unresolved, 0).is_empty());
+    }
+
+    #[test]
+    fn native_9054_closed_registration_does_not_offer_or_reassign_membership() {
+        let (_guard, f, binding) = fixture(90549801);
+        let active = f.history.native_classification_registrations().unwrap();
+        let mut closed = active.clone();
+        std::sync::Arc::make_mut(&mut closed[0]).candidate = false;
+        let row = json!({"type":"user","uuid":"old","message":{"content":"한국어 원본 입력"}});
+        let line = serde_json::to_vec(&row).unwrap();
+        let fact = read(&row, &line, (0, line.len() as u64 + 1)).unwrap();
+        assert!(candidates(&binding, &[&fact], &closed, fact.range.1).is_empty());
+        assert!(super::super::receipt_note::pending(binding.channel_id, &closed).is_empty());
+        assert_eq!(
+            candidates(&binding, &[&fact], &active, fact.range.1).len(),
+            1
+        );
+        closed.extend(active);
+        assert!(candidates(&binding, &[&fact], &closed, fact.range.1).is_empty());
+    }
+
+    #[test]
+    fn native_9054_missing_exact_row_defers_then_warns_at_close_without_claiming_combined_body() {
+        let (_guard, f, binding) = fixture(90549802);
+        let regs = f.history.native_classification_registrations().unwrap();
+        let row = json!({"type":"user","uuid":"combined","message":{"content":"한국어 원본 입력\n다른 입력"}});
+        let line = serde_json::to_vec(&row).unwrap();
+        let fact = read(&row, &line, (0, line.len() as u64 + 1)).unwrap();
+        let log = tempfile::NamedTempFile::new().unwrap();
+        crate::logging::test_capture::pin_callsite_interest();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(log.reopen().unwrap())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(candidates(&binding, &[&fact], &regs, 0).is_empty());
+            let first = std::fs::read_to_string(log.path()).unwrap();
+            assert!(first.contains("native membership receipt deferred"));
+            assert!(!first.contains("native membership receipt held"));
+            for _ in 0..2 {
+                assert!(candidates(&binding, &[&fact], &regs, fact.range.1).is_empty());
+            }
+        });
+        let final_log = std::fs::read_to_string(log.path()).unwrap();
+        assert_eq!(
+            final_log.matches("native membership receipt held").count(),
+            1
+        );
     }
 }

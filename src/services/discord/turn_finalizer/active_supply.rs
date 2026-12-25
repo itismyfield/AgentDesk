@@ -54,23 +54,58 @@ pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEven
 }
 
 pub fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
-    use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
-    let provider = match shared.provider {
-        ProviderKind::Claude => ShadowProvider::Claude,
-        ProviderKind::Codex => ShadowProvider::Codex,
-        _ => return,
-    };
-    let port = Port {
-        channel,
-        shared,
-        bindings: Arc::new(ChannelBindingLog::new(channel, provider)),
-    };
     tokio::spawn(async move {
-        port.progress().await;
-        if let Ok(owner) = port.owner().await {
-            drain_reactions(&port.shared, &owner).await;
-        }
+        resume_channel(&shared, channel).await;
     });
+}
+
+pub async fn resume_channel(shared: &Arc<SharedData>, channel: u64) {
+    use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
+    let Some(owners) = shared.restart.native_channel_owners.get() else { return };
+    let Ok(Some(owner)) = owners.existing(channel).await else { return };
+    let provider = match shared.provider {
+        ProviderKind::Claude => Some(ShadowProvider::Claude),
+        ProviderKind::Codex => Some(ShadowProvider::Codex),
+        _ => None,
+    };
+    if let Some(provider) = provider {
+        recover_exits(shared, ChannelId::new(channel), &owner).await;
+        Port { channel, shared: shared.clone(), bindings: Arc::new(ChannelBindingLog::new(channel, provider)) }.progress().await;
+    }
+    drain_reactions(shared, &owner).await;
+}
+
+pub fn watch_execution(shared: &Arc<SharedData>, channel: u64) {
+    let Some(owners) = shared.restart.native_channel_owners.get() else { return };
+    owners.unwitnessed.lock().unwrap_or_else(|e| e.into_inner()).insert(channel);
+    let Some(pool) = &shared.pg_pool else { return };
+    owners.release_watch.get_or_init(|| {
+        let weak = Arc::downgrade(shared);
+        super::super::pg_wakeup::watch_native_releases(pool, Arc::new(move |changed| {
+            let Some(shared) = weak.upgrade() else { return };
+            let Some(owners) = shared.restart.native_channel_owners.get() else { return };
+            let channels: Vec<_> = match changed {
+                Some(channel) if owners.knows(channel) => vec![channel],
+                Some(_) => return,
+                None => owners.unwitnessed.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect(),
+            };
+            for channel in channels {
+                let shared = shared.clone();
+                tokio::spawn(async move {
+                    execution_changed(&shared, channel).await;
+                });
+            }
+        }))
+    });
+}
+
+async fn execution_changed(shared: &Arc<SharedData>, channel: u64) {
+    let Some(owners) = shared.restart.native_channel_owners.get() else { return };
+    match owners.existing(channel).await {
+        Ok(Some(owner)) => recover_exits(shared, ChannelId::new(channel), &owner).await,
+        Ok(None) => {}
+        Err(detail) => tracing::warn!(channel, %detail, "native execution recovery pending"),
+    }
 }
 
 struct Port {
@@ -192,6 +227,7 @@ async fn recover_channel(
     observe_exit: bool,
 ) -> Result<Option<HashSet<AttemptId>>, String> {
     let mut deferred = HashSet::new();
+    let exit_driver = if observe_exit && clear.is_none() { Some(owner.clear_driver.lock().await) } else { None };
     let state = owner.lock().await;
     let settlement = state.settlement();
     if settlement
@@ -206,8 +242,10 @@ async fn recover_channel(
     if candidates.is_empty() && active.is_empty() {
         return Ok(Some(deferred));
     }
+    if clear.is_none() { watch_execution(shared, channel.get()); }
     let _driver = match clear {
         Some(_) => None,
+        None if exit_driver.is_some() => exit_driver,
         None => match owner.clear_driver.try_lock() {
             Ok(guard) => Some(guard),
             Err(_) => return Ok(None),
@@ -348,14 +386,22 @@ async fn settle_ended(
         .await
 }
 
-pub async fn retry_channels(shared: &Arc<SharedData>) {
-    let Some(owners) = shared.restart.native_channel_owners.get() else {
-        return;
-    };
-    for channel in owners.delivery_channels() {
-        if let Ok(Some(owner)) = owners.existing(channel).await {
-            drain_reactions(shared, &owner).await;
-            recover_exits(shared, ChannelId::new(channel), &owner).await;
+pub async fn recover_unwitnessed(shared: &Arc<SharedData>) {
+    let Some(owners) = shared.restart.native_channel_owners.get() else { return };
+    let channels = std::mem::take(&mut *owners.unwitnessed.lock().unwrap_or_else(|e| e.into_inner()));
+    for channel in channels {
+        match owners.existing(channel).await {
+            Ok(Some(owner)) => {
+                if owner.lock().await.resume_without_publication() {
+                    drain_reactions(shared, &owner).await;
+                }
+                recover_exits(shared, ChannelId::new(channel), &owner).await;
+            }
+            Ok(None) => {}
+            Err(detail) => {
+                watch_execution(shared, channel);
+                tracing::warn!(channel, %detail, "native channel recovery pending");
+            }
         }
     }
 }

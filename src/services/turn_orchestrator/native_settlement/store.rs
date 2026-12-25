@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
@@ -109,12 +109,15 @@ struct Worker {
     done: tokio::sync::oneshot::Receiver<()>,
 }
 
+type PublicationWake = (bool, Box<dyn FnOnce() + Send + Sync>);
+
 pub struct ChannelStore {
     _root: OwnedRuntimeRoot,
     runtime: PathBuf,
     pub(super) namespace: String,
     settlement: ChannelSettlement,
     flight: Option<(u64, usize, Worker)>,
+    on_publication: BTreeMap<Option<AttemptId>, PublicationWake>,
     size: usize,
     lineage: Option<uuid::Uuid>,
     slot: Arc<Slot>,
@@ -222,6 +225,7 @@ impl ChannelStore {
                 namespace: namespace.into(),
                 settlement,
                 flight: None,
+                on_publication: BTreeMap::new(),
                 size: bytes.len(),
                 lineage,
                 slot,
@@ -331,6 +335,33 @@ impl ChannelStore {
         Ok(Some(revision))
     }
 
+    pub fn after_next_publication(&mut self, observed: u64, id: Option<AttemptId>, ended: bool, notify: impl FnOnce() + Send + Sync + 'static) {
+        if !self.on_publication.get(&id).is_some_and(|(existing_end, _)| *existing_end) {
+            if self.settlement.revision() == observed {
+                self.on_publication.insert(id, (ended, Box::new(notify)));
+            } else {
+                notify();
+            }
+        }
+    }
+
+    pub fn resume_without_publication(&mut self) -> bool {
+        self.on_publication.remove(&None);
+        self.wake_publication_debts();
+        self.has_pending_reactions()
+    }
+
+    fn wake_publication_debts(&mut self) {
+        for (_, notify) in std::mem::take(&mut self.on_publication).into_values() {
+            notify();
+        }
+    }
+
+    fn finish_publication(&mut self, len: usize) {
+        self.size = len;
+        self.wake_publication_debts();
+    }
+
     pub async fn resume_publication(&mut self) -> Result<Option<u64>, StoreError> {
         #[cfg(unix)]
         if self.flight.is_none()
@@ -365,7 +396,7 @@ impl ChannelStore {
                     "native readback acknowledgement changed".into(),
                 ));
             }
-            self.size = len;
+            self.finish_publication(len);
             return Ok(Some(revision));
         }
         if let Some((_, _, worker)) = &mut self.flight {
@@ -383,7 +414,7 @@ impl ChannelStore {
         };
         match confirmed(written) {
             Ok(()) if self.settlement.commit_ack(revision) => {
-                self.size = len;
+                self.finish_publication(len);
                 Ok(Some(revision))
             }
             Ok(()) => Err(StoreError::Unconfirmed(

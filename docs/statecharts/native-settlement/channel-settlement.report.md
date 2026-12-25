@@ -550,3 +550,20 @@ Non-vacuity probes on temporary copies of the same model:
 
 These probes are not added to CI configurations. Rust regression and E2E
 execution are separate evidence from TLC and were not run in this lane.
+
+## Channel recovery events (#9054)
+
+`RecoverySpec` isolates the change in the source of wakeups, not the authority to finish an execution. `End`, `Replace` and `Boot` awaken a check of the canonical channel row. `NextSave` includes a failed terminal write and a failed reaction ACK, each retried after a later successful publication. `NoObservation` covers termination without an observed signal, `NoWriter` covers missing writer progress, and `NoWriteEvent` covers a failed write with no later successful publication observed. `RestFailure` enables the fallback after the failed reaction. Unknown or foreign evidence stays held even when a wake arrives. `Exact` abstracts the existing execution identity, source/EOF, durable ownership and CAS checks; a wake is not one of those checks. A repeated wake cannot increment the terminal receipt count. The reaction field is a set of effects on the exact message; it does not assert that an idempotent Discord REST operation is issued only once if its ACK is lost.
+
+| Transition | Current code entry or guard |
+|---|---|
+| End / replace / notification reconnection | `discord/pg_wakeup.rs:281` (`watch_native_releases`), `discord/turn_finalizer/active_supply.rs:78–110` (`watch_execution`, `execution_changed`); a known channel is registered from `discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:152` |
+| Boot | `native_input.rs:352` (`resume_at_boot`), `active_supply.rs:56–76` (`resume_channel`) |
+| Exact execution check and hold | `active_supply.rs:224–245` (`recover_channel`), `provider_exit.rs:27–58,72–110` (`Exited::end`, exact captured ticket, `no_debt`, retirement), and the existing `settle_ended` / `NativeEffectPorts::drive_execution` |
+| Failed persistence / next confirmed publication | `native_effects.rs:360–371,761–770` (`drive_execution`, `retry_after_publication`), `turn_orchestrator/native_settlement/store.rs:336–345,347–387,390–410` (`after_next_publication`, `resume_publication`, `wait_commit`) |
+| Exact reaction and ACK | `native_effects.rs:773–810` (`drain_reactions`), pending reaction lookup and `DeliveryEvent::Ack` |
+| Safety net when a necessary wake is not observed | `discord/runtime_bootstrap/spawns.rs:295`, `active_supply.rs:389–407` (`recover_unwitnessed`); agy maintenance on that period is independent |
+
+`RecoveryUsesNecessaryFallback` rules out the old timer being the normal recovery trigger; `RecoveryRequiresProof` and `RecoveryKeepsSuccessor` require exact proof, only the old execution's terminal receipt/reaction and at most one durable terminal; `RecoveryEventuallySettles` assumes a finite injected failure, eventual successful publication/REST, and fair scheduling of the available wake and recovery. Infinite IO or REST failure and an unprovable execution are not success cases. In particular, the model does not prove the 60-second wall-clock contract, PG notification delivery, individual filesystem operations, or the root cause of an operational log. No timer or timeout constant is changed by the model.
+
+The two new configurations were the only configurations checked. The old `RecoveryBefore` branch requires the timer even for an ordinary End/Replace/Boot event; its expected counterexample violates `RecoveryUsesNecessaryFallback`. Repository harness `scripts/ci/statecharts_tlc.py` (a scratch root containing these two configs and their expectation rows, TLC 1.7.4, one worker) passed 2/2 configs with final `STEP_RC=0`: After has no broken rule; Before has exactly `RecoveryUsesNecessaryFallback`. Existing model lanes are unchanged. Rust execution and operational evidence are separate and were not run here.

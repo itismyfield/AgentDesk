@@ -75,6 +75,12 @@ impl Signal {
 
 type IntakeKey = (String, String);
 
+#[cfg(unix)]
+type ReleaseListener = dyn Fn(Option<u64>) + Send + Sync;
+
+#[cfg(unix)]
+pub(super) type NativeReleaseWatch = (Arc<Hub>, Arc<ReleaseListener>);
+
 pub(crate) struct Hub {
     options: Arc<PgConnectOptions>,
     dropped: Arc<Notify>,
@@ -88,6 +94,8 @@ pub(crate) struct Hub {
     dashboard: broadcast::Sender<DashboardNotice>,
     listening: watch::Sender<bool>,
     intake: Mutex<HashMap<IntakeKey, Weak<Signal>>>,
+    #[cfg(unix)]
+    native: Mutex<Vec<Weak<ReleaseListener>>>,
 }
 
 impl Hub {
@@ -121,6 +129,15 @@ impl Hub {
         });
     }
 
+    #[cfg(unix)]
+    fn release_native(&self, channel: Option<u64>) {
+        self.native.lock().unwrap_or_else(|e| e.into_inner()).retain(|weak| {
+            let Some(listener) = weak.upgrade() else { return false };
+            listener(channel);
+            true
+        });
+    }
+
     fn wake_all(&self) {
         self.outbox.pulse();
         self.routine.pulse();
@@ -131,6 +148,8 @@ impl Hub {
         self.project_engine.pulse();
         let _ = self.dashboard.send(DashboardNotice::Missed);
         self.wake_intake(None);
+        #[cfg(unix)]
+        self.release_native(None);
         self.listening.send_replace(true);
     }
 }
@@ -255,6 +274,13 @@ pub fn subscribe_queue_release(pool: &PgPool, provider: &str, channel: &str) -> 
     subscribe_intake(pool, &format!("queue-release:{provider}"), channel)
 }
 
+#[cfg(unix)]
+pub(super) fn watch_native_releases(pool: &PgPool, listener: Arc<ReleaseListener>) -> NativeReleaseWatch {
+    let hub = hub(pool);
+    hub.native.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&listener));
+    (hub, listener)
+}
+
 pub fn subscribe_dashboard(
     pool: &PgPool,
 ) -> impl futures::Stream<Item = DashboardNotice> + Send + use<> {
@@ -315,6 +341,8 @@ fn hub(pool: &PgPool) -> Arc<Hub> {
         dashboard: broadcast::Sender::new(DASHBOARD_BACKLOG),
         listening: watch::Sender::new(false),
         intake: Mutex::new(HashMap::new()),
+        #[cfg(unix)]
+        native: Mutex::new(Vec::new()),
     });
     let close = pool.close_event();
     let dropped = Arc::clone(&hub.dropped);
@@ -411,6 +439,10 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
                 INTAKE => {
                     if let Ok(key) = serde_json::from_str::<IntakeKey>(notice.payload()) {
                         connected.wake_intake(Some(&key));
+                        #[cfg(unix)]
+                        if key.0 == "queue-release" && let Ok(channel) = key.1.parse() {
+                            connected.release_native(Some(channel));
+                        }
                     }
                 }
                 _ => {}

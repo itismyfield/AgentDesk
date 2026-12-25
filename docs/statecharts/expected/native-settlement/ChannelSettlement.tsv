@@ -6,5 +6,7 @@ native-settlement/ChannelSettlementDrainAfter.cfg	ChannelSettlement	-	-
 native-settlement/ChannelSettlementDrainBefore.cfg	ChannelSettlement	NoNewDrainSource,NoHeldCompletion,FrozenAcrossRestart	DrainReachesNormal
 native-settlement/ChannelSettlementHeldAfter.cfg	ChannelSettlement	-	-
 native-settlement/ChannelSettlementHeldBefore.cfg	ChannelSettlement	HeldNoNewNotice	EndedHeldEventuallyClears
+native-settlement/ChannelSettlementRecoveryAfter.cfg	ChannelSettlement	-	-
+native-settlement/ChannelSettlementRecoveryBefore.cfg	ChannelSettlement	RecoveryUsesNecessaryFallback	-
 native-settlement/ChannelSettlementStoreAfter.cfg	ChannelSettlement	-	-
 native-settlement/ChannelSettlementStoreBefore.cfg	ChannelSettlement	BootOnlyOpensDurableExisting,CommittedIsDurable,DurableRevisionNeverRegresses,NoEpochReuse,NoLegacyRestartDuringAdoption,NoOldEpochMutation,NoSuccessorOpenBeforePriorWorkerJoined	-

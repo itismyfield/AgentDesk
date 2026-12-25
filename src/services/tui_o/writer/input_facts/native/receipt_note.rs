@@ -10,7 +10,18 @@ pub(crate) fn held(
     step: &'static str,
     error: &dyn std::fmt::Display,
 ) {
-    static NOTED: OnceLock<Mutex<HashSet<(u64, Option<u64>, u64, &'static str)>>> = OnceLock::new();
+    report(channel, (ticket, binding_seq), step, error, true);
+}
+
+pub(super) fn report(
+    channel: u64,
+    (ticket, binding_seq): (Option<&Ticket>, u64),
+    step: &'static str,
+    error: &dyn std::fmt::Display,
+    warn: bool,
+) {
+    static NOTED: OnceLock<Mutex<HashSet<(u64, Option<u64>, u64, &'static str, bool)>>> =
+        OnceLock::new();
     let user_msg_id = ticket.and_then(crate::services::tui_o::writer::reply_anchor::anchor_of);
     let mut noted = NOTED
         .get_or_init(Default::default)
@@ -19,14 +30,19 @@ pub(crate) fn held(
     if noted.len() >= 4096 {
         noted.clear();
     }
-    if noted.insert((channel, user_msg_id, binding_seq, step)) {
-        tracing::warn!(channel_id = channel, ?user_msg_id, binding_seq, step, %error, "native membership receipt held");
+    if noted.insert((channel, user_msg_id, binding_seq, step, warn)) {
+        if warn {
+            tracing::warn!(channel_id = channel, ?user_msg_id, binding_seq, step, %error, "native membership receipt held");
+        } else {
+            tracing::debug!(channel_id = channel, ?user_msg_id, binding_seq, step, %error, "native membership receipt deferred");
+        }
     }
 }
 
 /// Registrations of the channel still waiting for their first membership receipt.
 pub(crate) fn pending(channel: u64, registrations: &[Registration]) -> Vec<&Registration> {
-    let waiting = |r: &&Registration| r.ticket.source.is_some() && r.receipts.is_empty();
+    let waiting =
+        |r: &&Registration| r.candidate && r.ticket.source.is_some() && r.receipts.is_empty();
     (registrations.iter())
         .filter(|r| r.ticket.channel_id == channel && !r.not_sent)
         .filter(waiting)

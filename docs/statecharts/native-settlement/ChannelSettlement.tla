@@ -1083,4 +1083,85 @@ EarlierPreSourceEventuallyBindsAndReceipts ==
     (caseState.lane = "SameChannelOutOfOrderBind" /\ caseState.detail.phase[1] = "Keyed") ~>
     (caseState.lane = "SameChannelOutOfOrderBind" /\ caseState.detail.phase[1] = "Receipted")
 
+RecoveryModes == {"End", "Replace", "Boot", "NextSave", "NoObservation", "NoWriter", "NoWriteEvent", "RestFailure"}
+RecoveryProofs == {"Exact", "Foreign", "Unread"}
+RecoveryFallbacks == {"NoObservation", "NoWriter", "NoWriteEvent", "RestFailure"}
+RecoveryWaits == {"Pending", "CommitDebt", "ReactionDebt", "AckDebt"}
+
+RecoveryInit ==
+    /\ BaseInit
+    /\ \E mode \in RecoveryModes, proof \in RecoveryProofs :
+         caseState = [mode |-> mode, proof |-> proof, phase |-> "Pending",
+                      ready |-> FALSE, ticked |-> FALSE, terminal |-> 0,
+                      reactions |-> {}, ack |-> FALSE, successor |-> "Current",
+                      duplicate |-> FALSE]
+
+RecoveryEvent ==
+    LET c == caseState IN
+    /\ After /\ c.phase \in RecoveryWaits /\ ~c.ready
+    /\ IF c.phase = "Pending"
+       THEN c.mode \notin {"NoObservation", "NoWriter"}
+       ELSE c.mode = "NextSave"
+    /\ caseState' = [c EXCEPT !.ready = TRUE]
+
+RecoveryTick ==
+    LET c == caseState IN
+    /\ c.phase \in RecoveryWaits /\ ~c.ready
+    /\ \/ ~After
+       \/ c.mode \in {"NoObservation", "NoWriter"}
+       \/ (c.mode = "RestFailure" /\ c.phase = "ReactionDebt")
+       \/ (c.mode = "NoWriteEvent" /\ c.phase \in {"CommitDebt", "AckDebt"})
+    /\ caseState' = [c EXCEPT !.ready = TRUE, !.ticked = TRUE]
+
+RecoveryWork ==
+    LET c == caseState IN
+    /\ c.ready
+    /\ CASE c.phase = "Pending" ->
+          IF c.proof # "Exact"
+          THEN caseState' = [c EXCEPT !.phase = "Held", !.ready = FALSE]
+          ELSE IF c.mode \in {"NextSave", "NoWriteEvent"}
+               THEN caseState' = [c EXCEPT !.phase = "CommitDebt", !.ready = FALSE]
+               ELSE caseState' = [c EXCEPT !.phase = "Reaction", !.terminal = @ + 1]
+       [] c.phase = "CommitDebt" ->
+          caseState' = [c EXCEPT !.phase = "Reaction", !.terminal = @ + 1]
+       [] c.phase = "Reaction" ->
+          IF c.mode = "RestFailure"
+          THEN caseState' = [c EXCEPT !.phase = "ReactionDebt", !.ready = FALSE]
+          ELSE IF c.mode \in {"NextSave", "NoWriteEvent"}
+               THEN caseState' = [c EXCEPT !.phase = "AckDebt", !.reactions = @ \cup {"old"},
+                                          !.ready = FALSE]
+               ELSE caseState' = [c EXCEPT !.phase = "Done", !.reactions = @ \cup {"old"},
+                                          !.ack = TRUE, !.ready = FALSE]
+       [] c.phase \in {"ReactionDebt", "AckDebt"} ->
+          caseState' = [c EXCEPT !.phase = "Done", !.reactions = @ \cup {"old"},
+                                 !.ack = TRUE, !.ready = FALSE]
+       [] OTHER -> FALSE
+
+RecoveryDuplicate ==
+    /\ caseState.phase = "Done" /\ ~caseState.duplicate
+    /\ caseState' = [caseState EXCEPT !.duplicate = TRUE]
+
+RecoverySpec ==
+    /\ RecoveryInit
+    /\ [][(RecoveryEvent \/ RecoveryTick \/ RecoveryWork \/ RecoveryDuplicate) /\ UNCHANGED legacyVars]_vars
+    /\ WF_caseState(RecoveryEvent)
+    /\ WF_caseState(RecoveryTick)
+    /\ WF_caseState(RecoveryWork)
+
+RecoveryRequiresProof ==
+    LET c == caseState IN
+    /\ c.terminal > 0 => c.proof = "Exact"
+    /\ c.ack => c.terminal = 1 /\ c.reactions = {"old"}
+
+RecoveryKeepsSuccessor ==
+    /\ caseState.successor = "Current"
+    /\ caseState.reactions \subseteq {"old"}
+    /\ caseState.terminal \in 0..1
+
+RecoveryUsesNecessaryFallback ==
+    caseState.ticked => caseState.mode \in RecoveryFallbacks
+
+RecoveryEventuallySettles ==
+    caseState.proof = "Exact" ~> (caseState.phase = "Done" /\ caseState.ack)
+
 =============================================================================

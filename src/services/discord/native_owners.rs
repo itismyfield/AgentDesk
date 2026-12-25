@@ -67,6 +67,8 @@ pub struct ChannelOwners<C> {
     root: ActivationRoot,
     channels: dashmap::DashMap<u64, Arc<tokio::sync::OnceCell<Channel>>>,
     recovered: std::collections::BTreeSet<u64>,
+    pub(in crate::services::discord) unwitnessed: std::sync::Mutex<std::collections::BTreeSet<u64>>,
+    pub(in crate::services::discord) release_watch: std::sync::OnceLock<super::pg_wakeup::NativeReleaseWatch>,
     clear_ports: Option<NativeClearPorts<C>>,
     effects: Effects<C>,
 }
@@ -76,10 +78,12 @@ impl<C> ChannelOwners<C> {
         root: ActivationRoot,
         effects: Effects<C>,
     ) -> Result<Self, StoreError> {
-        let recovered = root.channels()?.into_iter().collect();
+        let recovered: std::collections::BTreeSet<_> = root.channels()?.into_iter().collect();
         Ok(Self {
             root,
             channels: Default::default(),
+            unwitnessed: std::sync::Mutex::new(recovered.clone()),
+            release_watch: Default::default(),
             recovered,
             clear_ports: None,
             effects,
