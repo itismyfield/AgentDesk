@@ -15,7 +15,6 @@ use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_prompt_dedupe::is_codex_context_record;
 
-/// One record as adoption reads it; only `Quiet` may sit past Legacy's checkpoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Class {
     Session,
@@ -191,7 +190,6 @@ impl Scanned {
     }
 }
 
-/// Turn metadata and token counts; everything else may post or start a turn.
 fn quiet(record: &Value) -> bool {
     match record["type"].as_str() {
         Some("turn_context") => true,

@@ -11,7 +11,6 @@ pub(in crate::services::tui_o::writer::late_adopt) enum Verdict {
     Eligible(Prefix),
     /// The file ends inside a record or could not be read; the same rollout is judged again.
     Wait(String),
-    /// The rollout holds output, a turn end, another turn, or an unjudgeable record.
     Refuse(String),
 }
 

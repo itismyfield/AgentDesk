@@ -27,7 +27,7 @@ vars == <<sel, site, root, exec, bound, store, adopt, oStart, turn, waitMark,
 \*   site     adoption.rs:384-390 (only the O home has candidates)
 \*   root     adoption.rs:419-421 (no runtime root reads every channel as held)
 \*   exec     channel_policy.rs:446-513, execution.rs:72-79, channel_gate.rs:461-471
-\*   bound    late_adopt/codex.rs:205-207 (no new bind), codex_adoption/scan.rs:165-187 with
+\*   bound    late_adopt/codex.rs:205-207 (no new bind), codex_adoption/scan.rs:164-186 with
 \*            codex.rs:229-230 (bound rollout already has output), fresh source or rollout
 \*   store    adoption.rs:414-439 (init, damaged or era-only, none)
 \*   adopt    adoption.rs:16-28; Refused is the stage-1 refusal state
