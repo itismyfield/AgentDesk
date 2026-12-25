@@ -655,12 +655,11 @@ pub fn registry() -> &'static HerdrRegistry {
 pub async fn unrecorded_launch_may_run(
     owns: impl Fn(&str) -> bool + Send + 'static,
     runs: impl Fn(&Path) -> bool + Send + 'static,
+    no_server: impl Fn(&Path) -> bool + Send + 'static,
 ) -> bool {
-    use super::autostart::presence::{HostOs, Presence, classify};
     let Some(host) = registry().launch_host() else {
         return false;
     };
-    let no_server = |socket: &Path| matches!(classify(socket, &HostOs), Presence::Absent(_));
     let read = move || host.launch_may_run(owns, runs, no_server);
     tokio::task::spawn_blocking(read).await.unwrap_or(true)
 }

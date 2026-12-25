@@ -319,6 +319,7 @@ async fn unrecorded_pane(provider: &ProviderKind, channel: u64) -> bool {
     use crate::services::tui_prompt_dedupe::binding_context::{
         BindingContext, context_of_env_path, execution_context,
     };
+    use session_host::autostart::presence::{HostOs, Presence, classify};
     let provider = provider.clone();
     let named = provider.clone();
     let ours = move |context: BindingContext| {
@@ -330,6 +331,7 @@ async fn unrecorded_pane(provider: &ProviderKind, channel: u64) -> bool {
         move |context| {
             context_of_env_path(context).map_or(true, |context| context.is_some_and(&ours))
         },
+        |socket| matches!(classify(socket, &HostOs), Presence::Absent(_)),
     )
     .await
 }
