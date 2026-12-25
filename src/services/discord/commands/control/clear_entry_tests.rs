@@ -99,6 +99,7 @@ struct Rig {
     pool: sqlx::PgPool,
     db: crate::db::test_postgres_db::TestPostgresDb,
     gateway: tokio::task::JoinHandle<()>,
+    starting: std::sync::Mutex<Vec<Arc<crate::services::turn_orchestrator::DispatchLease>>>,
     _root: crate::config::TestRuntimeRootGuard,
 }
 
@@ -130,6 +131,7 @@ impl Rig {
             pool,
             db,
             gateway,
+            starting: Default::default(),
             _root: root,
         }
     }
@@ -205,6 +207,8 @@ impl Rig {
         } else {
             let taken = mailbox.take_next_soft(self.persistence()).await;
             assert!(taken.intervention.is_some(), "the first input is dequeued");
+            let lease = taken.dispatch_lease.unwrap();
+            self.starting.lock().unwrap().push(lease);
         }
         let arm = crate::services::discord::catch_up::retry_state::arm_catch_up_retry_for_tests;
         arm(self.shared(), channel, channel.get());

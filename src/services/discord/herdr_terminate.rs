@@ -1658,12 +1658,20 @@ pub mod test_queue {
             .await;
     }
 
-    /// The idle-queue dequeue a kickoff performs; `None` means nothing may start yet.
     pub async fn take_queued(shared: &Arc<SharedData>, channel: ChannelId) -> Option<String> {
-        super::super::idle_queue_take_next_soft_if_ready(shared, &ProviderKind::Claude, channel)
-            .await
-            .intervention
-            .map(|intervention| intervention.text)
+        let provider = ProviderKind::Claude;
+        let taken =
+            super::super::idle_queue_take_next_soft_if_ready(shared, &provider, channel).await;
+        let (input, _, lease) = taken.into_intervention()?;
+        let started = super::super::mailbox_abandon_unclaimed_dispatch_after_success(
+            shared,
+            &provider,
+            channel,
+            input.message_id,
+            lease.expect("a dequeued input carries its dispatch lease"),
+        );
+        assert!(started.await, "the started input leaves the queue");
+        Some(input.text)
     }
 
     pub async fn queued_texts(shared: &Arc<SharedData>, channel: ChannelId) -> Vec<String> {
