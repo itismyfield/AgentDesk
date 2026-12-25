@@ -92,11 +92,12 @@ pub fn conversations(profile: &Path) -> rusqlite::Result<Vec<Conversation>> {
 
 fn conversation_folder(uris: &str) -> Option<String> {
     let uris: Vec<String> = serde_json::from_str(uris).ok()?;
-    let [uri] = uris.as_slice() else {
-        return None;
-    };
-    let path = url::Url::parse(uri).ok()?.to_file_path().ok()?;
-    path.into_os_string().into_string().ok()
+    let folder = |uri: &String| url::Url::parse(uri).ok()?.to_file_path().ok();
+    let folders: Vec<PathBuf> = uris.iter().map(folder).collect::<Option<_>>()?;
+    let (first, aliases) = folders.split_first()?;
+    let real = |path: &PathBuf| std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+    let same = aliases.iter().all(|alias| real(alias) == real(first));
+    same.then(|| first.to_str().map(str::to_owned))?
 }
 
 #[cfg(any(test, feature = "test-support"))]

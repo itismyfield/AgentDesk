@@ -21,6 +21,7 @@ use crate::db::dispatched_sessions::{
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 use crate::services::session_resume::catalog;
+use adk_engine::services::session_selector_validity::agy_transcript;
 
 pub(super) async fn autocomplete_session(
     ctx: Context<'_>,
@@ -65,11 +66,16 @@ pub(in crate::services::discord) async fn session_choices(
         None::<(String, String)>,
     );
     let context = load_session_rebind_context_pg(pool, &key).await.ok()??;
-    let cwd = context
-        .cwd
-        .or_else(|| recorded.as_ref().map(|(_, cwd)| cwd.clone()))?;
+    let cwd = recorded
+        .as_ref()
+        .map(|(_, cwd)| cwd.clone())
+        .or(context.cwd)?;
     let mut live = load_live_bound_session_ids_pg(pool).await.ok()?;
     let recorded = recorded.and_then(|(native, cwd)| {
+        let transcript = agy_transcript(&native).ok()?;
+        if transcript.is_some_and(|(_, expired)| expired) {
+            return None;
+        }
         let worktree = Path::new(&cwd).file_name()?.to_string_lossy();
         live.insert(native.clone());
         Some((format!("기록된 대화 · {worktree}"), native))

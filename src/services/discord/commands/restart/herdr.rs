@@ -644,6 +644,7 @@ async fn resume_agy(
     epoch: &Epoch,
 ) -> Result<HostedResumeResult, HostedResumeError> {
     use crate::services::{agy_acp::session_files, tui_o::writer::agy_delivery};
+    use adk_engine::services::session_selector_validity::agy_transcript;
     let database = |error: anyhow::Error| HostedResumeError::Database(error.to_string());
     let clear = resume_plan::operator_clear_pg(&target.pool, &target.record.owner, request.row_id)
         .await
@@ -654,36 +655,42 @@ async fn resume_agy(
         .map(str::trim)
         .filter(|id| !id.is_empty());
     let (record, picked) = (target.record.clone(), requested.map(str::to_owned));
-    let folder = request.requested_cwd.clone();
+    let wanted = request.requested_cwd.clone();
     let channel_folder = request.current_cwd.clone();
-    let (native, cwd) = tokio::task::spawn_blocking(move || {
-        let recorded = agy_delivery::recorded_conversation(&record);
-        let (found, folder) = match picked {
-            Some(id) if recorded.as_ref().is_none_or(|(native, _)| *native != id) => {
-                let folder = folder
-                    .or(channel_folder)
-                    .or_else(|| recorded.map(|(_, cwd)| cwd));
-                (
-                    past_agy_conversation(&id)?,
-                    Some(folder.ok_or(HostedResumeError::MissingCwd)?),
-                )
-            }
-            _ => (
-                recorded.ok_or(HostedResumeError::NoPreviousSession)?,
-                folder,
-            ),
-        };
+    let (native, cwd, transcript) = tokio::task::spawn_blocking(move || {
         let real = |cwd: &str| std::fs::canonicalize(cwd).ok().filter(|cwd| cwd.is_dir());
+        let recorded = agy_delivery::recorded_conversation(&record);
+        let folder = recorded
+            .as_ref()
+            .map(|(_, cwd)| cwd.clone())
+            .filter(|cwd| real(cwd).is_some())
+            .or(channel_folder);
+        let found = match picked {
+            Some(id) if recorded.as_ref().is_none_or(|(native, _)| *native != id) => {
+                past_agy_conversation(&id)?
+            }
+            _ => recorded.ok_or(HostedResumeError::NoPreviousSession)?,
+        };
+        let folder = folder.ok_or(HostedResumeError::MissingCwd)?;
+        let place = real(&found.1);
         if !session_files::is_native_session_id(&found.0)
-            || real(&found.1).is_none()
-            || folder.is_some_and(|folder| real(&folder) != real(&found.1))
+            || place.is_none()
+            || real(&folder) != place
+            || wanted.is_some_and(|wanted| real(&wanted) != place)
         {
             return Err(HostedResumeError::TargetTranscriptMissing(format!(
                 "agy conversation {} belongs to another or missing worktree: {}",
                 found.0, found.1
             )));
         }
-        Ok(found)
+        let transcript = agy_transcript(&found.0)
+            .map_err(|error| HostedResumeError::Filesystem(error.to_string()))?;
+        if transcript.as_ref().is_some_and(|(_, expired)| *expired) {
+            return Err(HostedResumeError::TargetTranscriptMissing(
+                "세션 기록이 만료되었습니다.".into(),
+            ));
+        }
+        Ok((found.0, folder, transcript))
     })
     .await
     .map_err(|error| HostedResumeError::Filesystem(error.to_string()))??;
@@ -696,10 +703,6 @@ async fn resume_agy(
     if !epoch.unchanged() {
         return Err(HostedResumeError::TransitionBusy);
     }
-    let renewed = native.clone();
-    tokio::task::spawn_blocking(move || renew_agy_transcript(&renewed))
-        .await
-        .map_err(|error| HostedResumeError::Filesystem(error.to_string()))??;
     if !resume_plan::rebind_recorded_pg(
         &target.pool,
         request.row_id,
@@ -713,6 +716,12 @@ async fn resume_agy(
         return Err(HostedResumeError::HostUnsupported(
             "the stored agy session changed or another session holds its conversation".into(),
         ));
+    }
+    if let Some((path, _)) = transcript
+        && let Err(error) = std::fs::File::open(&path)
+            .and_then(|file| file.set_modified(std::time::SystemTime::now()))
+    {
+        tracing::warn!(%error, path = %path.display(), "resumed agy transcript was not renewed");
     }
     crate::services::discord::rebind_channel_session(shared, request.channel, &cwd, &native).await;
     Ok(HostedResumeResult {
@@ -739,26 +748,6 @@ fn past_agy_conversation(id: &str) -> Result<(String, String), HostedResumeError
         return Err(missing());
     }
     Ok((found.id, found.cwd))
-}
-
-fn renew_agy_transcript(id: &str) -> Result<(), HostedResumeError> {
-    use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
-    let Some(path) = adk_engine::services::session_selector_validity::agy_profile()
-        .and_then(|profile| crate::services::agy_acp::session_files::transcript_path(&profile, id))
-    else {
-        return Ok(());
-    };
-    let now = std::time::SystemTime::now();
-    let filesystem = |error: std::io::Error| HostedResumeError::Filesystem(error.to_string());
-    match transcript_evidence::inspect(&path, now).map_err(filesystem)? {
-        None => Ok(()),
-        Some((_, _, true)) => Err(HostedResumeError::TargetTranscriptMissing(
-            "세션 기록이 만료되었습니다.".into(),
-        )),
-        Some(_) => std::fs::File::open(&path)
-            .and_then(|file| file.set_modified(now))
-            .map_err(filesystem),
-    }
 }
 
 async fn prepare_resume_target(
