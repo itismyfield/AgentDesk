@@ -3142,7 +3142,7 @@
   },
   {
     "category": "routines",
-    "description": "List watches, schedules, routines, delegations, running turns and queued inputs of every node in one answer. Prompts, check inputs, webhook tokens and input text are never returned. complete=false means a node listed as unavailable in sources did not answer; every registered node is asked. A delegation without a recorded end is listed as unconfirmed for seven days, or until its pending next check has passed. requester is null when nobody was recorded. With caller_channel_id the answer is limited to what the requester of the turn running there may see.",
+    "description": "List watches, schedules, routines, delegations, running turns and queued inputs of every node in one answer. Prompts, check inputs, webhook tokens and input text are never returned. complete=false means a node listed as unavailable in sources did not answer; every registered node is asked. A delegation without a recorded end is listed as unconfirmed for seven days, or until its pending next check has passed. requester is null when nobody was recorded. With caller_channel_id the answer is limited to what the requester of the turn running there may see. global_stop holds stopped_at and reason while every node is stopped, otherwise null.",
     "example": {
       "request": {
         "query": {
@@ -3152,6 +3152,7 @@
       },
       "response": {
         "complete": true,
+        "global_stop": null,
         "items": [
           {
             "id": "routine:routine-1",
@@ -3226,7 +3227,7 @@
   },
   {
     "category": "routines",
-    "description": "Stop one item with the turn it opened, or everything one requester started. Watches and schedules end, recurring routines pause, queued inputs are cancelled and running turns are interrupted without a retry. The turn that makes the call is kept and reported as caller_turn. 200 means every result is confirmed; Stopping a delegation also drops its next check; it stays unconfirmed (delegation_execution_unconfirmed) until its end is recorded. 207 means some are failed or unconfirmed and the same request can be sent again. An item the caller may not see is 404.",
+    "description": "Stop one item with the turn it opened, or everything one requester started. Watches and schedules end, recurring routines pause, queued inputs are cancelled and running turns are interrupted without a retry. The turn that makes the call is kept and reported as caller_turn. 200 means every result is confirmed; Stopping a delegation also drops its next check; it stays unconfirmed (delegation_execution_unconfirmed) until its end is recorded. 207 means some are failed or unconfirmed and the same request can be sent again. An item the caller may not see is 404. Scope all takes only a local operator or a server token holder, never a caller_channel_id (403 global_stop_local_operator_only). It keeps one mark for every node: each running turn is interrupted once and never retried, and queued inputs, due routines and watches, project runs and Decision answers wait. resume clears the mark and wakes them; items that were already off stay off.",
     "example": {
       "request": {
         "body": {
@@ -3255,7 +3256,7 @@
     "method": "POST",
     "params": {
       "action": {
-        "description": "stop",
+        "description": "stop, or resume with scope all",
         "location": "body",
         "required": true,
         "type": "string"
@@ -3272,6 +3273,12 @@
         "required": false,
         "type": "string"
       },
+      "reason": {
+        "description": "Why everything is stopped; only with scope all",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "requester_user_id": {
         "description": "Discord user id for scope requester when an operator calls without caller_channel_id",
         "location": "body",
@@ -3279,7 +3286,7 @@
         "type": "string"
       },
       "scope": {
-        "description": "item or requester",
+        "description": "item, requester or all",
         "location": "body",
         "required": true,
         "type": "string"
