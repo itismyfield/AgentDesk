@@ -49,7 +49,7 @@ export function summarizeCampaign(campaign: Campaign): HomeLegacySummary {
 export const CAMPAIGNS_PATH = "/projects";
 
 const join = (...parts: Array<string | null | undefined | false>) => parts.filter(Boolean).join(" · ");
-const DISPLAY_PROVIDERS = ["claude", "codex", "gemini", "copilot", "antigravity", "api"] as const;
+const DISPLAY_PROVIDERS = ["claude", "codex", "copilot", "antigravity", "api"] as const;
 
 // ── Agents & Unlinked Sessions ──
 
@@ -619,7 +619,7 @@ export function buildTriageAlerts({
   const pauseThreshold = rule?.enabled && rule.pct !== null ? rule.pct : 99;
 
   for (const row of usageRows) {
-    if (row.displayOnly || row.pct === null || row.unmeasured || row.pct < 80) continue;
+    if (row.displayOnly || row.pct === null || row.pct < 80) continue;
     const paused = row.pct >= pauseThreshold || row.pct >= 99;
     const providerTitle = [row.group, row.label].filter(Boolean).join(" ");
     const resetText = formatKstReset(row.resetAtMs, tr) ?? tr("초기화 시각 미확인", "Reset time unavailable");
@@ -896,14 +896,11 @@ export interface UsageRow {
   label: string;
   pct: number | null;
   displayOnly: boolean;
-  unmeasured: boolean;
   stale: boolean;
   measuredAt: number | null;
   note: string | null;
   resetAtMs?: number | null;
 }
-
-const unmeasuredBucket = (provider: string | undefined, bucket: string) => provider === "gemini" && (bucket === "rpm" || bucket === "rpd");
 
 export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean): UsageRow[] {
   const providers = raw.flatMap((source) => transformRLProviders([source]).map((provider) => ({ source, provider })));
@@ -922,22 +919,20 @@ export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean): UsageRow
       : provider.profileId === "default" ? provider.provider : `${provider.provider} ${provider.profileId}`;
     const displayOnly = source.provider.toLowerCase() === "antigravity";
     if (provider.unsupported || provider.buckets.length === 0) {
-      return [{ group: null, label: name, pct: null, displayOnly, unmeasured: false, stale: provider.stale, measuredAt: null, note: provider.reason, resetAtMs: null }];
+      return [{ group: null, label: name, pct: null, displayOnly, stale: provider.stale, measuredAt: null, note: provider.reason, resetAtMs: null }];
     }
     return provider.buckets.map((bucket) => {
-      const unmeasured = unmeasuredBucket(source.provider, bucket.id);
-      const pct = unmeasured ? null : bucket.utilization;
+      const pct = bucket.utilization;
       const label = formatRateLimitWindowLabel(bucket.label, isKo);
       return {
         group: name,
         label,
         pct,
         displayOnly,
-        unmeasured,
         stale: provider.stale,
         measuredAt: pct === null ? null : fetchedAt,
         note: null,
-        resetAtMs: unmeasured ? null : bucket.resetAtMs,
+        resetAtMs: bucket.resetAtMs,
       };
     });
   });
@@ -957,7 +952,6 @@ export function pauseMeterScale(rule: ReturnType<typeof autoPauseRule>): { warnA
 }
 
 export function usageDetail(row: UsageRow, rule: ReturnType<typeof autoPauseRule>, tr: Tr): string | undefined {
-  if (row.unmeasured) return tr("측정 안 됨", "Not measured");
   if (row.pct === null) return row.note ?? tr("확인 불가", "Unknown");
   const old = row.stale && row.measuredAt !== null ? tr(`${formatClock(row.measuredAt)} 값`, `as of ${formatClock(row.measuredAt)}`) : null;
   const shown = Boolean(rule?.enabled && rule.pct !== null && rule.pct < 100);

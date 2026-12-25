@@ -1,9 +1,13 @@
+use std::time::Duration;
+
 use axum::{Json, http::StatusCode};
 use serde::{Deserialize, Serialize};
 
-use crate::services::provider::ProviderKind;
+use crate::services::platform::{BinaryResolution, apply_binary_resolution};
+use crate::services::provider::{ProviderKind, supported_provider_ids};
 use crate::services::provider_exec;
 
+const AGY_LOGIN_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_PROMPT_GENERATION_TIMEOUT_SECS: u64 = 30;
 
 #[derive(Debug, Deserialize)]
@@ -26,35 +30,33 @@ pub enum OnboardingProviderCheckResponse {
         attempts: Vec<String>,
     },
     Error {
-        error: &'static str,
+        error: String,
     },
 }
 
 pub async fn check_provider(
     body: CheckProviderBody,
 ) -> (StatusCode, Json<OnboardingProviderCheckResponse>) {
-    let cmd = match body.provider.as_str() {
-        "claude" => "claude",
-        "codex" => "codex",
-        _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(OnboardingProviderCheckResponse::Error {
-                    error: "provider must be 'claude' or 'codex'",
-                }),
-            );
-        }
+    let Some((provider, capabilities)) = ProviderKind::from_str(&body.provider)
+        .and_then(|provider| provider.capabilities().map(|caps| (provider, caps)))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(OnboardingProviderCheckResponse::Error {
+                error: format!(
+                    "provider must be one of {}",
+                    supported_provider_ids().join(", ")
+                ),
+            }),
+        );
     };
+    let cmd = capabilities.binary_name;
 
-    let probe = {
-        let provider = cmd.to_string();
-        tokio::task::spawn_blocking(move || {
-            crate::services::platform::probe_provider_binary_version(&provider)
-        })
-        .await
-        .ok()
-    }
-    .unwrap_or_else(|| crate::services::platform::probe_provider_binary_version(cmd));
+    let probe = tokio::task::spawn_blocking(move || {
+        crate::services::platform::probe_provider_binary_version(cmd)
+    })
+    .await
+    .unwrap_or_else(|_| crate::services::platform::probe_provider_binary_version(cmd));
     let resolution = probe.resolution;
     let mut failure_kind = resolution.failure_kind.clone();
 
@@ -80,16 +82,13 @@ pub async fn check_provider(
         failure_kind = probe_failure_kind.clone();
     }
 
-    let logged_in = dirs::home_dir()
-        .map(|home| {
-            let config_dir = if cmd == "claude" {
-                home.join(".claude")
-            } else {
-                home.join(".codex")
-            };
-            config_dir.is_dir()
-        })
-        .unwrap_or(false);
+    let home_has = |dir: &str| dirs::home_dir().is_some_and(|home| home.join(dir).is_dir());
+    let logged_in = match provider {
+        ProviderKind::Claude => home_has(".claude"),
+        ProviderKind::Codex => home_has(".codex"),
+        ProviderKind::Antigravity => agy_signed_in(&resolution).await,
+        ProviderKind::Unsupported(_) => false,
+    };
 
     (
         StatusCode::OK,
@@ -104,6 +103,27 @@ pub async fn check_provider(
             attempts: resolution.attempts,
         }),
     )
+}
+
+async fn agy_signed_in(resolution: &BinaryResolution) -> bool {
+    let Some(path) = resolution.resolved_path.as_deref() else {
+        return false;
+    };
+    let mut command = std::process::Command::new(path);
+    apply_binary_resolution(&mut command, resolution);
+    if crate::config::test_instance::environment::configure_child_command(&mut command).is_err() {
+        return false;
+    }
+    let mut command = tokio::process::Command::from(command);
+    command
+        .args(["login", "--status"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    tokio::time::timeout(AGY_LOGIN_STATUS_TIMEOUT, command.status())
+        .await
+        .is_ok_and(|status| status.is_ok_and(|status| status.success()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -144,7 +164,7 @@ pub async fn generate_prompt(
     let result = provider_exec::execute_simple_with_timeout(
         provider,
         instruction,
-        std::time::Duration::from_secs(timeout_secs),
+        Duration::from_secs(timeout_secs),
         "onboarding prompt generation".to_string(),
     )
     .await;
@@ -201,5 +221,35 @@ mod tests {
             );
         }
         assert_eq!(prompt_generation_provider(None), ProviderKind::Claude);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn agy_check_reports_the_cli_login_status() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        for (login_exit, expected) in [(0, true), (1, false)] {
+            let cli = dir.path().join(format!("agy-{login_exit}"));
+            let script = format!(
+                "#!/bin/sh\n[ \"$1 $2\" = 'login --status' ] && exit {login_exit}\necho 1.6.4\n"
+            );
+            std::fs::write(&cli, script).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let _cli = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_AGY_PATH",
+                &cli,
+            );
+            let (status, Json(response)) = check_provider(CheckProviderBody {
+                provider: "antigravity".into(),
+            })
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let response = serde_json::to_value(response).unwrap();
+            assert_eq!(response["installed"], true);
+            assert_eq!(response["version"], "1.6.4");
+            assert_eq!(response["logged_in"], expected);
+        }
     }
 }
