@@ -3,19 +3,27 @@
 Run the adapter on the Mac that runs AI Limits Tracker. It needs Python 3.9+ and read access to that user's Tracker sandbox preferences. AgentDesk itself does not read the plist or receive any Tracker account identifiers or history.
 
 1. Locate the app's preferences plist under its macOS sandbox (`~/Library/Containers/com.jocoding.aiLimitsTracker/Data/Library/Preferences/com.jocoding.aiLimitsTracker.plist` for the bundle ID recorded in #8584). It must contain the data key `menubar.lastKnownSnapshot`. If the file is not readable by the LaunchAgent, leave direct collection enabled; the adapter does not grant access or edit app preferences.
-2. In a private directory outside the repository, create a JSON account map. Each key must be a real Tracker account ID from the snapshot's `providers` dictionary, not an email address or a provider ID. Each value is `[provider, profile_id]` with the matching AgentDesk profile ID. Examples below are placeholders. Do not share the snapshot to configure this mapping.
+2. In a private directory outside the repository, create a JSON account map. Each key must be a real Tracker account ID from the snapshot's `providers` dictionary, not an email address or a provider ID. Each value is `[provider, profile_id]` with the matching AgentDesk profile ID. On a Mac whose Claude logins are managed by `cswap`, write every Claude row as `["claude", profile_id, number]`, where `number` is that account's `cswap list` number, and do not add a Claude `default` row (see [Claude default account](#claude-default-account)). Examples below are placeholders. Do not share the snapshot to configure this mapping.
 3. If AgentDesk is on this Mac, use `--server http://127.0.0.1:8791` without a token file. The adapter also accepts `localhost` and `[::1]` for same-device collection. For a remote server (including another tailnet device), use its HTTPS origin and add `--token-file /absolute/private/path/to/agentdesk-api-token`. Put the configured `server.auth_token` in that separate user-owned file with permissions `0600`; never put the token itself in the plist or on the command line. An explicitly supplied local token file is also used.
 4. Copy [the LaunchAgent template](../scripts/launchd/com.agentdesk.tracker-usage-ingest.plist) to `~/Library/LaunchAgents/com.agentdesk.tracker-usage-ingest.plist`. Replace the absolute Python, repository, app plist, and map paths. The template defaults to the same-device URL. Run the configured command once manually to verify it can read and send the snapshot, then load it with `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.agentdesk.tracker-usage-ingest.plist"`. To disable it, use `launchctl bootout "gui/$(id -u)/com.agentdesk.tracker-usage-ingest"`.
    - On macOS, launchd blocks direct `python3` reads of the sandboxed Tracker plist (TCC): build a dedicated fixed-argument runner binary, grant Full Disk Access to that runner only (never to `python3` itself), and point `ProgramArguments` to that runner.
 
 ```json
 {
-  "TRACKER-ACCOUNT-A": ["claude", "default"],
-  "TRACKER-ACCOUNT-B": ["claude", "work"],
-  "TRACKER-ACCOUNT-C": ["claude", "alternate"],
+  "TRACKER-ACCOUNT-A": ["claude", "account-1", 1],
+  "TRACKER-ACCOUNT-B": ["claude", "account-2", 2],
+  "TRACKER-ACCOUNT-C": ["claude", "account-3", 3],
   "TRACKER-ACCOUNT-D": ["codex", "default"]
 }
 ```
+
+## Claude default account
+
+When any Claude row has a number, each run reads `activeAccountNumber` from `cswap list --json` and reports that account's measurement twice: under its own profile ID and under `default`. Switching accounts with `cswap` therefore moves `default` on the next run without a map edit. Every numbered account keeps its own profile ID, so a reader that needs one particular account must use that ID and not `default`. If `cswap swap` or `cswap move` renumbers accounts, update the numbers in the map.
+
+Each run first reports `default` as unavailable and then sends the active account's measurement. The server ignores a measurement captured before the one it already holds, so without the first report a switch to an account sampled earlier would leave the previous account's usage on `default`. In that case `default` uses direct collection until the Tracker samples the new account again. `default` also stays unavailable when `cswap` fails, the active account is not in the map, or that account has no valid sample.
+
+The adapter runs `~/.local/bin/cswap`; pass `--cswap /absolute/path/to/cswap` if it is installed elsewhere. A map with both a numbered row and a fixed Claude `default` row is rejected, as are duplicate numbers. Without numbered rows `cswap` is not run, and a host with a single Claude login can keep `["claude", "default"]`. Codex rows never take a number.
 
 The agent attempts collection at load and every 120 seconds. Claude Code and Codex snapshots keep the original account capture time, supported window names, remaining percentages, and reset times. Unsupported windows are not sent. If a mapped account's sample is missing, invalid, or at least 1,800 seconds old, the adapter reports it as unavailable; the server can immediately select direct collection for that profile without discarding the previous external measurement. This also works if the preferences file is unreadable or its format is unsupported. If the map, a required token, or the API is unavailable, no status can be reported and the server falls back once its last external sample expires. Reposts do not make old measurements newer. Antigravity is not collected by this adapter.
 
