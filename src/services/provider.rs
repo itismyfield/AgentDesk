@@ -36,14 +36,6 @@ pub use runtime::{ProviderRuntimeExt, ProviderRuntimeProbe};
 
 pub use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
 
-pub fn compact_resumed_provider_turn_prompt(
-    _provider: &ProviderKind,
-    _session_id: Option<&str>,
-    prompt: String,
-) -> String {
-    prompt
-}
-
 pub fn is_readonly_tool_policy(allowed_tools: Option<&[String]>) -> bool {
     let Some(allowed_tools) = allowed_tools.filter(|tools| !tools.is_empty()) else {
         return false;
@@ -55,31 +47,6 @@ pub fn is_readonly_tool_policy(allowed_tools: Option<&[String]>) -> bool {
             "read" | "grep" | "glob"
         )
     })
-}
-
-#[cfg(test)]
-mod prompt_reuse_tests {
-    use super::{ProviderKind, compact_resumed_provider_turn_prompt};
-
-    #[test]
-    fn codex_resume_context_preserves_payload_without_reuse_prologue() {
-        let prompt = compact_resumed_provider_turn_prompt(
-            &ProviderKind::Codex,
-            Some("thread-1"),
-            "[User Request]\nhello".to_string(),
-        );
-
-        assert_eq!(prompt, "[User Request]\nhello");
-        assert!(!prompt.contains("[Provider Session Reuse]"));
-        assert!(!prompt.contains("[Authoritative Instructions]"));
-
-        let fresh = compact_resumed_provider_turn_prompt(
-            &ProviderKind::Codex,
-            None,
-            "[User Request]\nhello".to_string(),
-        );
-        assert_eq!(fresh, "[User Request]\nhello");
-    }
 }
 
 /// Coarse-grained classification of who triggered a cancellation.
