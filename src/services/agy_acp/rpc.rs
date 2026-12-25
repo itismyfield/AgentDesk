@@ -92,6 +92,12 @@ pub(super) fn parse(line: &[u8]) -> Option<Inbound> {
     }
 }
 
+const LOGIN_REQUIRED: &str = "인증이 필요합니다.";
+
+pub fn login_required(reason: &str) -> bool {
+    reason.contains(LOGIN_REQUIRED)
+}
+
 /// An auth refusal names the fix and never relays a login URL.
 /// `method` is the JSON-RPC method the error answered.
 pub(super) fn rpc_message(error: &RpcError, method: &str) -> String {
@@ -101,7 +107,7 @@ pub(super) fn rpc_message(error: &RpcError, method: &str) -> String {
 pub(super) fn provider_message(name: &str, error: &RpcError, method: &str) -> String {
     if error.code == AUTH_REQUIRED {
         return format!(
-            "{name} 인증이 필요합니다. 이 컴퓨터에서 {name}에 직접 로그인한 뒤 다시 보내 주세요."
+            "{name} {LOGIN_REQUIRED} 이 컴퓨터에서 {name}에 직접 로그인한 뒤 다시 보내 주세요."
         );
     }
     if session_in_use(error) {
