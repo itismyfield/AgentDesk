@@ -8,7 +8,7 @@ use crate::db::session_agent_resolution::parse_channel_name_from_session_key;
 use crate::utils::api::clamp_api_limit;
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, Serialize, sqlx::FromRow)]
+#[derive(Debug, Default, Serialize, sqlx::FromRow)]
 pub struct TranscriptView {
     pub id: i64,
     pub turn_id: String,
@@ -116,6 +116,30 @@ impl TranscriptView {
                     fields.remove(key);
                 }
             }
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct LiveTranscriptView {
+    #[serde(flatten)]
+    pub turn: TranscriptView,
+    pub status: &'static str,
+    pub revision: u64,
+    pub partial: bool,
+}
+
+impl LiveTranscriptView {
+    pub fn new(mut turn: TranscriptView, revision: u64, known_events: Option<usize>) -> Self {
+        turn.project_events();
+        if let (Some(known), Some(events)) = (known_events, turn.events.as_array_mut()) {
+            events.drain(..known.min(events.len()));
+        }
+        Self {
+            turn,
+            status: "running",
+            revision,
+            partial: known_events.is_some(),
         }
     }
 }

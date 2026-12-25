@@ -722,7 +722,10 @@ async fn pump(
                 writable = tokio::select! {
                     biased;
                     _ = progress.wait_for(|p| p.retiring || p.exited) => false,
-                    res = stdin.write_all(&raw) => res.is_ok(),
+                    res = async {
+                        stdin.write_all(&raw).await?;
+                        stdin.flush().await
+                    } => res.is_ok(),
                 };
             } else {
                 writable = false;

@@ -635,6 +635,19 @@ mod tests {
         }
     }
 
+    fn assert_steering_input(input: &str, name: &str, author: u64, body: &str) {
+        let (header, content) = input
+            .strip_prefix("[User: ")
+            .unwrap()
+            .split_once(']')
+            .unwrap();
+        let (who, nonce) = crate::services::tui_input::human_frame::untagged(header);
+        assert_eq!(who, format!("{name} (ID: {author})"));
+        assert!(!nonce.is_empty());
+        let gap = if body.contains('\n') { "\n" } else { " " };
+        assert_eq!(content, format!("{gap}{body}"));
+    }
+
     async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
         use crate::services::discord::health::{HealthRegistry, test_support};
         use axum::{
@@ -690,7 +703,7 @@ mod tests {
             );
             tokio::spawn(async move { request.await.unwrap() })
         };
-        sqlx::query("ALTER TABLE agy_acp_steering ADD CONSTRAINT reject_unverified CHECK (original <> 'unverified')")
+        sqlx::query("ALTER TABLE agy_acp_steering ADD CONSTRAINT reject_unverified CHECK (original NOT LIKE '%unverified')")
             .execute(&pool).await.unwrap();
         let unknown = send(r#"{"prompt":"unverified","origin_id":"acp-held"}"#)
             .await
@@ -757,7 +770,13 @@ mod tests {
         } else {
             text
         };
-        assert_eq!(inputs, [expected]);
+        assert_eq!(inputs.len(), 1);
+        let name = if source_only || with_metadata {
+            "wake-watch"
+        } else {
+            "system"
+        };
+        assert_steering_input(&inputs[0], name, 1, &expected);
         let queue = shared.mailbox(channel).snapshot().await.intervention_queue;
         assert_eq!(queue.len(), pending.len());
         for (entry, prior) in queue.iter().zip(pending.iter()) {
@@ -1202,6 +1221,21 @@ mod tests {
                             if id == crate::db::turns::discord_turn_id(channel.get(), person_message)));
                 }
             })).await;
+            let inputs: Vec<(String, String)> = sqlx::query_as(
+                "SELECT message_id, original FROM agy_acp_steering WHERE channel_id=$1",
+            )
+            .bind(channel.to_string())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            let input = |message: u64| {
+                let id = message.to_string();
+                inputs.iter().find(|(key, _)| key == &id).unwrap().1.as_str()
+            };
+            assert_steering_input(input(person_message), &format!("imessage:{user}"), user.get(), &steering_person.text);
+            if let Some(bot) = &steered_bot {
+                assert_steering_input(input(id), &bot.author.name, bot.author.id.get(), &bot.content);
+            }
         }
         let mut controller = match completion {
             Some(controller) => controller,

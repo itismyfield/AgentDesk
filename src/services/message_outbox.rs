@@ -6,6 +6,7 @@ use crate::services::provider::{CancelToken, cancel_requested};
 
 mod diagnostics;
 pub use diagnostics::OutboxEnqueueError;
+pub mod forward_exhausted;
 pub mod routine_incident;
 mod session_notice;
 pub mod source_registry;
