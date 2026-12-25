@@ -279,7 +279,6 @@ fn persist_claude_continuation_session_files(
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClaudeTuiLaunchSettings<'a> {
     pub(crate) model: Option<&'a str>,
-    /// `None` leaves fast mode to the CLI's own settings.
     pub(crate) fast_mode: Option<bool>,
     /// `None` leaves the effort to the environment and the CLI's own settings.
     pub(crate) effort: Option<&'a str>,
