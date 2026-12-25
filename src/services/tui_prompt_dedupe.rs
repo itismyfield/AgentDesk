@@ -369,17 +369,6 @@ fn with_dedupe_key<R: Default>(
     };
     op(&mut live_state(), key)
 }
-fn with_scoped_dedupe_key<R: Default>(
-    provider: &str,
-    tmux: &str,
-    channel: u64,
-    op: impl FnOnce(&mut TuiPromptDedupeState, PromptKey) -> R,
-) -> R {
-    if channel == 0 {
-        return R::default();
-    }
-    with_dedupe_key(provider, tmux, op)
-}
 fn live_state() -> std::sync::MutexGuard<'static, TuiPromptDedupeState> {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     state.purge_expired();

@@ -168,11 +168,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     if provider == ProviderKind::Antigravity {
         crate::services::imsg_reply::agy_input::install_writer_lookup(agy_imessage_writer);
     }
-    if crate::services::codex::codex_source_mode_snapshot()
-        == crate::services::codex::CodexSourceMode::Invalid
-    {
-        tracing::error!("invalid Codex source mode; new Codex launches are refused");
-    }
     let RunBotContext {
         #[cfg(unix)]
         native_clear_ports,
