@@ -1,7 +1,7 @@
 use super::{PromptReadinessKind, TuiInputAction};
 use crate::services::claude_tui::{
     composer_lock,
-    host_input::{CurrentPane, InputRefusal, InputRun, InputTarget, run_plan},
+    host_input::{CurrentPane, InputRefusal, InputRun, run_plan},
     readiness,
 };
 use crate::services::session_host::{HerdrTarget, HostStatusObservation};
@@ -91,7 +91,7 @@ pub fn send(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Ou
                 logical,
                 || {
                     run_plan(
-                        &InputTarget::Herdr(pane.clone()),
+                        pane,
                         &CurrentPane { pane, current },
                         &TuiInputAction::command(command),
                         None,
