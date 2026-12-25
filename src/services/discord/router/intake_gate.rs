@@ -32,6 +32,7 @@ use queue_effects::IntakeGateQueueEffects;
 pub(in crate::services::discord::router) use queue_effects::original_still_queued;
 pub(in crate::services::discord::router) use queue_effects::should_schedule_post_enqueue_idle_drain;
 use reply_context::build_reply_context;
+pub(in crate::services::discord::router) use reply_context::thread_starter_context;
 
 async fn report_queue_save_failure(
     ctx: &serenity::Context,
