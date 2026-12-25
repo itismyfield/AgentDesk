@@ -28,7 +28,6 @@ use crate::services::herdr_launch::{
 };
 use crate::services::session_host::herdr_gate::residue;
 use crate::services::session_host::model::HostMutation;
-use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 
 /// What serves an endpoint now, against the server a nonce's grant admitted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -574,18 +573,16 @@ impl SocketHerdrLaunchHost {
         (read.map_err(|error| format!("{error:?}")), witness)
     }
 
-    pub fn channel_may_run(&self, provider: &str, channel: u64) -> bool {
-        self.endpoints.iter().any(|(_, transport)| {
-            self.runs_channel(transport, provider, channel)
-                .unwrap_or(true)
-        })
+    pub fn launch_may_run(&self, owns: impl Fn(&str) -> bool) -> bool {
+        self.endpoints
+            .iter()
+            .any(|(_, transport)| self.runs_launch(transport, &owns).unwrap_or(true))
     }
 
-    fn runs_channel(
+    fn runs_launch(
         &self,
         transport: &HerdrSocketTransport,
-        provider: &str,
-        channel: u64,
+        owns: &impl Fn(&str) -> bool,
     ) -> Result<bool, String> {
         let witness = transport
             .server_witness()
@@ -600,10 +597,7 @@ impl SocketHerdrLaunchHost {
                 let token = workspace.launch_token().map(str::to_owned);
                 token.or_else(|| marked(&workspace.label))
             });
-            let launched = nonce.is_some_and(|nonce| {
-                execution_context(provider, &nonce)
-                    .is_ok_and(|context| context.channel_id == Some(channel))
-            });
+            let launched = nonce.is_some_and(|nonce| owns(&nonce));
             let mut panes = snapshot.panes.iter().filter(|pane| {
                 launched && pane.workspace_id == tab.workspace_id && pane.tab_id == tab.tab_id
             });

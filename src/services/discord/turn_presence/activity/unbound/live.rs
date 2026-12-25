@@ -316,9 +316,15 @@ pub struct Snapshot {
 }
 async fn unrecorded_pane(provider: &ProviderKind, channel: u64) -> bool {
     #[cfg(unix)]
+    use crate::services::tui_prompt_dedupe::binding_context::execution_context;
+    #[cfg(unix)]
     if let Some(host) = session_host::herdr_endpoints().launch_host() {
         let provider = provider.clone();
-        let read = move || host.channel_may_run(provider.as_str(), channel);
+        let owns = move |nonce: &str| {
+            execution_context(provider.as_str(), nonce)
+                .is_ok_and(|context| context.channel_id == Some(channel))
+        };
+        let read = move || host.launch_may_run(owns);
         return tokio::task::spawn_blocking(read).await.unwrap_or(true);
     }
     let _ = (provider, channel);
