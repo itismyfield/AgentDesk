@@ -664,7 +664,17 @@ impl ChannelSettlement {
                 && live.receipts.is_empty()
                 && live.absorbed_membership.is_none()
             {
-                tracing::warn!(channel_id = self.channel, user_msg_id = entry.ticket.input, status = ?outcome.disposition, "native membership receipt held");
+                use ClearHostResult::{Ended, ExactEnd};
+                if let Some(clear) = &next.clear
+                    && let Some(Ended(_) | ExactEnd(_)) = clear.host_result()
+                    && let Some(episode) = &clear.fence().episode
+                    && episode.target == live.key.attempt.target
+                    && matches!(entry.phase.control(), Some(Control::Cancelled { .. }))
+                {
+                    tracing::debug!(channel_id = self.channel, user_msg_id = entry.ticket.input, status = ?outcome.disposition, "native membership receipt held");
+                } else {
+                    tracing::warn!(channel_id = self.channel, user_msg_id = entry.ticket.input, status = ?outcome.disposition, "native membership receipt held");
+                }
             }
         }
         self.pending = Some(next);
