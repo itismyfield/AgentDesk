@@ -551,23 +551,47 @@ Non-vacuity probes on temporary copies of the same model:
 These probes are not added to CI configurations. Rust regression and E2E
 execution are separate evidence from TLC and were not run in this lane.
 
-## Confirmed restart with retained followers (#7583)
+## Confirmed restart or global stop with retained followers (#7583, #8540)
 
 The held case covers a follower and its successor. A confirmed restart owns the
 decision for the old execution. A primary, an already committed outcome, a live
 successor and an explicit stop or clear keep their existing settlement paths.
-The queue model starts its recovery case at the durable return decision.
+The queue model starts its recovery case at the durable return decision. Global
+stop sends every busy native execution through the same exact verified-ended
+transition, even if no pasted input exists. Idle native executions are retained;
+agy uses its existing stop path and is outside this native model. A returned
+original may be queued while stopped; only resume permits its next start.
+There is no restart greeting. The crash window after termination but before
+durable return remains outside this case. In particular, this model does not claim recovery of an
+unrecorded return decision after a crash.
 
 | Transition | Entrances and code locations under `src/services/` |
 |---|---|
 | HeldEnter | `discord/commands/restart.rs:306,346,367,392,405,448` handles slash and text restart and terminal moves. `discord/commands/restart/herdr.rs:352,434,478,490,1173` runs the same postlude on recovered and newly confirmed ends. |
+| HeldEnter on global stop | `discord/global_stop.rs:92–158` (`apply`) stops grants and selects candidates; `discord/global_stop.rs:14–60` (`end_busy`) checks busy/retired-debt evidence under the existing restart gate and calls `discord/herdr_terminate/restart_recovery.rs:296–309,391–419` (`terminate_restart`, `apply_restart`) without a greeting. The existing five-second reconciliation revisits active executions and unfinished exact retired debt while stopped. |
+| HeldResume, HeldStart | `discord/global_stop.rs:92–109` (`apply`), `discord/grant_fence.rs:30–45,63–74`, `discord/queue_dispatch/kickoff.rs:46`, and `discord/queue_io/input_owner/drive.rs:690–704,720` suspend new admission before return and permit the existing queue kickoff on resume. |
 | HeldEnter on greeting recovery | `discord/router/message_handler/provider_dispatch/start_failure.rs:83` enters `discord/commands/restart/herdr.rs:1056,1076,1108` for detached or still attached retired executions. |
 | HeldRecover | `discord/turn_finalizer/active_supply.rs` (`restart_ended`, `settle_switched`, `recover_channel`), driven by the channel writer's one-second check while an attempt is unfinished, and `turn_orchestrator/native_settlement/state.rs:2032` select untold followers by execution nonce before ordinary cleanup. The live gate and `turn_orchestrator/queued_head/v2/source_admission/restart_seed.rs:53` protect the handoff during recovery. Explicit clear still owns its cancellation. |
 | Returning, answered or posted | `discord/turn_finalizer/native_terminal.rs:24` reads through verified EOF. Absence or silence permits return. When the same transcript shows that the turn holding the follower ended with an answer, `settle_answered` in `discord/turn_finalizer/active_supply.rs` commits that outcome and nothing is posted. Any other output or failed verification leads to a referenced reply and `discord/turn_finalizer/native_control.rs:15` cancels the old attempt. |
 | BootRequeues | `turn_orchestrator/native_settlement.rs:333` records the return before moving the original. `turn_orchestrator/native_settlement/state.rs:2046,2060,2183` finishes it immediately, after worker failure at `discord/queue_io/input_owner/effect.rs:93`, or at boot from `discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:321`. `turn_orchestrator/queued_head/v2/retained.rs:589,856` preserves the protected unit and greeting and recognizes an already queued copy. |
 
-`ChannelSettlementHeldAfter.cfg` checks that only a silent restart can queue once
-that an answered follower neither queues nor posts, and that only the remaining
-restart cases post. Eventual cleanup requires one of
+`ChannelSettlementHeldAfter.cfg` checks that only a silent restart or global
+stop can queue once, that an answered follower neither queues nor posts, and
+that only the remaining restart or global stop cases post. `HeldGlobalStopScope`
+also distinguishes an idle native execution from both kinds of busy native
+execution (with and without a follower). `HeldPauseStopsStart`
+also checks that a returned global-stop original cannot start until resume;
+`GlobalResumedEventuallyStarts` checks eventual start after resume under the
+existing queue progress fairness assumption. The posted reply in the non-return case remains a loss notice for the original,
+not a restart greeting. Eventual cleanup requires one of
 these outcomes for every eligible follower. `InputOwnershipC.cfg` checks the
 returned original with the existing duplicate and silent loss invariants.
+For the #8540 extension the targeted `ChannelSettlementHeldAfter.cfg` TLC run
+generated 5,736 states and found 3,588 distinct states; both temporal
+properties passed and the run exited 0. Three temporary mutants independently
+failed: ending an idle execution violated `HeldGlobalStopScope` (exit 12,
+271 generated/271 distinct); excluding busy executions without followers
+violated the same invariant (exit 12, 541/541); removing the paused-start
+guard violated `HeldPauseStopsStart` (exit 12, 2,570/2,480). The mutant
+models were not retained. Rust and live provider validation are separate and
+were not run.
