@@ -907,3 +907,69 @@ fn default_settings_codex_uses_launch_home_on_reset() {
         });
     });
 }
+
+const NEON_MEDIUM: &str = "gemini-4-neon-medium";
+
+#[test]
+fn agy_graded_model_chosen_after_effort_wins_over_saved_and_inherited_effort() {
+    use crate::services::discord::model_picker_interaction::persist_model_picker_notice;
+
+    fixture(|shared, parent, _| {
+        let thread = serenity::ChannelId::new(8109113);
+        crate::services::channel_roles::config_projection::remember_thread_parent(thread, parent);
+        let yaml = format!(
+            "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: antigravity\n    channels:\n      antigravity: {{id: '{parent}', reasoning_effort: low}}\n"
+        );
+        std::fs::write(crate::config::resolved_config_path(), yaml).unwrap();
+        runtime().block_on(async {
+            let provider = ProviderKind::Antigravity;
+            let effort = async |channel| {
+                update_channel_effort(shared, TOKEN, channel, &provider, "low")
+                    .await
+                    .unwrap();
+                let launch = channel_model_and_effort(shared, &provider, channel).await;
+                assert_eq!(launch.1.as_deref(), Some("low"));
+            };
+            effort(parent).await;
+            for channel in [thread, thread, parent] {
+                effort(channel).await;
+                let model = Some(Some(NEON_MEDIUM.to_string()));
+                let notice = persist_model_picker_notice(shared, TOKEN, channel, &provider, model)
+                    .await
+                    .unwrap();
+                assert!(notice.contains("effort도 모델 이름의 등급"), "{notice}");
+                assert_eq!(
+                    channel_model_and_effort(shared, &provider, channel).await,
+                    (Some(NEON_MEDIUM.into()), None)
+                );
+                let saved = crate::services::discord::settings::load_bot_settings(TOKEN);
+                assert!(
+                    !saved
+                        .channel_effort_levels
+                        .contains_key(&channel.to_string())
+                );
+            }
+        })
+    });
+}
+
+#[test]
+fn agy_effort_chosen_after_a_graded_model_wins() {
+    fixture(|shared, channel, _| {
+        runtime().block_on(async {
+            let provider = ProviderKind::Antigravity;
+            let model = Some(NEON_MEDIUM.to_string());
+            update_channel_model_override(shared, TOKEN, channel, &provider, model)
+                .await
+                .unwrap()
+                .unwrap();
+            update_channel_effort(shared, TOKEN, channel, &provider, "low")
+                .await
+                .unwrap();
+            assert_eq!(
+                channel_model_and_effort(shared, &provider, channel).await,
+                (Some(NEON_MEDIUM.into()), Some("low".into()))
+            );
+        })
+    });
+}

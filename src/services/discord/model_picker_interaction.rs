@@ -95,9 +95,10 @@ pub(super) async fn persist_model_picker_notice(
             .contains(&channel),
     );
     if change.effort_reset {
-        notice.push_str(
-            "\n기본 모델이 저장된 effort를 지원하지 않아 effort도 기본값으로 되돌렸습니다.",
-        );
+        notice.push_str(match saved {
+            Some(_) => "\n저장된 effort를 지우고 effort도 모델 이름의 등급으로 바꿨습니다.",
+            None => "\n기본 모델이 저장된 effort를 지원하지 않아 effort도 기본값으로 되돌렸습니다.",
+        });
     }
     Ok(notice)
 }

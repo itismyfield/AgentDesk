@@ -401,6 +401,7 @@ pub(in crate::services::discord) enum TerminalEngine {
     Rex,
 }
 
+#[doc = "이 채널의 터미널 엔진(hc / rex)을 바꿉니다"]
 #[poise::command(slash_command, rename = "terminal")]
 pub(in crate::services::discord) async fn cmd_terminal(
     ctx: Context<'_>,
