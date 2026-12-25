@@ -25,6 +25,8 @@ mod episode;
 pub mod execution_context;
 mod finalize;
 #[cfg(unix)]
+pub mod live_turn;
+#[cfg(unix)]
 pub mod native_control;
 #[cfg(unix)]
 pub mod native_effects;

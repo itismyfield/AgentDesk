@@ -126,3 +126,86 @@ This is model evidence, not Rust build, PG test or live desktop evidence.
 
 The targeted two-model runner matched every expected result: 26/26 configs,
 0 incomplete, 53.9 seconds, final `STEP_RC=0`.
+
+## Scheduled owner readiness before claim (#8484)
+
+Baseline: `467f78c879a596fac870738e9f8e02a0ac22ff44`; this section models
+the scheduled placement change against that checkout. A due agent action in
+channel, thread or unspecified (thread) mode requires the resolved local
+owner to be reconciled and not restart-pending. The model distinguishes
+either blocking reason from ready; if both reasons apply, the owner remains
+blocked. The scheduled placement check precedes allocating a run or a lease.
+A blocked candidate stays due, with the same slot, no additional run and no
+failure or progress consumption. An owner becoming ready changes only the
+readiness state; it does not itself allocate a run. The assigned node alone
+may claim, using the same atomic claim transition. Script mode and agentless
+placement bypass this added owner condition, including while an abstract
+owner is unready.
+
+A screen completion makes the existing run eligible for the same scheduled
+placement filter, using the saved run specification. The owner or selected
+node may be different at completion. An unready owner cannot claim the
+continuation; a ready owner at the selected node resumes the existing run
+and generation and consumes its saved checkpoint, not another due execution
+or ordinary input. Expiry is still a separate close path.
+
+The four dedicated configurations explore all five placement modes, one
+due slot, two possible nodes and one screen generation, without a clock
+advance. The pre-existing configurations retain their two due slots, two
+screen generations and time policies. The dedicated screen
+scenario abstracts a script that requests a screen gate in an agent mode,
+rather than the ordinary turn-admitting branch of that script.
+`ReconcileSpec` applies weak fairness to `Claim` and the existing
+`Work` action, but not to `OwnerReady`; readiness may never arrive.
+`ReadyDueEventuallyClaimed` checks eventual single claim if eligible,
+and `ReadyScreenEventuallySettles` checks same-generation resume or
+independent expiry after eligibility. `ReadyLocalClaimEnabled` and
+`ReadyLocalResumeEnabled` check that eligibility actually enables the
+local action. No readiness guarantee is asserted for an unavailable owner.
+The model does not model the interval between the placement predicate
+and the PG transaction or a new restart after that predicate has passed;
+that later race retains the delivery-side guard. Nor does it model manual
+or hook admission, real clocks, or config and gateway lookup failures.
+
+| Config | Safety / liveness expectation |
+|---|---|
+| ReconcileBefore | The old due-claim policy accepts a blocked owner; `NoUnreadyDueClaim` breaks. |
+| ReconcileFixed | All five modes: deferred slot and local single claim for channel/thread/default; script/agentless bypass owner state; existing intake rules. |
+| ReconcileScreenBefore | Screen done → blocked owner → resume without readiness; `NoUnreadyResumeClaim` breaks. |
+| ReconcileScreenFixed | No violation; common readiness filter, same run and generation, no duplicate resume or input. |
+
+| Transition | Production entrypoint |
+|---|---|
+| OwnerReady (TLA lines 49–51) | Initial flags: `src/services/discord/runtime_bootstrap/shared_data.rs:100–101`. Reconciliation completion: `src/services/discord/bot_runtime.rs:146–158`, reached from `runtime_bootstrap.rs:448`, `runtime_bootstrap/queued_recovery.rs:457` or `runtime_bootstrap/recovery_flush.rs:26` under `src/services/discord/`. Rollback and promotion unfence clear pending in `src/services/discord/shared_state.rs:493–505,513–516`. Only the conjunction is ready. |
+| ClaimAt(node) candidate eligibility (TLA lines 53–62) | `src/server/routine_runtime.rs:257–265,353–374` → `src/services/discord/health/routine_ports.rs:37–47,63–99` → `src/services/discord/health/runtime_resolve.rs:331`. The acquire reads at `routine_ports.rs:17–20` are also used at each delivery guard in `routine_delivery.rs:45,106–110,144,161` in the same directory. |
+| ClaimAt(node) atomic PG claim (TLA lines 53–62) | `src/services/routines/store/scheduled_claim.rs:45–76,89–114` → `src/services/routines/store/execution_modes.rs:9` → `src/services/routines/store.rs:290–332` |
+| CompleteScreen / ResumeClaimAt(node) (TLA lines 150–169) | `src/services/routines/store/screen_wait.rs:231,253,262`; `src/services/routines/store/scheduled_claim.rs:49–76,115–117` → `src/services/routines/store/screen_wait.rs:118–167` |
+| NextRun / due advance and terminal accounting (TLA lines 141–142) | `src/services/routines/store/recovery.rs:110–153`; distinct from an unselected candidate |
+| Existing script/agentless bypass | `src/services/discord/health/routine_ports.rs:57–59` → `src/server/routine_runtime.rs:368` |
+| Manual and hook (outside the new scheduled claim policy) | `src/server/routes/routines/handlers.rs:588,611` and `src/server/routes/routines/hook.rs:59` → `handlers.rs:496,524` → `helpers.rs:72–84` → `src/services/discord/health/routine_ports.rs:28–35,77–80`; no scheduled owner predicate |
+
+The modeled owner eligibility is a read-only predicate; no claim, failure
+accounting, lease, checkpoint or due update runs when it rejects a candidate.
+The same-origin and slot-count invariants are separate from the readiness
+invariants; the PG regression is needed to prove that concrete DB fields
+remain unchanged and only one contender acquires the original slot.
+
+Direct TLC 1.7.4, one worker, fingerprint seed 0:
+
+| Config | Result |
+|---|---|
+| ReconcileBefore | rc=12, `NoUnreadyDueClaim`: thread, unreconciled, Init → ClaimAt (2 states) |
+| ReconcileFixed | rc=0, 888 generated / 468 distinct states, queue empty |
+| ReconcileScreenBefore | rc=12, `NoUnreadyResumeClaim`: thread, Init → ClaimAt → AskScreen → CompleteScreen (unreconciled) → ResumeClaimAt (5 states) |
+| ReconcileScreenFixed | rc=0, 566 generated / 328 distinct states, queue empty |
+
+Both before/after pairs use the same invariants, including local eligibility,
+at-most-one slot claim and duplicate input or screen claim exclusion.
+These are model results, not PG/Rust or live runtime evidence.
+
+The repository checker, scoped from the outset to RoutineRun only
+(existing 18 plus new 4 configurations), matched every expected safety
+and liveness result: 22/22 configs, 0 incomplete, 78.5 seconds,
+final `STEP_RC=0` (two jobs, verified repository TLC jar).
+The four new configurations took 4.6, 3.5, 4.1 and 3.3 seconds respectively,
+including the fairness precheck and individual property checks.
