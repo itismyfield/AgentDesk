@@ -1123,6 +1123,7 @@ for line in sys.stdin:
             };
             assert!(footer.contains(&notice), "{notice}: {footer}");
             assert!(!footer.contains("clear"), "{footer}");
+            assert!(!footer.contains("다시 시도"), "{footer}");
             let sealed = serde_json::to_value(&states[0]).unwrap();
             let body = sealed["recorded"]["terminal"]["Done"]["body"].as_str();
             assert_eq!(body, answered.then_some("answer"));
