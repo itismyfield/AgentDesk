@@ -544,7 +544,7 @@ impl TurnSummaryRun {
             payload.push_str(&reset_notice(reset));
         }
         if let Some(pairs) = restored_pairs {
-            payload.push_str(&format!("\n-# (최근 대화 {pairs}개를 읽어들였습니다)"));
+            payload.push_str(&format!("\n-# {}", recovery::notice(pairs)));
         }
         work.push(Derived::Piece(PieceWork {
             tool_card_members: Vec::new(),
