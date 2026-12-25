@@ -540,6 +540,9 @@ fn core_engine_checks(cfg: &config::Config) -> Vec<Check> {
             let engine = kind.label();
             let check = CheckTemplate::new(engine, CheckGroup::ProviderRuntime, engine);
             match status {
+                CoreEngineUsability::Absent if cores.iter().any(|core| core.host == kind) => {
+                    check.fail("not installed", format!("Install {engine} on this node or change its session host configuration."))
+                }
                 CoreEngineUsability::Absent => check.ok("not installed"),
                 CoreEngineUsability::Usable => check.ok("usable"),
                 CoreEngineUsability::Unanswered(error) => check.warn(

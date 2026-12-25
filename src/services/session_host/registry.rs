@@ -99,14 +99,9 @@ pub fn core_engine_usability(_cores: &[ChannelEndpoint]) -> Vec<(HostKind, CoreE
             let socket = core.map(|core| core.socket_path.as_path());
             let root = crate::config::runtime_root().unwrap_or_default();
             let binary = core_binary(host.kind.label(), &root.join(host.kind.label()));
-            Some((
-                host.kind,
-                probe_engine(
-                    binary,
-                    |command| list(command, socket),
-                    Duration::from_secs(5),
-                ),
-            ))
+            let list = |command: &mut Command| list(command, socket);
+            let status = probe_engine(binary, list, Duration::from_secs(5));
+            Some((host.kind, status))
         })
         .collect();
     #[cfg(not(unix))]
