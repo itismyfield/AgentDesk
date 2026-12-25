@@ -1516,6 +1516,7 @@ mod tests {
         for (index, (case, profile, expected)) in [
             ("bound", A, Some((13, 14))),
             ("default-home", "default", Some((91, 92))),
+            ("restarted", A, Some((13, 14))),
             ("other-nonce", A, None),
             ("foreign-root", A, None),
             ("ambiguous", A, None),
@@ -1565,13 +1566,18 @@ mod tests {
                 "new":{"source":source}, "cause":"startup",
                 "evidence":{"hook_event":"session_start","received_at":at}, "committed_at":at});
             let other_nonce = || uuid::Uuid::new_v4().simple().to_string();
-            if case == "other-nonce" {
+            if matches!(case, "other-nonce" | "restarted") {
                 event["execution_nonce"] = json!(other_nonce());
             }
             let mut log = format!("{event}\n");
-            if case == "ambiguous" {
+            let rebound = matches!(case, "ambiguous" | "restarted");
+            if rebound {
                 event["seq"] = json!(2);
-                event["execution_nonce"] = json!(other_nonce());
+                event["execution_nonce"] = if case == "restarted" {
+                    json!(context.execution_nonce)
+                } else {
+                    json!(other_nonce())
+                };
                 event["cause"] = json!("resume");
                 log.push_str(&format!("{event}\n"));
             }
@@ -1588,7 +1594,7 @@ mod tests {
             harness.gate.acquired();
             harness
                 .channel()
-                .set_binding_checkpoint(if case == "ambiguous" { 2 } else { 1 })
+                .set_binding_checkpoint(if rebound { 2 } else { 1 })
                 .unwrap();
             let mut writer = harness.writer();
             let provider = ShadowProvider::Codex;
