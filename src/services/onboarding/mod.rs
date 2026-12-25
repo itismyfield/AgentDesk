@@ -5,7 +5,7 @@ pub mod secretary;
 
 use init::{
     OnboardingAgentKind, load_onboarding_config, onboarding_agent, onboarding_agent_index,
-    onboarding_config_path,
+    onboarding_channel, onboarding_config_path,
 };
 
 pub use channel::{
@@ -1320,18 +1320,6 @@ fn tilde_display_path(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-fn push_channel_alias(config: &mut crate::config::AgentChannelConfig, alias: String) {
-    let trimmed = alias.trim();
-    if trimmed.is_empty() || config.name.as_deref() == Some(trimmed) {
-        return;
-    }
-    if !config.aliases.iter().any(|existing| existing == trimmed) {
-        config.aliases.push(trimmed.to_string());
-        config.aliases.sort();
-        config.aliases.dedup();
-    }
-}
-
 fn validate_unique_roles<'a>(roles: impl Iterator<Item = &'a str>) -> Result<(), String> {
     let mut seen = std::collections::BTreeSet::new();
     for role in roles {
@@ -1549,27 +1537,18 @@ fn write_agentdesk_config(
     for mapping in resolved_channels {
         let workspace = tilde_display_path(&runtime_root.join("workspaces").join(&mapping.role_id));
         let agent = onboarding_agent(&mut config, &mapping.role_id, provider, mapping.kind)?;
-        agent.provider = provider.to_string();
-
-        let mut channel = agent.channels.get(provider).cloned().unwrap_or_default();
-        if let Some(existing_name) = channel
-            .name
-            .clone()
-            .filter(|existing| existing != &mapping.channel_name)
-        {
-            push_channel_alias(&mut channel, existing_name);
-        }
-        channel.id = Some(mapping.channel_id.clone());
-        channel.name = Some(mapping.channel_name.clone());
+        let mut channel =
+            onboarding_channel(agent, provider, &mapping.channel_id, &mapping.channel_name);
         channel.workspace = Some(workspace);
-        channel.provider = Some(provider.to_string());
-        if let (Some(OnboardingAgentKind::Secretary), Some(answers)) =
-            (mapping.kind, &mapping.secretary_answers)
-        {
-            let role = role_projection_from_channel(agent, provider, &channel);
-            let prompt = mapping.system_prompt.as_deref().unwrap_or_default();
-            secretary::save(Path::new(&role.prompt_file), prompt, answers)?;
-        }
+        let role = role_projection_from_channel(agent, provider, &channel);
+        let prompt = mapping.system_prompt.as_deref().unwrap_or_default();
+        let answers = (mapping.secretary_answers.as_deref())
+            .filter(|_| mapping.kind == Some(OnboardingAgentKind::Secretary));
+        secretary::save(
+            Path::new(&role.prompt_file),
+            prompt,
+            answers.unwrap_or_default(),
+        )?;
         agent.channels.insert(provider, channel);
         if ProviderKind::from_str(provider) == Some(ProviderKind::Antigravity) {
             connect_agy_channel(&mut config, &mapping.channel_id);
@@ -2177,8 +2156,13 @@ mod role_map_retirement_tests {
         let by_hand = edited.replace("입니다.\n", "이다.\n");
         let chosen = (Some("secretary"), Some(AgentKind::Secretary));
         let named = |name| json!([name, "", "한국어", "", ""]);
+        let blank = json!(["", "", "", "", ""]);
+        let typed = || Some("새 역할".to_owned());
+        let filled = with_answers("새 역할", "대장", "");
         for ((choice, expected), answers, before, after) in [
-            ((None, None), named("대장"), None, None),
+            ((None, None), named("대장"), None, typed()),
+            (chosen, blank.clone(), None, typed()),
+            (chosen, blank, Some(&filled), typed()),
             (
                 chosen,
                 named("대장"),
@@ -2215,6 +2199,8 @@ mod role_map_retirement_tests {
             channel["secretary_answers"] = answers;
             if let Some(before) = before {
                 std::fs::write(&role_prompt, before).unwrap();
+            } else if role_prompt.exists() {
+                std::fs::remove_file(&role_prompt).unwrap();
             }
             if let Some(kind) = choice {
                 channel["kind"] = json!(kind);
@@ -2245,6 +2231,11 @@ mod role_map_retirement_tests {
             );
             assert_eq!(reloaded.secretary_scope(912, None), None);
             assert_eq!(std::fs::read_to_string(&role_prompt).ok(), after);
+            let binding = crate::services::channel_roles::direct_role_binding(
+                poise::serenity_prelude::ChannelId::new(237),
+                Some("help"),
+            );
+            assert_eq!(Path::new(&binding.unwrap().prompt_file), role_prompt);
         }
 
         let duplicate: CompleteBody = serde_json::from_value(json!({

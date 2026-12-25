@@ -39,23 +39,21 @@ pub fn read(prompt: &str) -> Option<(Range<usize>, [String; 5])> {
 
 pub fn save(path: &Path, base: &str, changes: &[Option<String>]) -> Result<(), String> {
     let failed = |error: io::Error| format!("role prompt {}: {error}", path.display());
-    let saved = match fs::read_to_string(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => base.to_owned(),
-        saved => saved.map_err(failed)?,
+    let (saved, mut next) = match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (String::new(), base.to_owned()),
+        saved => saved.map(|saved| (saved.clone(), saved)).map_err(failed)?,
     };
-    let Some((old, mut answers)) = read(&saved) else {
-        return Ok(());
-    };
-    for (answer, change) in answers.iter_mut().zip(changes) {
-        if let Some(change) = change {
-            answer.clone_from(change);
+    if let Some((old, mut answers)) = read(&next) {
+        for (answer, change) in answers.iter_mut().zip(changes) {
+            if let Some(change) = change {
+                answer.clone_from(change);
+            }
         }
+        next.replace_range(old, &render(&answers));
     }
-    let section = render(&answers);
-    if section == saved[old.clone()] {
+    if next == saved {
         return Ok(());
     }
     fs::create_dir_all(path.parent().unwrap_or(path)).map_err(failed)?;
-    let next = [&saved[..old.start], &section, &saved[old.end..]].concat();
     fs::write(path, next).map_err(failed)
 }

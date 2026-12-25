@@ -869,7 +869,11 @@ mod tests {
         }
         .write_config(
             root,
-            &[],
+            &[init::InitChannel {
+                id: "101".into(),
+                name: "help".into(),
+                role: "assistant".into(),
+            }],
             &BTreeMap::new(),
             &crate::config::DatabaseConfig::default(),
             reconfigure,
@@ -909,6 +913,8 @@ mod tests {
 
             assert_eq!(persisted, Some(expected.as_str()));
             assert_ne!(persisted, Some(labels[index]));
+            let bots = crate::services::discord::agentdesk_config::agent_bot_names(&config);
+            assert!(bots.contains("provider"), "{provider}: {bots:?}");
         }
     }
 
@@ -964,7 +970,7 @@ mod tests {
             );
             crate::config::load_from_path(&path).unwrap()
         };
-        let first = write(
+        let mut first = write(
             BTreeMap::from([
                 ("assistant".into(), Some(OnboardingAgentKind::Secretary)),
                 ("developer".into(), None),
@@ -981,8 +987,23 @@ mod tests {
             Some(crate::config::SecretaryScope::Agent)
         );
         assert_eq!(first.secretary_scope(103, Some("developer")), None);
-        let preserved = write(BTreeMap::from([("assistant".into(), None)]), true);
-        assert_eq!(preserved.agents, first.agents);
+        let assistant = first
+            .agents
+            .iter_mut()
+            .find(|agent| agent.id == "assistant");
+        let channels = &mut assistant.unwrap().channels;
+        let mut edited = channels.get("claude").unwrap().clone();
+        assert_eq!(edited.id.as_deref(), Some("101"));
+        edited.aliases = vec!["helper".into()];
+        edited.workspace = Some("/example/kept".into());
+        channels.insert("claude", edited);
+        let path = crate::config::config_path::config_path_in(root.path());
+        crate::config::test_env::assert_test_config_write_within_root(root.path(), &path);
+        crate::config::save_to_path(&path, &first).unwrap();
+        for _ in 0..2 {
+            let preserved = write(BTreeMap::from([("assistant".into(), None)]), true);
+            assert_eq!(preserved.agents, first.agents);
+        }
         let cleared = write(
             BTreeMap::from([("assistant".into(), Some(OnboardingAgentKind::General))]),
             true,
@@ -1055,7 +1076,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(Path::new(&binding.prompt_file), path);
-            write_prompt_if_missing(&path, &default_agent_prompt("assistant")).unwrap();
+            secretary::save(&path, &default_agent_prompt("assistant"), &[]).unwrap();
             let assembled = || {
                 build_system_prompt(
                     "ctx",
@@ -1079,6 +1100,8 @@ mod tests {
             let after = assembled();
             assert_eq!(after == before, lines.is_empty());
             assert!(after.contains(&lines.join("\n")), "{after}");
+            secretary::save(&path, "", &[""; 5].map(|answer| Some(answer.to_owned()))).unwrap();
+            assert_eq!(assembled(), before);
         }
     }
 
