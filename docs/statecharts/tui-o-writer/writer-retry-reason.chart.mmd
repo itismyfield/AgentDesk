@@ -1,0 +1,16 @@
+---
+title: "writer 정지 사유별 재기동"
+---
+stateDiagram-v2
+  [*] --> Running
+  Running --> Halted: 정지 사유 기록 · actor join · claim 유지
+  Halted --> Waiting: 이 claim에서 처음 보는 사유
+  Halted --> Isolated: 이미 재기동한 사유
+  Halted --> Isolated: POST 결과 불명 또는 재기동 대상이 아닌 사유
+  Waiting --> Replayed: 임시 I/O 대기 뒤 원장 재생
+  Waiting --> Replayed: 원본 복귀나 새 근거 확인 뒤 원장 재생
+  Replayed --> Running: 소유 확인 · 사유를 이력에 더함
+  Running --> Blocked: 원장 차단
+  Blocked --> Running: 명시적 clear · 이력 비움
+  Isolated --> [*]: stop
+  Waiting --> [*]: stop

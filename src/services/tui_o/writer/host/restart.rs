@@ -1,5 +1,3 @@
-//! A joined writer can restart once per halt reason under its original claim.
-
 use super::super::actor::native_input::hold_after_policy;
 use super::recover::recover;
 use super::*;
