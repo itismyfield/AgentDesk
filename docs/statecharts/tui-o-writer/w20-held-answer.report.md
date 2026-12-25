@@ -8,11 +8,11 @@
 | WriterAdoption.tla | 실행 지점 | 계약 |
 |---|---|---|
 | W20Pending:1512 | src/services/discord/session_relay_sink.rs:646, src/services/discord/session_relay_sink/task_notification_context.rs:169,344 | TUI 일반 답만 분기한다. 채택이 이미 끝났으면 기존 소유권 판정에 맡긴다. |
-| waitMark 생성 | src/services/discord/session_relay_sink.rs:135, src/services/tui_o/writer/deferred.rs:28,34 | 전달 lease와 현재 에피소드, 후보 잠금 및 원본 권한 아래 저장을 다시 읽어 확인한다. 실패는 일시 오류이며 성공 영수증이나 전송 위치를 만들지 않는다. |
-| Reject:236 | src/services/tui_o/writer/activation.rs:263,275, src/services/tui_o/writer/deferred.rs의 `retry`·`attempt`, src/services/discord/runtime_bootstrap/o_writer_host.rs의 `Custody::RetainedTerminal` | Pending의 활성화 거절과 현역 보존 응답의 custody를 유지한다. Deferred는 옛 stall이 아닌 현재 전사와 전달 fence를 검사한다. |
+| waitMark 생성 | src/services/discord/session_relay_sink.rs:135, [당시 미룸 경로](https://github.com/itismyfield/AgentDesk/blob/02a5e98bafb5f9a02677d0912cc57dd7c7635216/src/services/tui_o/writer/deferred.rs) | 전달 lease와 현재 에피소드, 후보 잠금 및 원본 권한 아래 저장을 다시 읽어 확인한다. 실패는 일시 오류이며 성공 영수증이나 전송 위치를 만들지 않는다. |
+| Reject:236 | src/services/tui_o/writer/activation.rs:263,275, [당시 미룸 경로](https://github.com/itismyfield/AgentDesk/blob/02a5e98bafb5f9a02677d0912cc57dd7c7635216/src/services/tui_o/writer/deferred.rs)의 `retry`·`attempt`, src/services/discord/runtime_bootstrap/o_writer_host.rs의 `Custody::RetainedTerminal` | Pending의 활성화 거절과 현역 보존 응답의 custody를 유지한다. Deferred는 옛 stall이 아닌 현재 전사와 전달 fence를 검사한다. |
 | W20ReleasedLegacyAnswer:1514 | src/services/discord/session_relay_sink.rs:646 | Released 뒤 처음 도착한 답은 다시 보류하지 않는다. |
 | W20Retained:1518, D08RetainedRecovery:1437 | src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:110, src/services/discord/tui_prompt_relay/codex_idle_rollout.rs, src/services/discord/recovery_engine/idle_captured_response.rs:40,144,179, src/services/discord/recovery_engine/completion_delivery.rs:231, src/services/discord/turn_bridge/stream_loop/types.rs:160 | 원본 재검증, 복구 actor, 전달 lease, 실제 영수증을 재사용한다. |
-| D08LateAdopt:1447, OPost:245 | src/services/tui_o/writer/deferred.rs의 `attempt`, src/services/discord/session_relay_sink/task_notification_context.rs:344 | 복구 완료 뒤에는 동일 전사의 닫힌 EOF에서 시작한다. O 소유 답은 기존 O 경로만 쓴다. |
+| D08LateAdopt:1447, OPost:245 | [당시 미룸 경로](https://github.com/itismyfield/AgentDesk/blob/02a5e98bafb5f9a02677d0912cc57dd7c7635216/src/services/tui_o/writer/deferred.rs)의 `attempt`, src/services/discord/session_relay_sink/task_notification_context.rs:344 | 복구 완료 뒤에는 동일 전사의 닫힌 EOF에서 시작한다. O 소유 답은 기존 O 경로만 쓴다. |
 
 ## 모델 검사
 

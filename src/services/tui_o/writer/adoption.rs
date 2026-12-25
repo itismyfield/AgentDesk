@@ -103,19 +103,6 @@ pub fn logged(events: &[BindingEvent]) -> Result<(Vec<&SourceId>, Vec<&SourceId>
     Ok((bound, named))
 }
 
-/// Whether a source the channel's log binds already holds bytes; an unreadable log says no, and
-/// the empty-channel checks then refuse it.
-pub fn holds_output<B: BindingEvents>(bindings: &B, channel: u64) -> bool {
-    let Ok(events) = bindings.binding_events_since(channel, 0) else {
-        return false;
-    };
-    let Ok((bound, _)) = logged(&events) else {
-        return false;
-    };
-    let len = |source: &&SourceId| std::fs::metadata(&source.path).map_or(0, |meta| meta.len());
-    bound.iter().any(|source| len(source) > 0)
-}
-
 /// A source as first read: its init starts at `len`, over bytes hashing to `hash`.
 #[derive(Clone, Debug)]
 pub(super) struct Pinned {
@@ -158,23 +145,6 @@ impl Pinned {
 struct Turns {
     closed_at: u64,
     open: bool,
-}
-
-/// What neither Legacy nor O posts: turn ends and the TUI's own bookkeeping. Anything else
-/// may post or start a turn.
-pub(super) fn quiet(record: &Value) -> bool {
-    let field = |value: &Value, key| value.get(key).and_then(Value::as_str).map(str::to_owned);
-    let attachment = record.get("attachment").unwrap_or(&Value::Null);
-    match field(record, "type").as_deref() {
-        Some("last-prompt" | "ai-title" | "mode" | "permission-mode") => true,
-        Some("atis-latch" | "cost-state" | "file-history-snapshot") => true,
-        Some("system") => matches!(
-            field(record, "subtype").as_deref(),
-            Some("stop_hook_summary" | "turn_duration" | "informational")
-        ),
-        Some("attachment") => field(attachment, "type").as_deref() == Some("hook_success"),
-        _ => false,
-    }
 }
 
 impl Turns {
@@ -388,7 +358,7 @@ pub(super) fn pin_for_prelaunch(
         binding: binding.clone(),
         end,
         seq: events.last().map_or(0, |event| event.seq),
-        past: pin_past(&bound, false)?,
+        past: pin_past(&bound)?,
         named: named.into_iter().cloned().collect(),
     }))
 }
@@ -438,18 +408,6 @@ impl PrelaunchPin {
 }
 
 pub fn pin(events: &[BindingEvent], channel: u64) -> Result<Snapshot, Refused> {
-    pin_frontier(events, channel, false)
-}
-
-pub(super) fn pin_closed(events: &[BindingEvent], channel: u64) -> Result<Snapshot, Refused> {
-    pin_frontier(events, channel, true)
-}
-
-fn pin_frontier(
-    events: &[BindingEvent],
-    channel: u64,
-    require_close: bool,
-) -> Result<Snapshot, Refused> {
     #[cfg(any(test, feature = "test-support"))]
     super::activation::test_hook::run(channel, super::activation::test_hook::Step::Snapshot)
         .map_err(Refused::retry)?;
@@ -471,16 +429,10 @@ fn pin_frontier(
             format!("a turn after {} is still open", turns.closed_at),
         ));
     }
-    if require_close && turns.closed_at == 0 {
-        return Err(Refused::new(
-            Hold::OpenTurn,
-            "the current transcript has no closed turn",
-        ));
-    }
     let mut pinned = vec![head];
     // Only the newest past sources within budget that still exist are pinned; a later bind of any
     // other has no cursor, so O's rotation holds it as a pending boundary instead of posting it.
-    pinned.extend(pin_past(&bound, require_close)?);
+    pinned.extend(pin_past(&bound)?);
     verify_named(named.iter().copied())?;
     Ok(Snapshot {
         seq,
@@ -503,7 +455,7 @@ fn pin_binding<'a>(
         .ok_or_else(|| Refused::new(Hold::Binding, "no channel event binds the current source"))
 }
 
-fn pin_past(bound: &[&SourceId], require_close: bool) -> Result<Vec<Pinned>, Refused> {
+fn pin_past(bound: &[&SourceId]) -> Result<Vec<Pinned>, Refused> {
     let mut pinned = Vec::new();
     let mut total = 0;
     for source in past_of(bound).into_iter().take(PAST_BUDGET_SOURCES) {
@@ -519,14 +471,7 @@ fn pin_past(bound: &[&SourceId], require_close: bool) -> Result<Vec<Pinned>, Ref
         if total > PAST_BUDGET_BYTES {
             break;
         }
-        let mut turns = Turns::default();
-        match read(source, len, require_close.then_some(&mut turns)) {
-            Ok(_) if turns.open => {
-                return Err(Refused::new(
-                    Hold::OpenTurn,
-                    "an earlier transcript still has an open turn",
-                ));
-            }
+        match read(source, len, None) {
             Ok(read) => pinned.push(read),
             Err(Unread::Short(detail) | Unread::Other(detail)) => {
                 return Err(Refused::retry(detail));

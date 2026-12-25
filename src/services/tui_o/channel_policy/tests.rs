@@ -212,6 +212,26 @@ fn tui_bound(writer: serde_json::Value, cluster: serde_json::Value) -> Config {
     .unwrap()
 }
 
+#[test]
+fn every_selected_channel_has_an_output_owner_after_boot() {
+    let config = tui_bound(serde_json::json!({}), serde_json::json!({}));
+    let root = tempfile::tempdir().unwrap();
+    let boot = BootChannels::reboot_from_store_for_test(&config, root.path()).unwrap();
+    let selected = boot.selected().clone();
+    assert_eq!(selected, BTreeSet::from([41, 42]));
+    let _boot = crate::services::tui_o::cutover::test_override::force_boot(boot);
+    let owners = crate::services::tui_o::cutover::boot_ownership()
+        .into_iter()
+        .filter_map(|(channel, _, candidate)| {
+            let candidate = candidate?;
+            let state = candidate.peek();
+            (state.owned() || (state == Adoption::Deferred && candidate.late_adopt_origin()))
+                .then_some(channel)
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(owners, selected);
+}
+
 /// An explicit setting that leaves a TUI binding without the O writer refuses the boot and names
 /// the setting; with only a pipe binding left out the same settings boot.
 #[test]
@@ -231,11 +251,6 @@ fn explicit_writer_off_refuses_the_boot_while_tui_bindings_exist() {
             "tui_o.writer.channels",
             "[42]",
         ),
-        (
-            serde_json::json!({"late_adopt": false}),
-            "tui_o.writer.late_adopt: false",
-            "[41, 42]",
-        ),
     ];
     for (writer, setting, channels) in cases {
         let error = install(&tui_bound(writer.clone(), serde_json::json!({}))).unwrap_err();
@@ -246,7 +261,7 @@ fn explicit_writer_off_refuses_the_boot_while_tui_bindings_exist() {
         );
     }
     let pipe_only: Config = serde_json::from_value(serde_json::json!({
-        "server": {}, "tui_o": {"writer": {"all_tui": false, "late_adopt": false}},
+        "server": {}, "tui_o": {"writer": {"all_tui": false}},
         "agents": [{"id": "p", "name": "P", "channels": {"claude": {"id": "43", "tui_hosting": false}}}],
     }))
     .unwrap();

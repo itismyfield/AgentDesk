@@ -19,7 +19,6 @@ impl Fixture {
         harness.gate.acquired();
         let boot = seed(&harness, false);
         let io = TestIo::over(&harness);
-        io.late_enabled.store(true, Ordering::SeqCst);
         Self {
             harness,
             path,

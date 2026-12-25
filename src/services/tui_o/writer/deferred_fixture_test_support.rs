@@ -26,7 +26,7 @@ impl Open {
         let (harness, path) = fresh(startup);
         append(&path, &row("m0", "asked"));
         harness.gate.acquired();
-        let _selected = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
+        let _selected = test_override::reserve_channels(&[(CHANNEL, ClaudeTui)]);
         let io = TestIo::over(&harness);
         let ready = Arc::new(Readiness::default());
         Self {

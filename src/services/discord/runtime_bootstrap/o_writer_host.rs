@@ -38,8 +38,6 @@ struct GatewayHost {
     turn: TurnConfig,
     #[cfg(test)]
     rest: Option<Arc<serenity::Http>>,
-    /// The boot `tui_o` section; the live config overrides its re-post switch once installed.
-    boot: Option<TuiOConfig>,
 }
 
 pub(super) use super::instance::local_id;
@@ -285,16 +283,6 @@ impl HostIo for GatewayHost {
         Arc::new(ChannelBindingLog::new(channel, provider))
     }
 
-    fn late_adopt_enabled(&self) -> bool {
-        crate::config_live_reload::current()
-            .map(|config| {
-                crate::services::tui_o::channel_policy::tui_o_of(&config)
-                    .writer
-                    .late_adopt()
-            })
-            .unwrap_or_else(|| self.boot.as_ref().is_some_and(|o| o.writer.late_adopt()))
-    }
-
     /// Open intake, sessions of other nodes and node overrides.
     fn activation_facts(
         &self,
@@ -350,18 +338,6 @@ impl HostIo for GatewayHost {
 
     fn local_custody(&self, channel: u64, _provider: ShadowProvider) -> Result<Custody, String> {
         local_custody(channel)
-    }
-
-    /// An active turn, input either queue holds (a V2 front an attempt carries included) or a
-    /// dispatch not yet started.
-    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-        let shared = Arc::clone(&self.shared);
-        async move {
-            let mailbox = super::super::mailbox_snapshot(&shared, ChannelId::new(channel)).await;
-            mailbox.cancel_token.is_some()
-                || mailbox.holds_input()
-                || mailbox.pending_user_dispatch.is_some()
-        }
     }
 
     /// The re-post transport is built only on its first enabled turn.
@@ -477,7 +453,6 @@ fn parts(
             ),
             #[cfg(test)]
             rest: None,
-            boot: config.cloned(),
         }),
         runtime_root: crate::config::runtime_root(),
         gate: crate::services::tui_o::ownership::gate(provider.as_str()),
@@ -563,7 +538,6 @@ pub(super) mod test_host {
             configured_id: configured_id.map(str::to_owned),
             turn: TurnConfig::off(),
             rest: None,
-            boot: None,
             execution: BTreeMap::new(),
         }
     }
@@ -678,10 +652,6 @@ mod fence_tests {
             self.0.local_custody(channel, provider)
         }
 
-        fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-            self.0.intake_busy(channel)
-        }
-
         fn adopted(&self, channel: u64, provider: ShadowProvider) {
             self.0.adopted(channel, provider);
         }
@@ -717,7 +687,6 @@ mod fence_tests {
                 .or_else(|| Some("fence-local".into())),
             turn: TurnConfig::off(),
             rest: None,
-            boot: None,
             execution: BTreeMap::new(),
         };
         let fenced =
@@ -763,43 +732,6 @@ mod fence_tests {
 #[cfg(test)]
 #[path = "o_writer_host/tests/owner_execution.rs"]
 mod owner_execution_tests;
-
-#[cfg(test)]
-mod legacy_busy_tests {
-    use super::*;
-
-    // Input a V2 owner holds keeps Legacy busy: a waiting input, and a front an attempt carries.
-    #[tokio::test]
-    async fn legacy_busy_counts_input_the_v2_owner_holds() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let gateway = GatewayHost {
-            shared: Arc::clone(&shared),
-            alarms: Arc::new(AlarmRouter::for_process(None, None)),
-            self_id_wait: Duration::ZERO,
-            configured_id: None,
-            turn: TurnConfig::off(),
-            rest: None,
-            boot: None,
-            execution: BTreeMap::new(),
-        };
-        let seed = crate::services::discord::test_fixtures::v2_attempted_front;
-        for (channel, waiting) in [(7_998_601_u64, true), (7_998_602, false)] {
-            assert!(
-                !gateway.intake_busy(channel).await,
-                "an empty mailbox is idle"
-            );
-            seed(
-                &shared,
-                &ProviderKind::Claude,
-                ChannelId::new(channel),
-                waiting,
-            )
-            .await;
-            assert!(gateway.intake_busy(channel).await, "waiting={waiting}");
-        }
-    }
-}
 
 /// Non-gateway boots start only channels with a PG execution view.
 pub(super) fn spawn_execution(
