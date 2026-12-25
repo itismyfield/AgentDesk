@@ -17,11 +17,6 @@ use crate::services::provider::{CancelToken, ProviderKind};
 const OLD_SESSION: &str = "provider-session-before-clear";
 const END_UNCONFIRMED: &str = "이전 세션 프로세스의 종료를 확인하지 못했어요.";
 
-/// The cleared notice with its count of discarded waiting messages.
-fn cleared(discarded: usize) -> String {
-    format!("{SESSION_CLEARED_RESPONSE}\n대기 메시지 {discarded}건을 비웠어요.")
-}
-
 async fn clear(shared: &Arc<SharedData>, provider: &ProviderKind, channel: ChannelId) -> String {
     let http = Arc::new(serenity::Http::new(""));
 
@@ -390,7 +385,7 @@ fn a_herdr_clear_ends_a_never_attached_pending_with_recorded_evidence_pg() {
 
         switches.set_terminate(Some(true));
         let reply = clear(&shared, &provider, channel).await;
-        assert_eq!(reply, cleared(0));
+        assert_eq!(reply, SESSION_CLEARED_RESPONSE);
         assert_eq!(rig.writes().len(), 1, "one close reaches the pane");
         let retired = (herdr::HostedState::Retired, herdr::EXECUTION.to_string());
         assert_eq!(herdr::row(&pool, &key).await, Some(retired));
@@ -470,7 +465,7 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
         let reply = clear(&shared, &provider, thread).await;
 
         if n == 3 {
-            assert_eq!(reply, cleared(0));
+            assert_eq!(reply, SESSION_CLEARED_RESPONSE);
             assert_eq!(stored_selectors(&pool, &managed.key).await, (None, None));
         } else {
             assert!(reply.contains(END_UNCONFIRMED), "{n}: {reply}");

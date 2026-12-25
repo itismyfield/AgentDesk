@@ -385,7 +385,7 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
 }
 
 mod ticketless_run {
-    use super::super::native_redesign_red::{r3_boot, r3_keyed, r3_reserve_at};
+    use super::super::native_redesign_red::{r3_boot, r3_keyed, r3_reserve_at, stop_shared};
     use super::super::terminal::{bound_herdr_session, effect_fixture_on_transcript};
     use super::super::*;
     use super::OwnedRuntimeRoot;
@@ -720,7 +720,7 @@ mod ticketless_run {
         read(&mut capture);
         let prefix = std::fs::read(&script.path).unwrap();
         drop(capture);
-        drop(shared);
+        stop_shared(shared).await;
         script.answer("typed-answer", "typed reply");
         let typed = script.close();
         script.row(
@@ -854,7 +854,7 @@ mod ticketless_run {
 
         let prefix = std::fs::read(&script.path).unwrap();
         drop(capture);
-        drop(shared);
+        stop_shared(shared).await;
         script.notified("next");
         let shared = rig.boot(2);
         let mut capture = SupplyCapture::resume_at(
@@ -913,7 +913,7 @@ mod ticketless_run {
 
         let prefix = std::fs::read(&script.path).unwrap();
         drop(capture);
-        drop(shared);
+        stop_shared(shared).await;
         script.notified("next");
         let shared = rig.boot(2);
         let mut capture = SupplyCapture::resume_at(
@@ -1235,7 +1235,7 @@ mod ticketless_run {
         }
         let prefix = std::fs::read(&script.path).unwrap();
         drop(capture);
-        drop(shared);
+        stop_shared(shared).await;
         script.answer("answer", "recovered reply");
         script.close();
         let shared = rig.boot(2);

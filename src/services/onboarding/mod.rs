@@ -31,6 +31,7 @@ use sha2::{Digest, Sha256};
 use crate::app_state::AppState;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::error::{AppError, AppResult};
+use crate::services::provider::ProviderKind;
 use crate::utils::discord::parse_owner_id;
 
 const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
@@ -1262,7 +1263,7 @@ mod secondary_command_provider_tests {
         let cases = [
             ("claude", "codex"),
             ("codex", "claude"),
-            ("gemini", "codex"),
+            ("antigravity", "codex"),
             ("unknown-provider", "codex"),
         ];
 
@@ -1511,15 +1512,26 @@ async fn collect_onboarding_conflicts_pg(
     Ok(conflicts)
 }
 
+fn connect_agy_channel(config: &mut crate::config::Config, channel_id: &str) {
+    config.agy_acp.enabled = true;
+    let herdr = &mut config.session_hosts.herdr;
+    if cfg!(unix)
+        && let Some(endpoint) = &herdr.default_endpoint
+    {
+        herdr
+            .channels
+            .entry(channel_id.to_string())
+            .or_insert_with(|| endpoint.clone());
+    }
+}
+
 fn write_agentdesk_config(
     runtime_root: &Path,
     body: &CompleteBody,
     provider: &str,
     resolved_channels: &[ResolvedChannelMapping],
 ) -> Result<(), String> {
-    if !resolved_channels.is_empty()
-        && crate::services::provider::ProviderKind::from_str(provider).is_none()
-    {
+    if !resolved_channels.is_empty() && ProviderKind::from_str(provider).is_none() {
         return Err(format!(
             "unsupported provider for onboarding yaml sync: {provider}"
         ));
@@ -1544,6 +1556,9 @@ fn write_agentdesk_config(
         channel.workspace = Some(workspace);
         channel.provider = Some(provider.to_string());
         agent.channels.insert(provider, channel);
+        if ProviderKind::from_str(provider) == Some(ProviderKind::Antigravity) {
+            connect_agy_channel(&mut config, &mapping.channel_id);
+        }
     }
 
     apply_discord_config(&mut config, body, provider)?;
@@ -2241,6 +2256,47 @@ mod role_map_retirement_tests {
             "invalid JSON must stay untouched"
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn agy_completion_enables_acp_on_the_default_herdr_endpoint() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let mut config = crate::config::Config::default();
+        config.session_hosts = serde_json::from_value(json!({"herdr": {
+            "default_endpoint": "local",
+            "endpoints": {"local": {
+                "mode": "user_default", "execution_node": "node-a",
+                "socket_path": "/example/herdr.sock", "herdr_home": "/example/herdr",
+                "herdr_session": "agentdesk"
+            }}
+        }}))
+        .unwrap();
+        let path = onboarding_config_path(root.path());
+        crate::config::test_env::assert_test_config_write_within_root(root.path(), &path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        crate::config::save_to_path(&path, &config).unwrap();
+        let body: CompleteBody = serde_json::from_value(json!({
+            "token": "onboarding-fixture-token", "guild_id": "73490000", "channels": []
+        }))
+        .unwrap();
+        let channels = [ResolvedChannelMapping {
+            channel_id: "73490001".into(),
+            channel_name: "yaml-agent-ag".into(),
+            requested_channel_name: "yaml-agent-ag".into(),
+            role_id: "yaml-agent".into(),
+            kind: None,
+            description: None,
+            system_prompt: None,
+            created: false,
+            resolution: ChannelResolutionKind::ProvidedId,
+        }];
+        super::write_agentdesk_config(root.path(), &body, "antigravity", &channels).unwrap();
+        let saved = crate::config::load_from_path(&path).unwrap();
+        assert!(saved.agy_acp.enabled);
+        let hosts = crate::config::session_hosts::BootSessionHosts::from_config(&saved).unwrap();
+        assert_eq!(hosts.channels()[&73490001].key, "local");
+    }
+
     #[test]
     fn completion_preserves_inherited_external_config_bytes() {
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();

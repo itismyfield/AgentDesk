@@ -5,6 +5,7 @@ import type {
 } from "../api/generated/dashboardResponses";
 export type { OnboardingResumeState, OnboardingSetupMode } from "../api/generated/dashboardResponses";
 import { STORAGE_KEYS } from "../lib/storageKeys";
+import { BOT_PROVIDERS, type BotProvider } from "./onboarding/providerConfig";
 import {
   readLocalStorageValue,
   removeLocalStorageValue,
@@ -18,7 +19,7 @@ export type SelectableOnboardingGuild = Omit<OnboardingGuild, "channels"> & {
 };
 
 export interface ProviderBotEntry {
-  provider: "claude" | "codex" | "gemini";
+  provider: BotProvider;
   token: string;
   botInfo: BotInfo | null;
 }
@@ -91,8 +92,8 @@ function normalizeBotInfo(parsed: Wire.OnboardingDraftBotInfo | BotInfo | null |
   };
 }
 
-const isBotProvider = (provider: string): provider is ProviderBotEntry["provider"] =>
-  provider === "claude" || provider === "codex" || provider === "gemini";
+const isBotProvider = (provider: string): provider is BotProvider =>
+  BOT_PROVIDERS.some((supported) => supported === provider);
 
 function normalizeProviderBots(parsed: Partial<OnboardingDraft>["providerBots"]): ProviderBotEntry[] {
   const bots: ProviderBotEntry[] = [];

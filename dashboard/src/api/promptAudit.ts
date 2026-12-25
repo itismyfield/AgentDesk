@@ -1,6 +1,6 @@
 import { ApiRequestError, request, type RequestOptions } from "./httpClient";
 
-export type AuditProvider = "claude" | "codex";
+export type AuditProvider = "claude" | "codex" | "antigravity";
 
 export type {
   AgentAnchor,
