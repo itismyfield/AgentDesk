@@ -1658,7 +1658,6 @@ pub mod test_queue {
             .await;
     }
 
-    /// The idle-queue dequeue and start a kickoff performs; `None` means nothing may start yet.
     pub async fn take_queued(shared: &Arc<SharedData>, channel: ChannelId) -> Option<String> {
         let provider = ProviderKind::Claude;
         let taken =
