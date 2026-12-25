@@ -326,8 +326,8 @@ impl<'a> LiveReplay<'a> {
         terminal: Option<&(u64, RecordedTerminal)>,
     ) -> Result<Vec<ThoughtPiece>, Error> {
         let channel = self.lease.key.destination.get();
-        let posted = self.posted_speech();
-        self.record(visible_cards(root, channel, output, terminal, &posted))
+        let mut known = self.changes();
+        self.record(visible_cards(root, channel, output, terminal, &mut known))
     }
 
     pub(super) fn record(&mut self, cards: Vec<VisibleCard>) -> Result<Vec<ThoughtPiece>, Error> {
@@ -355,6 +355,11 @@ impl<'a> LiveReplay<'a> {
         CardChanges {
             hidden_through: live.hidden_through,
             posted: self.posted_speech(),
+            images: live
+                .cards
+                .iter()
+                .filter_map(|card| Some(card.image.as_ref()?.key.clone()))
+                .collect(),
             seen: live
                 .cards
                 .iter()
@@ -441,14 +446,6 @@ impl<'a> LiveReplay<'a> {
             .live
             .as_ref()
             .expect("open live journal");
-        if let Some(image) = &image
-            && live
-                .cards
-                .iter()
-                .any(|card| card.image.as_ref().is_some_and(|old| old.key == image.key))
-        {
-            return Ok(Progress::Complete);
-        }
         let card = live
             .cards
             .iter()
@@ -845,6 +842,9 @@ impl<'a> LiveReplay<'a> {
         let Some(pending) = card.pending.clone().or_else(|| translation_edit(card)) else {
             return Ok(Progress::Complete);
         };
+        if card.image.is_some() && pending.attempt != Attempt::Prepared {
+            return self.abandon_image(index, "delivery stopped during the upload");
+        }
         let channel = self.lease.key.destination.get();
         let serial = (1 << 62) + u64::try_from(index).map_err(|_| Error::Authority)?;
         let (gate, epoch, key) = (self.gate, self.epoch, self.lease.key);
@@ -927,11 +927,15 @@ impl<'a> LiveReplay<'a> {
                         Post::Created(message) if !self.journal.state().has_receipt(message) => {
                             message
                         }
+                        outcome if next.attachment.is_some() => {
+                            let reason: &str = match &outcome {
+                                Post::Created(_) => "receipt already used",
+                                Post::NotSent(reason) | Post::Unknown(reason) => reason,
+                            };
+                            return self.abandon_image(index, reason);
+                        }
                         Post::Created(_) => {
                             return held(true, "receipt_already_used");
-                        }
-                        Post::NotSent(reason) if next.attachment.is_some() => {
-                            return self.abandon_image(port, (index, serial), &reason);
                         }
                         Post::NotSent(reason) => {
                             self.commit(|state| {
@@ -963,13 +967,6 @@ impl<'a> LiveReplay<'a> {
                             });
                         }
                         Ok(_) => return held(true, "receipt_already_used"),
-                        Err(Error::PostEvidence { ambiguous, reason })
-                            if next.attachment.is_some()
-                                && (ambiguous
-                                    || self.journal.state().reposted.contains(&serial)) =>
-                        {
-                            return self.abandon_image(port, (index, serial), reason);
-                        }
                         Err(Error::PostEvidence { ambiguous, reason }) => {
                             return held(ambiguous, reason);
                         }
@@ -1005,24 +1002,16 @@ impl<'a> LiveReplay<'a> {
         result
     }
 
-    fn abandon_image(
-        &mut self,
-        port: &impl LiveTransport,
-        (index, serial): (usize, u64),
-        reason: &str,
-    ) -> Result<Progress, Error> {
-        let key = self.lease.key;
-        tracing::warn!(channel = key.destination.get(), serial, %reason, "agy tool image left unconfirmed");
-        let result = self.commit(|state| {
-            state.reposted.retain(|post| *post != serial);
+    fn abandon_image(&mut self, index: usize, reason: &str) -> Result<Progress, Error> {
+        let channel = self.lease.key.destination.get();
+        tracing::warn!(channel, index, %reason, "agy tool image left unconfirmed");
+        self.commit(|state| {
             let card = activity_card(state, index);
             card.pending = None;
             if let Some(image) = &mut card.image {
                 image.data.clear();
             }
-        })?;
-        super::clear_post_alarm(port, key, Some(serial));
-        Ok(result)
+        })
     }
 
     fn discard_translation(&mut self, index: usize) -> Result<Progress, Error> {
@@ -1132,14 +1121,11 @@ fn publication(pinned: bool, hidden: Option<usize>, ordinal: usize, show: bool) 
 pub(super) struct CardChanges {
     hidden_through: Option<usize>,
     posted: BTreeSet<usize>,
+    images: HashSet<String>,
     seen: HashMap<(usize, usize), Option<String>>,
 }
 
 impl CardChanges {
-    pub(super) fn posted(&self) -> &BTreeSet<usize> {
-        &self.posted
-    }
-
     pub(super) fn retain(&mut self, card: &mut VisibleCard) -> bool {
         let activity = &card.activity;
         let key = (activity.ordinal, activity.piece);
@@ -1185,7 +1171,7 @@ pub(super) fn visible_cards(
     channel: u64,
     output: &TurnOutput,
     terminal: Option<&(u64, RecordedTerminal)>,
-    posted: &BTreeSet<usize>,
+    known: &mut CardChanges,
 ) -> Vec<VisibleCard> {
     let finished = matches!(
         terminal,
@@ -1196,7 +1182,7 @@ pub(super) fn visible_cards(
             )
         ))
     );
-    let cards = output.render_with_speech(finished, posted, |ordinal, end, text| {
+    let cards = output.render_with_speech(finished, &known.posted, |ordinal, end, text| {
         speech_cards(ordinal, end, &render_speech(output, text).0)
     });
     if cards.is_empty() {
@@ -1241,6 +1227,9 @@ pub(super) fn visible_cards(
             let Some((filename, payload)) = image_label(media_type, sha256) else {
                 continue;
             };
+            if !known.images.insert(sha256.clone()) {
+                continue;
+            }
             visible.push(VisibleCard {
                 show: true,
                 thought: false,

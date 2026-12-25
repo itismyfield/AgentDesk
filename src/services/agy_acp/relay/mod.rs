@@ -76,6 +76,7 @@ struct Progress {
 
 struct State {
     header: Header,
+    runtime_root: PathBuf,
     log: Journal,
     seat: watch::Sender<u64>,
     steering: bool,
@@ -88,7 +89,7 @@ struct State {
     idle: idle::Activity,
 }
 
-fn capture_images(channel: u64, update: &Value) -> Value {
+fn capture_images(root: &Path, channel: u64, update: &Value) -> Value {
     use super::protocol::ToolCall;
     use crate::services::discord::outbound::image_format::{
         MAX_IMAGE_BYTES, check_bytes, is_user_upload,
@@ -103,7 +104,7 @@ fn capture_images(channel: u64, update: &Value) -> Value {
     }
     let capture = |location: &Value| {
         let path = std::path::Path::new(location["path"].as_str()?);
-        if !path.is_absolute() || is_user_upload(channel, path) {
+        if !path.is_absolute() || is_user_upload(root, channel, path) {
             return None;
         }
         let mut options = std::fs::File::options();
@@ -157,7 +158,11 @@ impl State {
             && let Record::Inbound { tool_images, .. } = &mut record
             && let Some(frame) = &frame
         {
-            *tool_images = capture_images(self.header.destination, &frame["params"]["update"]);
+            *tool_images = capture_images(
+                &self.runtime_root,
+                self.header.destination,
+                &frame["params"]["update"],
+            );
         }
         let pos = self.log.append_at(&record, observed_ms)?;
         cancel::observe(&mut self.prompts, &record, frame.as_ref());
@@ -437,6 +442,7 @@ impl Relay {
         });
         let state = State {
             header: header.clone(),
+            runtime_root: dir.ancestors().nth(3).unwrap_or(dir).to_path_buf(),
             log,
             seat: watch::channel(0).0,
             steering: false,
