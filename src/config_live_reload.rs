@@ -255,7 +255,7 @@ pub fn start(path: PathBuf, enabled: bool) -> Option<ConfigHotReloadGuard> {
     let join = std::thread::Builder::new()
         .name("config-hot-reload".into())
         .spawn(move || {
-            let mut last_reload = Instant::now() - DEBOUNCE;
+            let mut last_reload: Option<Instant> = None;
             loop {
                 if stop_worker.load(Ordering::Acquire) {
                     break;
@@ -275,13 +275,13 @@ pub fn start(path: PathBuf, enabled: bool) -> Option<ConfigHotReloadGuard> {
                         if !touches_target {
                             continue;
                         }
-                        if last_reload.elapsed() < DEBOUNCE {
+                        if last_reload.is_some_and(|at| at.elapsed() < DEBOUNCE) {
                             while rx.try_recv().is_ok() {}
                             continue;
                         }
                         // Drain the rest of the burst, then reload once.
                         while rx.try_recv().is_ok() {}
-                        last_reload = Instant::now();
+                        last_reload = Some(Instant::now());
                         match reload_from_path(&path) {
                             ReloadOutcome::Applied { restart_required } => {
                                 log_applied(&path, &restart_required);
