@@ -8,14 +8,15 @@ use axum::{
     Json,
     body::Bytes,
     extract::{Path, Query, State, rejection::JsonRejection},
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode, request::Parts},
 };
 use poise::serenity_prelude::{ChannelId, MessageId};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::AppState;
 use super::respond::{self, Reply, error as refusal, present};
+use crate::db::global_stop;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::automation::list::{
     Automations, Filter, Kind, LiveInput, LiveInputKind, Viewer, forbidden,
@@ -209,10 +210,11 @@ pub struct AutomationsQuery {
     include_ended: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Action {
     Stop,
+    Resume,
 }
 
 #[derive(Debug, Deserialize)]
@@ -220,17 +222,18 @@ enum Action {
 enum ScopeName {
     Item,
     Requester,
+    All,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ControlBody {
-    #[serde(rename = "action")]
-    _action: Action,
+    action: Action,
     scope: ScopeName,
     id: Option<String>,
     requester_user_id: Option<String>,
     caller_channel_id: Option<String>,
+    reason: Option<String>,
 }
 
 fn failed(error: anyhow::Error) -> AppError {
@@ -288,7 +291,9 @@ pub async fn list_automations(
         .list(&caller.viewer, &filter)
         .await
         .map_err(failed)?;
+    let mark = global_stop::current(state.require_pg_pool()?).await;
     Ok(Json(json!({
+        "global_stop": mark.map_err(respond::database_unavailable)?,
         "complete": listing.complete(),
         "sources": listing.sources,
         "items": listing.items,
@@ -303,8 +308,24 @@ pub async fn node_inputs(State(state): State<AppState>) -> AppResult<Json<Vec<Li
     })
 }
 
+async fn control_all(state: &AppState, action: Action, reason: Option<&str>) -> AppResult<Reply> {
+    let pool = state.require_pg_pool()?;
+    let written = match action {
+        Action::Stop => global_stop::stop(pool, respond::trimmed_nonempty(reason)).await,
+        Action::Resume => global_stop::resume(pool).await,
+    };
+    written.map_err(respond::database_unavailable)?;
+    let mark = global_stop::current(pool).await;
+    let mark = mark.map_err(respond::database_unavailable)?;
+    tracing::info!(?action, ?mark, "global stop mark written");
+    Ok(respond::ok(
+        json!({"ok": true, "action": action, "scope": "all", "global_stop": mark}),
+    ))
+}
+
 pub async fn control_automations(
     State(state): State<AppState>,
+    mut parts: Parts,
     body: Result<Json<ControlBody>, JsonRejection>,
 ) -> AppResult<Reply> {
     let invalid = |message: String| {
@@ -312,9 +333,23 @@ pub async fn control_automations(
         AppError::new(status, ErrorCode::Validation, message)
     };
     let Json(body) = body.map_err(|error| invalid(error.body_text()))?;
+    if matches!(body.scope, ScopeName::All) {
+        if body.id.is_some() || body.requester_user_id.is_some() {
+            return Err(invalid(
+                "scope all takes neither id nor requester_user_id".into(),
+            ));
+        }
+        if body.caller_channel_id.is_some() || !super::is_local_operator(&mut parts, &state).await {
+            return Err(forbidden("global_stop_local_operator_only"));
+        }
+        return control_all(&state, body.action, body.reason.as_deref()).await;
+    }
     let service = Automations::new(&state)?;
     let caller = caller(&service, body.caller_channel_id.as_deref()).await?;
     let (name, scope) = match (body.scope, body.id, body.requester_user_id) {
+        _ if body.action == Action::Resume || body.reason.is_some() => {
+            return Err(invalid("resume and reason take scope all".into()));
+        }
         (ScopeName::Item, Some(id), None) => ("item", Scope::Item(id)),
         (ScopeName::Requester, None, asked) => {
             let user = asked.or_else(|| caller.user.clone());
@@ -328,7 +363,7 @@ pub async fn control_automations(
         }
         _ => {
             return Err(invalid(
-                "scope item takes id; scope requester takes none".into(),
+                "scope item takes id; scopes requester and all take none".into(),
             ));
         }
     };
