@@ -535,20 +535,14 @@ fn core_engine_checks() -> Vec<Check> {
         .into_iter()
         .map(|(kind, status)| {
             let engine = kind.label();
-            let group = CheckGroup::ProviderRuntime;
+            let check = CheckTemplate::new(engine, CheckGroup::ProviderRuntime, engine);
             match status {
-                CoreEngineUsability::Absent => Check::warn(
-                    engine,
-                    group,
-                    engine,
+                CoreEngineUsability::Absent => check.warn(
                     "not installed",
                     "Install only if you want to use this engine.",
                 ),
-                CoreEngineUsability::Usable => Check::ok(engine, group, engine, "usable"),
-                CoreEngineUsability::Unanswered(error) => Check::warn(
-                    engine,
-                    group,
-                    engine,
+                CoreEngineUsability::Usable => check.ok("usable"),
+                CoreEngineUsability::Unanswered(error) => check.warn(
                     format!("installed but not responding: {error}"),
                     "Check the existing engine and retry.",
                 ),
