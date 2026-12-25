@@ -1067,7 +1067,10 @@ mod tests {
             let nonce = uuid::Uuid::new_v4();
             let dir = temp.path().join(nonce.simple().to_string());
             runtime.block_on(async {
-                let relay = Relay::create(&dir, Header::new(41, nonce, "test".into())).unwrap();
+                let relay = Relay::create(&dir, Header::new(41, nonce, "test".into()))
+                    .unwrap()
+                    .observing(crate::services::claude_tui::observe_agy_result)
+                    .unwrap();
                 let child = tokio::process::Command::new("/bin/sh")
                     .args(["-c", "printf '%s\\n' \"$1\"", "agy", &frame.to_string()])
                     .stdin(Stdio::piped())

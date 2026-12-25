@@ -74,7 +74,10 @@ struct Progress {
     setup_at: Option<idle::SetupDeadline>,
 }
 
+pub type ToolResultObserver = fn(session: &str, update: &Value);
+
 struct State {
+    on_tool_result: ToolResultObserver,
     header: Header,
     log: Journal,
     seat: watch::Sender<u64>,
@@ -112,7 +115,7 @@ impl State {
                 .as_ref()
                 .and_then(|frame| frame["params"]["sessionId"].as_str())
         {
-            crate::services::claude_tui::memento_writer_hook::observe_agy_result(session, update);
+            (self.on_tool_result)(session, update);
         }
         cancel::observe(&mut self.prompts, &record, frame.as_ref());
         self.idle
@@ -390,6 +393,7 @@ impl Relay {
             setup_at: None,
         });
         let state = State {
+            on_tool_result: |_, _| {},
             header: header.clone(),
             log,
             seat: watch::channel(0).0,
@@ -410,6 +414,15 @@ impl Relay {
             state: Shared(Arc::new(Mutex::new(state))),
             progress,
         })
+    }
+
+    pub(crate) fn observing(self, on_tool_result: ToolResultObserver) -> io::Result<Self> {
+        self.state
+            .0
+            .lock()
+            .map_err(|_| invalid("relay state held"))?
+            .on_tool_result = on_tool_result;
+        Ok(self)
     }
 
     pub async fn run(self, child: Child) -> io::Result<()> {
