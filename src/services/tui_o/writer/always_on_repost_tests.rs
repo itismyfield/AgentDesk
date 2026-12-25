@@ -470,44 +470,77 @@ async fn idle_repost_shares_30s_refresh_discovers_remote_admission_and_wakes_on_
     db.drop().await;
 }
 
-#[tokio::test]
-async fn restart_excludes_an_ended_turns_unconfirmed_thought_instead_of_reposting_it_pg() {
+fn downgrade_spool_to_v8(harness: &Harness) {
+    let dir = ledger_path(harness).with_file_name(crate::services::tui_o::store::SPOOL_DIR);
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "seg") {
+            continue;
+        }
+        let bytes = fs::read(&path).unwrap();
+        let split = bytes.iter().position(|byte| *byte == b'\n').unwrap();
+        let mut header: serde_json::Value = serde_json::from_slice(&bytes[..split]).unwrap();
+        header["identity_version"] = 8.into();
+        let mut rewritten = serde_json::to_vec(&header).unwrap();
+        rewritten.extend_from_slice(&bytes[split..]);
+        fs::write(path, rewritten).unwrap();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Thought {
+    Ended,
+    UnlabelledV8,
+    EndedInUncapturedTail,
+    SharesAnAnswersKey,
+    HandedOver,
+}
+
+async fn unconfirmed_thought_case(case: Thought) {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (harness, path, _, bindings) = started(b"");
     harness.port.use_fast_settlement();
     let io = Io::over(&harness.port);
-    let hooked = || {
-        let hook = default_hook(&harness, pool.clone(), &io);
+    let hooked = |harness: &Harness| {
+        let hook = default_hook(harness, pool.clone(), &io);
         harness.writer().with_repost(Some(Box::new(hook)))
     };
-    let mut writer = hooked();
-    let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone());
-    let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
-    let mut owed = VecDeque::new();
-    sources
-        .resume(&mut writer, &mut deriver, &mut owed)
-        .unwrap();
-    sources.follow(&mut writer).unwrap();
-    let mut thought = serde_json::to_vec(&serde_json::json!({
-        "type": "assistant", "uuid": "u-thought", "apiBlockIndex": 0,
+    let resumed = || {
+        let mut writer = hooked(&harness);
+        let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone());
+        let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+        let mut owed = VecDeque::new();
+        sources
+            .resume(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
+        sources.follow(&mut writer).unwrap();
+        (writer, sources, deriver, owed)
+    };
+    let mut thinking = serde_json::to_vec(&serde_json::json!({
+        "type": "assistant", "uuid": "u-thinking", "apiBlockIndex": 0,
         "message": {"id": "thought", "content": [{"type": "thinking", "thinking": "생각"}]},
     }))
     .unwrap();
-    thought.push(b'\n');
-    append(
-        &path,
-        &[
-            row("proof", "read permission"),
-            thought,
-            row("answer", "one answer"),
-            TURN_END.to_vec(),
-        ]
-        .concat(),
-    );
+    thinking.push(b'\n');
+    let mut rows = vec![row("proof", "read permission")];
+    if case == Thought::SharesAnAnswersKey {
+        rows.push(row("thought", "-# 💭 생각\n생각"));
+    }
+    rows.extend([thinking, row("answer", "one answer")]);
+    if case != Thought::EndedInUncapturedTail {
+        rows.push(TURN_END.to_vec());
+    }
+    let (mut writer, mut sources, mut deriver, mut owed) = resumed();
+    append(&path, &rows.concat());
     sources
         .capture(&mut writer, &mut deriver, &mut owed)
         .unwrap();
+    if case == Thought::UnlabelledV8 {
+        drop((writer, sources, deriver));
+        downgrade_spool_to_v8(&harness);
+        (writer, sources, deriver, owed) = resumed();
+    }
     let [proof, thought, answer]: [_; 3] = Vec::from(owed).try_into().unwrap();
     assert_eq!(writer.deliver(&proof).await, Step::Done);
     harness
@@ -528,22 +561,72 @@ async fn restart_excludes_an_ended_turns_unconfirmed_thought_instead_of_repostin
             tokio::task::yield_now().await;
         }
     });
-    let mut writer = hooked();
+    let mut writer = hooked(&harness);
     writer.repost_turn_for_test().await;
-    for pass in [FIRST_PASS_AFTER, SECOND_PASS_AFTER] {
-        tokio::time::advance(pass).await;
-        writer.repost_turn_for_test().await;
+    tokio::time::advance(FIRST_PASS_AFTER).await;
+    writer.repost_turn_for_test().await;
+    if case == Thought::EndedInUncapturedTail {
+        append(&path, TURN_END);
     }
+    tokio::time::advance(SECOND_PASS_AFTER).await;
+    writer.repost_turn_for_test().await;
     assert!(load(&pool, &key("thought:0")).await.unwrap().is_some());
     assert!(io.reads.load(Ordering::SeqCst) > 0);
-    assert_eq!(io.wire(), 0, "an ended turn's thought is not posted again");
-    assert_eq!(
-        writer.store().ledger().excluded(&unit("thought:0")),
-        Some("stale_backlog")
-    );
+    let excluded = writer
+        .store()
+        .ledger()
+        .excluded(&unit("thought:0"))
+        .map(str::to_owned);
+    if case == Thought::SharesAnAnswersKey {
+        assert_eq!(excluded, None);
+        assert_eq!(io.wire(), 1, "an answer is posted again");
+    } else {
+        assert_eq!(io.wire(), 0, "an ended turn's thought is not posted again");
+        assert_eq!(excluded.as_deref(), Some("stale_backlog"));
+    }
     drop(writer);
+    if case == Thought::HandedOver {
+        let successor = Harness::new();
+        successor.gate.acquired();
+        let mut writer = hooked(&successor);
+        assert_eq!(
+            writer.deliver(&piece("proof-b", "read permission")).await,
+            Step::Done
+        );
+        writer.repost_turn_for_test().await;
+        for pass in [FIRST_PASS_AFTER, SECOND_PASS_AFTER] {
+            tokio::time::advance(pass).await;
+            writer.repost_turn_for_test().await;
+        }
+        assert_eq!(io.wire(), 0, "the next holder does not post it either");
+    }
     clock.abort();
     tokio::time::resume();
     pool.close().await;
     db.drop().await;
+}
+
+#[tokio::test]
+async fn restart_excludes_an_ended_turns_unconfirmed_thought_instead_of_reposting_it_pg() {
+    unconfirmed_thought_case(Thought::Ended).await;
+}
+
+#[tokio::test]
+async fn restart_excludes_unlabelled_v8_thought_pg() {
+    unconfirmed_thought_case(Thought::UnlabelledV8).await;
+}
+
+#[tokio::test]
+async fn restart_excludes_thought_ended_in_uncaptured_tail_pg() {
+    unconfirmed_thought_case(Thought::EndedInUncapturedTail).await;
+}
+
+#[tokio::test]
+async fn restart_preserves_answer_on_same_plan_thought_collision_pg() {
+    unconfirmed_thought_case(Thought::SharesAnAnswersKey).await;
+}
+
+#[tokio::test]
+async fn excluded_thought_stays_excluded_after_writer_handoff_pg() {
+    unconfirmed_thought_case(Thought::HandedOver).await;
 }
