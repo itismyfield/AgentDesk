@@ -21,16 +21,16 @@ pub fn scope_intake_reads<F: Future>(enabled: bool, handler: F) -> impl Future<O
     )
 }
 
-pub fn read_deadline() -> Option<Instant> {
+fn read_deadline() -> Option<Instant> {
     INTAKE_DEADLINE
         .try_with(std::cell::Cell::get)
         .ok()
         .flatten()
 }
 
-pub fn restart_intake_reads(renew_budget: bool) {
+pub fn restart_intake_reads() {
     let _ = INTAKE_READS.try_with(|reads| reads.as_ref().map(|cache| cache.borrow_mut().clear()));
-    if renew_budget && read_deadline().is_some_and(|deadline| deadline <= Instant::now()) {
+    if read_deadline().is_some_and(|deadline| deadline <= Instant::now()) {
         let _ =
             INTAKE_DEADLINE.try_with(|deadline| deadline.set(Some(Instant::now() + REQUEST_LIMIT)));
     }
@@ -327,35 +327,27 @@ impl IntakeChannelObservation {
         self.parent.unwrap_or(self.channel_id)
     }
 
-    pub async fn validate_or_read(
+    pub fn validate(
         &self,
-        http: &Arc<serenity::Http>,
         provider: &ProviderKind,
         settings: &DiscordBotSettings,
         is_dm_hint: Option<bool>,
     ) -> Result<(), settings::BotChannelRoutingGuardFailure> {
-        match &self.facts {
-            Some(facts) => validate_bot_channel_routing_with_provider_channel(
-                settings,
-                provider,
-                self.effective_channel_id(),
-                facts.channel_name.as_deref(),
-                facts
-                    .parent_name
-                    .as_deref()
-                    .or(facts.channel_name.as_deref()),
-                resolve_is_dm_channel(is_dm_hint, facts.is_dm),
-            ),
-            None => validate_rest_channel_routing_with_parent(
-                http,
-                provider,
-                settings,
-                self.channel_id,
-                is_dm_hint,
-            )
-            .await
-            .map(|_| ()),
+        let parent = self.parent.map(|id| id.get());
+        if crate::config::remote_agents::blocks_local(self.channel_id.get(), parent) {
+            return Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed);
         }
+        let facts = self.facts.as_ref();
+        let channel_name = facts.and_then(|facts| facts.channel_name.as_deref());
+        let parent_name = facts.and_then(|facts| facts.parent_name.as_deref());
+        validate_bot_channel_routing_with_provider_channel(
+            settings,
+            provider,
+            self.effective_channel_id(),
+            channel_name,
+            parent_name.or(channel_name),
+            resolve_is_dm_channel(is_dm_hint, facts.is_some_and(|facts| facts.is_dm)),
+        )
     }
 }
 
@@ -366,7 +358,7 @@ pub async fn observe_intake_channel(
     use poise::serenity_prelude::ChannelType;
     let mut observed = IntakeChannelObservation {
         channel_id,
-        parent: None,
+        parent: known_thread_parent(channel_id).map(ChannelId::new),
         facts: None,
         error: None,
     };
@@ -413,6 +405,7 @@ pub async fn observe_intake_channel(
             _ => return observed,
         }
     } else {
+        observed.parent = None;
         None
     };
     observed.facts = Some(IntakeRouteFacts {
@@ -475,7 +468,7 @@ pub async fn resolve_intake_channel_binding_status(
         http,
         provider,
         observed.effective_channel_id(),
-        true,
+        observed.facts.is_some(),
         observed.facts.as_ref().map(|facts| facts.is_dm),
     )
     .await

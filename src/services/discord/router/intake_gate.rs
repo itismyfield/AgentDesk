@@ -197,14 +197,11 @@ pub(in crate::services::discord) async fn handle_event(
             let mut changes = data.shared.restart.grant_fence().changes();
             let mut observation = session_runtime::observe_intake_channel(&ctx.http, channel_id).await;
             loop {
-                let direct = observation.effective_channel_id() == channel_id
-                    && session_runtime::known_thread_parent(channel_id).is_none()
-                    && matches!(crate::services::session_host::surface_policy::relation(channel_id.get()), crate::services::session_host::surface_policy::Relation::NotChild)
-                    && settings::has_configured_channel_binding(channel_id, None);
+                let owned = settings::has_configured_channel_binding(observation.effective_channel_id(), None);
                 match observation.read_completed() {
                     Ok(true) => break,
+                    _ if owned => break,
                     Err(serenity::Error::Http(error)) if error.status_code().is_some_and(|status| matches!(status.as_u16(), 403 | 404)) => return Ok(()),
-                    Err(_) if direct && session_runtime::read_deadline().is_some_and(|deadline| deadline <= tokio::time::Instant::now()) => break,
                     Ok(false) => return Ok(()),
                     _ => {}
                 }
@@ -215,7 +212,7 @@ pub(in crate::services::discord) async fn handle_event(
                     _ = changes.changed() => {}
                     next = async {
                         tokio::time::sleep(super::intake_dispatch::boot_custody::RECHECK).await;
-                        session_runtime::restart_intake_reads(!direct);
+                        session_runtime::restart_intake_reads();
                         session_runtime::observe_intake_channel(&ctx.http, channel_id).await
                     } => observation = next
                 }
@@ -319,8 +316,7 @@ pub(in crate::services::discord) async fn handle_event(
             let policy = Span::start(message, "policy_http");
             let effective_channel_id = observation.effective_channel_id();
             let allowed = observation
-                .validate_or_read(&ctx.http, &data.provider, &settings_snapshot, Some(false))
-                .await
+                .validate(&data.provider, &settings_snapshot, Some(false))
                 .is_ok();
             policy.finish(if allowed { "accepted" } else { "rejected" });
             if !allowed {
