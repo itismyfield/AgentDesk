@@ -11,7 +11,6 @@
   "src/services/agent_protocol.rs": 3,
   "src/services/claude/tui_session_launch.rs": 1,
   "src/services/claude_tui/host_input.rs": 1,
-  "src/services/discord/gateway.rs": 1,
   "src/services/discord/recovery_engine/host_reconcile.rs": 1,
   "src/services/discord/settings.rs": 1,
   "src/services/discord/settings/content.rs": 1,

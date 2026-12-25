@@ -114,6 +114,11 @@ fn valid_nonce(nonce: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+pub(crate) fn marker_nonce(label: &str) -> Option<&str> {
+    let (_, nonce) = label.rsplit_once('#')?;
+    valid_nonce(nonce).then_some(nonce)
+}
+
 pub(crate) fn other_launch_marker(logical_key: &str, label: &str) -> bool {
     label.rsplit_once('#').is_some_and(|(owner, nonce)| {
         !owner.is_empty() && owner != logical_key && valid_nonce(nonce)
