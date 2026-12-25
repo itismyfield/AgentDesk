@@ -23,7 +23,8 @@ pub async fn store_external_usage_pg(
            AND (NOT EXCLUDED.available OR rate_limit_cache_external.captured_at_millis IS NULL
                 OR EXCLUDED.captured_at_millis > rate_limit_cache_external.captured_at_millis
                 OR (EXCLUDED.captured_at_millis = rate_limit_cache_external.captured_at_millis
-                    AND EXCLUDED.data = rate_limit_cache_external.data))",
+                    AND EXCLUDED.data = rate_limit_cache_external.data)
+                OR EXCLUDED.data->>'source_profile_id' IS DISTINCT FROM rate_limit_cache_external.data->>'source_profile_id')",
     )
     .bind(provider)
     .bind(profile_id)
