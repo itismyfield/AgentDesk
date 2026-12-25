@@ -40,6 +40,7 @@ type Opened = Result<Option<Box<dyn InteractiveSessionHost>>, String>;
 
 struct Registered {
     kind: HostKind,
+    default_socket: Option<fn() -> Option<PathBuf>>,
     open: fn(&Path) -> Opened,
     takes_turns: fn(&ProviderKind) -> bool,
     input_waits_for_still_screen: bool,
@@ -50,6 +51,7 @@ struct Registered {
 const HOSTS: [Registered; 3] = [
     Registered {
         kind: HostKind::Herdr,
+        default_socket: None,
         open: |_| Ok(None),
         takes_turns: herdr_turn_switched_on_for,
         input_waits_for_still_screen: false,
@@ -58,6 +60,7 @@ const HOSTS: [Registered; 3] = [
     },
     Registered {
         kind: HostKind::HerdrCore,
+        default_socket: Some(hc_socket),
         open: herdr_core,
         takes_turns: |_| true,
         input_waits_for_still_screen: true,
@@ -66,6 +69,7 @@ const HOSTS: [Registered; 3] = [
     },
     Registered {
         kind: HostKind::Rex,
+        default_socket: Some(rex_socket),
         open: rex,
         takes_turns: |_| true,
         input_waits_for_still_screen: false,
@@ -243,7 +247,6 @@ fn fake_binary(socket: &Path) -> Option<PathBuf> {
     fake.map(|(_, binary)| binary.clone())
 }
 
-#[cfg(unix)]
 fn core_binary(name: &str, _socket: &Path) -> Option<PathBuf> {
     #[cfg(any(test, feature = "test-support"))]
     let fake = fake_binary(_socket)?;
@@ -251,6 +254,85 @@ fn core_binary(name: &str, _socket: &Path) -> Option<PathBuf> {
     let name = fake.to_str()?;
     crate::services::platform::binary_resolver::resolve_binary_with_login_shell(name)
         .map(PathBuf::from)
+}
+
+pub fn onboarding_core() -> Option<(HostKind, PathBuf)> {
+    if !cfg!(unix) {
+        return None;
+    }
+    let mut installed = HOSTS.iter().filter_map(|host| {
+        let socket = (host.default_socket?)().filter(|path| path.is_absolute());
+        let path = socket.as_deref().unwrap_or(Path::new(""));
+        core_binary(host.kind.label(), path)?;
+        Some((host.kind, socket))
+    });
+    let (kind, socket) = installed.next()?;
+    installed.next().is_none().then_some((kind, socket?))
+}
+
+fn env_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key).map(PathBuf::from)
+}
+
+fn xdg_home(key: &str, fallback: &str) -> Option<PathBuf> {
+    env_path(key).or_else(|| dirs::home_dir().map(|home| home.join(fallback)))
+}
+
+fn xdg_runtime() -> Option<PathBuf> {
+    let runtime = env_path("XDG_RUNTIME_DIR");
+    #[cfg(unix)]
+    let runtime = runtime.or_else(|| {
+        let path = PathBuf::from(format!("/run/user/{}", unsafe { libc::geteuid() }));
+        path.is_dir().then_some(path)
+    });
+    runtime
+}
+
+fn hc_socket() -> Option<PathBuf> {
+    if let Some(socket) = env_path("HC_SOCKET") {
+        return Some(socket);
+    }
+    let config = xdg_home("XDG_CONFIG_HOME", ".config")?.join("herdr-core/config.toml");
+    if config.try_exists().ok()? {
+        let text = std::fs::read_to_string(config).ok()?;
+        let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+        if let Some(socket) = doc.get("socket") {
+            return socket.as_str().map(PathBuf::from);
+        }
+    }
+    let session = std::env::var("HC_SESSION").unwrap_or_else(|_| "default".into());
+    if session.is_empty() || session.contains('/') || matches!(session.as_str(), "." | "..") {
+        return None;
+    }
+    let dir = xdg_runtime()
+        .map(|dir| dir.join("herdr-core"))
+        .or_else(|| {
+            xdg_home("XDG_STATE_HOME", ".local/state")
+                .map(|dir| dir.join("herdr-core").join(&session))
+        })?;
+    Some(dir.join(format!("{session}.sock")))
+}
+
+fn rex_socket() -> Option<PathBuf> {
+    if let Some(server) = env_path("REX_SERVER") {
+        if server.is_absolute() {
+            return Some(server);
+        }
+        let path = server.to_str()?.strip_prefix("unix://")?;
+        let url = url::Url::parse(&format!("file://{path}")).ok()?;
+        return url.to_file_path().ok();
+    }
+    let fallback = || {
+        if cfg!(target_os = "macos") {
+            dirs::data_dir().map(|dir| dir.join("rex"))
+        } else {
+            xdg_home("XDG_STATE_HOME", ".local/state").map(|dir| dir.join("rex/run"))
+        }
+    };
+    let dir = env_path("REX_RUNTIME_DIR")
+        .or_else(|| xdg_runtime().map(|dir| dir.join("rex")))
+        .or_else(fallback)?;
+    Some(dir.join("server.sock"))
 }
 
 pub fn live_process(
