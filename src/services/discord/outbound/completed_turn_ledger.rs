@@ -1,29 +1,3 @@
-//! #4564 durable completed-turn ledger — a sidecar record of the INBOUND user
-//! message ids whose turns reached a confirmed terminal delivery.
-//!
-//! ## Why this exists
-//!
-//! After a dcserver restart the catch-up scan re-reads the recent channel
-//! history and, for any message it does not recognize as already handled, ages
-//! it out to `TooOld` past the 5-minute window (`catch_up/classification.rs`).
-//! The "already handled" evidence used to be the pre-processing
-//! checkpoint/frontier cursor, which advances BEFORE the turn is delivered
-//! (router intake gate) — so a restart re-flags already-answered messages as
-//! "unprocessed", the P1 UX bug in #4564. PR #4600 tried promoting the
-//! checkpoint/frontier value itself to "settled" and was closed P1 for
-//! silent-loss (a checkpoint moves without a delivery).
-//!
-//! This ledger is the durable authority the catch-up gate consults instead. It
-//! is keyed by the INBOUND `user_msg_id` and appended ONLY from a genuine
-//! terminal-delivery commit (`is_delivered == true`), never from a checkpoint
-//! cursor. A missing ledger entry falls through to the legacy `TooOld`/DLQ path
-//! (the ledger only SUPPRESSES the false notice; it never gates the DLQ write),
-//! so a crash between the delivery commit and the ledger append can never cause
-//! silent loss.
-//!
-//! Merged-head aliases: `H`, absorbed by episode `n` of head `P`, is settled only when one read
-//! holds both `alias(P, n, H)` and `entry(P, Some(n))`; a missing link duplicates, never loses.
-
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashSet;
 use std::fs;
@@ -31,21 +5,13 @@ use std::path::Path;
 
 use crate::services::discord::runtime_store;
 pub use crate::services::discord::runtime_store::completed_turn_ledger_model::{
-    CompletedTurnEntry, CompletedTurnLedger, MergedAlias, ledger_path, read_ledger, read_ledger_at,
+    CompletedTurnLedger, MergedAlias, ledger_path, read_ledger, read_ledger_at,
 };
 use crate::services::provider::ProviderKind;
 
-/// Retain window for ledger entries: `max(catch_up_max_age = 5min, 48h) = 48h`.
-/// An entry older than this can no longer be inside the catch-up 5-minute
-/// re-scan window on any realistic restart, so it is pruned.
 const LEDGER_RETENTION_MS: u64 = 48 * 60 * 60 * 1000;
 
-/// Hard cap on retained entries (the tighter of the time-window / cap bound).
-const LEDGER_ENTRY_CAP: usize = 500;
-
-/// Cap on aliases no entry backs yet. Claims are serialized per channel, so the
-/// active turn's alias is always the newest and never the one evicted.
-const ROWLESS_ALIAS_CAP: usize = 64;
+const ALIAS_CAP: usize = 64;
 
 /// The set of settled inbound `user_msg_id`s for `(provider, channel_id)`. Empty
 /// when the ledger is absent/malformed (conservative — an unreadable ledger
@@ -66,41 +32,15 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn prune_entries(entries: &mut Vec<CompletedTurnEntry>, now_ms: u64) {
-    entries
-        .retain(|entry| now_ms.saturating_sub(entry.committed_at_epoch_ms) <= LEDGER_RETENTION_MS);
-    if entries.len() > LEDGER_ENTRY_CAP {
-        entries.drain(0..entries.len() - LEDGER_ENTRY_CAP);
-    }
-}
-
-/// Prune entries, then aliases. A row-backed alias dies with its row; rowless ones
-/// are capped at [`ROWLESS_ALIAS_CAP`] only, earliest-appended evicted first.
 fn prune_ledger(ledger: &mut CompletedTurnLedger, now_ms: u64) {
-    let backed_before: Vec<bool> = ledger
-        .merged_aliases
-        .iter()
-        .map(|alias| ledger.backs(alias))
-        .collect();
-    prune_entries(&mut ledger.entries, now_ms);
     ledger
         .cancelled_at_ms
         .retain(|_, at| now_ms.saturating_sub(*at) <= LEDGER_RETENTION_MS);
-    let aliases = std::mem::take(&mut ledger.merged_aliases);
-    let (mut kept, mut rowless) = (Vec::new(), Vec::new());
-    for (alias, backed_before) in aliases.into_iter().zip(backed_before) {
-        if !backed_before {
-            rowless.push(alias);
-        } else if ledger.backs(&alias) {
-            kept.push(alias);
-        }
+    if ledger.merged_aliases.len() > ALIAS_CAP {
+        ledger
+            .merged_aliases
+            .drain(0..ledger.merged_aliases.len() - ALIAS_CAP);
     }
-    // Evict by stored append order, not `claimed_at`: the wall clock can move backwards.
-    if rowless.len() > ROWLESS_ALIAS_CAP {
-        rowless.drain(0..rowless.len() - ROWLESS_ALIAS_CAP);
-    }
-    kept.extend(rowless);
-    ledger.merged_aliases = kept;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,12 +153,6 @@ fn mutate_at_with_sync(
     prune_ledger(&mut ledger, now_ms);
     let data = serde_json::to_string_pretty(&ledger)
         .map_err(|e| PublishError::WriteFailed(e.to_string()))?;
-    #[cfg(any(test, feature = "test-support"))]
-    BEFORE_PUBLISH.with(|hook| {
-        if let Some(hook) = hook.borrow_mut().take() {
-            hook();
-        }
-    });
     runtime_store::atomic_write(path, &data).map_err(PublishError::WriteFailed)?;
     // The rename is already visible; a parent-sync failure must never retry the write.
     sync(path).map_err(|error| PublishError::ParentSyncFailed(error.to_string()))?;
@@ -257,8 +191,6 @@ fn record_alias_at(
     })
 }
 
-/// Durably record that episode `turn_nonce` of `primary` absorbed `absorbed`, before the claim
-/// is reported. Best effort: a missing alias leaves them unsettled (a duplicate, never loss).
 pub fn record_merged_alias(
     provider: &ProviderKind,
     channel_id: u64,
@@ -276,64 +208,6 @@ pub fn record_merged_alias(
         channel_id,
         LedgerOperation::MergedAlias { primary },
     );
-}
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static BEFORE_PUBLISH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn append_at(
-    path: &Path,
-    user_msg_id: u64,
-    turn_nonce: Option<&str>,
-    committed_at_epoch_ms: u64,
-) -> Result<Publication, PublishError> {
-    mutate_at(path, committed_at_epoch_ms, |ledger| {
-        ledger.entries.push(CompletedTurnEntry {
-            user_msg_id,
-            committed_at_epoch_ms,
-            turn_nonce: turn_nonce.map(str::to_owned),
-        });
-    })
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn append_completed_episode(
-    provider: &ProviderKind,
-    channel_id: u64,
-    user_msg_id: u64,
-    turn_nonce: Option<&str>,
-) -> Result<(), String> {
-    let path = ledger_path(provider, channel_id).ok_or("test ledger path missing")?;
-    append_at(&path, user_msg_id, turn_nonce, now_epoch_ms())
-        .map(|_| ())
-        .map_err(|error| error.to_string())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn append_completed_turn(
-    provider: &ProviderKind,
-    channel_id: u64,
-    user_msg_id: u64,
-) -> Result<(), String> {
-    append_completed_episode(provider, channel_id, user_msg_id, None)
-}
-
-#[cfg(test)]
-pub(in crate::services::discord) fn append_before_publish_for_tests(
-    channel_id: u64,
-    user_msg_id: u64,
-    nonce: &str,
-    committed_ms: u64,
-    hook: impl FnOnce() + 'static,
-) -> Result<(), String> {
-    BEFORE_PUBLISH.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
-    let path = ledger_path(&ProviderKind::Claude, channel_id).ok_or("test ledger path missing")?;
-    append_at(&path, user_msg_id, Some(nonce), committed_ms)
-        .map(|_| ())
-        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -371,27 +245,12 @@ mod tests {
         String::from_utf8(bytes).unwrap()
     }
 
-    fn entry(user_msg_id: u64, committed_at_epoch_ms: u64) -> CompletedTurnEntry {
-        CompletedTurnEntry {
-            user_msg_id,
-            committed_at_epoch_ms,
-            turn_nonce: None,
-        }
-    }
-
     fn alias(primary: u64, turn_nonce: &str, absorbed: u64, claimed_at: u64) -> MergedAlias {
         MergedAlias {
             primary,
             turn_nonce: turn_nonce.to_owned(),
             absorbed: vec![absorbed],
             claimed_at_epoch_ms: claimed_at,
-        }
-    }
-
-    fn episode(user_msg_id: u64, turn_nonce: &str, committed_at: u64) -> CompletedTurnEntry {
-        CompletedTurnEntry {
-            turn_nonce: Some(turn_nonce.to_owned()),
-            ..entry(user_msg_id, committed_at)
         }
     }
 
@@ -403,15 +262,17 @@ mod tests {
         let result = mutate_at_with_sync(
             &path,
             1_000,
-            |ledger| ledger.entries.push(episode(7_001, "episode", 1_000)),
+            |ledger| {
+                ledger.cancelled_at_ms.insert(7_001, 1_000);
+            },
             |published| {
                 syncs += 1;
                 assert_eq!(published, path);
                 let ledger = read_ledger_at(published);
                 assert!(ledger.is_some(), "rename must precede parent sync");
                 assert_eq!(
-                    ledger.unwrap().entries,
-                    vec![episode(7_001, "episode", 1_000)]
+                    ledger.unwrap().cancelled_at_ms,
+                    std::collections::HashMap::from([(7_001, 1_000)])
                 );
                 Ok(())
             },
@@ -432,7 +293,9 @@ mod tests {
             let error = mutate_at_with_sync(
                 &path,
                 1_000,
-                |ledger| ledger.entries.push(entry(7_001, 1_000)),
+                |ledger| {
+                    ledger.cancelled_at_ms.insert(7_001, 1_000);
+                },
                 |published| {
                     syncs += 1;
                     retry_fault = Some(runtime_store::rename_fault::Armed::new(published));
@@ -452,11 +315,11 @@ mod tests {
         assert_eq!(
             retry_fault.unwrap().evidence().0,
             0,
-            "a visible entry must never be rewritten after a sync failure"
+            "a visible cancellation must never be rewritten after a sync failure"
         );
         assert_eq!(
-            read_ledger_at(&path).unwrap().entries,
-            vec![entry(7_001, 1_000)]
+            read_ledger_at(&path).unwrap().cancelled_at_ms,
+            std::collections::HashMap::from([(7_001, 1_000)])
         );
         assert!(
             logs.contains("best-effort durability unconfirmed"),
@@ -472,107 +335,73 @@ mod tests {
     #[test]
     fn prune_drops_entries_past_the_retention_window() {
         let now = 100 * LEDGER_RETENTION_MS;
-        let mut entries = vec![
-            entry(1, now - LEDGER_RETENTION_MS - 1), // just outside the window
-            entry(2, now - 10),                      // inside
-        ];
-        prune_entries(&mut entries, now);
-        assert_eq!(entries, vec![entry(2, now - 10)]);
-
-        let mut entries: Vec<CompletedTurnEntry> = (0..(LEDGER_ENTRY_CAP as u64 + 5))
-            .map(|i| entry(i, i))
-            .collect();
-        prune_entries(&mut entries, LEDGER_ENTRY_CAP as u64 + 5);
-        assert_eq!(entries.len(), LEDGER_ENTRY_CAP);
+        let mut ledger = CompletedTurnLedger::default();
+        ledger
+            .cancelled_at_ms
+            .extend([(1, now - LEDGER_RETENTION_MS - 1), (2, now - 10)]);
+        prune_ledger(&mut ledger, now);
         assert_eq!(
-            entries.first().map(|e| e.user_msg_id),
-            Some(5),
-            "the 5 oldest entries are dropped from the front"
+            ledger.cancelled_at_ms,
+            std::collections::HashMap::from([(2, now - 10)])
         );
     }
 
     const P: u64 = 6_035_200;
     const H: u64 = 6_035_100;
 
-    fn settled_at(path: &Path) -> HashSet<u64> {
-        read_ledger_at(path).expect("ledger").settled_ids()
-    }
-
     #[test]
     fn alias_settles_only_with_the_same_episode_entry_6035() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let path = temp.path().join("codex").join("6035.json");
-        record_alias_at(&path, P, "n2", &[H, P, 0], 1_000).expect("alias");
-        assert_eq!(
-            read_ledger_at(&path).unwrap().merged_aliases,
-            vec![alias(P, "n2", H, 1_000)]
-        );
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("6035.json");
+        std::fs::write(
+            &path,
+            format!(r#"{{"entries":[{{"user_msg_id":{P},"committed_at_epoch_ms":1,"turn_nonce":"n2"}}],"cancelled_at_ms":{{"9":1}}}}"#),
+        ).unwrap();
+        record_alias_at(&path, P, "n2", &[H, P, 0], 1_000).unwrap();
+        let ledger = read_ledger_at(&path).unwrap();
+        assert_eq!(ledger.merged_aliases, vec![alias(P, "n2", H, 1_000)]);
+        assert_eq!(ledger.absorbed_by_episode(P, "n2"), vec![H]);
+        assert!(ledger.absorbed_by_episode(P, "n1").is_empty());
+        assert_eq!(ledger.settled_ids(), HashSet::from([9]));
         assert!(
-            !settled_at(&path).contains(&H),
-            "a rowless alias is no evidence"
-        );
-        // A delayed append of P's earlier episode cannot certify n2.
-        append_at(&path, P, Some("n1"), 2_000).expect("delayed n1");
-        assert!(!settled_at(&path).contains(&H));
-        append_at(&path, P, Some("n2"), 3_000).expect("n2 delivered");
-        assert_eq!(settled_at(&path), HashSet::from([P, H]));
-        assert_eq!(
-            read_ledger_at(&path).unwrap().entries.len(),
-            2,
-            "(id, nonce) dedup key"
+            serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&path).unwrap())
+                .unwrap()
+                .get("entries")
+                .is_none()
         );
     }
 
     #[test]
     fn none_nonce_never_joins_t_s4_6035() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let path = temp.path().join("codex").join("6035.json");
-        // Legacy/unknown-provenance rows, including an old binary's JSON shape.
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &path,
-            format!(r#"{{"entries":[{{"user_msg_id":{P},"committed_at_epoch_ms":1}}]}}"#),
-        )
-        .unwrap();
-        assert_eq!(read_ledger_at(&path).unwrap().entries, vec![entry(P, 1)]);
-        record_alias_at(&path, P, "n", &[H], 2).expect("alias");
-        append_at(&path, P, None, 3).expect("nonce-less entry");
-        assert!(
-            !settled_at(&path).contains(&H),
-            "None must not join an alias"
-        );
-        record_alias_at(&path, P, "", &[H], 4).expect("nonce-less claim");
-        assert_eq!(
-            read_ledger_at(&path).unwrap().merged_aliases.len(),
-            1,
-            "no alias without a nonce"
-        );
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("6035.json");
+        record_alias_at(&path, P, "n", &[H], 2).unwrap();
+        record_alias_at(&path, P, "", &[H], 4).unwrap();
+        let ledger = read_ledger_at(&path).unwrap();
+        assert_eq!(ledger.merged_aliases, vec![alias(P, "n", H, 2)]);
+        assert!(ledger.settled_ids().is_empty());
     }
 
     #[test]
     fn prune_only_removes_evidence_t_s6_6035() {
         let now = 10 * LEDGER_RETENTION_MS;
         let mut ledger = CompletedTurnLedger::default();
-        for i in 0..=ROWLESS_ALIAS_CAP as u64 {
+        for i in 0..=ALIAS_CAP as u64 {
             ledger
                 .merged_aliases
                 .push(alias(100 + i, "n", 1_000 + i, now - 100 + i));
         }
-        // A row-backed alias whose row is past retention: it dies with that row.
         ledger
-            .entries
-            .push(episode(P, "old", now - LEDGER_RETENTION_MS - 1));
-        ledger.merged_aliases.push(alias(P, "old", H, now - 50));
+            .cancelled_at_ms
+            .extend([(1, now - LEDGER_RETENTION_MS - 1), (2, now - 1)]);
         let before = ledger.settled_ids();
         prune_ledger(&mut ledger, now);
-        assert!(
-            ledger.settled_ids().is_subset(&before),
-            "pruning can only remove evidence"
-        );
+        assert!(ledger.settled_ids().is_subset(&before));
+        assert_eq!(ledger.settled_ids(), HashSet::from([2]));
         let primaries: Vec<u64> = ledger.merged_aliases.iter().map(|a| a.primary).collect();
         assert_eq!(
             primaries,
-            (101..=100 + ROWLESS_ALIAS_CAP as u64).collect::<Vec<_>>()
+            (101..=100 + ALIAS_CAP as u64).collect::<Vec<_>>()
         );
     }
 
@@ -580,7 +409,7 @@ mod tests {
     fn active_rowless_alias_survives_a_backwards_clock_at_cap_6035() {
         let now = 10 * LEDGER_RETENTION_MS;
         let mut ledger = CompletedTurnLedger::default();
-        for i in 0..ROWLESS_ALIAS_CAP as u64 {
+        for i in 0..ALIAS_CAP as u64 {
             ledger
                 .merged_aliases
                 .push(alias(100 + i, "n", 1_000 + i, now - 100 + i));
@@ -590,7 +419,7 @@ mod tests {
             .push(alias(P, "active", H, now - 10_000));
         prune_ledger(&mut ledger, now);
         let primaries: Vec<u64> = ledger.merged_aliases.iter().map(|a| a.primary).collect();
-        let expected: Vec<u64> = (101..100 + ROWLESS_ALIAS_CAP as u64).chain([P]).collect();
+        let expected: Vec<u64> = (101..100 + ALIAS_CAP as u64).chain([P]).collect();
         assert_eq!(primaries, expected, "first-inserted evicted, active kept");
     }
 }
