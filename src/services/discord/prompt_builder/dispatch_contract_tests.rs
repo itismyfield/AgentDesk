@@ -212,7 +212,7 @@ fn secretary_channel_replaces_peer_directory() {
         }
         let worker = PromptProfiles {
             delegation_worker: Some(true),
-            ..PromptProfiles::headless(DispatchProfile::Full)
+            ..PromptProfiles::foreground(DispatchProfile::Full)
         };
         for channel in [ChannelId::new(7_378_903), secretary] {
             let prompt = build(channel, worker).system_prompt;
@@ -323,7 +323,6 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
         let full = DispatchProfile::Full;
         let human = PromptProfiles::foreground(full).with_human_origin(true);
         let unknown = PromptProfiles::foreground(full);
-        let headless = PromptProfiles::headless(full).with_human_origin(true);
         let worker = PromptProfiles {
             delegation_worker: Some(true),
             ..human
@@ -467,13 +466,6 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
                 main,
                 secretary_role,
                 unknown,
-                machine_full,
-            ),
-            (
-                "headless or routine",
-                main,
-                secretary_role,
-                headless,
                 machine_full,
             ),
             ("worker", worker_thread, secretary_role, worker, safe_only),
@@ -1067,7 +1059,6 @@ fn tool_output_efficiency_reads_runtime_template() {
     let config = crate::runtime_layout::config_dir(root.path()).join("tool-output-efficiency.md");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     let foreground = PromptProfiles::foreground(DispatchProfile::Full);
-    let headless = PromptProfiles::headless(DispatchProfile::Full);
     let memory = ResolvedMemorySettings {
         backend: MemoryBackendKind::Memento,
         ..Default::default()
@@ -1076,7 +1067,6 @@ fn tool_output_efficiency_reads_runtime_template() {
         [
             ("Claude", foreground, true, 1),
             ("Codex", foreground, false, 1),
-            ("Headless", headless, false, 1),
             ("Thread", foreground, false, 2),
         ]
         .map(|(context, profiles, claude, channel)| {
@@ -1215,8 +1205,6 @@ fn runtime_guide_is_rendered_for_new_discord_sessions() {
         assert!(!layer.redacted_preview.as_deref().unwrap().contains(key));
         assert!(layers.next().is_none());
     }
-    let headless = build(DispatchProfile::Full, SharedPromptProfile::Headless);
-    assert!(!headless.system_prompt.contains(HEADER));
 
     let override_path =
         crate::runtime_layout::config_dir(root.path()).join(guide.file_name().unwrap());
@@ -1323,7 +1311,7 @@ fn runtime_guide_is_rendered_for_new_discord_sessions() {
 }
 
 #[test]
-fn installed_runtime_guide_fits_after_binding_and_is_absent_from_headless() {
+fn installed_runtime_guide_fits_after_binding() {
     crate::config::snapshot_reader_support::isolated(|| {
         const TEMPLATE: &str = "prompts/agentdesk-runtime-guide.md";
         const HEADER: &str = "[AgentDesk Runtime Guide]\n";
@@ -1387,49 +1375,41 @@ fn installed_runtime_guide_fits_after_binding_and_is_absent_from_headless() {
                 DispatchProfile::ReviewLite,
                 DispatchProfile::Lite,
             ] {
-                for (profiles, visible) in [
-                    (PromptProfiles::foreground(dispatch), true),
-                    (PromptProfiles::headless(dispatch), false),
-                ] {
-                    let built = build_system_prompt_with_manifest(
-                        "ctx",
-                        &[],
-                        "/tmp",
-                        ChannelId::new(id),
-                        ChannelId::new(id),
-                        token,
-                        None,
-                        profiles,
-                        None,
-                        None,
-                        None,
-                        false,
-                        false,
-                        None,
-                        Some("guide"),
-                    );
-                    assert_eq!(built.system_prompt.contains(&expected), visible);
-                    assert_eq!(built.system_prompt.contains(HEADER), visible);
-                    assert!(!built.system_prompt.contains(token));
-                    let manifest = built.manifest.unwrap();
-                    let layer = manifest
-                        .layers
-                        .iter()
-                        .find(|l| l.layer_name == "agentdesk_runtime_guide");
-                    assert_eq!(layer.is_some(), visible);
-                    if let Some(layer) = layer {
-                        assert!(!layer.is_truncated);
-                        assert!(layer.full_content.is_none());
-                        assert!(!layer.redacted_preview.as_deref().unwrap().contains(&key));
-                    }
-                }
+                let built = build_system_prompt_with_manifest(
+                    "ctx",
+                    &[],
+                    "/tmp",
+                    ChannelId::new(id),
+                    ChannelId::new(id),
+                    token,
+                    None,
+                    PromptProfiles::foreground(dispatch),
+                    None,
+                    None,
+                    None,
+                    false,
+                    false,
+                    None,
+                    Some("guide"),
+                );
+                assert!(built.system_prompt.contains(&expected));
+                assert!(!built.system_prompt.contains(token));
+                let manifest = built.manifest.unwrap();
+                let layer = manifest
+                    .layers
+                    .iter()
+                    .find(|l| l.layer_name == "agentdesk_runtime_guide")
+                    .unwrap();
+                assert!(!layer.is_truncated);
+                assert!(layer.full_content.is_none());
+                assert!(!layer.redacted_preview.as_deref().unwrap().contains(&key));
             }
         }
     });
 }
 
 #[test]
-fn shared_prompt_gate_on_selects_full_review_lite_and_headless_profiles() {
+fn shared_prompt_gate_on_selects_full_and_review_lite_profiles() {
     let runtime_root = runtime_with_prompt_templates();
     let shared_prompt_path = crate::runtime_layout::shared_prompt_path(runtime_root.path());
     std::fs::create_dir_all(shared_prompt_path.parent().expect("shared prompt parent"))
@@ -1438,8 +1418,7 @@ fn shared_prompt_gate_on_selects_full_review_lite_and_headless_profiles() {
     let raw = format!(
         "<!-- profile: all -->\nALL PROFILE SENTINEL 4560\n<!-- /profile -->\n\
          <!-- profile: full -->\n{full_padding}\nFULL PROFILE SENTINEL 4560\n<!-- /profile -->\n\
-         <!-- profile: review-lite -->\nREVIEW PROFILE SENTINEL 4560\n<!-- /profile -->\n\
-         <!-- profile: headless -->\nHEADLESS PROFILE SENTINEL 4560\n<!-- /profile -->\n"
+         <!-- profile: review-lite -->\nREVIEW PROFILE SENTINEL 4560\n<!-- /profile -->\n"
     );
     std::fs::write(&shared_prompt_path, raw).expect("write shared prompt");
     let binding = test_role_binding("shared-prompt-gate-on-4560");
@@ -1449,25 +1428,13 @@ fn shared_prompt_gate_on_selects_full_review_lite_and_headless_profiles() {
             DispatchProfile::Full,
             SharedPromptProfile::Full,
             "FULL PROFILE SENTINEL 4560",
-            [
-                "REVIEW PROFILE SENTINEL 4560",
-                "HEADLESS PROFILE SENTINEL 4560",
-            ],
+            "REVIEW PROFILE SENTINEL 4560",
         ),
         (
             DispatchProfile::ReviewLite,
             SharedPromptProfile::ReviewLite,
             "REVIEW PROFILE SENTINEL 4560",
-            [
-                "FULL PROFILE SENTINEL 4560",
-                "HEADLESS PROFILE SENTINEL 4560",
-            ],
-        ),
-        (
-            DispatchProfile::Full,
-            SharedPromptProfile::Headless,
-            "HEADLESS PROFILE SENTINEL 4560",
-            ["FULL PROFILE SENTINEL 4560", "REVIEW PROFILE SENTINEL 4560"],
+            "FULL PROFILE SENTINEL 4560",
         ),
     ] {
         let built = build_shared_prompt_profile_for_test(
@@ -1492,13 +1459,11 @@ fn shared_prompt_gate_on_selects_full_review_lite_and_headless_profiles() {
         assert_eq!(layer.reason.as_deref(), Some(expected_reason.as_str()));
         assert!(built.system_prompt.contains("ALL PROFILE SENTINEL 4560"));
         assert!(built.system_prompt.contains(included));
-        for sentinel in excluded {
-            assert!(
-                !built.system_prompt.contains(sentinel),
-                "{shared_profile:?} leaked {sentinel}: {}",
-                built.system_prompt
-            );
-        }
+        assert!(
+            !built.system_prompt.contains(excluded),
+            "{shared_profile:?} leaked {excluded}: {}",
+            built.system_prompt
+        );
         assert_eq!(built.system_prompt.matches(included).count(), 1);
         assert_eq!(
             built
