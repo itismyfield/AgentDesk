@@ -13,9 +13,6 @@ pub struct RuntimeSettingsConfig {
     /// Per-state sweep batch limit; unset defaults to 200 and values clamp to 1..=500.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intake_delivery_sweep_batch_limit: Option<u64>,
-    /// Minimum transcript size for rotation; absence disables the rotation endpoints.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transcript_rotation_soft_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_compact_percent_codex: Option<u64>,
     /// YAML-only Claude TUI window. Unset exports nothing; all set values,
