@@ -498,16 +498,15 @@ async fn held_input_wakes_after_its_dropped_lease_failed_to_settle_once() {
         .mailbox(channel)
         .age_inbound_waits_for_test(Duration::from_secs(11))
         .await;
-    ChannelMailboxRegistry::fail_next_marker_settle(channel);
+    crate::services::turn_orchestrator::test_support::fail_queue_saves(channel, 1);
     drop(taken);
-    assert_eq!(
+    assert!(
         shared
             .mailbox(channel)
             .snapshot()
             .await
             .intervention_queue
-            .len(),
-        1
+            .is_empty()
     );
     tokio::time::advance(Duration::from_secs(59)).await;
     tokio::task::yield_now().await;
@@ -521,6 +520,39 @@ async fn held_input_wakes_after_its_dropped_lease_failed_to_settle_once() {
             .intervention
             .map(|input| input.message_id.get()),
         Some(76_762_090)
+    );
+}
+
+#[tokio::test]
+async fn dropped_input_is_taken_again_at_once_after_its_marker_removal_failed() {
+    use crate::services::discord::queue_dispatch::mailbox_take_next_automatic_intervention;
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(7_676_212);
+    backlog(&shared, &provider, channel, 76_762_120).await;
+    let (_kicks, _hook) = kicks(channel);
+    let taken = mailbox_take_next_automatic_intervention(&shared, &provider, channel).await;
+    assert!(taken.intervention.is_some());
+    ChannelMailboxRegistry::fail_next_marker_settle(channel);
+    drop(taken);
+    let again = tokio::time::timeout(
+        Duration::from_secs(1),
+        mailbox_take_next_automatic_intervention(&shared, &provider, channel),
+    )
+    .await
+    .expect("the selector answers while a stale marker is on disk");
+    assert_eq!(
+        again.intervention.map(|input| input.message_id.get()),
+        Some(76_762_120)
+    );
+    assert!(
+        shared
+            .mailbox(channel)
+            .snapshot()
+            .await
+            .intervention_queue
+            .is_empty()
     );
 }
 

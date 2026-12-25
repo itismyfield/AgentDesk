@@ -2011,6 +2011,11 @@ mod tests {
             else {
                 break;
             };
+            if attempt == 0 {
+                crate::services::turn_orchestrator::ChannelMailboxRegistry::fail_next_marker_settle(
+                    channel,
+                );
+            }
             let cancel = start(&taken).await;
             let mut state = ExecutionContext::new(
                 provider.clone(),
