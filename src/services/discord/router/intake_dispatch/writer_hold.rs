@@ -1,6 +1,6 @@
 use super::TransientIntake;
 use super::{IntakeAdmission, IntakeBlockedReason, IntakeDeps, IntakeRoute, IntakeSubmission};
-use crate::services::discord::runtime_bootstrap::owner_execution;
+use crate::services::tui_o::ownership::execution;
 use crate::services::tui_o::{cutover, cutover::intake_route};
 
 pub(crate) async fn admit_text_intake(
@@ -86,19 +86,26 @@ pub(super) async fn admit(
     };
     if let Some(reason @ (TransientIntake::WriterStarting | TransientIntake::ExecutionRead)) =
         transient(&observed)
-        && (reason == TransientIntake::ExecutionRead
-            || cutover::boot_snapshot().is_some_and(|s| s.execution(channel).is_none()))
-        && let Some(pool) = &deps.shared.pg_pool
+        && let Some(snapshot) = cutover::boot_snapshot()
+        && (reason == TransientIntake::ExecutionRead || snapshot.execution(channel).is_none())
+        && let (Some(pool), Some(local)) = (&deps.shared.pg_pool, snapshot.configured_id())
     {
-        match owner_execution::learn_remote_owner(pool, &submission.provider, channel).await {
-            Ok(true) => observed = intake_route::observe_input_placement(provider, channel).await,
-            Err(_) => {
+        let read_pool = snapshot.execution_read_pool(pool);
+        match execution::read_refresh(pool, &read_pool, provider, channel, local, || Ok(false))
+            .await
+            .0
+        {
+            Err(error) if error.remote_owner.is_some() => {
+                snapshot.suspend_execution_observation(channel, error);
+                observed = intake_route::observe_input_placement(provider, channel).await;
+            }
+            Err(error) if error.temporary => {
                 return Some(IntakeAdmission::Transient(
                     TransientIntake::ExecutionRead,
                     Vec::new(),
                 ));
             }
-            Ok(false) => {}
+            _ => {}
         }
     }
     if let Some(reason) = transient(&observed) {

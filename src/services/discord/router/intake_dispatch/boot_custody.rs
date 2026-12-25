@@ -760,26 +760,13 @@ async fn custody_authority(
             return Ok(Custody::Unconfirmed);
         }
         if owner.owner_instance_id != local {
-            use crate::db::dispatched_sessions::hosted_execution::{
-                external, record::HostedRecord,
-            };
             if reason.is_some()
                 && matches!(snapshot.site(channel), Site::Home)
                 && intake_route::unread_writer(provider, channel).is_none()
-                && let Some(session) =
-                    external::load_external_by_thread_pg(&mut *tx, id.raw_channel_id()).await?
-                && let HostedRecord::Known(record) = session.record
-                && record.adopted_by(
-                    provider,
-                    id.raw_channel_id(),
-                    &owner.owner_instance_id,
-                    owner.generation,
-                )
+                && let Some(remote) =
+                    ownership::execution::adopted_remote(&mut tx, &id, owner).await?
             {
-                snapshot.suspend_execution_observation(
-                    channel,
-                    ownership::execution::ReadError::remote(owner.owner_instance_id.clone(), true),
-                );
+                snapshot.suspend_execution_observation(channel, remote);
                 return Ok(Custody::Ordinary);
             }
             return Ok(Custody::Foreign);
