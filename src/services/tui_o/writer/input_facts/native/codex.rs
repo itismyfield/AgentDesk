@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::tui_prompt_dedupe::is_codex_context_record;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -63,6 +64,9 @@ impl Rollout {
             return Err("Codex session metadata missing".into());
         }
         if value["type"] == "response_item" && p["type"] == "message" && p["role"] == "user" {
+            if is_codex_context_record(p) {
+                return Ok(());
+            }
             if let Some(hash) = digest(&p["content"]) {
                 let turn = p["internal_chat_message_metadata_passthrough"]["turn_id"]
                     .as_str()
@@ -202,6 +206,14 @@ impl Rollout {
             receipt.joined = joined.contains(&receipt.record().2);
         }
         receipts
+    }
+
+    pub(super) fn openers(&self) -> std::collections::HashMap<u64, u64> {
+        let mut openers = std::collections::HashMap::new();
+        for (fact, _, run) in self.bound() {
+            openers.entry(run.start).or_insert(fact.range.1);
+        }
+        openers
     }
 
     pub(super) fn analyze(

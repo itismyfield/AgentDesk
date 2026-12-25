@@ -529,6 +529,13 @@ type Answer = Pin<Box<dyn Future<Output = Result<Option<MessageId>, String>> + S
 fn recorded(
     answer: impl Fn(usize) -> Answer + Send + Sync + 'static,
 ) -> (DelayNotice, Arc<Mutex<Vec<Request>>>) {
+    recorded_with(None, answer)
+}
+
+fn recorded_with(
+    pool: Option<sqlx::PgPool>,
+    answer: impl Fn(usize) -> Answer + Send + Sync + 'static,
+) -> (DelayNotice, Arc<Mutex<Vec<Request>>>) {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let seen = calls.clone();
     let send: Sender = Arc::new(move |request| {
@@ -539,7 +546,7 @@ fn recorded(
         };
         answer(n)
     });
-    (DelayNotice::new(send), calls)
+    (DelayNotice::new(send, pool), calls)
 }
 
 fn answered(answer: Result<Option<u64>, String>) -> Answer {
@@ -1175,4 +1182,82 @@ async fn deferred_admission_rollback_wakes_parked_drive_but_sigterm_does_not() {
         snapshot(&mailbox).await["items"][0]["message_id"],
         original(channel, 1).message_id
     );
+}
+
+#[tokio::test]
+async fn a_completed_input_gets_no_delay_notice_pg() {
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt};
+    let _root = TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let registry = ChannelMailboxRegistry::default();
+    let (completed, waiting) = (7_272_781, 7_272_782);
+    let turn_id = discord_turn_id(completed, original(completed, 0).message_id);
+    let receipt = TurnReceipt {
+        turn_id: &turn_id,
+        channel_id: &completed.to_string(),
+        agent_id: None,
+        provider: "claude",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &[],
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: chrono::Utc::now(),
+    };
+    record_turn_receipt(&pool, &receipt).await.unwrap();
+    let (notice, calls) = recorded_with(Some(pool.clone()), |_| answered(Ok(Some(904))));
+    let mut forced = Vec::new();
+    let mut completed_mailbox = None;
+    for channel in [completed, waiting] {
+        forced.push(owner_input::force_pre_key_hold_for_test(channel));
+        let (drive, mailbox) =
+            waiting_drive(&registry, channel, NOTICE_START, notice.clone()).await;
+        let held = mailbox.v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            owner.hold_readiness(&front, "idle_evidence_pending", NOTICE_START - 90_000)?;
+            Ok(())
+        });
+        held.await.unwrap();
+        if channel == completed {
+            completed_mailbox = Some(mailbox);
+        }
+        wake(drive);
+    }
+    let completed_mailbox = completed_mailbox.unwrap();
+    poll_within(
+        async || {
+            let settled = completed_mailbox
+                .v2_request(|slot| Ok(slot.as_ref().ok_or("no owner")?.hold_notice_due().is_none()))
+                .await?;
+            (settled && !calls.lock().unwrap().is_empty())
+                .then_some(())
+                .ok_or_else(|| {
+                    "completed input still owes a notice or waiting input was not told".into()
+                })
+        },
+        WAIT_CAP,
+        "only the waiting input needs a notice",
+    )
+    .await
+    .unwrap();
+    pool.close().await;
+    let retry = completed_mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            Ok(owner.claim_hold_notice(NOTICE_START + 180_000)?.is_some())
+        })
+        .await
+        .unwrap();
+    assert!(
+        !retry,
+        "a completed input must never request a later notice"
+    );
+    let told: Vec<_> = (calls.lock().unwrap().iter())
+        .map(|request| match request {
+            Request::Post { channel, .. } | Request::Patch { channel, .. } => *channel,
+        })
+        .collect();
+    assert_eq!(told, [waiting]);
+    db.drop().await;
 }

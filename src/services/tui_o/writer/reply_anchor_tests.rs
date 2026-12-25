@@ -193,6 +193,37 @@ async fn joined_input_gets_the_merged_answer_in_every_absorption_order() {
     }
 }
 
+#[tokio::test]
+async fn codex_answers_reply_to_the_opener_and_the_steered_message() {
+    let mut f = Fixture::new();
+    f.binding.provider = crate::services::tui_o::shadow::ShadowProvider::Codex;
+    f.register("a", "opens");
+    f.register("b", "steers");
+    let row = |role: &str, text: &str| {
+        json!({"type":"response_item","payload":{"type":"message","role":role,"content":[{"text":text}],
+            "internal_chat_message_metadata_passthrough":{"turn_id":"one"}}})
+    };
+    f.append(&[
+        json!({"type":"session_meta","payload":{"id":"parent"}}),
+        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"one"}}),
+        row("user", "<environment_context></environment_context>"),
+    ]);
+    let first = append(&f, &[row("user", "opens"), row("assistant", "one")]);
+    let next = append(&f, &[row("assistant", "two")]);
+    let last = append(&f, &[row("user", "steers"), row("assistant", "three")]);
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let (mut writer, anchors) = (harness.writer(), Anchors::default());
+    writer.attach_reply_anchors(anchors.clone());
+    settle(&f, &anchors, &registrations(&f, &[("a", A), ("b", B)]));
+    for (key, range) in [("one", first), ("two", next), ("three", last)] {
+        assert_eq!(writer.deliver(&piece(&f, key, range)).await, Step::Done);
+    }
+    let replies = harness.port.reply_to.lock().unwrap().clone();
+    assert_eq!(replies, [Some(A), None, Some(B)]);
+    assert_eq!(*harness.port.joined.lock().unwrap(), [B]);
+}
+
 /// A `ReplyTo` an older writer left before its `Prepared` belongs to no piece: whichever piece
 /// prepares that serial keeps its own reply, also after a restart re-reads the ledger.
 #[tokio::test]

@@ -55,6 +55,16 @@ fn session_command_scope(name: &str) -> Option<String> {
     (providers.len() < catalog.len()).then(|| format!(" ({}만)", providers.join("·")))
 }
 
+fn provider_limits(provider: &ProviderKind) -> Option<&'static str> {
+    match provider {
+        ProviderKind::Claude | ProviderKind::Unsupported(_) => None,
+        ProviderKind::Codex => Some("Codex 채널에 없는 것: 자리를 비운 사이 요약"),
+        ProviderKind::Antigravity => Some(
+            "Antigravity 채널에 없는 것: 빠른 모드, 하위 에이전트 카드, 백그라운드 완료 카드(끝날 때까지 턴이 이어짐), 자리를 비운 사이 요약, 터미널에서 직접 입력, 읽기 도구만 허용한 채널",
+        ),
+    }
+}
+
 /// `/help` messages generated from the registered slash commands, each under
 /// Discord's message limit. The risk-tier block is sent separately.
 fn build_slash_help_messages(
@@ -66,9 +76,9 @@ fn build_slash_help_messages(
         "**AgentDesk Discord Bot**".to_string(),
         format!("Chat with {provider_name}. Each channel gets an independent session."),
         format!("Any other message is sent to {provider_name}; send a file/photo to upload it."),
-        String::new(),
-        "**Slash Commands**".to_string(),
     ];
+    lines.extend(provider_limits(provider).map(str::to_string));
+    lines.extend([String::new(), "**Slash Commands**".to_string()]);
     for command in commands {
         let path = format!("/{}", command.name);
         let mut line = slash_help_line(&path, command.description.as_deref());

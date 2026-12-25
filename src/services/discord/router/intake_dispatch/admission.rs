@@ -292,6 +292,21 @@ pub(super) async fn admit_after_remote_check(
         attachment_refs: &attachment_refs,
     };
 
+    if !matches!(submission.origin, IntakeOrigin::QueuedDrain(_))
+        && let Some(remote) = intake_route::remote_writer(ctx.provider, request.channel_id.get())
+    {
+        let mailbox =
+            crate::services::discord::mailbox_snapshot(deps.shared, request.channel_id).await;
+        if mailbox.pending_user_dispatch.is_some()
+            || mailbox.queue_depth() > 0
+            || mailbox.v2_queue.is_some_and(|(_, held)| held)
+        {
+            return IntakeAdmission::DeferredOpenRoute {
+                target_instance_id: remote.owner,
+                prepared_uploads,
+            };
+        }
+    }
     let route_started = std::time::Instant::now();
     let message = request.user_msg_id.get();
     let placement =
