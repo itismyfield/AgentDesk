@@ -2,17 +2,16 @@ use super::*;
 use std::future::Future;
 use std::io;
 
-use super::super::session_owner::{check_settings_row_owner, reject_foreign_owner};
+use crate::services::channel_roles::config_projection::{
+    known_thread_parent, remember_thread_parent,
+};
 
-// Discord thread parents are immutable; retain only this lookup hint, never ownership.
-static FEATURE_PARENTS: std::sync::LazyLock<
-    dashmap::DashMap<serenity::ChannelId, serenity::ChannelId>,
-> = std::sync::LazyLock::new(dashmap::DashMap::new);
+use super::super::session_owner::{check_settings_row_owner, reject_foreign_owner};
 
 pub(in crate::services::discord::commands) fn feature_settings_parent(
     channel: serenity::ChannelId,
 ) -> Option<serenity::ChannelId> {
-    FEATURE_PARENTS.get(&channel).map(|parent| *parent)
+    known_thread_parent(channel).map(serenity::ChannelId::new)
 }
 
 type ResumeParent = (serenity::ChannelId, Option<String>);
@@ -35,16 +34,12 @@ pub(in crate::services::discord::commands) async fn resume_channel_labels(
     shared: &SharedData,
     channel: serenity::ChannelId,
 ) -> Result<(Option<String>, Option<ResumeParent>, bool), String> {
-    use crate::services::discord::session_runtime::{
-        known_thread_parent, resolve_thread_parent_and_record,
-    };
+    use crate::services::discord::session_runtime::resolve_thread_parent_and_record;
     use crate::services::session_host::surface_policy::VerifiedSurface;
     use adk_runtime::services::discord_http::admitted;
     use poise::serenity_prelude::{Channel, ChannelType};
 
-    let parent = known_thread_parent(channel)
-        .map(serenity::ChannelId::new)
-        .or_else(|| feature_settings_parent(channel));
+    let parent = feature_settings_parent(channel);
     let (channel_name, parent) = {
         let data = shared.core.lock().await;
         let name = |id| {
@@ -154,7 +149,7 @@ impl ProviderSettingsExt for SharedData {
         parent_id: Option<serenity::ChannelId>,
     ) -> serenity::ChannelId {
         if let Some(parent) = parent_id {
-            FEATURE_PARENTS.insert(channel_id, parent);
+            remember_thread_parent(channel_id, parent);
         }
         let settings = self.settings.read().await;
         if settings
@@ -234,6 +229,7 @@ pub(in crate::services::discord) async fn update_channel_model_override(
     }
     let role = shared.dispatch.role_overrides.entry(channel_id);
     let model = super::effort::model_for_write(
+        shared,
         provider,
         channel_id,
         channel_name.as_deref(),

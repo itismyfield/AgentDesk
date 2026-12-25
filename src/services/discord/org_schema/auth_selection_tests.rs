@@ -44,7 +44,6 @@ fn normalized_selection_inputs_preserve_launch_and_fallback_results() {
         FallbackPolicy {
             fallback_profile: Some("c".into()),
             priority: vec!["b".into(), "default".into(), "c".into()],
-            include_remaining: false,
             ..Default::default()
         },
     ];
@@ -97,11 +96,7 @@ fn normalized_selection_inputs_preserve_launch_and_fallback_results() {
                     let (channel_id, actual_policy) = route.unwrap();
                     assert_eq!(channel_id, 61018514);
                     let expected_candidates: Vec<&str> = match (policy_index, expected) {
-                        (0, "default") => vec!["default", "a", "b", "c"],
-                        (0, "a") => vec!["a", "b", "c"],
-                        (0, "b") => vec!["b", "a", "c"],
-                        (0, "c") => vec!["c", "a", "b"],
-                        (1, value) => vec![value],
+                        (0 | 1, value) => vec![value],
                         (2, "default") => vec!["default", "c", "b"],
                         (2, "a") => vec!["a", "c", "b", "default"],
                         (2, "b") => vec!["b", "c", "default"],
@@ -188,5 +183,5 @@ fn legacy_auth_paths_reexport_the_same_items() {
         );
     assert!(value.is_default());
     let policy: crate::domain::provider_auth_profile::FallbackPolicy = FallbackPolicy::default();
-    assert!(policy.enabled && policy.include_remaining);
+    assert!(policy.enabled);
 }

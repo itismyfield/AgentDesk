@@ -338,7 +338,6 @@ fn input(text: &str, origin: Option<&str>) -> Value {
 
 #[tokio::test(flavor = "current_thread")]
 async fn announce_audit_records_verified_actor_once_pg() {
-    use crate::api_caller_observability::AuthStrength;
     use crate::domain::outbound::key::ManualOutboundDeliveryId;
     use crate::services::discord::command_audit::CommandActor;
     use crate::services::discord::outbound::send_gate::{
@@ -466,10 +465,10 @@ async fn announce_audit_records_verified_actor_once_pg() {
             },
         )
     };
-    let (status, posted) = send(CommandActor::from(AuthStrength::Loopback)).await;
+    let (status, posted) = send(CommandActor::Loopback).await;
     assert_eq!(status, "200 OK", "{posted}");
     let posted: Value = serde_json::from_str(&posted).unwrap();
-    let (status, duplicate) = send(CommandActor::from(AuthStrength::ServerAdmin)).await;
+    let (status, duplicate) = send(CommandActor::ServerAdmin).await;
     assert_eq!(status, "200 OK", "{duplicate}");
     let duplicate: Value = serde_json::from_str(&duplicate).unwrap();
     assert_eq!(duplicate["delivery"], "duplicate");
@@ -524,6 +523,23 @@ async fn announce_audit_records_verified_actor_once_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn announce_audit_names_an_unauthenticated_sender_as_unverified_pg() {
+    let (_root, f) = Fixture::announce(7_811_349, "").await;
+    let response = f.post_announce("", "unauthenticated announce").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    crate::db::discord_audit::publish_pending(&f.pool, None)
+        .await
+        .unwrap();
+    let actors: Vec<String> =
+        sqlx::query_scalar("SELECT actor FROM audit_logs WHERE action = 'inject'")
+            .fetch_all(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(actors, ["api:unverified:imessage-sender"]);
+    f.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn announce_audit_unwritable_spool_prevents_discord_post_pg() {
     const TOKEN: &str = "announce-intent-fixture-bearer";
     let (root, f) = Fixture::announce(7_811_348, TOKEN).await;
@@ -544,7 +560,6 @@ async fn announce_audit_unwritable_spool_prevents_discord_post_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn announce_audit_pre_post_intent_recovers_on_crash_and_clears_on_failure_pg() {
-    use crate::api_caller_observability::AuthStrength;
     use crate::services::discord::command_audit::{self, CommandActor};
 
     const CHANNEL: u64 = 7_811_347;
@@ -607,11 +622,7 @@ async fn announce_audit_pre_post_intent_recovers_on_crash_and_clears_on_failure_
     assert_eq!(audit_count().await.unwrap(), 0);
 
     let intent = await_within(
-        command_audit::begin_post(
-            &f.pool,
-            CommandActor::from(AuthStrength::ServerAdmin),
-            CHANNEL,
-        ),
+        command_audit::begin_post(&f.pool, CommandActor::ServerAdmin, CHANNEL),
         WAIT_CAP,
     )
     .await

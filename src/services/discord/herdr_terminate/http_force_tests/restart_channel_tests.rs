@@ -1320,7 +1320,7 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
             "agents": {"resume-agent": {"display_name": "Resume Agent", "provider": "claude", "auth_profile": profile}},
             "channels": {"by_name": {"enabled": true, "mappings": {(parent_name): {"agent": "resume-agent"}}}},
             "provider_auth_profiles": {(profile): {"provider": "claude", "home": home}},
-            "provider_auth_fallbacks": {"claude": {"enabled": true, "include_remaining": false, "priority": ["default"]}},
+            "provider_auth_fallbacks": {"claude": {"enabled": true, "priority": ["default"]}},
         })).unwrap(),
     ).unwrap();
     let tmux = crate::services::discord::host_defer_gate::tests::ScriptedTmux::install();

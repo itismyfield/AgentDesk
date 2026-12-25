@@ -87,7 +87,6 @@ enum_labels!(
     pub(super) enum SharedPromptProfile {
         Full => "full",
         ReviewLite => "review-lite",
-        Headless => "headless",
     }
     const fn as_str(self) -> &'static str
 );
@@ -187,10 +186,6 @@ impl PromptProfiles {
             ..Self::foreground(dispatch)
         }
     }
-
-    pub const fn headless(dispatch: DispatchProfile) -> Self {
-        Self::new(dispatch, SharedPromptProfile::Headless)
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -280,7 +275,6 @@ pub fn build_system_prompt_with_manifest(
         current_path,
         id: channel_id,
         profile: profile_name,
-        headless: shared_prompt_profile == SharedPromptProfile::Headless,
         docs,
     }
     .render(view_model.cards);
@@ -504,10 +498,7 @@ pub fn build_system_prompt_with_manifest(
     } else {
         delegation_worker != Some(true)
     };
-    let acknowledge = human_origin
-        && !inspection
-        && shared_prompt_profile != SharedPromptProfile::Headless
-        && may_delegate;
+    let acknowledge = human_origin && !inspection && may_delegate;
     if agent_secretary {
         runtime_guide::render_secretary_policy(acknowledge).append_to(
             &mut system_prompt_owned,

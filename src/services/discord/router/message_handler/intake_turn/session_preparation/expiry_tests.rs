@@ -151,7 +151,7 @@ async fn expiry_preparation_expires_only_old_native_sessions() {
                 serde_yaml::to_string(&serde_json::json!({
                     "version": 1, "agents": {},
                     "provider_auth_profiles": {"backup": {"provider": "codex", "home": backup}},
-                    "provider_auth_fallbacks": {"codex": {"enabled": true}}
+                    "provider_auth_fallbacks": {"codex": {"fallback_profile": "backup"}}
                 }))
                 .unwrap(),
             )

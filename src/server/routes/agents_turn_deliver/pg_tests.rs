@@ -341,6 +341,13 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
         let turn = response["turn_id"].as_str().unwrap().to_owned();
         let origin = response["origin_id"].as_str().unwrap().to_owned();
         complete(&turn, AGENT, &worker.to_string(), &[origin]).await;
+        sqlx::query("UPDATE turns SET channel_id = $1, thread_id = $2 WHERE turn_id = $3")
+            .bind(parent.to_string())
+            .bind(worker.to_string())
+            .bind(&turn)
+            .execute(&host.pool)
+            .await
+            .unwrap();
         turn
     };
     let delegate_expert = async |linked: Option<&str>, message: u64| {

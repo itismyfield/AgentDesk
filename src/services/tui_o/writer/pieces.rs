@@ -474,7 +474,7 @@ impl UnitDeriver {
         self.derive_with_session(record, identity_version, || None)
     }
 
-    pub(crate) fn derive_with_session(
+    pub fn derive_with_session(
         &mut self,
         record: &CapturedRecord,
         identity_version: u32,

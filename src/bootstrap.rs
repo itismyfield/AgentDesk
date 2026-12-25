@@ -191,6 +191,9 @@ pub(crate) async fn prepare_and_install_boot_snapshots(
     {
         tracing::warn!(%error, "saved /terminal choices were not restored");
     }
+    if let Some(pool) = pool {
+        crate::services::turn_summary_line::quota::restore_profile_quotas_on_startup(pool).await;
+    }
     if crate::services::mcp_config::sync_codex_mcp_servers(config).is_err() {
         tracing::warn!("  [mcp] Failed to sync Codex MCP servers");
     }
