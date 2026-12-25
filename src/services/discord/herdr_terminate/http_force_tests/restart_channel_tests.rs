@@ -318,6 +318,18 @@ fn terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting
         let saved = "ALTER TABLE kv_meta DROP CONSTRAINT unsaved";
         sqlx::query(saved).execute(&node.pool).await.unwrap();
 
+        waiting_id(&node, CHANNEL + 70).await;
+        let cancel = node.shared.clone();
+        probe_restart_seed_for_tests(Box::new(move || {
+            Box::pin(async move {
+                crate::services::discord::queue_io::mailbox_cancel_all_waiting(
+                    &cancel,
+                    &ProviderKind::Claude,
+                    channel(),
+                )
+                .await;
+            })
+        }));
         let moved = async {
             while switching(CHANNEL) != Some(HostKind::Rex) {
                 tokio::time::sleep(Duration::from_millis(1)).await;
@@ -633,14 +645,18 @@ async fn retained(node: &Node) -> Vec<(String, String)> {
 const WAITING: &str = "waiting original\n_ raw bytes";
 
 async fn waiting(node: &Node) {
+    waiting_id(node, CHANNEL + 71).await;
+}
+
+async fn waiting_id(node: &Node, id: u64) {
     use crate::services::discord::queue_io::input_owner::admission::{
         Admission, AdmissionTicket, admit,
     };
     let generation = runtime_store::process_generation();
     let original: crate::services::turn_orchestrator::PendingQueueItem =
-        serde_json::from_value(json!({"author_id":7,"message_id":CHANNEL + 71,
+        serde_json::from_value(json!({"author_id":7,"message_id":id,
             "channel_id":CHANNEL,"queued_generation":generation,
-            "source_message_ids":[CHANNEL + 71],"has_reply_boundary":true,
+            "source_message_ids":[id],"has_reply_boundary":true,
             "merge_consecutive":false,"text":WAITING}))
         .unwrap();
     let mailbox = node.shared.mailbox(channel());

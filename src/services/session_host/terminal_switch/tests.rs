@@ -119,20 +119,48 @@ async fn a_moved_conversation_goes_on_whichever_input_opens_the_new_session() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_clear_after_the_move_opens_a_new_conversation_on_the_new_core() {
-    for (provider, channel) in PROVIDERS.into_iter().zip(7_583_401..) {
-        let rig = Rig::start(HostKind::HerdrCore, provider.clone(), channel).await;
-        rig.answers();
-        assert_eq!(rig.turn(), Ok(()));
-        let conversation = rig.conversation();
-        moved(&rig, "rex").await;
-        forget_conversation(&rig.pool, channel).await.unwrap();
-        let (id, record) = (rig.row().session_id(), rig.record());
-        let cleared = clear_retired_selector_pg(&rig.pool, id, &record).await;
-        assert_eq!(cleared, Ok(true), "{provider:?}");
-        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
-        assert_ne!(rig.conversation(), conversation, "{provider:?}");
-        assert_eq!(policy_host(channel), Some(HostKind::Rex), "{provider:?}");
-        assert_eq!(switching(channel), None, "{provider:?}");
+    let mut channel = 7_583_401;
+    for provider in PROVIDERS {
+        for [old, new] in [
+            [HostKind::HerdrCore, HostKind::Rex],
+            [HostKind::Rex, HostKind::HerdrCore],
+        ] {
+            for early in [true, false] {
+                channel += 1;
+                let case = format!("{provider:?} {old:?} -> {new:?} early={early}");
+                let rig = Rig::start(old, provider.clone(), channel).await;
+                rig.answers();
+                assert_eq!(rig.turn(), Ok(()), "{case}");
+                let conversation = rig.conversation();
+                let at = (Some(&rig.pool), &rig.provider, channel);
+                let switch = Switch::admit(at, new.label(), Some(conversation.clone()))
+                    .await
+                    .unwrap_or_else(|why| panic!("{case}: {why}"));
+                let resume = moved_conversation(&rig.record(), "restart-operation".into()).unwrap();
+                let moving = switch.begin()(resume).await.unwrap();
+                let clear = forget_conversation(&rig.pool, channel);
+                tokio::pin!(clear);
+                let finished =
+                    early && matches!(futures::poll!(&mut clear), std::task::Poll::Ready(Ok(())));
+                rig.end(old);
+                moving.settle(true).await;
+                if !finished {
+                    clear.await.unwrap();
+                }
+                let cleared =
+                    clear_retired_selector_pg(&rig.pool, rig.row().session_id(), &rig.record())
+                        .await;
+                assert_eq!(cleared, Ok(true), "{case}");
+                assert_eq!(rig.turn(), Ok(()), "{case}");
+                assert_ne!(rig.conversation(), conversation, "{case}");
+                assert_eq!(
+                    terminals(&rig.pool).await.unwrap().get(&channel).unwrap(),
+                    new.as_str(),
+                    "{case}"
+                );
+                assert_eq!(rig.core(new).world().sessions[0].typed.len(), 1, "{case}");
+            }
+        }
     }
 }
 
