@@ -32,6 +32,6 @@ readonly runtime_store="src/services/discord/runtime_store.rs"
 # Keep the Windows ledger rewrite executable in the PR job.
 # The CLI parse test pins the Windows 1 MiB default main-thread stack contract on Windows debug.
 cargo nextest run --workspace --lib --profile ci --no-tests fail \
-  -E 'test(=services::tui_input::human_frame::history::v2::platform_tests::a_ledger_rewrite_confirms_unless_a_directory_fsync_fails) | test(=cli::args::tests::cli_parse_fits_in_the_windows_default_main_thread_stack) | test(=runtime_layout::skill_sync::provider_sync_tests::windows_link_removal_preserves_live_targets_and_removes_dangling_links)' \
+  -E 'test(=services::tui_input::human_frame::history::v2::keyless_platform_tests::a_ledger_rewrite_confirms_unless_a_directory_fsync_fails) | test(=cli::args::tests::cli_parse_fits_in_the_windows_default_main_thread_stack) | test(=runtime_layout::skill_sync::provider_sync_tests::windows_link_removal_preserves_live_targets_and_removes_dangling_links)' \
   || { rc=$?; [ "$status" -ne 0 ] || status=$rc; }
 exit "$status"

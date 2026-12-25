@@ -487,7 +487,7 @@ mod carried_tests;
 #[path = "v2_compaction_tests.rs"]
 mod compaction_tests;
 #[cfg(test)]
-mod platform_tests;
+mod keyless_platform_tests;
 #[cfg(all(test, unix))]
 #[path = "v2_tests.rs"]
 mod tests;
