@@ -25,8 +25,17 @@ struct Changed {
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 enum Hint {
-    ProjectItem { board_stage: String },
-    Agent { working: bool },
+    ProjectItem {
+        board_stage: String,
+    },
+    Agent {
+        working: bool,
+    },
+    Turn {
+        agent_id: Option<String>,
+        channel_id: Option<String>,
+        running: bool,
+    },
 }
 
 pub(super) fn spawn(pool: &PgPool, events: BroadcastTx) -> Arc<DashboardReads> {
