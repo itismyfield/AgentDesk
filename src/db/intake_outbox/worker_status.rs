@@ -1,4 +1,3 @@
-//! Worker writes serialize stamped rows with the durable channel owner.
 use super::IntakeOutboxRow;
 use crate::domain::intake_identity::OwnerIdentity;
 use sqlx::{PgPool, Postgres, QueryBuilder, Transaction};
@@ -37,7 +36,6 @@ async fn begin(pool: &PgPool) -> Result<Transaction<'_, Postgres>, sqlx::Error> 
         .await
 }
 
-// Bind Rust's normalized identity; SQL btrim/lower do not have identical Unicode semantics.
 fn push_fence(sql: &mut QueryBuilder<Postgres>, row: &WorkerSnapshot, stamp: &Stamp) {
     sql.push(" AND io.provider = ")
         .push_bind(row.provider.clone())
@@ -70,7 +68,6 @@ fn push_fence(sql: &mut QueryBuilder<Postgres>, row: &WorkerSnapshot, stamp: &St
     }
 }
 
-// Historical delegated inputs stay held even when their old home still matches.
 const HOME_CLAIM_FENCE: &str = "io.home_epoch IS NULL";
 const REPLAY_CLAIM_FENCE: &str = "NOT replay_sources_blocked(io.provider, io.channel_id, COALESCE(io.replay_source_message_ids, ARRAY[io.user_msg_id]))";
 
@@ -101,7 +98,6 @@ pub(crate) async fn has_pending_worker_candidate(
     sql.build_query_scalar().fetch_one(pool).await
 }
 
-/// Claim the oldest eligible row without waiting on row or owner locks.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn claim_pending_for_target_except(
     pool: &PgPool,
@@ -187,7 +183,6 @@ async fn confirm_selected(
     let available = match &stamp {
         Stamp::Legacy => true,
         Stamp::Invalid => false,
-        // Retirement takes owner then row: never wait for the owner while holding this row.
         Stamp::Owned(identity) => {
             sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock($1)")
                 .bind(identity.advisory_key())
@@ -217,7 +212,6 @@ async fn confirm_selected(
     Ok(None)
 }
 
-// Compatibility coverage exercises the confirming UPDATE independently of candidate selection.
 #[cfg(test)]
 pub(super) async fn confirm_claim(
     tx: &mut Transaction<'_, Postgres>,
@@ -290,7 +284,6 @@ async fn update_status(
         Stamp::Owned(identity) => crate::db::channel_custody_lock::lock(tx, identity).await?,
         Stamp::Legacy => {}
     }
-    // This statement gets its snapshot after the owner lock and keeps that lock through commit.
     let mut sql = QueryBuilder::new("UPDATE intake_outbox io SET ");
     sql.push(change.set());
     if let Some(error) = error {
@@ -343,7 +336,6 @@ async fn transition(
     Ok(changed)
 }
 
-/// Release only this pre-accept claim, preserving retry/error bookkeeping.
 pub async fn return_claimed_to_pending(
     pool: &PgPool,
     id: i64,
@@ -352,7 +344,6 @@ pub async fn return_claimed_to_pending(
     transition(pool, id, claim_owner, Change::Rearm, None).await
 }
 
-/// A refused accept must stop the worker before it invokes the executor.
 pub async fn mark_accepted(pool: &PgPool, id: i64, claim_owner: &str) -> Result<bool, sqlx::Error> {
     transition(pool, id, claim_owner, Change::Accepted, None).await
 }
@@ -361,7 +352,6 @@ pub async fn mark_spawned(pool: &PgPool, id: i64, claim_owner: &str) -> Result<b
     transition(pool, id, claim_owner, Change::Spawned, None).await
 }
 
-/// A miss may also mean relay dispatch or terminal settlement already won.
 pub async fn mark_done(pool: &PgPool, id: i64, claim_owner: &str) -> Result<bool, sqlx::Error> {
     transition(pool, id, claim_owner, Change::Done, None).await
 }
