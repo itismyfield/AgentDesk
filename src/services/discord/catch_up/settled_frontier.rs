@@ -1,6 +1,3 @@
-//! Settlement frontier of either scan. A later settled id must not carry the durable
-//! checkpoint or a retry cursor past an earlier message the scan left open.
-
 use super::super::recovery_known_ids::RecoveryKnownIdArm;
 use super::classification::CatchUpClassification;
 use super::frontier_evidence::FrontierEvidence;
