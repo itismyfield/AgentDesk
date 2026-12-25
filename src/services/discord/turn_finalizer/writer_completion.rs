@@ -2,7 +2,7 @@ use super::{
     ApiFrictionExtraction, ChannelId, ExecutionContext, ProviderKind, SessionTranscriptEvent,
     SharedData, TurnTokenUsage,
 };
-use crate::db::{session_status::IDLE, turns::{self, PersistTurnOwned, TerminalOutcome}};
+use crate::db::{session_agent_resolution::session_row_agent_pg,session_status::IDLE, turns::{self, PersistTurnOwned, TerminalOutcome}};
 use chrono::{DateTime, Utc};
 use crate::domain::memory::{MemoryBackendKind, ResolvedMemorySettings};
 use crate::services::discord::turn_finalizer::recall_feedback::{
@@ -10,7 +10,7 @@ use crate::services::discord::turn_finalizer::recall_feedback::{
 };
 use crate::services::discord::{
     adk_session, metrics,
-    settings::{self, RoleBinding},
+    settings::{self, RoleBinding, SettingsChannel},
     turn_end_wip_warning,
 };
 use crate::services::memory::{
@@ -24,6 +24,28 @@ fn context_tokens(usage: TurnTokenUsage) -> Option<u64> {
     Some(usage.context_occupancy_input_tokens()).filter(|total| *total > 0)
 }
 
+pub struct TurnRole {
+    pub binding: Option<RoleBinding>,
+    pub agent_id: Option<String>,
+}
+
+pub async fn turn_role(
+    pool: Option<&sqlx::PgPool>,
+    channel: ChannelId,
+    name: Option<&str>,
+    session_key: Option<&str>,
+) -> TurnRole {
+    let settings = SettingsChannel::of(channel, name);
+    let owner = match (settings.inherited_parent(), pool, session_key) {
+        (Some(_), Some(pool), Some(key)) => session_row_agent_pg(pool, key).await,
+        _ => None,
+    };
+    let binding = settings::resolve_role_binding(&settings)
+        .filter(|role| owner.as_ref().is_none_or(|owner| *owner == role.role_id));
+    let agent_id = owner.or_else(|| binding.as_ref().map(|role| role.role_id.clone()));
+    TurnRole { binding, agent_id }
+}
+
 pub async fn post_terminal_idle(
     shared: &SharedData,
     turn: &ExecutionContext,
@@ -34,7 +56,7 @@ pub async fn post_terminal_idle(
     };
     let channel = ChannelId::new(turn.channel_id);
     let name = turn.channel_name.as_deref();
-    let binding = settings::resolve_role_binding(channel, name);
+    let binding = settings::resolve_role_binding(&SettingsChannel::of(channel, name));
     adk_session::post_adk_turn_terminal_status(adk_session::TurnTerminalStatus {
         session_key: turn.session_key.as_deref(),
         name,
@@ -48,7 +70,7 @@ pub async fn post_terminal_idle(
             .thread_id
             .or_else(|| name.and_then(adk_session::parse_thread_channel_id_from_name)),
         channel_id: Some(channel),
-        agent_id: binding.as_ref().map(|role| role.role_id.as_str()),
+        agent_id: turn.agent_id.as_deref().or_else(||binding.as_ref().map(|role| role.role_id.as_str())),
         turn_nonce: Some(nonce),
     })
     .await;
@@ -82,10 +104,10 @@ pub(super) async fn record_metadata(
     let duration = closed_at.and_then(|at| turns::completed_duration_ms(&turn.started_at, at));
     let turn_id = turns::discord_turn_id(turn.channel_id, turn.user_msg_id);
     let pool = shared.pg_pool.as_ref();
-    let binding = friction.as_ref().and_then(|_| settings::resolve_role_binding(channel, name));
+    let role = if friction.is_some() { Some(turn_role(pool, channel, name, key).await) } else { None };
     let mut agent = turn.agent_id.clone();
     if !native && agent.is_none() {
-        agent = binding.as_ref().map(|role| role.role_id.clone());
+        agent = role.as_ref().and_then(|role| role.agent_id.clone());
     }
     if let Some(pool) = pool {
         let mut thread = turn.thread_id;
@@ -137,9 +159,9 @@ pub(super) async fn record_metadata(
         }),
     });
     let memory = if let Some(friction) = friction
-        && binding.as_ref().map(|role| &role.role_id) == agent.as_ref()
+        && let Some(role) = role.as_ref().filter(|role| role.agent_id == agent)
     {
-        let memory = writer_memory(shared, turn, session, binding.as_ref(), &turn_id, friction, events).await;
+        let memory = writer_memory(shared, turn, session, role, &turn_id, friction, events).await;
         store_writer_reminders(pool, provider, turn).await;
         memory
     } else {
@@ -163,12 +185,12 @@ async fn writer_memory(
     shared: &SharedData,
     turn: &ExecutionContext,
     session: Option<&str>,
-    binding: Option<&RoleBinding>,
+    role: &TurnRole,
     turn_id: &str,
     friction: ApiFrictionExtraction,
     events: &[SessionTranscriptEvent],
 ) -> TokenUsage {
-    let settings = settings::memory_settings_for_binding(binding);
+    let settings = settings::memory_settings_for_binding(role.binding.as_ref());
     let pool = shared.pg_pool.as_ref();
     let provider = &shared.provider;
     let channel = ChannelId::new(turn.channel_id);
@@ -195,7 +217,7 @@ async fn writer_memory(
             Err(error) => tracing::warn!(%error, "writer API friction capture failed"),
         }
     }
-    let role_id = resolve_memory_role_id(binding.map(|role| role.role_id.as_str()));
+    let role_id = resolve_memory_role_id(role.agent_id.as_deref());
     record_writer_feedback(pool, provider, turn_id, &role_id, events).await;
     if let Some(session) = session
         && !friction.cleaned_response.trim().is_empty()

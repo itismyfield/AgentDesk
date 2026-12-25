@@ -16,7 +16,7 @@ async fn receipt(
 ) -> Result<Option<CardClaim>, sqlx::Error> {
     let mut row = if let Some(source) = &event.scope.terminal_delivery_fingerprint {
         sqlx::query(
-            "SELECT id,source_fingerprint,discord_message_id,bot_key,payload_fingerprint,legacy_render_count
+            "SELECT id,source_fingerprint,discord_message_id,bot_key
              FROM task_notification_monitor_receipt
              WHERE channel_id=$1 AND provider=$2 AND source_fingerprint=$3
              FOR UPDATE",
@@ -31,7 +31,7 @@ async fn receipt(
     };
     if row.is_none() {
         row = sqlx::query(
-            "SELECT id,source_fingerprint,discord_message_id,bot_key,payload_fingerprint,legacy_render_count
+            "SELECT id,source_fingerprint,discord_message_id,bot_key
              FROM task_notification_monitor_receipt
              WHERE channel_id=$1 AND provider=$2 AND event_key=$3 AND payload_fingerprint=$4
                AND ($5::TEXT IS NULL OR source_fingerprint IS NULL)
@@ -45,39 +45,19 @@ async fn receipt(
         .fetch_optional(&mut *connection)
         .await?;
     }
-    if row.is_none() {
-        let candidates = sqlx::query(
-            "SELECT id,source_fingerprint,discord_message_id,bot_key,payload_fingerprint,legacy_render_count
-             FROM task_notification_monitor_receipt
-             WHERE channel_id=$1 AND provider=$2 AND event_key=$3
-               AND legacy_render_count IS NOT NULL
-               AND ($4::TEXT IS NULL OR source_fingerprint IS NULL)
-             ORDER BY id FOR UPDATE",
-        )
-        .bind(event.scope.channel_id as i64)
-        .bind(&event.scope.provider)
-        .bind(&event.scope.event_key)
-        .bind(&event.scope.terminal_delivery_fingerprint)
-        .fetch_all(&mut *connection)
-        .await?;
-        row = candidates.into_iter().find(|candidate| {
-            candidate
-                .get::<Option<i64>, _>("legacy_render_count")
-                .is_some_and(|count| {
-                    content_hash(&event.payload.legacy_render(count as u64))
-                        == candidate.get::<String, _>("payload_fingerprint")
-                })
-        });
-    }
     let Some(row) = row else {
         return Ok(None);
     };
-    if row.get::<Option<String>, _>("source_fingerprint").is_none()
-        || row.get::<Option<i64>, _>("legacy_render_count").is_some()
+    if let Some(source) = &event.scope.terminal_delivery_fingerprint
+        && row.get::<Option<String>, _>("source_fingerprint").is_none()
     {
-        sqlx::query("UPDATE task_notification_monitor_receipt SET source_fingerprint=COALESCE(source_fingerprint,$2),payload_fingerprint=$3,legacy_render_count=NULL WHERE id=$1")
-            .bind(row.get::<i64,_>("id")).bind(&event.scope.terminal_delivery_fingerprint).bind(payload)
-            .execute(&mut *connection).await?;
+        sqlx::query(
+            "UPDATE task_notification_monitor_receipt SET source_fingerprint=$2 WHERE id=$1",
+        )
+        .bind(row.get::<i64, _>("id"))
+        .bind(source)
+        .execute(&mut *connection)
+        .await?;
     }
     Ok(Some(CardClaim::Existing {
         message_id: row.get::<i64, _>("discord_message_id") as u64,
@@ -216,10 +196,7 @@ pub(super) async fn claim(
     let old_content: String = row.get("rendered_content");
     let revision: i32 = row.get("revision");
     let old_message: Option<i64> = row.get("discord_message_id");
-    let same = old_fingerprint == scope.terminal_delivery_fingerprint
-        || (old_fingerprint.is_none()
-            && source.is_none()
-            && old_content == event.payload.legacy_render(count as u64));
+    let same = old_fingerprint == scope.terminal_delivery_fingerprint;
     if state == "card_posted" && same {
         let mut claimed = claimed_from_row(&scope, String::new(), &row, ClaimAction::Post)?;
         claimed.monitor = Some(Observation { payload, source });
@@ -232,16 +209,24 @@ pub(super) async fn claim(
             bot_key: current_bot,
         });
     }
-    if state == "card_posted" {
+    if state == "card_posted"
+        && let Some(old_fingerprint) = &old_fingerprint
+    {
         sqlx::query(
             "INSERT INTO task_notification_monitor_receipt
-             (channel_id,provider,session_key,event_key,payload_fingerprint,source_fingerprint,discord_message_id,bot_key,legacy_render_count)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING",
-        ).bind(scope.channel_id as i64).bind(&scope.provider).bind(&scope.session_key)
-            .bind(&scope.event_key).bind(old_fingerprint.clone().unwrap_or_else(|| row.get::<String,_>("content_hash")))
-            .bind(&old_fingerprint).bind(old_message).bind(&current_bot)
-            .bind(if old_fingerprint.is_none() {Some(count)} else {None})
-            .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+             (channel_id,provider,session_key,event_key,payload_fingerprint,source_fingerprint,discord_message_id,bot_key)
+             VALUES ($1,$2,$3,$4,$5,$5,$6,$7) ON CONFLICT DO NOTHING",
+        )
+        .bind(scope.channel_id as i64)
+        .bind(&scope.provider)
+        .bind(&scope.session_key)
+        .bind(&scope.event_key)
+        .bind(old_fingerprint)
+        .bind(old_message)
+        .bind(&current_bot)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
     }
     let started = row
         .get::<Option<DateTime<Utc>>, _>("post_started_at")

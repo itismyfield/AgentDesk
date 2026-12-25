@@ -226,3 +226,26 @@ async fn system_prompt_idle_channel_uses_latest_scoped_snapshot_read_only_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[test]
+fn system_prompt_rebuilt_for_a_thread_keeps_its_parents_role_and_profile() {
+    use crate::services::discord::DispatchProfile;
+    use poise::serenity_prelude::ChannelId;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    let parent = (ChannelId::new(1_489_000_000_010_926_370), None);
+    let mut config = crate::config::Config::default();
+    config.agents = serde_json::from_value(serde_json::json!([{
+        "id": "parent-agent", "name": "Parent", "provider": "claude",
+        "channels": {"claude": {"id": parent.0.to_string(), "workspace": "/fixture/parent",
+            "prompt_file": "/fixture/parent.md", "dispatch_profile": "lite"}}
+    }]))
+    .unwrap();
+    crate::config_live_reload::install(config);
+    let thread = ChannelId::new(1_489_000_000_010_926_371);
+    let rebuilt = reconstruct::prompt_binding(thread, Some("thread"), Some(&parent));
+    assert_eq!(rebuilt.role.unwrap().prompt_file, "/fixture/parent.md");
+    assert_eq!(rebuilt.profile, DispatchProfile::Lite);
+    assert_eq!(rebuilt.workspace.as_deref(), Some("/fixture/parent"));
+}

@@ -136,7 +136,7 @@ async fn start_reserved_headless_turn_admitted(
     );
     if resolved_role_binding.role_binding.is_none() && early_thread_parent.is_none() {
         resolved_role_binding.role_binding = metadata_parent_channel_id(metadata.as_ref())
-            .and_then(|parent_id| resolve_role_binding(parent_id, None));
+            .and_then(|parent_id| direct_role_binding(parent_id, None));
     }
     let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
     let role_binding = resolved_role_binding.role_binding.take();
@@ -387,8 +387,12 @@ async fn start_reserved_headless_turn_admitted(
             .sessions
             .get(&channel_id)
             .and_then(|session| session.channel_name.as_deref());
-        settings::resolve_dispatch_profile(channel_id, channel_name)
-            .unwrap_or(DispatchProfile::Full)
+        settings::resolve_dispatch_profile(&settings::SettingsChannel::under(
+            channel_id,
+            channel_name,
+            early_thread_parent.as_ref(),
+        ))
+        .unwrap_or(DispatchProfile::Full)
     };
 
     let fast_mode_channel_id = feature_key(shared, channel_id, early_thread_parent.as_ref()).await;
@@ -727,7 +731,7 @@ async fn start_reserved_headless_turn_admitted(
             prompt.to_string()
         },
     );
-    turn.agent_id = role_binding.as_ref().map(|binding| binding.role_id.clone());
+    turn.agent_id = crate::db::turns::agent_at_start(shared.pg_pool.as_ref(), adk_session_key.as_deref(), provider.as_str(), role_binding.as_ref().map(|binding| binding.role_id.as_str())).await;
     turn.channel_name = channel_name.clone();
     turn.session_id = session_id.clone();
     turn.tmux_session_name = tmux_session_name

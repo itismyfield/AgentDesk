@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use poise::CreateReply;
 use poise::serenity_prelude as serenity;
 
+use crate::services::channel_roles::config_projection::inherited_settings_parent;
 use crate::services::cluster::intake_router_hook::{
     EffectiveIntakeRoutingConfig, effective_intake_routing_config,
 };
@@ -76,6 +77,17 @@ pub(in crate::services::discord) async fn channel_node_override(
     homes::read(pool, &identity)
         .await
         .map(|row| row.and_then(|preference| preference.home_instance_id))
+}
+
+async fn inherited_node_override(
+    pool: &sqlx::PgPool,
+    provider: &ProviderKind,
+    channel_id: serenity::ChannelId,
+) -> Result<Option<String>, sqlx::Error> {
+    match inherited_settings_parent(channel_id) {
+        Some((parent, _)) => channel_node_override(pool, provider, parent).await,
+        None => Ok(None),
+    }
 }
 
 async fn update_channel_node_override(
@@ -240,11 +252,19 @@ fn build_node_picker_components(
     vec![serenity::CreateActionRow::SelectMenu(menu)]
 }
 
-fn node_summary(nodes: &[NodeChoice], selected_instance_id: Option<&str>) -> String {
-    let current = selected_instance_id.unwrap_or("기본 라우팅");
+fn node_summary(
+    nodes: &[NodeChoice],
+    selected_instance_id: Option<&str>,
+    inherited: Option<&str>,
+) -> String {
+    let current = match (selected_instance_id, inherited) {
+        (Some(node), _) => format!("현재 선택: `{node}`"),
+        (None, Some(node)) => format!("부모에서 이어받음: `{node}`"),
+        (None, None) => "현재 선택: `기본 라우팅`".to_owned(),
+    };
     let count = nodes.len();
     format!(
-        "현재 선택: `{current}`\n사용 가능한 intake 노드 {count}개를 찾았습니다. 선택한 노드는 다음 일반 메시지부터 적용됩니다."
+        "{current}\n사용 가능한 intake 노드 {count}개를 찾았습니다. 선택한 노드는 다음 일반 메시지부터 적용됩니다."
     )
 }
 
@@ -296,11 +316,19 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
     let preference = homes::read(pool, &identity).await?;
     let revision = preference.as_ref().map_or(0, |row| row.revision);
     let selected = preference.and_then(|row| row.home_instance_id);
+    let inherited = match selected {
+        Some(_) => None,
+        None => inherited_node_override(pool, &ctx.data().provider, channel_id).await?,
+    };
     let components = build_node_picker_components(&nodes, selected.as_deref());
     let posted = text_reply::send(
         ctx,
         CreateReply::default()
-            .content(node_summary(&nodes, selected.as_deref()))
+            .content(node_summary(
+                &nodes,
+                selected.as_deref(),
+                inherited.as_deref(),
+            ))
             .components(components),
     )
     .await?
