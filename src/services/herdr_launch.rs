@@ -1384,6 +1384,7 @@ pub struct ChildLaunchPlan {
     parent: u64,
     permit: Option<ChildLaunchPermit>,
     prior: HostedRecord,
+    resumes: bool,
 }
 
 impl ChildLaunchPermit {
@@ -1454,6 +1455,8 @@ impl ChildLaunchPlan {
                     .ok_or("child writer is neither ready nor eligible for first launch")?,
             )
         };
+        let resumes =
+            permit.is_none() && unsent.is_none() && matches!(prior, HostedRecord::Known(_));
         Ok(Self {
             writer_policy,
             ready,
@@ -1462,11 +1465,16 @@ impl ChildLaunchPlan {
             parent,
             permit,
             prior,
+            resumes,
         })
     }
 
     pub(crate) fn admits(&self, record: &HostedRecord) -> bool {
         &self.prior == record
+    }
+
+    pub(crate) fn resumes(&self) -> bool {
+        self.resumes
     }
 
     pub(crate) fn check(

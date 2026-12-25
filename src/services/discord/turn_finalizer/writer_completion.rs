@@ -69,11 +69,13 @@ pub(super) async fn record_metadata(
         return;
     }
     let channel = ChannelId::new(turn.channel_id);
-    let Some((_, start)) = shared.turn_start_times.remove(&channel) else {
-        return;
-    };
-    let duration = i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
-    persist_turn(shared, turn, session, usage, duration);
+    let recorded_duration = shared
+        .turn_start_times
+        .remove(&channel)
+        .map(|(_, start)| i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX))
+        .or_else(|| metrics::recovered_turn_duration_ms(Some(&turn.started_at)));
+    let duration = recorded_duration.unwrap_or_default();
+    persist_turn(shared, turn, session, usage, recorded_duration);
     let ended = (TerminalOutcome::Completed, duration);
     crate::services::observability::emit_agent_quality_event(completion_event(
         &shared.provider,
@@ -240,7 +242,7 @@ fn persist_turn(
     turn: &ExecutionContext,
     session: Option<&str>,
     usage: TurnTokenUsage,
-    duration: i64,
+    duration_ms: Option<i64>,
 ) {
     let Some(pool) = shared.pg_pool.clone().filter(|_| turn.user_msg_id != 0) else {
         return;
@@ -267,7 +269,7 @@ fn persist_turn(
             .or_else(|| turn.session_id.clone()),
         started_at: Some(turn.started_at.clone()),
         finished_at: Some(chrono::Utc::now().to_rfc3339()),
-        duration_ms: Some(duration),
+        duration_ms,
         token_usage: usage,
     };
     tokio::spawn(async move {
