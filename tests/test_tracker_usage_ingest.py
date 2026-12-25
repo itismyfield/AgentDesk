@@ -110,12 +110,14 @@ class TrackerUsageIngest(unittest.TestCase):
                     named = {row["profile_id"]: row for row in rows if row["profile_id"] != "default"}
                     self.assertEqual(named["account-1"]["windows"][0]["remaining_pct"], 80)
                     self.assertEqual(named["account-3"]["windows"][0]["remaining_pct"], 0)
-                    invalidated, *measured = [row for row in rows if row["profile_id"] == "default"]
-                    self.assertIs(invalidated["available"], False)
-                    self.assertEqual([(row["captured_at_millis"], row["windows"][0]["remaining_pct"])
-                                      for row in measured], [accounts[followed]] if followed else [])
-                    for row in measured:
-                        self.assertGreater(row["observed_at_millis"], invalidated["observed_at_millis"])
+                    default, = [row for row in rows if row["profile_id"] == "default"]
+                    if followed:
+                        stamp, pct = accounts[followed]
+                        self.assertEqual((default["captured_at_millis"], default["windows"][0]["remaining_pct"],
+                                          default["source_profile_id"]),
+                                         (stamp, pct, followed.replace("fixture", "account")))
+                    else:
+                        self.assertIs(default["available"], False)
 
     def test_unavailable_reports_only_known_targets(self):
         mapping = {"expected": ["claude", "default"]}
