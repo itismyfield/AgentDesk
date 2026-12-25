@@ -597,11 +597,125 @@ async fn native_8148_terminal_raw_eof_rejects_changed_file_and_reobserves_pg() {
 
 #[tokio::test]
 async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
-    use super::native_redesign_red::{r3_boot, r3_channel, r3_keyed, r3_reserve};
+    claude_exit_mid_turn(RowAtNotice::NoRestart).await;
+}
+
+#[tokio::test]
+async fn a_claude_exit_across_a_restart_posts_one_exit_notice_and_no_repeat_pg() {
+    claude_exit_mid_turn(RowAtNotice::Bound).await;
+}
+
+#[tokio::test]
+async fn a_claude_exit_whose_row_the_boot_reader_retired_posts_one_notice_pg() {
+    claude_exit_mid_turn(RowAtNotice::Retired).await;
+}
+
+#[tokio::test]
+async fn a_claude_exit_whose_row_the_next_input_replaced_posts_one_notice_pg() {
+    claude_exit_mid_turn(RowAtNotice::Replaced).await;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RowAtNotice {
+    NoRestart,
+    Bound,
+    Retired,
+    Replaced,
+}
+
+pub(super) async fn install_next_execution(shared: &SharedData, pool: &sqlx::PgPool, channel: u64) {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedCasOutcome, HostedRecord, install_pending_pg, test_support,
+    };
+    let row = hosted_row(shared, pool, channel).await;
+    let HostedRecord::Known(ended) = &row.record else {
+        panic!("{row:?}")
+    };
+    let next = test_support::pending(&ended.owner, "next-execution");
+    assert_eq!(
+        install_pending_pg(pool, &row, next).await,
+        Ok(HostedCasOutcome::Written)
+    );
+}
+
+pub(super) async fn hosted_row(
+    shared: &SharedData,
+    pool: &sqlx::PgPool,
+    channel: u64,
+) -> crate::db::dispatched_sessions::hosted_execution::HostedObservation {
+    use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
+    use crate::services::discord::turn_finalizer::active_supply::canonical_host;
+    match canonical_host(shared, pool, ChannelId::new(channel)).await {
+        HostedLookup::Found(row) => row,
+        other => panic!("{other:?}"),
+    }
+}
+
+pub(super) fn serve_writer(
+    channel: u64,
+    shared: &Arc<SharedData>,
+    provider: ShadowProvider,
+    writer: SupplyWriter,
+    bindings: Arc<SupplyBindings>,
+) -> impl AsyncFnOnce() + use<> {
+    use crate::services::tui_o::{
+        turn_mode::TestConfirmation,
+        writer::{
+            WriterConfig,
+            actor::{Owing, native_input::spawn_native},
+            host::{OwedView, process_readiness},
+        },
+    };
+    use tokio::sync::watch;
+    let turns = TestConfirmation::new(channel);
+    let readiness = process_readiness();
+    let claim = readiness.claim_for_test(channel);
+    let owing = Owing::default();
+    readiness.track_owed_for_test(
+        channel,
+        OwedView {
+            published: owing.published.subscribe(),
+            demand: owing.demand.clone(),
+        },
+    );
+    let (stop, stopped) = watch::channel(false);
+    let port = crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+        channel,
+        shared.clone(),
+        bindings.clone(),
+    );
+    let actor = spawn_native(
+        &WriterConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        None,
+        writer,
+        provider,
+        bindings,
+        (
+            stopped,
+            watch::channel(false).0,
+            watch::channel(None).0,
+            owing,
+        ),
+        Some(port),
+    )
+    .unwrap();
+    async move || {
+        stop.send_replace(true);
+        actor.await.unwrap();
+        drop((claim, turns));
+    }
+}
+
+async fn claude_exit_mid_turn(row: RowAtNotice) {
+    use super::native_redesign_red::{r3_boot, r3_channel, r3_keyed, r3_reserve, stop_shared};
     use crate::services::discord::turn_finalizer::active_supply::retry_channels;
     use serde_json::json;
     use std::os::unix::fs::MetadataExt;
 
+    let restarted = row != RowAtNotice::NoRestart;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
     let dir = root.join("runtime");
@@ -609,7 +723,7 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let shared = r3_boot(&root, &authority, &pool, 1);
+    let mut shared = r3_boot(&root, &authority, &pool, 1);
     let rig = HerdrRig::start();
     let _registry = rig.registry_on_this_thread();
     let channel = 94830001;
@@ -641,7 +755,7 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
         .bind_source_for_tests(channel, &id, source, 1)
         .await
         .unwrap();
-    let owner = r3_channel(&shared, channel).await;
+    let mut owner = r3_channel(&shared, channel).await;
     let ticket = owner.lock().await.native_ticket(&id).unwrap();
     let f = Fixture {
         history: crate::services::tui_input::human_frame::history::v2::Registry::at(
@@ -650,55 +764,24 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
         ticket,
         input: serde_json::Value::Null,
     };
-    let (turn, _) = b2b_active(&f, &shared).await;
+    let (turn, actor) = b2b_active(&f, &shared).await;
     r3_keyed(&shared, channel, &id, &key).await;
+    if restarted {
+        drop((owner, actor));
+        stop_shared(shared).await;
+        shared = r3_boot(&root, &authority, &pool, 2);
+        owner = r3_channel(&shared, channel).await;
+    }
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     capture.poll(&shared).await;
 
-    use crate::services::tui_o::{
-        turn_mode::TestConfirmation,
-        writer::{
-            WriterConfig,
-            actor::{Owing, native_input::spawn_native},
-            host::{OwedView, process_readiness},
-        },
-    };
-    use tokio::sync::watch;
-    let _turns = TestConfirmation::new(channel);
-    let readiness = process_readiness();
-    let _claim = readiness.claim_for_test(channel);
-    let owing = Owing::default();
-    readiness.track_owed_for_test(
+    let finish_writer = serve_writer(
         channel,
-        OwedView {
-            published: owing.published.subscribe(),
-            demand: owing.demand.clone(),
-        },
-    );
-    let (stop, stopped) = watch::channel(false);
-    let port = crate::services::discord::turn_finalizer::native_effects::port_for_tests(
-        channel,
-        shared.clone(),
-        capture.bindings.clone(),
-    );
-    let actor = spawn_native(
-        &WriterConfig {
-            enabled: true,
-            ..Default::default()
-        },
-        None,
-        capture.writer,
+        &shared,
         ShadowProvider::Claude,
+        capture.writer,
         capture.bindings,
-        (
-            stopped,
-            watch::channel(false).0,
-            watch::channel(None).0,
-            owing,
-        ),
-        Some(port),
-    )
-    .unwrap();
+    );
 
     let notices = async || -> Vec<String> {
         sqlx::query_scalar("SELECT content FROM message_outbox WHERE target=$1 ORDER BY id")
@@ -742,14 +825,29 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
         crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
         false,
     );
+    if matches!(row, RowAtNotice::Retired | RowAtNotice::Replaced) {
+        use crate::services::session_host::registry::{Scope, retire};
+        let ended = hosted_row(&shared, &pool, channel).await;
+        retire(&pool, &ended, Scope::Missing).await.unwrap();
+    }
+    if row == RowAtNotice::Replaced {
+        install_next_execution(&shared, &pool, channel).await;
+    }
     retry_channels(&shared).await;
     retry_channels(&shared).await;
     drop(logged);
-    stop.send_replace(true);
-    actor.await.unwrap();
+    finish_writer().await;
 
-    assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
     let posts = capture.posts.to(channel);
+    let shown = notices().await;
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
+    if restarted {
+        drop(owner);
+        stop_shared(shared).await;
+        shared = r3_boot(&root, &authority, &pool, 3);
+        retry_channels(&shared).await;
+    }
     let notices = notices().await;
     let log = fs::read_to_string(log.path()).unwrap();
     let active = shared.mailbox(turn.channel_id).has_active_turn().await;
@@ -760,13 +858,15 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
         .filter(|line| line.contains("herdr_provider_exit"))
         .collect();
     assert_eq!(exits.len(), 1, "{log}");
-    for field in [
-        "herdr_event=\"pane_missing\"",
-        "provider_pid=",
-        "provider_start=",
-        "exit_code=37",
-    ] {
-        assert!(exits[0].contains(field), "{field}: {}", exits[0]);
+    assert!(exits[0].contains("exit_code=37"), "{}", exits[0]);
+    if matches!(row, RowAtNotice::NoRestart | RowAtNotice::Bound) {
+        for field in [
+            "herdr_event=\"pane_missing\"",
+            "provider_pid=",
+            "provider_start=",
+        ] {
+            assert!(exits[0].contains(field), "{field}: {}", exits[0]);
+        }
     }
     assert_eq!(posts, ["output before the exit"]);
     assert_eq!(notices.len(), 1, "{notices:?}");
