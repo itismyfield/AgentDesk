@@ -123,16 +123,18 @@ impl Snapshot {
             .effective_registration(self.channel, self.registration);
         let candidates = self.files.candidates.as_ref().ok();
         let name = candidates.and_then(|c| c.current.as_deref());
-        if self
-            .ownership
-            .as_ref()
-            .is_some_and(|owners| owners.routine_thread_running())
-        {
+        let routine = self.ownership.as_ref();
+        let running = if routine.is_some_and(|owners| owners.routine_thread_running()) {
+            Some("routine_running")
+        } else {
+            (self.pane_may_run == Some(true)).then_some("foreign_candidate_trace")
+        };
+        if let Some(reason) = running {
             return HostScope {
                 channel: self.channel.get(),
                 provider: self.provider.clone(),
                 name: name.unwrap_or_default().into(),
-                result: Scope::Hold("routine_running"),
+                result: Scope::Hold(reason),
             };
         }
         let ended_legacy = match (&self.exact, &self.canonical_target, name) {

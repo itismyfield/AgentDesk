@@ -7,10 +7,10 @@ use super::policy::permit::{
 use super::policy::{LocalChecker, PeerSource, ProofCache, Unverified, peer::SocketPeerSource};
 use crate::services::herdr_launch::policy::{PermitFuture, UserDefaultCreateRequest};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::contract::{self, CreatedPane, HerdrTransport, ServerWitness, WriteAdmission};
 use super::model::{HerdrCall, HerdrEndpoint, HerdrRequest, LAUNCH_TOKEN};
@@ -21,7 +21,9 @@ use super::pane_probe::{
 use super::transport::{HerdrSocketConfig, HerdrSocketTransport};
 use super::wire::LineJsonFraming;
 use crate::db::dispatched_sessions::hosted_execution::ExpectedExecution;
-use crate::services::herdr_launch::unplaced::{ChannelPane, Residue, candidate_label};
+use crate::services::herdr_launch::unplaced::{
+    ChannelPane, Residue, candidate_label, marker_nonce,
+};
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, HerdrPlacement,
     launch_command_eligible, workspace_marker,
@@ -62,6 +64,7 @@ pub struct SocketHerdrLaunchHost {
     grant_store: super::policy::grant_store::FileGrantStore,
     next_id: AtomicU64,
     os: Box<dyn ProcessOs>,
+    unreadable: Mutex<HashMap<PathBuf, Instant>>,
     provider_window: Duration,
 }
 
@@ -225,6 +228,7 @@ impl SocketHerdrLaunchHost {
             grant_store: super::policy::boot_grants::store(),
             next_id: AtomicU64::new(1),
             os: Box::new(HostOs),
+            unreadable: Mutex::default(),
             provider_window: PROVIDER_WINDOW,
         }
     }
@@ -571,6 +575,68 @@ impl SocketHerdrLaunchHost {
         let (outcome, witness) = transport.call(&call);
         let read = contract::foreground_result(&call, outcome, pane_id);
         (read.map_err(|error| format!("{error:?}")), witness)
+    }
+
+    pub fn launch_may_run(
+        &self,
+        owns: impl Fn(&str) -> bool,
+        runs: impl Fn(&Path) -> bool,
+        no_server: impl Fn(&Path) -> bool,
+    ) -> bool {
+        const HOLD_SHARED_FOR: Duration = Duration::from_secs(2);
+        self.endpoints.iter().any(|(endpoint, transport)| {
+            let socket = endpoint.socket_path();
+            let unreadable = || self.unreadable.lock().unwrap_or_else(|e| e.into_inner());
+            let held_at = unreadable().get(socket).copied();
+            if held_at.is_some_and(|at| at.elapsed() < HOLD_SHARED_FOR) {
+                return true;
+            }
+            self.runs_launch(transport, &owns, &runs)
+                .unwrap_or_else(|_| {
+                    let held = !no_server(socket);
+                    if held {
+                        unreadable().insert(socket.to_path_buf(), Instant::now());
+                    }
+                    held
+                })
+        })
+    }
+
+    fn runs_launch(
+        &self,
+        transport: &HerdrSocketTransport,
+        owns: &impl Fn(&str) -> bool,
+        runs: &impl Fn(&Path) -> bool,
+    ) -> Result<bool, String> {
+        let witness = transport
+            .server_witness()
+            .map_err(|why| format!("{why:?}"))?;
+        let snapshot = residue::snapshot_on(transport, &witness, &self.next_id)?;
+        let marked = |label: &str| marker_nonce(label).map(str::to_owned);
+        for tab in snapshot.checked_tabs()? {
+            let mut workspaces = snapshot.workspaces.iter().flatten();
+            let workspace = workspaces.find(|held| held.workspace_id == tab.workspace_id);
+            let nonce = marked(&tab.label).or_else(|| {
+                let workspace = workspace?;
+                let token = workspace.launch_token().map(str::to_owned);
+                token.or_else(|| marked(&workspace.label))
+            });
+            let launched = nonce.is_some_and(|nonce| owns(&nonce));
+            let mut panes = snapshot.panes.iter().filter(|pane| {
+                launched && pane.workspace_id == tab.workspace_id && pane.tab_id == tab.tab_id
+            });
+            if panes.any(|pane| {
+                let reading = self.read_processes(transport, &pane.pane_id);
+                match pane_probe::occupant(reading, self.os.as_ref(), &witness) {
+                    pane_probe::PaneOccupant::LoneShell { .. } => false,
+                    pane_probe::PaneOccupant::Provider { context, .. } => runs(&context),
+                    pane_probe::PaneOccupant::Unreadable(_) => true,
+                }
+            }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Both policies authorize each mutation against the same server witness.
