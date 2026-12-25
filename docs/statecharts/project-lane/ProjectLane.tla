@@ -9,10 +9,10 @@ Terminal == {"Fallback", "Passed", "Failed", "Errored", "Cancelled"}
 Init == lane = [phase |-> "Reserved", seat |-> FALSE, live |-> 0,
                 session |-> 0, node |-> 0, account |-> 0, blocked |-> {},
                 turns |-> 0, asks |-> 0, quotaFailures |-> 0,
-                cancel |-> FALSE, cancelProof |-> FALSE]
+                cancel |-> FALSE, cancelProof |-> FALSE, finish |-> FALSE, turnsAtFinish |-> 0]
 
 Acquire ==
-    /\ lane.phase \in {"Reserved", "Deferred"}
+    /\ lane.phase \in {"Reserved", "Deferred"} /\ ~lane.finish
     /\ lane' = [lane EXCEPT !.phase = "Ready", !.seat = TRUE, !.node = 1]
 
 NoAccount ==
@@ -22,6 +22,7 @@ NoAccount ==
 
 Launch(account) ==
     /\ lane.phase = "Ready" /\ lane.live = 0 /\ lane.turns < 3
+    /\ (~lane.finish \/ Mutation = "start-after-finish")
     /\ account \in Accounts \ lane.blocked
     /\ lane' = [lane EXCEPT !.phase = "Running", !.live = 1, !.session = 1,
                  !.account = account, !.turns = @ + 1]
@@ -69,6 +70,10 @@ InvalidReport ==
     /\ IF lane.asks = 0 THEN lane' = [lane EXCEPT !.phase = "Ready", !.asks = 1]
        ELSE lane' = [lane EXCEPT !.phase = "Errored", !.seat = FALSE]
 
+FinishAssigned ==
+    /\ lane.phase \notin Terminal /\ ~lane.cancel /\ ~lane.finish
+    /\ lane' = [lane EXCEPT !.finish = TRUE, !.turnsAtFinish = lane.turns]
+
 Cancel ==
     /\ lane.phase \notin Terminal \cup {"Stopping"} /\ ~lane.cancel
     /\ IF lane.live = 0 THEN
@@ -92,7 +97,7 @@ Done == lane.phase \in Terminal /\ UNCHANGED vars
 
 Next == Acquire \/ NoAccount \/ (\E account \in Accounts : Launch(account))
     \/ RepeatPoll \/ LostContact \/ RecoverContact \/ QuotaExit \/ QuotaReset
-    \/ ProcessExit \/ Orphan \/ ValidReport \/ InvalidReport \/ Cancel \/ StopExit \/ Wait \/ Done
+    \/ ProcessExit \/ Orphan \/ ValidReport \/ InvalidReport \/ FinishAssigned \/ Cancel \/ StopExit \/ Wait \/ Done
 
 OneLiveProcess == lane.live <= 1
 LiveOwnerHasSeat == lane.live > 0 => lane.seat /\ lane.session = 1 /\ lane.node = 1
@@ -101,6 +106,7 @@ FallbackNoSession == lane.phase = "Fallback" => lane.session = 0 /\ lane.turns =
 DeferredSameSession == lane.phase = "Deferred" => lane.session = 1 /\ lane.turns > 0 /\ ~lane.seat /\ lane.live = 0
 QuotaDoesNotCountFailure == lane.quotaFailures = 0
 AskAtMostOnce == lane.asks <= 1
+FinishStartsNothing == lane.finish => lane.turns = lane.turnsAtFinish
 NoLaunchAfterCancel == lane.cancel => lane.phase \in {"Stopping", "Unknown", "Cancelled"}
 CancelNeedsProof == lane.phase = "Cancelled" => lane.cancelProof /\ lane.live = 0
 TerminalReleasesSeat == lane.phase \in Terminal => ~lane.seat /\ lane.live = 0

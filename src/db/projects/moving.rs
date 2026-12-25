@@ -123,7 +123,16 @@ pub async fn transfer(
     let edges = items::edges(&mut tx, from).await?;
     let detached = split(&edges, &released, &ended, &moved)?;
     for side in &sides {
-        side.editable()?;
+        if wanted.depends_on.is_empty()
+            && detached.is_empty()
+            && !edges
+                .iter()
+                .any(|(item, needs)| moved.contains(item.as_str()) && !needs.is_empty())
+        {
+            side.editable()?;
+        } else {
+            side.graph_editable(&mut tx).await?;
+        }
     }
     sqlx::query(
         "DELETE FROM project_item_deps
