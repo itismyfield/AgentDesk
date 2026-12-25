@@ -337,27 +337,6 @@ mod runtime_hook_registry_config_tests {
         assert_eq!(reparsed.providers, parsed.providers);
     }
 
-    // The keys survive a YAML round-trip with their types intact, and an absent
-    // section deserializes to `None` (defaults applied by the consumer).
-    #[test]
-    fn hook_registry_keys_round_trip_through_yaml() {
-        let yaml = "tui_hook_buffer_ttl_secs: 60\n\
-                    tui_unclaimed_stop_delay_ms: 1500\n";
-        let parsed: RuntimeSettingsConfig = serde_yaml::from_str(yaml).unwrap();
-        assert_eq!(parsed.tui_hook_buffer_ttl_secs, Some(60));
-        assert_eq!(parsed.tui_unclaimed_stop_delay_ms, Some(1500));
-
-        let reserialized = serde_yaml::to_string(&parsed).unwrap();
-        let reparsed: RuntimeSettingsConfig = serde_yaml::from_str(&reserialized).unwrap();
-        assert_eq!(reparsed, parsed);
-
-        // Absent keys default to None so the consumer falls back to the
-        // compiled-in defaults (None-safe handling).
-        let empty: RuntimeSettingsConfig = serde_yaml::from_str("{}").unwrap();
-        assert_eq!(empty.tui_hook_buffer_ttl_secs, None);
-        assert_eq!(empty.tui_unclaimed_stop_delay_ms, None);
-    }
-
     // Deployed YAML may still carry retired keys at several levels.
     #[test]
     fn retired_voice_keys_load_on_parse() {
@@ -377,6 +356,7 @@ mod runtime_hook_registry_config_tests {
                 "  native_clear_enabled: true\n  native_clear_channels: [42]\n",
                 "  channel_ingress_shadow_enabled: true\n  channel_ingress_shadow_channels: [41, 42]\n",
                 "  tui_hook_registry_enabled: true\n  codex_rollout_index_cache_enabled: true\n",
+                "  tui_hook_buffer_ttl_secs: 60\n  tui_unclaimed_stop_delay_ms: 1500\n",
                 "agents:\n  - id: a\n    name: A\n    aliases: [x]\n    wake_word: w\n",
                 "    voice_enabled: false\n    sensitivity_mode: conservative\n    voice: {channel_id: '2'}\n",
                 "    channels:\n      claude: {id: '41'}\n",

@@ -5,7 +5,8 @@ use poise::serenity_prelude::ChannelId;
 use super::runtime_store::org_schema_path;
 use crate::domain::provider_auth_profile::FallbackPolicy;
 use crate::services::agent_identity::{self, identity_from_parts, identity_label};
-use crate::services::channel_roles::{RegisteredChannelBinding, RoleProjection};
+use crate::services::channel_roles::RegisteredChannelBinding;
+use crate::services::channel_roles::config_projection::org_role_binding;
 use crate::services::provider::ProviderKind;
 use crate::services::provider_auth_profile::ProviderAuthProfileDef;
 use crate::utils::format::expand_tilde_string as expand_tilde;
@@ -77,19 +78,10 @@ pub fn spawn_auth_overlay(
         .and_then(|context| context.agent_id.clone())
         .or_else(|| {
             channel_id.and_then(|id| {
-                resolve_role_binding(ChannelId::new(id), None).map(|binding| binding.role_id)
+                org_role_binding(ChannelId::new(id), None).map(|binding| binding.role_id)
             })
         });
     spawn_auth_overlay_for_context(provider, channel_id, agent_id.as_deref())
-}
-
-pub fn launch_role(
-    channel: ChannelId,
-    channel_name: Option<&str>,
-    parent: Option<(ChannelId, Option<&str>)>,
-) -> Option<RoleProjection> {
-    let binding = crate::services::channel_roles::resolve_role_binding;
-    binding(channel, channel_name).or_else(|| parent.and_then(|(id, name)| binding(id, name)))
 }
 
 fn configured_launch_profile(
@@ -199,7 +191,7 @@ pub fn channel_launch_profiles(
 
     let channel = channel.get();
     let binding =
-        crate::services::channel_roles::resolve_role_binding(ChannelId::new(channel), None)?;
+        crate::services::channel_roles::direct_role_binding(ChannelId::new(channel), None)?;
     let provider = binding.provider?;
     let schema = load_org_schema_for_auth().ok()?;
     let empty = HashMap::new();
@@ -283,8 +275,7 @@ fn spawn_auth_overlay_for_context(
     agent_id: Option<&str>,
 ) -> Result<crate::services::provider_auth_profile::ProviderAuthOverlay, String> {
     let overlay = routed_launch_overlay(&provider, channel_id, agent_id, AccountLookup::Launch)?;
-    if let Some(binding) = channel_id.and_then(|id| resolve_role_binding(ChannelId::new(id), None))
-    {
+    if let Some(binding) = channel_id.and_then(|id| org_role_binding(ChannelId::new(id), None)) {
         if let Some(bound_provider) = binding.provider.clone() {
             let identity = identity_from_parts(
                 &binding.role_id,
@@ -461,13 +452,6 @@ pub(crate) fn is_known_agent(role_id: &str) -> Option<bool> {
 }
 
 // ─── Resolution functions (mirror role_map.rs API) ──────────────────────────
-
-pub(super) fn resolve_role_binding(
-    channel_id: ChannelId,
-    channel_name: Option<&str>,
-) -> Option<RoleProjection> {
-    crate::services::channel_roles::config_projection::org_role_binding(channel_id, channel_name)
-}
 
 pub fn load_shared_prompt_path() -> Option<String> {
     let schema = load_org_schema()?;

@@ -10,8 +10,7 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
 };
-use crate::services::session_host::host_for;
-use crate::services::session_host::{HostKind, HostRecover, HostRecovery};
+use crate::services::session_host::{HostRecovery, recover};
 use crate::services::{session_host::HerdrExecutionMatch, session_host::HerdrExecutionReader};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +56,7 @@ fn reconcile_record(record: &HostedRecord, reader: &dyn HerdrExecutionReader) ->
             return HostReconcile::Unresolved("retired hosted record".to_string());
         }
     };
-    match host_for(HostKind::Herdr).recover(HostRecover::herdr(record, reader)) {
+    match recover(record, reader) {
         HostRecovery::SameExecution => verdict(Match),
         HostRecovery::Gone => HostReconcile::Missing,
         HostRecovery::Withheld(why) => verdict(Mismatch(why)),

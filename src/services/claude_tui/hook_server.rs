@@ -8,7 +8,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::broadcast;
 
 mod hook_event;
 pub use hook_event::HookEvent;
@@ -29,28 +29,6 @@ const EVENT_BUFFER_CAPACITY: usize = 256;
 
 static HOOK_ENDPOINT: LazyLock<RwLock<Option<String>>> = LazyLock::new(|| RwLock::new(None));
 static HOOK_SERVER_STATE: LazyLock<HookServerState> = LazyLock::new(HookServerState::new);
-static PROMPT_READY_NOTIFY: LazyLock<Arc<Notify>> = LazyLock::new(|| Arc::new(Notify::new()));
-
-/// Returns the global notify handle that is woken whenever a provider hook
-/// event suggesting "prompt ready" arrives (currently `Stop` / `SubagentStop`).
-///
-/// Callers that need to await prompt readiness should register a waiter via
-/// `notify.notified()` BEFORE issuing the prompt — `notify_waiters` only
-/// wakes currently-registered waiters, so signals fired before subscription
-/// are intentionally dropped to keep the channel edge-triggered.
-pub fn prompt_ready_notify() -> Arc<Notify> {
-    PROMPT_READY_NOTIFY.clone()
-}
-
-fn should_signal_prompt_ready(provider: &str, kind: &HookEventKind) -> bool {
-    matches!(
-        (provider, kind),
-        (
-            "claude" | "codex",
-            HookEventKind::Stop | HookEventKind::StopFailure | HookEventKind::SubagentStop
-        )
-    )
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -530,56 +508,11 @@ async fn receive_hook(
         relay_published,
     );
     observation_ingress::wake_writer(activity_accepted, &event);
-    if should_signal_prompt_ready(&event.provider, &event.kind) {
-        // Wake any task currently awaiting prompt readiness. `notify_waiters`
-        // is edge-triggered: signals fired with no current waiters are
-        // intentionally dropped so `wait_for_prompt_ready` cannot latch onto
-        // a stale Stop from a previous turn. The polling fallback in
-        // `input::wait_for_prompt_ready` handles the missed-signal race.
-        //
-        // Note: this wake intentionally fires BEFORE the empty-payload drop
-        // below so a Stop hook with an empty body (the common case) still
-        // unblocks waiters. The body is irrelevant to the prompt-ready
-        // signal — only the (provider, kind) tuple matters.
-        PROMPT_READY_NOTIFY.notify_waiters();
-    }
-    // Issue #2665: empty-payload filter. Per the 2026-05-19 workflow audit,
-    // one session alone accumulated 1,531 `hook_success` attachments whose
-    // bodies averaged 12 bytes each (vs. ~80–100 byte envelopes). For
-    // payloads that carry no event-specific content (only identifier echoes
-    // already encoded in the request line), we still wake prompt-ready
-    // waiters and we still log unknown event names — but we skip the
-    // broadcast publish so downstream subscribers (rollout tail completion
-    // detection, future telemetry pipelines) do not see the noise.
-    //
-    // Drop logic:
-    // * Every other event kind with `is_informational_empty_payload(payload) == true`
-    //   is dropped at the broadcast boundary. The HTTP response stays 202
-    //   so the relay CLI cannot tell — that contract is one-way fire-and-forget.
     let should_drop_broadcast = payload_is_noise
         && !matches!(
             event.kind,
             HookEventKind::Stop | HookEventKind::StopFailure | HookEventKind::SubagentStop
         );
-    if !should_drop_broadcast {
-        if let Some(key) = crate::services::claude_tui::hook_registry::RegistryKey::new(
-            &event.provider,
-            Some(event.session_id.as_str()),
-            None,
-        ) {
-            crate::services::claude_tui::hook_registry::global().deliver(key, event.clone());
-        }
-        if let Some(alias_event) = alias_event.as_ref()
-            && let Some(key) = crate::services::claude_tui::hook_registry::RegistryKey::new(
-                &alias_event.provider,
-                Some(alias_event.session_id.as_str()),
-                None,
-            )
-        {
-            crate::services::claude_tui::hook_registry::global().deliver(key, alias_event.clone());
-        }
-    }
-
     if should_drop_broadcast {
         tracing::debug!(
             provider,
@@ -755,10 +688,6 @@ pub(crate) mod tests {
     use axum::http::{Method, Request};
     use tower::ServiceExt;
 
-    /// How long a wait for something that must happen polls before failing: a hang detector, not a
-    /// bound of the contract, so a slow runner only makes a broken build fail later.
-    const LIVENESS: std::time::Duration = std::time::Duration::from_secs(10);
-
     /// Issue #2665: a non-Stop hook with an informationally-empty body must
     /// NOT be published on the broadcast bus. The HTTP response stays 202 so
     /// the relay CLI cannot observe the drop (fire-and-forget contract). We
@@ -812,45 +741,6 @@ pub(crate) mod tests {
             }
         }
     }
-
-    #[tokio::test]
-    async fn stop_event_wakes_prompt_ready_waiter() {
-        let notify = prompt_ready_notify();
-        let waiter = tokio::spawn(async move {
-            tokio::time::timeout(LIVENESS, notify.notified())
-                .await
-                .map_err(|_| "timeout")
-        });
-
-        // Give the waiter a moment to register before signaling.
-        tokio::task::yield_now().await;
-        // Drive via the same code path the HTTP receiver uses.
-        let state = HookServerState::new();
-        let app = hook_receiver_router_with_state(state);
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/hooks/claude/Stop?session_id=sess-wake")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"hook_event_name":"Stop"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::ACCEPTED);
-
-        waiter
-            .await
-            .expect("waiter task did not panic")
-            .expect("Stop event should wake prompt_ready_notify waiter");
-    }
-
-    // Note: a "negative wake" test against the global PROMPT_READY_NOTIFY is
-    // intentionally omitted — concurrent tests in the same process can race on
-    // the shared notify and flake the assertion. The pure-function predicate
-    // `should_signal_prompt_ready_only_for_stop_kinds` below pins the
-    // dispatch rule deterministically without touching global state.
 
     // -------- #2665 empty-payload filter --------
 

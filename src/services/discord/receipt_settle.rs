@@ -9,6 +9,7 @@ pub(in crate::services::discord) async fn commit_native_receipt(
     origins: &[String],
     confirmed_at: chrono::DateTime<chrono::Utc>,
     outcome: crate::db::turns::TerminalOutcome,
+    usage: Option<crate::db::turns::TurnTokenUsage>,
 ) -> Result<(), String> {
     use crate::db::turns::{TurnReceipt, discord_turn_id, record_native_turn_receipt};
     if turn.user_msg_id == 0
@@ -29,7 +30,7 @@ pub(in crate::services::discord) async fn commit_native_receipt(
         outcome,
         confirmed_at,
     };
-    record_native_turn_receipt(pool, &receipt, turn.thread_id)
+    record_native_turn_receipt(pool, &receipt, usage, turn.thread_id)
         .await
         .map_err(|error| error.to_string())
 }

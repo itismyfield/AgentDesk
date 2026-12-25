@@ -121,12 +121,10 @@ seconds with content comparison, independently of native filesystem notification
 | `runtime.session_context_recent_pairs` | live | `src/services/discord/prompt_builder/channel_recent_context.rs` configured_recent_pairs (current()) |
 | `runtime.followup_prompt_ready_timeout_secs` | live | `src/services/claude_tui/input.rs` followup_prompt_ready_timeout (current()) |
 | `runtime.queue_owner_pre_key_hold_enabled` | live | `src/services/claude_tui/owner_input.rs` pre_key_hold_enabled (snapshot per entry) |
-| `runtime.tui_hook_buffer_ttl_secs` | restart | `src/services/claude_tui/hook_registry.rs` GLOBAL (LazyLock; current_registry_durations on first access) |
-| `runtime.tui_unclaimed_stop_delay_ms` | restart | `src/services/claude_tui/hook_registry.rs` GLOBAL (LazyLock; current_registry_durations on first access) |
 | `runtime.dispatch_rate_limit_gate_enabled` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> dispatchRateLimitGateEnabled |
 | `runtime.dispatch_rate_limit_gate_danger_pct` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> dispatchRateLimitGateDangerPct |
-| `runtime.herdr_turn_enabled` | live | `src/services/turn_host.rs` herdr_turn_switched_on (current()) |
-| `runtime.herdr_codex_turn_enabled` | live | `src/services/turn_host.rs` herdr_turn_switched_on_for (current()) |
+| `runtime.herdr_turn_enabled` | live | `src/services/session_host/turn_switch.rs` herdr_turn_switched_on (current()) |
+| `runtime.herdr_codex_turn_enabled` | live | `src/services/session_host/turn_switch.rs` herdr_turn_switched_on_for (current()) |
 | `runtime.herdr_cancel_enabled` | live | `src/services/provider/cancel_token_claude_interrupt.rs` herdr_cancel_enabled (current()) |
 | `runtime.herdr_terminate_enabled` | live | `src/services/session_host/herdr_gate.rs` send_close_pinned (current()) |
 | `runtime.transcript_rotation_soft_bytes` | restart | `src/server/routes/transcript_rotation.rs` (boot config) |

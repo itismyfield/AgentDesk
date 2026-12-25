@@ -251,6 +251,42 @@ pub(in crate::services::discord) mod test_fixture {
             super::RUNTIME_PORTS,
         )
     }
+
+    #[cfg(unix)]
+    pub(crate) struct StoredRuntime {
+        authority: crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot,
+        base: std::path::PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl StoredRuntime {
+        pub(crate) fn at(root: &std::path::Path) -> Self {
+            let base = root.canonicalize().unwrap();
+            let authority =
+                adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+            Self { authority, base }
+        }
+
+        pub(crate) fn attach(&self, shared: &SharedData) {
+            use crate::services::discord::shared_state::ChannelOwners;
+            use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+            let namespace = format!("{}/{}", shared.provider.as_str(), shared.token_hash);
+            let root = ActivationRoot::activate(&self.authority, &self.base, &namespace, || Ok(()))
+                .unwrap();
+            let owners = ChannelOwners::new(root).unwrap();
+            assert!(shared.restart.native_channel_owners.set(owners).is_ok());
+        }
+
+        pub(crate) fn restart(&self, previous: Arc<SharedData>) -> Arc<SharedData> {
+            let mut next = make_shared_data_for_tests_with_storage(previous.pg_pool.clone());
+            let data = Arc::get_mut(&mut next).unwrap();
+            data.provider = previous.provider.clone();
+            data.token_hash = previous.token_hash.clone();
+            drop(previous);
+            self.attach(&next);
+            next
+        }
+    }
 }
 
 #[cfg(test)]

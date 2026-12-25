@@ -10,8 +10,8 @@ use poise::serenity_prelude::{Channel, ChannelType, GuildChannel};
 mod channel_gate;
 pub mod claude_thread;
 pub mod intake_route;
-pub use channel_gate::{BodyClaim, IdentityError, peek_o_owns_tui_output_for_channel};
 pub use channel_gate::{CleanupReach, cleanup_reach};
+pub use channel_gate::{IdentityError, peek_o_owns_tui_output_for_channel};
 #[cfg(all(test, unix))]
 mod channel_lookup_tests;
 

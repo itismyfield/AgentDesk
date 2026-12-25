@@ -453,7 +453,12 @@ pub(super) async fn handle_text_message(
                 .sessions
                 .get(&channel_id)
                 .and_then(|session| session.channel_name.as_deref());
-            settings::resolve_dispatch_profile(channel_id, channel_name).unwrap_or(DispatchProfile::Full)
+            settings::resolve_dispatch_profile(&settings::SettingsChannel::under(
+                channel_id,
+                channel_name,
+                final_thread_parent.as_ref(),
+            ))
+            .unwrap_or(DispatchProfile::Full)
         };
 
         let fast_mode_channel_id =
@@ -957,7 +962,7 @@ pub(super) async fn handle_text_message(
                     candidate.stamp_target(&mut turn);
                     let input = agy_recorded::Input {
                         prompt: &context_prompt, system: &system_prompt_owned, model: model_for_turn.as_deref(),
-                        cwd: &current_path, allowed_tools: &allowed_tools, cancel: &cancel_token,
+                        effort: effort_for_turn.as_deref(), cwd: &current_path, allowed_tools: &allowed_tools, cancel: &cancel_token,
                         context: &provider_execution_context,
                     };
                     candidate.prepare(http, shared, &turn, input).await

@@ -128,7 +128,7 @@ async fn checked_thread_relation_is_independent_of_writer_selection() {
     }
     assert!(matches!(
         parent_policy(82),
-        PolicyHost::Herdr {
+        PolicyHost::Hosted {
             via_parent: Some(80),
             ..
         }

@@ -128,7 +128,7 @@ fn assert_idle_source(
     use crate::services::tui_prompt_dedupe::{self, binding_events};
     use std::os::unix::fs::MetadataExt;
 
-    let crate::services::turn_host::TurnHost::Herdr(plan) = host else {
+    let crate::services::turn_host::TurnHost::Hosted(plan) = host else {
         panic!("the initial source belongs to a resolved Herdr plan");
     };
     let HostedRecord::Known(record) = &plan.row.as_ref().unwrap().record else {
@@ -479,7 +479,7 @@ impl Intake {
             )
             .await;
             assert!(
-                matches!(host, crate::services::turn_host::TurnHost::Herdr(ref plan)
+                matches!(host, crate::services::turn_host::TurnHost::Hosted(ref plan)
                 if plan.row.as_ref().is_some_and(|row| matches!(&row.record,
                     HostedRecord::Known(record) if record.state == HostedState::Bound
                         && record.owner.logical_key == fx.logical()))),
@@ -810,7 +810,7 @@ fn assert_registered_source_unverified(
     use crate::services::tui_prompt_dedupe::{self, binding_events};
     use std::os::unix::fs::MetadataExt;
 
-    let crate::services::turn_host::TurnHost::Herdr(plan) = hosted else {
+    let crate::services::turn_host::TurnHost::Hosted(plan) = hosted else {
         panic!("the real fixture resolved its Herdr execution");
     };
     let HostedRecord::Known(record) = &plan.row.as_ref().unwrap().record else {

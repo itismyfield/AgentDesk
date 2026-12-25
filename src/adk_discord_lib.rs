@@ -139,7 +139,6 @@ pub mod services {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) use adk_runtime::services::session_identity_metadata;
     pub(crate) use adk_runtime::services::settings;
-    pub(crate) use adk_runtime::services::terminal_status_formatting;
     pub(crate) use adk_runtime::services::termination_audit;
     pub(crate) use adk_runtime::services::tmux_common;
 
@@ -177,7 +176,6 @@ pub mod services {
         pub mod bot_runtime;
         pub mod bot_settings_state;
         pub mod command_audit;
-        pub mod completion_footer_metadata;
         pub mod discord_io;
         #[cfg(unix)]
         pub mod external_adopt;

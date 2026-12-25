@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::human_input::native_source::Episode;
+use crate::domain::human_input::native_source::{Episode, Execution};
 use crate::services::turn_orchestrator::queued_head::v2_types::TargetIdentity;
 use serde_json::Value;
 use uuid::Uuid;
@@ -67,7 +67,8 @@ impl ClearFence {
         self.queue.is_some()
             && self.host.is_some()
             && self.episode.as_ref().is_some_and(|owner| {
-                owner.target.host == "herdr" && owner.episode.extra.contains_key("execution")
+                matches!(owner.target.execution(), Some(Execution::Hosted(_)))
+                    && owner.episode.extra.contains_key("execution")
             })
     }
 }
@@ -529,13 +530,18 @@ mod stop_contract {
             &self.episode
         }
 
-        fn actor<'a>(&self, snapshot: &'a ChannelMailboxSnapshot) -> Option<&'a Arc<CancelToken>> {
-            let actor = snapshot.cancel_token.as_ref()?;
+        fn actor<'a>(
+            &self,
+            snapshot: &'a ChannelMailboxSnapshot,
+        ) -> Option<Option<&'a Arc<CancelToken>>> {
+            let Some(actor) = snapshot.cancel_token.as_ref() else {
+                return snapshot.active_user_message_id.is_none().then_some(None);
+            };
             (snapshot.active_user_message_id.map(|id| id.get())
                 == Some(self.episode.user_message_id)
                 && snapshot.active_turn_nonce.as_deref() == Some(self.episode.turn_nonce.as_str())
                 && actor.turn_nonce() == Some(self.episode.turn_nonce.as_str()))
-            .then_some(actor)
+            .then_some(Some(actor))
         }
     }
 
@@ -646,7 +652,7 @@ mod stop_contract {
         fence: ControlFence,
         kind: NativeControlKind,
         claim: (u64, u64),
-        actor: Arc<CancelToken>,
+        actor: Option<Arc<CancelToken>>,
     }
 
     impl NativeControlPermit {
@@ -672,7 +678,11 @@ mod stop_contract {
                 && self
                     .fence
                     .actor(current)
-                    .is_some_and(|actor| Arc::ptr_eq(actor, &self.actor))
+                    .is_some_and(|actor| match (actor, &self.actor) {
+                        (Some(current), Some(claimed)) => Arc::ptr_eq(current, claimed),
+                        (None, None) => true,
+                        _ => false,
+                    })
                 && owner
                     .current_claim(&owner.committed, &self.fence, self.claim)
                     .is_some_and(|intent| intent.kind == self.kind && intent.result.is_none())
@@ -726,7 +736,7 @@ mod stop_contract {
         ) -> Result<NativeControlPermit, StoreError> {
             let refused = || StoreError::Refused(Refusal::ForeignSource);
             let owner = self.settlement();
-            let actor = fence.actor(current).ok_or_else(refused)?.clone();
+            let actor = fence.actor(current).ok_or_else(refused)?.cloned();
             let kind = owner
                 .committed
                 .controls
