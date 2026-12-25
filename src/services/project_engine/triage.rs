@@ -35,7 +35,7 @@ impl Engine {
             let waited = !was_resting && now > since + Duration::minutes(IDLE_MINUTES);
             let idle = !resting
                 && waited
-                && !(full && threaded(run))
+                && !full
                 && runs::free(&self.pool, &config.projects.resources, run).await?;
             if idle != (run.evidence["idle"] == true) || resting != was_resting {
                 mark(&self.pool, config, run, |run, now| {
