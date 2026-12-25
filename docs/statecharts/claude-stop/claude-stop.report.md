@@ -151,7 +151,7 @@ wrapper에 control line을 쓰지 않는다. 같은 실행의 전경과 보호 �
 
 | 운영 진입점 | 판정·전달 경계 |
 |---|---|
-| Discord `/stop` | `commands/control.rs:724` 소유자 라우팅 → `commands/stop.rs:101` → `turn_stop/judged_stop.rs:303`; 응답 뒤 Native/Session/Stop 분기는 `commands/stop.rs:53–95`. |
+| Discord `/stop` | `commands/control.rs` 소유자 라우팅 → `commands/stop.rs:101` → `turn_stop/judged_stop.rs:303`; 응답 뒤 Native/Session/Stop 분기는 `commands/stop.rs:53–95`. |
 | Discord `!stop` | `commands/text_commands.rs:99` → `commands/text_commands/native_stop.rs:4` → `commands/text_commands.rs:14` → `turn_stop/judged_stop.rs:293,388`. |
 | HTTP agent stop | `src/server/routes/domains/runtime.rs:149` → `src/server/routes/agents_stop.rs:4,41–65,103`; Herdr는 `commands/stop.rs:137` → `turn_stop/judged_stop.rs:321`; 일반 경로는 `src/services/turn_lifecycle.rs:71,333`의 큐 보존 stop. |
 | HTTP queue cancel / Discord `/cancel-queued` | `src/server/routes/domains/runtime.rs:116` → `src/server/routes/queued_inputs_api.rs:172` → `src/services/discord/health/waiting_inputs.rs:152`; Discord `commands/control.rs`의 `cmd_cancel_queued`. 대기 입력만 대상으로 하며 전경 stop이나 키 전달의 우회로가 아니다. |

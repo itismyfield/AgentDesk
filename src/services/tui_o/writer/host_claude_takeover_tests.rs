@@ -65,12 +65,16 @@ fn prompted() -> Vec<u8> {
 }
 
 fn prompt_in(session: &str, user_id: &str) -> Vec<u8> {
+    prompt_text_in(session, user_id, "hi")
+}
+
+fn prompt_text_in(session: &str, user_id: &str, text: &str) -> Vec<u8> {
     [
         record(serde_json::json!({"type": "mode", "mode": "normal", "sessionId": session})),
         record(serde_json::json!({"type": "file-history-snapshot", "messageId": "m"})),
         record(
             serde_json::json!({"type": "user", "sessionId": session, "uuid": user_id,
-            "message": {"role": "user", "content": "hi"}}),
+            "message": {"role": "user", "content": text}}),
         ),
         record(
             serde_json::json!({"type": "attachment", "sessionId": session,
@@ -1190,4 +1194,179 @@ async fn a_prelaunch_root_holds_its_input_for_its_writer() {
     );
     drop(hosts);
     assert_eq!(intake_route::route("claude", CH), IntakeRoute::Unselected);
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn unpublished_claude_turn_does_not_receive_its_successors_body_after_restart() {
+    use crate::services::tui_o::store::ledger::{LedgerEntry, confirmed_post};
+    use crate::services::tui_o::writer::boot;
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+
+    const CH: u64 = 7_651_625_300;
+    const X: &str = "X OWN BODY";
+    const Y: &str = "SUCCESSOR BODY";
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for (channel, ended) in [(CH, false), (CH + 1, true)] {
+        let (mut f, _hosts, _) = prelaunched(channel, |_, _| None, |_, _| ()).await;
+        assert_prelaunch_init(&f, 0, &[]);
+        let prompt = prompt_text_in(SESSION, "prompt-x", "X PROMPT");
+        let path = f.file("same-session.jsonl", &prompt);
+        let source = source_id_for(SESSION, &path).unwrap();
+        launched(&f, SESSION, &path, "startup");
+        poll_within(
+            async || {
+                let cursors = f.harness.store.peek_cursors(channel).unwrap();
+                (cursors.len() == 1
+                    && cursors[0].source == source
+                    && cursors[0].captured_through == prompt.len() as u64)
+                    .then_some(())
+                    .ok_or_else(|| format!("first prompt not captured: {cursors:?}"))
+            },
+            WAIT_CAP,
+            "first host captured the bound prompt",
+        )
+        .await
+        .unwrap();
+
+        let keys = ["x:0", "y:0"].map(|id| {
+            let mut key = unit(id);
+            key.channel_id = channel;
+            (key, 0)
+        });
+        let first = answer("x", X);
+        let x_start = prompt.len() as u64;
+        let x_range = x_start..x_start + first.len() as u64;
+        append(&path, &first);
+        if ended {
+            append(&path, &turn_end());
+        }
+        await_within(f.stop_host(), WAIT_CAP).await;
+        assert!(f.harness.port.history.lock().unwrap().is_empty());
+        assert!(f.harness.port.posts().is_empty());
+        assert_eq!(confirmed_post(f.root(), channel, &keys[0], BOT), None);
+        let next_prompt = prompt_text_in(SESSION, "prompt-y", "SUCCESSOR PROMPT");
+        append(&path, &next_prompt);
+        let y_start = std::fs::metadata(&path).unwrap().len();
+        let next = answer("y", Y);
+        let y_range = y_start..y_start + next.len() as u64;
+        assert!(x_range.end < y_range.start);
+        append(&path, &next);
+        append(&path, &turn_end());
+
+        {
+            let mut store = f.harness.channel();
+            assert!(
+                keys.iter()
+                    .all(|(key, index)| store.ledger().latest_piece(key, *index).is_none())
+            );
+            let cursor = store.cursor(&source).unwrap();
+            let mut capture =
+                SourceCapture::reopen(source.clone(), cursor.captured_through, &cursor.prefix_hash)
+                    .unwrap();
+            let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+                panic!("unpublished suffix was not retained");
+            };
+            assert_eq!(batch.source, source);
+            assert_eq!(
+                batch.captured_through,
+                std::fs::metadata(&path).unwrap().len()
+            );
+            store.append_spool(&batch, &capture.prefix_hash()).unwrap();
+        }
+        assert_eq!(f.harness.store.peek_cursors(channel).unwrap().len(), 1);
+
+        let mut prior = None;
+        for _ in 0..2 {
+            p5::forget_channel_for_tests(channel);
+            drop(deliver::forget_posted_for_tests(channel));
+            boot::capture();
+            let drained = f.io.repost_turns.load(Ordering::SeqCst);
+            f.start_host();
+            let delivered = poll_within(
+                async || {
+                    let ids = keys
+                        .each_ref()
+                        .map(|key| confirmed_post(f.root(), channel, key, BOT));
+                    match ids {
+                        [Some(x), Some(y)]
+                            if f.io.repost_turns.load(Ordering::SeqCst) > drained =>
+                        {
+                            Ok([x, y])
+                        }
+                        _ => Err(format!(
+                            "unsettled {ids:?}, alarms={:?}",
+                            f.io.alarms.halted()
+                        )),
+                    }
+                },
+                WAIT_CAP,
+                "both unpublished bodies have durable confirmation",
+            )
+            .await;
+            await_within(f.stop_host(), WAIT_CAP).await;
+            let ids = delivered.unwrap();
+            assert_ne!(ids[0], ids[1]);
+            assert!(boot::events().iter().any(|event| {
+                event.channel == channel && event.stage == "resume_replay" && event.status == "ok"
+            }));
+            assert!(f.io.alarms.halted().is_empty());
+            let posts = f.harness.port.posts();
+            let edits = f.harness.port.edits();
+            let ledger = f.harness.channel();
+            assert_eq!(ledger.ledger().violation(), None);
+            #[derive(serde::Deserialize)]
+            struct Recorded {
+                entry: LedgerEntry,
+            }
+            let recorded = std::fs::read_to_string(ledger_path(&f.harness)).unwrap();
+            let history = f.harness.port.history.lock().unwrap();
+            assert_eq!(history.len(), posts.len());
+            for (i, (body, range)) in [(X, &x_range), (Y, &y_range)].into_iter().enumerate() {
+                let id = ids[i];
+                let serial = ledger
+                    .ledger()
+                    .latest_piece(&keys[i].0, keys[i].1)
+                    .unwrap()
+                    .0;
+                let posted: Vec<_> = recorded
+                    .lines()
+                    .filter_map(|line| {
+                        match serde_json::from_str::<Recorded>(line).unwrap().entry {
+                            LedgerEntry::Posted {
+                                serial: s,
+                                msg_id,
+                                settled_coord: Some(coord),
+                                ..
+                            } if s == serial => Some((msg_id, coord.source, coord.range)),
+                            _ => None,
+                        }
+                    })
+                    .collect();
+                assert_eq!(posted, [(id, source.clone(), range.clone())]);
+                let seen: Vec<_> = history
+                    .iter()
+                    .zip(&posts)
+                    .filter(|(message, created)| {
+                        message.id == id || created.contains(body) || message.content.contains(body)
+                    })
+                    .map(|(message, created)| {
+                        (message.id, created.as_str(), message.content.as_str())
+                    })
+                    .collect();
+                assert_eq!(seen, [(id, body, body)]);
+                for (message, content) in &edits {
+                    if *message == id || content.contains(body) {
+                        assert_eq!((*message, content.as_str()), (id, body));
+                    }
+                }
+            }
+            if let Some((last_posts, last_edits)) = &prior {
+                assert_eq!((&posts, &edits), (last_posts, last_edits));
+            } else {
+                prior = Some((posts, edits));
+            }
+        }
+        p5::set_test_root(None);
+    }
 }
