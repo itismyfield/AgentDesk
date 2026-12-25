@@ -14,6 +14,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation,
     HostedOwner, HostedRecord, HostedState, bind_pg, load_hosted_execution_pg, retire_pg,
 };
+use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::ProviderTurnRequest;
 pub use crate::services::agy_acp::relay::launch::PromptFailure as ProduceFailure;
 use crate::services::agy_acp::{
@@ -618,6 +619,12 @@ pub async fn produce_recorded(
         Ok(plan) => return Ok(plan),
         Err(failure) => failure,
     };
+    let cause = match &failure {
+        ProduceFailure::Unsent(reason) if crate::services::agy_acp::login_required(reason) => {
+            FailureCause::Authentication
+        }
+        _ => FailureCause::Other,
+    };
     let retry = match &failure {
         ProduceFailure::TimerWoken => true,
         ProduceFailure::Unsent(reason) => matches!(
@@ -638,7 +645,7 @@ pub async fn produce_recorded(
         return Err(failure);
     }
     tracing::warn!(channel, ?failure, "agy recorded prompt failed before send");
-    live.seal_unsent()
+    live.seal_unsent(cause)
         .map_err(|error| ProduceFailure::Unsent(problem(error)))
 }
 

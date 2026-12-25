@@ -30,7 +30,6 @@ mod replay;
 pub mod replay;
 pub mod restart_end;
 mod stale_backlog;
-mod stale_notice;
 pub use replay::ReplaySummary;
 pub mod resume;
 pub mod rotation;

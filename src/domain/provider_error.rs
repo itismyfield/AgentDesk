@@ -28,6 +28,7 @@ pub(crate) enum FailureCause {
     Limit,
     Model,
     Authentication,
+    Conversation,
     Other,
 }
 

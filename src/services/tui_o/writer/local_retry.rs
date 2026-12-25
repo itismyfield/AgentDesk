@@ -193,7 +193,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 .as_ref()
                 .is_some_and(|boot| boot.is_stale_retry(&root.piece))
             {
-                return self.record_stale_piece(&root.piece, None);
+                return self.record_stale(&root.piece.unit_key, None);
             }
             if now < root.due
                 || self.undecided.contains(&root.piece.unit_key)
@@ -221,7 +221,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
 fn is_boot_progress_root(ledger: &LedgerState, piece: &PieceWork) -> bool {
     let key = &piece.unit_key;
     key.card_last_member().is_some()
-        || key.is_turn_summary()
         || (key.kind == UnitKind::Body
             && ledger
                 .latest_piece(key, 0)

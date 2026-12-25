@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use super::plan::{Seal, Terminal};
 use super::*;
 use crate::domain::message_split::DISCORD_MSG_LIMIT;
+use crate::domain::provider_error::FailureCause;
 use crate::services::tui_o::repost::io::probe::evidence::SECOND_PASS_AFTER;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 use crate::services::tui_o::store::{Initialized, OEra, OStore, StoreConfig, fault};
@@ -338,6 +339,7 @@ pub(super) struct Effects {
     delivered_events: RefCell<Vec<crate::db::session_transcripts::SessionTranscriptEvent>>,
     transcript: RefCell<Option<String>>,
     session: Cell<Option<TurnLease>>,
+    session_tokens: Cell<Option<u64>>,
     active: Cell<Option<TurnLease>>,
     queued: Cell<bool>,
     defer_queue: Cell<bool>,
@@ -387,7 +389,11 @@ impl Projection for Effects {
     ) -> impl Future<Output = Result<(), String>> + Send {
         self.calls.borrow_mut().push(effect);
         match effect {
-            Effect::SettleSession(_) if self.session.get() == Some(lease) => self.session.set(None),
+            Effect::SettleSession(_, usage) if self.session.get() == Some(lease) => {
+                self.session.set(None);
+                self.session_tokens
+                    .set(usage.and_then(|usage| usage.context_tokens()));
+            }
             Effect::ReleaseLease if self.active.get() == Some(lease) => {
                 self.active.set(None);
                 self.releases.set(self.releases.get() + 1);
@@ -1290,7 +1296,7 @@ impl Projection for Probe {
         let mut sessions = self.0.lock().unwrap();
         let session = sessions.entry(lease.key.id.get()).or_default();
         match effect {
-            Effect::SettleSession(execution) => session.0 = execution,
+            Effect::SettleSession(execution, _) => session.0 = execution,
             Effect::ReleaseLease => session.1 = true,
         }
         Ok(())
@@ -1749,7 +1755,7 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
         None,
     )
     .unwrap()
-    .seal_unsent()
+    .seal_unsent(FailureCause::Other)
     .unwrap();
     assert!(plan.body.is_empty());
     let plans = recovery::sealed_plans(root.path(), 7).unwrap();
@@ -1770,7 +1776,7 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
     assert!(recovery::sealed_plans(root.path(), 7).unwrap().is_empty());
     assert_eq!(
         wire.messages.lock().unwrap()[0].content,
-        "-# Antigravity 실행 실패"
+        "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."
     );
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
     assert!(effects.session.get().is_none());
@@ -1822,7 +1828,10 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
             .unwrap();
             let controller = Controller::attach(&dir, &header).await.unwrap();
             gate.lost();
-            assert!(matches!(reservation.seal_unsent(), Err(Error::Authority)));
+            assert!(matches!(
+                reservation.seal_unsent(FailureCause::Other),
+                Err(Error::Authority)
+            ));
             drop(reservation);
             let epoch = gate.acquired();
             record_custody_scan(root.path(), [7]);
@@ -1853,7 +1862,7 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
             assert_eq!(port.calls.load(Ordering::Relaxed), 1);
             assert_eq!(
                 port.messages.lock().unwrap()[0].content,
-                "-# Antigravity 실행 실패"
+                "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."
             );
             assert!(effects.session.get().is_none());
             assert_eq!(effects.releases.get(), 1);
@@ -2020,11 +2029,11 @@ async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases(
             assert_eq!(port.calls.load(Ordering::Relaxed), 1);
             assert_eq!(
                 port.messages.lock().unwrap()[0].content,
-                "-# Antigravity 실행 실패"
+                "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."
             );
             assert!(matches!(
                 effects.calls.borrow().as_slice(),
-                [Effect::SettleSession(Some(_)), Effect::ReleaseLease]
+                [Effect::SettleSession(Some(_), _), Effect::ReleaseLease]
             ));
             assert_eq!(effects.claims.get(), 1);
         },
@@ -2095,6 +2104,7 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
             } else {
                 started.to_rfc3339()
             },
+            prompt_context: None,
             channel_context: true,
             default_usage_profile,
         };
@@ -2192,6 +2202,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         channel_context: true,
         started_at: start.to_rfc3339(),
         default_usage_profile: false,
+        prompt_context: None,
     };
     let usage = crate::db::turns::TurnTokenUsage {
         input_tokens: 15,
@@ -2332,8 +2343,9 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
                 NativeTranscriptWrite::Committed
             );
         }
+        let mut tx = pool.begin().await.unwrap();
         crate::services::agy_acp::steering::delivered(
-            &pool,
+            &mut tx,
             lease.key,
             header.execution_nonce,
             &TurnReceipt {
@@ -2351,6 +2363,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         )
         .await
         .unwrap();
+        tx.commit().await.unwrap();
         let (stored_body, stored_events): (String, serde_json::Value) = sqlx::query_as(
             "SELECT assistant_message, events_json FROM session_transcripts WHERE turn_id = $1",
         )
@@ -2489,6 +2502,7 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
             user_text: "read a fixture".into(),
             channel_context: true,
             started_at: "2024-01-01T00:00:00Z".into(),
+            prompt_context: None,
             default_usage_profile: false,
         };
         recorded_fixture_log(
@@ -2807,6 +2821,7 @@ async fn recover_recorded_turn(
         channel_context: true,
         started_at: started.to_rfc3339(),
         default_usage_profile: usage_model.is_some(),
+        prompt_context: None,
     };
     let port = settle_recorded_fixture(root, &header, lease, &transcript, true, effects).await;
     let messages = port.messages.lock().unwrap();
@@ -3081,7 +3096,7 @@ async fn contended_journals_stay_pending_while_unlocked_turns_settle_once() {
             .iter()
             .any(|t| t.lease == sibling && !t.sealed)
     );
-    active.seal_unsent().unwrap();
+    active.seal_unsent(FailureCause::Other).unwrap();
     drop(active);
     assert!(!recover().await.unwrap());
     assert_eq!(counts(), (1, 0));
@@ -3255,13 +3270,7 @@ async fn restart_after_long_send_debt_clear_before_terminal_mirror_does_not_repo
     );
     assert_eq!(posts[20].content, DONE_FOOTER);
     assert_eq!(effects.delivered_usage.get(), Some(RECORDED_USAGE));
-    assert_eq!(
-        effects.calls.borrow().as_slice(),
-        &[
-            Effect::SettleSession(Some(cut.live.as_ref().unwrap().execution_nonce)),
-            Effect::ReleaseLease,
-        ]
-    );
+    assert_eq!(effects.session_tokens.get(), Some(152));
     assert_eq!(effects.session.get(), None);
     assert_eq!(effects.releases.get(), 1);
     assert_eq!(effects.claims.get(), 1);
@@ -4592,6 +4601,11 @@ mod pending {
     }
 
     #[test]
+    fn rejected_login_reaches_the_channel_instead_of_a_generic_failure_pg() {
+        pending_recovery_cases(&[11], None);
+    }
+
+    #[test]
     fn session_mismatch_retires_quiet_stale_relay_and_delivers_preserved_input_pg() {
         pending_recovery_cases(&[6], None);
     }
@@ -4674,6 +4688,16 @@ printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
 IFS= read -r stop
 "#.into()]
         };
+        if case == 11 {
+            provider.args[1] = r#"
+IFS= read -r init || exit 1
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}'
+IFS= read -r request || exit 2
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}'
+IFS= read -r stop
+"#
+            .into();
+        }
         if let Some((_, script)) = &sequence {
             provider.args = vec![
                 "-c".into(),
@@ -4753,6 +4777,7 @@ IFS= read -r stop
                 default_usage_profile: request.auth_overlay.is_default(),
                 started_at: chrono::Utc::now().to_rfc3339(),
                 channel_context: true,
+                prompt_context: None,
             };
             let placement = Placement {
                 execution: agy_acp::plan::ExecutionPlan::select(
@@ -4810,7 +4835,7 @@ IFS= read -r stop
                 None,
             )
             .unwrap()
-            .seal_unsent()
+            .seal_unsent(FailureCause::Other)
             .unwrap();
             let effects = Effects::default();
             assert!(
@@ -4899,6 +4924,30 @@ IFS= read -r stop
             await_within(running, WAIT_CAP).await.unwrap().unwrap();
             return;
         }
+        if case == 11 {
+            let (launch, running) = start(prepare());
+            record_custody_scan(root, [channel]);
+            let plan = deliver(launch, first, None, false, WAIT_CAP).await.unwrap();
+            let effects = Effects::default();
+            assert!(
+                finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &effects)
+                    .await
+                    .unwrap()
+            );
+            {
+                let messages = wire.messages.lock().unwrap();
+                let [notice] = messages.as_slice() else {
+                    panic!("expected one notice, got {} messages", messages.len());
+                };
+                assert!(
+                    notice.content.contains("계정에 다시 로그인한 뒤"),
+                    "{}",
+                    notice.content
+                );
+            }
+            await_within(running, WAIT_CAP).await.unwrap().unwrap();
+            return;
+        }
         if matches!(case, 7 | 8) {
             let old = prepare();
             let nonce = old.header().execution_nonce;
@@ -4908,7 +4957,7 @@ IFS= read -r stop
                 Err(ProduceFailure::Unsent(_))
             ));
             first
-                .settle_session(pool, &owner.discord_token_hash, Some(nonce))
+                .settle_session(pool, &owner.discord_token_hash, Some(nonce), None)
                 .await
                 .unwrap();
             assert!(
@@ -4981,7 +5030,7 @@ IFS= read -r stop
             .unwrap();
         let nonce = old.header().execution_nonce;
         first
-            .settle_session(pool, &owner.discord_token_hash, Some(nonce))
+            .settle_session(pool, &owner.discord_token_hash, Some(nonce), None)
             .await
             .unwrap();
         finish_recorded(
@@ -5152,6 +5201,7 @@ IFS= read -r stop
                 (7, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
                 (8, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
                 (10, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
+                (11, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
 
                 (0_u64, HerdrCreateOutcome::CreatedUnconfirmed {
                     pane_id: "w1:p1".into(), detail: "send reply lost".into(),

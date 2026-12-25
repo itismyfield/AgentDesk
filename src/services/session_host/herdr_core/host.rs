@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -28,9 +28,9 @@ fn created(record: &Value) -> Option<CreatedSession> {
 }
 
 impl HerdrCoreHost {
-    pub fn new(socket: PathBuf) -> Self {
+    pub fn new(at: PathBuf, hc: fn(&Path) -> Option<PathBuf>) -> Self {
         Self {
-            socket: CoreSocket(socket),
+            socket: CoreSocket { at, hc },
         }
     }
 

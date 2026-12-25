@@ -221,7 +221,7 @@ pub fn execute_planned(
         kept()?;
         pending_launch(turn, ports, record)
     };
-    execute_on::<HerdrTarget>(turn, child, ports, sender, &launcher, &pending)
+    execute_on::<HerdrTarget>(turn, child, ports, sender, &launcher, &pending, false)
 }
 
 pub(crate) type Kept<'a> = &'a dyn Fn() -> Result<(), String>;
@@ -235,6 +235,7 @@ pub(crate) fn execute_on<T: CodexSeat>(
     sender: Sender<StreamMessage>,
     launcher: Launcher<'_>,
     pending: LookPending<'_>,
+    still_screen: bool,
 ) -> Result<(), String> {
     check_child(
         child.as_ref(),
@@ -270,7 +271,8 @@ pub(crate) fn execute_on<T: CodexSeat>(
                 bound = HostedRecord::Known(Box::new(record));
                 turn.row = Some(&bound);
             }
-            let settings = TurnSettings::new(&turn);
+            let mut settings = TurnSettings::new(&turn);
+            settings.options.still_screen = still_screen;
             let (nonce, lineage) = match turn.row {
                 Some(HostedRecord::Known(record)) if record.state == HostedState::Bound => {
                     let target: T = Seat::of(record)?;

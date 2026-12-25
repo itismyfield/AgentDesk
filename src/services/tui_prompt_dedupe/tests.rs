@@ -172,7 +172,7 @@ fn an_inject_header_is_neither_a_relayed_prompt_nor_a_machine_event() {
     let inject = |nonce: &str, body: &str| {
         let frame = plain_inject("", "100000000000000072", "0hbujang", nonce, body);
         let who = ("claude", "inject-pane", nonce, "100000000000000072");
-        history::register(who, transcript.path(), 0, &frame).unwrap();
+        history::v2::seed_old_entry(who, transcript.path(), 0, &frame).unwrap();
         frame
     };
     let quoting = inject("abcdef12", "see [User: bob (ID: 5)] above");
@@ -197,7 +197,7 @@ fn context_prefixed_relays_do_not_inherit_a_plain_frames_injection_history() {
     assert!(is_discord_relayed_user_prompt(&plain));
     assert_eq!(observe(&plain), PromptObservation::Ignored);
 
-    history::register(
+    history::v2::seed_old_entry(
         ("claude", pane, "abcdef12", "7"),
         transcript.path(),
         0,
@@ -560,7 +560,8 @@ fn suppresses_transcript_command_xml_after_raw_invocation_echo() {
         },
         "timestamp": "2026-06-10T20:15:20.334Z",
     });
-    let prompt = extract_claude_transcript_user_prompt(&command_json).expect("command prompt");
+    let (prompt, _) =
+        extract_claude_transcript_user_prompt_with_entry_id(&command_json).expect("command prompt");
     assert_eq!(
         observe_prompt_by_tmux("claude", "tmux-loop", &prompt),
         PromptObservation::SuppressedRecentDuplicate,
@@ -586,7 +587,7 @@ fn suppresses_transcript_command_xml_after_raw_invocation_echo() {
         "timestamp": "2026-06-10T20:15:20.334Z",
     });
     assert_eq!(
-        extract_claude_transcript_user_prompt(&skill_expansion_json),
+        extract_claude_transcript_user_prompt_with_entry_id(&skill_expansion_json),
         None,
         "Claude records slash-command skill expansion as isMeta=true machine context"
     );

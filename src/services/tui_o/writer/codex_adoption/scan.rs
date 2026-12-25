@@ -10,19 +10,22 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{Closed, Parse, Suffix};
-use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::shadow::capture::{file_identity, stat};
-use crate::services::tui_o::shadow::identity::{RecordFact, classify};
+use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify};
+use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
+use crate::services::tui_prompt_dedupe::is_codex_context_record;
 
-/// One record as adoption reads it; only `Quiet` may sit past Legacy's checkpoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Class {
+    Session,
     Quiet,
+    Context,
     Prompt,
     Start(Option<String>),
     /// A turn's completion or named abort; it may carry a fallback body.
     Close(Option<String>),
     Announce(String),
+    Thought(String),
     /// A body, a tool call or its output; a tool call opens `call_id` until its output.
     Output {
         seals: Option<String>,
@@ -32,6 +35,7 @@ enum Class {
     /// A tool call with no `call_id`: no output can be shown to answer it.
     UnkeyedCall,
     Unrecognized,
+    Unjudgeable,
 }
 
 /// A rollout as one open read it.
@@ -48,6 +52,15 @@ pub struct Scanned {
     records: Vec<(u64, Class)>,
     /// The file ends inside a record.
     torn: bool,
+}
+
+impl SourceId {
+    pub(in crate::services::tui_o::writer) fn scan_rollout(
+        &self,
+        budget: u64,
+    ) -> Result<Scanned, String> {
+        scan(&self.path, budget)
+    }
 }
 
 /// Reads `path` to its end, refusing more than `budget` bytes.
@@ -84,7 +97,7 @@ pub fn scan(path: &Path, budget: u64) -> Result<Scanned, String> {
         });
         let Some(record) = record else {
             malformed = true;
-            records.push((at, Class::Unrecognized));
+            records.push((at, Class::Unjudgeable));
             continue;
         };
         if session.is_none() && record["type"] == "session_meta" {
@@ -127,12 +140,13 @@ impl Scanned {
             start = *end;
             match class {
                 _ if !past => {}
-                Class::Quiet => {}
-                Class::Prompt => return Suffix::Prompt,
+                Class::Session | Class::Quiet => {}
+                Class::Context | Class::Prompt => return Suffix::Prompt,
                 Class::Start(_) => return Suffix::Start,
-                Class::Unrecognized => return Suffix::Unrecognized,
+                Class::Unrecognized | Class::Unjudgeable => return Suffix::Unrecognized,
                 Class::Close(_)
                 | Class::Announce(_)
+                | Class::Thought(_)
                 | Class::Output { .. }
                 | Class::UnkeyedCall => {
                     return Suffix::Output;
@@ -141,12 +155,44 @@ impl Scanned {
         }
         Suffix::Quiet
     }
+
+    pub(in crate::services::tui_o::writer) fn unanswered_prompt_end(
+        &self,
+    ) -> Result<Option<u64>, String> {
+        let (mut prompt_end, mut started, mut at) = (None, false, 0);
+        for (end, class) in &self.records {
+            let refused = match class {
+                Class::Unjudgeable => Some("an unjudgeable record"),
+                Class::Session if at > 0 => Some("a second session_meta"),
+                Class::Session => None,
+                _ if at == 0 => Some("a record before the session_meta"),
+                Class::Start(_) if std::mem::replace(&mut started, true) => {
+                    Some("a second turn opener")
+                }
+                Class::Close(_) => Some("a turn end"),
+                Class::Announce(_) | Class::Output { .. } | Class::UnkeyedCall => Some("an output"),
+                Class::Prompt => {
+                    prompt_end.get_or_insert(*end);
+                    None
+                }
+                Class::Start(_)
+                | Class::Quiet
+                | Class::Context
+                | Class::Thought(_)
+                | Class::Unrecognized => None,
+            };
+            if let Some(refused) = refused {
+                return Err(format!("{refused} at {at}"));
+            }
+            at = *end;
+        }
+        Ok(prompt_end)
+    }
 }
 
-/// Session and turn metadata and token counts; everything else may post or start a turn.
 fn quiet(record: &Value) -> bool {
     match record["type"].as_str() {
-        Some("session_meta" | "turn_context") => true,
+        Some("turn_context") => true,
         Some("event_msg") => record["payload"]["type"] == "token_count",
         _ => false,
     }
@@ -173,14 +219,18 @@ fn class(record: &Value) -> Class {
         closes: closes.clone(),
     };
     match classify(ShadowProvider::Codex, record).as_slice() {
+        [] if record["type"] == "session_meta" => Class::Session,
         [] if quiet(record) => Class::Quiet,
+        [] => Class::Unrecognized,
+        [RecordFact::Prompt(..)] if is_codex_context_record(&record["payload"]) => Class::Context,
         [RecordFact::Prompt(..)] => Class::Prompt,
         [RecordFact::TurnStart(id)] => Class::Start(id.clone()),
         [RecordFact::Idle(id)] => Class::Close(id.clone()),
         [RecordFact::Announced(id, _)] => Class::Announce(id.clone()),
+        [RecordFact::Unit(id, _, UnitContent::Thinking(_))] => Class::Thought(id.clone()),
         [RecordFact::Unit(id, ..)] => output(Some(id)),
         [RecordFact::Blocked(_) | RecordFact::Assistant] => output(None),
-        _ => Class::Unrecognized,
+        _ => Class::Unjudgeable,
     }
 }
 
@@ -193,7 +243,7 @@ fn closed(records: &[(u64, Class)]) -> Closed {
     let (mut announced, mut calls) = (BTreeSet::new(), BTreeSet::new());
     for (_, class) in records {
         match class {
-            Class::Quiet => continue,
+            Class::Session | Class::Quiet => continue,
             Class::Start(id) => {
                 (turn, unnamed) = (Some(id.clone()), false);
             }
@@ -210,6 +260,9 @@ fn closed(records: &[(u64, Class)]) -> Closed {
             Class::Announce(id) => {
                 announced.insert(id.clone());
             }
+            Class::Thought(id) => {
+                announced.remove(id);
+            }
             Class::Output {
                 seals,
                 opens,
@@ -224,7 +277,7 @@ fn closed(records: &[(u64, Class)]) -> Closed {
                 }
             }
             Class::UnkeyedCall => unkeyed = true,
-            Class::Prompt | Class::Unrecognized => {}
+            Class::Context | Class::Prompt | Class::Unrecognized | Class::Unjudgeable => {}
         }
         idle = false;
     }
