@@ -345,6 +345,11 @@ class DeployRequests(CellFixture):
         self.assertEqual(done.returncode, 0)
         self.assertIn("E-65=FAIL", done.stdout)
         self.assertIn("deploy-s1", done.stdout)
+        self.save(True)
+        profile = cell_profile("agy-headless")
+        del profile["features"]["env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"]
+        (self.root / "profile").write_text(json.dumps(profile))
+        self.assertIn('"reason": "missing feature flags"', self.hook(self.config).stdout)
         self.assertEqual(launchctl_log.read_text().splitlines(), calls)
 
 

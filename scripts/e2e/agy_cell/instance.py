@@ -75,8 +75,8 @@ def enqueue(config_path, request_id, head):
         if not config["enabled"]:
             return {"status": "DISABLED"}
         validate_target(config, runner.resolve_config(config_path, config))
-    except (OSError, ValueError, TypeError, channel_lock.LeaseError):
-        return {"status": "REJECTED", "reason": "agy cell config, profile or rotation unavailable or invalid"}
+    except (OSError, ValueError, TypeError, channel_lock.LeaseError) as exc:
+        return {"status": "REJECTED", "reason": str(exc)}
     return companion.submit(str(config["state_dir"]), request_id, head)
 
 
