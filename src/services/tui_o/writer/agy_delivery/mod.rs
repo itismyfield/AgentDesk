@@ -439,7 +439,6 @@ impl<'a> Replay<'a> {
                             let recorded = plan.stamp().recorded;
                             let outcome = plan.outcome();
                             let body = plan.done_body();
-                            // Every recovery layer above embeds this future; keep it off their stacks.
                             Box::pin(projection.confirm_delivery(
                                 lease,
                                 (*execution, inputs, transcript.as_ref()),
