@@ -480,7 +480,6 @@ pub async fn start_agent_turn(
         node: state.cluster_instance_id.clone().unwrap_or_default(),
         agent: id.clone(),
         provider: provider_override.map(str::to_owned),
-        channel: channel_override.map(str::to_owned),
         channel_id: channel_id_num,
         actor: format!("api:{caller}"),
         prompt: prompt.to_owned(),
@@ -488,6 +487,7 @@ pub async fn start_agent_turn(
         metadata: metadata.clone(),
         cleared: false,
         attempts: 0,
+        round: uuid::Uuid::new_v4(),
     });
     let start = match target
         .prepare_http_start(registry, body.source, metadata)
@@ -512,10 +512,7 @@ pub async fn start_agent_turn(
         (StatusCode::OK, Json(response))
     };
     let _origin_guard = if let Some(origin) = origin {
-        use crate::server::single_flight::KeyedLocks;
-        static STARTS: std::sync::LazyLock<KeyedLocks> =
-            std::sync::LazyLock::new(KeyedLocks::default);
-        let guard = STARTS
+        let guard = rotation::STARTS
             .lock_for(&format!("{channel_id_num}:{origin}"))
             .lock_owned()
             .await;

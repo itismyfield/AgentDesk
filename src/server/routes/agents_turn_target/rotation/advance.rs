@@ -7,7 +7,7 @@ use sqlx::PgPool;
 use tokio::time::Instant;
 
 use super::super::prepare_start;
-use super::{DEFERRED, PREFIX, Rotation, patch};
+use super::{DEFERRED, PREFIX, Rotation, STARTS, patch};
 use crate::domain::human_input::ExternalHold;
 use crate::services::discord::health::HealthRegistry;
 
@@ -30,10 +30,11 @@ impl Rotation {
     ) -> Result<Step, String> {
         let key = self.key();
         let failed = |error: String, attempts: u8| Step::Failed { error, attempts };
+        let channel = self.channel_id.to_string();
         let target = (
             self.agent.as_str(),
             self.provider.as_deref(),
-            self.channel.as_deref(),
+            Some(channel.as_str()),
         );
         let input = (self.source.clone(), self.metadata.clone());
         let start = match prepare_start(pool, registry, target, input).await {
@@ -49,9 +50,6 @@ impl Rotation {
         if start.previous(pool, &self.origin()).await?.is_some() {
             return Ok(Step::Done);
         }
-        if start.has_waiting_input().await {
-            return Ok(Step::Waits);
-        }
         match start.hold().await {
             None => {}
             Some(ExternalHold::Unknown) => {
@@ -61,6 +59,8 @@ impl Rotation {
                 if since.elapsed() < UNKNOWN_WAIT {
                     return Ok(Step::Waits);
                 }
+                let error = "channel activity stayed unknown".into();
+                return Ok(failed(error, MAX_ATTEMPTS));
             }
             Some(ExternalHold::Busy) => {
                 unknown_since.remove(&key);
@@ -87,14 +87,24 @@ pub(in crate::server) async fn advance_all(
     node: &str,
     unknown_since: &mut HashMap<String, Instant>,
 ) -> Result<bool, String> {
-    let rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT key, value FROM kv_meta WHERE starts_with(key, $1) ORDER BY key")
+    let keys: Vec<String> =
+        sqlx::query_scalar("SELECT key FROM kv_meta WHERE starts_with(key, $1) ORDER BY key")
             .bind(PREFIX)
             .fetch_all(pool)
             .await
             .map_err(|error| error.to_string())?;
     let mut waiting = false;
-    for (key, value) in rows {
+    for key in keys {
+        let _start = STARTS.lock_for(&key[PREFIX.len()..]).lock_owned().await;
+        let Some(value) =
+            sqlx::query_scalar::<_, String>("SELECT value FROM kv_meta WHERE key = $1")
+                .bind(&key)
+                .fetch_optional(pool)
+                .await
+                .map_err(|error| error.to_string())?
+        else {
+            continue;
+        };
         let mut rotation: Rotation = match serde_json::from_str(&value) {
             Ok(rotation) => rotation,
             Err(error) => {

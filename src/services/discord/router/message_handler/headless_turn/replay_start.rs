@@ -437,6 +437,12 @@ impl HeadlessTurnReservation {
         {
             return Some(ExternalHold::Busy);
         }
+        #[cfg(unix)]
+        if shared.provider == ProviderKind::Antigravity
+            && !crate::services::discord::session_idle_cleanup::agy_delivery_idle(shared, channel)
+        {
+            return Some(ExternalHold::Busy);
+        }
         turn_deliver::external_turn_hold(shared, &shared.provider, channel).await
     }
 }

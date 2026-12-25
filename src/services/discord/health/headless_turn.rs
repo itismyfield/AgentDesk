@@ -215,14 +215,13 @@ impl HttpStart {
 
     pub(crate) async fn hold(&self) -> Option<crate::domain::human_input::ExternalHold> {
         let channel = self.reservation.channel_id;
+        let snapshot = self.shared.mailbox(channel).try_snapshot().await;
+        if snapshot.map_or(true, |s| {
+            s.holds_input() || s.pending_user_dispatch.is_some()
+        }) {
+            return Some(crate::domain::human_input::ExternalHold::Busy);
+        }
         self.reservation.inner.hold(&self.shared, channel).await
-    }
-
-    pub(crate) async fn has_waiting_input(&self) -> bool {
-        let mailbox = self.shared.mailbox(self.reservation.channel_id);
-        mailbox.try_snapshot().await.map_or(true, |snapshot| {
-            snapshot.queue_depth() > 0 || snapshot.pending_user_dispatch.is_some()
-        })
     }
 
     pub(crate) async fn previous(

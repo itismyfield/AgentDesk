@@ -1,9 +1,12 @@
+use std::sync::LazyLock;
+
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
 use tokio::sync::Notify;
 
 use crate::domain::bot_role::UtilityBotRole;
+use crate::server::single_flight::KeyedLocks;
 use crate::services::agents::input_result::metadata_origin_id;
 use crate::services::message_outbox::{
     LIFECYCLE_NOTIFIER_SOURCE, OutboxMessage, enqueue_outbox_pg_with_exact_origin,
@@ -13,13 +16,14 @@ pub(in crate::server) mod advance;
 
 const PREFIX: &str = "session-rotation:";
 static DEFERRED: Notify = Notify::const_new();
+pub(in crate::server::routes) static STARTS: LazyLock<KeyedLocks> =
+    LazyLock::new(KeyedLocks::default);
 
 #[derive(Deserialize, Serialize)]
 pub(in crate::server::routes) struct Rotation {
     pub(in crate::server::routes) node: String,
     pub(in crate::server::routes) agent: String,
     pub(in crate::server::routes) provider: Option<String>,
-    pub(in crate::server::routes) channel: Option<String>,
     pub(in crate::server::routes) channel_id: u64,
     pub(in crate::server::routes) actor: String,
     pub(in crate::server::routes) prompt: String,
@@ -27,6 +31,7 @@ pub(in crate::server::routes) struct Rotation {
     pub(in crate::server::routes) metadata: Option<serde_json::Value>,
     pub(in crate::server::routes) cleared: bool,
     pub(in crate::server::routes) attempts: u8,
+    pub(in crate::server::routes) round: uuid::Uuid,
 }
 
 pub(in crate::server::routes) fn new_origin() -> String {
@@ -59,11 +64,12 @@ impl Rotation {
         sqlx::query(
             "INSERT INTO kv_meta (key, value) VALUES ($1, $2)
              ON CONFLICT (key) DO UPDATE SET value =
-                (kv_meta.value::jsonb || jsonb_build_object('attempts', 0, 'node', $3::text))::text",
+                (kv_meta.value::jsonb || jsonb_build_object('attempts', 0, 'node', $3::text, 'round', $4::text))::text",
         )
         .bind(&key)
         .bind(json!(self).to_string())
         .bind(&self.node)
+        .bind(self.round.to_string())
         .execute(pool)
         .await
         .map_err(|error| error.to_string())?;
@@ -88,7 +94,7 @@ impl Rotation {
             reason_code: Some("session_rotation.kept"),
             session_key: Some(&origin),
         };
-        let dedupe = format!("{}:{}", self.key(), uuid::Uuid::new_v4());
+        let dedupe = format!("{}:{}", self.key(), self.round);
         enqueue_outbox_pg_with_exact_origin(pool, message, &dedupe, None, None, None, None)
             .await
             .map(drop)
