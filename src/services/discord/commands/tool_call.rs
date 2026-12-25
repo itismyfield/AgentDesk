@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use poise::CreateReply;
 
 use super::super::{Context, Error, check_auth};
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::provider::ProviderKind;
 use crate::services::tui_o::store::tool_card_switch::{self, Published, ToolCardSwitch as Display};
 
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]

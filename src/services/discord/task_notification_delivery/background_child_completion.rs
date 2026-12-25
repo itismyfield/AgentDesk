@@ -11,8 +11,8 @@ use super::super::session_notice::injected_prompt_policy;
 use crate::db::session_observability::{
     close_background_child_for_tool_use_pg, has_open_background_children_pg,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::provider::ProviderKind;
 
 static COMPLETION_CURSORS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, CompletionCursor>>,

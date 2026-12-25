@@ -1,8 +1,8 @@
 use crate::domain::fix_safety::FixSafety;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::health;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::health_diagnostics::ChannelSessionState;
-use crate::services::provider::ProviderKind;
 use axum::{
     Json,
     http::StatusCode,

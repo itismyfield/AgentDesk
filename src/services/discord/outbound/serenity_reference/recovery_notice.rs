@@ -1,11 +1,11 @@
 use super::send_referenced_lifecycle_notice;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::shared_state::health_ports::ChannelRuntimeLookup;
 use crate::services::message_outbox::forward_exhausted;
 #[cfg(unix)]
 use crate::services::message_outbox::{
     OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
 };
-use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 const SOURCE: &str = "lifecycle_notifier";

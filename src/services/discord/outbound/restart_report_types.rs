@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 #[derive(Debug, Clone)]
 pub struct RestartReportContext {

@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::admin_host_guard::ManagedReset;
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::host_decision::{HostDecision, host_decision};
 #[cfg(unix)]
 use crate::services::session_host::terminal_switch::Switch;

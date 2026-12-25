@@ -13,9 +13,9 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::herdr_terminate::root_replaced::{self, Recovery};
 use crate::services::discord::session_transition::SessionTransitionLease;
-use crate::services::provider::ProviderKind;
 
 pub(super) async fn clear(
     shared: &Arc<SharedData>,

@@ -4,7 +4,7 @@ use crate::db::dispatched_session_canonical_identity::SessionIdentityConflictKin
 use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
 use crate::db::dispatched_sessions::hosted_execution::derive;
 pub(super) use crate::db::dispatched_sessions::hosted_execution::derive::merge_lookups;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 pub async fn derive_hosted_lookup(
     pool: &PgPool,

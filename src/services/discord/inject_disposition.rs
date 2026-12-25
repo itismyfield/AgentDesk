@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::recovery_known_ids::RecoveryKnownIdArm;
 use super::runtime_store;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 pub(crate) const MEMORY_CAP: usize = 512;
 pub const MEMORY_TTL: Duration = Duration::from_secs(15 * 60);

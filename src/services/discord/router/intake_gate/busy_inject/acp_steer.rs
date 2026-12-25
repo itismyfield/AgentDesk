@@ -1,6 +1,6 @@
 use super::{BusyOffer, Data, LiveText, body, offerable, readiness};
+use crate::domain::provider::ProviderKind;
 use crate::services::agy_acp::{recorded_steering, steering::owns_message};
-use crate::services::provider::ProviderKind;
 
 pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<BusyOffer> {
     use recorded_steering::SteeringOffer::{Held, Joined, Queue};

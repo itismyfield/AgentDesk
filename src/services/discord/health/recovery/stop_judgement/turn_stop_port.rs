@@ -5,13 +5,13 @@ use futures::future::BoxFuture;
 use poise::serenity_prelude::ChannelId;
 
 use super::ProviderChannelStop;
+use crate::domain::provider::ProviderKind;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::discord::health::health_port::{
     PendingQueueView, RuntimeTurnStopResult, TurnStopJudgement, TurnStopPort,
 };
 use crate::services::discord::health::{self, HealthRegistry, PendingQueueSnapshot};
 use crate::services::discord::{SharedData, host_teardown_gate};
-use crate::services::provider::ProviderKind;
 
 impl TurnStopJudgement for ProviderChannelStop {
     fn host_refused(&self) -> bool {

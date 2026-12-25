@@ -20,10 +20,10 @@ use crate::db::dispatched_sessions::hosted_execution::{
     ExternalAdoption, HERDR_HOST, HOSTED_EXECUTION_SCHEMA, HostedExecution, HostedLocation,
     HostedObservation, HostedOwnership, HostedRecord, HostedState, SourceRef,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_router_hook::owner_record::plan::retire_external;
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::adopted::AdoptedStanding;
 use crate::services::session_host::herdr::external_probe::{
     ExternalSession, ExternalTarget, ProbeRefusal,

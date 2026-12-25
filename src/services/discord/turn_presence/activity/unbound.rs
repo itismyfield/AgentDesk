@@ -4,10 +4,10 @@ use crate::config::{Config, session_hosts::ChannelEndpoint};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedObservation, HostedOwner, HostedRecord, HostedState,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::channel_roles::RegisteredChannelBinding;
 use crate::services::discord::adk_session;
-use crate::services::provider::ProviderKind;
 use crate::services::provider_hosting::channel_effective_tui_request;
 use crate::services::session_host::{
     HostKindMarker, HostWitness, SessionTargetEvidence, session_record_witness,

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use poise::serenity_prelude as serenity;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 use super::grant_fence::{GrantFence, GrantGate, ShutdownChange};
 use super::{ModelPickerPendingState, SharedData};
