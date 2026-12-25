@@ -33,6 +33,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         ttl_retired_channels,
         open_barriers,
         phase1_read_through,
+        fully_read_channels,
     } = state;
     let channel_id = candidate.channel_id;
     let Some(mut channel_scan) = try_channel_scan(
@@ -133,8 +134,11 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         return Phase1ChannelOutcome::default();
     };
     if messages.is_empty() {
+        if retry_state.is_none() {
+            fully_read_channels.insert(channel_id);
+        }
         return Phase1ChannelOutcome {
-            recent: Some(messages),
+            recent: matches!(fetch_mode, CatchUpFetchMode::Recent).then_some(messages),
             ..Phase1ChannelOutcome::default()
         };
     }
@@ -475,9 +479,6 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
         return ControlFlow::Break(());
     }
 
-    if messages.is_empty() && !matches!(fetch_mode, CatchUpFetchMode::Recent) {
-        return ControlFlow::Break(());
-    }
     messages.sort_by_key(|msg| msg.id.get());
     ControlFlow::Continue(messages)
 }
