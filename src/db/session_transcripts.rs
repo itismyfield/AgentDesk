@@ -4,7 +4,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::db::normalized_opt;
 use crate::db::session_agent_resolution::resolve_agent_id_for_session_pg;
-use crate::db::turns::{TurnTokenUsage, u64_to_i64};
+use crate::domain::token_usage::TurnTokenUsage;
 
 pub const TRANSCRIPT_RETENTION_DAYS: i32 = 90;
 
@@ -286,6 +286,7 @@ async fn record_ticketless_usage(
     closed_at: chrono::DateTime<chrono::Utc>,
     usage: TurnTokenUsage,
 ) -> Result<()> {
+    let count = |tokens: u64| i64::try_from(tokens).unwrap_or(i64::MAX);
     sqlx::query(
         "INSERT INTO turns (
             turn_id, session_key, channel_id, agent_id, provider, started_at, finished_at,
@@ -308,10 +309,10 @@ async fn record_ticketless_usage(
     .bind(&entry.provider)
     .bind(closed_at)
     .bind(entry.duration_ms)
-    .bind(u64_to_i64(usage.input_tokens))
-    .bind(u64_to_i64(usage.cache_create_tokens))
-    .bind(u64_to_i64(usage.cache_read_tokens))
-    .bind(u64_to_i64(usage.output_tokens))
+    .bind(count(usage.input_tokens))
+    .bind(count(usage.cache_create_tokens))
+    .bind(count(usage.cache_read_tokens))
+    .bind(count(usage.output_tokens))
     .execute(&mut **tx)
     .await?;
     Ok(())

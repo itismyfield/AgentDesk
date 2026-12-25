@@ -451,6 +451,6 @@ fn delivery_origin(turn_id: &str) -> String {
     format!("dlg:{turn_id}#delivered")
 }
 
-pub(super) fn u64_to_i64(value: u64) -> i64 {
+fn u64_to_i64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
