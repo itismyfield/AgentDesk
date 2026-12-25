@@ -45,7 +45,7 @@ impl Rotation {
     pub(in crate::server::routes) async fn defer(
         &self,
         pool: &PgPool,
-        busy: bool,
+        held: bool,
     ) -> Result<bool, String> {
         let key = self.key();
         let kept: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM kv_meta WHERE key = $1)")
@@ -53,7 +53,7 @@ impl Rotation {
             .fetch_one(pool)
             .await
             .map_err(|error| error.to_string())?;
-        if !kept && !busy {
+        if !kept && !held {
             return Ok(false);
         }
         sqlx::query(
