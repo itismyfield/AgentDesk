@@ -24,8 +24,8 @@
     {
       "name": "foreign-claim",
       "file": "src/services/discord/turn_finalizer/episode.rs",
-      "target": "services::discord::turn_finalizer::episode::tests::episode_claim_types_and_logs_identity_mismatch",
-      "judge": "src/services/discord/turn_finalizer/episode.rs"
+      "target": "services::discord::herdr_terminate::tests::idle_cleanup_requires_the_same_expired_rowless_turn",
+      "judge": "src/services/discord/herdr_terminate_tests.rs"
     }
   ],
   "authority_surface_comment": "Relay authority paths, each with the guards that protect it: a fixed mutation row, a named target lane run on every PR, a production entry test, or a known gap citing its issue. check_relay_authority_contract.py --check-manifest requires every path to exist, every guard to resolve (row file, active lane, a lib test the linux build compiles, #issue), and every mutation row and active lane to be declared. Authority cannot be decided from a path pattern, so new authority files are added here by review.",
@@ -83,6 +83,27 @@
       "guards": [
         "entry_test:services::discord::catch_up::classification_order_tests::queue_membership_alone_does_not_advance_the_phase2_checkpoint",
         "entry_test:services::discord::catch_up::classification_order_tests::injected_catch_up_tests::both_phases_refresh_custody_without_replaying_an_answered_command"
+      ]
+    },
+    {
+      "path": "src/services/discord/herdr_terminate.rs",
+      "decides": "whether a captured hosted turn can enter rowless settlement and whether its release is confirmed",
+      "guards": [
+        "named_target:relay-e2e-local-model-queue-wake"
+      ]
+    },
+    {
+      "path": "src/services/discord/turn_finalizer.rs",
+      "decides": "the direct rowless settlement boundary for the captured turn",
+      "guards": [
+        "named_target:relay-e2e-local-model-queue-wake"
+      ]
+    },
+    {
+      "path": "src/services/discord/turn_finalizer/finalize.rs",
+      "decides": "whether a claimed rowless release performs the once-only bookkeeping and publishes queue eligibility",
+      "guards": [
+        "named_target:relay-e2e-local-model-queue-wake"
       ]
     },
     {

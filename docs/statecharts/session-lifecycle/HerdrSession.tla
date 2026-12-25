@@ -744,4 +744,61 @@ PlacedNoticeProgress ==
     (handoff.case \in {"unreadable", "replaced", "disabled"}) ~> (handoff.notices = 1)
 PlacedProviderSafe == handoff.liveCloses = 0
 PlacedOriginalOnce == handoff.deliveries <= 1 /\ handoff.successors <= 1 /\ handoff.notices <= 1
+
+RetireInit ==
+    /\ SessionInit
+    /\ \E c \in HandoffCases :
+         handoff = [case |-> c, phase |-> "retired",
+                    active |-> CASE c = "foreign" -> "successor"
+                                    [] c = "clear" -> "none" [] OTHER -> "captured",
+                    removed |-> 0, notifications |-> 0, detached |-> FALSE,
+                    successorLost |-> FALSE, duplicate |-> FALSE]
+
+RetireCanClaim ==
+    /\ handoff.phase = "retired"
+    /\ handoff.case \notin {"native", "unreadable"}
+    /\ handoff.active # "none"
+    /\ (handoff.active = "captured" \/ HandoffPolicy = "no-token")
+
+RetireClaim ==
+    /\ RetireCanClaim
+    /\ handoff' = [handoff EXCEPT !.phase = "released", !.active = "none",
+                   !.removed = @ + 1, !.successorLost = handoff.active = "successor"]
+
+RetireRefuse ==
+    /\ handoff.phase = "retired"
+    /\ ~RetireCanClaim
+    /\ handoff' = [handoff EXCEPT !.phase =
+         IF handoff.case \in {"native", "unreadable"} THEN "indeterminate" ELSE "done"]
+
+RetireDisconnect ==
+    /\ handoff.phase = "released" /\ ~handoff.detached
+    /\ handoff' = [handoff EXCEPT !.detached = TRUE]
+
+RetireNotify ==
+    /\ handoff.phase = "released"
+    /\ (~handoff.detached \/ HandoffPolicy # "caller-bound")
+    /\ handoff' = [handoff EXCEPT !.phase = "done", !.notifications = @ + 1]
+
+RetireSuccessor ==
+    /\ handoff.removed = 1 /\ handoff.active = "none" /\ ~handoff.successorLost
+    /\ handoff' = [handoff EXCEPT !.active = "successor"]
+
+RetireDuplicate ==
+    /\ handoff.phase = "done" /\ handoff.active = "successor" /\ ~handoff.duplicate
+    /\ handoff' = [handoff EXCEPT !.duplicate = TRUE, !.phase = "retired"]
+
+RetireNext ==
+    /\ \/ RetireClaim \/ RetireRefuse \/ RetireDisconnect \/ RetireNotify
+       \/ RetireSuccessor \/ RetireDuplicate \/ UNCHANGED handoff
+    /\ UNCHANGED sessionVars
+
+RetireSpec == RetireInit /\ [][RetireNext]_vars
+              /\ WF_handoff(RetireClaim) /\ WF_handoff(RetireRefuse) /\ WF_handoff(RetireNotify)
+
+RetireExactToken == ~handoff.successorLost
+RetireNativeKept == handoff.case = "native" => handoff.active = "captured" /\ handoff.removed = 0
+RetireOnce == handoff.notifications <= handoff.removed /\ handoff.removed <= 1
+RetireDuplicateKeepsSuccessor == handoff.duplicate => handoff.active = "successor"
+RetireReleaseNotified == (handoff.phase = "released") ~> (handoff.notifications = 1)
 ====
