@@ -282,19 +282,6 @@ pub(in crate::services::discord) use provider_settings::{
     session_endpoint, update_channel_fast_mode, update_channel_model_override,
 };
 
-pub(in crate::services::discord) fn would_channel_model_override_change(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-    next_override: Option<&str>,
-) -> bool {
-    let current_override = shared
-        .overrides
-        .model_overrides
-        .get(&channel_id)
-        .map(|value| value.clone());
-    !same_model_override(current_override.as_deref(), next_override)
-}
-
 pub(in crate::services::discord) async fn resolve_model_for_turn(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,

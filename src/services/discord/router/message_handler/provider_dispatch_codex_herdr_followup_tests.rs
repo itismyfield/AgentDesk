@@ -344,6 +344,7 @@ fn select_model(fx: &Fixture, shared: &Arc<SharedData>, model: &str) {
                 Some(model.into()),
             ))
             .unwrap()
+            .is_some()
     );
     assert!(!shared.overrides.session_reset_pending.contains(&channel));
 }
@@ -817,13 +818,15 @@ fn recall_after(command: &str, event: Option<OnClose>) -> Result<bool, String> {
             crate::config::session_hosts::force_for_test(Some(&local), &[(CHANNEL, &local)]);
         let provider = ProviderKind::Codex;
         let changed = if command == "model" {
-            fx.rt.block_on(commands::update_channel_model_override(
-                &shared,
-                "test-token",
-                channel,
-                &provider,
-                Some("gpt-6-sol".into()),
-            ))
+            fx.rt
+                .block_on(commands::update_channel_model_override(
+                    &shared,
+                    "test-token",
+                    channel,
+                    &provider,
+                    Some("gpt-6-sol".into()),
+                ))
+                .map(|change| change.is_some())
         } else {
             fx.rt
                 .block_on(commands::fast_save_notice(
