@@ -1,16 +1,14 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use futures::{FutureExt, future::BoxFuture};
+use futures::FutureExt;
+#[cfg(test)]
+use futures::future::BoxFuture;
 use poise::serenity_prelude::ChannelId;
-use sqlx::PgPool;
 
 use super::super::super::SharedData;
-use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityKind,
-};
 use crate::db::dispatched_sessions::hosted_execution::{
-    self, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
+    self, HostedState,
     resume_plan::{self, OperatorSource, OperatorTarget},
 };
 use crate::services::codex::herdr_turn::restart_intent::moved_conversation;
@@ -19,8 +17,10 @@ use crate::services::discord::health::health_port::{
     HostedResumeError, HostedResumeRequest, HostedResumeResult,
 };
 use crate::services::discord::herdr_terminate::http_force::{self, Released};
+pub(in crate::services::discord::commands) use crate::services::discord::herdr_terminate::restart_recovery::{Selected, Target, select};
+use crate::services::discord::herdr_terminate::restart_recovery::{Applied, REFUSED, apply_restart, end_exact, terminate_restart};
 use crate::services::discord::herdr_terminate::{
-    self, OperatorTerminate, RetiredExclusion, TerminationResult,
+    self, OperatorTerminate, TerminationResult,
 };
 use crate::services::discord::queue_io::input_owner::restart_gate::{self, Gate};
 use crate::services::discord::queue_io::input_owner::restart_seed::{
@@ -39,7 +39,6 @@ const UNMOVED: &str =
     "터미널 엔진을 바꾸지 않았습니다. 이어 갈 대화를 확인하지 못해 현재 세션을 그대로 둡니다.";
 const UNSAVED: &str =
     "터미널 엔진을 바꾸지 않았습니다. 전환 기록을 저장하지 못해 현재 세션을 그대로 둡니다.";
-const REFUSED: &str = "세션을 재시작하지 않았습니다. 현재 세션을 안전하게 확인할 수 없습니다.";
 
 pub(in crate::services::discord::commands) async fn run<Warn, WarnFut, Say, SayFut>(
     shared: Arc<SharedData>,
@@ -79,6 +78,7 @@ where
     let mailbox = shared.mailbox(channel);
     let settled = match Seed::prior(&mailbox, &operation).await {
         Ok(SeedStatus::Absent) | Err(_) => match select(&shared, &provider, channel).await {
+            Selected::External => Err(EXTERNAL_OWNED_NOTICE.into()),
             Selected::Refused(response) => Err(response),
             Selected::Unread => Err(REFUSED.into()),
             Selected::Vacant => Ok(None),
@@ -179,104 +179,6 @@ struct Request {
     by: (&'static str, String),
     target: Option<Box<Target>>,
     switch: Option<Switch>,
-}
-
-pub(in crate::services::discord::commands) enum Selected {
-    Unread,
-    Vacant,
-    Refused(String),
-    Target(Box<Target>),
-}
-
-pub(in crate::services::discord::commands) struct Target {
-    pub(in crate::services::discord::commands) pool: PgPool,
-    row: hosted_execution::HostedObservation,
-    pub(in crate::services::discord::commands) record: hosted_execution::HostedExecution,
-    pub(in crate::services::discord::commands) key: String,
-    pub(in crate::services::discord::commands) dispatch: Option<String>,
-}
-
-impl Target {
-    fn live(&self) -> bool {
-        self.record.state != HostedState::Retired
-    }
-}
-
-const UNPLACED: &str = "세션을 재시작하지 않았습니다. 새 세션의 생성 응답을 아직 확인하지 못했습니다.\n메시지를 보내면 기존 경로가 이 상태를 해결합니다.";
-
-pub(in crate::services::discord::commands) async fn select(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> Selected {
-    let Some(pool) = shared.pg_pool.as_ref().cloned() else {
-        return Selected::Refused(REFUSED.into());
-    };
-    let channel_key = channel.get().to_string();
-    let row = match hosted_execution::load_hosted_execution_pg(
-        &pool,
-        HostedLookupKey::Canonical {
-            provider: provider.as_str(),
-            identity: CanonicalSessionIdentity {
-                kind: SessionIdentityKind::DiscordChannel,
-                discord_token_hash: &shared.token_hash,
-                channel_id: &channel_key,
-            },
-        },
-    )
-    .await
-    {
-        HostedLookup::Found(row) => row,
-        HostedLookup::Missing => return Selected::Vacant,
-        HostedLookup::Unknown(_) => return Selected::Unread,
-        HostedLookup::Conflict(_) => return Selected::Refused(REFUSED.into()),
-    };
-    let record = match &row.record {
-        HostedRecord::Known(record) if record.external().is_some() => {
-            return Selected::Refused(EXTERNAL_OWNED_NOTICE.into());
-        }
-        HostedRecord::Known(record) => record,
-        HostedRecord::Legacy => return Selected::Vacant,
-        _ => return Selected::Refused(REFUSED.into()),
-    };
-    if record.owner.provider != provider.as_str()
-        || record.owner.discord_token_hash != shared.token_hash
-        || record.owner.channel_id != channel_key
-    {
-        return Selected::Refused(REFUSED.into());
-    }
-    if record.location.is_none() && record.state != HostedState::Retired {
-        return Selected::Refused(UNPLACED.into());
-    }
-    let local = crate::config::session_hosts::local_node();
-    let foreign = Some(record.owner.owner_node.as_str()) != local.as_deref()
-        || (record.location.as_ref())
-            .is_some_and(|at| at.execution_node != record.owner.owner_node);
-    if foreign {
-        return Selected::Refused(REFUSED.into());
-    }
-    let key =
-        match sqlx::query_scalar::<_, String>("SELECT session_key FROM sessions WHERE id = $1")
-            .bind(row.session_id())
-            .fetch_one(&pool)
-            .await
-        {
-            Ok(key) => key,
-            Err(_) => return Selected::Unread,
-        };
-    let dispatch =
-        match hosted_execution::http_force::active_dispatch_pg(&pool, row.session_id()).await {
-            Ok(dispatch) => dispatch,
-            Err(_) => return Selected::Unread,
-        };
-    let record = record.clone();
-    Selected::Target(Box::new(Target {
-        pool,
-        row,
-        record: *record,
-        key,
-        dispatch,
-    }))
 }
 
 async fn restart(request: Request) -> (String, Option<Seed>) {
@@ -435,73 +337,13 @@ async fn terminate(
     expected: http_force::Expected,
     epoch: Arc<Epoch>,
 ) -> Result<Applied, String> {
-    let id = target.row.session_id();
-    let pool = target.pool.clone();
-    let runtime = shared.clone();
-    let applied = end_exact(shared, target, expected, ("restart", None), move |held| {
-        async move { apply(&runtime, held, &pool, id, &epoch).await }.boxed()
-    })
-    .await
-    .map_err(failure)?;
+    let applied = terminate_restart(shared, target, expected, epoch, "restart")
+        .await
+        .map_err(failure)?;
     match applied {
         Applied::Failed => Err(Applied::Failed.response().into()),
         applied => Ok(applied),
     }
-}
-
-async fn end_exact<T, P>(
-    shared: &Arc<SharedData>,
-    target: Target,
-    expected: http_force::Expected,
-    (reason, mut transition): (&str, Option<tokio::sync::OwnedMutexGuard<()>>),
-    postlude: P,
-) -> Result<T, TerminationResult>
-where
-    T: Released,
-    P: for<'a> FnOnce(&'a RetiredExclusion) -> BoxFuture<'a, T> + Send + 'static,
-{
-    let Target {
-        pool,
-        row,
-        record,
-        key,
-        ..
-    } = target;
-    let registry = shared
-        .health_registry()
-        .ok_or_else(|| TerminationResult::Refused(REFUSED.into()))?;
-    let request = || OperatorTerminate {
-        session_key: key.clone(),
-        execution_nonce: record.execution_nonce.clone(),
-    };
-    let recovered = herdr_terminate::restart_recovery::recover_ended_with_transition(
-        request(),
-        expected.clone(),
-        shared.clone(),
-        &pool,
-        &mut transition,
-    )
-    .await?;
-    if let Some(held) = recovered {
-        tracing::info!(
-            sessions_row = row.session_id(),
-            reason,
-            "finished an execution that had already ended"
-        );
-        let applied = postlude(&held).await;
-        drop(held);
-        return Ok(applied.released().await);
-    }
-    let (result, applied) = http_force::terminate_for_http_with_transition(
-        registry.as_ref(),
-        pool,
-        (request(), expected),
-        reason,
-        transition.map(|guard| (shared.clone(), guard)),
-        postlude,
-    )
-    .await;
-    applied.ok_or(result)
 }
 
 struct Rebound(Result<HostedResumeResult, HostedResumeError>);
@@ -1073,8 +915,8 @@ pub(in crate::services::discord) async fn seed_permit(
     let target = match select(shared, &shared.provider, channel).await {
         Selected::Vacant => return Ok(()),
         Selected::Unread => return Err(Unsettled("현재 세션을 읽지 못했습니다".into())),
-        Selected::Refused(_) => return Err(Refused("현재 세션을 확인할 수 없습니다".into())),
         Selected::Target(target) => target,
+        _ => return Err(Refused("현재 세션을 확인할 수 없습니다".into())),
     };
     let retired = target.record.state == HostedState::Retired;
     let nonce = target.record.execution_nonce.as_str();
@@ -1120,7 +962,8 @@ pub(in crate::services::discord) async fn seed_permit(
         "restart greeting permit recovery"
     );
     match recovered {
-        Ok(Some(held)) => match apply(shared, &held, &pool, row.session_id(), &epoch).await {
+        Ok(Some(held)) => match apply_restart(shared, &held, &pool, row.session_id(), &epoch).await
+        {
             Applied::Pending => Err(Unsettled("답변 중 받은 글을 정리하고 있습니다".into())),
             Applied::Failed => Err(Refused("기존 세션 정리를 마치지 못했습니다".into())),
             _ => Ok(()),
@@ -1143,29 +986,6 @@ fn other_execution_admits(context: &serde_json::Value, nonce: &str, retired: boo
 #[path = "seed_successor_tests.rs"]
 mod seed_successor_tests;
 
-enum Applied {
-    Vacant,
-    Retired,
-    Ended,
-    Pending,
-    Cleared,
-    Failed,
-}
-impl Applied {
-    fn response(&self) -> &'static str {
-        match self {
-            Self::Vacant => "종료할 활성 세션이 없어 새 세션으로 시작합니다.",
-            Self::Retired => "기존 세션은 이미 종료되어 있습니다.",
-            Self::Ended => "기존 세션 종료를 확인했습니다.",
-            Self::Pending => "기존 세션을 종료했습니다. 답변 중 받은 글을 정리하고 있습니다.",
-            Self::Cleared => "겹친 비우기 요청으로 재시작을 중단했습니다.",
-            Self::Failed => {
-                "기존 세션 종료를 확인했습니다.\n세션 정리를 마치지 못했습니다. 인사말 turn은 시작하지 못했습니다."
-            }
-        }
-    }
-}
-impl Released for Applied {}
 #[cfg(test)]
 type DisconnectProbe = Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>;
 #[cfg(test)]
@@ -1185,47 +1005,6 @@ pub(in crate::services::discord) fn probe_restart_seed_admitted_for_tests(probe:
 #[cfg(test)]
 pub(in crate::services::discord) fn probe_restart_seed_for_tests(probe: DisconnectProbe) {
     PROBES.with(|slot| slot.borrow_mut().before_seed = Some(probe));
-}
-async fn apply(
-    shared: &Arc<SharedData>,
-    held: &RetiredExclusion,
-    pool: &PgPool,
-    id: i64,
-    epoch: &Epoch,
-) -> Applied {
-    if !epoch.unchanged() {
-        return clear_selector(held, pool, id).await;
-    }
-    let settled = match held.execution() {
-        Some(record) => restart_ended(shared, held.channel(), &record.execution_nonce).await,
-        None => Ok(()),
-    };
-    let disconnected = held.disconnect_session_keeping_provider(pool).await;
-    let disconnected = disconnected
-        .inspect_err(|error| tracing::warn!(%error, "restart disconnect failed"))
-        .is_ok();
-    if disconnected && !epoch.unchanged() {
-        return clear_selector(held, pool, id).await;
-    }
-    match settled {
-        Err(error) => {
-            tracing::warn!(%error, "restart input settlement pending");
-            Applied::Pending
-        }
-        Ok(()) if disconnected => Applied::Ended,
-        Ok(()) => Applied::Failed,
-    }
-}
-async fn clear_selector(held: &RetiredExclusion, pool: &PgPool, id: i64) -> Applied {
-    let Some(record) = held.execution() else {
-        return Applied::Failed;
-    };
-    let mut retired = record.clone();
-    retired.state = HostedState::Retired;
-    match hosted_execution::http_force::clear_retired_selector_pg(pool, id, &retired).await {
-        Ok(true) => Applied::Cleared,
-        Ok(false) | Err(_) => Applied::Failed,
-    }
 }
 
 fn refused(switching: bool, response: String) -> String {

@@ -947,22 +947,28 @@ HeldRuns == {"old", "current"}
 HeldInit ==
     /\ BaseInit
     /\ \E phases \in [HeldRuns -> HeldPhases],
-          evidence \in IF After THEN {"Absent", "Silent", "Output", "Answered", "Unreadable"} ELSE {"Absent"} :
-         caseState = [initial |-> phases, phase |-> phases, held |-> HeldRuns,
+          evidence \in IF After THEN {"Absent", "Silent", "Output", "Answered", "Unreadable"} ELSE {"Absent"},
+          kind \in IF After THEN {"BusyWithFollower", "BusyWithoutFollower", "Idle"} ELSE {"BusyWithFollower"} :
+         caseState = [initial |-> phases, phase |-> phases,
+                      held |-> IF kind = "BusyWithFollower" THEN HeldRuns ELSE {},
                       terminal |-> {}, selector |-> "old", entry |-> "Idle",
-                      evidence |-> evidence, queued |-> 0, posted |-> {}, cleared |-> FALSE]
+                      evidence |-> evidence, queued |-> 0, posted |-> {}, cleared |-> FALSE,
+                      paused |-> FALSE, started |-> FALSE, kind |-> kind]
 
 HeldEnter ==
     /\ caseState.entry = "Idle"
-    /\ \E via \in IF After THEN {"End", "Boot", "Clear", "Restart"} ELSE {"End", "Boot", "Clear"} :
-         caseState' = [caseState EXCEPT !.selector = "current", !.entry = via]
+    /\ \E via \in IF caseState.kind # "BusyWithFollower" THEN {"GlobalStop"}
+                  ELSE IF After THEN {"End", "Boot", "Clear", "Restart", "GlobalStop"} ELSE {"End", "Boot", "Clear"} :
+         caseState' = [caseState EXCEPT !.selector = IF caseState.kind = "Idle" THEN "old" ELSE "current",
+                                       !.entry = via, !.paused = (via = "GlobalStop")]
 
-HeldRestart(c) == c.entry = "Restart" /\ c.initial["old"] \in {"Keyed", "Receipted"}
+HeldRestart(c) == c.kind = "BusyWithFollower" /\ c.entry \in {"Restart", "GlobalStop"} /\ c.initial["old"] \in {"Keyed", "Receipted"}
 HeldSilent(c) == c.evidence \in {"Absent", "Silent"}
 HeldTold(c) == ~HeldSilent(c) /\ c.evidence # "Answered"
 
 HeldRecover(run) ==
     LET c == caseState IN
+    /\ c.kind = "BusyWithFollower"
     /\ c.entry # "Idle"
     /\ run # c.selector
     /\ c.phase[run] \in HeldPhases \cup {"Returning"}
@@ -983,15 +989,29 @@ HeldRecover(run) ==
                                                !.held = @ \ {run}, !.terminal = @ \cup {run}]
 
 HeldRetire ==
+    /\ caseState.kind = "BusyWithFollower"
     /\ caseState.phase["old"] = "CleanupDone"
     /\ caseState' = [caseState EXCEPT !.phase["old"] = "Retired"]
 
 HeldClear ==
+    /\ caseState.kind = "BusyWithFollower"
     /\ caseState.entry # "Idle"
     /\ caseState.phase["old"] \in {"CleanupDone", "Retired"}
     /\ caseState' = [caseState EXCEPT !.cleared = TRUE]
 
-HeldStep == HeldEnter \/ (\E run \in HeldRuns : HeldRecover(run)) \/ HeldRetire \/ HeldClear
+HeldResume ==
+    /\ caseState.entry = "GlobalStop"
+    /\ caseState.paused
+    /\ caseState' = [caseState EXCEPT !.paused = FALSE]
+
+HeldStart ==
+    /\ caseState.entry = "GlobalStop"
+    /\ ~caseState.paused
+    /\ caseState.queued = 1
+    /\ ~caseState.started
+    /\ caseState' = [caseState EXCEPT !.started = TRUE]
+
+HeldStep == HeldEnter \/ (\E run \in HeldRuns : HeldRecover(run)) \/ HeldRetire \/ HeldClear \/ HeldResume \/ HeldStart
 
 HeldSpec ==
     /\ HeldInit
@@ -1000,23 +1020,35 @@ HeldSpec ==
     /\ WF_caseState(HeldRecover("old"))
     /\ WF_caseState(HeldRetire)
     /\ WF_caseState(HeldClear)
+    /\ WF_caseState(HeldStart)
 
 HeldProtectsCurrent ==
     LET c == caseState IN
-    /\ c.selector \in c.held
-    /\ c.phase[c.selector] = c.initial[c.selector]
+    c.kind = "BusyWithFollower" =>
+        /\ c.selector \in c.held
+        /\ c.phase[c.selector] = c.initial[c.selector]
 
 HeldNoReinjection ==
     LET c == caseState IN
-    /\ c.held \cup c.terminal = HeldRuns
+    /\ c.held \cup c.terminal = IF c.kind = "BusyWithFollower" THEN HeldRuns ELSE {}
     /\ c.queued = IF HeldRestart(c) /\ HeldSilent(c) /\ "old" \in c.terminal THEN 1 ELSE 0
 
 HeldNoNewNotice ==
     LET c == caseState IN
        c.posted = IF HeldRestart(c) /\ HeldTold(c) /\ "old" \in c.terminal THEN {"old"} ELSE {}
 
+HeldGlobalStopScope ==
+    caseState.entry = "GlobalStop" =>
+        caseState.selector = IF caseState.kind = "Idle" THEN "old" ELSE "current"
+
+HeldPauseStopsStart ==
+    caseState.started => caseState.entry = "GlobalStop" /\ ~caseState.paused /\ caseState.queued = 1
+
+GlobalResumedEventuallyStarts ==
+    (caseState.entry = "GlobalStop" /\ ~caseState.paused /\ caseState.queued = 1) ~> caseState.started
+
 EndedHeldEventuallyClears ==
-    caseState.selector = "current" ~>
+    (caseState.kind = "BusyWithFollower" /\ caseState.selector = "current") ~>
         (caseState.phase["old"] = "Retired" /\ "old" \notin caseState.held /\ caseState.cleared)
 
 
