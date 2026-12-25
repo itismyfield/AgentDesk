@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use sqlx::PgPool;
@@ -100,32 +99,6 @@ fn source_of(event: &BindingEvent, nonce: &str) -> Option<SourceId> {
 
 fn nonce_baseline(channel: u64, logical: &str, nonce: &str) -> Option<SourceId> {
     source_of(&pane_record(channel, logical)?, nonce)
-}
-
-pub(in crate::services::discord) fn independent_reconnects(rows: &[&HostedObservation]) -> bool {
-    let mut channels = BTreeSet::new();
-    let mut logicals = BTreeSet::new();
-    let mut sources = BTreeSet::new();
-    let mut executions = BTreeSet::new();
-    let mut panes = BTreeSet::new();
-    let mut distinct = |row: &&HostedObservation| {
-        let HostedRecord::Known(record) = &row.record else {
-            return None;
-        };
-        let owner = &record.owner;
-        let channel = owner.channel_id.parse::<u64>().ok()?;
-        let source = nonce_baseline(channel, &owner.logical_key, &record.execution_nonce)?;
-        let pane = record.location.as_ref()?;
-        Some(
-            record.state == HostedState::Bound
-                && channels.insert(channel)
-                && logicals.insert(owner.logical_key.trim().to_owned())
-                && executions.insert(record.execution_nonce.clone())
-                && panes.insert((pane.socket_addr.clone(), pane.pane_id.clone()))
-                && sources.insert(source.session_id.trim().to_owned()),
-        )
-    };
-    rows.iter().all(|row| distinct(row) == Some(true))
 }
 
 fn awaits_own_clear(channel: u64, logical: &str, nonce: &str) -> bool {

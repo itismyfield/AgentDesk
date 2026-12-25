@@ -4,9 +4,8 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError, atomic::Ordering};
 use sqlx::PgPool;
 use tokio::{runtime::Handle, sync::OwnedMutexGuard};
 
-use super::super::tui_prompt_relay::herdr_source::independent_reconnects;
 use super::herdr_attach::HerdrSourceAttach;
-use super::host_reconcile::{HostReconcile, reconcile_hosted};
+use super::host_reconcile::{HostReconcile, reconcile_hosted, reconnect_batches};
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
@@ -205,28 +204,6 @@ fn has_herdr_execution(channel: u64, provider: &ProviderKind) -> bool {
         .is_some()
 }
 
-pub(in crate::services::discord) fn reconnect_batches<T: Sync>(
-    rows: &[T],
-    independent: impl Fn(&[T]) -> bool,
-    run: impl Fn(&T) + Sync,
-) -> bool {
-    rows.chunks(8).fold(true, |ok, batch| {
-        std::thread::scope(|scope| {
-            let jobs = batch.iter().map(|row| {
-                let run = &run;
-                scope.spawn(move || run(row))
-            });
-            let joined =
-                |ok, task: std::thread::ScopedJoinHandle<'_, ()>| task.join().is_ok() && ok;
-            if independent(batch) {
-                jobs.collect::<Vec<_>>().into_iter().fold(true, joined)
-            } else {
-                jobs.fold(true, joined)
-            }
-        }) && ok
-    })
-}
-
 fn reconnect_pass(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
@@ -304,9 +281,7 @@ fn reconnect_pass(
     let before = with_pass(store, |pass| pass.results.clone());
     let collected = Mutex::new((BTreeMap::new(), BTreeMap::new(), BTreeMap::new()));
     let collect = || collected.lock().unwrap_or_else(PoisonError::into_inner);
-    let remember = |id, result| {
-        collect().0.insert(id, result);
-    };
+    let remember = |id, result| drop(collect().0.insert(id, result));
     let runtimes = shared
         .health_registry()
         .map(|registry| runtime.block_on(registry.all_shared_for_provider(provider)))
@@ -426,18 +401,14 @@ fn reconnect_pass(
         }
         remember(row.session_id(), result);
     };
-    let selected: Vec<_> = rows
-        .iter()
-        .filter(|row| codex_row(&row.record) == codex)
-        .collect();
+    let mut selected: Vec<_> = rows.iter().collect();
+    selected.retain(|row| codex_row(&row.record) == codex);
     if !force {
         selected.iter().for_each(&run);
-    } else if !reconnect_batches(&selected, independent_reconnects, &run) {
+    } else if !reconnect_batches(&selected, &run) {
         panic!("herdr reconnect row panicked");
     }
-    let (after, admitted, completed) = collected
-        .into_inner()
-        .unwrap_or_else(PoisonError::into_inner);
+    let (after, admitted, completed) = std::mem::take(&mut *collect());
     quiet.admitted = admitted.into_values().collect();
     let settled = settled && after.len() == quiet.admitted.len();
     with_pass(store, |pass| {
