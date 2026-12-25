@@ -72,10 +72,10 @@ The separate `GateInit`/`GateNext` configuration uses the same module without al
 | GateHold | `src/server/routes/projects/items.rs:151` calls `control::hold` (`src/db/projects/control.rs:362-445`); shared `src/db/projects/waiting.rs:34-113` validates scope, proof and impossibility. |
 | GateProof / GateImpossible | `src/db/projects/waiting.rs:34-95`; `runs::plan` and `runs::claim` enter `release_hold` within their project/item transaction (`src/db/projects/runs.rs:507-547,584-601,633-647`). |
 | GateAvailable | `src/db/projects/runs.rs:221-228,517-535`: dependencies, startability, workspace and a usable question slot must be present; if not, the hold stays, without stopping other items. |
-| GateRelease | `src/db/projects/waiting.rs:134-158` clears reason, text and condition and records `item_waiting` in the caller's transaction. |
+| GateRelease | `src/db/projects/waiting.rs` clears reason, text and condition and records `item_waiting` in the caller's transaction. |
 | GateQuestion | `src/db/projects/runs.rs:517-547` uses `Case::ask_next` (`src/domain/pipeline/settle.rs:278-295`); `runs::plan` saves question and release in the same commit, while `runs::claim` saves before returning `stage_not_ready` (`src/db/projects/runs.rs:642-647`). |
 | GateAnswer | `src/domain/pipeline/settle.rs:155-194`, `src/db/projects/runs.rs:897-909`: existing decision choice settlement; the model's answer represents explicit go, not stop. |
-| GateManualClear | `src/db/projects/control.rs:442-459` existing authorized waiting route writes null; ordinary stage moves do not erase a pending condition. |
+| GateManualClear | `src/db/projects/control.rs` existing authorized waiting route writes null; ordinary stage moves do not erase a pending condition. |
 | GateReserve | `src/db/projects/runs.rs:234-281,549-580` and `src/domain/pipeline/plan.rs:272-328,476-504`: item-wide dead-condition question gate, existing file claim and candidate gates. Planner and coordinator reservation transactions share the repository lock. |
 | GateSettle | `src/domain/pipeline/settle.rs:21-84`, `src/db/projects/runs.rs:697-710`: existing settlement and save path; only non-settled maker work retains a conflicting claim. |
 
