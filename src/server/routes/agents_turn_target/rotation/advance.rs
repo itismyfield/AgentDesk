@@ -8,12 +8,12 @@ use tokio::time::Instant;
 
 use super::super::prepare_start;
 use super::{DEFERRED, PREFIX, Rotation, STARTS, patch};
+use crate::db::session_transcripts::SESSION_ROTATION_ATTEMPTS as MAX_ATTEMPTS;
 use crate::domain::human_input::ExternalHold;
 use crate::services::discord::health::HealthRegistry;
 
 const RECHECK: Duration = Duration::from_secs(2);
 const UNKNOWN_WAIT: Duration = Duration::from_secs(60);
-const MAX_ATTEMPTS: u8 = 3;
 
 enum Step {
     Done,
@@ -72,7 +72,9 @@ impl Rotation {
                 return Ok(failed(error, MAX_ATTEMPTS));
             }
             self.cleared = true;
-            patch(pool, &key, json!({"cleared": true})).await?;
+        }
+        if !patch(pool, &key, json!({"cleared": true})).await? {
+            return Ok(Step::Done);
         }
         Ok(match Box::pin(start.start(self.prompt.clone())).await {
             Ok(_) => Step::Done,
@@ -135,7 +137,9 @@ pub(in crate::server) async fn advance_all(
                     Ok(())
                 };
                 match told {
-                    Ok(()) => patch(pool, &key, json!({"attempts": attempts})).await,
+                    Ok(()) => patch(pool, &key, json!({"attempts": attempts}))
+                        .await
+                        .map(drop),
                     Err(error) => Err(error),
                 }
             }

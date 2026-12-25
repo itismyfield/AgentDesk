@@ -5,6 +5,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use tokio::sync::Notify;
 
+use crate::db::session_transcripts::SESSION_ROTATION_PREFIX as PREFIX;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::server::single_flight::KeyedLocks;
 use crate::services::agents::input_result::metadata_origin_id;
@@ -14,7 +15,6 @@ use crate::services::message_outbox::{
 
 pub(in crate::server) mod advance;
 
-const PREFIX: &str = "session-rotation:";
 static DEFERRED: Notify = Notify::const_new();
 pub(in crate::server::routes) static STARTS: LazyLock<KeyedLocks> =
     LazyLock::new(KeyedLocks::default);
@@ -102,12 +102,12 @@ impl Rotation {
     }
 }
 
-async fn patch(pool: &PgPool, key: &str, fields: serde_json::Value) -> Result<(), String> {
+async fn patch(pool: &PgPool, key: &str, fields: serde_json::Value) -> Result<bool, String> {
     sqlx::query("UPDATE kv_meta SET value = (value::jsonb || $2)::text WHERE key = $1")
         .bind(key)
         .bind(fields)
         .execute(pool)
         .await
-        .map(drop)
+        .map(|updated| updated.rows_affected() == 1)
         .map_err(|error| error.to_string())
 }
