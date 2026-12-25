@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{Entry, Record};
-use crate::domain::tool_summary::{class, text as safe_text, tool_key};
+use crate::domain::tool_summary::{class, plain_tool_summary, text as safe_text, tool_key};
 use crate::services::agy_acp::{
     dialect::Dialect,
     model::ModelOptions,
@@ -88,21 +88,17 @@ impl Tool {
         };
         RecordedToolSpan {
             ordinal: Some(ordinal),
-            display_hash: None,
+            summary: plain_tool_summary(
+                self.card_name().unwrap_or_default(),
+                &self.summary_input(),
+                self.cwd.as_deref(),
+            ),
             call_id: id.into(),
             tool_name: class(self.card_name().unwrap_or("Tool").trim()),
             status: self.recorded_status.map(str::to_owned),
             offset_ms: elapsed(started_ms, self.observed_ms),
             exec_ms: elapsed(self.observed_ms, self.ended_ms).map(i64::unsigned_abs),
         }
-    }
-
-    pub(crate) fn transcript_card(&self) -> Option<String> {
-        let current = match self.status.as_deref() {
-            Some("canceled") => Some("cancelled"),
-            status => status,
-        };
-        (self.recorded_status == current).then(|| self.card(self.card_name().unwrap_or_default()))
     }
 
     fn record_status(&mut self) {
@@ -207,7 +203,7 @@ impl Tool {
         })
     }
 
-    fn card(&self, name: &str) -> String {
+    fn summary_input(&self) -> String {
         let location = self.locations.first().filter(|_| self.locations.len() == 1);
         let mut input = json!({
             "ServerName": self.mcp_server,
@@ -224,13 +220,17 @@ impl Tool {
         if let Some(fields) = input.as_object_mut() {
             fields.extend(self.input.clone());
         }
+        input.to_string()
+    }
+
+    fn card(&self, name: &str) -> String {
         let status = match self.status.as_deref() {
             Some("completed") => '✓',
             Some("failed") => '✗',
             Some("cancelled" | "canceled") => '·',
             _ => '?',
         };
-        render_activity_tool(name, &input.to_string(), self.cwd.as_deref(), status)
+        render_activity_tool(name, &self.summary_input(), self.cwd.as_deref(), status)
     }
 }
 
@@ -317,6 +317,22 @@ impl TurnOutput {
                 Some(self.tools.get(id)?.recorded_span(ordinal, id, started_ms))
             })
             .collect()
+    }
+
+    pub(crate) fn recorded_thoughts(&self) -> Vec<usize> {
+        if self.dialect != Dialect::Agy {
+            return Vec::new();
+        }
+        let mut previous = None;
+        let mut thoughts = Vec::new();
+        for (ordinal, (offset, activity)) in self.activity.iter().enumerate() {
+            let block = matches!(activity, Activity::Thought(_)).then_some(offset);
+            if block.is_some() && block != previous {
+                thoughts.push(ordinal);
+            }
+            previous = block;
+        }
+        thoughts
     }
 
     pub(crate) fn token_usage(&self) -> Option<crate::domain::token_usage::TurnTokenUsage> {

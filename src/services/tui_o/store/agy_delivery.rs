@@ -89,7 +89,7 @@ pub(crate) struct Recorded {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_spans: Vec<crate::services::agy_acp::protocol::RecordedToolSpan>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub thought_cards: Vec<usize>,
+    pub thoughts: Vec<usize>,
 }
 
 pub(crate) struct PlanStamp<'a> {

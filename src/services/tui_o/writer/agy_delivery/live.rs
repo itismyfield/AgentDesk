@@ -708,35 +708,10 @@ impl<'a> LiveReplay<'a> {
                 .as_ref()
                 .and_then(|live| live.transcript.as_ref())
                 .zip(output)
-                .filter(|(_, out)| !out.dialect.streams())
                 .map(|(source, out)| {
-                    let visible: BTreeSet<_> = self
-                        .cards()
-                        .iter()
-                        .filter(|card| card.piece == 0)
-                        .map(|card| card.ordinal)
-                        .collect();
-                    let mut spans = out.recorded_tool_spans(
-                        super::transcript_start(source).map(|start| start.timestamp_millis()),
-                    );
-                    spans.retain_mut(|span| {
-                        if span.ordinal.is_some_and(|index| visible.contains(&index)) {
-                            span.display_hash = out
-                                .tools
-                                .get(&span.call_id)
-                                .and_then(|tool| tool.transcript_card())
-                                .map(|payload| super::payload_sha256(&payload));
-                            return true;
-                        }
-                        plan.outcome() == crate::db::turns::TerminalOutcome::Completed
-                    });
-                    let thoughts = visible
-                        .into_iter()
-                        .filter(|&ordinal| {
-                            matches!(out.activity.get(ordinal), Some((_, Activity::Thought(_))))
-                        })
-                        .collect();
-                    (spans, thoughts)
+                    let started =
+                        super::transcript_start(source).map(|start| start.timestamp_millis());
+                    (out.recorded_tool_spans(started), out.recorded_thoughts())
                 })
                 .unwrap_or_default();
             plan.with_metadata(

@@ -94,7 +94,7 @@ pub(crate) struct RecordedToolSpan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ordinal: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display_hash: Option<String>,
+    pub summary: Option<String>,
     pub call_id: String,
     pub tool_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
