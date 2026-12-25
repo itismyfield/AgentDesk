@@ -192,8 +192,8 @@ pub(super) async fn stop_restarted(
     )
     .await
     {
-        Ok(Authority::Claimed(claim)) => claim,
-        Ok(Authority::Ordinary) => return RestartedStop::Idle,
+        Ok(Authority::Claimed(claim)) => Some(claim),
+        Ok(Authority::Ordinary) => None,
         Ok(Authority::AlreadyRequested | Authority::Settled) => {
             return RestartedStop::Stop(HerdrStop::AlreadyRequested);
         }
@@ -202,6 +202,7 @@ pub(super) async fn stop_restarted(
             return RestartedStop::Refused;
         }
     };
+    let recorded = claim.is_some();
     let provider = provider.clone();
     let sent = super::claude_stop_foreground::spawn_blocking(move || {
         let Some(path) = binding.source.path.to_str() else {
@@ -261,6 +262,7 @@ pub(super) async fn stop_restarted(
             _ => false,
         };
         if !active
+            || !recorded
             || !herdr_cancel_enabled()
             || !herdr_stop_settlement_available()
             || target.pin(HerdrMutation::Cancel).is_err()
@@ -314,7 +316,8 @@ pub(super) async fn stop_restarted(
         }
         _ => Some(NativeControlResult::Unconfirmed),
     };
-    if let Some(result) = result
+    if let Some(claim) = claim
+        && let Some(result) = result
         && let Err(detail) = claim.record(result).await
     {
         tracing::warn!(channel_id = id, %detail, "restarted stop confirmation held");
