@@ -401,8 +401,9 @@ async fn build_health_snapshot_inner(
     let mut provider_active_turns = 0usize;
 
     let first_reads = health_observation::first_reads(&providers, deadline).await;
-    for (entry, observations) in providers.iter().zip(&first_reads) {
-        let provider_probe = provider_probe::probe_provider(entry, observations, &mut e2e_cells);
+    for (entry, (observations, stored)) in providers.iter().zip(first_reads) {
+        let provider_probe =
+            provider_probe::probe_provider(entry, &observations, stored, &mut e2e_cells);
 
         deferred_hooks += provider_probe.deferred_hooks;
         queue_depth += provider_probe.queue_depth;
@@ -410,7 +411,7 @@ async fn build_health_snapshot_inner(
         let provider_kind = ProviderKind::from_str(&entry.name);
         health_observation::record_first_read_failures(
             &entry.name,
-            observations,
+            &observations,
             &mut read_failures,
         );
         if include_mailbox_details {
