@@ -91,6 +91,10 @@ pub fn parse_resume(result: &Value) -> Result<(), String> {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct RecordedToolSpan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     pub call_id: String,
     pub tool_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
