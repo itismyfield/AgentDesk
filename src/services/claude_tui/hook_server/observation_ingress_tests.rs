@@ -837,6 +837,7 @@ fn a_herdr_refusal_waits_for_a_hook_already_past_its_check() {
 
 #[test]
 fn claude_stop_failure_closes_current_turn_once() {
+    use crate::services::claude_tui::hook_bundle::statusline::{record_dir, record_path};
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
     use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
     use crate::services::tui_o::store::{InitSource, restart_end};
@@ -955,7 +956,7 @@ fn claude_stop_failure_closes_current_turn_once() {
         ),
         (
             None,
-            "You've hit your 5-hour limit · resets at 2027-01-01T03:00:00Z",
+            "You've hit your 5-hour limit · resets 3pm (Asia/Seoul)",
             "계정 사용량 한도에 도달했어요.",
             "다른 계정으로 전환",
             true,
@@ -966,6 +967,18 @@ fn claude_stop_failure_closes_current_turn_once() {
     .into_iter()
     .enumerate()
     {
+        let _statusline = reset.then(|| {
+            let guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "TMPDIR",
+                harness._runtime.path(),
+            );
+            let records = record_dir();
+            fs::create_dir_all(&records).unwrap();
+            let record = json!({"session_id": session, "rate_limits": {
+                "five_hour": {"used_percentage": 100, "resets_at": 4_102_444_837_i64}}});
+            fs::write(record_path(&records, &session), record.to_string()).unwrap();
+            guard
+        });
         payload["error"] = json!(error);
         while fanout.try_recv().is_ok() {}
         payload["prompt_id"] = json!(format!("id-{turn}"));
@@ -1032,9 +1045,15 @@ fn claude_stop_failure_closes_current_turn_once() {
             footer.contains(cause) && footer.contains(action),
             "{footer}"
         );
-        if reset {
-            assert!(footer.contains("2027-01-01 12:00:00 KST"), "{footer}");
-        }
+        assert_eq!(
+            footer
+                .lines()
+                .filter(|line| line.starts_with("재설정 시각은"))
+                .collect::<Vec<_>>(),
+            reset
+                .then_some("재설정 시각은 2100-01-01 09:00:37 KST입니다.")
+                .as_slice(),
+        );
         assert_eq!(
             footer.contains("계정 사용량 한도"),
             cause.starts_with("계정 사용량")
