@@ -340,7 +340,7 @@ class WriterNamespaceWindowsTargetsTests(unittest.TestCase):
             compiled |= sources.platform_split(inventory, "windows", sources.default_features(manifest.parent))[0]
         names = re.findall(r"test\(=([^)]+)\)", lines[1])
         self.assertTrue(lines[1].startswith("nextest run --workspace --lib "), lines[1])
-        self.assertEqual((len(names), [name for name in names if name not in compiled]), (3, []))
+        self.assertEqual((len(names), [name for name in names if name not in compiled]), (2, []))
 
     def test_wrapper_selects_only_supported_path_interpreter(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

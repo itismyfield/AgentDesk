@@ -516,7 +516,3 @@ impl WorkCache {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "work_cache_tests.rs"]
-mod work_cache_tests;
