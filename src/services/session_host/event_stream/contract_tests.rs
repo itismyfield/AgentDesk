@@ -525,3 +525,15 @@ fn only_a_trusted_chosen_resume_command_is_offered() {
     let offered = host.observe_resume_command(at(&*host, &created));
     assert_eq!(offered, HostResumeObservation::Unsupported);
 }
+
+#[test]
+fn a_program_that_fails_at_once_leaves_no_rex_session() {
+    let core = FakeCore::start(HostKind::Rex);
+    core.world().program(|session| session.end(Some(1)), |_| {});
+    let created = with_spec("op-1", |spec| core.host().create(spec));
+    assert!(
+        matches!(created, Err(CreateError::NotSent(_))),
+        "{created:?}"
+    );
+    assert!(!core.world().sessions[0].live);
+}
