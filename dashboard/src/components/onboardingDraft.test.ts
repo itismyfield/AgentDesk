@@ -72,7 +72,7 @@ describe("onboardingDraft", () => {
 
   it("restores selected agent kinds while preserving omitted legacy choices", () => {
     const legacy = { id: "old", name: "Legacy", description: "", prompt: "Old prompt" };
-    const raw = [legacy, { ...legacy, id: "secretary", kind: "secretary" as const },
+    const raw = [legacy, { ...legacy, id: "secretary", kind: "secretary" as const, secretary_answers: ["대장", null] },
       { ...legacy, id: "clear", kind: "general" as const }];
     const restored = serverDraftToLocalDraft({ version: 1, agents: raw });
     expect(restored?.agents.map((agent) => agent.kind)).toEqual([undefined, "secretary", "general"]);
@@ -81,6 +81,7 @@ describe("onboardingDraft", () => {
     expect(reloaded?.agents.map((agent) => agent.kind)).toEqual([undefined, "secretary", "general"]);
     expect(reloaded?.agents[0]).not.toHaveProperty("kind");
     const persisted = reloaded?.agents.map(agentToServerDraft);
+    expect(persisted?.[1]).toHaveProperty("secretary_answers", ["대장", null]);
     expect(persisted?.map((agent) => agent.kind)).toEqual([undefined, "secretary", "general"]);
     expect(persisted?.[0]).not.toHaveProperty("kind");
     expect(serverDraftToLocalDraft({ version: 1, agents: persisted })?.agents).toEqual(restored?.agents);

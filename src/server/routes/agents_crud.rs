@@ -25,6 +25,7 @@ use crate::services::cluster::{node_registry, session_routing};
 use crate::services::discord::health::turn_busy;
 use crate::services::discord::org_schema::api_agent_identity;
 use crate::services::observability::session_inventory::derive_visual_status;
+use crate::services::onboarding::secretary;
 use crate::utils::input_validation::validate_agent_id;
 
 // ── Query / Body structs ─────────────────────────────────────────
@@ -98,6 +99,7 @@ pub(super) struct DuplicateAgentBody {
 struct AgentManagementFields {
     prompt_path: Option<String>,
     prompt_content: Option<String>,
+    secretary_answers: Option<Vec<String>>,
 }
 
 fn clean_optional_text(value: Option<String>) -> Option<String> {
@@ -125,10 +127,11 @@ async fn load_agent_pg(pool: &sqlx::PgPool, id: &str) -> AppResult<Option<Manage
     Ok(row.map(|row| {
         let item = agent_row(&row, Some(id));
         let path = resolve_agent_prompt_path(id, item.provider.as_deref());
+        let prompt_content = (path.as_ref()).and_then(|path| std::fs::read_to_string(path).ok());
         let fields = AgentManagementFields {
-            prompt_content: path
-                .as_ref()
-                .and_then(|path| std::fs::read_to_string(path).ok()),
+            secretary_answers: secretary::read(prompt_content.as_deref().unwrap_or_default())
+                .map(|(_, answers)| answers.to_vec()),
+            prompt_content,
             prompt_path: path.map(|path| path.display().to_string()),
         };
         ManagedAgent { item, fields }
