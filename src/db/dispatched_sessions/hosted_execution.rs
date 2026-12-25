@@ -116,6 +116,16 @@ impl HostedObservation {
         .await
     }
 
+    pub async fn turn_nonce(&self, pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT active_turn_nonce FROM sessions WHERE id = $1 AND hosted_execution = $2",
+        )
+        .bind(self.session_id)
+        .bind(&self.raw)
+        .fetch_one(pool)
+        .await
+    }
+
     /// Test seam: an observation as a row read would produce it, CAS value included.
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(session_id: i64, raw: Option<Value>) -> Self {
