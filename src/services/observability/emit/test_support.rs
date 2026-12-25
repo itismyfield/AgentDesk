@@ -10,7 +10,7 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
         Some("session-finished"),
         Some("turn-finished"),
         " completed ",
-        123,
+        Some(123),
         false,
     );
     emit_turn_cancelled(

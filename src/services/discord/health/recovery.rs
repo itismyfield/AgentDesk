@@ -83,7 +83,6 @@ async fn apply_runtime_hard_stop_cleanup(
     )
     .await;
     shared.restart.recovering_channels.remove(&channel_id);
-    shared.turn_start_times.remove(&channel_id);
 
     if !finish.has_pending {
         discord::turn_finalizer::cleanup::remove_owned_role_override(
