@@ -376,6 +376,7 @@ pub struct ClearChannelResult {
     pub queue_exit_events: Vec<QueueExitEvent>,
     /// #6035: every inbound id this clear discarded (active, reservation, queue), read in-actor.
     pub discarded_message_ids: Vec<MessageId>,
+    pub retained_message_ids: Vec<MessageId>,
     /// The writes that needed their retry or never landed; the clear itself always commits.
     pub persistence: clear_channel::ClearPersistence,
     /// The waiting inputs this clear removed, for a full cancel's own 🚫 and audit rows.
