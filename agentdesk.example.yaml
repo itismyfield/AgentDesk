@@ -287,7 +287,6 @@ runtime:
   intake_delivery_sweep_spawned_cutoff_secs: null
   intake_delivery_sweep_batch_limit: null
   context_compact_percent_codex: 75
-  transcript_rotation_soft_bytes: null
   context_compact_window_claude: null
   rate_limit_warning_pct: 80
   rate_limit_danger_pct: 95

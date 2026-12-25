@@ -271,6 +271,22 @@ impl SupervisedWorkerRegistry {
                     });
                 }
             }
+            ServerWorkerId::SessionRotation => {
+                if let Some(pool) = self.require_pg_pool(spec, "postgres pool unavailable") {
+                    let Some(registry) = self.health_registry.clone() else {
+                        self.log_skip(spec, "health registry unavailable");
+                        return Ok(None);
+                    };
+                    let node = self.cluster_runtime.instance_id().to_owned();
+                    self.register_tokio(spec, move || {
+                        crate::server::routes::agents_turn_target::rotation::advance::run(
+                            registry.clone(),
+                            pool.as_ref().clone(),
+                            node.clone(),
+                        )
+                    });
+                }
+            }
             ServerWorkerId::Reminders => {
                 let Some(config) = crate::services::reminders::worker_config(
                     &self.config,
