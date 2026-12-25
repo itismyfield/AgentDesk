@@ -284,18 +284,16 @@ with subprocess.Popen(["sh", "-c", command], stdin=subprocess.PIPE, stdout=subpr
         with lease.acquire_bots(self.shared, self.TUI, CHANNELS, {}):
             with self.assertRaises(lease.LeaseBusy):
                 lease.acquire_bots(self.shared, dict(reversed(self.TUI.items())), CHANNELS, {})
-            with lease.acquire_bots(self.shared, self.AGY, CHANNELS, {}) as other:
+            with lease.acquire_bots(self.shared, self.AGY, SECOND, {}) as other:
                 self.assertTrue(other.alive())
         with lease.acquire_bots(self.shared, self.TUI, CHANNELS, {}):
             pass
 
-    def test_two_channel_seats_of_one_bot_run_together_with_staggered_starts(self):
+    def test_two_channel_seats_of_one_bot_run_together_without_sharing_a_channel(self):
         with lease.acquire_bots(self.shared, self.TUI, CHANNELS, {}) as first:
-            started = time.monotonic()
             with lease.acquire_bots(self.shared, self.TUI, SECOND, {}) as second:
-                self.assertGreater(time.monotonic() - started, 4)
                 self.assertTrue(first.alive() and second.alive())
-                for channels in (CHANNELS, SECOND):
+                for channels in (CHANNELS, SECOND, [CHANNELS[0], "900015"]):
                     with self.assertRaises(lease.LeaseBusy):
                         lease.acquire_bots(self.shared, self.TUI, channels[::-1], {})
 
@@ -304,7 +302,7 @@ with subprocess.Popen(["sh", "-c", command], stdin=subprocess.PIPE, stdout=subpr
         with lease.acquire_bots(self.shared, self.TUI, CHANNELS, {}):
             with self.assertRaises(lease.LeaseBusy):
                 lease.acquire_bots(self.other, self.TUI, CHANNELS, {})
-            with lease.acquire_bots(self.other, self.AGY, CHANNELS, {}):
+            with lease.acquire_bots(self.other, self.AGY, SECOND, {}):
                 pass
         remote = lease.acquire_bots(self.other, self.TUI, CHANNELS, {})
         self.addCleanup(remote.close)
@@ -644,6 +642,31 @@ sys.exit({exit_code})
                                       "--wall-timeout", "1", "--stop-grace", "0.1")
         self.assertEqual(result.returncode, 5, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"status": "DEFERRED_BUSY", "live_ready": False})
+
+    def test_gateways_of_one_bot_start_five_seconds_apart_after_slow_preparation(self):
+        digest, second, starts = self.binary_fixture(), str(uuid.uuid4()), []
+        selected = declarations.profile()
+        selected["channels"] = selected["features"]["env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"] = SECOND
+        prepared, memory = threading.Barrier(2), self.fixture.home / "meminfo"
+        memory.write_text("MemAvailable: 99999999 kB\n")
+
+        def spawn(argv, **kwargs):
+            starts.append(time.monotonic())
+            return subprocess.Popen(argv, **kwargs)
+
+        def prepared_together(_worktree):
+            prepared.wait(timeout=20)
+            return self.manifest["head"]
+
+        with (mock.patch.object(lease.sys, "platform", "linux"), mock.patch.object(lease, "MEMORY_INFO", memory),
+              mock.patch.object(lifecycle, "worktree_identity", prepared_together),
+              concurrent.futures.ThreadPoolExecutor(2) as pool):
+            declarations.prepare(self.fixture.base, second, self.fixture.worktree, selected, {})
+            runs = [pool.submit(lifecycle.supervise, self.fixture.base, instance, {}, head=self.manifest["head"],
+                                binary_sha256=digest, wall_timeout=30, stop_grace=.1, spawn=spawn)
+                    for instance in (self.fixture.instance_id, second)]
+            self.assertEqual([run.result()["status"] for run in runs], ["STOPPED", "STOPPED"])
+        self.assertGreaterEqual(abs(starts[1] - starts[0]), 5)
 
     def test_up_defers_before_spawn_while_another_host_uses_its_bots(self):
         digest, spawn = self.binary_fixture(), mock.Mock()
