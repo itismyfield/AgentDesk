@@ -45,6 +45,8 @@ static INVALID_THINKING_SIGNATURE: LazyLock<Regex> = LazyLock::new(|| {
         r"\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)",
     )
 });
+static SAFETY_BLOCKED: LazyLock<Regex> =
+    LazyLock::new(|| re(r"\bresponse attempt was blocked by content safety filters\b"));
 static RESET_TIMESTAMP: LazyLock<Regex> =
     LazyLock::new(|| re(r#"\bquotaResetTimeStamp"?\s*:\s*"?([^\s\]",}]+)"#));
 static RESET_DELAY: LazyLock<Regex> = LazyLock::new(|| {
@@ -279,7 +281,6 @@ fn verification_required(text: &str) -> Option<Option<String>> {
 }
 
 pub(super) const INLINE_MEDIA: &str = "INLINE_MEDIA_BUDGET_EXCEEDED";
-const SAFETY_BLOCK_TEXT: &str = "response attempt was blocked by content safety filters";
 const UNAUTHENTICATED: &str = "UNAUTHENTICATED";
 
 pub(super) fn prompt_failure(
@@ -383,7 +384,7 @@ pub fn turn_failure(
     if let Some(failure) = media_failure(&text, step.is_some_and(|s| s.reached_model)) {
         return Some(failure);
     }
-    if text.contains(SAFETY_BLOCK_TEXT) {
+    if SAFETY_BLOCKED.is_match(&text) {
         return Some(TurnFailure::new(
             FailureClass::SafetyBlock,
             "Antigravity's content safety filters blocked this response.",
