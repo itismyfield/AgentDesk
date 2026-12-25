@@ -39,6 +39,7 @@ struct Room {
     open: Vec<Run>,
     trusted: BTreeSet<String>,
     limited: BTreeSet<String>,
+    at_work_line: BTreeSet<String>,
     resting: BTreeSet<Uuid>,
     capped: BTreeSet<Uuid>,
     online: BTreeSet<String>,
@@ -179,7 +180,10 @@ impl Room {
             _ => {}
         }
         let host_picks_account = by.lane.is_some() && by.provider == ProviderKind::Claude.as_str();
-        if !host_picks_account && self.limited.contains(&by.provider) {
+        let makes = stage.role() == Some(role) && stage.judges().is_none();
+        let spent = self.limited.contains(&by.provider)
+            || makes && self.at_work_line.contains(&by.provider);
+        if !host_picks_account && spent {
             return Err("provider_limited");
         }
         if let Some(lane) = &by.lane {
@@ -317,11 +321,16 @@ impl Engine {
         let roles = opened
             .iter()
             .flat_map(|open| open.case.definition.roles.values());
-        let providers = roles.flatten().map(|by| &by.provider);
-        let limited = providers.filter(|name| snapshots::is_deferring(name, danger, now));
+        let providers: BTreeSet<_> = roles.flatten().map(|by| &by.provider).collect();
+        let reached = |stops: &dyn Fn(&str) -> bool| {
+            let names = providers.iter().filter(|name| stops(name));
+            names.map(|name| name.to_string()).collect()
+        };
+        let policy::WorkLine { pct, free_sec } = policy::WORK_LINE;
         let mut room = Room {
             online,
-            limited: limited.cloned().collect(),
+            limited: reached(&|name| snapshots::is_deferring(name, danger, now)),
+            at_work_line: reached(&|name| snapshots::is_at_work_line(name, pct, free_sec, now)),
             trusted: evals::trusted(&self.pool, &config.projects.judge_eval).await?,
             ..Room::default()
         };

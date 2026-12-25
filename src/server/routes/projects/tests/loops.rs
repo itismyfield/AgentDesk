@@ -981,6 +981,15 @@ async fn a_lane_out_of_every_account_hands_its_work_to_another_model_pg() {
     world.close(server).await;
 }
 
+async fn codex_used(world: &World, buckets: Value) {
+    let used = "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
+                VALUES ('codex', 'default', $1, EXTRACT(EPOCH FROM NOW())::BIGINT)
+                ON CONFLICT (provider, profile_id) DO UPDATE SET data = EXCLUDED.data";
+    let used = sqlx::query(used).bind(json!({"buckets": buckets}).to_string());
+    used.execute(&world.site.pool).await.unwrap();
+    refresh_provider_pressure_from_db(&world.site.pool).await;
+}
+
 #[tokio::test]
 async fn a_repair_whose_model_is_out_of_quota_starts_on_another_from_the_commit_pg() {
     let world = World::with(also_codex).await;
@@ -1000,19 +1009,12 @@ async fn a_repair_whose_model_is_out_of_quota_starts_on_another_from_the_commit_
     world.shaped("code", codex(), commits).await;
     world.add("code", "fix", "초안").await;
     world.reached("check-fix", 1).await;
-    let pool = world.site.pool.clone();
-    let used = "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
-                VALUES ('codex', 'default', '{\"buckets\": [{\"name\": \"7d\", \"utilization\": 100}]}',
-                        EXTRACT(EPOCH FROM NOW())::BIGINT)";
-    sqlx::query(used).execute(&pool).await.unwrap();
-    refresh_provider_pressure_from_db(&pool).await;
+    codex_used(&world, json!([{"name": "7d", "utilization": 100}])).await;
     makes("초안", "b");
     world.lift("check-fix.hold");
     let whole = [&["make rejected", "check failed"][..], &PASSED].concat();
     assert_eq!(world.steps("code", "fix").await, whole);
-    let reset = sqlx::query("DELETE FROM rate_limit_cache");
-    reset.execute(&pool).await.unwrap();
-    refresh_provider_pressure_from_db(&pool).await;
+    codex_used(&world, json!([])).await;
     let calls = world.called("lane-fix", 2).await;
     let given = |call: &Value| call["assignment"]["provider"].clone();
     assert_eq!([given(&calls[0]), given(&calls[1])], ["codex", "claude"]);
@@ -1024,6 +1026,44 @@ async fn a_repair_whose_model_is_out_of_quota_starts_on_another_from_the_commit_
         calls[1]["runs"][0]["feedback"][0]["reasons"],
         json!(["초안이 빠졌습니다"])
     );
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn at_the_weekly_work_line_a_model_still_judges_but_makes_nothing_new_pg() {
+    let world = World::with(|source| {
+        also_codex(source);
+        source["projects"]["judge_eval"] = json!({"min_samples": 5});
+    })
+    .await;
+    let tomorrow = Utc::now().timestamp() + 86_400;
+    codex_used(
+        &world,
+        json!([{"name": "7d", "utilization": 95, "reset": tomorrow}]),
+    )
+    .await;
+    let server = world.serve(SOON);
+    let judged = |body: &mut Value| {
+        body["pipeline"]["roles"]["writer"] = json!([codex(), headless()]);
+        body["pipeline"]["roles"]["reviewer"] = json!([codex(), thread()]);
+        body["pipeline"]["stages"][1] = json!({
+            "id": "check", "name": "검사", "judges": "make", "criteria": "acceptance",
+            "run": {"agent": "reviewer", "brief": "제목의 말이 들어 있는지 본다"}});
+    };
+    world.shaped("code", codex(), judged).await;
+    world.add("code", "fix", "초안").await;
+    let made = world.reached("lane-fix", 1).await;
+    assert_eq!(made[0]["assignment"]["provider"], "claude");
+    let sample = json!({
+        "item": {"title": "제목", "acceptance": [{"id": "done", "text": "된다"}]},
+        "reports": {"make": {"status": "ok", "outputs": {"doc": {"text": "초안"}}}},
+        "expected": "fail"});
+    let asked = json!({"stage": "check", "candidate": codex(), "samples": vec![sample; 5]});
+    world.site.done("POST", "/projects/code/evals", asked).await;
+    assert_eq!(world.steps("code", "fix").await, PASSED);
+    let calls = world.called("lane-fix", 2).await;
+    assert_eq!(calls[1]["assignment"]["provider"], "codex");
+    codex_used(&world, json!([])).await;
     world.close(server).await;
 }
 
