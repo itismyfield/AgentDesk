@@ -93,9 +93,8 @@ pub(super) fn retry_screen(
 pub(super) fn run_followup(
     session: &str,
     path: &Path,
-    target: &HerdrTarget,
-    plan: &[TuiInputAction],
     cancel: Option<&CancelToken>,
+    send: impl FnOnce() -> InputRun,
 ) -> InputRun {
     if cancel_requested(cancel) {
         return InputRun::Cancelled { confirmed: 0 };
@@ -103,7 +102,7 @@ pub(super) fn run_followup(
     let Some(reservation) = readiness::reserve_followup(session, Some(path)) else {
         return InputRun::Refused(InputRefusal::Unknown);
     };
-    submit_reserved(reservation, || run_herdr(target, plan, cancel))
+    submit_reserved(reservation, send)
 }
 
 pub fn run_ready(

@@ -154,8 +154,12 @@ fn a_started_or_live_session_takes_each_message_once_without_reading_the_pane() 
         stranger.execution_nonce = "ffeeddccbbaa99887766554433221100".into();
         menu(&stranger, "idle", None);
         READY_WAIT_FOR_TESTS.set(Some(Duration::from_millis(50)));
-        let submit = if live { run_followup } else { run_ready };
-        let blocked = submit(&logical, &path, &target, &[TuiInputAction::Enter], None);
+        let plan = [TuiInputAction::Enter];
+        let blocked = if live {
+            run_followup(&logical, &path, None, || run_herdr(&target, &plan, None))
+        } else {
+            run_ready(&logical, &path, &target, &plan, None)
+        };
         READY_WAIT_FOR_TESTS.set(None);
         assert!(
             matches!(

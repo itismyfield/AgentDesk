@@ -1023,7 +1023,10 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
 
         effort_model(&data, "gpt-6-astra");
         let said = rig.effort(&data, "ultra").await;
-        assert!(said.contains("effort를 `ultra`로 저장했습니다"), "{said}");
+        assert!(
+            said.contains("effort 설정을 저장했습니다: `ultra`"),
+            "{said}"
+        );
         assert!(said.contains("다음 기동부터 적용"), "{said}");
         let ultra = Some("ultra".to_string());
         assert_eq!(effort_state(&data).await, (ultra.clone(), ultra));
@@ -1147,7 +1150,10 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
             with_default(&["ultra"])
         );
         let said = rig.effort(&data, "ultra").await;
-        assert!(said.contains("effort를 `ultra`로 저장했습니다"), "{said}");
+        assert!(
+            said.contains("effort 설정을 저장했습니다: `ultra`"),
+            "{said}"
+        );
         let ultra = Some("ultra".to_string());
         assert_eq!(effort_state(&data).await, (ultra.clone(), ultra.clone()));
         let runs = std::fs::read_to_string(dir.path().join("runs")).unwrap();

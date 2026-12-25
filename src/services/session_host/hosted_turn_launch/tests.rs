@@ -1114,6 +1114,98 @@ async fn a_claude_model_changed_on_a_resting_session_applies_to_the_next_turn_of
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn core_claude_compact_holds_followup_and_setting_retirement_until_its_output() {
+    use crate::services::claude_tui::input::compact::Outcome;
+    let mut channel = 7_583_500;
+    for (parent, kind) in [None, Some(7_583_499)]
+        .into_iter()
+        .flat_map(|parent| CORES.map(|kind| (parent, kind)))
+    {
+        for change in ["text", "effort", "model"] {
+            channel += 1;
+            let mut rig = Rig::open(kind, ProviderKind::Claude, channel, parent).await;
+            let _writer = rig.ready_writer();
+            rig.answers();
+            assert_eq!(rig.turn(), Ok(()), "{kind:?} {change}");
+            let native = rig.conversation();
+            let source = claude_transcript_path(&rig.home, &native, Some(&rig.home)).unwrap();
+            let before = rig.record();
+            let logical = rig.owner.logical_key.clone();
+            let host = super::super::hosted_run::of(&before).unwrap();
+            let command = source.clone();
+            rig.core(kind).world().on_input = Some(Box::new(move |_| {
+                append(
+                    &command,
+                    &[
+                        json!({"type":"user", "message":{"content":"<command-name>/compact</command-name><command-message>compact</command-message>"}}),
+                    ],
+                );
+            }));
+            assert_eq!(
+                block_in_place(|| host.compact(true, &logical, &|| true)),
+                Outcome::Sent
+            );
+            rig.answers();
+            match change {
+                "effort" => rig.effort = Some("ultra"),
+                "model" => rig.model = Some("opus"),
+                _ => (),
+            }
+            assert!(
+                rig.turn().is_err(),
+                "{kind:?} {change}: compact not finished"
+            );
+            assert_eq!(rig.record().execution_nonce, before.execution_nonce);
+            assert_eq!(
+                taken(&rig.core(kind).world()),
+                [(true, 2)],
+                "{kind:?} {change}"
+            );
+            append(
+                &source,
+                &[
+                    json!({"type":"user", "message":{"content":"<local-command-stdout>Compacted</local-command-stdout>"}}),
+                ],
+            );
+            assert_eq!(rig.turn(), Ok(()), "{kind:?} {change}");
+            assert_eq!(rig.conversation(), native);
+            let expected = if change == "text" {
+                vec![(true, 3)]
+            } else {
+                vec![(false, 2), (true, 1)]
+            };
+            assert_eq!(
+                taken(&rig.core(kind).world()),
+                expected,
+                "{kind:?} {change}"
+            );
+        }
+    }
+}
+
+#[test]
+fn compact_reobserves_the_execution_under_the_composer_lock_before_sending() {
+    use crate::services::claude_tui::input::compact::{Outcome, submit};
+    let reads = std::cell::Cell::new(0);
+    let observed = || {
+        reads.set(reads.get() + 1);
+        HostStatusObservation::Silent
+    };
+    let current = || reads.get() < 2;
+    let ready = || reads.get() < 2;
+    let result = submit(
+        "fake-compact-recheck",
+        observed,
+        ready,
+        |_, _| panic!("stale compact was sent"),
+        &current,
+        std::time::Duration::ZERO,
+    );
+    assert!(matches!(result, Outcome::Refused(_)));
+    assert_eq!(reads.get(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claude_ultra_effort_chosen_on_a_resting_session_restarts_its_conversation() {
     for (kind, channel) in CORES.into_iter().zip(7_583_261..) {
         let mut rig = Rig::start(kind, ProviderKind::Claude, channel).await;
