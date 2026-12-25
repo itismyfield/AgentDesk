@@ -164,7 +164,7 @@ fn log_publish_outcome(
     }
 }
 
-pub(in crate::services::discord) fn settle_without_turn(
+pub fn settle_without_turn(
     provider: &ProviderKind,
     channel: u64,
     ids: impl Iterator<Item = u64>,
