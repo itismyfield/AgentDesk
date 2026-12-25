@@ -170,19 +170,24 @@ impl<'a> TranscriptMetadata<'a> {
                 status: span.status.clone(),
                 ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
             };
-            let ended = matches!(
-                span.status.as_deref(),
-                Some("completed" | "failed" | "cancelled")
-            )
-            .then(|| SessionTranscriptEvent {
-                kind: SessionTranscriptEventKind::ToolResult,
-                summary: span.status.clone(),
-                is_error: span.status.as_deref() == Some("failed"),
-                offset_ms: span
-                    .offset_ms
-                    .zip(span.exec_ms)
-                    .and_then(|(at, elapsed)| at.checked_add(i64::try_from(elapsed).ok()?)),
-                ..event.clone()
+            let result = span.ended.map(|position| {
+                (
+                    position,
+                    SessionTranscriptEvent {
+                        kind: SessionTranscriptEventKind::ToolResult,
+                        content: span
+                            .exit_code
+                            .map(|code| format!("exit code {code}"))
+                            .unwrap_or_default(),
+                        summary: span.status.clone(),
+                        is_error: span.status.as_deref() == Some("failed"),
+                        offset_ms: span
+                            .offset_ms
+                            .zip(span.exec_ms)
+                            .and_then(|(at, elapsed)| at.checked_add(i64::try_from(elapsed).ok()?)),
+                        ..event.clone()
+                    },
+                )
             });
             let call = SessionTranscriptEvent {
                 offset_ms: span.offset_ms,
@@ -190,19 +195,16 @@ impl<'a> TranscriptMetadata<'a> {
                 summary: span.summary.clone(),
                 ..event
             };
-            events.extend(
-                std::iter::once(call)
-                    .chain(ended)
-                    .map(|event| (ordinal, event)),
-            );
+            events.push(((ordinal, u64::MAX), call));
+            events.extend(result);
         }
-        events.extend(
-            recorded
-                .thoughts
-                .iter()
-                .map(|&ordinal| (ordinal, SessionTranscriptEvent::redacted_thinking())),
-        );
-        events.sort_by_key(|(ordinal, _)| *ordinal);
+        events.extend(recorded.thoughts.iter().map(|&ordinal| {
+            (
+                (ordinal, u64::MAX),
+                SessionTranscriptEvent::redacted_thinking(),
+            )
+        }));
+        events.sort_by_key(|(position, _)| *position);
         Self {
             model: recorded.model.as_deref(),
             events: events.into_iter().map(|(_, event)| event).collect(),

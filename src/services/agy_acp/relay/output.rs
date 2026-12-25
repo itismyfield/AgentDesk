@@ -79,6 +79,7 @@ pub struct Tool {
     pub(crate) input: Map<String, Value>,
     pub(crate) observed_ms: Option<i64>,
     pub(crate) ended_ms: Option<i64>,
+    pub(crate) ended: Option<(usize, u64)>,
     pub(crate) recorded_status: Option<&'static str>,
 }
 
@@ -99,10 +100,12 @@ impl Tool {
             status: self.recorded_status.map(str::to_owned),
             offset_ms: elapsed(started_ms, self.observed_ms),
             exec_ms: elapsed(self.observed_ms, self.ended_ms).map(i64::unsigned_abs),
+            ended: self.ended,
+            exit_code: self.exit_code,
         }
     }
 
-    fn record_status(&mut self) {
+    fn record_status(&mut self, position: (usize, u64), observed_ms: Option<i64>) {
         self.recorded_status = match (self.recorded_status, self.status.as_deref()) {
             (_, Some("failed")) => Some("failed"),
             (Some(status @ ("failed" | "cancelled")), _) => Some(status),
@@ -112,6 +115,15 @@ impl Tool {
             (None, Some("pending")) => Some("pending"),
             (status, _) => status,
         };
+        if self.ended.is_none()
+            && matches!(
+                self.recorded_status,
+                Some("completed" | "failed" | "cancelled")
+            )
+        {
+            self.ended = Some(position);
+            self.ended_ms = observed_ms;
+        }
     }
 
     fn merge_stream(&mut self, call: &ToolCall<'_>, update: &Value) {
@@ -602,9 +614,6 @@ impl TurnOutput {
                         return;
                     }
                 };
-                if tool_progress && !self.open_tools.contains(call.id) {
-                    tool.ended_ms = observed_ms;
-                }
                 if self.dialect.streams() {
                     let stream = ToolCall::from_update(data);
                     tool.merge(call, data);
@@ -612,7 +621,7 @@ impl TurnOutput {
                 } else {
                     tool.merge(call, data);
                     if !history {
-                        tool.record_status();
+                        tool.record_status((self.activity.len(), self.progress), observed_ms);
                     }
                 }
             }

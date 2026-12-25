@@ -103,6 +103,10 @@ pub(crate) struct RecordedToolSpan {
     pub offset_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exec_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<(usize, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
 }
 
 /// One `tool_call` / `tool_call_update` as merged so far.
