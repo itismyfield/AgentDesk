@@ -2063,6 +2063,7 @@ mod rotation {
             let answer = f.ask(origin).await;
             assert_eq!(answer["status"], "queued", "{answer}");
         }
+        f.host.shared.restart.legacy_deferred_begin();
         end_turn(&f.host.shared, f.channel).await;
         assert!(f.advance().await);
         assert_eq!((f.clears().await, f.kept().await), (1, 1));
@@ -2094,11 +2095,12 @@ mod rotation {
             attribution: json!({}),
             followers: Vec::new(),
         };
+        let sent_at = chrono::Utc::now().timestamp_millis() as u64;
         input_mailbox_for_test(&f.host.shared, f.channel)
             .v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("no owner")?;
                 let key = owner.reserve(attempt, payload)?;
-                owner.arm(&key, 0).map(drop)
+                owner.arm(&key, sent_at).map(drop)
             })
             .await
             .unwrap();
