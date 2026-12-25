@@ -2574,6 +2574,10 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
     };
     let (dispatch, acquires) = acquire_census();
     let pool = &fixture.pool;
+    sqlx::query("INSERT INTO agents (id, name) VALUES ('live-agent', 'Live agent')")
+        .execute(pool)
+        .await
+        .unwrap();
     for (index, (case, primary, channel_offset, records)) in [
         ("primary", "primary", 0, true),
         ("alias", "new-primary", 0, true),
@@ -2604,8 +2608,8 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
             "{case}"
         );
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id)
-             VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3) RETURNING id",
+            "INSERT INTO sessions (session_key, agent_id, provider, status, identity_kind, discord_token_hash, channel_id)
+             VALUES ($1, 'live-agent', 'claude', 'idle', 'discord_channel', $2, $3) RETURNING id",
         )
         .bind(format!("fixture-host:{primary}")).bind(&shared.token_hash)
         .bind((run.channel_id + channel_offset).to_string()).fetch_one(pool).await.unwrap();
@@ -2620,6 +2624,17 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
             .unwrap();
         }
         let turn_id = turn(&run);
+        {
+            let registry = crate::services::discord::health::HealthRegistry::new();
+            registry.register("claude".into(), shared.clone()).await;
+            let live = registry.live_turns(&ProviderKind::Claude, run.channel_id, None);
+            let (live, unreadable) = live.await;
+            let shown: Vec<_> = (live.iter())
+                .map(|live| (live.turn.turn_id.as_str(), live.turn.agent_id.as_deref()))
+                .collect();
+            let owned = records.then_some((turn_id.as_str(), Some("live-agent")));
+            assert_eq!(shown, Vec::from_iter(owned), "{case}: {unreadable:?}");
+        }
         fixture
             .commit(&owner, &attempt, &f, Some("restored answer"))
             .await;
@@ -2642,9 +2657,17 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
                 stored.is_some_and(|(body, context)| body.contains("restored answer") && context),
                 "dynamic channel loses its transcript at boot: {case}"
             );
+            let owner: Option<String> =
+                sqlx::query_scalar("SELECT agent_id FROM session_transcripts WHERE turn_id = $1")
+                    .bind(&turn_id)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            assert_eq!(owner.as_deref(), Some("live-agent"), "{case}");
         } else {
             assert_eq!(stored, None, "{case}");
         }
+        super::native_redesign_red::stop_shared(shared).await;
     }
     measured.close().await;
     fixture.close().await;
@@ -2742,7 +2765,108 @@ fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
                 assert_eq!(stored, (expected.clone(), expected.clone()), "{case}");
                 let cached = shared.core.lock().await.sessions.get(&channel).and_then(|live| live.session_id.clone());
                 assert_eq!(cached, expected.filter(|_| case != "boot"), "{case}");
+                super::native_redesign_red::stop_shared(shared).await;
             }
             fixture.close().await;
         });
+}
+
+mod live_turn {
+    use super::*;
+    use crate::services::discord::turn_finalizer::live_turn::{changed, read};
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+    use serde_json::Value;
+    use sqlx::postgres::PgListener;
+    use std::time::Duration;
+
+    async fn notice(listener: &mut PgListener) -> Value {
+        let notice = await_within(listener.recv(), WAIT_CAP).await.unwrap();
+        serde_json::from_str(notice.payload()).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unchanged_running_turn_stays_quiet_and_closes_with_its_stored_id_pg() {
+        let fixture = CompletionFixture::new().await;
+        let shared = fixture.shared(1);
+        let channel = 101_640_000;
+        let (f, id, owner, run) = fixture.primary(&shared, channel, |_| {}).await;
+        let mut listener = PgListener::connect_with(&fixture.pool).await.unwrap();
+        listener.listen("adk_dashboard").await.unwrap();
+
+        let live = read(&shared, channel, None).await.unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].turn.turn_id, turn(&run));
+        assert_eq!(live[0].turn.user_message, run.user_text);
+
+        let hint = |running: bool| json!({"agent_id":null,"channel_id":channel.to_string(),"running":running});
+        changed(&shared, channel);
+        let created = notice(&mut listener).await;
+        assert_eq!(
+            created,
+            json!({"topic":"turn","id":turn(&run),"project_id":null,"op":"created",
+            "revision":null,"hint":hint(true)})
+        );
+        for _ in 0..50 {
+            changed(&shared, channel);
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(2500), listener.recv())
+                .await
+                .is_err()
+        );
+
+        fixture.commit(&owner, &id, &f, Some("own answer")).await;
+        let port = NativeEffectPorts::new(&shared);
+        assert!(port.drive(&owner, &id).await.unwrap());
+        let stored = notice(&mut listener).await;
+        assert_eq!(stored["id"], turn(&run));
+        assert_eq!(
+            (&stored["op"], &stored["hint"]),
+            (&json!("updated"), &hint(false))
+        );
+        assert!(transcript(&fixture.pool, &turn(&run)).await.is_some());
+        assert!(read(&shared, channel, None).await.unwrap().is_empty());
+        sqlx::query("UPDATE session_transcripts SET assistant_message = 'stored again'")
+            .execute(&fixture.pool)
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(2500), listener.recv())
+                .await
+                .is_err()
+        );
+        drop(listener);
+        fixture.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_that_ends_without_a_record_is_announced_as_deleted_pg() {
+        let fixture = CompletionFixture::new().await;
+        let shared = fixture.shared(1);
+        let channel = 101_640_100;
+        let (f, id, owner, run) = fixture.primary(&shared, channel, |_| {}).await;
+        let mut listener = PgListener::connect_with(&fixture.pool).await.unwrap();
+        listener.listen("adk_dashboard").await.unwrap();
+        changed(&shared, channel);
+        assert_eq!(notice(&mut listener).await["op"], "created");
+        super::super::terminal::commit_fixture_effect(
+            &fixture.pool,
+            &owner,
+            &id,
+            &f,
+            None,
+            Disposition::Cancelled,
+        )
+        .await;
+        let port = NativeEffectPorts::new(&shared);
+        assert!(port.drive(&owner, &id).await.unwrap());
+        let ended = notice(&mut listener).await;
+        assert_eq!(
+            (&ended["id"], &ended["op"]),
+            (&json!(turn(&run)), &json!("deleted"))
+        );
+        assert_eq!(ended["hint"]["running"], false);
+        drop(listener);
+        fixture.close().await;
+    }
 }
