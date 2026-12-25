@@ -1,24 +1,28 @@
 //! Final notice admission stays synchronous through prepare and the first POST poll.
 
 use super::super::pieces::PieceWork;
-use super::{NoticeOrigin, NoticeOwnership, observed_notice_attempt};
-use crate::services::tui_input::human_frame::history;
-use crate::services::tui_o::shadow::{SourceId, SourceRange, UnitKind, capture::same_file};
+use super::ownership::NoticeOwner;
+use super::{NoticeOrigin, notice_owner};
+use crate::services::tui_o::shadow::capture::{Fingerprint, same_file, stat};
+use crate::services::tui_o::shadow::{SourceId, SourceRange, UnitKind};
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::exclusion_reason::{
     INPUT_NOTICE_CLEAR, INPUT_NOTICE_MIGRATION_FLOOR, INPUT_NOTICE_SOURCE,
 };
+use crate::services::tui_o::store::ledger::input_notices::RecordId;
 use crate::services::tui_o::store::ledger::{LedgerEntry, SettledCoord};
 use crate::services::tui_prompt_dedupe::binding_events::{self as p5, BindingEvent, BindingTarget};
 use crate::services::{discord::session_notice::input_notice, session_host};
 use chrono::{DateTime, Utc};
+use std::collections::{HashMap, HashSet};
 use std::time::SystemTime;
+use tokio::time::{Duration, Instant};
 
 mod refusal {
     #[derive(Debug, PartialEq, Eq)]
     pub enum NoticeRefusal {
         Busy,
-        /// Neither the native receipt nor the prepared census proves ownership yet.
+        /// The channel record does not prove ownership yet.
         OwnershipPending,
         Withheld(String),
         Store(String),
@@ -53,7 +57,6 @@ fn withheld(reason: impl Into<String>) -> NoticeRefusal {
 pub(crate) fn admit_notice<R>(
     piece: &PieceWork,
     store: &mut ChannelStore,
-    owners: Option<&history::notice_owner::Batch>,
     native: Option<&super::NativeNoticeLookup>,
     coord: Option<&SettledCoord>,
     start: impl FnOnce(&mut ChannelStore) -> R,
@@ -117,12 +120,8 @@ pub(crate) fn admit_notice<R>(
     if floored {
         return exclude(piece, store, record, coord, INPUT_NOTICE_MIGRATION_FLOOR);
     }
-    let absorbed = evidence.is_absorbed_remove();
     let written_at = evidence.raw_record().and_then(super::evidence::written_at);
     let command_row_uuid = evidence.command_row_uuid();
-    let receipt_uuid = command_row_uuid
-        .as_deref()
-        .unwrap_or(&piece.unit_key.native_key);
     session_host::try_with_tmux_source_authority(&origin.logical_session, |_| {
         let events = p5::records_strict(store.init().channel)
             .map_err(|error| withheld(error.to_string()))?
@@ -134,57 +133,21 @@ pub(crate) fn admit_notice<R>(
             return exclude(piece, store, record, coord, INPUT_NOTICE_SOURCE);
         }
         let reader = reader_of(&events, origin, written_at);
-        let mut legacy_lookup = true;
-        if let Some(lookup) = native {
-            use super::ownership::NoticeOwner;
-            match lookup(
-                &reader,
-                &prompt,
-                &piece.unit_key.native_key,
-                command_row_uuid.as_deref(),
-            )
-            .map_err(withheld)?
-            {
-                NoticeOwner::Injected => {
-                    return exclude(piece, store, record, coord, INPUT_NOTICE_SOURCE);
-                }
-                NoticeOwner::Pending => return Err(NoticeRefusal::OwnershipPending),
-                NoticeOwner::Busy => return Err(NoticeRefusal::Busy),
-                NoticeOwner::Unowned => legacy_lookup = false,
-                NoticeOwner::Other => {}
+        match notice_owner(
+            native,
+            &reader,
+            &prompt,
+            &piece.unit_key.native_key,
+            command_row_uuid.as_deref(),
+        )
+        .map_err(withheld)?
+        {
+            NoticeOwner::Injected => {
+                return exclude(piece, store, record, coord, INPUT_NOTICE_SOURCE);
             }
-        }
-        if legacy_lookup {
-            match observed_notice_attempt(
-                &origin.logical_session,
-                std::slice::from_ref(&prompt),
-                &piece.unit_key.native_key,
-                command_row_uuid.as_deref(),
-                absorbed,
-            )
-            .map_err(withheld)?
-            {
-                NoticeOwnership::Known | NoticeOwnership::KnownCommand => {
-                    return exclude(piece, store, record, coord, INPUT_NOTICE_SOURCE);
-                }
-                NoticeOwnership::Pending if absorbed => {
-                    if !owners.is_some_and(|owners| owners.absorbed_unowned(origin, &prompt)) {
-                        return Err(NoticeRefusal::OwnershipPending);
-                    }
-                }
-                NoticeOwnership::Pending => {
-                    match owners.map(|owners| owners.decision(origin, receipt_uuid, &prompt)) {
-                        Some(history::notice_owner::Decision::Owned) => {
-                            return exclude(piece, store, record, coord, INPUT_NOTICE_SOURCE);
-                        }
-                        Some(history::notice_owner::Decision::Unowned) => {}
-                        Some(history::notice_owner::Decision::Pending(_)) | None => {
-                            return Err(NoticeRefusal::OwnershipPending);
-                        }
-                    }
-                }
-                NoticeOwnership::Unowned => {}
-            }
+            NoticeOwner::Pending => return Err(NoticeRefusal::OwnershipPending),
+            NoticeOwner::Busy => return Err(NoticeRefusal::Busy),
+            NoticeOwner::Unowned => {}
         }
         if written_at
             .is_some_and(|at| ChannelStore::outlived_retention(at.into(), SystemTime::now()))
@@ -398,3 +361,162 @@ fn exclude<R>(
         None => Err(withheld(reason)),
     }
 }
+
+const RETRY_FIRST: Duration = Duration::from_secs(5);
+const RETRY_LIMIT: Duration = Duration::from_secs(60);
+
+/// The wait before the retry that follows `repeats` retries with unchanged dependencies.
+fn retry_delay(repeats: u32) -> Duration {
+    RETRY_FIRST
+        .saturating_mul(1 << repeats.min(4))
+        .min(RETRY_LIMIT)
+}
+
+fn fingerprint(path: &std::path::Path) -> Option<Fingerprint> {
+    Fingerprint::of(&stat::path(path).ok()?).ok()
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Dependencies {
+    native: Option<Fingerprint>,
+    binding: Option<Fingerprint>,
+    through: u64,
+    prefix: String,
+}
+
+struct Kept {
+    dependencies: Dependencies,
+    revision: u64,
+    retry: Option<Instant>,
+    /// Retries already spent on these same dependencies and revision.
+    repeats: u32,
+}
+
+/// Pending work is revisited only after an observable dependency change or a bounded retry; a
+/// retry that finds the same dependencies again waits twice as long, up to a minute.
+#[derive(Default)]
+pub(crate) struct WorkCache {
+    records: HashMap<RecordId, Kept>,
+    delivery: HashMap<RecordId, Instant>,
+}
+
+impl WorkCache {
+    pub(crate) fn select(&mut self, store: &ChannelStore) -> HashSet<RecordId> {
+        let state = store.ledger().input_notices();
+        let open = |id: &RecordId| {
+            state
+                .evidence
+                .get(id)
+                .is_some_and(|e| e.raw_record().is_some() && !state.terminal(store.ledger(), id, e))
+        };
+        self.records.retain(|id, _| open(id));
+        self.delivery.retain(|id, _| open(id));
+        let mut selected = HashSet::new();
+        for (id, deps, revision) in self.survey(store) {
+            let kept = self.records.get(id);
+            let same =
+                kept.is_some_and(|kept| kept.dependencies == deps && kept.revision == revision);
+            let unchanged =
+                same && kept.is_some_and(|kept| kept.retry.is_none_or(|at| Instant::now() < at));
+            if !unchanged {
+                let repeats = kept.filter(|_| same).map_or(0, |kept| kept.repeats);
+                selected.insert(id.clone());
+                self.records.insert(
+                    id.clone(),
+                    Kept {
+                        dependencies: deps,
+                        revision,
+                        retry: None,
+                        repeats,
+                    },
+                );
+            }
+        }
+        selected
+    }
+
+    /// Whether [`Self::select`] would pick nothing now: each unsettled record waits on its retry or
+    /// on a dependency that has not changed. Reads stamps only and keeps no state.
+    pub(crate) fn waiting(&self, store: &ChannelStore) -> bool {
+        self.survey(store).into_iter().all(|(id, deps, revision)| {
+            self.records.get(id).is_some_and(|kept| {
+                kept.dependencies == deps
+                    && kept.revision == revision
+                    && kept.retry.is_none_or(|at| Instant::now() < at)
+            })
+        })
+    }
+
+    /// Each unsettled record with its dependencies as they are now and its revision.
+    fn survey<'s>(&self, store: &'s ChannelStore) -> Vec<(&'s RecordId, Dependencies, u64)> {
+        let state = store.ledger().input_notices();
+        let mut open = state
+            .evidence
+            .iter()
+            .filter_map(|(id, evidence)| {
+                evidence.raw_record()?;
+                if state.terminal(store.ledger(), id, evidence) {
+                    return None;
+                }
+                let revision = state.revision(id);
+                let unchanged_debt = state.unresolved.contains_key(id)
+                    && self
+                        .records
+                        .get(id)
+                        .is_some_and(|kept| kept.revision == revision);
+                (!unchanged_debt).then_some((id, revision))
+            })
+            .peekable();
+        if open.peek().is_none() {
+            return Vec::new();
+        }
+        let binding = p5::log_stamp(store.init().channel);
+        let mut sources = HashMap::new();
+        open.map(|(id, revision)| {
+            let deps = sources.entry(&id.0).or_insert_with(|| {
+                let cursor = store.cursor(&id.0);
+                Dependencies {
+                    native: fingerprint(&id.0.path),
+                    binding: binding.clone(),
+                    through: cursor.map_or(0, |c| c.captured_through),
+                    prefix: cursor.map_or(String::new(), |c| c.prefix_hash.clone()),
+                }
+            });
+            (id, deps.clone(), revision)
+        })
+        .collect()
+    }
+
+    pub(crate) fn track_revisions(
+        &mut self,
+        selected: &HashSet<RecordId>,
+        state: &crate::services::tui_o::store::ledger::input_notices::NoticeState,
+    ) {
+        for id in selected {
+            if let Some(kept) = self.records.get_mut(id) {
+                kept.revision = state.revision(id);
+            }
+        }
+    }
+
+    pub(crate) fn delivery_ready(&self, id: &RecordId) -> bool {
+        self.delivery.get(id).is_none_or(|at| Instant::now() >= *at)
+    }
+
+    pub(crate) fn defer_delivery(&mut self, id: RecordId) {
+        self.retry(&id);
+        self.delivery
+            .insert(id, Instant::now() + Duration::from_secs(5));
+    }
+
+    pub(crate) fn retry(&mut self, id: &RecordId) {
+        if let Some(kept) = self.records.get_mut(id) {
+            kept.retry = Some(Instant::now() + retry_delay(kept.repeats));
+            kept.repeats = kept.repeats.saturating_add(1);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "work_cache_tests.rs"]
+mod work_cache_tests;

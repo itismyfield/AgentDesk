@@ -138,8 +138,8 @@ fn queued_command(
 }
 
 async fn capture_and_deliver(actor: &mut Host) {
-    let fresh = actor.read_sources_for_test();
-    actor.prepare_notices_for_test(&fresh).await;
+    actor.read_sources_for_test();
+    actor.prepare_notices_for_test().await;
     let progress = crate::services::tui_o::writer::progress::Publisher::new(CHANNEL);
     actor.deliver_owed_for_test(&progress).await;
     assert!(!actor.writer_for_test().is_stopped());

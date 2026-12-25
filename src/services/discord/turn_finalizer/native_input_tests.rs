@@ -590,7 +590,6 @@ mod native_redesign_red {
         turn_completion_events::subscribe_turn_completion_events,
         turn_finalizer::native_effects::port_for_tests,
     };
-    use crate::services::tui_input::human_frame::history::v2::Registry;
     use crate::services::tui_o::writer::binding::BindingEvent;
     use crate::services::turn_orchestrator::pending_queue_file_path;
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
@@ -599,7 +598,6 @@ mod native_redesign_red {
 
     const NS: &str = "native-fixture";
     const FRAME: &str = "한국어 원본 입력";
-    const PASSIVE: usize = 6_816;
 
     struct ReleasePublish(Arc<Gate>);
 
@@ -626,24 +624,6 @@ mod native_redesign_red {
                 "source":{"kind":"existing","session_id":"native","transcript":transcript,
                     "file":file_id(&transcript),"offset":0}},
             "original":{"author_id":7},"payload":{"frame":FRAME}})
-    }
-
-    fn seed_passive(history: &Registry, dir: &Path, count: usize) {
-        let mut input = attempt_input(dir, 1, 1, "other");
-        for start in (0..count).step_by(64) {
-            let namespace = format!("other-{start}");
-            let mut terminal = Vec::new();
-            for id in start..count.min(start + 64) {
-                input["identity"]["primary"] = json!(id + 1);
-                input["identity"]["sources"][0]["message_id"] = json!(id + 1);
-                input["attempt"]["nonce"] = json!(format!("other-{id}"));
-                history.prepare(&namespace, &input).unwrap();
-                terminal.push(json!({"identity":input["identity"]}));
-            }
-            history
-                .project(&json!({"namespace":namespace,"terminal_identities":terminal}))
-                .unwrap();
-        }
     }
 
     fn latch(path: &Path) -> (Arc<Gate>, Watch, ReleasePublish) {
@@ -729,7 +709,7 @@ mod native_redesign_red {
             .native_ticket(&id)
             .unwrap();
         let fixture = Fixture {
-            history: Registry::at(dir.join("injected_frames.json")),
+            history: Registry::at(dir.join("frames.json")),
             ticket,
             input: Value::Null,
         };
@@ -1815,7 +1795,7 @@ mod native_redesign_red {
         let owner = r3_channel(&shared, channel).await;
         let ticket = owner.lock().await.native_ticket(&attempts[2]).unwrap();
         let fixture = Fixture {
-            history: Registry::at(dir.join("injected_frames.json")),
+            history: Registry::at(dir.join("frames.json")),
             ticket,
             input: Value::Null,
         };
@@ -1925,9 +1905,8 @@ mod native_redesign_red {
             .await
             .native_ticket(&left)
             .unwrap();
-        let legacy = dir.join("injected_frames.json");
         let fixture = Fixture {
-            history: Registry::at(legacy.clone()),
+            history: Registry::at(dir.join("frames.json")),
             ticket: a_ticket.clone(),
             input: Value::Null,
         };
@@ -2326,100 +2305,8 @@ mod native_redesign_red {
                 .notice_owner(&other, FRAME, "different-human", None),
             Ok(NoticeOwner::Unowned),
         ));
-        assert!(!legacy.exists());
         pool.close().await;
         db.drop().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn handler_cost_and_latch_are_independent_of_another_channels_passive() {
-        use crate::services::tui_o::writer::actor::native_input::NoticeOwner;
-        use std::io::Write;
-
-        let source_dir = tempfile::tempdir().unwrap();
-        let channel = 9_050_401;
-        let mut work = Vec::new();
-        for passive in [0, PASSIVE] {
-            let runtime = crate::config::TestRuntimeRootGuard::new();
-            let root = runtime.path().canonicalize().unwrap();
-            std::fs::create_dir_all(root.join("runtime")).unwrap();
-            let singleton =
-                adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
-            let shared = r3_shared(&root, &singleton, None, 1);
-            let (fixture, id, key, _) = bound_fixture(&shared, source_dir.path(), channel).await;
-            let source = fixture.ticket.source.as_ref().unwrap().transcript.clone();
-            let raw = std::fs::read(&source).unwrap();
-            let end = raw.iter().position(|byte| *byte == b'\n').unwrap() + 1;
-            std::fs::write(&source, []).unwrap();
-            let history = Registry::runtime().unwrap();
-            seed_passive(&history, source_dir.path(), passive);
-            let external = attempt_input(source_dir.path(), 2, 2, "foreign");
-            let legacy = runtime.path().join("runtime/injected_frames.json");
-            let (gate, publishing, release) = latch(&legacy);
-            let writer = tokio::task::spawn_blocking(move || {
-                history.prepare("foreign-writer", &external).unwrap();
-                history
-            });
-            assert!(entered(&gate).await);
-            let old = std::fs::read(&legacy).unwrap();
-            let job = tokio::spawn(async move {
-                let mut capture = SupplyCapture::new(&fixture, &root.join("writer"), true);
-                let port = port_for_tests(channel, shared.clone(), capture.bindings.clone());
-                capture.poll(&shared).await;
-                r3_keyed(&shared, channel, &id, &key).await;
-                let queue = pending_queue_file_path(
-                    &ProviderKind::Claude,
-                    &shared.token_hash,
-                    ChannelId::new(channel),
-                )
-                .unwrap();
-                let original = std::fs::read(&queue).unwrap();
-                let path = root.join(format!(
-                    "runtime/native-settlement/claude~{}/{channel}.json",
-                    shared.token_hash
-                ));
-                let watch = Watch::new(&path, Plan::default());
-                std::fs::OpenOptions::new()
-                    .append(true)
-                    .open(source)
-                    .unwrap()
-                    .write_all(&raw[..end])
-                    .unwrap();
-                capture.poll(&shared).await;
-                let origin = memo_port::origin(&fixture, end as u64);
-                assert!(matches!(
-                    port.inner.notice_owner(&origin, FRAME, "own", None),
-                    Ok(NoticeOwner::Injected)
-                ));
-                let view = port.inner.snapshot(origin).await.unwrap();
-                assert!(
-                    view.registrations
-                        .iter()
-                        .any(|row| row.ticket == fixture.ticket)
-                );
-                assert!(
-                    view.registrations
-                        .iter()
-                        .all(|row| row.ticket.channel_id == channel)
-                );
-                let bytes = published_bytes(&watch);
-                assert!(bytes > 0);
-                capture.poll(&shared).await;
-                assert_eq!(published_bytes(&watch), bytes);
-                assert_eq!(std::fs::read(queue).unwrap(), original);
-                (view.registrations.len(), bytes)
-            });
-            work.push(await_within(job, WAIT_CAP).await.unwrap());
-            assert_eq!(std::fs::read(legacy).unwrap(), old);
-            assert!(publishing.flushed(Step::ParentSync).is_empty());
-            drop(release);
-            let history = await_within(writer, WAIT_CAP).await.unwrap();
-            assert_eq!(
-                history.json().unwrap()["passive"].as_array().unwrap().len(),
-                passive
-            );
-        }
-        assert_eq!(work[0], work[1]);
     }
 }
 

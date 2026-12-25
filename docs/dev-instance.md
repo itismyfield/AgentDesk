@@ -322,7 +322,7 @@ worktree의 HEAD나 설정 형식이 나중에 바뀌어도 같은 인스턴스�
 lease를 사용하며 Gateway, intake·outbox 소비자, provider는 시작하지 않는다.
 
 Unix에서는 깨끗한 작업 나무 루트에서 `python3 scripts/build_token.py --measure-source`로
-빌드한다. 허용하는 측정 시나리오는 `activation-history-queue` 하나다. 래퍼는 같은
+빌드한다. 허용하는 측정 시나리오는 `activation-queue` 하나다. 래퍼는 같은
 build-token을 보유한 채 이전 기록을 제거하고
 `cargo build --locked --bin agentdesk --message-format=json`을 실행한다.
 이번 Cargo 출력에 루트 Cargo.toml의 비시험 agentdesk bin 산출물이 정확히 한 건 있고
@@ -338,7 +338,7 @@ HEAD와 열린 실행 이미지에 대조한다. 기록 누락, 이전 형식, �
 전제로 해당 빌드가 확인한 바이트를 식별한다. 배포 서명이나 복원 권한을 제공하지 않는다.
 
 `--source`는 인스턴스 밖에 보관하는 비공개 JSON 파일이다. 아래 값은 격리 fixture 예시다.
-`runtime`에는 일관된 시점에 별도로 내보낸 `injected_frames.json`과
+`runtime`에는 일관된 시점에 별도로 내보낸
 `discord_pending_queue/<provider>/[<token>/]<channel>.json`을 둔다.
 원본 DB와 파일 사이의 동시성은 내보내는 쪽에서 관리한다. 운영 서비스를 정지하지 않는다.
 
@@ -347,7 +347,7 @@ HEAD와 열린 실행 이미지에 대조한다. 기록 누락, 이전 형식, �
   "host": "/absolute/fixture-socket", "port": 25431,
   "database": "fixture", "role": "reader", "runtime": "/absolute/runtime-export",
   "local_instance": "gateway", "provider": "claude", "channel": "7", "generation": 4,
-  "sessions": ["session-a"], "origins": ["a", "b", "absent"]
+  "origins": ["a", "b", "absent"]
 }
 ```
 
@@ -376,7 +376,7 @@ SIGINT·SIGTERM은 자식 생성과 원래 핸들 회수, 종료 처리 중에�
 scripts/dev-instance.sh measure --instance "$uuid" --head "$head" \
   --binary-sha256 "$sha256" --wall-timeout 420 --stop-grace 20 \
   --resources /absolute/resources.json --source /absolute/source.json \
-  --key i9064 --scenario activation-history-queue --cache cold
+  --key i9064 --scenario activation-queue --cache cold
 ```
 
 마지막 JSON 한 줄을 별도 파일에 보관하고 다음 실행에 `--before /absolute/before.json`을 추가한다.
@@ -388,9 +388,6 @@ runtime 파일의 내용·상대 위치, 조회 인자를 합친 SHA256이다. �
 * `MEASURED`의 `activation_ns`는 일반 조회, 일반·선점 전 fence, owner facts와 해제 시간을 합친다.
   `facts.activation`은 이 순서로 열린 intake와 외부 세션 수를 기록하고 fence가 있는 세 행에는
   대기 본문 수도 기록한다. 지정한 세대의 active owner가 필요하다.
-* `decode_ns`는 known을 통한 최초 디코딩 또는 캐시 조회와 탐색, `owned_ns`는
-  store 복제, `notice_ns`는 세션별 선택 시간이다. `facts.history`에는 owned, append, receipt,
-  event 수와 세션별 notice 수가 담긴다. passive만 남기고 실제 경로와 파일 식별자는 무력화한다.
 * `queue_ns`는 일반·빈 토큰 경로의 제품 reader 조회 시간이다. `facts.queue`는 요청 순서대로
   `Accepted`, `Owed`, `None`을 담는다. 판독 오류는 `UNEVALUABLE`이다.
 * 키, 시나리오, 입력 식별값과 캐시 조건이 같은 성공 결과 쌍에만 `SCENARIO`와 지표별

@@ -1,4 +1,5 @@
 # Native input attribution — 상태 차트 검증
+<!-- doc-path-refs: removed src/services/tui_o/writer/input_facts/native/projection/notice_absorption.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/recovery/carried_turn_close.rs -->
 
 Code SHA: `33d1f4b5a9dce7023e2d0014e45a05ed6c530bba`.

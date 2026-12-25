@@ -1,20 +1,8 @@
-//! Injected input uses the idle user header plus its attempt's nonce, ` · <nonce>]`; the durable
-//! ledger identifies injected frames, tagged or untagged.
+//! Injected input uses the idle user header plus its attempt's nonce, ` · <nonce>]`.
 
 use crate::utils::format::normalize_line_separators;
 
 pub mod history;
-
-const USER: &str = "[User: ";
-
-/// The fields of one durable-owned user header, as written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Header<'a> {
-    pub name: &'a str,
-    pub author: &'a str,
-    /// Empty for a header written without an attempt tag.
-    pub nonce: &'a str,
-}
 
 /// The name the idle `[User: …]` header shows: whitespace collapsed, brackets and braces made
 /// parentheses, and `user <id>` when nothing is left.
@@ -108,35 +96,4 @@ pub fn untagged(inner: &str) -> (&str, &str) {
         Some((who, nonce)) if who.ends_with(')') && is_nonce(nonce) => (who, nonce),
         _ => (inner, ""),
     }
-}
-
-/// A durable-owned plain user header, tagged or not, with the bytes after its closing bracket.
-/// Metadata is read from the right, so a name that looks like it never supplies it.
-pub fn parse(text: &str) -> Option<(Header<'_>, &str)> {
-    let rest = text.strip_prefix(USER)?;
-    let close = rest.find(']')?;
-    let (inner, after) = (&rest[..close], &rest[close + 1..]);
-    let (who, nonce) = untagged(inner);
-    let (name, author) = who.strip_suffix(')')?.rsplit_once(" (ID: ")?;
-    if name.is_empty()
-        || author.is_empty()
-        || !author.bytes().all(|b| b.is_ascii_digit())
-        || !history::known(text)
-    {
-        return None;
-    }
-    Some((
-        Header {
-            name,
-            author,
-            nonce,
-        },
-        after,
-    ))
-}
-
-/// Whether `text` opens with a durable-owned plain frame.
-pub(crate) fn opens_inject(text: &str) -> bool {
-    let text = text.trim();
-    history::class_inner(text).unwrap_or(text).starts_with(USER) && history::known(text)
 }

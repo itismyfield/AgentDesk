@@ -18,7 +18,7 @@ fn reads() -> MutexGuard<'static, Reads> {
     READS.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-fn stamp(path: &Path) -> io::Result<Option<Fingerprint>> {
+pub(super) fn stamp(path: &Path) -> io::Result<Option<Fingerprint>> {
     match stat::path(path) {
         Ok(meta) => Fingerprint::of(&meta).map(Some),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),

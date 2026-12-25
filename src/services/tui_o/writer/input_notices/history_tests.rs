@@ -1,5 +1,4 @@
 use super::{Projection, ShadowProvider, origin, project, record};
-use crate::services::tui_input::human_frame::{self, history};
 
 /// Typed input showing an attempt-tagged header nobody recorded, alone or quoted mid-text, is a
 /// person's terminal input and gets its notice; the untagged relay header still gets none.
@@ -26,54 +25,8 @@ fn an_unrecorded_tagged_header_in_typed_input_keeps_its_notice() {
     );
 }
 
-/// While the history cannot be read, a recorded attempt-tagged frame is held by both readers: the
-/// notice projection refuses yet keeps the raw row, and the observer opens no direct-input turn.
-#[test]
-fn an_unreadable_history_holds_a_recorded_tagged_frame_on_both_readers() {
-    use crate::services::tui_prompt_dedupe::{PromptObservation, observe_codex_prompt_in_turn_at};
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let transcript = tempfile::NamedTempFile::new().unwrap();
-    let frame = human_frame::plain_inject("d", "733201", "ann", "abcdef12", "continue");
-    let owner = ("claude", "notice-test-pane", "abcdef12", "733201");
-    history::v2::seed_old_entry(owner, transcript.path(), 0, &frame).unwrap();
-    let file = crate::config::runtime_root()
-        .unwrap()
-        .join("runtime/injected_frames.json");
-    std::fs::write(&file, b"{broken").unwrap();
-    let row = record("tagged-native", &frame);
-    let mut projection = Projection::for_tests();
-    let projected = projection.project_record(
-        7332,
-        ShadowProvider::Claude,
-        &origin(&row).record.source,
-        &row,
-        Ok(origin(&row)),
-    );
-    assert!(
-        projected.is_err(),
-        "unreadable evidence cannot announce a recorded frame"
-    );
-    let kept = projection.take_evidence();
-    assert_eq!(kept.len(), 1);
-    assert_eq!(
-        (&kept[0].raw_record, kept[0].prompt.as_deref()),
-        (&row.line, Some(frame.as_str()))
-    );
-    let prompts = std::slice::from_ref(&frame);
-    let observed = history::observed_attempt("codex", "unreadable-pane", prompts, None);
-    assert!(matches!(observed, history::ObservedAttempt::Pending));
-    let seen = observe_codex_prompt_in_turn_at(
-        "unreadable-pane",
-        &frame,
-        None,
-        Some("t1"),
-        chrono::Utc::now(),
-    );
-    assert_ne!(seen, PromptObservation::PublishedSshDirect);
-}
-
 /// A typed old or tagged header quoting an idle one keeps its notice, evidence and direct turn;
-/// only the first `[User:` header decides, and a recorded tagged frame stays its attempt's.
+/// only the first `[User:` header decides.
 #[test]
 fn a_quoted_idle_header_after_another_header_keeps_the_notice() {
     use crate::services::tui_prompt_dedupe::{PromptObservation, observe_codex_prompt_in_turn_at};
@@ -98,35 +51,6 @@ fn a_quoted_idle_header_after_another_header_keeps_the_notice() {
     let seen =
         observe_codex_prompt_in_turn_at("quoting-pane", &v1, None, Some("t1"), chrono::Utc::now());
     assert_eq!(seen, PromptObservation::PublishedSshDirect);
-    let transcript = tempfile::NamedTempFile::new().unwrap();
-    let recorded = human_frame::plain_inject("d", "7", "ann", "abcdef12", quote);
-    let owner = ("claude", "notice-test-pane", "abcdef12", "7");
-    history::v2::seed_old_entry(owner, transcript.path(), 0, &recorded).unwrap();
-    let held = project(
-        &mut Projection::for_tests(),
-        &record("recorded-native", &recorded),
-    );
-    assert_eq!(
-        held.unwrap_err(),
-        "input notice injection ownership pending"
-    );
-}
-
-#[test]
-fn replayed_attachment_with_a_recorded_suffix_emits_no_direct_input_notice() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let transcript = tempfile::NamedTempFile::new().unwrap();
-    let plain = human_frame::idle("ann", "7", "same body");
-    let owner = ("claude", "notice-test-pane", "abcdef12", "7");
-    history::v2::seed_old_entry(owner, transcript.path(), 0, &plain).unwrap();
-    let replay = record(
-        "old-photo",
-        &format!("[File uploaded] photo.png → /tmp/photo.png (24 bytes)\n{plain}"),
-    );
-    let mut projection = Projection::for_tests();
-    assert!(project(&mut projection, &replay).unwrap().is_none());
-    let direct = record("typed", "same body");
-    assert!(project(&mut projection, &direct).unwrap().is_some());
 }
 
 #[test]

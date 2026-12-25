@@ -39,7 +39,7 @@ P2 early/clear 보완은 아래 본문에 반영했다. 새 사용자 요구의 
 | 원문·티켓·FrontClaim·물리 writer 직렬화 | `input_owner/admission.rs:46`, `drive.rs:15`, `pump.rs:43-78`, `target.rs:16` | 그대로 사용 |
 | Bound/Pending/Created 및 legacy handoff | `claude/herdr_turn.rs:260-279`, `input_owner/claude_handoff.rs` | #8077을 다시 만들지 않음 |
 | machine-origin busy 보류 | `input_owner/origin.rs:30`, `target.rs:77-79` | 유지 |
-| O가 frame의 answerer | `tui_prompt_dedupe/injected_steer.rs:182-185` | 새 reader 없이 재사용 |
+| O가 frame의 answerer | `tui_prompt_dedupe/injected_steer.rs` | 새 reader 없이 재사용 |
 
 위 경로의 전체 접두사는 아래 진입점 전수표를 따른다.
 
@@ -271,7 +271,7 @@ Herdr는 본문 paste+Enter를 이미 지원하며 owner용 busy leaf도 이미 
 
 설계 당시 [`busy_observer`](https://github.com/itismyfield/AgentDesk/blob/5bcbb82297f5cc3ab8897b81ddb9891459e0321b/src/services/discord/router/message_handler/provider_dispatch/owner_input.rs#L1133-L1171)는 [`hosting::busy_owner_observer`](https://github.com/itismyfield/AgentDesk/blob/5bcbb82297f5cc3ab8897b81ddb9891459e0321b/src/services/claude_tui/hosting/warm_followup.rs#L739-L790)에 관측을 위임했다. [설계 당시 `FollowupHost::session`](https://github.com/itismyfield/AgentDesk/blob/5bcbb82297f5cc3ab8897b81ddb9891459e0321b/src/services/claude_tui/hosting/host_draft.rs#L53-L55)은 `target.tmux_session()`만 허용하므로 이 소비자를 Herdr에 재사용하지 않는다. #9791에서 이 메서드는 [T3 이전 warm followup](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/hosting/warm_followup.rs)로 옮겨졌다.
 
-최소안은 이미 `OwnerTurn::into_busy_pane`가 쓰는 observed Busy/until_done=None 계약을 Herdr late busy에도 쓰는 것이다. 적용 범위는 **코드로** `tui_o::turn_mode::transcript_turns(channel) && tui_o::writer::host::channel_accepts(channel)`를 요구한다. 전자는 `turn_mode.rs:41`의 프로세스 CONFIRMED 집합(설정만으로 참 아님), 후자는 `writer/host.rs:372` 실제 writer work acceptance다. `tui_prompt_dedupe/injected_steer.rs:182-185 claude_claim`은 confirmed turn-mode에서 O writer가 answerer이며 caller reader 없이 Joined로 처리한다고 명시한다. tmux late observer는 기존대로 유지한다. Herdr O 미확인은 기존 custody/writer readiness wake에 보류하고 신규 legacy observer를 만들지 않는다.
+최소안은 이미 `OwnerTurn::into_busy_pane`가 쓰는 observed Busy/until_done=None 계약을 Herdr late busy에도 쓰는 것이다. 적용 범위는 **코드로** `tui_o::turn_mode::transcript_turns(channel) && tui_o::writer::host::channel_accepts(channel)`를 요구한다. 전자는 `turn_mode.rs:41`의 프로세스 CONFIRMED 집합(설정만으로 참 아님), 후자는 `writer/host.rs:372` 실제 writer work acceptance다. `tui_prompt_dedupe/injected_steer.rs claude_claim`은 confirmed turn-mode에서 O writer가 answerer이며 caller reader 없이 Joined로 처리한다고 명시한다. tmux late observer는 기존대로 유지한다. Herdr O 미확인은 기존 custody/writer readiness wake에 보류하고 신규 legacy observer를 만들지 않는다.
 
 이 설계는 `모든 TUI가 O로 이관됨`이라는 운영 기억만 신뢰하지 않으며, 이미 있는 O 입력 출력 경로로 통합하는 변경이다. 실제 Herdr first_input::observe를 busy receipt observer로 재사용하는 대안은 start offset/terminal handoff/binding 갱신을 함께 옮겨야 하므로 최소안보다 훨씬 넓다.
 

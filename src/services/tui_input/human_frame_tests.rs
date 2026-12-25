@@ -1,6 +1,4 @@
-use super::human_frame::{
-    history, idle, opens_inject, parse, plain_inject, preserved_decision_body,
-};
+use super::human_frame::{plain_inject, preserved_decision_body};
 
 #[test]
 fn only_an_approved_opinion_keeps_its_bytes_to_the_provider_plan() {
@@ -53,32 +51,19 @@ fn literal_chunk_boundary_counts_unicode_characters() {
     }
 }
 
-/// Two attempts of one text differ by their tag; tagged and untagged frames the ledger holds both
-/// read as injected, and a header nobody recorded keeps the class it has without a tag.
+/// Two attempts of one text differ by their tag, and only an untagged header reads as the relay's.
 #[test]
-fn a_tagged_busy_frame_reads_as_its_untagged_one() {
+fn a_tagged_busy_frame_is_no_relay_evidence() {
     use crate::services::tui_prompt_dedupe::is_discord_relayed_user_prompt as relayed;
-    let _root = crate::config::TestRuntimeRootGuard::new();
     let [first, second] =
         ["abcdef12", "0123abcd"].map(|n| plain_inject("d", "7", "ann", n, "same"));
     assert_ne!(first, second);
-    let transcript = crate::config::runtime_root().unwrap().join("t.jsonl");
-    std::fs::write(&transcript, "").unwrap();
-    for (nonce, frame) in [("abcdef12", first), ("1e1e1e1e", idle("ann", "7", "same"))] {
-        history::v2::seed_old_entry(("claude", "s", nonce, "7"), &transcript, 0, &frame).unwrap();
-        let (header, body) = parse(&frame).expect("a recorded frame reads as injected");
-        let read = (header.name, header.author, body);
-        assert_eq!(read, ("ann", "7", " same"), "{frame}");
-        assert!(opens_inject(&frame) && !relayed(&frame), "{frame}");
-    }
-    // Only the untagged header is the idle relay's; a tag nobody recorded is no relay evidence.
     for (typed, new_turn) in [("", true), (" · deadbeef", false), (" · beef", false)] {
         let typed = format!("[User: bob (ID: 8){typed}] hi");
-        assert!(parse(&typed).is_none() && !opens_inject(&typed), "{typed}");
         assert_eq!(relayed(&typed), new_turn, "{typed}");
     }
     let quoted = "이 형식을 검토해줘: [User: bob (ID: 8) · deadbeef] hi";
-    assert!(!opens_inject(quoted) && !relayed(quoted), "{quoted}");
+    assert!(!relayed(quoted), "{quoted}");
     let capture = include_str!("../../../tests/fixtures/tui_input/claude-2.1.309-short-paste.txt");
     assert!(relayed(capture));
 }
