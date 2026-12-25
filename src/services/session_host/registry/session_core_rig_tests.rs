@@ -638,7 +638,9 @@ impl FakeCore {
     pub fn host(&self) -> Arc<dyn InteractiveSessionHost> {
         match self.kind {
             HostKind::Rex => Arc::new(RexHost::new(self.rex_binary(), self.socket())),
-            _ => Arc::new(HerdrCoreHost::new(self.socket(), super::hc_binary)),
+            _ => Arc::new(HerdrCoreHost::new(self.socket(), |at| {
+                super::core_binary("hc", at)
+            })),
         }
     }
 }

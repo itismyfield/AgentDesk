@@ -1,6 +1,4 @@
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
@@ -88,20 +86,14 @@ pub fn core_host(kind: HostKind, socket: &Path) -> Opened {
 
 #[cfg(unix)]
 fn herdr_core(socket: &Path) -> Opened {
-    let host = super::herdr_core::HerdrCoreHost::new(socket.to_owned(), hc_binary);
+    let hc = |socket: &Path| core_binary("hc", socket);
+    let host = super::herdr_core::HerdrCoreHost::new(socket.to_owned(), hc);
     Ok(Some(Box::new(host)))
 }
 
 #[cfg(unix)]
-fn hc_binary(socket: &Path) -> Option<PathBuf> {
-    static HC: OnceLock<PathBuf> = OnceLock::new();
-    core_binary("hc", &HC, socket)
-}
-
-#[cfg(unix)]
 fn rex(socket: &Path) -> Opened {
-    static REX: OnceLock<PathBuf> = OnceLock::new();
-    let binary = core_binary("rex", &REX, socket).ok_or("rex is not installed on this node")?;
+    let binary = core_binary("rex", socket).ok_or("rex is not installed on this node")?;
     let host = super::rex::RexHost::new(binary, socket.to_owned());
     Ok(Some(Box::new(host)))
 }
@@ -126,23 +118,17 @@ pub fn use_core_binary_for_test(socket: PathBuf, binary: PathBuf) {
     fakes.push((socket, binary));
 }
 
-#[cfg(unix)]
-fn core_binary(_name: &str, _known: &OnceLock<PathBuf>, _socket: &Path) -> Option<PathBuf> {
-    #[cfg(any(test, feature = "test-support"))]
-    return (BINARIES_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner()))
-        .iter()
-        .find(|(socket, _)| socket == _socket)
-        .map(|(_, fake)| fake.clone());
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        if _known.get().is_none()
-            && let Some(found) =
-                crate::services::platform::binary_resolver::resolve_binary_with_login_shell(_name)
-        {
-            let _ = _known.set(found.into());
-        }
-        _known.get().cloned()
-    }
+#[cfg(all(unix, any(test, feature = "test-support")))]
+fn core_binary(_: &str, socket: &Path) -> Option<PathBuf> {
+    let fakes = BINARIES_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let fake = fakes.iter().find(|(at, _)| at == socket);
+    fake.map(|(_, binary)| binary.clone())
+}
+
+#[cfg(all(unix, not(any(test, feature = "test-support"))))]
+fn core_binary(name: &str, _: &Path) -> Option<PathBuf> {
+    crate::services::platform::binary_resolver::resolve_binary_with_login_shell(name)
+        .map(PathBuf::from)
 }
 
 pub fn live_process(
