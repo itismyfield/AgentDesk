@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use sqlx::{PgPool, types::Json};
+use sqlx::{PgPool, Postgres, Transaction, types::Json};
 use uuid::Uuid;
 
 use super::{
@@ -171,6 +171,90 @@ pub async fn judged_waits(
     Ok(judged)
 }
 
+struct DecisionHold {
+    request: Uuid,
+    binding: Json<serde_json::Value>,
+    due_at: Option<DateTime<Utc>>,
+}
+
+fn decision_holds(campaign: &Campaign) -> Vec<DecisionHold> {
+    if campaign.status != CampaignStatus::Active {
+        return Vec::new();
+    }
+    let blocked = campaign
+        .nodes
+        .iter()
+        .filter(|node| node.input.status == NodeStatus::Blocked);
+    blocked
+        .filter_map(|node| {
+            let wait = node.input.wait.as_ref()?;
+            let request = (wait.kind == WaitKind::Decision)
+                .then(|| Uuid::parse_str(&wait.reference).ok())??;
+            Some(DecisionHold {
+                request,
+                binding: Json(serde_json::json!({
+                    "campaign_id": campaign.id,
+                    "node_id": node.input.id,
+                    "phase": node.input.phase,
+                    "head_sha": node.input.head_sha.as_deref().map(str::to_ascii_lowercase),
+                    "attempt": node.attempts.unwrap_or(0),
+                })),
+                due_at: node.input.due_at,
+            })
+        })
+        .collect()
+}
+
+impl Campaign {
+    pub(super) async fn store_decision_deadlines(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<(), sqlx::Error> {
+        let holds = decision_holds(self);
+        if holds.is_empty() {
+            return Ok(());
+        }
+        let requests: Vec<_> = holds.iter().map(|hold| hold.request).collect();
+        let bindings: Vec<_> = holds.iter().map(|hold| &hold.binding).collect();
+        let deadlines: Vec<_> = holds.iter().map(|hold| hold.due_at).collect();
+        sqlx::query(
+            "WITH dated AS (
+             UPDATE decision_requests r SET expires_at = k.due_at
+             FROM UNNEST($1::UUID[], $2::JSONB[], $3::TIMESTAMPTZ[])
+                  AS k(request_id, binding, due_at)
+             WHERE r.request_id = k.request_id AND r.campaign_wait - 'approve' = k.binding
+               AND r.closed_at IS NULL AND r.expires_at IS DISTINCT FROM k.due_at
+             RETURNING r.request_id)
+         UPDATE decision_publications SET moderated_at = NULL
+         WHERE request_id IN (SELECT request_id FROM dated)",
+        )
+        .bind(&requests)
+        .bind(&bindings)
+        .bind(&deadlines)
+        .execute(&mut **tx)
+        .await
+        .map(drop)
+    }
+}
+
+pub async fn blocked_until(
+    pool: &PgPool,
+    wait: &serde_json::Value,
+) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT (node->>'due_at')::TIMESTAMPTZ
+         FROM campaigns c CROSS JOIN LATERAL jsonb_array_elements(c.document->'nodes') AS node
+         WHERE c.id = $1::JSONB->>'campaign_id' AND c.document->>'status' = 'active'
+           AND node->>'status' = 'blocked' AND $1 - 'approve' = JSONB_BUILD_OBJECT(
+               'campaign_id', c.id, 'node_id', node->'id', 'phase', node->'phase',
+               'head_sha', LOWER(node->>'head_sha'), 'attempt', COALESCE((node->>'attempts')::BIGINT, 0))
+           AND (node->>'due_at')::TIMESTAMPTZ > NOW()",
+    )
+    .bind(wait)
+    .fetch_optional(pool)
+    .await
+}
+
 async fn decided_decision_waits(
     pool: &PgPool,
     campaigns: &[Campaign],
@@ -179,33 +263,11 @@ async fn decided_decision_waits(
     let Some(owner) = owner.filter(|id| *id != 0) else {
         return Ok(Vec::new());
     };
-    let mut requests = Vec::new();
-    let mut bindings = Vec::new();
-    for campaign in campaigns
+    let (requests, bindings): (Vec<_>, Vec<_>) = campaigns
         .iter()
-        .filter(|c| c.status == CampaignStatus::Active)
-    {
-        for node in &campaign.nodes {
-            let request = node
-                .input
-                .wait
-                .as_ref()
-                .filter(|wait| {
-                    node.input.status == NodeStatus::Blocked && wait.kind == WaitKind::Decision
-                })
-                .and_then(|wait| Uuid::parse_str(&wait.reference).ok());
-            if let Some(request) = request {
-                requests.push(request);
-                bindings.push(Json(serde_json::json!({
-                    "campaign_id": campaign.id,
-                    "node_id": node.input.id,
-                    "phase": node.input.phase,
-                    "head_sha": node.input.head_sha.as_deref().map(str::to_ascii_lowercase),
-                    "attempt": node.attempts.unwrap_or(0),
-                })));
-            }
-        }
-    }
+        .flat_map(decision_holds)
+        .map(|hold| (hold.request, hold.binding))
+        .unzip();
     if requests.is_empty() {
         return Ok(Vec::new());
     }

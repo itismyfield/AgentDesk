@@ -113,7 +113,10 @@ impl From<Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartErro
                     Self::Started(outcome.turn_id)
                 }
             }
-            Err(router::HeadlessTurnStartError::Conflict(_)) => Self::Busy,
+            Err(
+                router::HeadlessTurnStartError::Conflict(_)
+                | router::HeadlessTurnStartError::SetupFailed(_),
+            ) => Self::Busy,
             Err(router::HeadlessTurnStartError::InvalidTarget(error)) => Self::InvalidTarget(error),
             Err(router::HeadlessTurnStartError::Internal(error)) => Self::Unavailable(error),
         }
