@@ -76,6 +76,15 @@ fn enqueue_skips_zero_ids_and_scopes_by_token() {
     );
 }
 
+fn recovered(source: &SubagentSource, fallback: &'static str) -> Option<&'static str> {
+    Cursor {
+        offset: Some(source.offset),
+        ..Cursor::default()
+    }
+    .advance(source)
+    .map(|p| p.status.unwrap_or(fallback))
+}
+
 #[test]
 fn subagent_card_recovery_does_not_use_new_run_notice_to_reopen_old_card() {
     use chrono::{Duration, Utc};
@@ -87,6 +96,7 @@ fn subagent_card_recovery_does_not_use_new_run_notice_to_reopen_old_card() {
         agent: "child".into(),
         tool: "old-tool".into(),
         offset: 0,
+        origin: None,
         resumed: false,
         launched,
     };
@@ -102,8 +112,8 @@ fn subagent_card_recovery_does_not_use_new_run_notice_to_reopen_old_card() {
     writeln!(parent, "{}", json!({"timestamp":at + Duration::seconds(1),"type":"user",
         "uuid":"new-run-failure","origin":{"kind":"task-notification"},
         "message":{"content":"<task-notification><task-id>child</task-id><status>failed</status><summary>Agent failed</summary></task-notification>"}})).unwrap();
-    assert_eq!(source.clone().outcome("알 수 없음"), Some("알 수 없음"));
-    assert_eq!(source.outcome("완료"), Some("완료"));
+    assert_eq!(recovered(&source, "알 수 없음"), Some("알 수 없음"));
+    assert_eq!(recovered(&source, "완료"), Some("완료"));
 }
 
 #[test]
@@ -117,12 +127,13 @@ fn stale_provisional_child_completion_does_not_outvote_a_parent_wait() {
         agent: "child".into(),
         tool: "launch".into(),
         offset: 0,
+        origin: None,
         resumed: false,
         launched,
     };
-    assert_eq!(source.clone().outcome("완료"), Some("완료"));
+    assert_eq!(recovered(&source, "완료"), Some("완료"));
     writeln!(parent, "{}", json!({"timestamp":launched + Duration::seconds(1),"type":"user",
         "uuid":"waiting","origin":{"kind":"task-notification"},
         "message":{"content":"<task-notification><task-id>child</task-id><tool-use-id>launch</tool-use-id><status>completed</status><summary>Agent is waiting on its own background work</summary></task-notification>"}})).unwrap();
-    assert_eq!(source.outcome("완료"), Some("알 수 없음"));
+    assert_eq!(recovered(&source, "완료"), Some("알 수 없음"));
 }

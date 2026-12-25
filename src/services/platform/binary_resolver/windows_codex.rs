@@ -1,4 +1,3 @@
-//! Windows stock npm Codex launcher resolution, confined to its own install.
 use std::path::{Path, PathBuf};
 
 pub(super) fn native_from_npm_shim(shim: &Path, arch: &str) -> Option<PathBuf> {
@@ -14,8 +13,6 @@ pub(super) fn native_from_npm_shim(shim: &Path, arch: &str) -> Option<PathBuf> {
         "aarch64" => ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
         _ => return None,
     };
-    // Only recognize npm's direct package launcher. Do not reinterpret arbitrary
-    // custom batch files, other package managers, or explicit operator overrides.
     if std::fs::metadata(shim).ok()?.len() > 16 * 1024 {
         return None;
     }
@@ -31,8 +28,6 @@ pub(super) fn native_from_npm_shim(shim: &Path, arch: &str) -> Option<PathBuf> {
         return None;
     }
     let relative = Path::new("vendor").join(target).join("bin/codex.exe");
-    // Node resolution prefers a nested optional dependency, then a hoisted one;
-    // older npm Codex installs kept vendor directly in the main package.
     [
         root.join("node_modules/@openai").join(package),
         modules.join("@openai").join(package),

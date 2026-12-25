@@ -1,5 +1,3 @@
-//! Live configuration, authentication, registry and cache access for provider values.
-
 use super::codex_model_context_window;
 use super::{ProviderCapabilities, ProviderKind, ProviderRegistryEntry, provider_registry};
 use crate::services::platform::BinaryResolution;
@@ -16,7 +14,6 @@ pub struct ProviderRuntimeProbe {
     pub credential_source: Option<String>,
 }
 
-/// Runtime access is supplied by the provider adapter, independently of value ownership.
 pub trait ProviderRuntimeExt: Sized {
     fn registry_entry(&self) -> Option<&'static ProviderRegistryEntry>;
     fn default_channel_provider() -> Option<Self>;
@@ -108,19 +105,7 @@ impl ProviderRuntimeExt for ProviderKind {
                     .is_some_and(|provider| provider == *self))
     }
 
-    /// Resolve the context window for a specific model.
-    ///
-    /// #3263: Codex is cache-first REGARDLESS of whether `model` is `Some`/`None`
-    /// — `codex_model_context_window` reads `~/.codex/models_cache.json` (exact
-    /// slug when supplied, else max-of-cache). A provider-default Codex turn
-    /// (`None`) therefore still prefers the cache's max-of-cache window over the
-    /// stale constant. Only when that cache is absent/empty/unparseable do we
-    /// fall back to the provider default (`CODEX_FALLBACK_CONTEXT_WINDOW`). Other
-    /// providers have no local source and always use their registry default.
     fn resolve_context_window(&self, model: Option<&str>) -> u64 {
-        // `None` (provider-default turn) maps to an empty slug, which never
-        // matches an entry, so `codex_context_window_from_cache` skips the
-        // exact-match branch and yields the cache's max-of-cache window.
         let cached = if let Self::Codex = self {
             codex_model_context_window(model.unwrap_or(""))
         } else {

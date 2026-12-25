@@ -115,6 +115,18 @@ pub(crate) fn is_codex_quota_code(value: &str) -> bool {
     .any(|code| value.eq_ignore_ascii_case(code))
 }
 
+pub(crate) fn is_codex_safety_block(code: &str) -> bool {
+    matches!(
+        code,
+        "cyberPolicy"
+            | "cyber_policy"
+            | "bioPolicy"
+            | "bio_policy"
+            | "misalignmentPolicyViolation"
+            | "misalignment_policy_violation"
+    )
+}
+
 pub(crate) fn task_complete_error(payload: &Value) -> Option<(String, String)> {
     if payload["type"] != "task_complete" {
         return None;
@@ -149,6 +161,7 @@ pub(crate) fn task_complete_error(payload: &Value) -> Option<(String, String)> {
     let code = codes()
         .find(|value| is_codex_quota_code(value))
         .or_else(|| rejected_login.then_some(CODEX_UNAUTHORIZED))
+        .or_else(|| codes().find(|value| is_codex_safety_block(value)))
         .or_else(|| codes().next())
         .unwrap_or_default();
     let message = raw

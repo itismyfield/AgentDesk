@@ -619,8 +619,6 @@ fn manual_repairs(body: Value) -> (usize, Vec<FixAction>) {
     (posts, actions)
 }
 
-/// A real detail body whose session lookup ran past the health deadline is a measurement gap:
-/// the busy mailbox it would otherwise repair is unmeasured, and nothing is posted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn doctor_session_lookup_timeout_never_posts_repair() {
     use crate::db::pg_wire_proxy::PgWireProxy;
@@ -660,7 +658,6 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
             && findings.iter().all(|f| f.request.is_none()),
         "{findings:?}"
     );
-    // A lookup cut after it started is still a failed measurement, not the not-started warning.
     let checks = outcomes(&check_mailbox_consistency(&snapshot(body.clone())));
     assert!(
         checks.contains(&(Fail, "mailbox_measurement_unavailable")),
@@ -684,8 +681,6 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
     db.drop().await;
 }
 
-/// An unanswered snapshot read withholds the active count as a warning whatever its excess, and
-/// that warning repairs nothing; a complete count's excess and each row's own finding still stand.
 #[test]
 fn unanswered_snapshot_read_withholds_only_the_active_count() {
     let failure = |provider: &str, read: &str| {
@@ -698,16 +693,13 @@ fn unanswered_snapshot_read_withholds_only_the_active_count() {
     let excess = (Fail, "global_active_without_active_turn");
     let withheld = (Warn, "mailbox_observation_unavailable");
     let options = repair_response_options(RunContext::ManualCli);
-    // `(failures, this provider complete, another provider complete, count withheld)`.
     let cases = [
         (failure("discord", "snapshot"), Some(false), None, true),
         (failure("discord", "snapshot"), None, None, true),
         (None, Some(false), None, true),
         (Some(json!({})), None, None, true),
-        // Another provider's unanswered read or incomplete state withholds the shared count.
         (failure("codex", "snapshot"), Some(true), Some(true), true),
         (None, Some(true), Some(false), true),
-        // A failed second read keeps its row, so the count is still complete.
         (failure("discord", "reconfirm"), Some(true), None, false),
         (
             failure("codex", "thread_proof"),
@@ -716,10 +708,8 @@ fn unanswered_snapshot_read_withholds_only_the_active_count() {
             false,
         ),
         (None, Some(true), Some(true), false),
-        // A dcserver predating both fields.
         (None, None, None, false),
     ];
-    // The fixture row is one active turn, so these exceed it by 0, 1 and 49.
     for global in [1, 2, 50] {
         for row_fails in [true, false] {
             for (failures, complete, other, incomplete) in cases.clone() {
@@ -762,7 +752,6 @@ fn unanswered_snapshot_read_withholds_only_the_active_count() {
                     posted, own_repair,
                     "only the row's own repair posts: {body}"
                 );
-                // `ok` means no failure, so a withheld count leaves it true and stays a warning.
                 let report =
                     serde_json::to_value(build_report(&options, &checks, &actions)).unwrap();
                 let warned: Vec<_> = report["checks"]
@@ -789,8 +778,6 @@ fn unanswered_snapshot_read_withholds_only_the_active_count() {
     }
 }
 
-/// A session lookup the deadline never let start is a warning with no repair; one that failed,
-/// was cut after starting, or names no cause (an older dcserver) still fails without repair.
 #[test]
 fn session_lookup_not_started_is_a_warning_without_repair() {
     let lookup_error = |cause: Option<&str>| {
@@ -829,8 +816,6 @@ fn session_lookup_not_started_is_a_warning_without_repair() {
     }
 }
 
-/// A stalled actor spends the request deadline, so the session lookup never starts: the busy
-/// channel that answered is a warning rather than a failure, and doctor posts no repair.
 #[test]
 fn doctor_stalled_actor_leaves_answered_rows_a_warning_without_repair() {
     use crate::db::pg_wire_proxy::PgWireProxy;
@@ -841,7 +826,6 @@ fn doctor_stalled_actor_leaves_answered_rows_a_warning_without_repair() {
         .enable_all()
         .build()
         .unwrap();
-    // Nothing drives `parked`, so the actor started on it never answers.
     let parked = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

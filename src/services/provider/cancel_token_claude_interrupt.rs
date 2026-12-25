@@ -1,11 +1,8 @@
-//! Session-level Claude turn-interrupt ownership.
-
 use super::cancel_token_cleanup::authority::{self, KillAuthorization, SessionKillGuard};
 use super::{CancelToken, ProviderKind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Observations of this token's Herdr input, not a source or settlement authority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HerdrSubmission {
     Unsubmitted,
@@ -17,23 +14,16 @@ pub struct HerdrInterruptState {
     pub owner: crate::db::dispatched_sessions::hosted_execution::HostedOwner,
     pub submission: Mutex<super::herdr_before_start::HerdrInputState>,
     pub user_stop: AtomicBool,
-    /// When this turn's stop Escape was confirmed delivered.
     pub stop_sent: std::sync::OnceLock<std::time::Instant>,
-    /// The record range the reader ended as stopped before any reply, for admission to re-read.
     pub unanswered_stop: std::sync::OnceLock<(u64, u64)>,
-    /// Where this token's own input began; terminal admission reads its turn from here only.
     pub turn_start: std::sync::OnceLock<HerdrTurnStart>,
-    /// Whether this turn's reader has seen its own start, and a stop that met the turn unbound.
     pub(crate) own_start: Mutex<OwnStart>,
 }
 
-/// A stop's one late delivery attempt; it holds the token only weakly.
 pub type LateStop = Box<dyn Fn() + Send>;
 
 pub(crate) enum OwnStart {
     Unseen(Option<LateStop>),
-    /// `progress` is the reader's complete-record end; a kept retry runs once the reader passes `after`.
-    /// `turn_id` is the native ID of the start the reader first saw; later reads never replace it.
     Seen {
         progress: u64,
         retry: Option<(LateStop, u64)>,
@@ -41,20 +31,16 @@ pub(crate) enum OwnStart {
     },
 }
 
-/// The source and offset an executor observed at this token's input, never taken from a frame.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HerdrTurnStart {
     pub execution_nonce: String,
     pub source: std::path::PathBuf,
-    /// The source's (dev, ino) at the input; a cold start's transcript does not exist yet.
     pub file: Option<(u64, u64)>,
     pub offset: u64,
-    /// Claude's input instant: its turn begins at the first record stamped at or after it.
     pub submitted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl HerdrInterruptState {
-    /// Records the turn start once; a different second start is refused, never overwritten.
     pub fn record_turn_start(&self, start: HerdrTurnStart) -> bool {
         match self.turn_start.set(start) {
             Ok(()) => true,
@@ -62,8 +48,6 @@ impl HerdrInterruptState {
         }
     }
 
-    /// Keeps `stop` until the reader first sees this turn's own start; `false`, dropping it, when
-    /// that was already seen. Only the first armed stop is kept.
     pub fn arm_late_stop(&self, stop: LateStop) -> bool {
         match &mut *self.own_start.lock().unwrap_or_else(|e| e.into_inner()) {
             OwnStart::Unseen(armed) => {
@@ -79,8 +63,6 @@ impl HerdrInterruptState {
         self.own_start_observed(progress, turn_id)
     }
 
-    /// The reader saw this turn's own start `turn_id`, records complete up to `progress`: an armed
-    /// stop runs once, outside the slot, and a kept retry once the reader passed its record.
     pub(crate) fn own_start_observed(&self, progress: u64, turn_id: &str) {
         let mut slot = self.own_start.lock().unwrap_or_else(|e| e.into_inner());
         let run = match &mut *slot {
@@ -111,7 +93,6 @@ impl HerdrInterruptState {
         }
     }
 
-    /// The reader's complete-record end once it has seen this turn's own start.
     pub fn seen_progress(&self) -> Option<u64> {
         match &*self.own_start.lock().unwrap_or_else(|e| e.into_inner()) {
             OwnStart::Seen { progress, .. } => Some(*progress),
@@ -119,7 +100,6 @@ impl HerdrInterruptState {
         }
     }
 
-    /// The native ID of this turn's start as its reader first saw it.
     pub fn seen_turn_id(&self) -> Option<String> {
         match &*self.own_start.lock().unwrap_or_else(|e| e.into_inner()) {
             OwnStart::Seen { turn_id, .. } => Some(turn_id.clone()),
@@ -127,7 +107,6 @@ impl HerdrInterruptState {
         }
     }
 
-    /// Keeps one more attempt of a stop that sent nothing for the reader's next record past `after`.
     pub fn retry_late_stop(&self, stop: LateStop, after: u64) {
         if let OwnStart::Seen { retry, .. } =
             &mut *self.own_start.lock().unwrap_or_else(|e| e.into_inner())
@@ -138,7 +117,6 @@ impl HerdrInterruptState {
 }
 
 impl HerdrTurnStart {
-    /// The start of input to `source` at its current end, read before the input is written.
     pub fn at_end_of(
         execution_nonce: &str,
         source: &std::path::Path,
@@ -154,8 +132,6 @@ impl HerdrTurnStart {
         }
     }
 
-    /// The Codex turn that began at this input: the first record there of any turn must start a
-    /// named turn.
     pub fn codex_own_turn(&self) -> Result<CodexOwnTurn, OwnTurnRead> {
         use std::io::{BufRead, Seek};
         let mut file = std::fs::File::open(&self.source).map_err(|_| OwnTurnRead::Unreadable)?;
@@ -210,7 +186,6 @@ fn own_turn_started(line: &[u8], position: u64) -> Result<Option<CodexOwnTurn>, 
     }
 }
 
-/// The Codex turn a Herdr input began, as its rollout shows it from that input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodexOwnTurn {
     pub started_at: u64,
@@ -220,13 +195,10 @@ pub struct CodexOwnTurn {
 #[derive(Debug, PartialEq, Eq)]
 pub enum OwnTurnRead {
     Unreadable,
-    /// No record of any turn follows the input yet.
     NotYet,
-    /// Another file, or another turn's record before this turn's start.
     Foreign,
 }
 
-/// Assistant text, a tool record or reasoning: content of whichever turn is running.
 fn codex_turn_content(payload: &serde_json::Value) -> bool {
     match payload["type"].as_str().unwrap_or("") {
         "message" => payload["role"].as_str() == Some("assistant"),
@@ -236,7 +208,6 @@ fn codex_turn_content(payload: &serde_json::Value) -> bool {
     }
 }
 
-/// The (dev, ino) of the descriptor a reader opened; `(0, 0)` names none.
 pub(crate) fn opened_file_identity(
     source: Option<&crate::services::cluster::stream_relay::SourceFileIdentity>,
 ) -> (u64, u64) {
@@ -266,7 +237,6 @@ impl CancelToken {
         self.turn_nonce.as_deref()
     }
 
-    /// [`Self::try_prepare_herdr_interrupt`] for a test turn that must take its state.
     #[cfg(any(test, feature = "test-support"))]
     pub fn prepare_herdr_interrupt(
         &self,
@@ -277,8 +247,6 @@ impl CancelToken {
         state.expect("a test turn takes its Herdr stop state")
     }
 
-    /// Install observation before input; only Herdr executors use this slot. `None`, installing
-    /// nothing, once a cancel landed first or when the slot holds another owner's turn.
     pub fn try_prepare_herdr_interrupt(
         &self,
         provider: ProviderKind,
@@ -291,7 +259,6 @@ impl CancelToken {
         if let Some(state) = slot.as_ref() {
             return (state.owner == *owner).then(|| state.clone());
         }
-        // A stop decided under this slot before it held a state cancelled a turn that wrote nothing.
         let cancelled = self.cancelled.load(Ordering::Acquire);
         if cancelled {
             return None;
@@ -318,24 +285,15 @@ impl CancelToken {
     }
 }
 
-/// A guarded channel stop's cancel, decided once under the token's Herdr slot and handed back as
-/// is: a later change to the token never turns one outcome into another.
 #[derive(Clone)]
 pub enum StopCancel {
-    /// The token was not the channel's turn: nothing was published.
     NotCurrent,
-    /// The token was already cancelling: nothing was published.
     AlreadyStopping(Arc<CancelToken>),
-    /// This stop published the cancel.
     Published(Arc<CancelToken>),
-    /// The turn's Herdr state was installed first: nothing was published, the stop takes the
-    /// turn's intent path.
     Herdr(Arc<CancelToken>),
 }
 
 impl StopCancel {
-    /// The mailbox's cancel of its current `token`, under the slot lock a Herdr prepare takes;
-    /// without settlement it is the existing guarded cancel and takes no slot.
     pub fn decide(token: Option<Arc<CancelToken>>, reason: String) -> Self {
         let Some(token) = token else {
             return Self::NotCurrent;
@@ -365,8 +323,6 @@ impl StopCancel {
     }
 }
 
-/// Test seam between a stop's slot judgement and its publish: the decide thread's hook observes
-/// the window a concurrent prepare must not enter.
 #[cfg(test)]
 fn run_decide_hook() {
     DECIDE_HOOK.with(|hook| {
@@ -376,8 +332,6 @@ fn run_decide_hook() {
     });
 }
 
-/// Test seam between a stop's publish and its slot release: the hook observes the published
-/// cancel while the slot is still held.
 #[cfg(test)]
 fn run_publish_hook() {
     PUBLISH_HOOK.with(|hook| {
@@ -387,7 +341,6 @@ fn run_publish_hook() {
     });
 }
 
-/// Settlement runs wherever Herdr hosts turns; a test override can only switch it off.
 pub fn herdr_stop_settlement_available() -> bool {
     #[cfg(all(any(test, feature = "test-support"), unix))]
     if !HERDR_SETTLEMENT_OVERRIDE.with(|value| value.get()) {
@@ -396,7 +349,6 @@ pub fn herdr_stop_settlement_available() -> bool {
     cfg!(unix)
 }
 
-/// A requested switch cannot enable Escape before provider-terminal settlement exists.
 pub fn herdr_cancel_enabled() -> bool {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(enabled) = HERDR_CANCEL_OVERRIDE.with(|value| value.get()) {
@@ -440,9 +392,6 @@ pub struct ClaudeInterruptDeliveryGuard<'a> {
 impl ClaudeInterruptDeliveryGuard<'_> {
     pub fn commit_success<R, E>(self, outcome: Result<R, E>) -> Result<R, E> {
         if outcome.is_ok() {
-            // The claim owner is the only caller that can hold this generation
-            // guard. Commit with a plain store while the session lock is still
-            // held, so no rollback/reclaim can interleave after provider I/O.
             self.token
                 .claude_interrupt_claim
                 .store(2, Ordering::Release);
@@ -452,15 +401,10 @@ impl ClaudeInterruptDeliveryGuard<'_> {
 }
 
 impl CancelToken {
-    /// Publish this turn before its Claude pane can become reachable.
-    ///
-    /// The registry is monotonic per session: delayed recovery/rebind callers may
-    /// refresh their token-local tmux name, but cannot replace a newer turn.
     pub fn bind_claude_tmux_session(&self, tmux_session_name: &str) {
         self.bind_interrupt_session(ProviderKind::Claude, tmux_session_name);
     }
 
-    /// Publish the provider's generation before its pane receives input.
     pub(crate) fn bind_interrupt_session(&self, provider: ProviderKind, tmux_session_name: &str) {
         let tmux_session_name = tmux_session_name.trim();
         if tmux_session_name.is_empty() {
@@ -479,11 +423,6 @@ impl CancelToken {
             .unwrap_or_else(|error| error.into_inner()) = Some(binding);
     }
 
-    /// Acquire the session-level generation fence for provider delivery.
-    ///
-    /// The returned guard holds the registry lock through the caller's provider
-    /// write and synchronous claim commit. A newer turn cannot publish its
-    /// generation between the check and the write.
     pub fn lock_current_claude_interrupt_session(
         &self,
         tmux_session_name: &str,
@@ -491,7 +430,6 @@ impl CancelToken {
         self.lock_current_interrupt_session(ProviderKind::Claude, tmux_session_name)
     }
 
-    /// Keep the provider-specific current generation held through write and claim commit.
     pub fn lock_current_interrupt_session(
         &self,
         provider: ProviderKind,
@@ -520,7 +458,6 @@ impl CancelToken {
         }
     }
 
-    /// Store a tmux name without publishing a managed generation slot.
     pub fn bind_unmanaged_session_name(&self, tmux_session_name: &str) {
         let tmux_session_name = tmux_session_name.trim();
         if tmux_session_name.is_empty() {
@@ -544,14 +481,12 @@ impl CancelToken {
             .map(|binding| binding.name().to_string())
     }
 
-    /// Reserve the Claude interrupt-delivery right for this turn.
     pub fn claim_claude_interrupt(&self) -> bool {
         self.claude_interrupt_claim
             .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
     }
 
-    /// Release an undelivered reservation so a later stop can retry this turn.
     pub fn release_claude_interrupt_claim(&self) -> bool {
         self.claude_interrupt_claim
             .compare_exchange(1, 0, Ordering::AcqRel, Ordering::Acquire)
