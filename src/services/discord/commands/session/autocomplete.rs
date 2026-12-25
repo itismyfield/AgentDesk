@@ -1,11 +1,26 @@
-use poise::serenity_prelude::CreateAutocompleteResponse;
+#[cfg(unix)]
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use poise::serenity_prelude::{ChannelId, CreateAutocompleteResponse};
 
 use super::super::super::Context;
 use super::super::autocomplete::{authorized, complete, query_deadline};
 use super::resume_key::resume_key;
+#[cfg(unix)]
+use crate::db::dispatched_session_canonical_identity::{
+    CanonicalSessionIdentity, SessionIdentityKind,
+};
+#[cfg(unix)]
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
+};
 use crate::db::dispatched_sessions::{
     load_live_bound_session_ids_pg, load_session_rebind_context_pg,
 };
+use crate::services::discord::SharedData;
+use crate::services::provider::ProviderKind;
 use crate::services::session_resume::catalog;
 
 pub(super) async fn autocomplete_session(
@@ -17,42 +32,87 @@ pub(super) async fn autocomplete_session(
         if !authorized(ctx).await {
             return Vec::new();
         }
-        let shared = &ctx.data().shared;
-        let Some(pool) = shared.pg_pool.as_ref() else {
-            return Vec::new();
-        };
-        let Some(key) = resume_key(shared, ctx.channel_id(), &ctx.data().provider).await else {
-            return Vec::new();
-        };
-        let Ok(Some(context)) = load_session_rebind_context_pg(pool, &key).await else {
-            return Vec::new();
-        };
-        let Some(cwd) = context.cwd else {
-            return Vec::new();
-        };
-        let Ok(live) = load_live_bound_session_ids_pg(pool).await else {
-            return Vec::new();
-        };
-        let Some(kind) = crate::services::tui_o::cutover::intake_route::provider_kind(
-            ctx.data().provider.as_str(),
-        ) else {
-            return Vec::new();
-        };
-        catalog::provider_choices(
-            kind,
-            ctx.channel_id().get(),
-            cwd,
-            context.claude_session_id,
-            live,
-            partial.to_owned(),
-            deadline - std::time::Duration::from_millis(200),
+        let data = ctx.data();
+        session_choices(
+            &data.shared,
+            &data.provider,
+            ctx.channel_id(),
+            partial,
+            deadline,
         )
         .await
-        .into_iter()
-        .map(|choice| (choice.label, choice.session_id))
-        .collect()
+        .unwrap_or_default()
     })
     .await
+}
+
+pub(in crate::services::discord) async fn session_choices(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    partial: &str,
+    deadline: Instant,
+) -> Option<Vec<(String, String)>> {
+    #[cfg(unix)]
+    if *provider == ProviderKind::Antigravity {
+        return agy_choice(shared, channel).await.map(|choice| vec![choice]);
+    }
+    let pool = shared.pg_pool.as_ref()?;
+    let key = resume_key(shared, channel, provider).await?;
+    let context = load_session_rebind_context_pg(pool, &key).await.ok()??;
+    let cwd = context.cwd?;
+    let live = load_live_bound_session_ids_pg(pool).await.ok()?;
+    let kind = crate::services::tui_o::cutover::intake_route::provider_kind(provider.as_str())?;
+    let choices = catalog::provider_choices(
+        kind,
+        channel.get(),
+        cwd,
+        context.claude_session_id,
+        live,
+        partial.to_owned(),
+        deadline - Duration::from_millis(200),
+    )
+    .await;
+    Some(
+        choices
+            .into_iter()
+            .map(|choice| (choice.label, choice.session_id))
+            .collect(),
+    )
+}
+
+#[cfg(unix)]
+async fn agy_choice(shared: &Arc<SharedData>, channel: ChannelId) -> Option<(String, String)> {
+    use crate::services::tui_o::writer::agy_delivery::recorded_conversation;
+    let provider = ProviderKind::Antigravity;
+    let pool = shared.pg_pool.as_ref()?;
+    let channel_id = channel.get().to_string();
+    let key = HostedLookupKey::Canonical {
+        provider: provider.as_str(),
+        identity: CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: &shared.token_hash,
+            channel_id: &channel_id,
+        },
+    };
+    let HostedLookup::Found(row) = load_hosted_execution_pg(pool, key).await else {
+        return None;
+    };
+    let owner =
+        crate::services::turn_host::expected_owner(&provider, channel.get(), row.session_key())?;
+    let HostedRecord::Known(record) = row.record else {
+        return None;
+    };
+    if record.owner != owner {
+        return None;
+    }
+    let (native, cwd) = tokio::task::spawn_blocking(move || {
+        recorded_conversation(&record).filter(|(_, cwd)| Path::new(cwd).is_dir())
+    })
+    .await
+    .ok()??;
+    let worktree = Path::new(&cwd).file_name()?.to_string_lossy();
+    Some((format!("기록된 대화 · {worktree}"), native))
 }
 
 pub(super) async fn autocomplete_cwd(

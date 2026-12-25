@@ -5,11 +5,12 @@ import { getCampaigns } from "../../api/campaigns";
 import { healthDetailBlocked, noteHealthDetailError } from "../../api/healthDetailAccess";
 import type * as Wire from "../../api/generated/dashboardResponses";
 import { ApiRequestError, request, type WireInput } from "../../api/httpClient";
+import { getAgentAnchors } from "../../api/promptAudit";
 import type { RoutineRecord } from "../../api/routines";
 import { publicHealth, type RuntimeConfigResponse } from "../../api/settingsRuntime";
-import { isTestAgent } from "../../lib/agentHelpers";
 import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import type { Agent } from "../../types";
+import { auditAgents, defaultAuditProvider } from "../audit/auditModel";
 import {
   summarizeCampaign,
   type HomeHealth,
@@ -250,26 +251,14 @@ export function loadRuntimeConfig(): Promise<RuntimeConfigResponse> {
   return request("/api/settings/runtime-config", { suppressErrorToast: true }, "RuntimeConfigResponse");
 }
 
-function pickBoundAuditTargets(agents: ReadonlyArray<Agent>): Array<{ id: string; provider: "claude" | "codex" }> {
-  const real = agents.filter((agent) => !agent.id.startsWith("dispatched:"));
-  const ordered = [...real.filter((agent) => !isTestAgent(agent)), ...real.filter(isTestAgent)];
-  const targets: Array<{ id: string; provider: "claude" | "codex" }> = [];
-  for (const agent of ordered) {
-    if (agent.discord_channel_cc?.trim()) targets.push({ id: agent.id, provider: "claude" });
-    else if (agent.discord_channel_cdx?.trim() || agent.discord_channel_alt?.trim()) targets.push({ id: agent.id, provider: "codex" });
-    else if (agent.discord_channel_id?.trim()) targets.push({ id: agent.id, provider: agent.cli_provider === "codex" ? "codex" : "claude" });
-  }
-  return targets;
-}
-
 /** Reads live Memento backend status via anchor audit snapshot or operator connectors. */
 export async function loadHomeMemento(agents: ReadonlyArray<Agent> = []): Promise<HomeMementoStatus | null> {
-  for (const target of pickBoundAuditTargets(agents).slice(0, 2)) {
+  const targets = auditAgents(agents.filter((agent) => !agent.id.startsWith("dispatched:"))).slice(0, 2);
+  for (const target of targets) {
+    const provider = defaultAuditProvider(target);
+    if (!provider) continue;
     try {
-      const data = await request(
-        `/api/agents/${encodeURIComponent(target.id)}/anchors?provider=${target.provider}`,
-        { cache: "no-store", suppressErrorToast: true }, "AgentAnchorsResponse",
-      );
+      const data = await getAgentAnchors(target.id, provider);
       const status = data?.memento?.status;
       if (status === "connected") return { connected: true, status: "connected" };
       if (status === "disconnected") return { connected: false, status: "disconnected" };

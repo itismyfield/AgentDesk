@@ -1,5 +1,6 @@
 use crate::config::runtime_profile::GatewayHandbackBreakerConfig;
 use crate::services::discord::runtime_store::atomic_write;
+use crate::services::discord::shared_state::GATEWAY_HANDBACK_REASON_FRESH;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -144,8 +145,12 @@ impl GatewayHandbackBreaker {
             } else {
                 None
             };
-            *health.write().unwrap_or_else(|e| e.into_inner()) =
-                reason.map(|reason| (std::time::Instant::now(), reason));
+            *health.write().unwrap_or_else(|e| e.into_inner()) = reason.map(|reason| {
+                (
+                    std::time::Instant::now() + GATEWAY_HANDBACK_REASON_FRESH,
+                    reason,
+                )
+            });
         }
     }
 

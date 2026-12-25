@@ -1,5 +1,6 @@
 // Ported from pingdotgg/t3code (MIT): apps/server/src/provider/acp/AntigravitySessionFiles.ts
 
+use std::ffi::OsString;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -35,6 +36,32 @@ pub(super) fn managed_path(
         }
     }
     None
+}
+
+pub const HOME_KEY: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
+pub fn profile_dir(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    if ["GEMINI_HOME", "GEMINI_CLI_HOME"]
+        .into_iter()
+        .any(|key| env(key).is_some_and(|value| !value.is_empty()))
+    {
+        return None;
+    }
+    let home = PathBuf::from(env(HOME_KEY)?);
+    home.is_absolute().then(|| home.join(".gemini"))
+}
+
+pub fn conversations_root(profile: &Path) -> PathBuf {
+    profile.join("antigravity-acp").join("brain")
+}
+
+pub fn transcript_path(profile: &Path, session: &str) -> Option<PathBuf> {
+    is_native_session_id(session).then(|| {
+        let logs = Path::new(session).join(".system_generated").join("logs");
+        conversations_root(profile)
+            .join(logs)
+            .join("transcript.jsonl")
+    })
 }
 
 pub fn is_native_session_id(id: &str) -> bool {
