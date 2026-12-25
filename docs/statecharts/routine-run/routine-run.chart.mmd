@@ -1,6 +1,7 @@
 stateDiagram-v2
     [*] --> Due
-    Due --> Claimed: local node claims the due run
+    Due --> Due: scheduled owner not reconciled or restart pending; keep due slot
+    Due --> Claimed: eligible owner on placed node, or unchanged script/agentless placement
     Due --> Expired: wake-watch reaches deadline
     Claimed --> Terminal: window or quiet gate skips check
     Claimed --> Terminal: script completes or reports no new input
@@ -21,7 +22,8 @@ stateDiagram-v2
     ScreenWait --> ScreenReady: matching completion
     ScreenWait --> Terminal: screen or routine deadline expires
     ScreenReady --> Terminal: routine deadline expires
-    ScreenReady --> ScreenResuming: claim the same run on its placed executor
+    ScreenReady --> ScreenReady: owner not reconciled or restart pending; keep same run
+    ScreenReady --> ScreenResuming: eligible scheduled owner on placed executor claims same run
     ScreenResuming --> Claimed: resume script without repeating check
     ScreenResuming --> Terminal: interrupted, no automatic replay
     Claimed --> Terminal: resumed script finishes

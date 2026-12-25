@@ -198,3 +198,36 @@ fn gateway_distinguishes_provider_and_keychain_timeouts_and_keeps_file_profiles(
     );
     assert!(gateway_probe_reasons(Ok(evidence), claude, "file").is_empty());
 }
+
+#[test]
+fn undetectable_agy_credentials_do_not_hold_the_node() {
+    let probe = collect_with(
+        &Config::default(),
+        Instant::now(),
+        ProbeBudgets {
+            collection: Duration::from_secs(10),
+            provider: Duration::from_secs(8),
+            auxiliary: Duration::from_millis(100),
+        },
+        |_| {
+            Ok(ProviderEvidence {
+                cli_installed: true,
+                cli_usable: true,
+                credential_profiles: BTreeMap::from([("default".into(), false)]),
+                ..ProviderEvidence::default()
+            })
+        },
+    )
+    .unwrap();
+    let now = probe.observed_at_ms;
+    let node = json!({"status": "online", "capabilities": {
+        "execution_readiness": probe,
+        "intake_poller": {"antigravity": now, "claude": now}
+    }});
+    let agy = evaluate(&node, "antigravity", "default", now);
+    assert!(agy.eligible, "{:?}", agy.reasons);
+    assert_eq!(
+        evaluate(&node, "claude", "default", now).reasons,
+        ["provider_credentials_missing"]
+    );
+}
