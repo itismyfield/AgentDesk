@@ -10,7 +10,7 @@ use crate::services::discord::adk_session;
 use crate::services::provider::ProviderKind;
 use crate::services::provider_hosting::channel_effective_tui_request;
 use crate::services::session_host::{
-    HostKind, HostKindMarker, HostWitness, SessionTargetEvidence, session_record_witness,
+    HostKindMarker, HostWitness, SessionTargetEvidence, session_record_witness,
     thread_host::{self, PolicyHost, reattach_route},
 };
 use crate::services::tui_o::{
@@ -255,8 +255,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
             HostedLookup::Found(_)
                 if reads.ended_legacy
                     && evidence.host_marker == HostWitness::Absent
-                    && !evidence.process_registry_hit
-                    && evidence.runtime_kind_marker != Some(RuntimeHandoffKind::ProcessBackend) =>
+                    && !evidence.process_registry_hit =>
             {
                 Scope::HerdrHistorical
             }

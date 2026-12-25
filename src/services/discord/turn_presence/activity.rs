@@ -956,12 +956,8 @@ impl Ports for LivePorts {
     ) -> Result<Vec<crate::services::tui_o::store::restart_end::RestartEnd>, String> {
         self.scoped(|| effort_restart::read(self, channel))
     }
-    fn liveness(&self, _provider: ShadowProvider, _channel: u64, session: &str) -> SessionLiveness {
-        self.scoped(|| {
-            crate::services::session_host::operation_policy::historical_execution_liveness(session)
-                .map(SessionLiveness::from)
-                .unwrap_or(SessionLiveness::Unknown)
-        })
+    fn liveness(&self, _: ShadowProvider, _: u64, _: &str) -> SessionLiveness {
+        SessionLiveness::Unknown
     }
     fn binding_seq(&self, channel: u64) -> Result<u64, String> {
         use crate::services::tui_prompt_dedupe::binding_events::subscribe_binding_events;
@@ -980,11 +976,8 @@ impl Ports for LivePorts {
     }
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
-    fn session_present(&self, session: &str) -> bool {
-        use crate::services::session_host::{
-            HostLiveness, operation_policy::historical_execution_liveness,
-        };
-        historical_execution_liveness(session) != Some(HostLiveness::DeadOrAbsent)
+    fn session_present(&self, _: &str) -> bool {
+        true
     }
 
     fn final_ready(&self, session: &str) -> bool {

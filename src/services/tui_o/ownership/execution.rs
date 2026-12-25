@@ -359,7 +359,7 @@ pub async fn read_observation_on(
         .bind(identity.provider()).bind(identity.raw_channel_id()).bind(local).bind(generation).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
     let session_ref = match binding {
         Some(binding) => {
-            validate_local(provider, channel, local, &binding).map_err(|error| ReadError {
+            validate_stored(provider, channel, local, &binding).map_err(|error| ReadError {
                 temporary: matches!(error, NativeRefFailure::Unavailable),
                 reason: format!("original native incarnation ref: {error:?}"),
                 remote_owner: None,
@@ -391,6 +391,19 @@ pub enum NativeRefFailure {
     Changed,
 }
 
+fn validate_stored(
+    provider: &str,
+    channel: u64,
+    local: &str,
+    binding: &Value,
+) -> Result<(), NativeRefFailure> {
+    use crate::domain::host_observation::hosts_sessions;
+    match binding["host"].as_str() {
+        Some(host) if hosts_sessions(host) => validate_local(provider, channel, local, binding),
+        _ => Err(NativeRefFailure::Malformed),
+    }
+}
+
 pub fn validate_local(
     provider: &str,
     channel: u64,
@@ -404,13 +417,6 @@ pub fn validate_local(
     let nonce = binding["execution_nonce"]
         .as_str()
         .ok_or(NativeRefFailure::Malformed)?;
-    if binding["host"]
-        .as_str()
-        .and_then(crate::domain::host_observation::HostKind::from_persisted)
-        .is_none()
-    {
-        return Err(NativeRefFailure::Malformed);
-    }
     if binding_context::observe_spawn_nonce_marker(owner) != SpawnNonceMarker::Known(nonce.into()) {
         return Err(
             if binding_context::observe_spawn_nonce_marker(owner) == SpawnNonceMarker::Unreadable {

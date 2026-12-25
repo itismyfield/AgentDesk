@@ -6,9 +6,6 @@ use crate::services::discord::SharedData;
 use crate::services::discord::relay_health::CoordFrontierObservation;
 use crate::services::discord::turn_presence::activity::{admitted_session, admitted_sessions};
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::{
-    HostLiveness, operation_policy::historical_execution_liveness,
-};
 pub(super) const WATCHER_STATE_DESYNC_STALE_MS: i64 = 30_000;
 
 #[derive(Debug)]
@@ -108,29 +105,6 @@ impl SessionEnrichment {
             desynced,
             coord_observation,
         }
-    }
-
-    pub async fn probe_tmux_session_alive(tmux_session: Option<&str>) -> Option<bool> {
-        match tmux_session {
-            Some(name) => {
-                let probe_target = name.to_string();
-                let liveness = tokio::task::spawn_blocking(move || {
-                    historical_execution_liveness(&probe_target)
-                })
-                .await
-                .ok()??;
-                liveness_as_alive(liveness)
-            }
-            None => None,
-        }
-    }
-}
-
-fn liveness_as_alive(liveness: HostLiveness) -> Option<bool> {
-    match liveness {
-        HostLiveness::Live => Some(true),
-        HostLiveness::DeadOrAbsent => Some(false),
-        HostLiveness::ProbeError => None,
     }
 }
 
