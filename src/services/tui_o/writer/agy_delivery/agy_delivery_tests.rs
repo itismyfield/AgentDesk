@@ -977,7 +977,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     assert!(!root.join("o_store/o_era").exists());
     assert!(!root.join("o_store/7/init").exists());
     assert_eq!(
-        live.queue(revision("thinking"), true).unwrap(),
+        live.queue(revision("thinking"), true, None).unwrap(),
         Progress::More
     );
     *port.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
@@ -986,7 +986,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         Progress::UnconfirmedPost(UnconfirmedPost { serial, is_card: true, .. }) if serial == 1 << 62
     ));
     assert_eq!(
-        live.queue(revision("final card\n"), true).unwrap(),
+        live.queue(revision("final card\n"), true, None).unwrap(),
         Progress::More
     );
     drop(live);
@@ -1006,7 +1006,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         Progress::Held(_)
     ));
     assert_eq!(
-        live.queue(revision("latest card"), true).unwrap(),
+        live.queue(revision("latest card"), true, None).unwrap(),
         Progress::More
     );
     drop(live);
@@ -1115,14 +1115,14 @@ async fn clear_discards_only_unposted_changes_of_the_retired_execution() {
     let mut live =
         LiveReplay::reserve_recorded(root, &gate, epoch, old, (execution, &[], None), None)
             .unwrap();
-    live.queue(card(0, "published"), true).unwrap();
+    live.queue(card(0, "published"), true, None).unwrap();
     assert_eq!(
         live.drain_all(&wire, &Delivery).await.unwrap(),
         Progress::Complete
     );
-    live.queue(card(0, "unpublished edit"), true).unwrap();
-    live.queue(card(0, "latest edit"), true).unwrap();
-    live.queue(card(1, "never sent"), true).unwrap();
+    live.queue(card(0, "unpublished edit"), true, None).unwrap();
+    live.queue(card(0, "latest edit"), true, None).unwrap();
+    live.queue(card(1, "never sent"), true, None).unwrap();
     drop(live);
     let receipt = wire.messages.lock().unwrap()[0].id;
     drop(
@@ -1268,6 +1268,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
                 payload: "stranded".into(),
             },
             true,
+            None,
         )
         .unwrap();
     }
@@ -1298,6 +1299,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
                 payload: "another stranded card".into(),
             },
             true,
+            None,
         )
         .unwrap();
     }
@@ -1560,6 +1562,7 @@ async fn one_boot_pass_closes_an_orphan_before_the_pool_takes_back_its_connectio
             payload: "stranded".into(),
         },
         true,
+        None,
     )
     .unwrap();
     boot_recovery::scan_journal_custody(&provider).unwrap();
@@ -3383,8 +3386,8 @@ async fn lost_activity_card_is_posted_again_once_after_history_proves_it_absent(
         body_offset: 0,
         payload: payload.into(),
     };
-    live.queue(card(0, "thinking"), true).unwrap();
-    live.queue(card(1, "tool ✓"), true).unwrap();
+    live.queue(card(0, "thinking"), true, None).unwrap();
+    live.queue(card(1, "tool ✓"), true, None).unwrap();
     wire.lose_next();
     live.drain_all(&wire, &Delivery).await.unwrap();
     wire.drop_last();
@@ -3408,7 +3411,7 @@ async fn lost_activity_card_is_posted_again_once_after_history_proves_it_absent(
     assert_eq!(sent, ["earlier answer", "thinking", "tool ✓"]);
     assert_eq!(wire.posts(), 3);
 
-    live.queue(card(2, "later"), true).unwrap();
+    live.queue(card(2, "later"), true, None).unwrap();
     wire.lose_next();
     live.drain_all(&wire, &Delivery).await.unwrap();
     wire.drop_last();

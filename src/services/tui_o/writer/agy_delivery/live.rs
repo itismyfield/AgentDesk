@@ -334,7 +334,7 @@ impl<'a> LiveReplay<'a> {
         let mut added = Vec::new();
         for card in cards {
             let previous = self.slots();
-            self.queue_card(card.activity, card.show, card.image)?;
+            self.queue(card.activity, card.show, card.image)?;
             if card.thought
                 && let Some(new) = self.cards().get(previous)
                 && let Some(write) = &new.pending
@@ -419,16 +419,7 @@ impl<'a> LiveReplay<'a> {
         Ok(true)
     }
 
-    #[cfg(test)]
     pub(super) fn queue(
-        &mut self,
-        activity: RenderedActivity,
-        show: bool,
-    ) -> Result<Progress, Error> {
-        self.queue_card(activity, show, None)
-    }
-
-    fn queue_card(
         &mut self,
         activity: RenderedActivity,
         show: bool,
