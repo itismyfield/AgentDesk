@@ -155,7 +155,6 @@ fn retired_predecessor<'a>(turn: &CodexHerdrTurn<'a>) -> Result<&'a HostedExecut
     }
 }
 
-/// The settled source's captured EOF is the ended execution's resume boundary.
 pub fn capture(
     channel: u64,
     ended: Result<&HostedExecution, String>,
