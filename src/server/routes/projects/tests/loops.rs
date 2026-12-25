@@ -12,7 +12,7 @@ use super::*;
 use crate::config_live_reload::install;
 use crate::db::global_stop;
 use crate::services::discord::pg_wakeup::FALLBACK;
-use crate::services::project_engine::{Engine, tool::Runner};
+use crate::services::project_engine::Engine;
 
 const MISSED: [&str; 4] = [
     "make rejected",
@@ -203,14 +203,7 @@ async fn a_global_stop_plans_no_run_and_calls_no_tool_until_resume_pg() {
         bots: Some(world.bots()),
         post: Box::new(|_| Box::pin(async { panic!("nothing asks for a decision") })),
     };
-    let runner = Arc::new(Runner {
-        pool: pool.clone(),
-        node: world.node.to_owned(),
-        dir: world.tools.path().join("runs"),
-        api: String::new(),
-        cancelled: Default::default(),
-        called: Default::default(),
-    });
+    let runner = world.runner();
     world.project("code", headless()).await;
     world.add("code", "fix", "초안").await;
     let planned = async || world.site.get("/project-runs").await["runs"].take();
@@ -952,6 +945,55 @@ async fn a_finish_stop_keeps_the_lane_turn_it_found_and_starts_no_other_pg() {
     actual_lane_finished(&world, &made, |run| run["outcome"].is_string()).await;
     let whole = [&["make cancelled"][..], &PASSED].concat();
     assert_eq!(world.steps("unstarted", "unstarted").await, whole);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_finish_stop_during_a_lane_poll_wakes_the_runner_again_pg() {
+    let (world, server) = registered_lane(json!({})).await;
+    let config = crate::config::snapshot().unwrap();
+    world.flag("host-hold");
+    world.add("code", "late", "초안").await;
+    let run = actual_lane_maker(&world, "code", "late", 0).await;
+    let polled = |run: &Value| run["state"] == "started" && !run["check_after"].is_null();
+    actual_lane_finished(&world, &run, polled).await;
+    drop(server);
+    let due = "UPDATE stage_runs SET check_after = NOW() WHERE id = $1";
+    world.sql(due, &run).await;
+
+    let runner = world.runner();
+    let log = runner
+        .dir
+        .join(format!("{}.log", run["id"].as_str().unwrap()));
+    std::fs::write(&log, "unread").unwrap();
+    let launching = runner.launching.lock().await;
+    let (_, polls) = runner.round(&config).await.unwrap();
+    let looked = async || match std::fs::metadata(&log).unwrap().len() {
+        0 => Ok(()),
+        size => Err(size.to_string()),
+    };
+    poll_within(looked, WAIT_CAP, "a lane poll in progress")
+        .await
+        .unwrap();
+    let stop = json!({"mode": "finish", "reason": "점검"});
+    world.site.done("POST", "/projects/code/stop", stop).await;
+    let (_, overlapped) = runner.round(&config).await.unwrap();
+    for call in overlapped {
+        call.await.unwrap();
+    }
+    drop(launching);
+    for call in polls {
+        call.await.unwrap();
+    }
+    let woken = tokio::time::timeout(SOON, runner.called.notified()).await;
+    assert!(woken.is_ok(), "the stopped lane waits for the fallback");
+
+    world.lift("host-hold");
+    let server = world.serve(SOON);
+    actual_lane_finished(&world, &run, |run| run["outcome"].is_string()).await;
+    let stopped = |project: &Value| project["control"] == "stopped";
+    world.until("/projects/code", "project", stopped).await;
+    world.called("lane-host", 1).await;
     world.close(server).await;
 }
 
