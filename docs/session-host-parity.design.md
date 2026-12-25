@@ -883,8 +883,8 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | [당시 busy herdr L63](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/host_input/busy/herdr.rs#L63) | `prepare` | 관찰 → `capture_ansi` | 아니오 · H |
 | [당시 busy herdr L68](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/host_input/busy/herdr.rs#L68) | `prepare` | 관찰 → `capture_ansi` | 아니오 · H |
 | `src/services/claude_tui/host_input/busy/herdr.rs:118` | `send` | 입력 전 검사 → `HerdrTarget::pin` | 아니오 · H (키 송신 아님) |
-| `src/services/claude_tui/host_input/busy/herdr.rs:352` | `bound_source` | 관찰 → `execution_alive` | 아니오 · H |
-| `src/services/claude_tui/host_input/busy/herdr.rs:363` | `source_matches_before_key` | 관찰 → `execution_alive` | 아니오 · H |
+| `src/services/claude_tui/host_input/busy/herdr.rs:273` | `bound_source` | 관찰 → `alive` | 아니오 · H |
+| `src/services/claude_tui/host_input/busy/herdr.rs:284` | `source_matches_before_key` | 관찰 → `alive` | 아니오 · H |
 | `src/services/claude_tui/host_input/busy/herdr/observation.rs:6` | `read` | 관찰 → `execution_alive` | 아니오 · H |
 | `src/services/claude_tui/host_input/busy/herdr/observation.rs:10` | `read` | 관찰 → `present` | 아니오 · H |
 | `src/services/claude_tui/host_input/busy/herdr/observation.rs:34` | `read_host` | 관찰 → `execution_alive` | 아니오 · H |
