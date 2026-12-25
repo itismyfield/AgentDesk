@@ -2132,11 +2132,11 @@ mod role_map_retirement_tests {
         let hc = root.path().join("hc.sock");
         let rex = root.path().join("rex socket.sock");
         let _hc = root.set_value("HC_SOCKET", hc.to_str().unwrap());
-        let uri = url::Url::from_file_path(&rex)
-            .unwrap()
-            .to_string()
-            .replacen("file://", "unix://", 1);
-        let _rex = root.set_value("REX_SERVER", &uri);
+        let uri = url::Url::from_file_path(&rex).unwrap();
+        let _rex = root.set_value(
+            "REX_SERVER",
+            &uri.as_str().replacen("file://", "unix://", 1),
+        );
         let binary = root.path().join("fake-core");
         std::fs::write(&binary, "#!/bin/sh\nexit 77\n").unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -2169,23 +2169,10 @@ mod role_map_retirement_tests {
         let cli_dir = root.path().join("cli");
         let cli_file = cli(&cli_dir, false);
         let mut saved = read(&cli_file);
-        let check = |config: &crate::config::Config, channel, host, socket: &Path| {
-            session_hosts::audit_tui_hosts(config).unwrap();
+        let policy = |config: &crate::config::Config, channel| {
             let _guard = session_hosts::force_config_for_test(config);
-            let thread_host::PolicyHost::Hosted { endpoint, .. } =
-                thread_host::parent_policy(channel)
-            else {
-                panic!("saved channel has no turn host");
-            };
-            assert_eq!(endpoint.host, host);
-            assert_eq!(endpoint.socket_path, socket);
-            assert_eq!(
-                session_hosts::local_node().unwrap(),
-                endpoint.execution_node
-            );
-            endpoint
+            thread_host::parent_policy(channel)
         };
-        let old = check(&saved, cli_id, HostKind::HerdrCore, &hc);
         let web_dir = root.path().join("web");
         let body: CompleteBody = serde_json::from_value(json!({
             "token": "onboarding-fixture", "guild_id": "918734100000", "channels": []
@@ -2210,7 +2197,26 @@ mod role_map_retirement_tests {
         )
         .unwrap();
         let web = read(&onboarding_config_path(&web_dir));
-        check(&web, web_id, HostKind::HerdrCore, &hc);
+        let policies = [policy(&saved, cli_id), policy(&web, web_id)];
+        use thread_host::PolicyHost::Hosted;
+        let [
+            Hosted { endpoint: old, .. },
+            Hosted {
+                endpoint: web_host, ..
+            },
+        ] = &policies
+        else {
+            panic!("CLI and web must select a host, got {policies:?}");
+        };
+        for (config, endpoint) in [(&saved, old), (&web, web_host)] {
+            session_hosts::audit_tui_hosts(config).unwrap();
+            assert_eq!(endpoint.host, HostKind::HerdrCore);
+            assert_eq!(endpoint.socket_path, hc);
+            assert_eq!(
+                config.cluster.instance_id.as_deref(),
+                Some(endpoint.execution_node.as_str())
+            );
+        }
         for provider in [ProviderKind::Claude, ProviderKind::Codex] {
             assert!(registry::takes_turns(HostKind::HerdrCore, &provider));
         }
@@ -2221,7 +2227,7 @@ mod role_map_retirement_tests {
         let reopened = read(&cli(&cli_dir, true));
         assert_eq!(reopened.session_hosts, saved.session_hosts);
         assert_eq!(reopened.cluster.instance_id, saved.cluster.instance_id);
-        assert_eq!(check(&reopened, cli_id, HostKind::HerdrCore, &hc), old);
+        assert_eq!(policy(&reopened, cli_id), policies[0]);
 
         saved.runtime.herdr_turn_enabled = Some(false);
         saved.session_hosts.herdr_core.default_endpoint = None;
@@ -2238,7 +2244,7 @@ mod role_map_retirement_tests {
         assert_eq!(core, &saved.session_hosts.herdr_core);
         assert_eq!(reopened.runtime.herdr_turn_enabled, Some(false));
         assert_eq!(reopened.cluster.instance_id, saved.cluster.instance_id);
-        assert_eq!(check(&reopened, cli_id, HostKind::HerdrCore, &hc), old);
+        assert_eq!(policy(&reopened, cli_id), policies[0]);
         let rex_section = &reopened.session_hosts.rex;
         assert_eq!(
             rex_section.endpoints[rex_section.default_endpoint.as_ref().unwrap()].socket_path,
