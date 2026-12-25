@@ -1172,8 +1172,6 @@ fn a_clear_captured_before_the_launch_bound_still_clears_its_session_pg() {
     assert_eq!(herdr.saved_session(), None);
 }
 
-// A Codex pane whose launch published its source and the real attach admitted it is read the same
-// way by the Codex idle source phase, while the O writer posts its new answer once.
 #[test]
 fn a_codex_idle_poll_reads_the_admitted_herdr_source_as_no_drift_pg() {
     use crate::services::tui_o::shadow::ShadowProvider;
