@@ -6,7 +6,7 @@ pub mod launch;
 #[path = "../lifecycle_tests.rs"]
 pub mod lifecycle_tests;
 #[cfg(all(test, unix))]
-mod normalization_tests;
+pub(crate) mod normalization_tests;
 pub mod output;
 mod steering;
 mod transport;
@@ -76,6 +76,7 @@ struct Progress {
 
 struct State {
     header: Header,
+    runtime_root: PathBuf,
     log: Journal,
     seat: watch::Sender<u64>,
     steering: bool,
@@ -86,6 +87,57 @@ struct State {
     input_failed: bool,
     prompts: cancel::Prompts,
     idle: idle::Activity,
+}
+
+fn capture_images(root: &Path, channel: u64, update: &Value) -> Value {
+    use super::protocol::ToolCall;
+    use crate::services::discord::outbound::image_format::{
+        MAX_IMAGE_BYTES, check_bytes, is_user_upload,
+    };
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde_json::json;
+    use std::io::Read;
+
+    let call = ToolCall::from_update(update);
+    if call.id.is_empty() || call.status != Some("completed") {
+        return Value::Null;
+    }
+    let capture = |location: &Value| {
+        let path = std::path::Path::new(location["path"].as_str()?);
+        if !path.is_absolute() || is_user_upload(root, channel, path) {
+            return None;
+        }
+        let mut options = std::fs::File::options();
+        options.read(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+        let mut file = options.open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES as u64 {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.by_ref().take(12).read_to_end(&mut bytes).ok()?;
+        let mime = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+            .into_iter()
+            .find(|mime| check_bytes(mime, &bytes).is_ok())?;
+        file.take((MAX_IMAGE_BYTES - bytes.len()) as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        check_bytes(mime, &bytes).ok()?;
+        Some(json!({"type":"image","media_type":mime,"data":STANDARD.encode(bytes)}))
+    };
+    let content: Vec<_> = update["locations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(capture)
+        .collect();
+    if content.is_empty() {
+        Value::Null
+    } else {
+        json!({"call_id":call.id,"content":content})
+    }
 }
 
 impl State {
@@ -102,6 +154,16 @@ impl State {
                                 == Some(false))
             }))
         .then(|| chrono::Utc::now().timestamp_millis());
+        if observed_ms.is_some()
+            && let Record::Inbound { tool_images, .. } = &mut record
+            && let Some(frame) = &frame
+        {
+            *tool_images = capture_images(
+                &self.runtime_root,
+                self.header.destination,
+                &frame["params"]["update"],
+            );
+        }
         let pos = self.log.append_at(&record, observed_ms)?;
         cancel::observe(&mut self.prompts, &record, frame.as_ref());
         self.idle
@@ -380,6 +442,7 @@ impl Relay {
         });
         let state = State {
             header: header.clone(),
+            runtime_root: dir.ancestors().nth(3).unwrap_or(dir).to_path_buf(),
             log,
             seat: watch::channel(0).0,
             steering: false,
@@ -683,6 +746,7 @@ async fn capture(
         }
         shared
             .append(Record::Inbound {
+                tool_images: Value::Null,
                 raw,
                 terminal_at: None,
             })
