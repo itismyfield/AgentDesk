@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use chrono_tz::Asia::Seoul;
-use std::fmt::Write;
+use serde_json::Value;
 
 use crate::domain::provider::ProviderKind;
 use crate::domain::provider_error::{
@@ -51,10 +51,25 @@ fn quota_summary(provider: &ProviderKind, reset: Option<DateTime<Utc>>) -> Strin
     let provider = provider.display_name();
     let mut summary = format!("{provider} 계정 사용량 한도에 도달했어요.");
     if let Some(reset) = reset {
-        let reset = reset.with_timezone(&Seoul).format("%Y-%m-%d %H:%M:%S KST");
-        let _ = write!(summary, "\n재설정 시각은 {reset}입니다.");
+        summary.push_str(&reset_notice(reset));
     }
     summary
+}
+
+pub(crate) fn reset_notice(reset: DateTime<Utc>) -> String {
+    let reset = reset.with_timezone(&Seoul).format("%Y-%m-%d %H:%M:%S KST");
+    format!("\n재설정 시각은 {reset}입니다.")
+}
+
+pub(crate) fn claude_quota_reset(
+    row: &Value,
+    observed: Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    row["message"]["content"]
+        .as_array()?
+        .iter()
+        .filter_map(|block| block["text"].as_str())
+        .find_map(|text| quota_reset::from_error(text, observed))
 }
 
 fn codex_account_limit(diagnostic: &str) -> bool {
