@@ -1,0 +1,4 @@
+[
+  "function:adk_notify_stored_turn",
+  "trigger:session_transcripts:adk_turn_stored"
+]

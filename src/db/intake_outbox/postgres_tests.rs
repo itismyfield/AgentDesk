@@ -624,7 +624,7 @@ async fn issue_5057_pr1_leader_maintenance_inputs_route_to_current_owner() {
     .execute(&pool)
     .await
     .expect("seed maintenance workers"); // agentdesk-audit: allow-unwrap — PG production-entry regression
-    let source = insert_pending(&pool, &payload("ch-entry", "msg-entry"), 1, None)
+    let observed = insert_pending(&pool, &payload("ch-observe", "msg-observe"), 1, None)
         .await
         .expect("production insert"); // agentdesk-audit: allow-unwrap — PG production-entry regression
     let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "legacy-worker")
@@ -649,8 +649,20 @@ async fn issue_5057_pr1_leader_maintenance_inputs_route_to_current_owner() {
         None
     );
     let observe: (String, String, i64) = sqlx::query_as("SELECT (SELECT status FROM worker_nodes WHERE instance_id='stale-worker'),status,(SELECT COUNT(*) FROM intake_outbox WHERE parent_outbox_id=$1) FROM intake_outbox WHERE id=$1")
-        .bind(source).fetch_one(&pool).await.expect("observe state"); // agentdesk-audit: allow-unwrap — enforce gate regression
+        .bind(observed).fetch_one(&pool).await.expect("observe state"); // agentdesk-audit: allow-unwrap — enforce gate regression
     assert_eq!(observe, ("offline".into(), "failed_pre_accept".into(), 0));
+    insert_pending(&pool, &payload("ch-entry", "msg-entry"), 1, None)
+        .await
+        .expect("production insert"); // agentdesk-audit: allow-unwrap — PG production-entry regression
+    let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "legacy-worker")
+        .await
+        .expect("legacy claim") // agentdesk-audit: allow-unwrap — PG production-entry regression
+        .expect("claim row"); // agentdesk-audit: allow-unwrap — PG production-entry regression
+    assert!(
+        mark_failed_pre_accept(&pool, claimed.id, "legacy-worker", "retryable")
+            .await
+            .expect("fail pre-accept") // agentdesk-audit: allow-unwrap — PG production-entry regression
+    );
     let outcome =
         crate::services::cluster::node_registry::run_leader_intake_retry_maintenance_once(
             &pool,
@@ -1681,4 +1693,166 @@ async fn residual_home_rows_do_not_route_new_input_and_historical_stamps_stay_he
     pool.close().await;
     fixture.drop().await;
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leader_maintenance_recovers_a_dead_claim_that_runs_once_pg() {
+    use crate::services::cluster::node_registry::run_leader_intake_retry_maintenance_once;
+    let pg_db = TestPostgresDb::create().await;
+    let pool = pg_db.connect_and_migrate().await;
+    seed_default_test_agent(&pool).await;
+    let unstamped = insert_pending(&pool, &payload("7651001", "7651101"), 1, None)
+        .await
+        .unwrap();
+    let stamped = owner_fence_pg_tests::seed(&pool, "7651002", "pending", true).await;
+    for (id, node) in [(unstamped, "worker-1"), (stamped, "fence-worker")] {
+        let dead = claim_pending_for_target(&pool, node, "claude", "dead-worker")
+            .await
+            .unwrap()
+            .expect("first claim");
+        assert_eq!(dead.id, id);
+        let maintain = || {
+            run_leader_intake_retry_maintenance_once(&pool, "leader-1", 60, 60, || Some((5, 300)))
+        };
+        maintain().await.unwrap();
+        assert_eq!(
+            owner_fence_pg_tests::snapshot(&pool, id).await["status"],
+            "claimed",
+            "a fresh claim keeps its worker"
+        );
+        sqlx::query(
+            "UPDATE intake_outbox SET claimed_at = NOW() - INTERVAL '61 seconds' WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        maintain().await.unwrap();
+        let successor = claim_pending_for_target(&pool, node, "claude", "next-worker")
+            .await
+            .unwrap()
+            .expect("the recovered input is claimable again");
+        assert_eq!(successor.id, id);
+        assert!(!mark_accepted(&pool, id, "dead-worker").await.unwrap());
+        assert!(
+            !return_claimed_to_pending(&pool, id, "dead-worker")
+                .await
+                .unwrap()
+        );
+        assert!(mark_accepted(&pool, id, "next-worker").await.unwrap());
+        assert!(mark_spawned(&pool, id, "next-worker").await.unwrap());
+        assert!(!mark_spawned(&pool, id, "dead-worker").await.unwrap());
+        assert!(mark_done(&pool, id, "next-worker").await.unwrap());
+    }
+    pool.close().await;
+    pg_db.drop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_exhausted_forward_asks_for_one_resend_and_never_retries_pg() {
+    use crate::services::cluster::node_registry::run_leader_intake_retry_maintenance_once;
+    let pg_db = TestPostgresDb::create().await;
+    let pool = pg_db.connect_and_migrate().await;
+    seed_default_test_agent(&pool).await;
+    let notices = |channel: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM message_outbox WHERE target = $1")
+                .bind(format!("channel:{channel}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let delivered = [crate::db::turns::discord_delivery_origin(
+        7_651_016, 7_651_016,
+    )];
+    crate::db::turns::record_turn_receipt(
+        &pool,
+        &crate::db::turns::TurnReceipt {
+            turn_id: "discord:7651016:7651999",
+            channel_id: "7651016",
+            agent_id: None,
+            provider: "claude",
+            session_key: None,
+            started_at: None,
+            consumed_origin_ids: &delivered,
+            outcome: crate::db::turns::TerminalOutcome::Completed,
+            confirmed_at: chrono::Utc::now(),
+        },
+    )
+    .await
+    .unwrap();
+    let enforce = Some((5_u32, 300_u64));
+    let mut sent = Vec::new();
+    for (channel, attempt, age_secs, retry) in [
+        ("7651014", 1, 0, None),
+        ("7651011", 1, 0, enforce),
+        ("7651012", 5, 0, enforce),
+        ("7651013", 1, 301, enforce),
+        ("7651015", 1, 90_000, enforce),
+        ("7651016", 5, 0, enforce),
+    ] {
+        let id = insert_pending(&pool, &payload(channel, channel), attempt, None)
+            .await
+            .unwrap();
+        claim_pending_for_target(&pool, "worker-1", "claude", "refusing-worker")
+            .await
+            .unwrap()
+            .expect("claim");
+        assert!(
+            mark_failed_pre_accept(&pool, id, "refusing-worker", "runtime ownership")
+                .await
+                .unwrap()
+        );
+        sqlx::query(
+            "UPDATE intake_outbox SET completed_at = NOW() - ($2::BIGINT * INTERVAL '1 second')
+              WHERE id = $1",
+        )
+        .bind(id)
+        .bind(age_secs)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for _ in 0..3 {
+            run_leader_intake_retry_maintenance_once(&pool, "leader-1", 60, 60, || retry)
+                .await
+                .unwrap();
+        }
+        sent.push((channel, notices(channel).await));
+    }
+    assert_eq!(
+        sent,
+        [
+            ("7651014", 1),
+            ("7651011", 0),
+            ("7651012", 1),
+            ("7651013", 1),
+            ("7651015", 1),
+            ("7651016", 0),
+        ],
+        "one notice per exhausted input, none for one a merged turn delivered"
+    );
+    sqlx::query(
+        "INSERT INTO worker_nodes (instance_id,status,labels,capabilities,last_heartbeat_at)
+         VALUES ('late-worker','online','[\"unreal\"]',$1,NOW())",
+    )
+    .bind(json!({"intake_worker":{"enabled":true,"providers":["claude"]}}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    for _ in 0..5 {
+        run_leader_intake_retry_maintenance_once(&pool, "leader-1", 60, 60, || Some((9, 3_600)))
+            .await
+            .unwrap();
+    }
+    let retried: Vec<String> = sqlx::query_scalar(
+        "SELECT channel_id FROM intake_outbox WHERE parent_outbox_id IS NOT NULL",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(retried, ["7651011"], "a resend request ends the retries");
+    pool.close().await;
+    pg_db.drop().await;
 }
