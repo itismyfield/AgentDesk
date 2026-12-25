@@ -1,13 +1,19 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::{Json, Router, routing::post};
+use futures::{Stream, StreamExt};
 use tokio::net::TcpListener;
+use tokio::time::Instant;
 
 use super::*;
+
+const BIND_RETRY: Duration = Duration::from_secs(3);
+const DUE_RETRY: Duration = Duration::from_millis(500);
+const ERROR_RETRY: Duration = Duration::from_secs(5);
 
 async fn receive(
     State((pool, mailbox)): State<(PgPool, Mailbox)>,
@@ -77,7 +83,7 @@ async fn register(client: &reqwest::Client, mailbox: &Mailbox, wake: &Wake) -> W
     }
 }
 
-pub(super) async fn pump(pool: &PgPool, mailbox: &Mailbox) -> Result<(), Error> {
+pub(super) async fn pump(pool: &PgPool, mailbox: &Mailbox) -> Result<bool, Error> {
     if !mailbox.local_only() {
         return Err(Error::InvalidInput);
     }
@@ -88,52 +94,89 @@ pub(super) async fn pump(pool: &PgPool, mailbox: &Mailbox) -> Result<(), Error> 
         .build()
         .map_err(|_| Error::Storage)?;
     let attempts = store::begin_wake(pool, mailbox).await?;
+    let claimed = !attempts.is_empty();
     let client = &client;
     let results = futures::future::join_all(attempts.into_iter().map(|wake| async move {
         let outcome = register(client, mailbox, &wake).await;
         store::finish_wake(pool, mailbox, wake.request_id, outcome).await
     }))
     .await;
-    results.into_iter().collect()
+    results.into_iter().collect::<Result<(), Error>>()?;
+    Ok(claimed)
 }
 
-async fn poll(pool: &PgPool, mailbox: Option<&Mailbox>) {
-    let mut interval = tokio::time::interval(Duration::from_secs(3));
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut prune_at = Instant::now();
-    loop {
-        interval.tick().await;
-        if let Err(error) = store::expire_due(pool).await {
-            tracing::warn!(%error, "remote mailbox expiry unavailable");
-        }
-        if Instant::now() >= prune_at {
-            if let Err(error) = store::prune_content(pool).await {
-                tracing::warn!(%error, "remote mailbox retention unavailable");
-            }
-            prune_at = Instant::now() + Duration::from_secs(60);
-        }
-        if let Some(mailbox) = mailbox
-            && let Err(error) = pump(pool, mailbox).await
-        {
-            tracing::warn!(%error, "remote mailbox handoff unavailable");
-        }
+async fn wait(wakeups: &mut (impl Stream<Item = ()> + Unpin), delay: Duration) {
+    tokio::select! {
+        Some(()) = wakeups.next() => {}
+        () = tokio::time::sleep(delay) => {}
     }
 }
 
-pub async fn run(pool: Arc<PgPool>) {
-    let Some(mailbox) = remote_agents::local_mailbox().filter(|m| m.local_only()) else {
-        return poll(&pool, None).await;
+async fn poll(
+    pool: &PgPool,
+    mailbox: &Mailbox,
+    wakeups: &mut (impl Stream<Item = ()> + Unpin),
+    fallback: Duration,
+) {
+    loop {
+        let delay = match pump(pool, mailbox).await {
+            Ok(true) => continue,
+            Ok(false) => fallback,
+            Err(error) => {
+                tracing::warn!(%error, "remote mailbox handoff unavailable");
+                ERROR_RETRY
+            }
+        };
+        wait(wakeups, delay).await;
+    }
+}
+
+pub async fn sweep(pool: Arc<PgPool>, wakeups: impl Stream<Item = ()>, fallback: Duration) {
+    tokio::pin!(wakeups);
+    let mut prune_at = Instant::now();
+    loop {
+        let now = Instant::now();
+        if now >= prune_at {
+            if let Err(error) = store::prune_content(&pool).await {
+                tracing::warn!(%error, "remote mailbox retention unavailable");
+            }
+            prune_at = now + fallback;
+        }
+        let next = match store::next_expiry(&pool).await {
+            Ok(Some(Duration::ZERO)) => store::expire_due(&pool).await.map(|()| DUE_RETRY),
+            next => next.map(|due| due.map_or(fallback, |due| due.min(fallback))),
+        };
+        let delay = next.unwrap_or_else(|error| {
+            tracing::warn!(%error, "remote mailbox expiry unavailable");
+            ERROR_RETRY
+        });
+        wait(&mut wakeups, delay).await;
+    }
+}
+
+fn home() -> Option<&'static Mailbox> {
+    remote_agents::local_mailbox().filter(|m| m.local_only())
+}
+
+pub fn is_home() -> bool {
+    home().is_some()
+}
+
+pub async fn run(pool: Arc<PgPool>, wakeups: impl Stream<Item = ()>, fallback: Duration) {
+    let Some(mailbox) = home() else {
+        return;
     };
+    tokio::pin!(wakeups);
     loop {
         match TcpListener::bind(mailbox.replies).await {
             Ok(listener) => {
                 tokio::select! {
                     _ = serve(pool.as_ref().clone(), mailbox.clone(), listener) => (),
-                    _ = poll(&pool, Some(mailbox)) => (),
+                    _ = poll(&pool, mailbox, &mut wakeups, fallback) => (),
                 }
             }
             Err(_) => tracing::warn!("remote mailbox reply listener unavailable"),
         }
-        let _ = tokio::time::timeout(Duration::from_secs(3), poll(&pool, None)).await;
+        tokio::time::sleep(BIND_RETRY).await;
     }
 }
