@@ -11,7 +11,7 @@ import unittest
 
 from tests import test_dev_instance as declaration_fixture
 from tests import test_dev_instance_files as files_fixture
-from scripts.dev_instance.files import (AGY_CREDENTIAL_NAMES, InstanceError, LIVE_CREDENTIAL_NAMES, require_profile_credentials,
+from scripts.dev_instance.files import (InstanceError, require_profile_credentials,
                                       validate_tree, write_credential)
 
 
@@ -104,24 +104,22 @@ class InstanceCredentialFilesTests(unittest.TestCase):
     def test_require_credentials_matches_live_admission_set(self):
         validate_tree(self.root)
         with self.assertRaisesRegex(InstanceError, "profile credentials"):
-            require_profile_credentials(self.root, LIVE_CREDENTIAL_NAMES)
+            require_profile_credentials(self.root)
         for index, name in enumerate(("claude_bot_token", "codex_bot_token")):
             write_credential(self.root, name, io.StringIO(f"sentinel-fake-token-{index}\n"))
         with self.assertRaisesRegex(InstanceError, "profile credentials"):
-            require_profile_credentials(self.root, LIVE_CREDENTIAL_NAMES)
+            require_profile_credentials(self.root)
         for index, name in enumerate(("command_bot_token", "notify_bot_token"), start=3):
             sentinel = f"sentinel-fake-token-{index}"
             write_credential(self.root, name, io.StringIO(sentinel + "\n"))
             path = self.root / "credential" / name
             self.assertEqual(path.read_text(), sentinel)
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-        require_profile_credentials(self.root, LIVE_CREDENTIAL_NAMES)
-        with self.assertRaisesRegex(InstanceError, "profile credentials"):
-            require_profile_credentials(self.root, AGY_CREDENTIAL_NAMES)
+        require_profile_credentials(self.root)
         (self.root / "credential/notify_bot_token").write_bytes(
             (self.root / "credential/command_bot_token").read_bytes())
         with self.assertRaisesRegex(InstanceError, "distinct"):
-            require_profile_credentials(self.root, LIVE_CREDENTIAL_NAMES)
+            require_profile_credentials(self.root)
 
     def test_invalid_token_input_is_rejected_without_echoing_it(self):
         cases = (

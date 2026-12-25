@@ -37,12 +37,14 @@ def marker_mismatches(window: assertions.Window, needle: str, after_id: str,
     expected = _MARKER.fullmatch(needle)
     if expected is None:
         return []
-    authors = {assertions.provider_bot_id(provider)} if provider else set(assertions.PROVIDER_BOT_IDS.values())
+    providers = [provider] if provider else assertions.PROVIDER_BOT_IDS
     actual = set()
     for message in window.messages:
-        if not _id_after(message.get("id"), after_id) or str((message.get("author") or {}).get("id")) not in authors:
+        if not _id_after(message.get("id"), after_id):
             continue
-        for match in _MARKER.finditer(assertions.relay_body(message) or ""):
+        body = next(filter(None, (assertions.author_relay_body(message, assertions.PROVIDER_BOT_IDS.get(name))
+                                 for name in providers)), "")
+        for match in _MARKER.finditer(body):
             if match[1] == expected[1] and match[3] == expected[3] and match[2] != expected[2]:
                 actual.add(match[0])
     return sorted(actual)

@@ -30,6 +30,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `ADK_OBSERVABILITY_EVENT_RETENTION_DAYS` | `src/services/observability/retention.rs` |  |
 | `ADK_OBSERVABILITY_QUALITY_RETENTION_DAYS` | `src/services/observability/retention.rs` |  |
 | `ADK_TURN_PRESENCE_TAIL` | `src/services/discord/turn_presence/activity/tail.rs` |  |
+| `AGENTDESK_AGY_ACP_DETACH` | `src/services/agy_acp/relay/launch.rs` |  |
 | `AGENTDESK_AGY_ACP_RELAY_SPEC` | `src/services/agy_acp/relay/launch.rs` | The spec handoff the pane command gives this binary; `run_from_args` serves it before parsing arguments, so the relay needs no CLI surface and no server initia… |
 | `AGENTDESK_API_URL` | `src/cli/client.rs` |  |
 | `AGENTDESK_BINDING_CONTEXT` | `src/services/tui_prompt_dedupe/binding_context.rs` | Hook capture reads this value without consulting mutable markers. |
@@ -67,7 +68,6 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `AGENTDESK_SESSION_STATE_HOOK` | `src/services/claude_tui/hook_bundle/session_state.rs` |  |
 | `AGENTDESK_SIDECAR_HOSTS` | `src/services/discord/sidecar_interaction.rs` | Allowed instance-id=SSH-alias pairs, separated by commas. Empty disables the picker. |
 | `AGENTDESK_SIDECAR_LAUNCHER` | `src/services/discord/sidecar_interaction.rs` | Absolute path for the verified local macOS launcher. Omit to use the installed launcher in the current home bin. |
-| `AGENTDESK_TEST_AGY_LOGIN` | `src/config/test_instance/agy_cell.rs` |  |
 | `AGENTDESK_TEST_LEASE` | `src/cli/dev_instance/state_measure.rs`, `src/config/test_instance/lifecycle.rs` |  |
 | `AGENTDESK_TEST_MANIFEST` | `src/config/test_instance.rs` |  |
 | `AGENTDESK_TEST_RUN` | `src/config/test_instance/lifecycle.rs` |  |

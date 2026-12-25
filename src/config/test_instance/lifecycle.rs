@@ -174,11 +174,7 @@ struct RunSnapshot {
 fn admit_run(instance: &super::TestInstance, lease: &Witness) -> Result<bool, String> {
     use std::os::fd::FromRawFd;
     let Some(encoded) = std::env::var_os("AGENTDESK_TEST_RUN") else {
-        return if instance.environment.requires_verified_run() {
-            Err(rejected())
-        } else {
-            Ok(false)
-        };
+        return Ok(false);
     };
     let encoded = encoded
         .to_str()
@@ -239,7 +235,7 @@ impl RunSnapshot {
         // The retained FD pins this inode; the initial image digest and current mutation fence
         // bind its bytes without hashing the executable again on every health request.
         peer::verify_current_image(&self.image).map_err(|_| rejected())?;
-        let names = instance.environment.credentials;
+        let names = environment::CREDENTIALS;
         let directory = instance.root.join("credential");
         super::checked_path(&directory)?;
         let metadata = std::fs::symlink_metadata(&directory).map_err(|_| rejected())?;
@@ -251,14 +247,10 @@ impl RunSnapshot {
         let set = |names: &[&str]| -> std::collections::BTreeSet<_> {
             names.iter().map(std::ffi::OsString::from).collect()
         };
-        // Provider keys are optional and carry no identity; only bot tokens are bound below.
-        let optional = instance.environment.provider_credentials;
-        let allowed = set(&[names, optional].concat());
         if !metadata.is_dir()
             || metadata.mode() & 0o7777 != 0o700
             || metadata.uid() != unsafe { libc::geteuid() }
-            || !entries.is_superset(&set(names))
-            || !entries.is_subset(&allowed)
+            || entries != set(names)
         {
             return Err(rejected());
         }
@@ -354,7 +346,6 @@ pub fn has_admitted_run() -> bool {
     }
 }
 
-/// Bot identity count of the admitted run's profile (three for agy, four for TUI live).
 pub fn admitted_identity_count() -> Option<usize> {
     #[cfg(unix)]
     {
@@ -364,7 +355,7 @@ pub fn admitted_identity_count() -> Option<usize> {
         super::current()
             .ok()
             .flatten()
-            .map(|instance| instance.environment.credentials.len())
+            .map(|_| environment::CREDENTIALS.len())
     }
     #[cfg(not(unix))]
     {
@@ -536,7 +527,7 @@ impl RunSnapshot {
     fn control_key(&self, instance: &super::TestInstance) -> Result<[u8; 32], String> {
         use std::{io::Read, os::unix::fs::OpenOptionsExt};
         let mut credentials = Vec::new();
-        for &name in instance.environment.credentials {
+        for &name in environment::CREDENTIALS {
             let identity = self
                 .input
                 .identities

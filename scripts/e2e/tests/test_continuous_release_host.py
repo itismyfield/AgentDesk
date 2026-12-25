@@ -112,6 +112,7 @@ class Fixture(unittest.TestCase):
         observed = mock.patch.object(release_host, "detail", return_value=DETAIL)
         self.detail = observed.start()
         self.addCleanup(observed.stop)
+        self.channel = self.enterContext(mock.patch.object(release_host.agy_driver, "channel", return_value=None))
         # The smoke and harness read the same server snapshot through their own HTTP helper.
         api = mock.patch.object(smoke_driver._smoke()[0].cell_driver, "_read_api_json",  # noqa: SLF001
                                 side_effect=lambda _base, path, *_args, **_kwargs: (
