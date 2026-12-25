@@ -574,3 +574,108 @@ async fn decision_approval_satisfies_only_its_bound_campaign_wait_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn campaign_decision_takes_the_blocked_node_deadline_and_expires_pg() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('decision-asker', 'decision-asker', 'codex', $1)",
+    )
+    .bind(CHANNEL)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = app(root.path(), pool.clone());
+    let mine = "ab".repeat(32);
+    let sha = "ab".repeat(20);
+    let node = |id: &str| {
+        json!({"id": id, "title": id, "status": "running", "stage": "gate",
+        "phase": "landing_prep", "round": 1, "head_sha": sha})
+    };
+    let mut blocked = node("blocked-first");
+    blocked["status"] = json!("blocked");
+    blocked["due_at"] = json!("2100-01-01T00:00:00Z");
+    blocked["wait"] = json!({"kind": "human", "ref": "owner"});
+    let campaign = json!({"id": "gate", "title": "Gate", "status": "active", "round": 1,
+        "nodes": [blocked, node("asked-first")]});
+    let (status, created) = call(&app, ("POST", "/api/campaigns"), None, &campaign).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+
+    let mut paths = Vec::new();
+    for (id, attempt) in [
+        ("blocked-first", 0),
+        ("asked-first", 0),
+        ("unbound", 0),
+        ("blocked-first", 1),
+    ] {
+        let mut body = ask_body("착지할까요?");
+        body["idempotency_key"] = json!(format!("{id}-{attempt}"));
+        body["options"] = json!([
+            {"label": "승인", "key": "approve"},
+            {"label": "거절", "key": "reject"},
+        ]);
+        if id != "unbound" {
+            body["campaign_wait"] = json!({"campaign_id": "gate", "node_id": id,
+                "phase": "landing_prep", "head_sha": sha, "attempt": attempt, "approve": "approve"});
+        }
+        let post = ("POST", "/api/decisions");
+        let (status, asked) = call(&app, post, Some(&mine), &body).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{asked}");
+        paths.push(format!(
+            "/api/decisions/{}",
+            asked["request_id"].as_str().unwrap()
+        ));
+    }
+    let patch = ("PATCH", "/api/campaigns/gate/nodes/asked-first");
+    let reference = paths[1].rsplit('/').next().unwrap();
+    let block = json!({"expected_revision": 1, "status": "blocked",
+        "due_at": "2100-02-01T00:00:00Z", "wait": {"kind": "decision", "ref": reference}});
+    let (status, patched) = call(&app, patch, None, &block).await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    let mut deadlines = Vec::new();
+    for path in &paths {
+        let (_, shown) = call(&app, ("GET", path.as_str()), Some(&mine), &Value::Null).await;
+        deadlines.push(shown["expires_at"].clone());
+    }
+    assert_eq!(
+        json!(deadlines),
+        json!(["2100-01-01T00:00:00Z", "2100-02-01T00:00:00Z", null, null])
+    );
+
+    let elapsed = json!({"expected_revision": 2, "due_at": "2020-01-01T00:00:00Z"});
+    let (status, patched) = call(&app, patch, None, &elapsed).await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    crate::services::routines::RoutineStore::new_with_timezone_and_checkpoint_limit(
+        Arc::new(pool.clone()),
+        "UTC",
+        4096,
+    )
+    .settle_decision_waits()
+    .await
+    .unwrap();
+    let mut ended = Vec::new();
+    for path in &paths {
+        let (_, shown) = call(&app, ("GET", path.as_str()), Some(&mine), &Value::Null).await;
+        ended.push(json!([shown["lifecycle"], shown["conclusion"]]));
+    }
+    assert_eq!(
+        json!(ended),
+        json!([
+            ["open", null],
+            ["closed", "기한 만료"],
+            ["open", null],
+            ["open", null]
+        ])
+    );
+    let (_, detail) = call(&app, ("GET", "/api/campaigns/gate"), None, &Value::Null).await;
+    assert_eq!(detail["stale"][0]["node_id"], "asked-first", "{detail}");
+    assert_eq!(
+        detail["stale"][0]["reasons"],
+        json!(["wait_rejected", "overdue"])
+    );
+    pool.close().await;
+    db.drop().await;
+}
