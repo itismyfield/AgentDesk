@@ -150,7 +150,11 @@ fn read_run(
     let start = run.map_or(start, |run| run.max(start));
     let mut fold = RunFold::open(source, run, (start, end), file)?;
     fold.read((start, end), file)?;
-    let closed_at = if ticketless && !fold.codex { fold.tools.native_claude_through() } else { fold.terminal_at };
+    let closed_at = if ticketless && !fold.codex {
+        fold.tools.native_claude_through()
+    } else {
+        fold.terminal_at
+    };
     fold.tools.attach_native_claude_tools(&source.transcript);
     Ok(CompletionPayload {
         body: fold.body,
@@ -606,8 +610,19 @@ impl CompletionPayload {
             let expected = expected.ok_or("native transcript revision not captured")?;
             let agent = match &turn.agent_id {
                 Some(agent) => Some(agent.clone()),
-                None => turn_role(shared.pg_pool.as_ref(), channel, turn.channel_name.as_deref(), turn.session_key.as_deref())
-                    .instrument(crate::logging::pg_census::path("native_completion.transcript")).await.agent_id
+                None => {
+                    turn_role(
+                        shared.pg_pool.as_ref(),
+                        channel,
+                        turn.channel_name.as_deref(),
+                        turn.session_key.as_deref(),
+                    )
+                    .instrument(crate::logging::pg_census::path(
+                        "native_completion.transcript",
+                    ))
+                    .await
+                    .agent_id
+                }
             };
             let entry = transcript_entry(
                 turn,
@@ -616,7 +631,8 @@ impl CompletionPayload {
                 &turn_id,
                 &channel_text,
                 agent.as_deref(),
-                self.closed_at.and_then(|at| completed_duration_ms(&turn.started_at, at)),
+                self.closed_at
+                    .and_then(|at| completed_duration_ms(&turn.started_at, at)),
             );
             if persist_native_completion_cas_db(
                 shared.pg_pool.as_ref(),
@@ -642,7 +658,11 @@ impl CompletionPayload {
             Some((owner, attempt)) => {
                 let store = owner.lock().await;
                 if store.settlement().clear_fence().is_some_and(|clear| {
-                    clear.fence().episode.as_ref().is_some_and(|episode| &episode.attempt == attempt)
+                    clear
+                        .fence()
+                        .episode
+                        .as_ref()
+                        .is_some_and(|episode| &episode.attempt == attempt)
                 }) {
                     return Ok(());
                 }
@@ -651,19 +671,36 @@ impl CompletionPayload {
             None => None,
         };
         let started = *MessageId::new(turn.user_msg_id).created_at();
-        let current = end.retired_host || record_selector(shared, turn, end.session, None, started).await;
+        let current =
+            end.retired_host || record_selector(shared, turn, end.session, None, started).await;
         drop(store);
         if current && self.source_digest.is_some() {
-            let current_actor = if !end.retired_host && let Some(mailbox) = shared.mailbox_peek(channel) {
-                mailbox.try_snapshot().await.ok().is_some_and(|current|
+            let current_actor = if !end.retired_host
+                && let Some(mailbox) = shared.mailbox_peek(channel)
+            {
+                mailbox.try_snapshot().await.ok().is_some_and(|current| {
                     current.active_user_message_id == Some(MessageId::new(turn.user_msg_id))
                         && current.active_turn_nonce == turn.turn_nonce
-                        && current.cancel_token.is_some_and(|token| token.turn_nonce() == turn.turn_nonce.as_deref()))
-            } else { false };
-            writer_completion::record_metadata(shared, turn,
-                writer_completion::End::Native {session: end.session, closed_at: self.closed_at, outcome: end.outcome},
-                self.usage, current_actor.then_some(friction), &self.events
-            ).await?;
+                        && current
+                            .cancel_token
+                            .is_some_and(|token| token.turn_nonce() == turn.turn_nonce.as_deref())
+                })
+            } else {
+                false
+            };
+            writer_completion::record_metadata(
+                shared,
+                turn,
+                writer_completion::End::Native {
+                    session: end.session,
+                    closed_at: self.closed_at,
+                    outcome: end.outcome,
+                },
+                self.usage,
+                current_actor.then_some(friction),
+                &self.events,
+            )
+            .await?;
         }
         Ok(())
     }
@@ -718,9 +755,15 @@ pub async fn finish_unowned(
         return;
     }
     if let Err(error) = writer_completion::record_metadata(
-        shared, turn, writer_completion::End::Observed(selector), usage,
-        Some(extract_api_friction_reports(body)), &[],
-    ).await {
+        shared,
+        turn,
+        writer_completion::End::Observed(selector),
+        usage,
+        Some(extract_api_friction_reports(body)),
+        &[],
+    )
+    .await
+    {
         tracing::warn!(%error, "turn analytics row not stored");
     }
 }

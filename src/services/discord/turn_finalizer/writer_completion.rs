@@ -2,8 +2,11 @@ use super::{
     ApiFrictionExtraction, ChannelId, ExecutionContext, ProviderKind, SessionTranscriptEvent,
     SharedData, TurnTokenUsage,
 };
-use crate::db::{session_agent_resolution::session_row_agent_pg,session_status::IDLE, turns::{self, PersistTurnOwned, TerminalOutcome}};
-use chrono::{DateTime, Utc};
+use crate::db::{
+    session_agent_resolution::session_row_agent_pg,
+    session_status::IDLE,
+    turns::{self, PersistTurnOwned, TerminalOutcome},
+};
 use crate::domain::memory::{MemoryBackendKind, ResolvedMemorySettings};
 use crate::services::discord::turn_finalizer::recall_feedback::{
     analyze_recall_feedback_turn, transcript_contains_explicit_memento_tool_call,
@@ -17,6 +20,7 @@ use crate::services::memory::{
     CaptureRequest, TokenUsage, build_resolved_memory_backend, resolve_memory_role_id,
 };
 use crate::services::observability::AgentQualityEvent;
+use chrono::{DateTime, Utc};
 
 const MEMORY_CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -70,14 +74,21 @@ pub async fn post_terminal_idle(
             .thread_id
             .or_else(|| name.and_then(adk_session::parse_thread_channel_id_from_name)),
         channel_id: Some(channel),
-        agent_id: turn.agent_id.as_deref().or_else(||binding.as_ref().map(|role| role.role_id.as_str())),
+        agent_id: turn
+            .agent_id
+            .as_deref()
+            .or_else(|| binding.as_ref().map(|role| role.role_id.as_str())),
         turn_nonce: Some(nonce),
     })
     .await;
 }
 
 pub(super) enum End<'a> {
-    Native { session: &'a str, closed_at: Option<DateTime<Utc>>, outcome: TerminalOutcome },
+    Native {
+        session: &'a str,
+        closed_at: Option<DateTime<Utc>>,
+        outcome: TerminalOutcome,
+    },
     Observed(Option<&'a str>),
 }
 
@@ -93,7 +104,11 @@ pub(super) async fn record_metadata(
         return Ok(());
     }
     let (session, closed_at, outcome) = match end {
-        End::Native { session, closed_at, outcome } => (Some(session), closed_at, outcome),
+        End::Native {
+            session,
+            closed_at,
+            outcome,
+        } => (Some(session), closed_at, outcome),
         End::Observed(session) => (session, Some(Utc::now()), TerminalOutcome::Completed),
     };
     let native = matches!(end, End::Native { .. });
@@ -104,7 +119,11 @@ pub(super) async fn record_metadata(
     let duration = closed_at.and_then(|at| turns::completed_duration_ms(&turn.started_at, at));
     let turn_id = turns::discord_turn_id(turn.channel_id, turn.user_msg_id);
     let pool = shared.pg_pool.as_ref();
-    let role = if friction.is_some() { Some(turn_role(pool, channel, name, key).await) } else { None };
+    let role = if friction.is_some() {
+        Some(turn_role(pool, channel, name, key).await)
+    } else {
+        None
+    };
     let mut agent = turn.agent_id.clone();
     if !native && agent.is_none() {
         agent = role.as_ref().and_then(|role| role.agent_id.clone());
@@ -119,31 +138,52 @@ pub(super) async fn record_metadata(
             session_key: turn.session_key.clone(),
             thread_id: thread.map(|id| id.to_string()),
             thread_title: turn.thread_title.clone(),
-            channel_id: turn.logical_channel_id.unwrap_or(turn.channel_id).to_string(),
+            channel_id: turn
+                .logical_channel_id
+                .unwrap_or(turn.channel_id)
+                .to_string(),
             agent_id: agent.clone(),
             provider: Some(provider.as_str().to_owned()),
-            session_id: session.map(str::to_owned).or_else(|| turn.session_id.clone()),
+            session_id: session
+                .map(str::to_owned)
+                .or_else(|| turn.session_id.clone()),
             started_at: Some(turn.started_at.clone()),
-            finished_at: closed_at.filter(|_| duration.is_some()).map(|at| at.to_rfc3339()),
+            finished_at: closed_at
+                .filter(|_| duration.is_some())
+                .map(|at| at.to_rfc3339()),
             duration_ms: duration,
             token_usage: usage,
         };
         if native {
             let Some(stored) = turns::complete_native_metadata(pool, &entry, outcome)
-                .await.map_err(|error| error.to_string())? else { return Ok(()) };
+                .await
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(());
+            };
             agent = stored;
-        } else {
-            if let Err(error) = turns::upsert_turn_owned_db(Some(pool), &entry).await { tracing::warn!(%error, "turn analytics row not stored"); }
+        } else if let Err(error) = turns::upsert_turn_owned_db(Some(pool), &entry).await {
+            tracing::warn!(%error, "turn analytics row not stored");
         }
     } else if native {
         return Err("native turn metadata storage unavailable".into());
     }
-    let at = closed_at.filter(|_| duration.is_some()).unwrap_or_else(Utc::now);
-    if friction.is_some() && let Ok(mut last) = shared.last_turn_at.lock() {
+    let at = closed_at
+        .filter(|_| duration.is_some())
+        .unwrap_or_else(Utc::now);
+    if friction.is_some()
+        && let Ok(mut last) = shared.last_turn_at.lock()
+    {
         *last = Some(chrono::Local::now().to_rfc3339());
     }
     crate::services::observability::emit_turn_finished(
-        provider.as_str(), turn.channel_id, key, Some(&turn_id), outcome.as_str(), duration, false,
+        provider.as_str(),
+        turn.channel_id,
+        key,
+        Some(&turn_id),
+        outcome.as_str(),
+        duration,
+        false,
     );
     crate::services::observability::emit_agent_quality_event(AgentQualityEvent {
         source_event_id: Some(turn_id.clone()),
@@ -152,7 +192,12 @@ pub(super) async fn record_metadata(
         provider: Some(provider.as_str().to_owned()),
         channel_id: Some(turn.channel_id.to_string()),
         card_id: None,
-        event_type: if outcome == TerminalOutcome::Completed { "turn_complete" } else { "turn_error" }.to_owned(),
+        event_type: if outcome == TerminalOutcome::Completed {
+            "turn_complete"
+        } else {
+            "turn_error"
+        }
+        .to_owned(),
         payload: serde_json::json!({
             "turn_id": turn_id, "session_key": key,
             "details": {"outcome": outcome.as_str(), "duration_ms": duration},

@@ -2080,9 +2080,11 @@ async fn a_turn_finished_without_its_start_in_memory_keeps_its_tokens_pg() {
 
 #[tokio::test]
 async fn native_completion_after_restart_records_owned_metadata_once_pg() {
-    use crate::services::discord::turn_finalizer::native_effects::{NativeEffectPorts, capture_evidence};
-    use crate::services::observability::events::test_capture::capture_async;
     use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
+    use crate::services::discord::turn_finalizer::native_effects::{
+        NativeEffectPorts, capture_evidence,
+    };
+    use crate::services::observability::events::test_capture::capture_async;
     use crate::services::tui_o::writer::input_facts::native::Projection;
     use crate::services::turn_orchestrator::native_settlement::{Receipt, ReceiptKind};
     use sha2::{Digest, Sha256};
@@ -2093,16 +2095,29 @@ async fn native_completion_after_restart_records_owned_metadata_once_pg() {
     let pool = db.connect_and_migrate().await;
     let started = "2026-12-05T03:00:00.000Z";
     let closed = "2026-12-05T03:00:04.000Z";
-    let finished = chrono::DateTime::parse_from_rfc3339(closed).unwrap().with_timezone(&chrono::Utc);
+    let finished = chrono::DateTime::parse_from_rfc3339(closed)
+        .unwrap()
+        .with_timezone(&chrono::Utc);
 
-    async fn boot(pool: &sqlx::PgPool, root: &Path, provider: ProviderKind, generation: u64, channel: u64) -> Arc<SharedData> {
+    async fn boot(
+        pool: &sqlx::PgPool,
+        root: &Path,
+        provider: ProviderKind,
+        generation: u64,
+        channel: u64,
+    ) -> Arc<SharedData> {
         let mut shared = b2b_shared(Some(pool.clone()));
         let data = Arc::get_mut(&mut shared).unwrap();
         data.provider = provider.clone();
         data.restart.current_generation = generation;
         shared.settings.write().await.provider = provider.clone();
         crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(&shared, root);
-        crate::services::discord::host_defer_gate::tests::map_channel(&shared, ChannelId::new(channel), provider.as_str()).await;
+        crate::services::discord::host_defer_gate::tests::map_channel(
+            &shared,
+            ChannelId::new(channel),
+            provider.as_str(),
+        )
+        .await;
         shared
     }
 
@@ -2112,7 +2127,11 @@ async fn native_completion_after_restart_records_owned_metadata_once_pg() {
     ] {
         let live = boot(&pool, &root, provider.clone(), 1, channel).await;
         let agent = format!("metadata-{}", provider.as_str());
-        sqlx::query("INSERT INTO agents (id, name) VALUES ($1, $1)").bind(&agent).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO agents (id, name) VALUES ($1, $1)")
+            .bind(&agent)
+            .execute(&pool)
+            .await
+            .unwrap();
         let target = receipt_target(&live, &root, channel).await;
         let key: String = sqlx::query_scalar("UPDATE sessions SET agent_id=$1 WHERE provider=$2 AND discord_token_hash=$3 AND channel_id=$4 RETURNING session_key")
             .bind(&agent).bind(provider.as_str()).bind(&live.token_hash).bind(channel.to_string())
@@ -2120,22 +2139,45 @@ async fn native_completion_after_restart_records_owned_metadata_once_pg() {
         let ended = provider == ProviderKind::Codex;
         let mut run = b2b_context(channel, channel + 1);
         run.session_key = Some(key.clone());
-        run.agent_id = Some(agent.clone());
+        run.provider = provider.clone();
+        run.agent_id = crate::db::turns::agent_at_start(
+            Some(&pool),
+            Some(&key),
+            provider.as_str(),
+            Some("different-configured-agent"),
+        )
+        .await;
+        assert_eq!(run.agent_id.as_deref(), Some(agent.as_str()));
         run.started_at = started.into();
         run.logical_channel_id = Some(channel + 2);
         run.thread_id = Some(channel);
         let (f, id, owner) = effect_fixture_with_context(
-            &live, &root.join(format!("runtime/metadata-{channel}.json")), channel, run.user_msg_id, true,
-            target, Some(run.stored()),
-        ).await;
+            &live,
+            &root.join(format!("runtime/metadata-{channel}.json")),
+            channel,
+            run.user_msg_id,
+            true,
+            target,
+            Some(run.stored()),
+        )
+        .await;
         let (turn, actor) = b2b_active(&f, &live).await;
         let source = f.ticket.source.as_ref().unwrap();
         let (row, end, shadow_provider) = if provider == ProviderKind::Codex {
             let (row, end) = codex_rollout(&f);
             let text = std::fs::read_to_string(&source.transcript).unwrap();
-            let mut rows: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            let mut rows: Vec<Value> = text
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
             rows.last_mut().unwrap()["timestamp"] = json!(closed);
-            std::fs::write(&source.transcript, rows.iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+            std::fs::write(
+                &source.transcript,
+                rows.iter()
+                    .map(|line| format!("{line}\n"))
+                    .collect::<String>(),
+            )
+            .unwrap();
             (row, end, ShadowProvider::Codex)
         } else {
             let mut transcript = File::create(&source.transcript).unwrap();
@@ -2166,12 +2208,25 @@ async fn native_completion_after_restart_records_owned_metadata_once_pg() {
                 ino: source.file[1],
             },
         };
-        let (_, projection) = Projection::reopen(binding, through, &hex::encode(Sha256::digest(&bytes))).unwrap();
+        let (_, projection) =
+            Projection::reopen(binding, through, &hex::encode(Sha256::digest(&bytes))).unwrap();
         let turn_id = crate::db::turns::discord_turn_id(channel, channel + 1);
-        let revision = crate::db::session_transcripts::capture_native_transcript_revision(&pool, &turn_id, &channel.to_string()).await.unwrap();
+        let revision = crate::db::session_transcripts::capture_native_transcript_revision(
+            &pool,
+            &turn_id,
+            &channel.to_string(),
+        )
+        .await
+        .unwrap();
         {
             let mut state = owner.lock().await;
-            let bound = state.settlement().attempt(&id).unwrap().phase.source().unwrap();
+            let bound = state
+                .settlement()
+                .attempt(&id)
+                .unwrap()
+                .phase
+                .source()
+                .unwrap();
             let receipt = Receipt {
                 source: bound.source.clone(),
                 generation: bound.generation,
@@ -2180,15 +2235,38 @@ async fn native_completion_after_restart_records_owned_metadata_once_pg() {
                 end,
             };
             let marker = if provider == ProviderKind::Codex {
-                format!("{row}:{:x}", Sha256::digest(&bytes[row as usize..end as usize]))
+                format!(
+                    "{row}:{:x}",
+                    Sha256::digest(&bytes[row as usize..end as usize])
+                )
             } else {
                 "own".to_owned()
             };
             let frame = hex::encode(Sha256::digest(FRAME.as_bytes()));
-            state.record_exact_receipt(&id, &f.ticket, receipt, &marker, &frame, through).await.unwrap();
-            let evidence = projection.unwrap().analyze(&state.native_evidence_registrations()).unwrap().evidence.pop().expect("completed native rollout");
-            let (command, capture) = capture_evidence(state.settlement().attempt(&id).unwrap(), &id, &evidence, None, Some(revision), true).unwrap();
-            state.publish_effect(id.clone(), command, capture).await.unwrap();
+            state
+                .record_exact_receipt(&id, &f.ticket, receipt, &marker, &frame, through)
+                .await
+                .unwrap();
+            let evidence = projection
+                .unwrap()
+                .analyze(&state.native_evidence_registrations())
+                .unwrap()
+                .evidence
+                .pop()
+                .expect("completed native rollout");
+            let (command, capture) = capture_evidence(
+                state.settlement().attempt(&id).unwrap(),
+                &id,
+                &evidence,
+                None,
+                Some(revision),
+                true,
+            )
+            .unwrap();
+            state
+                .publish_effect(id.clone(), command, capture)
+                .await
+                .unwrap();
         }
         drop(owner);
         drop(actor);
@@ -2197,19 +2275,35 @@ async fn native_completion_after_restart_records_owned_metadata_once_pg() {
         assert!(shared.mailbox_peek(ChannelId::new(channel)).is_none());
         let successor = format!("{agent}-successor");
         sqlx::query("INSERT INTO agents (id, name) VALUES ($1, $1)")
-            .bind(&successor).execute(&pool).await.unwrap();
+            .bind(&successor)
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("UPDATE sessions SET agent_id=$1 WHERE session_key=$2")
-            .bind(&successor).bind(&key).execute(&pool).await.unwrap();
+            .bind(&successor)
+            .bind(&key)
+            .execute(&pool)
+            .await
+            .unwrap();
         let owner = active_owner(&shared, channel).await;
         owner.lock().await.claim_effect(&id).await.unwrap().unwrap();
-        let snapshot = root.join("runtime/native-settlement").join(id.namespace.replace('/', "~"))
+        let snapshot = root
+            .join("runtime/native-settlement")
+            .join(id.namespace.replace('/', "~"))
             .join(format!("{channel}.json"));
         let ((), mut events) = capture_async(async {
-            let failed_ack = Watch::new(&snapshot, Plan { fail: vec![Step::CreateTemp], ..Default::default() });
+            let failed_ack = Watch::new(
+                &snapshot,
+                Plan {
+                    fail: vec![Step::CreateTemp],
+                    ..Default::default()
+                },
+            );
             let port = NativeEffectPorts::new(&shared);
             assert!(port.drive_execution(&owner, &id, ended).await.is_err());
             assert_eq!(failed_ack.count(Step::CreateTemp), 1);
-        }).await;
+        })
+        .await;
         drop(owner);
         stop_shared(shared).await;
         let shared = boot(&pool, &root, provider.clone(), 3, channel).await;
@@ -2218,7 +2312,8 @@ async fn native_completion_after_restart_records_owned_metadata_once_pg() {
             let port = NativeEffectPorts::new(&shared);
             assert!(port.drive_execution(&owner, &id, ended).await.unwrap());
             assert!(port.drive_execution(&owner, &id, ended).await.unwrap());
-        }).await;
+        })
+        .await;
         events.extend(replay_events);
         if ended {
             let core = shared.core.lock().await;
@@ -2237,12 +2332,39 @@ async fn native_completion_after_restart_records_owned_metadata_once_pg() {
             }
             Ok(row)
         }, WAIT_CAP, "restarted native metadata").await.unwrap();
-        assert_eq!(metadata, (Some(agent), Some(4000), finished, Some(channel.to_string())), "{provider:?}");
-        assert_eq!(events.iter().filter(|event| event.channel_id == Some(channel) && event.event_type == "turn_finished").count(), 1, "{provider:?}");
-        assert_eq!(events.iter().filter(|event| event.channel_id == Some(channel) && event.event_type == "agent_quality_event" && event.payload["quality_event_type"] == "turn_complete").count(), 1, "{provider:?}");
-        let metric_count = std::fs::read_dir(root.join("metrics")).unwrap().filter_map(Result::ok)
+        assert_eq!(
+            metadata,
+            (Some(agent), Some(4000), finished, Some(channel.to_string())),
+            "{provider:?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.channel_id == Some(channel)
+                    && event.event_type == "turn_finished")
+                .count(),
+            1,
+            "{provider:?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.channel_id == Some(channel)
+                    && event.event_type == "agent_quality_event"
+                    && event.payload["quality_event_type"] == "turn_complete")
+                .count(),
+            1,
+            "{provider:?}"
+        );
+        let metric_count = std::fs::read_dir(root.join("metrics"))
+            .unwrap()
+            .filter_map(Result::ok)
             .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
-            .flat_map(|text| text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).collect::<Vec<_>>())
+            .flat_map(|text| {
+                text.lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .collect::<Vec<_>>()
+            })
             .filter(|metric| metric["channel_id"] == channel)
             .count();
         assert_eq!(metric_count, 1, "{provider:?}");

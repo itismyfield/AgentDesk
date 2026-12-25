@@ -185,24 +185,36 @@ async fn upsert_turn_owned_pg(pool: &PgPool, entry: &PersistTurnOwned) -> Result
     Ok(())
 }
 
-
 pub async fn agent_at_start(
-    pool: Option<&PgPool>, session_key: Option<&str>, provider: &str, binding: Option<&str>,
+    pool: Option<&PgPool>,
+    session_key: Option<&str>,
+    provider: &str,
+    binding: Option<&str>,
 ) -> Option<String> {
     if let (Some(pool), Some(key)) = (pool, session_key) {
         match sqlx::query_as::<_, (Option<String>, Option<String>)>(
             "SELECT provider, agent_id FROM sessions WHERE session_key = $1",
-        ).bind(key).fetch_optional(pool).await {
+        )
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        {
             Ok(Some((stored, _))) if stored.as_deref() != Some(provider) => return None,
             Ok(Some((_, Some(agent)))) => return Some(agent),
             Ok(_) => {}
-            Err(error) => { tracing::warn!(%error, "turn agent snapshot unavailable"); return None; }
+            Err(error) => {
+                tracing::warn!(%error, "turn agent snapshot unavailable");
+                return None;
+            }
         }
     }
     normalized_opt(binding)
 }
 
-pub fn completed_duration_ms(started_at: &str, closed_at: chrono::DateTime<chrono::Utc>) -> Option<i64> {
+pub fn completed_duration_ms(
+    started_at: &str,
+    closed_at: chrono::DateTime<chrono::Utc>,
+) -> Option<i64> {
     let started = parse_timestamp(started_at).ok()?;
     (closed_at >= started).then(|| (closed_at - started).num_milliseconds())
 }
@@ -217,7 +229,10 @@ pub async fn complete_native_metadata(
     let provider = normalized_opt(entry.provider.as_deref())
         .ok_or_else(|| anyhow!("native metadata requires a provider"))?;
     let started = parse_timestamp(
-        entry.started_at.as_deref().ok_or_else(|| anyhow!("native metadata requires a start"))?,
+        entry
+            .started_at
+            .as_deref()
+            .ok_or_else(|| anyhow!("native metadata requires a start"))?,
     )?;
     let finished = normalized_opt(entry.finished_at.as_deref())
         .map(|value| parse_timestamp(&value))

@@ -554,8 +554,12 @@ impl<'a> NativeEffectPorts<'a> {
                 let completion = if let Some(proof) = transcript {
                     let source = proof.evidence.ticket.source.as_ref();
                     let session = source.map(|source| source.session_id.clone());
-                    let payload =
-                        CompletionPayload::replay(proof.evidence, proof.transcript_digest, proof.source_digest).await;
+                    let payload = CompletionPayload::replay(
+                        proof.evidence,
+                        proof.transcript_digest,
+                        proof.source_digest,
+                    )
+                    .await;
                     Some((payload, session, proof.transcript_version))
                 } else {
                     None
@@ -573,22 +577,29 @@ impl<'a> NativeEffectPorts<'a> {
                 )
                 .instrument(crate::logging::pg_census::path("native_completion.receipt"))
                 .await?;
-                let usage =
-                    if let Some((payload, session, revision)) = completion {
-                        let session = session.ok_or("native transcript source not captured")?;
-                        payload
-                            .persist_exact(
-                                self.shared,
-                                &turn,
-                                owner.map(|value| (value, claim.attempt())),
-                                revision.as_ref(),
-                                NativeEnd {session: &session, outcome: terminal_outcome(claim.outcome().disposition), retired_host: ended},
-                            )
-                            .await?;
-                        if ended { Default::default() } else { payload.usage }
-                    } else {
+                let usage = if let Some((payload, session, revision)) = completion {
+                    let session = session.ok_or("native transcript source not captured")?;
+                    payload
+                        .persist_exact(
+                            self.shared,
+                            &turn,
+                            owner.map(|value| (value, claim.attempt())),
+                            revision.as_ref(),
+                            NativeEnd {
+                                session: &session,
+                                outcome: terminal_outcome(claim.outcome().disposition),
+                                retired_host: ended,
+                            },
+                        )
+                        .await?;
+                    if ended {
                         Default::default()
-                    };
+                    } else {
+                        payload.usage
+                    }
+                } else {
+                    Default::default()
+                };
                 post_terminal_idle(self.shared, &turn, usage).await;
                 Ok(Confirm::Done)
             }
