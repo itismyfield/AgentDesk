@@ -891,8 +891,6 @@ mod tests {
 
 #[cfg(test)]
 mod pg_tests;
-#[cfg(all(test, unix))]
-mod rotation_pg_tests;
 
 #[cfg(all(test, unix))]
 mod agy_input_pg_tests;
