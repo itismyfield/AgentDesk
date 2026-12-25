@@ -9,7 +9,9 @@ use super::super::projects::{self, Site};
 use super::super::{
     ApiRouter, AppState, campaigns, protected_api_domain, release_notes, settings, stats,
 };
-use crate::server::dashboard_reads::{ONLY_WHILE_READING, Topic, Topics, count_own_writes, shared};
+use crate::server::dashboard_reads::{
+    ONLY_WHILE_READING, Topic, Topics, count_own_writes, seat_own_writes, shared,
+};
 
 const PROJECT: Topics = &[Topic::Project, Topic::User];
 const PROJECT_ITEMS: Topics = &[Topic::Project, Topic::Agent];
@@ -128,6 +130,7 @@ fn project_router() -> Router<Site> {
         .route("/projects/{id}/shadow", get(projects::shadow))
         .route("/projects/{id}/next", get(projects::runs::next))
         .route_layer(from_fn(count_own_writes))
+        .route_layer(from_fn(seat_own_writes))
 }
 
 pub(crate) fn router(state: AppState) -> ApiRouter {

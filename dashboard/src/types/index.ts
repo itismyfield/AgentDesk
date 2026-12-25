@@ -182,7 +182,11 @@ export interface DashboardChangedPayload {
   project_id: string | null;
   op: "created" | "updated" | "deleted";
   revision: number | null;
-  hint: { board_stage: string } | { working: boolean } | null;
+  hint:
+    | { board_stage: string }
+    | { working: boolean }
+    | { agent_id: string | null; channel_id: string | null; running: boolean }
+    | null;
 }
 
 export interface DashboardResyncPayload {

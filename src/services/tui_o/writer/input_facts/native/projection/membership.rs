@@ -97,7 +97,7 @@ impl Projection {
             }
         }
         if self.binding.provider == ShadowProvider::Codex {
-            analysis = self.rollout.analyze(&self.binding, &scoped);
+            analysis = self.rollout.analyze(&self.binding, &scoped, self.through);
         }
         let mut executed = analysis.evidence;
         executed.retain(|e| {

@@ -53,6 +53,7 @@ impl Reader {
         Ok(Some(Observation {
             devices: Vec::new(),
             receipts: Vec::new(),
+            running: Vec::new(),
             binding: self.binding.clone(),
             generation: 1,
             binding_seq: 0,

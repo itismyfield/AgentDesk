@@ -141,29 +141,28 @@ async fn published_sync_failure_response_and_status_match_the_live_value() {
 }
 
 #[tokio::test]
-async fn thinking_on_off_and_status_are_independent_of_tool_cards_on_acp() {
-    let mut ctx = FakeContext::new(Some(ProviderKind::Antigravity));
-    ctx.global = false;
-    for (display, action) in [
-        (Display::Thinking, ToolCallAction::Status),
-        (Display::Tool, ToolCallAction::Off),
-        (Display::Thinking, ToolCallAction::Off),
-        (Display::Thinking, ToolCallAction::Status),
-        (Display::Thinking, ToolCallAction::On),
-        (Display::Tool, ToolCallAction::Status),
+async fn thinking_on_off_and_status_are_independent_of_tool_cards_on_every_provider() {
+    for kind in [
+        ProviderKind::Claude,
+        ProviderKind::Codex,
+        ProviderKind::Antigravity,
     ] {
-        run(&ctx, display, action).await.unwrap();
-    }
-    {
+        let mut ctx = FakeContext::new(Some(kind));
+        ctx.global = false;
+        for (display, action) in [
+            (Display::Thinking, ToolCallAction::Status),
+            (Display::Tool, ToolCallAction::Off),
+            (Display::Thinking, ToolCallAction::Off),
+            (Display::Thinking, ToolCallAction::Status),
+            (Display::Thinking, ToolCallAction::On),
+            (Display::Tool, ToolCallAction::Status),
+        ] {
+            run(&ctx, display, action).await.unwrap();
+        }
         let replies = ctx.replies.lock().unwrap();
         assert!(replies[0].1 && replies[0].0.starts_with("생각 줄: 켬 · 근거: 기본값"));
         assert!(replies[3].1 && replies[3].0.starts_with("생각 줄: 끔 · 근거: 채널 설정"));
         assert!(replies[4].0.starts_with("생각 줄: 켬"));
         assert!(replies[5].0.starts_with("도구 카드: 끔"));
     }
-    let other = FakeContext::new(Some(ProviderKind::Claude));
-    run(&other, Display::Thinking, ToolCallAction::Off)
-        .await
-        .unwrap();
-    assert_eq!(std::fs::read_dir(other.root.path()).unwrap().count(), 0);
 }

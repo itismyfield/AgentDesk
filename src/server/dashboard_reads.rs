@@ -29,9 +29,10 @@ pub(in crate::server) enum Topic {
     Calendar,
     MyTask,
     User,
+    Turn,
 }
 
-const TOPICS: usize = Topic::User as usize + 1;
+const TOPICS: usize = Topic::Turn as usize + 1;
 
 pub(in crate::server) type Topics = &'static [Topic];
 
@@ -46,6 +47,7 @@ impl Topic {
             "calendar" => Self::Calendar,
             "my_task" => Self::MyTask,
             "user" => Self::User,
+            "turn" => Self::Turn,
             _ => return None,
         })
     }
@@ -262,6 +264,23 @@ pub(in crate::server) async fn shared(
         Some(reads) => reads.read(topics, "", request, next).await,
         None => next.run(request).await,
     }
+}
+
+pub(in crate::server) async fn seated(request: Request, next: Next) -> Response {
+    let Some(reads) = DashboardReads::of(&request) else {
+        return next.run(request).await;
+    };
+    match reads.seat(Instant::now()).await {
+        Ok(_seat) => next.run(request).await,
+        Err(busy) => busy,
+    }
+}
+
+pub(in crate::server) async fn seat_own_writes(request: Request, next: Next) -> Response {
+    if is_read(&request) {
+        return next.run(request).await;
+    }
+    seated(request, next).await
 }
 
 pub(in crate::server) async fn count_own_writes(request: Request, next: Next) -> Response {
