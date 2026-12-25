@@ -330,6 +330,7 @@ pub(super) struct Effects {
     delivered_events: RefCell<Vec<crate::db::session_transcripts::SessionTranscriptEvent>>,
     transcript: RefCell<Option<String>>,
     session: Cell<Option<TurnLease>>,
+    session_tokens: Cell<Option<u64>>,
     active: Cell<Option<TurnLease>>,
     queued: Cell<bool>,
     defer_queue: Cell<bool>,
@@ -379,8 +380,10 @@ impl Projection for Effects {
     ) -> impl Future<Output = Result<(), String>> + Send {
         self.calls.borrow_mut().push(effect);
         match effect {
-            Effect::SettleSession(..) if self.session.get() == Some(lease) => {
-                self.session.set(None)
+            Effect::SettleSession(_, usage) if self.session.get() == Some(lease) => {
+                self.session.set(None);
+                self.session_tokens
+                    .set(usage.and_then(|usage| usage.context_tokens()));
             }
             Effect::ReleaseLease if self.active.get() == Some(lease) => {
                 self.active.set(None);
@@ -2832,9 +2835,7 @@ async fn restart_after_long_send_debt_clear_before_terminal_mirror_does_not_repo
     );
     assert_eq!(posts[20].content, DONE_FOOTER);
     assert_eq!(effects.delivered_usage.get(), Some(RECORDED_USAGE));
-    let execution = cut.live.as_ref().unwrap().execution_nonce;
-    let settled = Effect::SettleSession(Some(execution), Some(RECORDED_USAGE));
-    assert!(effects.calls.borrow().contains(&settled));
+    assert_eq!(effects.session_tokens.get(), Some(152));
     assert_eq!(effects.session.get(), None);
     assert_eq!(effects.releases.get(), 1);
     assert_eq!(effects.claims.get(), 1);

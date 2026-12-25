@@ -926,6 +926,8 @@ mod tests {
         use crate::db::turns::{TerminalOutcome, discord_turn_id};
         use crate::services::discord::shared_state::ChannelOwners;
         use crate::services::discord::turn_end_wip_warning::{stash_key, store};
+        use crate::services::observability::events::test_capture::capture_async;
+        use crate::services::observability::retention::prune_quality_events_with_turn_rollup;
         use crate::services::tui_o::writer::agy_delivery::TranscriptSource;
         use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
         use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
@@ -974,92 +976,163 @@ mod tests {
                 "API_FRICTION: {{\"endpoint\":\"/api/{id}\",\"friction_type\":\"docs\",\"summary\":\"gap\"}}"
             )
         };
-        let mut seen = Vec::new();
-        let (done, stopped) = (TerminalOutcome::Completed, TerminalOutcome::Cancelled);
-        for (id, outcome, cwd, body) in [
-            (201, done, &workspace, format!("answer\n{}", marker(201))),
-            (202, done, &workspace, marker(202)),
-            (203, stopped, &clean, format!("partial\n{}", marker(203))),
-            (204, done, &clean, "plain".to_string()),
-        ] {
-            let lease = TurnLease {
-                key: TurnKey {
-                    destination: ChannelId::new(channel).into(),
-                    id: MessageId::new(id).into(),
-                    nonce: uuid::Uuid::new_v4(),
+        let owners = projection.0.restart.native_channel_owners.get().unwrap();
+        let owner = owners.channel(channel).await.unwrap();
+        let holds = async |sql: &'static str, name: String, wanted: &'static str| {
+            poll_within(
+                async || {
+                    sqlx::query_scalar::<_, bool>(sql)
+                        .bind(&name)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap()
+                        .then_some(())
+                        .ok_or_else(|| format!("{name} has not reached this point"))
                 },
-                revision: NonZeroU64::MIN,
-            };
-            let execution = uuid::Uuid::new_v4();
-            let turn = discord_turn_id(channel, id);
-            store(Some(&pool), &provider, channel, "unseen warning")
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO sessions
+                WAIT_CAP,
+                wanted,
+            )
+            .await
+            .unwrap();
+        };
+        let blocked = async |table: &str| {
+            holds(
+                "SELECT EXISTS(SELECT 1 FROM pg_locks
+                  WHERE relation=to_regclass($1) AND NOT granted
+                    AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))",
+                table.to_string(),
+                "the completion waits for a held table",
+            )
+            .await;
+        };
+        let stored = async |turn: &str| {
+            holds(
+                "SELECT EXISTS(SELECT 1 FROM turns
+                  WHERE turn_id=$1 AND terminal_confirmed_at IS NOT NULL)",
+                turn.to_string(),
+                "the receipt is stored before the completion is cut",
+            )
+            .await;
+        };
+        let hold = async |sql: &'static str| {
+            let mut held = pool.begin().await.unwrap();
+            sqlx::query(sql).execute(&mut *held).await.unwrap();
+            held
+        };
+        const HOLD_RECEIPT: &str = "LOCK TABLE agy_acp_steering IN SHARE MODE";
+        let ((seen, measured), events) = capture_async(async {
+            let (mut seen, mut measured) = (Vec::new(), Vec::new());
+            let (done, stopped) = (TerminalOutcome::Completed, TerminalOutcome::Cancelled);
+            for (id, outcome, cwd, body) in [
+                (
+                    940_000_000_008_201,
+                    done,
+                    &workspace,
+                    format!("answer\n{}", marker(940_000_000_008_201)),
+                ),
+                (
+                    940_000_000_008_202,
+                    done,
+                    &workspace,
+                    marker(940_000_000_008_202),
+                ),
+                (
+                    940_000_000_008_203,
+                    stopped,
+                    &clean,
+                    format!("partial\n{}", marker(940_000_000_008_203)),
+                ),
+                (940_000_000_008_204, done, &clean, "plain".to_string()),
+            ] {
+                let lease = TurnLease {
+                    key: TurnKey {
+                        destination: ChannelId::new(channel).into(),
+                        id: MessageId::new(id).into(),
+                        nonce: uuid::Uuid::new_v4(),
+                    },
+                    revision: NonZeroU64::MIN,
+                };
+                let execution = uuid::Uuid::new_v4();
+                let turn = discord_turn_id(channel, id);
+                store(Some(&pool), &provider, channel, "unseen warning")
+                    .await
+                    .unwrap();
+                sqlx::query(
+                    "INSERT INTO sessions
                  (session_key, provider, status, identity_kind, discord_token_hash, channel_id,
                   hosted_execution, cwd)
                  VALUES ('acp-cut','antigravity','idle','discord_channel',$1,$2,
                          jsonb_build_object('execution_nonce',$3::text),$4)
                  ON CONFLICT (session_key) DO UPDATE
                  SET hosted_execution=EXCLUDED.hosted_execution, cwd=EXCLUDED.cwd",
-            )
-            .bind(&projection.0.token_hash)
-            .bind(channel.to_string())
-            .bind(execution.simple().to_string())
-            .bind(cwd)
-            .execute(&pool)
-            .await
-            .unwrap();
-            let confirm = || {
-                Box::pin(projection.confirm_delivery(
-                    lease,
-                    (execution, &[], Some(&source)),
-                    outcome,
-                    Some(body.as_str()),
-                    (&[], [0; 32]),
-                    (None, Default::default()),
-                ))
-            };
-            let mut stalled = pool.begin().await.unwrap();
-            sqlx::query("LOCK TABLE kv_meta IN ACCESS EXCLUSIVE MODE")
-                .execute(&mut *stalled)
+                )
+                .bind(&projection.0.token_hash)
+                .bind(channel.to_string())
+                .bind(execution.simple().to_string())
+                .bind(cwd)
+                .execute(&pool)
                 .await
                 .unwrap();
-            let receipt_stored = poll_within(
-                async || {
-                    sqlx::query_scalar::<_, bool>(
-                        "SELECT EXISTS(SELECT 1 FROM turns
-                          WHERE turn_id=$1 AND terminal_confirmed_at IS NOT NULL)
-                            AND EXISTS(SELECT 1 FROM pg_locks
-                          WHERE relation='kv_meta'::regclass AND NOT granted)",
+                let confirm = || {
+                    Box::pin(projection.confirm_delivery(
+                        lease,
+                        (execution, &[], Some(&source)),
+                        outcome,
+                        Some(body.as_str()),
+                        (&[], [0; 32]),
+                        (None, Default::default()),
+                    ))
+                };
+                let held = hold(HOLD_RECEIPT).await;
+                let receipt_only = async {
+                    blocked("agy_acp_steering").await;
+                    let store = owner.lock().await;
+                    held.rollback().await.unwrap();
+                    stored(&turn).await;
+                    store
+                };
+                tokio::select! {
+                    done = confirm() => panic!("the completion was not cut: {done:?}"),
+                    store = receipt_only => drop(store),
+                }
+                let reactions = owner.reactions.lock().await;
+                let stalled = hold("LOCK TABLE kv_meta IN ACCESS EXCLUSIVE MODE").await;
+                tokio::select! {
+                    done = confirm() => done.unwrap(),
+                    () = blocked("kv_meta") => {}
+                }
+                stalled.rollback().await.unwrap();
+                let held = hold(HOLD_RECEIPT).await;
+                let reactions_finish = async {
+                    blocked("agy_acp_steering").await;
+                    drop(reactions);
+                    poll_within(
+                        async || {
+                            let store = owner.lock().await;
+                            store
+                                .pending_reactions()
+                                .is_empty()
+                                .then_some(())
+                                .ok_or_else(|| "a reaction is still owed".to_string())
+                        },
+                        WAIT_CAP,
+                        "the reactions finish during a repeated completion",
                     )
-                    .bind(&turn)
-                    .fetch_one(&pool)
                     .await
-                    .unwrap()
-                    .then_some(())
-                    .ok_or_else(|| "the completion is not cut yet".to_string())
-                },
-                WAIT_CAP,
-                "the receipt is stored before the completion is cut",
-            );
-            tokio::select! {
-                done = confirm() => done.unwrap(),
-                stored = receipt_stored => stored.unwrap(),
-            }
-            stalled.rollback().await.unwrap();
-            for _ in 0..2 {
+                    .unwrap();
+                    held.rollback().await.unwrap();
+                };
+                let (repeated, ()) = tokio::join!(confirm(), reactions_finish);
+                repeated.unwrap();
                 confirm().await.unwrap();
-            }
-            let (answer, results, reports, completions, warning): (
-                Option<String>,
-                i64,
-                i64,
-                i64,
-                Option<String>,
-            ) = sqlx::query_as(
-                "SELECT (SELECT assistant_message FROM session_transcripts WHERE turn_id=$1),
+                let (answer, results, reports, completions, warning): (
+                    Option<String>,
+                    i64,
+                    i64,
+                    i64,
+                    Option<String>,
+                ) = sqlx::query_as(
+                    "SELECT (SELECT assistant_message FROM session_transcripts WHERE turn_id=$1),
                         (SELECT count(*) FROM session_transcripts,
                                 jsonb_array_elements(events_json) e
                           WHERE turn_id=$1 AND e->>'kind'='result'),
@@ -1067,21 +1140,57 @@ mod tests {
                         (SELECT count(*) FROM agent_quality_event
                           WHERE source_event_id=$1 AND event_type='turn_complete'),
                         (SELECT value FROM kv_meta WHERE key=$3)",
-            )
-            .bind(&turn)
-            .bind(format!("/api/{id}"))
-            .bind(stash_key(&provider, channel))
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            let next = if cwd == &workspace {
-                workspace.as_str()
-            } else {
-                "unseen warning"
-            };
-            let warned = warning.is_some_and(|text| text.contains(next));
-            seen.push((answer, results, reports, completions, warned));
-        }
+                )
+                .bind(&turn)
+                .bind(format!("/api/{id}"))
+                .bind(stash_key(&provider, channel))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                let next = if cwd == &workspace {
+                    workspace.as_str()
+                } else {
+                    "unseen warning"
+                };
+                let warned = warning.is_some_and(|text| text.contains(next));
+                seen.push((answer, results, reports, completions, warned));
+                sqlx::query("UPDATE agent_quality_event SET created_at=NOW() - INTERVAL '91 days'")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                prune_quality_events_with_turn_rollup(&pool, 90)
+                    .await
+                    .unwrap();
+                for _ in 0..2 {
+                    confirm().await.unwrap();
+                }
+                let (counted, finished): (i64, Option<chrono::DateTime<chrono::Utc>>) =
+                    sqlx::query_as(
+                        "SELECT (COALESCE((SELECT sum(success_count)
+                                FROM turn_analytics_monthly_aggregate), 0)
+                          + (SELECT count(*) FROM agent_quality_event
+                              WHERE event_type='turn_complete'))::BIGINT,
+                            (SELECT max(finished_at) FROM turns
+                              WHERE terminal_outcome='completed')",
+                    )
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                let last = projection.0.last_turn_at.lock().unwrap().clone();
+                let last = last.map(|at| at.parse::<chrono::DateTime<chrono::Utc>>().unwrap());
+                measured.push((counted, last == finished));
+            }
+            (seen, measured)
+        })
+        .await;
+        let finished = events
+            .iter()
+            .filter(|event| event.event_type == "turn_finished")
+            .count();
+        assert_eq!(
+            (measured, finished),
+            (vec![(1, true), (2, true), (2, true), (3, true)], 3)
+        );
         let expected = [
             ("answer", 1, 1, 1, true),
             ("NO_REPLY", 1, 1, 1, true),
