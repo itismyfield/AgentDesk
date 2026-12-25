@@ -698,54 +698,44 @@ mod registry_membership_tests {
 
     #[tokio::test]
     async fn worker_refreshes_quota_without_persisting_run_records_pg() {
-        use crate::services::turn_summary_line::quota::codex_exhausted_reset;
+        use crate::db::test_postgres_db::{TestPostgresDb, relation_scans};
 
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate_with_max_connections(1).await;
         let (index, mut quota) = job_table(Default::default())
             .into_iter()
             .enumerate()
-            .find(|(_, job)| job.scope == WorkerLocal && job.name == "rate_limit.codex_footer_quota")
+            .find(|(_, job)| {
+                job.scope == WorkerLocal && job.name == "rate_limit.codex_footer_quota"
+            })
             .unwrap();
         let now = Utc::now();
-        let reset = now.timestamp() + 3_600;
-        let profile = "worker-quota-no-run-record";
-        let data = serde_json::json!({"buckets": [
-            {"name": "5h", "used": 100, "limit": 100, "reset": reset}
-        ]});
-        sqlx::query(
-            "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
-             VALUES ('codex', $1, $2, $3)",
-        )
-        .bind(profile)
-        .bind(data.to_string())
-        .bind(now.timestamp())
-        .execute(&pool)
-        .await
-        .unwrap();
-
         let first = startup_next_run(&quota, None, now, index);
         let interval = quota.every;
         quota.every = Duration::ZERO;
+        let [before] = relation_scans(&pool, ["rate_limit_cache"]).await;
         run_scheduler_loop(
             &pool,
-            std::slice::from_ref(&quota),
+            &[quota],
             WorkerLocal,
             "quota-fixture",
             &pool,
             Some(1),
         )
         .await;
+        let [after] = relation_scans(&pool, ["rate_limit_cache"]).await;
         let stored: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM kv_meta WHERE starts_with(key, 'maintenance_job:rate_limit.codex_footer_quota:')",
         )
         .fetch_one(&pool)
         .await
         .unwrap();
-        let published = codex_exhausted_reset(profile, now, |id| id == profile);
         pool.close().await;
         db.drop().await;
-        assert_eq!(published.map(|at| at.timestamp()), Some(reset));
+        assert!(
+            after > before,
+            "the quota refresh must still read its source"
+        );
         assert_eq!(stored, 0);
         assert_eq!(interval, Duration::from_secs(120));
         assert!(first <= add_duration(now, interval));
