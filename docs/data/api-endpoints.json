@@ -7723,7 +7723,7 @@
         "type": "integer"
       },
       "waiting": {
-        "description": "`{reason: blocked|failed, text: 1-300 characters, condition}` or null. `condition` is `{kind: after, at}`, `{kind: item_released, uid}`, `{kind: deployment, run_id}` or `{kind: decision, request_id, option}`; ids belong to other items of the same project.",
+        "description": "`{reason: blocked|failed, text: 1-300 characters, condition}` or null. `condition` is `{kind: after, at}`, `{kind: item_released, uid}`, `{kind: deployment, run_id}`, `{kind: decision, request_id, option}` or `{kind: owner_device}` (any active owner device session, no arguments); ids belong to other items of the same project.",
         "location": "body",
         "required": true,
         "type": "object"
