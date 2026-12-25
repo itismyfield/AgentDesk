@@ -1,0 +1,144 @@
+// @vitest-environment happy-dom
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ProjectItemPanel } from "./ProjectItemPanel";
+import { projectFixture, projectItemFixture } from "./projectFixtures";
+
+vi.mock("../../contexts/WorkspaceContext", () => ({ useWorkspaceAgents: () => [] }));
+
+const thread = "1585000000000000001";
+const guild = "1585000000000000002";
+const commit = "a".repeat(40);
+const rollout = { hash: "sha256:" + "c".repeat(64), value: { commit: "d".repeat(40), path: "/private/receipt" } };
+const stamp = "2026-01-02T03:04:05Z";
+const run = (id: string, provider = "claude") => ({
+  id, item_uid: `uid-${id}`, stage_id: "implement", instance_key: "one", attempt: 3, kind: "work",
+  pipeline_revision_id: "pinned", outcome: "passed", input: { refs: [] },
+  executor: { type: "agent", lane: "lane", provider, model: "private-setting" },
+  handle: { run_id: id, host: "mac", provider, account: "private-account", log: [
+    `${stamp} dispatch turn=1`, `${stamp} refused turn=2 reason=/private/path`, `${stamp} exit turn=1 code=0`,
+  ] },
+  evidence: { token: "private-token", say: "private-input" },
+});
+let root: Root;
+let container: HTMLElement;
+let client: QueryClient;
+let calls: string[];
+let respond: (id: string) => unknown;
+let round: number;
+const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(10); });
+async function show(id: string) {
+  await act(async () => root.render(
+    <QueryClientProvider client={client}><MemoryRouter>
+      <ProjectItemPanel id={id} project={projectFixture()} language="ko" tr={(ko) => ko} />
+    </MemoryRouter></QueryClientProvider>,
+  ));
+  await settle();
+}
+async function expand() {
+  const button = container.querySelector<HTMLButtonElement>("li button[aria-expanded=false]");
+  expect(button).toBeTruthy();
+  await act(async () => button!.click());
+  await settle();
+  await settle();
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  calls = [];
+  round = 2;
+  client = new QueryClient();
+  container = document.createElement("div");
+  root = createRoot(container);
+  vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+    calls.push(`${init.method ?? "GET"} ${path}`);
+    const id = path.split("/").at(-1)!;
+    const stage = { id: "implement", key: "one", state: "started", attempt: 2, run_id: id, thread: id === "tui" ? thread : null };
+    const item = { ...projectItemFixture({ id }), uid: `uid-${id}`, pinned_pipeline_revision: 1, body: "", acceptance: [], stages: [stage], depends_on: [] };
+    const work = { stage: { round }, inputs: { deploy: { rollout } }, submit: "private-form", previous: { handle: "private-log" } };
+    if (path.includes("/items/")) return Response.json({ item });
+    if (path.includes("/project-runs/")) return Response.json({ run: await respond(id), work });
+    if (path.includes("/pipeline/revisions/")) return Response.json({ pipeline: { id: "pinned", definition: { stages: [{ id: stage.id, run: { agent: "writer" } }] } } });
+    if (id === thread) return Response.json({ id, guild_id: guild });
+    return new Response(null, { status: 404 });
+  });
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  client.clear();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+it("opens only the selected stage and reads its commit and public events without polling", async () => {
+  respond = (id) => ({ ...run(id), outputs: [{ name: "draft", outputs: { commit: { kind: "commit", hash: commit } } }] });
+  await show("make");
+  expect(calls).toEqual(["GET /api/projects/p1/items/make"]);
+  await expand();
+  expect(container.textContent).toContain(commit);
+  expect(container.textContent).toContain("writer");
+  expect(container.textContent).toContain("exit turn=1 code=0");
+  expect(container.textContent).toContain("관측 모델확인 불가");
+  expect(container.textContent).not.toContain("private");
+  await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+  expect(calls.filter((call) => call.includes("project-runs"))).toEqual(["GET /api/project-runs/make"]);
+});
+
+it("keeps the retry verdict, observed model and log when an earlier verifier replies late", async () => {
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  respond = async (id) => {
+    if (id === "verify") {
+      await hold;
+      return { ...run(id, "antigravity"), evidence: { model: "old-model" } };
+    }
+    return { ...run(id, "codex"), outcome: "failed", evidence: { model: "observed-model" },
+      verdict: { report: { criteria: [{ id: "correct", pass: false, reason: "중복 제출" }], measures: { required_failed: 1 } } } };
+  };
+  await show("verify");
+  await expand();
+  expect(calls).toContain("GET /api/project-runs/verify");
+  await show("review");
+  await expand();
+  release();
+  await settle();
+  expect(container.textContent).not.toContain("old-model");
+  for (const fact of ["failed", "observed-model", "2 / 3", "중복 제출", "required_failed = 1", "dispatch turn=1"]) expect(container.textContent).toContain(fact);
+});
+
+it("shows only the referenced deployment receipt when a historical run has no log", async () => {
+  respond = (id) => ({ ...run(id), handle: { ...run(id).handle, log: undefined },
+    input: { refs: [{ stage: "deploy", output: "rollout", hash: rollout.hash }, { stage: "merge", output: "main_commit", hash: commit }] } });
+  await show("archive");
+  await expand();
+  expect(container.textContent).toContain(rollout.value.commit);
+  expect(container.textContent).toContain(commit);
+  expect(container.textContent).toContain("실행 로그확인 불가");
+  expect(container.textContent).not.toContain("private");
+});
+
+it("withholds evidence from a different item, instance, stage, run or round", async () => {
+  for (const [key, value] of Object.entries({ item_uid: "other", instance_key: "two", stage_id: "other", id: "other", attempt: 1 })) {
+    if (key === "attempt") round = 1;
+    respond = (id) => ({ ...run(id), [key]: value });
+    await show(key);
+    await expand();
+    expect(container.textContent).toContain("확인 불가");
+    expect(container.textContent).not.toContain("dispatch");
+  }
+});
+
+it("links the existing thread even without a log and never dispatches a session", async () => {
+  respond = (id) => ({ ...run(id), handle: null, outcome: "cancelled", executor: { type: "agent", agent: "helper", provider: "claude" } });
+  await show("tui");
+  await expand();
+  expect(container.querySelector("a")?.href).toBe(`https://discord.com/channels/${guild}/${thread}`);
+  expect(container.textContent).toContain("cancelled");
+  expect(container.textContent).toContain("실행 로그확인 불가");
+  expect(calls.filter((call) => !call.startsWith("GET "))).toEqual([]);
+});

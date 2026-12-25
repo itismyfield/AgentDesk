@@ -3,6 +3,7 @@ import fcntl
 import json
 import math
 import os
+import re
 import signal
 import stat
 import subprocess
@@ -136,8 +137,31 @@ def locked(path, block=True):
 
 
 def event(folder, what, turn, detail=""):
-    with (folder / "run.log").open("a", encoding="utf-8") as log:
-        log.write(f"{timestamp(instant())} {what} turn={turn}{detail}\n")
+    flags = os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+    with suppress(OSError):
+        fd = os.open(folder / "run.log", flags | (os.O_CREAT if what == "dispatch" else 0), 0o600)
+        with os.fdopen(fd, "wb") as log:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                log.write(f"{timestamp(instant())} {what} turn={turn}{detail}\n".encode())
+
+
+PUBLIC_EVENT = re.compile(
+    rb"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (?:dispatch|refused|exit|cancelled) turn=[1-9]\d{0,8}(?: code=-?\d{1,3})?"
+)
+
+
+def public_log(folder):
+    with suppress(OSError):
+        fd = os.open(folder / "run.log", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as log:
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode):
+                offset = max(0, info.st_size - 8192)
+                log.seek(offset)
+                lines = log.read(8192).split(b"\n")[int(offset > 0):-1]
+                entries = (line.partition(b" reason=")[0] for line in lines)
+                return [line.decode("ascii") for line in entries if PUBLIC_EVENT.fullmatch(line)][-24:]
+    return []
 
 
 def owns_group(group, lock):
@@ -192,11 +216,14 @@ def clear(groups):
         time.sleep(0.05)
 
 
-def refusal(folder, turn, said):
+def finished(folder, turn, said, code):
     said.seek(0)
     lines = said.read(LIMIT).decode("utf-8", "replace").splitlines()
-    for line in [line for line in lines if line.startswith(REASON)][-1:]:
-        event(folder, "refused", turn, " reason=" + line.removeprefix(REASON))
+    reason = next((line.removeprefix(REASON) for line in reversed(lines) if line.startswith(REASON)), None)
+    if reason is None:
+        event(folder, "exit", turn, f" code={code}")
+    else:
+        event(folder, "refused", turn, f" code={code} reason={reason}")
 
 
 def attend(command, active, fds, groups, said):
@@ -226,10 +253,11 @@ def supervise(folder, number, fds, command):
             rc = -signal.SIGTERM if (folder / "cancel").exists() else attend(command, active, fds, groups, said)
             clear(groups)
             with suppress(OSError):
-                refusal(folder, number, said)
+                finished(folder, number, said, rc)
         save(folder / "exit.json", {"turn": number, "code": rc, "at": timestamp(instant())})
     except Stopped:
         clear(groups)
+        event(folder, "cancelled", number)
 
 
 def observation(command, request, cwd=None, env=None):
@@ -264,7 +292,8 @@ class Lane:
         self.ask = key(job["ask_id"]) if job.get("mode") == "ask" else None
 
     def handle(self):
-        return {**self.address, **{k: self.state[k] for k in ("session", "account", "turn", "blocked")}}
+        fields = {k: self.state[k] for k in ("session", "account", "turn", "blocked")}
+        return {**self.address, **fields, "log": public_log(self.folder)}
 
     def report(self, status, **fields):
         reply = {"status": status, **fields, "handle": self.handle()}
