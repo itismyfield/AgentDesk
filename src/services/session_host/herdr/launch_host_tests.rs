@@ -586,6 +586,23 @@ async fn a_pong_of_another_protocol_is_unsupported_at_both_gates_and_named_in_th
     assert_eq!(server.methods().iter().filter(|m| *m != "ping").count(), 0);
 }
 
+#[test]
+fn a_server_back_with_an_incomplete_snapshot_may_run_what_it_could_not_while_absent() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let untabbed = json!({"version": "0.9.3", "protocol": 22, "layouts": [], "agents": [],
+        "workspaces": [], "panes": []});
+    let snapshot = json!({"type": "session_snapshot", "snapshot": untabbed});
+    let server = serve(Box::new(move |_, _| snapshot.clone()));
+    let host = launch_host(&server);
+    let refused = |socket: &Path| UnixStream::connect(socket).is_err();
+    let may_run = || host.launch_may_run(|_| true, |_| true, refused);
+    let aside = server.path.with_extension("aside");
+    std::fs::rename(&server.path, &aside).unwrap();
+    assert!(!may_run());
+    std::fs::rename(&aside, &server.path).unwrap();
+    assert!(may_run());
+}
+
 fn process_info(shell: Value, foreground: Option<&[u32]>) -> Value {
     let mut info =
         json!({"pane_id": "w1:p1", "shell_pid": shell, "foreground_process_group_id": 1});

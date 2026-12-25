@@ -7,10 +7,10 @@ use super::policy::permit::{
 use super::policy::{LocalChecker, PeerSource, ProofCache, Unverified, peer::SocketPeerSource};
 use crate::services::herdr_launch::policy::{PermitFuture, UserDefaultCreateRequest};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::contract::{self, CreatedPane, HerdrTransport, ServerWitness, WriteAdmission};
 use super::model::{HerdrCall, HerdrEndpoint, HerdrRequest, LAUNCH_TOKEN};
@@ -64,6 +64,7 @@ pub struct SocketHerdrLaunchHost {
     grant_store: super::policy::grant_store::FileGrantStore,
     next_id: AtomicU64,
     os: Box<dyn ProcessOs>,
+    absences: Mutex<HashMap<PathBuf, (Instant, bool)>>,
     provider_window: Duration,
 }
 
@@ -227,6 +228,7 @@ impl SocketHerdrLaunchHost {
             grant_store: super::policy::boot_grants::store(),
             next_id: AtomicU64::new(1),
             os: Box::new(HostOs),
+            absences: Mutex::default(),
             provider_window: PROVIDER_WINDOW,
         }
     }
@@ -581,9 +583,21 @@ impl SocketHerdrLaunchHost {
         runs: impl Fn(&Path) -> bool,
         no_server: impl Fn(&Path) -> bool,
     ) -> bool {
+        const SHARED_FOR: Duration = Duration::from_secs(2);
         self.endpoints.iter().any(|(endpoint, transport)| {
             self.runs_launch(transport, &owns, &runs)
-                .unwrap_or_else(|_| !no_server(endpoint.socket_path()))
+                .unwrap_or_else(|_| {
+                    let socket = endpoint.socket_path();
+                    let mut absences = self.absences.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some((read_at, absent)) = absences.get(socket)
+                        && read_at.elapsed() < SHARED_FOR
+                    {
+                        return !*absent;
+                    }
+                    let absent = no_server(socket);
+                    absences.insert(socket.to_path_buf(), (Instant::now(), absent));
+                    !absent
+                })
         })
     }
 

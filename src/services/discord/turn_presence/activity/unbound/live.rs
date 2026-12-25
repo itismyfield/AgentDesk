@@ -314,27 +314,13 @@ pub struct Snapshot {
     db_digest: Option<publication::UnboundDbDigest>,
     ports: Arc<LivePorts>,
 }
-#[cfg(unix)]
-fn server_absent(socket: &std::path::Path) -> bool {
-    use session_host::autostart::presence::{HostOs, Presence, classify};
-    const SHARED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
-    static READINGS: std::sync::LazyLock<Mutex<HashMap<std::path::PathBuf, (Instant, bool)>>> =
-        std::sync::LazyLock::new(Default::default);
-    let mut readings = lock(&READINGS);
-    if let Some((read_at, absent)) = readings.get(socket)
-        && read_at.elapsed() < SHARED_FOR
-    {
-        return *absent;
-    }
-    let absent = matches!(classify(socket, &HostOs), Presence::Absent(_));
-    readings.insert(socket.to_path_buf(), (Instant::now(), absent));
-    absent
-}
 async fn unrecorded_pane(provider: &ProviderKind, channel: u64) -> bool {
     #[cfg(unix)]
     use crate::services::tui_prompt_dedupe::binding_context::{
         BindingContext, context_of_env_path, execution_context,
     };
+    #[cfg(unix)]
+    use session_host::autostart::presence::{HostOs, Presence, classify};
     #[cfg(unix)]
     if let Some(host) = session_host::herdr_endpoints().launch_host() {
         let provider = provider.clone();
@@ -347,7 +333,7 @@ async fn unrecorded_pane(provider: &ProviderKind, channel: u64) -> bool {
                 |context| {
                     context_of_env_path(context).map_or(true, |context| context.is_some_and(ours))
                 },
-                server_absent,
+                |socket| matches!(classify(socket, &HostOs), Presence::Absent(_)),
             )
         };
         return tokio::task::spawn_blocking(read).await.unwrap_or(true);

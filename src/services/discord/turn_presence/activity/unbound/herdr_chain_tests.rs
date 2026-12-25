@@ -369,6 +369,7 @@ async fn assert_retired_child_holds(id: u64, named: bool) {
 use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
 use crate::services::session_host::herdr_registry_for_test::ForcedRegistry;
 use crate::services::session_host::herdr_socket_rig_tests::{PROVIDER, SHELL};
+use std::path::{Path, PathBuf};
 
 #[test]
 fn a_live_pane_whose_row_is_gone_holds_until_only_its_shell_is_left_pg() {
@@ -386,17 +387,40 @@ fn a_live_pane_in_a_tab_named_with_a_hash_holds_until_only_its_shell_is_left_pg(
 fn another_channels_provider_in_a_channels_workspace_leaves_it_without_a_session_pg() {
     let id = 71_340_452;
     presence_runtime(id).block_on(async {
-        let (rig, _herdr, _registry, _turn) = rowless_pane(id, "fix #8959", id + 1).await;
+        let (rig, _herdr, _registry, _turn) =
+            rowless_pane(id, "fix #8959", id + 1, |_, own| own).await;
         let supervisor = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, id);
         supervisor.tick().await;
         assert_eq!(supervisor.state()["reason"], "no_session");
     });
 }
 
+#[test]
+fn a_provider_whose_named_context_is_unreadable_holds_its_channel_pg() {
+    let named: [(u64, fn(&Path, PathBuf) -> PathBuf); 2] = [
+        (71_340_453, |_, _| PathBuf::new()),
+        (71_340_454, |root, own| {
+            let alias = root.join("alias");
+            std::os::unix::fs::symlink(root, &alias).unwrap();
+            alias.join(own.strip_prefix(root).unwrap())
+        }),
+    ];
+    let reasons = named.map(|(id, named)| {
+        presence_runtime(id).block_on(async {
+            let (rig, _herdr, _registry, _turn) = rowless_pane(id, "1", id, named).await;
+            let supervisor = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, id);
+            supervisor.tick().await;
+            supervisor.state()["reason"].clone()
+        })
+    });
+    assert_eq!(reasons, ["session_identity_unresolved"; 2]);
+}
+
 async fn rowless_pane(
     id: u64,
     tab: &str,
     runner: u64,
+    named: impl FnOnce(&Path, PathBuf) -> PathBuf,
 ) -> (Rig, HerdrRig, ForcedRegistry, TestConfirmation) {
     use crate::services::session_host::herdr::pane_probe::test_support::{FakeOs, env_naming};
     let make = crate::services::discord::make_shared_data_for_tests_with_storage;
@@ -416,6 +440,7 @@ async fn rowless_pane(
     if runner != id {
         context = launched_for("abcdef0123456789abcdef0123456789", runner);
     }
+    let context = named(rig.root.path(), context);
     let snapshot = serde_json::json!({"version": "0.9.3", "protocol": 22, "layouts": [], "agents": [],
         "workspaces": [{"workspace_id": "w1", "label": format!("before-rename#{NONCE}"),
             "pane_count": 1, "tab_count": 1}],
@@ -443,7 +468,7 @@ async fn rowless_pane(
 }
 
 async fn rowless_pane_holds_until_its_shell_is_left(id: u64, tab: &str) {
-    let (rig, herdr, _registry, _turn) = rowless_pane(id, tab, id).await;
+    let (rig, herdr, _registry, _turn) = rowless_pane(id, tab, id, |_, own| own).await;
     let supervisor = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, id);
     let now = tokio::time::Instant::now();
     supervisor.tick_at(now).await;
