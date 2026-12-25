@@ -19,8 +19,8 @@ use crate::services::tui_prompt_dedupe::{
     binding_context::verified_codex_execution_root, binding_events as p5,
 };
 use crate::services::turn_summary_line::{
-    Footer, Model, Outcome, codex_terminal_notice, model_name, quota, recovery, render,
-    reset_notice,
+    Footer, Model, Outcome, claude_model_name, codex_terminal_notice, model_name, quota, recovery,
+    render, reset_notice,
 };
 
 use super::translate::Thoughts;
@@ -516,6 +516,11 @@ impl TurnSummaryRun {
         let model = match &snapshot {
             Some(snapshot) => snapshot.model_between(turn.started.zip(ended), model),
             None => model,
+        };
+        let claude_name = snapshot.as_ref().and(model.name).map(claude_model_name);
+        let model = Model {
+            name: claude_name.as_deref().or(model.name),
+            ..model
         };
         let mut payload = render(
             outcome,
