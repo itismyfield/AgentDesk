@@ -14,6 +14,7 @@ import { DrawerDockContext } from "../common/overlay/DrawerDock";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 import { DetailDockPane, useDetailDock } from "./detailDock";
 import PipelineEditor from "./PipelineEditor";
+import { PipelineHistory } from "./PipelineHistory";
 import ProjectBoard from "./ProjectBoard";
 import { ProjectItemPanel } from "./ProjectItemPanel";
 import ProjectList from "./ProjectList";
@@ -170,6 +171,9 @@ function ProjectDetail({ id, language, tr }: { id: string; language: string; tr:
               {view === "pipeline" ? <PipelineEditor projectId={id} isKo={isKo} tr={tr} />
                 : <ProjectWork projectId={id} view={view} selectedId={params.get("item")} onOpen={(item) => update("item", item, Boolean(params.get("item")))} onClose={() => update("item", null, true)} language={language} tr={tr} />}
             </CardBoundary>
+            {view === "pipeline" ? (
+              <CardBoundary name={tr("정의 이력", "the definition history")} isKo={isKo}><PipelineHistory projectId={id} isKo={isKo} tr={tr} /></CardBoundary>
+            ) : null}
           </>
         ) : null}
       </div>
