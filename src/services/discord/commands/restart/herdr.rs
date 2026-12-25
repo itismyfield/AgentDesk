@@ -727,7 +727,8 @@ fn past_agy_conversation(id: &str) -> Result<(String, String), HostedResumeError
     let missing = || {
         HostedResumeError::TargetTranscriptMissing(format!("no agy conversation {id} on this host"))
     };
-    let profile = crate::services::session_selector_validity::agy_profile().ok_or_else(missing)?;
+    let profile =
+        adk_engine::services::session_selector_validity::agy_profile().ok_or_else(missing)?;
     let found = session_files::conversations(&profile)
         .map_err(|error| HostedResumeError::Filesystem(error.to_string()))?
         .into_iter()
@@ -742,7 +743,7 @@ fn past_agy_conversation(id: &str) -> Result<(String, String), HostedResumeError
 
 fn renew_agy_transcript(id: &str) -> Result<(), HostedResumeError> {
     use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
-    let Some(path) = crate::services::session_selector_validity::agy_profile()
+    let Some(path) = adk_engine::services::session_selector_validity::agy_profile()
         .and_then(|profile| crate::services::agy_acp::session_files::transcript_path(&profile, id))
     else {
         return Ok(());
