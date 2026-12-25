@@ -33,7 +33,6 @@ fn source_for(run: &Value) -> CodexRolloutSource {
     }
 }
 
-/// Maps a captured `~/.codex/sessions/...` path under a test sessions root.
 fn local_path(root: &Path, captured: &str) -> PathBuf {
     let (_, relative) = captured
         .split_once("/.codex/sessions/")
@@ -55,7 +54,6 @@ fn meta_for<'a>(run: &'a Value, session_id: &str) -> &'a Value {
         .expect("captured session_meta for hook session")
 }
 
-/// Writes every captured rollout header where its hooks said it lives.
 fn materialize(root: &Path, fixture: &Value) -> Vec<(String, PathBuf, CodexRolloutSource)> {
     let mut hooks = Vec::new();
     for run in runs(fixture) {
@@ -259,7 +257,6 @@ fn rollout_index_with_two_candidates_rejects_instead_of_picking_one() {
     );
     assert!(!result.unwrap_err().may_resolve_later());
 
-    // A second file that only claims the id in its header still makes the lookup ambiguous.
     let header_only = tempfile::tempdir().expect("tempdir");
     let named = header_only
         .path()
@@ -481,8 +478,6 @@ fn shadow_ingress_is_readonly_before_equality_and_without_a_source_map() {
     assert_eq!(tree(runtime.path()), before);
     assert!(!watch.has_changed().unwrap());
 
-    // Execute rendered commands through the native UUID query, real ordered worker,
-    // local HTTP receiver and production observer. Queue receipts are not authority.
     let _context_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "AGENTDESK_BINDING_CONTEXT",
         &prepared.path,
@@ -527,7 +522,6 @@ fn shadow_ingress_is_readonly_before_equality_and_without_a_source_map() {
                             Err(e) => panic!("accept ordered HTTP: {e}"),
                         }
                     };
-                    // Accepted sockets can inherit the listener's nonblocking mode on macOS.
                     socket.set_nonblocking(false).unwrap();
                     socket
                         .set_read_timeout(Some(std::time::Duration::from_secs(5)))
@@ -716,7 +710,6 @@ fn shadow_ingress_is_readonly_before_equality_and_without_a_source_map() {
     assert!(route(Some(id.as_str()), CodexSourceMode::Shadow, &headers).contains("ineligible"));
     std::fs::write(&log, "").unwrap();
 
-    // A legacy pane cannot gain first UPS proof merely because the process is in shadow.
     let mut legacy = prepared.context.clone();
     legacy.source_policy = None;
     std::fs::write(&prepared.path, serde_json::to_vec(&legacy).unwrap()).unwrap();
