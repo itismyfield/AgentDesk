@@ -485,7 +485,7 @@ fn cold_herdr_thread_first_reservation_pg() {
             );
             assert!(matches!(
                 thread_host::current_execution_cached(channel),
-                thread_host::Execution::Herdr(_)
+                thread_host::Execution::Hosted(_)
             ));
         } else {
             assert!(result.is_err() && rig.sends().is_empty(), "{case}");

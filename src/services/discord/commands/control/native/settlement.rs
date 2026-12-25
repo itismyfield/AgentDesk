@@ -33,7 +33,8 @@ type RetireHost = for<'a> fn(
 
 pub(in super::super) struct ClearActions {
     pub(super) apply_memory: ApplyMemory,
-    pub(super) herdr_hosted: for<'a> fn(&'a SharedData, ChannelId) -> PortFuture<'a, bool>,
+    pub(super) session_endpoint:
+        for<'a> fn(&'a SharedData, ChannelId) -> PortFuture<'a, Option<String>>,
     pub(super) retire: RetireHost,
 }
 
@@ -51,7 +52,7 @@ pub(in super::super) async fn route_clear(
     let hosted = !existing_only
         && *provider == ProviderKind::Claude
         && crate::services::tui_o::writer::host::process_readiness().is_hosted(channel.get())
-        && (actions.herdr_hosted)(shared, channel).await;
+        && (actions.session_endpoint)(shared, channel).await.is_some();
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return hosted.then(|| Err("native channel owner not active".into()));
     };

@@ -7,8 +7,6 @@ use serde_json::json;
 const ROUTINE_SCRIPT_REGISTRATION_CHECK_ID: &str = "routine_scripts_registered";
 const ROUTINE_SCRIPT_REGISTRATION_CHECK_NAME: &str = "Routine Scripts";
 
-/// Pure builder for the routine-script registration finding so the message
-/// contract ("폴더에 있으나 미등록 N개: …") is unit-testable without a DB.
 fn routine_script_registration_check(
     dirs: &[PathBuf],
     discovered_count: usize,

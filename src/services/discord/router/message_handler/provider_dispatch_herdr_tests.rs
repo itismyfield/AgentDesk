@@ -203,7 +203,7 @@ impl HerdrTurnPorts for Ports<'_> {
         &self,
         owner: &HostedOwner,
         record: &HostedExecution,
-        target: &session_host::HerdrTarget,
+        target: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<(), String> {
         self.boot.confirm_bound(owner, record, target)
     }
@@ -561,6 +561,7 @@ impl Fixture {
                         panic!("no thread row");
                     };
                     let plan = crate::services::turn_host::HerdrTurnPlan {
+                        host: session_host::HostKind::Herdr,
                         endpoint: turn.endpoint.clone(),
                         row: Some(row),
                         bootstrap: false,
@@ -680,6 +681,7 @@ fn pending_on(
 ) -> HostedExecution {
     HostedExecution {
         ownership: Default::default(),
+        launch: None,
         schema: 1,
         state: HostedState::Pending,
         execution_nonce: nonce.into(),
@@ -860,7 +862,8 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
     use crate::services::turn_host::{HerdrTurnPlan, TurnHost};
 
     let pool = PgPool::connect_lazy("postgres://fixture@localhost/unused").unwrap();
-    let host = TurnHost::Herdr(Box::new(HerdrTurnPlan {
+    let host = TurnHost::Hosted(Box::new(HerdrTurnPlan {
+        host: crate::services::session_host::HostKind::Herdr,
         endpoint: HerdrLaunchEndpoint {
             execution_node: NODE.into(),
             config_key: KEY.into(),
@@ -870,7 +873,7 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
         row: None,
         bootstrap: false,
     }));
-    let TurnHost::Herdr(plan) = &host else {
+    let TurnHost::Hosted(plan) = &host else {
         unreachable!()
     };
     let owner = HostedOwner {

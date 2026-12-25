@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 
+use crate::domain::host_observation::HostKind;
+
 mod extra;
 mod key;
 pub use extra::Extra;
@@ -49,7 +51,7 @@ pub struct Ticket {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Execution<'a> {
-    Herdr(&'a str),
+    Hosted(&'a str),
     Tmux { owner: &'a str, nonce: &'a str },
 }
 
@@ -59,12 +61,13 @@ impl<'a> Execution<'a> {
             return None;
         }
         match host {
-            "herdr" => Some(Self::Herdr(nonce)),
             "tmux" => Some(Self::Tmux {
                 owner: owner.filter(|name| !name.trim().is_empty())?,
                 nonce,
             }),
-            _ => None,
+            _ => HostKind::from_persisted(host)
+                .filter(|kind| kind.is_hosted())
+                .map(|_| Self::Hosted(nonce)),
         }
     }
 
@@ -92,6 +95,12 @@ impl<'a> Execution<'a> {
                 row["tmux_session_name"].as_str(),
                 !row["hosted_record_id"].is_null() || !row["host_locator"].is_null(),
             ) == Some(self)
+    }
+}
+
+impl Key {
+    pub fn execution(&self) -> Option<Execution<'_>> {
+        Execution::target(self.host()?, self.owner(), self.execution_nonce()?)
     }
 }
 

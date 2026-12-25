@@ -22,14 +22,23 @@ pub mod herdr {
 }
 pub mod adopted;
 pub use adopted::EXTERNAL_OWNED;
+#[cfg(unix)]
+mod call_failure;
 mod create;
-pub use create::HostCreate;
 #[cfg(any(test, feature = "test-support"))]
 pub use create::create_in_effect;
+pub use create::{HostCreate, create_herdr};
+#[cfg(unix)]
+pub mod event_stream;
+#[cfg(unix)]
+mod herdr_core;
 pub mod herdr_gate;
 pub mod herdr_host;
 pub mod herdr_registry;
 pub mod host_decision;
+pub mod hosted_run;
+#[cfg(unix)]
+pub mod hosted_turn_launch;
 mod idle_cleanup;
 #[cfg(unix)]
 pub mod idle_workspaces;
@@ -42,7 +51,6 @@ pub mod herdr_socket_rig_tests;
 pub mod model;
 pub mod operation_policy;
 mod pane_state;
-mod process_host;
 // Only unix keeps a Herdr execution to read again after a restart.
 #[cfg(unix)]
 mod recover;
@@ -53,17 +61,23 @@ pub use recover::{
 #[cfg(unix)]
 pub use recover::{
     HerdrEndpointId, HerdrExecutionMatch, HerdrExecutionReader, HerdrMismatch, HerdrPaneEvidence,
-    HerdrPaneReading, HerdrUnknown, HostRecover, HostRecovery, NoHerdrEndpoint, SocketHerdrReader,
+    HerdrPaneReading, HerdrUnknown, HostRecovery, NoHerdrEndpoint, SocketHerdrReader, recover,
 };
+pub mod registry;
 mod resolve;
+#[cfg(unix)]
+mod rex;
 mod session_record;
 mod source_fence;
 mod submit;
-pub(crate) use submit::HERDR_UNSENT;
-mod termination;
+#[cfg(unix)]
+pub mod terminal_switch;
+pub(crate) use submit::{HERDR_UNSENT, herdr_written};
+pub(crate) mod termination;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod traits;
+pub mod turn_switch;
 // Test seams: the Herdr internals the session-host tests reach from their upper-crate hosts.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod herdr_for_test {
@@ -117,12 +131,14 @@ pub use herdr::pane_probe::{EvidenceGap, PaneOccupant, START_SLACK};
 #[cfg(unix)]
 pub use herdr::provenance::{StartIdentity, boot_time};
 pub use model::{
-    HostCapabilities, HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence,
-    HostRefusal, HostSessionRef, HostedRuntimeLocator,
+    CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
+    HostLiveness, HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation,
+    HostSessionRef, HostStatusObservation, HostedRuntimeLocator, InterruptOutcome, LiveSetting,
+    Osc7501Record, Osc7501State, Osc7577ResumeRecord, SettingApplied, SettingRequest, SubmitAck,
+    TerminateOutcome,
 };
 pub use pane_state::{HostKindMarker, SessionPresence, read_host_kind_marker};
-pub(crate) use process_host::ProcessHost;
-pub use resolve::{HostWitness, SessionTargetEvidence, host_for};
+pub use resolve::{HostWitness, SessionTargetEvidence};
 pub use session_record::session_record_witness;
 pub(crate) use source_fence::session_temp_prefix;
 pub use source_fence::{
@@ -134,5 +150,5 @@ pub use source_fence::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use source_fence::{SOURCE_AUTHORITY_CONTENDED, source_authority_contention_key_for_tests};
-pub use submit::{AuthorizedHostTarget, InputSource, SubmitOutcome, SubmitPayload};
-pub use traits::InteractiveSessionHost;
+pub use submit::{AuthorizedHostTarget, InputSource, SubmitPayload};
+pub use traits::{HostOscEventStream, InteractiveSessionHost};

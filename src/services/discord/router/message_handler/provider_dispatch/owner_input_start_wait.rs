@@ -251,7 +251,7 @@ pub(super) mod tests {
         }
 
         pub(crate) async fn execution_ended(&self) -> bool {
-            crate::services::herdr_launch::retire::prove(&self.bound_row().await)
+            session_host::registry::prove(&self.bound_row().await)
                 .await
                 .expect("exact earlier Herdr endpoint")
                 .ended

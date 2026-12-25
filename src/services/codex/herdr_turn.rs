@@ -9,9 +9,9 @@ use replacement::TurnSettings;
 pub mod restart_intent;
 #[cfg(any(test, feature = "test-support"))]
 pub use first_input::{pending_lookup_probe, submit_for_test, submit_owned_for_test};
-use restart_intent::Previous;
+use restart_intent::{Previous, StartIntent};
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -28,23 +28,26 @@ use super::tui_session_launch::{
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedOwner, HostedRecord, HostedState, resume_plan,
 };
+use crate::domain::host_observation::EffortResume;
 use crate::services::agent_protocol::{RuntimeHandoff, RuntimeHandoffKind, StreamMessage};
 use crate::services::claude::herdr_turn::{
-    HoldNotice, HoldRelease, composer, gate, launched, load, not_held, release_hold,
+    Confirmed, HoldNotice, HoldRelease, Seat, composer, gate, launched, load, not_held,
+    release_hold,
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::owner_input::Lineage;
 use crate::services::codex_tui::busy_inject::Veto;
 use crate::services::codex_tui::host_input::{InputRun, LEGACY_INPUT, PlanRun, run_herdr};
 use crate::services::codex_tui::input::{
-    PROMPT_READY_CANCELLED_ERROR, plan_prompt_submit, with_composer_mutation_lock,
+    PROMPT_READY_CANCELLED_ERROR, TuiInputAction, plan_prompt_submit, with_composer_mutation_lock,
 };
-use crate::services::codex_tui::signal;
+use crate::services::codex_tui::signal::{self, CodexPane};
 use crate::services::codex_tui::warm_followup::evidence;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::{
-    HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint, HerdrLaunchHost, OwnerPort, check_child,
-    clear_epoch, unplaced::Resolution,
+    ChildLaunchPlan, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint, HerdrLaunchHost,
+    Launcher, OwnerPort, Prepare, ResumePreparation, check_child, clear_epoch,
+    launch_from_predecessor, unplaced::Resolution,
 };
 use crate::services::provider::cancel_token_claude_interrupt::{
     HerdrTurnStart, herdr_stop_settlement_available,
@@ -92,14 +95,14 @@ pub trait CodexHerdrPorts {
         owner: &HostedOwner,
         record: &HostedExecution,
         source: &SourceId,
-        target: &HerdrTarget,
+        confirmed: Confirmed<'_>,
     ) -> Result<bool, String>;
     /// `Ok` only while the reconcile reads the Bound execution as a match.
     fn confirm_bound(
         &self,
         owner: &HostedOwner,
         record: &HostedExecution,
-        target: &HerdrTarget,
+        confirmed: Confirmed<'_>,
     ) -> Result<(), String>;
     /// The channel's transition lease for resolving `owner`'s unplaced Pending.
     fn unplaced_lease(&self, _owner: &HostedOwner) -> Result<UnplacedLease, String> {
@@ -116,8 +119,60 @@ pub trait CodexHerdrPorts {
     fn cancel_settings_resume(&self, _: String) -> Result<(), String> {
         Err("no Codex restart owner".into())
     }
-    fn effort_resume(&self) -> Result<Option<restart_intent::EffortResume>, String> {
+    fn effort_resume(&self) -> Result<Option<EffortResume>, String> {
         Ok(None)
+    }
+}
+
+pub(crate) trait CodexSeat: Seat + CodexPane {
+    fn await_start(&self, _cancel: Option<&CancelToken>, _working_dir: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn hold(
+        &self,
+        _at: (&str, &str),
+        _prompt: &str,
+        _source: Option<(&Path, u64)>,
+    ) -> Result<Option<input_hold::Own>, String> {
+        Ok(None)
+    }
+    fn switches(&self) -> bool {
+        false
+    }
+    fn switch(&self, _command: &str) -> bool {
+        false
+    }
+    fn type_in(
+        &self,
+        at: (&str, u64, &str),
+        plan: &[TuiInputAction],
+        first: bool,
+        cancel: Option<&CancelToken>,
+    ) -> PlanRun;
+}
+
+impl CodexSeat for HerdrTarget {
+    fn await_start(&self, cancel: Option<&CancelToken>, working_dir: &str) -> Result<(), String> {
+        await_start(self, cancel, START_WAIT, working_dir)
+    }
+
+    fn hold(
+        &self,
+        (logical, nonce): (&str, &str),
+        prompt: &str,
+        source: Option<(&Path, u64)>,
+    ) -> Result<Option<input_hold::Own>, String> {
+        input_hold::record(logical, nonce, prompt, source).map(Some)
+    }
+
+    fn type_in(
+        &self,
+        _: (&str, u64, &str),
+        plan: &[TuiInputAction],
+        _: bool,
+        cancel: Option<&CancelToken>,
+    ) -> PlanRun {
+        run_herdr(self, plan, cancel)
     }
 }
 
@@ -134,6 +189,10 @@ fn refused(why: PromptRefused) -> String {
     format!("herdr turn: codex prompt refused: {why:?}")
 }
 
+fn runtime() -> Result<Handle, String> {
+    Handle::try_current().map_err(|error| format!("herdr turn: {error}"))
+}
+
 pub fn execute(
     turn: CodexHerdrTurn<'_>,
     ports: &dyn CodexHerdrPorts,
@@ -144,9 +203,38 @@ pub fn execute(
 
 pub fn execute_planned(
     turn: CodexHerdrTurn<'_>,
-    child: Option<crate::services::herdr_launch::ChildLaunchPlan>,
+    child: Option<ChildLaunchPlan>,
     ports: &dyn CodexHerdrPorts,
     sender: Sender<StreamMessage>,
+) -> Result<(), String> {
+    let pool = turn.pool;
+    let launcher = || {
+        let runtime = runtime()?;
+        let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
+        let start = move |launch: HerdrLaunch, prepare: Prepare<'_>, resume| {
+            let started = launch_from_predecessor(pool, launch, prepare, host.clone(), resume);
+            runtime.block_on(started)
+        };
+        Ok(Box::new(start) as _)
+    };
+    let pending = |turn: &CodexHerdrTurn<'_>, record: &HostedExecution, kept: Kept<'_>| {
+        kept()?;
+        pending_launch(turn, ports, record)
+    };
+    execute_on::<HerdrTarget>(turn, child, ports, sender, &launcher, &pending)
+}
+
+pub(crate) type Kept<'a> = &'a dyn Fn() -> Result<(), String>;
+pub(crate) type LookPending<'a> =
+    &'a dyn Fn(&CodexHerdrTurn<'_>, &HostedExecution, Kept<'_>) -> Result<bool, String>;
+
+pub(crate) fn execute_on<T: CodexSeat>(
+    turn: CodexHerdrTurn<'_>,
+    child: Option<ChildLaunchPlan>,
+    ports: &dyn CodexHerdrPorts,
+    sender: Sender<StreamMessage>,
+    launcher: Launcher<'_>,
+    pending: LookPending<'_>,
 ) -> Result<(), String> {
     check_child(
         child.as_ref(),
@@ -155,7 +243,7 @@ pub fn execute_planned(
         turn.row,
         "child predecessor changed",
     )?;
-    let runtime = Handle::try_current().map_err(|error| format!("herdr turn: {error}"))?;
+    let runtime = runtime()?;
     let _launching = clear_epoch::Launching::enter(&turn.owner)?;
     #[cfg(unix)]
     let attempt = crate::services::codex_tui::execution_end::attempt::begin(
@@ -185,35 +273,45 @@ pub fn execute_planned(
             let settings = TurnSettings::new(&turn);
             let (nonce, lineage) = match turn.row {
                 Some(HostedRecord::Known(record)) if record.state == HostedState::Bound => {
-                    let target = gate(record)?;
-                    ports.confirm_bound(&turn.owner, record, &target)?;
+                    let target: T = Seat::of(record)?;
+                    ports.confirm_bound(&turn.owner, record, &|| target.confirmed())?;
                     let plan = plan_prompt_submit(turn.prompt)?;
-                    let Some(previous) = settings.replacement(record)? else {
+                    let previous = match settings.replacement(record)? {
+                        Some(old) if settings.switched(&turn, ports, &target, &old)? => None,
+                        previous => previous,
+                    };
+                    let Some(previous) = previous else {
                         drop(settings);
                         attempt.finish_spawn();
-                        return followup(&turn, &target, record, plan, sender);
+                        return followup(&turn, Arc::new(target), record, plan, sender);
                     };
-                    let nonce =
-                        fresh_launch(&turn, &runtime, ports, settings, Some(previous), None)?;
+                    let started = (settings, Some(previous), None);
+                    let nonce = fresh_launch::<T>(&turn, &runtime, ports, started, launcher)?;
                     let previous_nonce = record.execution_nonce.clone();
                     (nonce, Lineage::Replaced { previous_nonce })
                 }
                 Some(HostedRecord::Known(record)) if record.state == HostedState::Pending => {
-                    settings.kept(&record.execution_nonce)?;
-                    let nonce = pending_launch(&turn, &runtime, ports, record, settings)?;
-                    (nonce, Lineage::Pending)
+                    let kept = || settings.kept(&record.execution_nonce);
+                    if pending(&turn, record, &kept)? {
+                        (record.execution_nonce.clone(), Lineage::Pending)
+                    } else {
+                        let started = (settings, None, None);
+                        let nonce = fresh_launch::<T>(&turn, &runtime, ports, started, launcher)?;
+                        (nonce, Lineage::Created)
+                    }
                 }
                 Some(HostedRecord::Unknown(_)) => {
                     return Err("herdr turn: unreadable hosted record".into());
                 }
-                _ => (
-                    fresh_launch(&turn, &runtime, ports, settings, None, child)?,
-                    Lineage::Created,
-                ),
+                _ => {
+                    let started = (settings, None, child);
+                    let nonce = fresh_launch::<T>(&turn, &runtime, ports, started, launcher)?;
+                    (nonce, Lineage::Created)
+                }
             };
             #[cfg(unix)]
             attempt.finish_spawn();
-            first_prompt(&turn, &runtime, ports, &nonce, lineage, sender)
+            first_prompt::<T>(&turn, &runtime, ports, &nonce, lineage, sender)
         },
     )
 }
@@ -232,46 +330,49 @@ pub fn launch_options(turn: &CodexHerdrTurn<'_>) -> CodexLaunchOptions {
         )
 }
 
+fn provider_home(logical: &str) -> Option<PathBuf> {
+    let profile = crate::services::discord::org_schema::overlay_from_tmux_session(
+        ProviderKind::Codex,
+        logical,
+    );
+    codex_herdr_home(&profile.ok()?)
+}
+
 fn launch_of(
     turn: &CodexHerdrTurn<'_>,
-    home: Option<&Path>,
-    ports: &dyn CodexHerdrPorts,
-) -> Result<(HerdrLaunch, Option<Previous>), String> {
-    use restart_intent::StartIntent;
-    let provider_root = home.map(|home| home.join("sessions"));
-    let start = match provider_root.as_deref() {
-        Some(root) => restart_intent::resume_of(turn, || ports.effort_resume(), root)?,
-        None => StartIntent::Fresh,
-    };
+    provider_root: Option<PathBuf>,
+    start: StartIntent,
+) -> (HerdrLaunch, Option<Previous>) {
     let (resume, previous) = match start {
         StartIntent::Fresh => (None, None),
         StartIntent::Resume(id, start) => (Some((id, start)), None),
         StartIntent::Fallback(previous) => (None, Some(previous)),
     };
     let (native, resume_start) = resume.unzip();
-    Ok((
-        HerdrLaunch {
-            child: None,
-            endpoint: Some(turn.endpoint.clone()),
-            owner: turn.owner.clone(),
-            channel_id: Some(turn.channel_id),
-            expected_native_session_id: native,
-            resume: resume_start.is_some(),
-            provider_root,
-            resume_start,
-        },
-        previous,
-    ))
+    let launch = HerdrLaunch {
+        child: None,
+        endpoint: Some(turn.endpoint.clone()),
+        owner: turn.owner.clone(),
+        channel_id: Some(turn.channel_id),
+        expected_native_session_id: native,
+        resume: resume_start.is_some(),
+        provider_root,
+        resume_start,
+    };
+    (launch, previous)
 }
 
 /// A new execution; hooks and daemon isolation are judged before its Pending row is written.
-fn fresh_launch(
+fn fresh_launch<T: CodexSeat>(
     turn: &CodexHerdrTurn<'_>,
     runtime: &Handle,
     ports: &dyn CodexHerdrPorts,
-    settings: TurnSettings<'_>,
-    previous: Option<replacement::Replacement<'_>>,
-    child: Option<crate::services::herdr_launch::ChildLaunchPlan>,
+    (settings, previous, child): (
+        TurnSettings<'_>,
+        Option<replacement::Replacement<'_>>,
+        Option<ChildLaunchPlan>,
+    ),
+    launcher: Launcher<'_>,
 ) -> Result<String, String> {
     let needs_child = herdr_parent(turn.channel_id)?.is_some() && child.is_none();
     if needs_child
@@ -282,7 +383,7 @@ fn fresh_launch(
     }
     let launchable = codex_herdr_launch_admissible()
         .map_err(|refused| format!("codex herdr launch refused: {refused:?}"))?;
-    let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
+    let open = launcher()?;
     let logical = &turn.owner.logical_key;
     let overlay = crate::services::discord::org_schema::overlay_from_tmux_session(
         ProviderKind::Codex,
@@ -291,13 +392,9 @@ fn fresh_launch(
     let home = codex_herdr_home(&overlay).ok_or("codex herdr launch: no Codex home")?;
     let replacing = previous.is_some();
     let _lease = previous
-        .map(|previous| replacement::retire(turn, runtime, ports, previous, &home))
+        .map(|previous| replacement::retire::<T>(turn, runtime, ports, previous, &home))
         .transpose()?;
-    let mut plan = crate::services::turn_host::HerdrTurnPlan {
-        endpoint: turn.endpoint.clone(),
-        row: None,
-        bootstrap: turn.bootstrap,
-    };
+    let mut retired = None;
     if let Some(HostedRecord::Known(old)) = turn.row {
         let HostedLookup::Found(row) = runtime.block_on(load(turn.pool, &turn.owner)) else {
             return Err("Codex retirement unavailable".into());
@@ -308,19 +405,20 @@ fn fresh_launch(
         {
             return Err("Codex retirement changed".into());
         }
-        plan.row = Some(row);
+        retired = Some(row);
     }
     let child = if needs_child {
-        let key = plan.row.as_ref().and_then(|row| row.session_key());
+        let row = retired.as_ref();
+        let thread = (turn.channel_id, row.and_then(|row| row.session_key()));
         Some(
-            plan.codex_child(turn.channel_id, key, &turn.owner)?
+            (turn.endpoint.codex_child(&turn.owner, thread, row)?)
                 .ok_or("child launch requires parent authority")?,
         )
     } else {
         child
     };
     let turn = &CodexHerdrTurn {
-        row: plan.row.as_ref().map(|row| &row.record).or(turn.row),
+        row: retired.as_ref().map(|row| &row.record).or(turn.row),
         ..turn.clone()
     };
     let prepare = |prepared: &PreparedIncarnation, observed: Option<&HostedRecord>, previous| {
@@ -341,7 +439,7 @@ fn fresh_launch(
     };
     #[cfg(unix)]
     if !replacing
-        && let Some(observed) = &plan.row
+        && let Some(observed) = &retired
         && let Some(operator) = runtime
             .block_on(resume_plan::load_operator_target_pg(turn.pool, observed))
             .map_err(|error| error.to_string())?
@@ -349,7 +447,6 @@ fn fresh_launch(
         if child.is_some() {
             return Err("operator resume cannot create a fresh child".into());
         }
-        use crate::services::herdr_launch::{ResumePreparation, launch_with_preparation};
         let root = home.join("sessions");
         let start =
             restart_intent::operator_resume(turn, &overlay.profile_id, &root, &operator.target)?;
@@ -384,29 +481,30 @@ fn fresh_launch(
             provider_root: Some(root),
             resume_start: Some(start),
         };
-        return launched(runtime.block_on(launch_with_preparation(
-            turn.pool,
-            launch,
-            |prepared| prepare(prepared, None, None),
-            host,
-            Some(preparation),
-        )));
+        let prepare = Box::new(|prepared: &PreparedIncarnation, _: &HostedRecord| {
+            prepare(prepared, None, None)
+        });
+        return launched(open(launch, prepare, Some(preparation)));
     }
-    let (mut launch, fallback) = launch_of(turn, Some(&home), ports)?;
+    let root = home.join("sessions");
+    let cleared_since = |at| {
+        let cleared = resume_plan::cleared_since_pg(turn.pool, &turn.owner, at);
+        runtime.block_on(cleared).map_err(|error| error.to_string())
+    };
+    let moved = <T as Seat>::moved(turn.channel_id);
+    let start =
+        restart_intent::resume_of(turn, moved, || ports.effort_resume(), &cleared_since, &root)?;
+    let (mut launch, fallback) = launch_of(turn, Some(root), start);
     launch.child = child;
-    launched(
-        runtime.block_on(crate::services::herdr_launch::launch_from_predecessor(
-            turn.pool,
-            launch,
-            |incarnation, observed| {
-                if incarnation.context.resume_start.is_some() && turn.row != Some(observed) {
-                    return Err("Codex restart predecessor changed".into());
-                }
-                prepare(incarnation, Some(observed), fallback)
-            },
-            host,
-        )),
-    )
+    let prepare = Box::new(
+        |incarnation: &PreparedIncarnation, observed: &HostedRecord| {
+            if incarnation.context.resume_start.is_some() && turn.row != Some(observed) {
+                return Err("Codex restart predecessor changed".into());
+            }
+            prepare(incarnation, Some(observed), fallback)
+        },
+    );
+    launched(open(launch, prepare, None))
 }
 
 /// The pane command of `prepared`: a resume names the exact thread its incarnation expects, a
@@ -456,23 +554,20 @@ fn pane_command(
     Ok(command)
 }
 
-/// A Pending execution whose first prompt never reached its composer: no hook of it is logged and
-/// no hold is left. A pane without evidence is only probed again, never created.
 fn pending_launch(
     turn: &CodexHerdrTurn<'_>,
-    runtime: &Handle,
     ports: &dyn CodexHerdrPorts,
     record: &HostedExecution,
-    settings: TurnSettings<'_>,
-) -> Result<String, String> {
+) -> Result<bool, String> {
+    let runtime = &runtime()?;
     let nonce = &record.execution_nonce;
-    if hook_logged(turn, nonce)? {
+    if hook_logged(turn.channel_id, &turn.owner.logical_key, nonce)? {
         return Err(format!(
             "herdr turn: pending codex execution {nonce} already took its first prompt"
         ));
     }
     if record.location.is_none() && record.expected.is_none() {
-        return match crate::services::claude::herdr_turn::resolve_unplaced_for_turn(
+        let resolved = crate::services::claude::herdr_turn::resolve_unplaced_for_turn(
             runtime,
             turn.pool,
             &turn.owner,
@@ -483,30 +578,37 @@ fn pending_launch(
                 ports.owner_port(),
             ),
             ports.unplaced_lease(&turn.owner),
-        )? {
-            Resolution::Retired => fresh_launch(turn, runtime, ports, settings, None, None),
-            _ => Ok(nonce.clone()),
-        };
+        )?;
+        return Ok(resolved != Resolution::Retired);
     }
     if record.expected.is_none() {
         let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
-        let (launch, _) = launch_of(turn, None, ports)?;
+        let (launch, _) = launch_of(turn, None, StartIntent::Fresh);
         crate::services::claude::herdr_turn::reprobe_pending_pane(
             runtime, turn.pool, launch, host,
         )?;
     }
-    Ok(nonce.clone())
+    Ok(true)
 }
 
 /// Whether any hook of execution `nonce` reached the pane's log; Codex sends its first hook only
 /// with the first prompt. An unreadable log counts as one.
-fn hook_logged(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Result<bool, String> {
-    let events = binding_events_since(turn.channel_id, 0)
+pub(crate) fn hook_logged(channel: u64, logical: &str, nonce: &str) -> Result<bool, String> {
+    let events = binding_events_since(channel, 0)
         .map_err(|error| format!("herdr turn: binding log unreadable: {error}"))?;
-    let logical = turn.owner.logical_key.as_str();
     Ok(events.iter().any(|event| {
         event.tmux_session == logical && event.execution_nonce.as_deref() == Some(nonce)
     }))
+}
+
+pub(crate) fn prompt_logged(channel: u64, logical: &str, nonce: &str) -> Result<bool, String> {
+    if execution_source(channel, logical, nonce).is_some() {
+        return Ok(true);
+    }
+    match hook_logged(channel, logical, nonce)? {
+        false => Ok(false),
+        true => Err("codex execution logged no started source".into()),
+    }
 }
 
 /// The source execution `nonce`'s own startup/resume hook recorded, while it is the pane's
@@ -598,7 +700,14 @@ pub fn launch_of_for_test(
     ports: &dyn CodexHerdrPorts,
     _owner_port: OwnerPort,
 ) -> Result<HerdrLaunch, String> {
-    launch_of(turn, provider_root, ports).map(|(launch, _)| launch)
+    let root = provider_root.map(|home| home.join("sessions"));
+    let start = match root.as_deref() {
+        Some(root) => {
+            restart_intent::resume_of(turn, None, || ports.effort_resume(), &|_| Ok(false), root)?
+        }
+        None => StartIntent::Fresh,
+    };
+    Ok(launch_of(turn, root, start).0)
 }
 
 /// The pane command of `prepared`, for tests outside this module.
@@ -612,8 +721,10 @@ pub fn pane_command_for_test(
         &Path,
     ),
 ) -> Result<HerdrLaunchCommand, String> {
-    let previous = match restart_intent::resume_of(turn, || Ok(None), &launch.2.join("sessions"))? {
-        restart_intent::StartIntent::Fallback(previous) => Some(previous),
+    let root = launch.2.join("sessions");
+    let previous = match restart_intent::resume_of(turn, None, || Ok(None), &|_| Ok(false), &root)?
+    {
+        StartIntent::Fallback(previous) => Some(previous),
         _ => None,
     };
     pane_command(
@@ -697,10 +808,10 @@ pub fn owned_first_prompt_for_tests(
     lineage: Lineage,
 ) -> Result<(), String> {
     let hook = crate::services::claude_tui::owner_input::launch_hook().ok_or("no owner hook")?;
-    first_input::submit_owned(turn, hook, lineage, record).map(drop)
+    first_input::submit_owned::<HerdrTarget>(turn, hook, lineage, record).map(drop)
 }
 
-fn first_prompt(
+fn first_prompt<T: CodexSeat>(
     turn: &CodexHerdrTurn<'_>,
     runtime: &Handle,
     ports: &dyn CodexHerdrPorts,
@@ -713,9 +824,9 @@ fn first_prompt(
         lineage,
         |hook, lineage| {
             let record = current_record(turn, runtime, nonce)?;
-            first_input::submit_owned(turn, hook, lineage, &record).map(Some)
+            first_input::submit_owned::<T>(turn, hook, lineage, &record).map(Some)
         },
-        |_| first_input::submit(turn, runtime, nonce),
+        |_| first_input::submit::<T>(turn, runtime, nonce),
     )?;
     let Some(submitted) = submitted else {
         return Ok(());
@@ -744,11 +855,11 @@ fn clear_end_effect() -> Option<clear_epoch::EffectPermit> {
         .ok()
 }
 
-fn followup(
+fn followup<T: CodexSeat>(
     turn: &CodexHerdrTurn<'_>,
-    target: &HerdrTarget,
+    target: Arc<T>,
     record: &HostedExecution,
-    plan: Vec<crate::services::codex_tui::input::TuiInputAction>,
+    plan: Vec<TuiInputAction>,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
     let logical = turn.owner.logical_key.as_str();
@@ -778,7 +889,7 @@ fn followup(
                 .as_ref()
                 .map(|l| (l.socket_addr.clone(), l.pane_id.clone()));
             let (socket, pane) = socket.ok_or("herdr turn: the execution has no pane")?;
-            let attempt = serde_json::json!({"host":"herdr","owner":logical,"root":socket,
+            let attempt = serde_json::json!({"host":target.host(),"owner":logical,"root":socket,
                 "execution_nonce":nonce});
             let source = serde_json::json!({"kind":"existing","session_id":session_id,
                 "transcript":path.display().to_string(),"file":[meta.dev(), meta.ino()],
@@ -789,7 +900,7 @@ fn followup(
                 path.clone(),
                 target.clone(),
             );
-            let cancel = turn.cancel.clone();
+            let (cancel, channel) = (turn.cancel.clone(), turn.channel_id);
             Some(crate::services::claude_tui::owner_input::run_herdr_hook(
                 hook,
                 Lineage::Existing,
@@ -808,11 +919,10 @@ fn followup(
                             .map_err(|_| owned_hold("source_unavailable"))?
                             .len();
                         followup_write(
-                            &logical,
-                            &nonce,
+                            (&logical, channel, &nonce),
                             cancel.as_deref(),
                             (&path, at),
-                            &target,
+                            target.as_ref(),
                             (&frame, &plan),
                         )
                     })?;
@@ -829,11 +939,10 @@ fn followup(
                 .map_err(|_| refused(PromptRefused::NoSource))?
                 .len();
             followup_write(
-                logical,
-                nonce,
+                (logical, turn.channel_id, nonce),
                 turn.cancel.as_deref(),
                 (&path, at),
-                target,
+                target.as_ref(),
                 (turn.prompt, &plan),
             )
             .map_err(SubmissionError::into_legacy)
@@ -842,7 +951,15 @@ fn followup(
     let Some((offset, held)) = written else {
         return Ok(());
     };
-    read_reply(turn, target, &path, offset, session_id, Some(held), sender)
+    read_reply(
+        turn,
+        target.as_ref(),
+        &path,
+        offset,
+        session_id,
+        held,
+        sender,
+    )
 }
 
 type CheckedEpoch = (
@@ -860,14 +977,13 @@ fn checked_epoch() -> Result<CheckedEpoch, SubmissionError> {
     Ok((epoch_scope, checked))
 }
 fn followup_write(
-    logical: &str,
-    nonce: &str,
+    at: (&str, u64, &str),
     cancel: Option<&CancelToken>,
     (path, before): (&Path, u64),
-    target: &HerdrTarget,
-    (prompt, plan): (&str, &[crate::services::codex_tui::input::TuiInputAction]),
-) -> Result<Option<(u64, input_hold::Own)>, SubmissionError> {
-    signal::admit(target, path).map_err(|veto| {
+    target: &impl CodexSeat,
+    (prompt, plan): (&str, &[TuiInputAction]),
+) -> Result<Option<(u64, Option<input_hold::Own>)>, SubmissionError> {
+    target.admit(path).map_err(|veto| {
         owned_hold(match veto {
             Veto::Modal => "Modal",
             _ => "pane_unavailable",
@@ -875,19 +991,20 @@ fn followup_write(
     })?;
     let epoch = checked_epoch()?;
     let start = Some((path, before));
-    let held = input_hold::record(logical, nonce, prompt, start)?;
-    let written = write_guarded((logical, nonce), cancel, epoch, target, plan, start)?;
-    Ok(written.then(|| (before, held.submitted())))
+    let held = target.hold((at.0, at.2), prompt, start)?;
+    let written = write_guarded(at, cancel, epoch, target, plan, start)?;
+    Ok(written.then(|| (before, held.map(input_hold::Own::submitted))))
 }
 
 fn write_guarded(
-    (logical, nonce): (&str, &str),
+    at: (&str, u64, &str),
     cancel: Option<&CancelToken>,
     (epoch_scope, checked): CheckedEpoch,
-    target: &HerdrTarget,
-    plan: &[crate::services::codex_tui::input::TuiInputAction],
+    target: &impl CodexSeat,
+    plan: &[TuiInputAction],
     start: Option<(&Path, u64)>,
 ) -> Result<bool, SubmissionError> {
+    let (logical, _, nonce) = at;
     #[cfg(any(test, feature = "test-support"))]
     crate::services::provider::herdr_before_start::test_input_boundary(cancel);
     let mut denied = false;
@@ -918,7 +1035,7 @@ fn write_guarded(
                     };
                 }
             };
-            let result = run_herdr(target, plan, cancel);
+            let result = target.type_in(at, plan, start.is_none(), cancel);
             drop(permit);
             result
         },
@@ -955,7 +1072,7 @@ fn write_guarded(
 /// The rollout from `offset` until its turn ends, then the watcher handoff.
 fn read_reply(
     turn: &CodexHerdrTurn<'_>,
-    target: &HerdrTarget,
+    target: &impl Seat,
     path: &Path,
     offset: u64,
     session_id: String,
@@ -973,7 +1090,6 @@ fn read_reply(
     // tail asks whether the provider lives only of a final record that lacks its newline.
     let settled =
         crate::services::provider::herdr_provider_terminal_only(turn.cancel.as_deref()).is_some();
-    let gone = || target.provider_absent() == Ok(true) && !target.execution_alive();
     let read = crate::services::codex_tui::rollout_tail::tail_rollout_file_from_offset(
         path,
         offset,
@@ -982,9 +1098,9 @@ fn read_reply(
         turn.cancel.clone(),
         || {
             if settled {
-                !gone()
+                !target.gone()
             } else {
-                target.execution_alive()
+                target.alive()
             }
         },
         held.map(input_hold::Own::until_recorded),

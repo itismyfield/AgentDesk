@@ -229,6 +229,10 @@ impl SocketHerdrLaunchHost {
         }
     }
 
+    pub fn serves(&self, launch: &HerdrLaunchEndpoint) -> bool {
+        self.endpoint(launch).is_some()
+    }
+
     fn endpoint(
         &self,
         launch: &HerdrLaunchEndpoint,

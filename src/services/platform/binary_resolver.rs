@@ -1,8 +1,3 @@
-//! Platform-aware binary resolution.
-//!
-//! Provides a single resolution contract for provider CLIs across macOS,
-//! Linux, and Windows.
-
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
@@ -35,12 +30,6 @@ thread_local! {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BinaryResolution {
     pub requested_binary: String,
-    // #4627: the public generic resolver `resolve_provider_binary` scrubs these
-    // path fields to `None` for the normalized `claude` provider, so a raw Claude
-    // executable path is unreachable through the generic seam. The sole sanctioned
-    // raw-path seam is `resolve_claude_binary_sealed` (consumed only by
-    // `ClaudeBinary::resolve`); diagnostics below (source/attempts/failure_kind)
-    // are preserved by the scrub.
     pub resolved_path: Option<String>,
     pub canonical_path: Option<String>,
     pub source: Option<String>,
@@ -154,26 +143,10 @@ pub(crate) fn resolve_binaries_with_shared_path<'a>(
     })
 }
 
-/// Public generic provider-binary resolver.
-///
-/// #4627: for the normalized `claude` provider this scrubs the raw path fields
-/// (`resolved_path` / `canonical_path` / `exec_path`) to `None` by construction,
-/// and additionally redacts the raw path components embedded in the `attempts`
-/// diagnostics (several attempt lines carry `Path::display()` output, so leaving
-/// them intact would let a caller reconstruct the raw Claude path from
-/// `attempts`). The diagnostic *structure* (`source` / `failure_kind` and each
-/// attempt's non-path fields) is preserved. A caller therefore cannot obtain a
-/// raw Claude executable path through this generic seam. The only sanctioned way
-/// to reach the raw Claude path is [`resolve_claude_binary_sealed`], consumed
-/// solely by `ClaudeBinary::resolve`. Non-Claude providers are returned
-/// unchanged.
 pub fn resolve_provider_binary(provider: &str) -> BinaryResolution {
     scrub_sealed_provider_paths(resolve_provider_binary_unsealed(provider))
 }
 
-/// Internal unsealed resolver: returns the full [`BinaryResolution`] including the
-/// raw Claude path. Deliberately not `pub` — the only callers are the scrubbing
-/// public wrapper above and the sanctioned [`resolve_claude_binary_sealed`] seam.
 fn resolve_provider_binary_unsealed(provider: &str) -> BinaryResolution {
     let mut candidates = resolution::resolve_provider_binary_set(provider);
     if candidates.len() == 1 {
@@ -182,23 +155,12 @@ fn resolve_provider_binary_unsealed(provider: &str) -> BinaryResolution {
     cached_probe_provider_binary_candidates(provider, candidates).resolution
 }
 
-/// Sole raw-path seam for the Claude binary; other consumers use the scrubbing [`resolve_provider_binary`].
-/// Only `claude_command` can build the [`ClaudeSeal`] argument, so `ClaudeBinary::resolve` is the only caller.
 pub(crate) fn resolve_claude_binary_sealed(_: ClaudeSeal) -> BinaryResolution {
     resolve_provider_binary_unsealed("claude")
 }
 
-/// Marker substituted for any raw filesystem-path component when a Claude
-/// resolution's diagnostics are redacted by [`scrub_sealed_provider_paths`].
 const SEALED_PATH_MARKER: &str = "<sealed-path>";
 
-/// Scrub the raw path fields of a Claude resolution while preserving diagnostics.
-///
-/// This is the by-construction seal for the generic public resolver: any
-/// resolution whose normalized provider is `claude` has its `resolved_path`,
-/// `canonical_path`, and `exec_path` set to `None`, and every raw-path component
-/// embedded in its `attempts` lines redacted (see [`redact_paths_from_attempt`]).
-/// Non-Claude resolutions pass through untouched.
 fn scrub_sealed_provider_paths(mut resolution: BinaryResolution) -> BinaryResolution {
     if normalize_name(&resolution.requested_binary) == "claude" {
         resolution.resolved_path = None;
@@ -211,18 +173,6 @@ fn scrub_sealed_provider_paths(mut resolution: BinaryResolution) -> BinaryResolu
     resolution
 }
 
-/// Redact filesystem-path components from a single diagnostic attempt line while
-/// keeping its structural fields (source label, `priority=N`, counts,
-/// `version=…`, failure kind).
-///
-/// The resolver assembles every attempt as `:`-delimited fields and never embeds
-/// a `:` inside an emitted path, so any field carrying a path separator (`/` or
-/// `\`) is a path token and is replaced wholesale with [`SEALED_PATH_MARKER`].
-/// This is deliberately over-inclusive (a `version=…` field that happens to
-/// contain a separator is redacted too) because the seal's invariant — no raw
-/// path survives in the generic seam's output — must hold regardless of which
-/// attempt pattern produced the line (`env_override`, `selected_candidate`,
-/// `selected_candidate_version` lines).
 fn redact_paths_from_attempt(attempt: &str) -> String {
     attempt
         .split(':')
@@ -1004,40 +954,11 @@ mod tests {
         std::fs::set_permissions(path, permissions).unwrap();
     }
 
-    /// Lock serializing the `#[cfg(unix)]` tests that mutate
-    /// `AGENTDESK_CLAUDE_PATH` / `PATH`. The Rust harness runs tests in parallel
-    /// threads within one binary, so two env-mutating seal tests would otherwise
-    /// race on the same variables.
-    ///
-    /// #5400: this MUST be the crate-wide
-    /// [`crate::config::shared_test_env_lock`] and not a module-private mutex.
-    /// `resolve_provider_binary_redacts_claude_paths_in_attempts` prepends a temp
-    /// dir holding a `claude` stub to the process-global `PATH`, and
-    /// `PATH` is process-global state that reaches far past this module: on
-    /// non-Windows [`git_binary`] resolves to the bare name `git`, so every
-    /// `Command::new(git_binary())` in the crate performs its lookup against
-    /// whatever `PATH` holds AT SPAWN TIME. A module-private mutex excludes the
-    /// other tests in this module and nothing else, so any test running
-    /// concurrently on another harness thread saw its git subprocesses fail to
-    /// spawn with `ENOENT` for the duration of the override. That surfaced as
-    /// `worktree_orphan_sweep`'s
-    /// `terminal_managed_worktree_is_swept_via_recursion` intermittently
-    /// failing in full-suite runs: `cleanup_managed_worktree` maps a git spawn
-    /// error onto its fail-closed KEEP arms (`skipped_dirty` when
-    /// `git status --porcelain` cannot run, `skipped_unmerged` when
-    /// `git rev-parse`/`merge-base` cannot), so the worktree was reported as
-    /// "not removed" with no trace of the real cause.
-    ///
-    /// Poison is recovered by the canonical acquisition path (a mutation-demo
-    /// panic while holding the lock must not cascade into unrelated failures),
-    /// which also rejects same-thread re-entry.
     #[cfg(unix)]
     fn env_mutation_lock() -> crate::config::test_env_lock::SharedTestEnvLockGuard {
         crate::config::test_env_lock::acquire_shared_test_env_lock()
     }
 
-    /// Scoped guard that unsets an env var and restores the previous value on
-    /// drop.
     #[cfg(unix)]
     struct ScopedEnv {
         key: &'static str,
@@ -1063,10 +984,6 @@ mod tests {
         }
     }
 
-    /// Scoped guard that forces Claude resolution through the `env_override`
-    /// branch by pointing `AGENTDESK_CLAUDE_PATH` at a real executable, then
-    /// restores the previous value. Env-mutating seal tests hold
-    /// [`env_mutation_lock`] so they do not race each other.
     #[cfg(unix)]
     struct ClaudePathOverrideGuard {
         previous: Option<OsString>,
@@ -1091,16 +1008,6 @@ mod tests {
         }
     }
 
-    /// #4627 mutation-proof seal test. With a real Claude executable forced via
-    /// `AGENTDESK_CLAUDE_PATH`, the sanctioned sealed seam still surfaces the raw
-    /// path (so `ClaudeBinary::resolve` keeps working), while the generic public
-    /// `resolve_provider_binary` scrubs the raw path for `claude` and its
-    /// whitespace/case variants — preserving diagnostics.
-    ///
-    /// Mutation proof: delete the `claude` branch in `scrub_sealed_provider_paths`
-    /// and the `resolved_path.is_none()` assertions FAIL at runtime (assertion
-    /// failure, not a compile error), because the override makes the unscrubbed
-    /// `resolved_path` `Some(..)`.
     #[cfg(unix)]
     #[test]
     fn generic_seam_seals_claude_while_sealed_seam_exposes_it() {
@@ -1110,7 +1017,6 @@ mod tests {
         write_executable_stub(&claude_path);
         let _guard = ClaudePathOverrideGuard::set(&claude_path);
 
-        // The sanctioned raw-path seam still exposes the resolved path.
         let (_, sealed) = crate::services::claude_command::ClaudeBinary::resolve()
             .expect("forced Claude path resolves through the chokepoint");
         assert_eq!(
@@ -1119,7 +1025,6 @@ mod tests {
             "the sanctioned sealed seam must still surface the raw Claude path"
         );
 
-        // The generic public seam scrubs the raw path for claude + variants.
         for provider in ["claude", "  CLAUDE ", "Claude"] {
             let resolution = resolve_provider_binary(provider);
             assert_eq!(resolution.requested_binary, "claude");
@@ -1135,16 +1040,12 @@ mod tests {
                 resolution.exec_path.is_none(),
                 "claude exec_path must be sealed for provider {provider:?}"
             );
-            // Diagnostics survive the scrub.
             assert_eq!(resolution.source.as_deref(), Some("env_override"));
             assert!(resolution.failure_kind.is_none());
             assert!(!resolution.attempts.is_empty());
         }
     }
 
-    /// Unit coverage for the scrub itself: only `claude` is sealed; its `attempts`
-    /// have every raw-path component redacted while structural fields survive;
-    /// other providers pass through untouched.
     #[test]
     fn scrub_seals_only_claude_paths() {
         let sample = |provider: &str| BinaryResolution {
@@ -1152,7 +1053,6 @@ mod tests {
             resolved_path: Some(format!("/opt/{provider}/bin/{provider}")),
             canonical_path: Some(format!("/opt/{provider}/bin/{provider}")),
             source: Some("env_override".to_string()),
-            // Cover all path-bearing attempt patterns the resolver can emit.
             attempts: vec![
                 format!(
                     "env_override:AGENTDESK_{provider}_PATH=found:/opt/{provider}/bin/{provider}"
@@ -1171,7 +1071,6 @@ mod tests {
         assert!(claude.canonical_path.is_none());
         assert!(claude.exec_path.is_none());
         assert_eq!(claude.source.as_deref(), Some("env_override"));
-        // No attempt retains a raw path; structural prefixes/suffixes survive.
         for attempt in &claude.attempts {
             assert!(
                 !attempt.contains('/') && !attempt.contains('\\'),
@@ -1228,29 +1127,12 @@ mod tests {
         }
     }
 
-    /// #4627 mutation-proof seal test for the `attempts` diagnostics. Two
-    /// resolutions are exercised end-to-end through the generic public
-    /// `resolve_provider_binary("claude")`:
-    ///
-    ///   1. `env_override` — attempt line `env_override:…=found:<path>` carries the
-    ///      raw path.
-    ///   2. `PATH` discovery — attempt lines `current_path=candidate:…:<path>` /
-    ///      `selected_candidate:…:<path>` carry the raw path.
-    ///
-    /// In both cases NO returned attempt may contain a filesystem-path separator,
-    /// and the specific temp paths must not appear anywhere in `attempts`.
-    ///
-    /// Mutation proof: delete the `attempts` redaction loop in
-    /// `scrub_sealed_provider_paths` and both phases FAIL at runtime (assertion
-    /// failure, not a compile error), because the raw override / candidate path
-    /// then survives in `attempts`.
     #[cfg(unix)]
     #[test]
     fn resolve_provider_binary_redacts_claude_paths_in_attempts() {
         let _env = env_mutation_lock();
         let temp = tempfile::tempdir().unwrap();
 
-        // Phase 1: env_override.
         let override_path = temp.path().join("override/bin/claude");
         write_executable_stub(&override_path);
         {
@@ -1270,8 +1152,6 @@ mod tests {
             );
         }
 
-        // Phase 2: PATH discovery of a `claude` in a temp bin put first on PATH. Other
-        // candidates may appear too; NONE of the returned attempts may retain a raw path.
         let path_bin = temp.path().join("pathbin");
         write_executable_stub(&path_bin.join("claude"));
         let _no_override = ScopedEnv::unset("AGENTDESK_CLAUDE_PATH");
@@ -1291,8 +1171,6 @@ mod tests {
         );
     }
 
-    /// Assert no attempt line retains a filesystem-path separator, and that the
-    /// specific raw path (and its parent dir) never appears in any attempt.
     #[cfg(unix)]
     fn assert_attempts_are_path_free(attempts: &[String], raw_path: &Path) {
         let raw = raw_path.to_string_lossy();

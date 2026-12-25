@@ -46,6 +46,7 @@ async fn agy_post_checks_current_db_owner_pg() {
         nonce: nonce.into(),
         payload_hash: hash(payload),
         output_origin: Some(origin.seal(payload)),
+        reply_to: None,
     };
     const DIRECT_CHANNEL: u64 = CHANNEL + 1;
     let response = |channel: u64, id: u64| {

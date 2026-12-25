@@ -1,0 +1,199 @@
+name: CI Main Build
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'prompts/agentdesk-runtime-guide.md'
+      - 'prompts/tool-output-efficiency.md'
+      - 'prompts/proactive-memory-guidance.md'
+      - 'prompts/peer-agent-directory.md'
+      - 'prompts/base-discord.md'
+      - 'prompts/context-compression.md'
+      - 'prompts/shared-agent-rules-index.md'
+      - 'prompts/adk-api-usage.md'
+      - 'prompts/review-rules.md'
+      - 'prompts/lite-channel-rules.md'
+      - 'prompts/shared-agent-rules.md'
+      - 'prompts/channel-role-binding.md'
+      - 'prompts/longterm-memory.md'
+      - 'prompts/secretary-delegation.md'
+      - 'docs/generated/**'
+      - 'docs/design/**'
+      - 'docs/agent-maintenance/**'
+      - 'ARCHITECTURE.md'
+      - 'TEST_PLAN.md'
+      - 'docs/config-domains.md'
+
+concurrency:
+  group: ci-main-build-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTC_WRAPPER: sccache
+  SCCACHE_CACHE_SIZE: 10G
+  SCCACHE_IDLE_TIMEOUT: "0"
+  SCCACHE_GHA_RW_MODE: READ_WRITE
+
+permissions:
+  contents: read
+
+jobs:
+  rust_build:
+    name: Rust tests build and plan
+    runs-on: >-
+      ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) &&
+      vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' || '["ubuntu-24.04"]') }}
+    timeout-minutes: 100
+    permissions:
+      actions: read
+      contents: read
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    outputs:
+      workers: ${{ steps.plan.outputs.workers }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Start runner memory sampler
+        continue-on-error: true
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: bash scripts/ci/runner-memory.sh start
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.94.1"
+      - name: Check preinstalled cargo-nextest
+        id: preinstalled_nextest
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+          TOOL: cargo-nextest@0.9.149
+        run: bash scripts/ci/preinstalled-tool.sh "$TOOL"
+      - name: Install cargo-nextest
+        if: steps.preinstalled_nextest.outputs.found != 'true'
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9.149
+      - name: Setup sccache
+        if: runner.environment == 'github-hosted'
+        id: sccache
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: ./.github/actions/sccache-or-nothing
+      - name: Build uncached after setup timeout
+        if: steps.sccache.outcome == 'failure'
+        uses: ./.github/actions/sccache-or-nothing
+        with:
+          enabled: "false"
+      - name: Cache Cargo dependencies
+        if: runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: true
+          cache-bin: false
+          shared-key: cargo-target-debug0-v1
+          save-if: false
+      - name: Ensure swap for the lib test build
+        if: runner.environment == 'github-hosted'
+        uses: ./.github/actions/ensure-swap
+        with: {size-gb: "24"}
+      - name: Disable remote compiler cache
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"
+      - name: Begin runner memory step
+        continue-on-error: true
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+          MEMORY_STEP: "Archive, list and plan"
+        run: bash scripts/ci/runner-memory.sh begin "$MEMORY_STEP"
+      - name: Archive, list and plan
+        id: plan
+        timeout-minutes: 45
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          NEXTEST_DIR="$RUNNER_TEMP/nextest"
+          mkdir -p "$NEXTEST_DIR" "$RUNNER_TEMP/nextest-census"
+          python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \
+            --extract-to "$RUNNER_TEMP/nextest-census" --memory-phase "Archive, list and plan"
+          mapfile -t archives < "$NEXTEST_DIR/archive-args"
+          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings")
+          python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \
+            "${archives[@]}" --workers 12 --sha "$GITHUB_SHA" --scope linux-lib \
+            --rust-version 1.94.1 --nextest-version "$(${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}cargo nextest --version | awk 'NR==1 {print $2}')" \
+            --target x86_64-unknown-linux-gnu --build-option CARGO_PROFILE_DEV_DEBUG=0 \
+            --build-option CARGO_PROFILE_TEST_DEBUG=0 --retry-mode all-once --output "$NEXTEST_DIR/plan" "${timings[@]}"
+          jq -cr '"workers=" + (.workers | map(.index) | tojson)' "$NEXTEST_DIR/plan/plan.json" >> "$GITHUB_OUTPUT"
+      - name: End runner memory step
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: bash scripts/ci/runner-memory.sh end
+      - name: sccache stats
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: if command -v sccache >/dev/null; then sccache --show-stats; fi
+      - name: Upload nextest plan
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nextest-plan
+          path: ${{ runner.temp }}/nextest
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload nextest baseline
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nextest-baseline
+          path: ${{ runner.temp }}/nextest/plan/plan.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Summarize runner memory
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BASH_ENV: /dev/null
+        run: bash scripts/ci/runner-memory.sh finish
+      - name: Upload runner memory
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runner-memory
+          if-no-files-found: warn
+          retention-days: 7

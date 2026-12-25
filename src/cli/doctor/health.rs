@@ -200,7 +200,6 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
             "database is unavailable".to_string(),
             "check Postgres availability and server logs".to_string(),
         ),
-        // #4515 PR2: worker-local recovery circuit reasons.
         ["worker_local_loop_owned_terminated", worker] => reason(
             WORKER,
             Warning,
@@ -345,10 +344,6 @@ mod health_classification_tests {
         assert_eq!(warned.next_step.as_str(), expected_next_step.as_str());
     }
 
-    /// #5449: the promoted reconcile reason is classified rather than echoed by
-    /// the catch-all, and it escalates past `reconcile_in_progress` — the
-    /// orchestrator turns Error/Critical into a failing check, so the promotion
-    /// cannot read as progress.
     #[test]
     fn stalled_reconcile_classifies_above_in_progress() {
         let in_progress = classify_degraded_reason("provider:codex:reconcile_in_progress");
@@ -359,12 +354,9 @@ mod health_classification_tests {
         assert_eq!(stalled.severity, Severity::Error);
         assert_eq!(stalled.fix_safety, FixSafety::ReadOnly);
         assert!(stalled.summary.contains("codex"));
-        // Not the generic catch-all (which echoes the raw string as summary).
         assert_ne!(stalled.summary, stalled.raw);
     }
 
-    /// #5449: standby stops landing in the catch-all, and keeps the severity the
-    /// catch-all already gave it so no deploy/doctor polarity moves.
     #[test]
     fn standby_provider_reason_is_named_without_changing_severity() {
         let standby = classify_degraded_reason("provider:codex:gateway_standby");
@@ -376,7 +368,6 @@ mod health_classification_tests {
         assert_ne!(standby.summary, standby.raw);
     }
 
-    /// The writer-channel restriction is classified with standby, not left to the catch-all.
     #[test]
     fn tui_gateway_reason_is_classified_with_standby() {
         let reason = classify_degraded_reason("provider:codex:tui_output_requires_gateway");

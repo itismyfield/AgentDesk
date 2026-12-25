@@ -29,7 +29,7 @@ impl std::fmt::Display for HoldReason {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostDecision {
     Unconfigured,
-    Herdr {
+    Hosted {
         endpoint_key: String,
         execution_node: String,
     },
@@ -37,15 +37,18 @@ pub enum HostDecision {
 }
 
 impl HostDecision {
-    fn herdr(endpoint: ChannelEndpoint) -> Self {
-        Self::Herdr {
+    fn hosted(endpoint: ChannelEndpoint) -> Self {
+        Self::Hosted {
             endpoint_key: endpoint.key,
             execution_node: endpoint.execution_node,
         }
     }
 
-    pub fn is_herdr(&self) -> bool {
-        matches!(self, Self::Herdr { .. })
+    pub fn endpoint(self) -> Option<String> {
+        match self {
+            Self::Hosted { endpoint_key, .. } => Some(endpoint_key),
+            Self::Unconfigured | Self::Hold(_) => None,
+        }
     }
 }
 
@@ -88,19 +91,6 @@ fn provider_of_key(session_key: &str) -> Option<ProviderKind> {
     parsed(&identity.tmux_name).map(|(provider, _)| provider)
 }
 
-pub async fn input_runs_herdr(
-    pool: Option<&PgPool>,
-    token_hash: &str,
-    provider: &ProviderKind,
-    channel: u64,
-) -> bool {
-    let source = Source::Token(Some(token_hash));
-    matches!(
-        decide(pool, source, Some(provider), channel,).await,
-        ThreadLaunch::Herdr { .. }
-    )
-}
-
 /// How a thread's row is found: by its canonical identity under a token, or by a key in hand.
 #[derive(Clone, Copy)]
 enum Source<'a> {
@@ -111,7 +101,7 @@ enum Source<'a> {
 impl From<ThreadLaunch> for HostDecision {
     fn from(launch: ThreadLaunch) -> Self {
         match launch {
-            ThreadLaunch::Herdr { endpoint, .. } => Self::herdr(endpoint),
+            ThreadLaunch::Hosted { endpoint, .. } => Self::hosted(endpoint),
             ThreadLaunch::Unconfigured => Self::Unconfigured,
             ThreadLaunch::Hold(reason) => Self::Hold(reason),
         }
@@ -132,7 +122,7 @@ pub async fn admits_thread_bootstrap(
             channel,
         )
         .await,
-        ThreadLaunch::Herdr {
+        ThreadLaunch::Hosted {
             kind: HerdrLaunchKind::ChildFresh,
             ..
         }

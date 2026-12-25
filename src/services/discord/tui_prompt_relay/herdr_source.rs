@@ -157,7 +157,7 @@ pub(in crate::services::discord) async fn attach_launched_herdr_source(
     // A termination that chose this execution publishes and binds nothing of it.
     let child = matches!(
         session_host::thread_host::parent_policy(channel),
-        session_host::thread_host::PolicyHost::Herdr {
+        session_host::thread_host::PolicyHost::Hosted {
             via_parent: Some(_),
             ..
         }

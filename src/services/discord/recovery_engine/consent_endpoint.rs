@@ -6,7 +6,7 @@ use crate::services::session_host::thread_host::{
 };
 
 pub fn endpoint(destination: u64) -> Option<HerdrLaunchEndpoint> {
-    let PolicyHost::Herdr {
+    let PolicyHost::Hosted {
         endpoint,
         via_parent,
     } = parent_policy(destination)

@@ -1,5 +1,5 @@
 use super::super::effort_capability::for_model;
-use super::provider_settings::{ProviderSettingsExt, herdr_claude_tui};
+use super::provider_settings::{ProviderSettingsExt, session_endpoint};
 use super::*;
 use crate::services::discord::model_catalog::effort::LEVELS as EFFORT_LEVELS;
 use std::io;
@@ -115,20 +115,9 @@ pub(in crate::services::discord) async fn channel_effort_level(
     })
 }
 
-/// Whether `channel`'s operation acts on a Herdr execution now.
-pub(in crate::services::discord) async fn herdr_now(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: serenity::ChannelId,
-) -> bool {
-    super::super::super::admin_host_guard::host_decision_of(shared, provider, channel.get())
-        .await
-        .is_herdr()
-}
-
-fn not_local(provider: &ProviderKind) -> String {
+fn hostless(provider: &ProviderKind) -> String {
     format!(
-        "/effort는 Herdr {} TUI 채널에서만 저장할 수 있습니다.",
+        "/effort는 세션 호스트가 있는 {} TUI 채널에서만 저장할 수 있습니다.",
         provider.display_name()
     )
 }
@@ -147,20 +136,13 @@ async fn read_entry_capability<T: Send + 'static>(
     }
     let model = resolve_model_for_turn(shared, channel, provider).await;
     let (_, cwd) = session_facts(shared, channel).await;
-    let herdr = herdr_now(shared, provider, channel).await;
-    let codex = herdr_codex(provider, channel, herdr);
+    let endpoint = session_endpoint(shared, provider, channel).await;
 
     let provider = provider.clone();
     tokio::task::spawn_blocking(move || {
         let known = matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
-        let capability = if known && herdr {
-            if herdr_claude_tui(&provider, channel, herdr) || codex {
-                for_model(&provider, model.as_deref(), channel, cwd.as_deref())
-            } else {
-                refused("Herdr /effort는 live Claude TUI pane에서만 지원합니다.".into())
-            }
-        } else if known {
-            refused(not_local(&provider))
+        let capability = if known && endpoint.is_none() {
+            refused(hostless(&provider))
         } else {
             for_model(&provider, model.as_deref(), channel, cwd.as_deref())
         };
@@ -212,10 +194,9 @@ pub(in crate::services::discord) async fn update_channel_effort(
     level: &str,
 ) -> io::Result<bool> {
     shared.check_settings_owner(provider, channel).await?;
-    let herdr = herdr_now(shared, provider, channel).await;
-    let claude_launch = herdr_claude_tui(provider, channel, herdr);
-    if !claude_launch && !herdr_codex(provider, channel, herdr) {
-        return Err(io::Error::other(not_local(provider)));
+    let known = matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
+    if !known || session_endpoint(shared, provider, channel).await.is_none() {
+        return Err(io::Error::other(hostless(provider)));
     }
     if !EFFORT_LEVELS.contains(&level) {
         return Err(io::Error::other(format!(

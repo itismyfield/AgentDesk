@@ -84,7 +84,7 @@ fn admit(instance: &super::TestInstance) -> Result<HeldLease, String> {
     let inherited = unsafe { std::fs::File::from_raw_fd(witness.fd) };
     let metadata = inherited.metadata().map_err(|_| rejected())?;
     check_file(&metadata, &witness)?;
-    let probe = open_control(&instance.root)?;
+    let probe = open_control(instance)?;
     check_file(&probe.metadata().map_err(|_| rejected())?, &witness)?;
     // An independent open must collide, and the inherited OFD must already own that lock.
     if unsafe { libc::flock(probe.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0
@@ -97,9 +97,7 @@ fn admit(instance: &super::TestInstance) -> Result<HeldLease, String> {
         return Err(rejected());
     }
     check_file(
-        &open_control(&instance.root)?
-            .metadata()
-            .map_err(|_| rejected())?,
+        &open_control(instance)?.metadata().map_err(|_| rejected())?,
         &witness,
     )?;
     let mut bytes = [0; 4097];
@@ -675,10 +673,21 @@ fn check_file(metadata: &std::fs::Metadata, witness: &Witness) -> Result<(), Str
 }
 
 #[cfg(unix)]
-fn open_control(root: &std::path::Path) -> Result<std::fs::File, String> {
+fn seat_lease(channels: &[String]) -> String {
+    if cfg!(target_os = "macos") {
+        return ".gateway.lease".into();
+    }
+    let mut channels = channels.to_vec();
+    channels.sort_unstable();
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(channels.join(","));
+    format!(".gateway.seat-{}.lease", &hex_digest(digest.into())[..16])
+}
+
+#[cfg(unix)]
+fn open_control(instance: &super::TestInstance) -> Result<std::fs::File, String> {
     use std::os::unix::ffi::OsStrExt;
 
-    let parent = root.parent().ok_or_else(rejected)?;
+    let parent = instance.root.parent().ok_or_else(rejected)?;
     let mut directory = std::fs::File::open("/").map_err(|_| rejected())?;
     for part in parent.components().skip(1) {
         let std::path::Component::Normal(part) = part else {
@@ -692,5 +701,6 @@ fn open_control(root: &std::path::Path) -> Result<std::fs::File, String> {
         return Err(rejected());
     }
     let access = libc::O_RDWR | libc::O_NONBLOCK;
-    open_at(&directory, c".gateway.lease", access)
+    let lease = std::ffi::CString::new(seat_lease(&instance.channels)).map_err(|_| rejected())?;
+    open_at(&directory, &lease, access)
 }
