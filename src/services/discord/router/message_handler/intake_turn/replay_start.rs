@@ -128,6 +128,9 @@ fn setup_failure_reason(error: &str) -> &'static str {
         "agy recorded execution is still unsettled" => "앞 실행 기록이 정리되지 않음",
         "agy recorded channel transition busy" => "채널 세션 전환 진행 중",
         "agy recorded writer is not ready" => "세션 출력 준비 안 됨",
+        _ if crate::services::agy_acp::login_required(error) => {
+            "로그인 필요(이 컴퓨터에서 agy에 직접 로그인해 주세요)"
+        }
         _ => "실행 준비 중 내부 오류",
     }
 }
@@ -141,18 +144,17 @@ pub(in crate::services::discord::router::message_handler) async fn defer_unsettl
     elapsed: std::time::Duration,
     error: SetupError,
 ) -> Result<IntakeExecution, Error> {
-    use crate::services::discord::gateway::{DiscordGateway, TurnGateway};
+    use crate::services::discord::gateway::send_outbound_message_with_nonce_classified;
     use crate::services::discord::placeholder_controller::edit_message_with_retry;
-    let gateway = DiscordGateway::new(http.clone(), shared.clone());
     let notify = |destination, existing, text: String| async move {
+        let (http, shared) = (http.clone(), shared.clone());
         if let Some(message) = existing {
-            edit_message_with_retry(&gateway, destination, message, &text)
+            edit_message_with_retry(http, shared, destination, message, &text)
                 .await
                 .map(|()| message)
         } else {
-            let id = state.busy_followup_retry_user_msg_id;
-            gateway
-                .send_notice_with_nonce(destination, &text, &format!("agy-{id}"))
+            let nonce = format!("agy-{}", state.busy_followup_retry_user_msg_id);
+            send_outbound_message_with_nonce_classified(http, shared, destination, &text, &nonce)
                 .await
                 .map_err(|_| "agy preservation notice failed".to_string())
         }

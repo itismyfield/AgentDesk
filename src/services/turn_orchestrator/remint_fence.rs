@@ -204,13 +204,19 @@ mod remint_fence_tests {
 
     async fn remint_refused(handle: &ChannelMailboxHandle, message: u64, nonce: &str) -> bool {
         let remint = handle
-            .try_start_turn_unless_released(
-                episode_token(nonce),
-                UserId::new(5951),
-                MessageId::new(message),
-                persistence(),
-            )
-            .await;
+            .request(|reply| ChannelMailboxMsg::TryStartTurn {
+                cancel_token: episode_token(nonce),
+                request_owner: UserId::new(5951),
+                user_message_id: MessageId::new(message),
+                turn_kind: ActiveTurnKind::UserOrAgent,
+                admission_order: TurnAdmissionOrder::Immediate,
+                fence_episode: Some(Some(nonce.to_owned())),
+                owner_front: None,
+                persistence: Some(persistence()),
+                reply,
+            })
+            .await
+            .unwrap();
         assert_eq!(remint.started, !remint.refused_released_episode);
         if remint.started {
             let _ = handle.hard_stop().await;

@@ -8,7 +8,7 @@ fixture·known-gap·retired와 미구현 witness는 live coverage로 세지 않�
 기존 시험 이름은 소스 정의 참조이며 실행/PASS가 아니다. 부분 시나리오 references와 needs_live는 covered 수를 늘리지 않는다.
 
 적용 15 · covered 2 · 빈 칸 13 · 미지원 단언 칸 13
-시나리오 분류: {"active": 26, "fixture": 1, "live": 23, "retired": 14, "unsupported-known-gap": 2}
+시나리오 분류: {"active": 28, "fixture": 1, "live": 25, "retired": 14, "unsupported-known-gap": 2}
 
 호스트 동작은 [`cd9951d3ca`](https://github.com/itismyfield/AgentDesk/tree/cd9951d3cac6a4f0b81d02789facabbc6ed2a55d)에서 확인한 코드 기준이다.
 

@@ -194,6 +194,31 @@ fn a_status_rex_reported_before_its_event_stream_began_is_read_again() {
 }
 
 #[test]
+fn a_program_that_ended_before_its_first_rex_status_read_is_told_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let rex = dir.path().join("rex");
+    let ended = serde_json::json!({"type": "session_event", "payload": {"event": {
+        "type": "block_event", "payload": {"block_id": "block:0", "name": "child_exited",
+            "payload": {"exit_code": 1}}}}});
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in\n*events*) echo '{ended}'; exec sleep 8;;\nesac\n\
+         sleep 0.5\necho '{{\"records\": []}}'\n"
+    );
+    std::fs::write(&rex, script).unwrap();
+    std::fs::set_permissions(&rex, PermissionsExt::from_mode(0o755)).unwrap();
+    let host = RexHost::new(rex, dir.path().join("core.sock"));
+    let session = HostSessionRef {
+        kind: host.kind(),
+        name: "session:0|block:0",
+    };
+    let mut stream = host.subscribe_osc_events(session).unwrap();
+    let exit_code = Some(1);
+    let told = next(&mut stream);
+    assert_eq!(told, Ok(Some(HostOscEvent::Exited { exit_code })));
+}
+
+#[test]
 fn the_event_stream_fails_only_after_its_last_retry() {
     struct Unreachable(u32);
     impl OscRawConnector for Unreachable {
@@ -220,7 +245,7 @@ fn a_core_that_answers_nothing_does_not_hold_its_reader_past_the_deadline() {
     std::fs::write(&rex, "#!/bin/sh\nexec sleep 3\n").unwrap();
     std::fs::set_permissions(&rex, PermissionsExt::from_mode(0o755)).unwrap();
     let hosts: [Box<dyn InteractiveSessionHost>; 2] = [
-        Box::new(HerdrCoreHost::new(socket.clone())),
+        Box::new(HerdrCoreHost::new(socket.clone(), |_| None)),
         Box::new(RexHost::new(rex, socket)),
     ];
     for host in hosts {
@@ -249,7 +274,7 @@ fn a_core_that_answers_byte_by_byte_does_not_hold_its_caller_past_the_deadline()
             std::thread::sleep(Duration::from_millis(50));
         }
     });
-    let host = HerdrCoreHost::new(socket);
+    let host = HerdrCoreHost::new(socket, |_| None);
     let session = HostSessionRef {
         kind: host.kind(),
         name: "t0",
@@ -259,6 +284,18 @@ fn a_core_that_answers_byte_by_byte_does_not_hold_its_caller_past_the_deadline()
     let held = asked.elapsed();
     assert!(held < Duration::from_secs(4), "held for {held:?}");
     join_within(core, WAIT_CAP);
+}
+
+#[test]
+fn an_hc_core_that_is_not_running_is_woken_once_and_then_answers() {
+    for leftover in [false, true] {
+        let core = FakeCore::start(HostKind::HerdrCore);
+        let wakes = core.woken_by_hc(leftover);
+        assert_eq!(core.host().answers(), Ok(()), "leftover={leftover}");
+        let woken = std::fs::read_to_string(wakes).unwrap();
+        assert_eq!(woken, format!("{} ls\n", core.socket().display()));
+        assert_eq!(core.world().calls, ["terminal.list"]);
+    }
 }
 
 fn waits(ready: u64, start: u64) -> FirstInputWaits {

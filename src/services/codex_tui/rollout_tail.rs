@@ -71,21 +71,6 @@ pub fn tail_rollout_file_from_offset<L: Into<HostLiveness>>(
 
 mod following_source;
 
-/// Relay suppression wrapper for `Sender<StreamMessage>` used by the Codex
-/// TUI rollout tail.
-///
-/// Contract (see docs/codex-tui-cancel-boundary.md):
-/// - Once the shared `CancelToken` is flipped to cancelled, every subsequent
-///   `send` is dropped silently. There is no "drain the in-flight assistant
-///   text first" carve-out: a cancel is a hard relay boundary.
-/// - This is the single producer-side enforcement point. The bridge / watcher
-///   consumers will also drain `rx` after cancel but the canonical guarantee
-///   that no post-cancel `StreamMessage` is emitted lives here, in the only
-///   thread that owns the rollout file.
-/// - `cancel_observed()` is a snapshot of the shared flag and is used by the
-///   read loop to decide whether to return `ReadOutputResult::Cancelled` —
-///   it MUST remain consistent with the actual `send` suppression so a tail
-///   that returned `Cancelled` is guaranteed to have stopped emitting.
 struct RelaySuppressionSender<'a> {
     inner: &'a Sender<StreamMessage>,
     cancel_token: Option<&'a CancelToken>,
@@ -105,10 +90,6 @@ impl<'a> RelaySuppressionSender<'a> {
 
     fn send(&self, message: StreamMessage) {
         if self.cancel_observed() {
-            // Post-cancel relay suppression. Dropping the message here is
-            // intentional: the cancelled turn must not emit any further
-            // StreamMessage so the bridge does not relay it to Discord or
-            // mutate inflight state on its behalf.
             return;
         }
         let _ = self.inner.send(message);
@@ -121,8 +102,6 @@ fn promote_task_complete_fallback_text(state: &mut RolloutParseState) {
     };
     let had_streamed_text = state.saw_assistant_text;
 
-    // Always consume the authoritative body: replace what it supersedes (whole
-    // text or last message), drop a proven mirror, append anything else.
     let superseded_from = [0, state.last_message_start].into_iter().find(|&start| {
         state
             .final_text
@@ -142,8 +121,6 @@ fn promote_task_complete_fallback_text(state: &mut RolloutParseState) {
         }
         state.replace_message_text_from(start, &text);
     } else if !task_complete_fallback_already_mirrored(&state.final_text, &text) {
-        // Real Codex rollouts end the stream with this body; a divergent one is
-        // delivered rather than dropped, and surfaced because it is unexpected.
         if had_streamed_text {
             tracing::warn!(
                 target: "agentdesk::codex_rollout_handoff",
@@ -157,8 +134,6 @@ fn promote_task_complete_fallback_text(state: &mut RolloutParseState) {
     state.saw_assistant_text = true;
 }
 
-// Drop only an exact or message-boundary suffix mirror; a mid-message match appends.
-// Non-newline whitespace (indentation, NBSP) after the boundary newline is tolerated.
 fn task_complete_fallback_already_mirrored(final_text: &str, fallback_text: &str) -> bool {
     let streamed = final_text.trim();
     let fallback = fallback_text.trim();
@@ -324,10 +299,6 @@ mod tests {
         );
     }
 
-    // #2795 — `find_rollout_by_session_id_under` must match codex rollout
-    // filenames by their trailing `-<session_id>.jsonl` suffix so dcserver
-    // recovery can re-attach to the live codex pane after a mid-turn restart
-    // when the AgentDesk-side relay JSONL is missing.
     #[test]
     fn find_rollout_by_session_id_matches_uuid_suffix() {
         let dir = tempfile::tempdir().unwrap();
@@ -520,11 +491,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn relay_suppression_drops_post_cancel_output() {
-        // #2172 cancel boundary: once the cancel token flips, the rollout
-        // tail MUST stop emitting StreamMessages — even for lines that were
-        // already buffered or are written to the rollout AFTER cancel. The
-        // bridge / Discord must not see a single post-cancel frame for the
-        // cancelled turn.
         use std::io::Write;
 
         let dir = tempfile::tempdir().unwrap();
@@ -536,28 +502,18 @@ mod tests {
         let token = herdr_token(false);
         let (tx, rx) = mpsc::channel();
 
-        // Spawn the tail. We cancel before any assistant text appears, then
-        // append a "post_cancel" assistant message and verify it is never
-        // delivered.
         let tail_token = token.clone();
         let tail_path = rollout.clone();
         let handle = std::thread::spawn(move || {
             tail_rollout_file_from_offset(&tail_path, 0, None, tx, Some(tail_token), || true, None)
         });
 
-        // Let the tail consume session_meta and reach the EOF wait.
         std::thread::sleep(Duration::from_millis(50));
 
-        // Fire the cancel BEFORE writing more rollout content, so the tail
-        // observes cancel in the wait loop AND the relay-suppression
-        // sender drops the post-cancel append even if a race lets the read
-        // pick it up.
         token
             .cancelled
             .store(true, std::sync::atomic::Ordering::Relaxed);
 
-        // Append a post-cancel assistant text that, without suppression,
-        // would be relayed to Discord as part of the cancelled turn.
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&rollout)
@@ -770,9 +726,6 @@ mod tests {
         );
     }
 
-    // #3343: collect the streamed text chunks in emission order so the
-    // boundary-separator assertions read the surface a frozen
-    // watcher/bridge `push_str(&content)` consumer would concatenate.
     fn streamed_text_chunks(messages: &[StreamMessage]) -> Vec<String> {
         messages
             .iter()
@@ -783,12 +736,6 @@ mod tests {
             .collect()
     }
 
-    // #3343 (1) — pins the bug. Two DISTINCT assistant `response_item/message`
-    // records (the real Codex rollout shape) must NOT collapse into a
-    // `보겠습니다.로그` wall when their `StreamMessage::Text` content is appended
-    // with a raw `push_str`. The second chunk must carry a `\n\n` boundary so
-    // the joined surface separates the two messages. FAILS on base, where the
-    // emitted Text is the raw `text` with no separator.
     #[test]
     fn distinct_codex_messages_join_with_paragraph_boundary() {
         let messages = collect_rollout(
@@ -805,8 +752,6 @@ mod tests {
         let chunks = streamed_text_chunks(&messages);
         assert_eq!(chunks.len(), 2, "two distinct messages -> two chunks");
         assert_eq!(chunks[0], "로그 꼬리를 확인해 보겠습니다.");
-        // The boundary travels with the second chunk so the frozen consumer's
-        // raw push_str renders readable separation.
         assert_eq!(chunks[1], "\n\nrelease workspace 정리를 진행합니다.");
 
         let joined = chunks.concat();
@@ -821,10 +766,6 @@ mod tests {
         );
     }
 
-    // #3343 r2 review P2 — commentary-only turn whose `task_complete` carries
-    // the SAME body as the mirrored commentary must not duplicate it in
-    // `final_text`. FAILS on 26fa75fd4: the `!saw_assistant_text` append path
-    // ignored the already-mirrored commentary and appended the fallback again.
     #[test]
     fn commentary_only_task_complete_does_not_duplicate_body() {
         let body = concat!(
@@ -842,8 +783,6 @@ mod tests {
             1,
             "commentary-only task_complete must carry the body exactly once: {result:?}"
         );
-        // Superset fallback still supersedes the mirrored commentary (replace,
-        // not append): the authoritative terminal body wins without doubling.
         let body = concat!(
             r#"{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"코멘트 본문."}]}}"#,
             "\n",
@@ -862,11 +801,6 @@ mod tests {
         assert!(result.starts_with("서문."), "{result:?}");
     }
 
-    // #3343 r3 review P2 — a short canonical terminal body that appears only
-    // as a mid-sentence SUBSTRING of the mirrored commentary is genuinely new
-    // and must append, not drop. FAILS on the r2 fix: arbitrary
-    // `contains(text.trim())` treated the embedded quote as already mirrored
-    // and finalized on the commentary alone.
     #[test]
     fn task_complete_substring_of_commentary_still_lands() {
         let body = concat!(
@@ -883,12 +817,8 @@ mod tests {
             result.trim_end().ends_with("VERDICT: CLEAN"),
             "terminal body embedded in commentary must still append: {result:?}"
         );
-        // The mirrored-equality drop still holds: a fallback that ends the
-        // accumulated text at a message boundary lands exactly once.
         assert_eq!(result.matches("검증이 끝나면").count(), 1, "{result:?}");
 
-        // r4 P3 — an INDENTED mirrored body is still "already mirrored": the
-        // boundary check tolerates horizontal whitespace after the newline.
         let body = concat!(
             r#"{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"상태 보고.\n\n  VERDICT: CLEAN"}]}}"#,
             "\n",
@@ -906,8 +836,6 @@ mod tests {
         );
     }
 
-    /// Promotes `fallback` over `messages` and returns the final text plus the
-    /// handoff log lines it emitted.
     fn promote_with_logs(streamed: bool, messages: &[&str], fallback: &str) -> (String, String) {
         #[derive(Clone, Default)]
         struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);

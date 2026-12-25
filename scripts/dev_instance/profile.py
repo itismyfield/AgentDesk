@@ -3,19 +3,10 @@
 import json
 import re
 
-from .files import AGY_CREDENTIAL_NAMES, InstanceError, LIVE_CREDENTIAL_NAMES
+from .files import InstanceError
 
-TEST_ANTIGRAVITY_APP_ID = "1573471163663785994"
-AGY_ACP_PROFILE = "agy-acp"
-# Bot roles, channel count, admitted credentials, pinned app IDs and whether `up` may skip admission.
-_AGY_PROFILE = {"providers": ("antigravity",), "channels": 1, "credentials": AGY_CREDENTIAL_NAMES,
-                "pinned": {"antigravity": TEST_ANTIGRAVITY_APP_ID}, "gated": False, "verified_run": True}
-PROFILES = {
-    "tui-live": {"providers": ("claude", "codex"), "channels": 2, "credentials": LIVE_CREDENTIAL_NAMES,
-                 "pinned": {}, "gated": True, "verified_run": False},
-    "agy-headless": _AGY_PROFILE,
-    AGY_ACP_PROFILE: _AGY_PROFILE,
-}
+PROFILE_NAME = "tui-live"
+PROVIDERS = ("claude", "codex")
 
 ENV_FLAGS = {
     "ADK_TURN_PRESENCE_TAIL": {"0", "1"},
@@ -48,48 +39,17 @@ def snowflake(value):
     return value
 
 
-def profile_spec(profile):
-    spec = PROFILES.get(profile.get("name")) if isinstance(profile, dict) and isinstance(profile.get("name"), str) else None
-    if spec is None:
-        raise InstanceError("unsupported profile")
-    return spec
-
-
-def spec_for_bots(bots):
-    """Select the identity contract for these roles, shared by both agy profiles."""
-    for spec in PROFILES.values():
-        if isinstance(bots, dict) and set(bots) == {*spec["providers"], "driver"}:
-            return spec
-    raise InstanceError("declared bot roles match no profile")
-
-
-def home_cycle(profile):
-    features = profile.get("features", {})
-    return profile.get("name") == AGY_ACP_PROFILE and features.get("preferred_node") == "test-home"
-
-
-def home_move(manifest, run):
-    phase = run.get("home_phase") if run else None
-    if home_cycle(manifest["profile"]) and type(phase) is int and phase in (0, 1):
-        return {"root": manifest["root"], "nonce": run["nonce"], "pid": run["pid"],
-                "action": ("agy-standby", "agy-home")[phase]}
-    return None
-
-
 def validate_profile(profile):
     if isinstance(profile, dict) and set(profile) == {"schema_version", "name", "bots", "channels"}:
         raise Unevaluable("missing feature declarations")
-    human = isinstance(profile, dict) and profile.get("name") in (AGY_ACP_PROFILE, "tui-live") and "human_user" in profile
+    human = isinstance(profile, dict) and "human_user" in profile
     exact_keys(profile, {"schema_version", "name", "bots", "channels", "features", *(("human_user",) if human else ())})
-    spec = profile_spec(profile)
-    if type(profile["schema_version"]) is not int or profile["schema_version"] != 1:
+    if type(profile["schema_version"]) is not int or profile["schema_version"] != 1 or profile["name"] != PROFILE_NAME:
         raise InstanceError("unsupported profile")
-    exact_keys(profile["bots"], {*spec["providers"], "driver"})
+    exact_keys(profile["bots"], {*PROVIDERS, "driver"})
     bot_ids = [snowflake(value) for value in profile["bots"].values()]
-    if any(profile["bots"][role] != value for role, value in spec["pinned"].items()):
-        raise InstanceError("profile bot differs from its pinned test application")
     channels = profile["channels"]
-    if not isinstance(channels, list) or len(channels) != spec["channels"]:
+    if not isinstance(channels, list) or len(channels) != len(PROVIDERS):
         raise InstanceError("profile test channel count differs")
     channels = [snowflake(value) for value in channels]
     if human:
@@ -123,12 +83,10 @@ def validate_profile(profile):
             raise InstanceError("feature switches must be explicit booleans")
     for key in ("herdr_claude", "herdr_codex"):
         if key in features and (
-                profile["name"] != "tui-live" or type(features[key]) is not bool
+                type(features[key]) is not bool
                 or (features[key] and not (features["tui_writer"] and features["tui_turn"]))):
             raise InstanceError(f"{key} requires a boolean in tui-live and both TUI writer and turn when enabled")
-    if profile["name"] == AGY_ACP_PROFILE and not features["tui_writer"]:
-        raise InstanceError("agy-acp requires its test channel in the writer list")
-    if features["preferred_node"] != "local" and not home_cycle(profile):
+    if features["preferred_node"] != "local":
         raise InstanceError("invalid test node preference")
     return applied
 
@@ -148,8 +106,6 @@ def require_preconditions(manifest, witness):
     if not same_json(witness, expected):
         raise Unevaluable("precondition witness mismatch")
     features = manifest["profile"]["features"]
-    if not profile_spec(manifest["profile"])["gated"]:
-        return
     if (not all(features[key] for key in ("tui_writer", "tui_turn"))
             or manifest["applied_env"]["ADK_INTAKE_ROUTING_MODE"] != "enforce"
             or manifest["applied_env"]["ADK_TURN_PRESENCE_TAIL"] != "1"

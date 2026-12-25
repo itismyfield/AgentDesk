@@ -12,6 +12,7 @@ def status(state, config, now, running=None):
     cursor = plan.cursor(state) if config.get("enabled") is True else {}
     interval = config.get("rotation_interval_s")
     due = cursor.get("last_scheduled_at")
+    agy_state = state if plan.agy_cell(config) else state / "agy"
     return {"schema_version": 1, "enabled": config.get("enabled") is True, "heartbeat_at": now,
             # Consumers expire results by the active period: the rotation, else the core re-run.
             "tick_interval_s": config.get("tick_interval_s", 60),
@@ -19,16 +20,14 @@ def status(state, config, now, running=None):
             "max_run_s": config.get("max_run_s", 600), "tick_grace_s": config.get("tick_grace_s", 60),
             "running": running, "last_completed_run": last.get("run_id"),
             "next_due": due + interval if due is not None and interval is not None else None,
-            **({"agy": agy(state, config, now)} if config.get("enabled") is True and plan.agy_cell(config) else {})}
+            **({"agy": agy(agy_state, now)} if config.get("enabled") is True and agy_state.is_dir() else {})}
 
 
-def agy(state, config, now):
-    """Rolling 24h E-66 evidence for the observed head; reads summaries of that window only."""
+def agy(state, now):
+    """Rolling 24h E-66 evidence; reads summaries of that window only."""
     values = [read_json(path, {}) for path in (state / "summaries").glob("*.json")
               if path.stat().st_mtime > now - budget.WINDOW_S]
-    # A heartbeat without an observed head (deploy in progress) keeps the head of the last result.
-    head = config.get("head") or read_json(state / "summary.json", {}).get("head")
-    return summary.agy_evidence(values, budget.window(state, now), head, now)
+    return summary.agy_evidence(values, budget.window(state, now), now)
 
 
 def heartbeat(state, config, now, running=None):

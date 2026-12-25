@@ -1,6 +1,3 @@
-//! Pastes one external human input into a running Codex composer with one Enter.
-//! Native steer or queue admission succeeds locally; later receipts identify the receiving turn.
-
 mod rollout;
 
 use std::path::Path;
@@ -13,7 +10,6 @@ pub use rollout::{
     records_activity, submitted,
 };
 
-/// Why nothing reached the pane; the caller may queue the input instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Veto {
     InvalidInput,
@@ -23,16 +19,12 @@ pub enum Veto {
     NotSteerable,
     NotBusy,
     TurnUnknown,
-    /// The rollout's open model turn is not the one the caller resolved.
     TurnChanged,
     TranscriptUnavailable,
     LoadFailed,
-    /// The injected-input ledger is full for this session.
     LedgerFull,
-    AmbiguousIdenticalPending,
 }
 
-/// A paste was attempted, so the input may sit in the composer or be submitted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unconfirmed {
     PasteFailed,
@@ -42,7 +34,6 @@ pub enum Unconfirmed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     NotSent(Veto),
-    /// The paste and one Enter succeeded locally; the rollout is diagnostic only.
     Injected,
     Unconfirmed(Unconfirmed),
 }
@@ -53,23 +44,15 @@ pub struct Request<'a> {
     pub rollout: &'a Path,
     pub source: &'a str,
     pub author: &'a str,
-    /// The author's name as Discord shows it.
     pub name: &'a str,
     pub nonce: &'a str,
     pub text: &'a str,
-    /// The observed model turn; empty when an owned delivery could not identify one.
     pub target_turn: &'a str,
 }
 
-/// Where the observers learn that a nonce is ours before its record can reach them.
 pub trait Ledger {
-    /// Records the nonce before the paste; false refuses the paste.
     fn register(&self) -> bool;
-    /// Drops the record of a paste that never ran.
     fn withdraw(&self);
-    fn message_id(&self) -> Option<u64> {
-        None
-    }
     fn admitted(&self) {}
 }
 
@@ -141,23 +124,16 @@ pub(crate) fn inject_locked_with<P: PartialEq>(
         drop_buffer();
         return not_sent(Veto::LedgerFull);
     }
-    if let Err(error) = crate::services::tui_input::human_frame::history::append::register(
-        (request.session, request.nonce, request.author),
+    if let Err(error) = crate::services::tui_input::human_frame::history::register(
+        ("codex", request.session, request.nonce, request.author),
         request.rollout,
         offset,
         text,
-        request.target_turn,
-        ledger.message_id(),
-        false,
     ) {
         tracing::warn!(%error, "busy frame ledger registration failed");
         ledger.withdraw();
         drop_buffer();
-        return not_sent(if error == "identical frame still unconfirmed" {
-            Veto::AmbiguousIdenticalPending
-        } else {
-            Veto::LedgerFull
-        });
+        return not_sent(Veto::LedgerFull);
     }
     let final_veto = turn(request)
         .err()
@@ -179,19 +155,10 @@ pub(crate) fn inject_locked_with<P: PartialEq>(
     if let Some(veto) = final_veto {
         drop_buffer();
         ledger.withdraw();
-        crate::services::tui_input::human_frame::history::withdraw(request.nonce, request.rollout);
         return not_sent(veto);
-    }
-    use crate::services::tui_input::human_frame::history::append::{self, Admission};
-    if append::mark(request.nonce, request.rollout, Admission::EffectPossible).is_err() {
-        ledger.withdraw();
-        crate::services::tui_input::human_frame::history::withdraw(request.nonce, request.rollout);
-        drop_buffer();
-        return not_sent(Veto::LedgerFull);
     }
     if crate::services::claude_tui::owner_input::start_payload().is_err() {
         ledger.withdraw();
-        crate::services::tui_input::human_frame::history::withdraw(request.nonce, request.rollout);
         drop_buffer();
         return not_sent(Veto::LockContended);
     }
@@ -199,61 +166,14 @@ pub(crate) fn inject_locked_with<P: PartialEq>(
     match send() {
         Outcome::NotSent(veto) => {
             ledger.withdraw();
-            crate::services::tui_input::human_frame::history::withdraw(
-                request.nonce,
-                request.rollout,
-            );
             drop_buffer();
             return not_sent(veto);
         }
         Outcome::Unconfirmed(reason) => {
-            let _ = append::mark(request.nonce, request.rollout, Admission::Uncertain);
             return Err(Outcome::Unconfirmed(reason));
         }
         Outcome::Injected => {}
     }
-    if append::mark(request.nonce, request.rollout, Admission::Admitted).is_ok() {
-        ledger.admitted();
-    } else {
-        tracing::warn!(
-            nonce = request.nonce,
-            "Codex admission retained without durable confirmation"
-        );
-    }
+    ledger.admitted();
     Ok(offset)
-}
-
-/// Native completion is receipt evidence; later response aliases cannot mint ownership.
-pub(crate) fn observe_native_record(
-    path: &Path,
-    start: u64,
-    json: &serde_json::Value,
-) -> Option<crate::services::tui_input::human_frame::history::append::Receipt> {
-    let receipt = crate::services::tui_input::human_frame::history::append::bind_record_at(
-        path, start, json,
-    )?;
-    observe_receipt(&receipt);
-    Some(receipt)
-}
-
-pub fn observe_native_file(
-    file: &std::fs::File,
-    start: u64,
-    json: &serde_json::Value,
-) -> Option<crate::services::tui_input::human_frame::history::append::Receipt> {
-    let receipt = crate::services::tui_input::human_frame::history::append::bind_open_record(
-        file, start, json,
-    )?;
-    observe_receipt(&receipt);
-    Some(receipt)
-}
-
-fn observe_receipt(receipt: &crate::services::tui_input::human_frame::history::append::Receipt) {
-    crate::services::tui_prompt_dedupe::observe_codex_prompt_in_turn_at(
-        &receipt.session,
-        &receipt.prompt,
-        Some(&receipt.row),
-        receipt.native_turn.as_deref(),
-        chrono::Utc::now(),
-    );
 }

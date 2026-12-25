@@ -10,7 +10,7 @@ from unittest import mock
 
 import yaml
 
-from scripts.e2e.continuous.plan import rotation, step_occurrences
+from scripts.e2e.continuous.plan import AGY_CELLS, AGY_SCENARIO, rotation, step_occurrences
 from scripts.e2e.generate_continuous_catalog import build_catalog
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,15 +62,19 @@ def validate(plan, root=ROOT, sources=None):
     manual = {key for key, (_, scenario, _) in sources.items() if scenario.get('explicit_only') is True}
     planned_manual = {key for key, invocation in plan['special_invocations'].items()
                       if invocation.get('manual_only') is True}
+    agy = {key for key in live if catalog[key]['cells'] == list(AGY_CELLS)}
+    require(agy == {key for key, invocation in plan['special_invocations'].items() if invocation.get('runner')},
+            'agy live inventory drift')
+    regular = live - manual - agy
     require(manual <= live and manual == planned_manual, 'manual-only live inventory drift')
     for key in manual:
         _, scenario, _ = sources[key]
         require(scenario.get('isolation') == 'required' and scenario.get('destructive') is True
                 and plan['special_invocations'][key].get('exclusive_filter') is True,
                 'manual-only invocation lacks destructive isolation')
-    require(len(ids) == len(set(ids)) and set(ids) == live - manual,
+    require(len(ids) == len(set(ids)) and set(ids) == regular,
             'full bundle loses or repeats live scenarios')
-    require(full['expected_existing_live_scenarios'] == len(live - manual), 'stale full count')
+    require(full['expected_existing_live_scenarios'] == len(regular), 'stale full count')
     require(set(full['new_scenarios']) == set(plan['new_scenarios']) ==
             {'R-marker', 'R-inject', 'R-fresh', 'R-host'}, 'control merged into native regressions')
     core = plan['bundles']['P']['occurrences']
@@ -159,6 +163,17 @@ class ContinuousManifestTests(unittest.TestCase):
         plan['bundles']['F']['additional_scenarios'].append('E-8322')
         with self.assertRaisesRegex(ValueError, 'full bundle loses or repeats live scenarios'):
             validate(plan, self.root, sources)
+
+    def test_agy_scenarios_belong_to_the_smoke_and_the_daily_run_only(self):
+        self.assertEqual({key: self.plan['special_invocations'][key]['runner'] for key in ('E-65', AGY_SCENARIO)},
+                         {'E-65': 'post_deploy_smoke', 'E-66': 'agy_driver'})
+        plan = copy.deepcopy(self.plan)
+        plan['bundles']['F']['additional_scenarios'].append('E-66')
+        with self.assertRaisesRegex(ValueError, 'full bundle loses or repeats live scenarios'):
+            validate(plan, self.root)
+        del plan['special_invocations']['E-65']
+        with self.assertRaisesRegex(ValueError, 'agy live inventory drift'):
+            validate(plan, self.root)
 
     def test_managed_control_has_separate_full_and_rotation_assignment(self):
         control = self.plan['control_occurrences']['R-inject-managed']

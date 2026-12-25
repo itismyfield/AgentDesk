@@ -1,6 +1,5 @@
 use chrono::{DateTime, Utc};
 use chrono_tz::Asia::Seoul;
-use serde_json::Value;
 
 use crate::domain::provider::ProviderKind;
 use crate::domain::provider_error::{
@@ -25,24 +24,40 @@ pub(super) fn cause_and_action(cause: FailureCause) -> Option<(&'static str, &'s
             "계정 인증에 실패했어요.",
             "계정에 다시 로그인한 뒤 같은 요청을 보내 주세요.",
         )),
+        FailureCause::Conversation => Some((
+            "이어 온 대화를 모델에 더 보낼 수 없어요.",
+            "`/clear`로 새 대화를 시작한 뒤 다시 보내 주세요.",
+        )),
         FailureCause::Other => None,
     }
+}
+
+pub(crate) fn failure_notice(
+    provider: &ProviderKind,
+    cause: FailureCause,
+    reset: Option<DateTime<Utc>>,
+) -> String {
+    match cause_and_action(cause) {
+        Some((_, action)) if cause == FailureCause::Limit => {
+            format!("{}\n{action}", quota_summary(provider, reset))
+        }
+        Some((cause, action)) => format!("{cause} {action}"),
+        None => PROVIDER_FAILURE_SUMMARY.to_owned(),
+    }
+}
+
+fn quota_summary(provider: &ProviderKind, reset: Option<DateTime<Utc>>) -> String {
+    let provider = provider.display_name();
+    let mut summary = format!("{provider} 계정 사용량 한도에 도달했어요.");
+    if let Some(reset) = reset {
+        summary.push_str(&reset_notice(reset));
+    }
+    summary
 }
 
 pub(crate) fn reset_notice(reset: DateTime<Utc>) -> String {
     let reset = reset.with_timezone(&Seoul).format("%Y-%m-%d %H:%M:%S KST");
     format!("\n재설정 시각은 {reset}입니다.")
-}
-
-pub(crate) fn claude_quota_reset(
-    row: &Value,
-    observed: Option<DateTime<Utc>>,
-) -> Option<DateTime<Utc>> {
-    row["message"]["content"]
-        .as_array()?
-        .iter()
-        .filter_map(|block| block["text"].as_str())
-        .find_map(|text| quota_reset::from_error(text, observed))
 }
 
 fn codex_account_limit(diagnostic: &str) -> bool {
@@ -51,7 +66,7 @@ fn codex_account_limit(diagnostic: &str) -> bool {
         .any(is_codex_quota_code)
 }
 
-fn quota_summary(
+fn codex_quota_summary(
     message: &str,
     code: &str,
     observed: Option<DateTime<Utc>>,
@@ -61,17 +76,12 @@ fn quota_summary(
     if !has_account_quota_marker(&combined) && !codex_account_limit(&combined) {
         return None;
     }
-    let provider = ProviderKind::Codex.display_name();
-    let mut summary =
-        format!("{PROVIDER_FAILURE_SUMMARY}\n{provider} 계정 사용량 한도에 도달했어요.");
     let reset = [message, code]
         .into_iter()
         .find_map(|err| quota_reset::from_error(err, observed))
         .or_else(fallback);
-    if let Some(reset) = reset {
-        summary.push_str(&reset_notice(reset));
-    }
-    Some(summary)
+    let summary = quota_summary(&ProviderKind::Codex, reset);
+    Some(format!("{PROVIDER_FAILURE_SUMMARY}\n{summary}"))
 }
 
 pub(crate) fn codex_terminal_notice(
@@ -85,11 +95,13 @@ pub(crate) fn codex_terminal_notice(
             .to_owned();
     }
     let summary = match FailureCause::from_code(code) {
-        cause @ (FailureCause::Model | FailureCause::Authentication) => {
+        cause @ (FailureCause::Model
+        | FailureCause::Authentication
+        | FailureCause::Conversation) => {
             cause_and_action(cause).map(|(cause, action)| format!("{cause} {action}"))
         }
         FailureCause::Limit | FailureCause::Other => {
-            quota_summary(message, code, observed, fallback)
+            codex_quota_summary(message, code, observed, fallback)
         }
     };
     format!(

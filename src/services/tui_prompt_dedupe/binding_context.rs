@@ -279,42 +279,22 @@ pub(crate) fn context_names_execution(
     execution_context(provider, nonce)
 }
 
-/// Whose context a provider's environment path names: this runtime's (checked as
-/// [`context_names_execution`]), or another runtime's, which this one never judges.
-pub(crate) fn context_of_env_path(env_path: &Path) -> Result<Option<BindingContext>, String> {
+pub fn context_of_env_path(env_path: &Path) -> Result<Option<BindingContext>, String> {
     let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
-    let contexts = root.join("runtime/binding_contexts");
-    let Ok(rest) = env_path.strip_prefix(&contexts) else {
+    let named = || {
+        let nonce = env_path.file_name()?.to_str()?.strip_suffix(".json")?;
+        let provider = env_path.parent()?.file_name()?.to_str()?;
+        let own = context_path(provider, nonce).ok()?;
+        let placed = env_path.is_absolute() && env_path.ends_with(own.strip_prefix(&root).ok()?);
+        placed.then_some((provider, nonce, env_path.ancestors().nth(4)?))
+    };
+    let (provider, nonce, env_root) =
+        named().ok_or_else(|| format!("{} is no context path", env_path.display()))?;
+    let real = |root: &Path| fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    if real(env_root) != real(&root) {
         return Ok(None);
-    };
-    let mut parts = rest.iter().map(|part| part.to_str());
-    let (Some(Some(provider)), Some(Some(file)), None) = (parts.next(), parts.next(), parts.next())
-    else {
-        return Err(format!("{} is no context path", env_path.display()));
-    };
-    let nonce = file
-        .strip_suffix(".json")
-        .ok_or_else(|| format!("{} is no context path", env_path.display()))?;
-    context_names_execution(provider, nonce, env_path).map(Some)
-}
-
-/// A candidate must retain both the canonical launch snapshot and its current nonce.
-#[allow(dead_code)]
-pub(crate) fn codex_context_candidate(
-    captured: &BindingContext,
-    prepared: &BindingContext,
-    current_nonce: Option<&str>,
-) -> Result<(), String> {
-    let canonical = execution_context("codex", &prepared.execution_nonce)?;
-    if captured != prepared
-        || canonical != *prepared
-        || current_nonce != Some(prepared.execution_nonce.as_str())
-        || prepared.channel_id.is_none()
-        || prepared.provider_root.is_none()
-    {
-        return Err("Codex launch context does not name the current execution".into());
     }
-    Ok(())
+    context_names_execution(provider, nonce, env_path).map(Some)
 }
 
 #[allow(dead_code)]
@@ -616,8 +596,9 @@ pub mod tests {
             CREATE_FAULT.with(|f| f.set(None));
             assert!(result.unwrap_err().contains(&format!("injected {step}")));
             assert!(
-                !Path::new(&crate::services::tmux_common::tmux_owner_path(
-                    "binding-launch-fault"
+                !Path::new(&session_host::session_temp_path(
+                    "binding-launch-fault",
+                    "owner"
                 ))
                 .exists()
             );

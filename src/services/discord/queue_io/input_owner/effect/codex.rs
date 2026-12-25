@@ -121,7 +121,6 @@ fn refuse_veto(veto: codex_inject::Veto, pre_key_hold: bool) -> Completion {
         TranscriptUnavailable => Cause::TranscriptUnavailable,
         LoadFailed => Cause::BufferUnavailable,
         LedgerFull => Cause::LedgerUnavailable,
-        AmbiguousIdenticalPending => Cause::PriorPending,
     };
     let wait = match veto {
         InvalidInput => Wait::Never,

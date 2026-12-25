@@ -781,7 +781,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | [pre-T3 managed reset L138](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/managed_reset.rs#L138) | `end_process` | 종료 → `kill` | 아니오 · T |
 | `src/services/discord/commands/restart/herdr.rs:537` | `resume_inner` | 관찰 → `presence` | 예 · 직접 trait |
 | [pre-T3 tmux recreate L57](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/tmux_recreate.rs#L57) | `kill_and_clean` | 종료 → `kill` | 아니오 · T |
-| `src/services/discord/host_liveness.rs:37` | `observe_liveness` | 관찰 → `liveness` | 예 · 직접 trait |
+| `src/services/discord/host_liveness.rs:30` | `observe_liveness` | 관찰 → `liveness` | 예 · 직접 trait |
 | `src/services/discord/host_liveness.rs` | `observe_presence` | 관찰 → `presence` | 예 · 직접 trait |
 | [pre-T3 codex L206](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/queue_io/input_owner/effect/codex.rs#L206) | `idle_codex` | 입력 → `load_busy_text` | 예 · create/submit 위임 |
 | [pre-T3 codex L211](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/queue_io/input_owner/effect/codex.rs#L211) | `idle_codex` | 버퍼 정리 → `discard_busy_buffer` | 아니오 · T |
@@ -883,8 +883,8 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | [당시 busy herdr L63](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/host_input/busy/herdr.rs#L63) | `prepare` | 관찰 → `capture_ansi` | 아니오 · H |
 | [당시 busy herdr L68](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/host_input/busy/herdr.rs#L68) | `prepare` | 관찰 → `capture_ansi` | 아니오 · H |
 | `src/services/claude_tui/host_input/busy/herdr.rs:118` | `send` | 입력 전 검사 → `HerdrTarget::pin` | 아니오 · H (키 송신 아님) |
-| `src/services/claude_tui/host_input/busy/herdr.rs:352` | `bound_source` | 관찰 → `execution_alive` | 아니오 · H |
-| `src/services/claude_tui/host_input/busy/herdr.rs:363` | `source_matches_before_key` | 관찰 → `execution_alive` | 아니오 · H |
+| `src/services/claude_tui/host_input/busy/herdr.rs:273` | `bound_source` | 관찰 → `alive` | 아니오 · H |
+| `src/services/claude_tui/host_input/busy/herdr.rs:284` | `source_matches_before_key` | 관찰 → `alive` | 아니오 · H |
 | `src/services/claude_tui/host_input/busy/herdr/observation.rs:6` | `read` | 관찰 → `execution_alive` | 아니오 · H |
 | `src/services/claude_tui/host_input/busy/herdr/observation.rs:10` | `read` | 관찰 → `present` | 아니오 · H |
 | `src/services/claude_tui/host_input/busy/herdr/observation.rs:34` | `read_host` | 관찰 → `execution_alive` | 아니오 · H |

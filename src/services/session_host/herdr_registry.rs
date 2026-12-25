@@ -1,5 +1,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
+#[cfg(unix)]
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
@@ -102,6 +104,13 @@ pub(super) fn recorded_view(record: &HostedExecution) -> Option<HerdrPaneView> {
 
 pub(super) fn serves_herdr() -> bool {
     !registry().is_empty()
+}
+
+#[cfg(unix)]
+pub(super) fn listed_workspaces() -> Option<Vec<super::herdr::model::HerdrWorkspace>> {
+    let endpoints = registry().endpoints.iter();
+    let listed = endpoints.map(|entry| entry.host.listed_workspaces());
+    listed.collect::<Option<Vec<_>>>().map(|all| all.concat())
 }
 
 pub(super) struct HerdrExecution {
@@ -647,6 +656,19 @@ pub fn registry() -> &'static HerdrRegistry {
     #[cfg(any(test, feature = "test-support"))]
     let supply = isolated_supply(supply);
     cached_registry(&REGISTRY, supply)
+}
+
+#[cfg(unix)]
+pub async fn unrecorded_launch_may_run(
+    owns: impl Fn(&str) -> bool + Send + 'static,
+    runs: impl Fn(&Path) -> bool + Send + 'static,
+    no_server: impl Fn(&Path) -> bool + Send + 'static,
+) -> bool {
+    let Some(host) = registry().launch_host() else {
+        return false;
+    };
+    let read = move || host.launch_may_run(owns, runs, no_server);
+    tokio::task::spawn_blocking(read).await.unwrap_or(true)
 }
 
 #[cfg(any(test, feature = "test-support"))]

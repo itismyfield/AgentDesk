@@ -191,41 +191,43 @@ def evaluate(value, *, head=None, identity=None):
     return finish("PASS", "none")
 
 
-def agy_evidence(summaries, ledger, head, now):
-    """E-66 runs and attempts for one head, each with its time, so every count can expire on its own.
+def agy_evidence(summaries, ledger, now):
+    """E-66 runs and attempts of the last day, each with its time, so every count can expire on its own.
 
-    Zero live runs is reported as missing evidence; token usage is unmeasured, so this never yields usage PASS.
+    A day without a delivered answer is reported as missing evidence; token usage is unmeasured, so this never
+    yields usage PASS.
     """
     runs = []
     for value in summaries:
         completed = _stamp(value.get("completed_at")) if isinstance(value, dict) else None
-        if completed is None or value.get("head") != head:
+        if completed is None:
             continue
         for row in value.get("occurrences") or []:
-            if isinstance(row, dict) and row.get("scenario") == "E-66" and row.get("head") == head:
-                sent = row.get("transmissions")
-                runs.append({"at": completed, "live": type(sent) is int and sent > 0,
+            if isinstance(row, dict) and row.get("scenario") == "E-66":
+                answers = row.get("answers")
+                runs.append({"at": completed, "head": value.get("head"), "reason": row.get("reason"),
+                             "answers": answers if type(answers) is int and answers > 0 else 0,
                              "functional": row.get("functional_status") or row.get("status") or "UNKNOWN"})
     attempts = [{"at": row["at"], "kind": row.get("kind", "unknown")} for _, row in ledger
                 if isinstance(row.get("agy"), dict) and row["agy"].get("requests") != 0]
-    return agy_window({"head": head, "runs": runs, "attempts": attempts, "usage_complete": False}, now)
+    return agy_window({"runs": runs, "attempts": attempts, "usage_complete": False}, now)
 
 
-def agy_window(evidence, now, head=None):
-    """Recount against `now` (and the asked head), so a stored block from a stopped supervisor or an older
-    head expires instead of repeating its last counts."""
+def agy_window(evidence, now):
+    """Recount against `now`, so a stored block from a stopped supervisor expires instead of repeating its counts."""
     def recent(items):
-        return [item for item in items or [] if isinstance(item, dict) and _number(item.get("at"))
-                and now - AGY_WINDOW_S < item["at"] <= now]
+        return sorted((item for item in items or [] if isinstance(item, dict) and _number(item.get("at"))
+                       and now - AGY_WINDOW_S < item["at"] <= now), key=lambda item: item["at"])
 
-    stale = head is not None and evidence.get("head") != head
-    runs, attempts = ([], []) if stale else (recent(evidence.get("runs")), recent(evidence.get("attempts")))
+    runs, attempts = recent(evidence.get("runs")), recent(evidence.get("attempts"))
     tally = lambda items, key: {value: [str(item.get(key)) for item in items].count(value)  # noqa: E731
                                 for value in sorted({str(item.get(key)) for item in items})}
-    live = sum(1 for run in runs if run.get("live") is True)
-    return {**evidence, "runs": runs, "attempts": attempts, "live_24h": live,
+    answered = [run["answers"] for run in runs if type(run.get("answers")) is int and run["answers"] > 0]
+    last = runs[-1] if runs else {}
+    return {**evidence, "head": last.get("head"), "runs": runs, "attempts": attempts,
+            "live_24h": len(answered), "answers_24h": sum(answered),
             "functional_24h": tally(runs, "functional"), "attempts_24h": tally(attempts, "kind"),
-            "reason": "STALE_HEAD" if stale else "none" if live else "NO_LIVE_E66_24H"}
+            "reason": "none" if answered else f"NO_ANSWER_E66_24H:{last.get('reason') or 'NO_RUN'}"}
 
 
 def consume(value, status, *, head, now):
@@ -247,7 +249,7 @@ def consume(value, status, *, head, now):
         check.update(result=result, reason=reason)
 
     if isinstance(state.get("agy"), dict):
-        monitor["agy"] = agy_window(state["agy"], now, head) if _number(now) else state["agy"]
+        monitor["agy"] = agy_window(state["agy"], now) if _number(now) else state["agy"]
     if value is None and status is None:
         return {"check": check, "monitor": monitor}
     if state.get("unavailable") is True or source.get("unavailable") is True:
@@ -294,7 +296,7 @@ def format_lines(view):
     check, monitor = view["check"], view["monitor"]
     agy = monitor.get("agy")
     extra = () if not isinstance(agy, dict) else (
-        "E2E_AGY " + " ".join(f"{key}={_token(agy.get(key))}" for key in ("head", "live_24h", "reason"))
+        "E2E_AGY " + " ".join(f"{key}={_token(agy.get(key))}" for key in ("head", "live_24h", "answers_24h", "reason"))
         + " functional=" + (",".join(f"{k}:{v}" for k, v in sorted(agy.get("functional_24h", {}).items())) or "none")
         + " attempts=" + (",".join(f"{k}:{v}" for k, v in sorted(agy.get("attempts_24h", {}).items())) or "none"),)
     return ("E2E_CHECK " + " ".join(f"{key}={_token(check[key])}" for key in ("suite", "head", "result"))

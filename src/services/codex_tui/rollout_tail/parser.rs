@@ -54,9 +54,6 @@ impl RolloutRecordDecoder {
             messages.push(error.clone().into());
             return Some(messages);
         }
-        // An agent-message item can finish before the next tool call starts.
-        // Only a turn completion witness authorizes this streaming consumer;
-        // pending tools may defer that witnessed completion until their output.
         if self.0.turn_complete_seen
             && !self.0.dropped_assistant_content
             && !self.0.has_pending_tool_call()
@@ -115,19 +112,12 @@ pub(super) struct RolloutParseState {
     pub(super) terminal_error: Option<CodexTurnError>,
     pub(super) agent_message_item_completed_seen: bool,
     pub(super) last_emitted_text_ended_with_newline: Option<bool>,
-    /// Byte offset in `final_text` where the most recent message text begins.
     pub(super) last_message_start: usize,
-    /// The first `task_started` read and its turn id: the turn this reader follows.
     pub(super) started_turn: Option<Option<String>>,
-    /// That turn's own `turn_aborted` record was read.
     pub(super) turn_aborted_seen: bool,
-    /// That turn's own `task_complete` was read; `turn_complete_seen` also counts any other turn's.
     pub(super) own_turn_complete_seen: bool,
-    /// The fallback body of that turn's own `task_complete`; a Herdr turn ends only on this one.
     pub(super) own_task_complete_fallback_text: Option<String>,
-    /// Another turn's terminal before the start or another start before a terminal: no Herdr kind.
     pub(super) mixed_turn: bool,
-    /// The most recent `task_started` turn id: the turn a user record read now belongs to.
     pub(super) latest_turn: Option<String>,
     pub(super) turn_model: Option<String>,
     pub(super) conflicting_model: bool,
@@ -160,7 +150,6 @@ impl RolloutParseState {
         chunk
     }
 
-    /// Replaces `final_text` from `start` with `text`, keeping message offsets in step.
     pub(super) fn replace_message_text_from(&mut self, start: usize, text: &str) {
         self.final_text.truncate(start);
         self.final_text.push_str(text);
@@ -226,7 +215,6 @@ fn response_item_messages(json: &Value, state: &mut RolloutParseState) -> Vec<St
         return Vec::new();
     };
     let kind = payload.get("type").and_then(Value::as_str).unwrap_or("");
-    // Assistant text, a tool record or reasoning before this turn's start is a previous turn's tail.
     let content = match kind {
         "message" => payload.get("role").and_then(Value::as_str) == Some("assistant"),
         "function_call" | "custom_tool_call" | "tool_search_call" | "reasoning" => true,
@@ -372,7 +360,6 @@ fn event_msg_message(json: &Value, state: &mut RolloutParseState) -> Option<Stre
             if state.started_turn.is_none() {
                 state.started_turn = Some(turn.clone());
             } else if herdr_terminal_kind(state).is_none() {
-                // The next turn's head before this turn's terminal.
                 state.mixed_turn |= !started_turn_named_by(state, payload);
             }
             if turn.is_some() {
@@ -381,7 +368,6 @@ fn event_msg_message(json: &Value, state: &mut RolloutParseState) -> Option<Stre
             None
         }
         "turn_aborted" => {
-            // An abort ends this reader's turn only when it and the started turn name the same turn.
             state.turn_aborted_seen |= started_turn_named_by(state, payload);
             state.mixed_turn |= state.started_turn.is_none();
             None
@@ -401,7 +387,6 @@ fn event_msg_message(json: &Value, state: &mut RolloutParseState) -> Option<Stre
                 return None;
             }
             state.turn_complete_seen = true;
-            // A previous turn's tail after this turn's input boundary but before its start.
             state.mixed_turn |= state.started_turn.is_none();
             state.own_turn_complete_seen |= own;
             let text = payload
@@ -426,13 +411,11 @@ fn started_turn_named_by(state: &RolloutParseState, payload: &Value) -> bool {
     same_codex_turn(started, codex_payload_turn_id(payload))
 }
 
-/// A Herdr turn's reply takes the fallback body only from its own `task_complete`.
 pub(super) fn promote_own_task_complete_fallback_text(state: &mut RolloutParseState) {
     state.task_complete_fallback_text = state.own_task_complete_fallback_text.take();
     super::promote_task_complete_fallback_text(state);
 }
 
-/// A Herdr turn's provider terminal: its own abort, else its own completion with no tool left open.
 pub(super) fn herdr_terminal_kind(state: &RolloutParseState) -> Option<NativeTerminalKind> {
     if state.mixed_turn {
         return None;
@@ -465,7 +448,6 @@ pub(super) fn herdr_eof(
         let offset = emit_herdr_terminal(sender, state, terminal, rollout_path, turn);
         return Some(ReadOutputResult::Completed { offset });
     }
-    // The turn's own start is read and nothing ended it: a stop that met it unbound runs now.
     let progress = source_start.saturating_add(state.bytes_read);
     if let Some(Some(turn_id)) = state.started_turn.as_ref()
         && !state.mixed_turn
@@ -477,8 +459,6 @@ pub(super) fn herdr_eof(
     if herdr_replay::take_whole_tail(partial_line, (sender, state), accept, gone) {
         return None;
     }
-    // No drain, deadline or idle wait ends a Herdr turn, nor a dead writer once its input went to an
-    // execution: the row pass settles that turn.
     let submitted = actor.herdr_interrupt_state().is_some_and(|herdr| {
         let input = herdr.submission.lock().unwrap_or_else(|e| e.into_inner());
         input.execution.is_some()
@@ -496,8 +476,6 @@ pub(super) enum NextRecord {
     StopBefore,
 }
 
-/// The one judgement every complete record passes before the tail accepts it; each stop rule is
-/// one predicate in `accept_next_record`, so neither the record loop nor the EOF flush changes.
 pub(super) struct RecordAcceptance<'a> {
     token: &'a std::sync::Arc<crate::services::provider::CancelToken>,
 }
@@ -511,7 +489,6 @@ impl<'a> RecordAcceptance<'a> {
         if state.terminal_error.is_some() {
             return NextRecord::StopBefore;
         }
-        // A Herdr turn's reply stops at its terminal record; later lines are another turn's.
         if crate::services::provider::herdr_provider_terminal_only(Some(self.token)).is_some()
             && herdr_terminal_kind(state).is_some()
         {
@@ -521,15 +498,12 @@ impl<'a> RecordAcceptance<'a> {
     }
 }
 
-/// The provider terminal a Herdr read ended on and the token that read it.
 struct HerdrTerminal<'a> {
     kind: NativeTerminalKind,
     actor: &'a std::sync::Arc<crate::services::provider::CancelToken>,
     logical: &'a str,
 }
 
-/// Sends a Herdr turn's provider terminal ending at its record, completion and abort alike, as a
-/// typed frame naming the reader's own descriptor; only bridge admission turns it into a Done.
 fn emit_herdr_terminal(
     sender: &RelaySuppressionSender<'_>,
     state: &mut RolloutParseState,

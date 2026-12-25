@@ -70,6 +70,7 @@ pub struct CoreSession {
     pub keys: Vec<String>,
     pub conversation: String,
     pub resumes: [&'static str; 2],
+    pub resume_source: Option<&'static str>,
     events: Vec<Event>,
 }
 
@@ -136,6 +137,7 @@ impl World {
             keys: Vec::new(),
             conversation: "native".into(),
             resumes: ["codex", "resume"],
+            resume_source: None,
             events: Vec::new(),
         };
         if let Some(start) = &mut self.on_create
@@ -352,6 +354,7 @@ impl World {
                 let session = &self.sessions[index];
                 let record = |trusted: bool, id: &str| {
                     json!({"owner": "tui", "cwd": session.cwd, "chosen": true, "trusted": trusted,
+                        "source": session.resume_source,
                         "command": [session.resumes[0], session.resumes[1], id]})
                 };
                 let own = record(true, &session.conversation);
@@ -495,7 +498,7 @@ impl FakeCore {
                 std::fs::write(&source, REX).unwrap();
                 run(Command::new("cp").args([&source, &binary]));
                 run(Command::new("chmod").arg("755").arg(&binary));
-                super::use_rex_for_test(dir.path().join("core.sock"), binary);
+                super::use_core_binary_for_test(dir.path().join("core.sock"), binary);
                 let calls = dir.path().join("calls");
                 spawn(move || serve_rex((&listener, &calls), &shared.0, &shared.1))
             }
@@ -534,6 +537,25 @@ impl FakeCore {
         let (socket, away) = (self.socket(), self.dir.path().join("away.sock"));
         let (from, to) = if yes { (away, socket) } else { (socket, away) };
         std::fs::rename(from, to).unwrap();
+    }
+
+    pub fn woken_by_hc(&self, leftover: bool) -> PathBuf {
+        self.reachable(false);
+        if leftover {
+            drop(UnixListener::bind(self.socket()).unwrap());
+        }
+        let at = |name: &str| self.dir.path().join(name);
+        let script = format!(
+            "#!/bin/sh\necho \"$HC_SOCKET $*\" >> '{}'\nmv -f '{}' '{}'\n",
+            at("wakes").display(),
+            at("away.sock").display(),
+            self.socket().display()
+        );
+        std::fs::write(at("hc.sh"), script).unwrap();
+        run(Command::new("cp").args([at("hc.sh"), at("hc")]));
+        run(Command::new("chmod").arg("755").arg(at("hc")));
+        super::use_core_binary_for_test(self.socket(), at("hc"));
+        at("wakes")
     }
 
     pub fn rex_binary(&self) -> PathBuf {
@@ -616,7 +638,9 @@ impl FakeCore {
     pub fn host(&self) -> Arc<dyn InteractiveSessionHost> {
         match self.kind {
             HostKind::Rex => Arc::new(RexHost::new(self.rex_binary(), self.socket())),
-            _ => Arc::new(HerdrCoreHost::new(self.socket())),
+            _ => Arc::new(HerdrCoreHost::new(self.socket(), |at| {
+                super::core_binary("hc", at)
+            })),
         }
     }
 }

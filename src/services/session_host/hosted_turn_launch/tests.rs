@@ -58,6 +58,7 @@ use crate::services::tui_prompt_dedupe::binding_events::{
 };
 use crate::services::tui_prompt_dedupe::{self as dedupe};
 use crate::services::turn_host::{ExecutionMode, HerdrTurnPlan, TurnHost, for_observation_in_mode};
+use crate::test_support::wait::WAIT_CAP;
 
 pub const NODE: &str = "test-node";
 const PROMPT: &str = "첫 질문 @/tmp/a.txt";
@@ -738,6 +739,13 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
                 assert!(session.argv[2].as_str().unwrap().starts_with("exec "));
                 assert_eq!(session.cwd, rig.home.to_str().unwrap());
                 assert!(session.env["PATH"].is_string());
+                if provider == ProviderKind::Codex {
+                    let script = session_temp_path(&rig.owner.logical_key, "sh");
+                    let still = std::fs::read_to_string(script)
+                        .unwrap()
+                        .contains("tui.animations=false");
+                    assert_eq!(still, kind == HostKind::HerdrCore, "{case}");
+                }
                 if kind == HostKind::HerdrCore {
                     let mut labels = json!({"adk_op": record.execution_nonce,
                         "adk_provider": provider.as_str(), "adk_channel": channel.to_string(),
@@ -757,6 +765,60 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
                 "{case}"
             );
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupt_ends_a_session_as_it_ends_its_provider() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    for (kind, provider, channel) in [
+        (HostKind::HerdrCore, ProviderKind::Claude, 7_583_105),
+        (HostKind::Rex, ProviderKind::Codex, 7_583_106),
+    ] {
+        let rig = Rig::start(kind, provider.clone(), channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
+        let runs = rig.root.path().join("runs");
+        let program = format!("#!/bin/sh\n: > '{}'\nexec sleep 60\n", runs.display());
+        std::fs::write(rig.root.path().join(provider.as_str()), program).unwrap();
+        let argv: Vec<String> = {
+            let world = rig.core(kind).world();
+            serde_json::from_value(world.sessions[0].argv.clone()).unwrap()
+        };
+        let mut command = std::process::Command::new(&argv[0]);
+        command
+            .args(&argv[1..])
+            .current_dir(&rig.home)
+            .process_group(0);
+        // SAFETY: `signal` is async-signal-safe and the closure touches no shared state.
+        unsafe {
+            command.pre_exec(|| {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                Ok(())
+            });
+        }
+        let mut session = command.spawn().unwrap();
+        let group = -(session.id() as i32);
+        let begun = std::time::Instant::now();
+        let mut typed = false;
+        let ended_by = loop {
+            if let Some(status) = session.try_wait().unwrap() {
+                break status.signal();
+            }
+            if begun.elapsed() > WAIT_CAP {
+                break None;
+            }
+            if !typed && runs.exists() {
+                typed = unsafe { libc::kill(group, libc::SIGINT) } == 0;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        unsafe { libc::kill(group, libc::SIGKILL) };
+        assert_eq!(
+            (typed, ended_by),
+            (true, Some(libc::SIGINT)),
+            "{provider:?}"
+        );
     }
 }
 

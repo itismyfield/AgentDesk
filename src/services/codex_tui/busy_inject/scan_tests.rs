@@ -58,8 +58,6 @@ fn nine_megabyte_open_turn_reads_past_the_old_fixed_tail() {
     assert_eq!(read.bytes_read, 9 * 1024 * 1024);
 }
 
-/// Only the latest turn's own complete or abort is its end; another turn's end, an unnamed or
-/// unreadable record, a torn last line or a rollout with no start proves none.
 #[test]
 fn a_native_end_is_only_the_latest_turns_own() {
     let abort = |turn: &str| event(serde_json::json!({"type":"turn_aborted","turn_id":turn}));
@@ -116,11 +114,10 @@ fn a_native_end_is_only_the_latest_turns_own() {
 }
 
 #[test]
-fn plain_receipts_do_not_use_a_late_completed_alias_for_the_second_attempt() {
+fn a_receipt_needs_its_own_completed_item_after_the_attempts_offset() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("native.jsonl");
-    fs::write(&path, "").unwrap();
+    let meta = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"native\",\"cwd\":\"/tmp\"}}\n";
+    let (_directory, path) = temporary(meta);
     let framed = crate::services::claude_tui::busy_inject::frame(
         "discord",
         "720103",
@@ -128,49 +125,28 @@ fn plain_receipts_do_not_use_a_late_completed_alias_for_the_second_attempt() {
         "ca720106",
         "same words",
     );
-    let session = format!("canon-{}", uuid::Uuid::new_v4());
-    let register = crate::services::tui_input::human_frame::history::register;
-    register(("codex", &session, "ca720106", "720103"), &path, 0, &framed).unwrap();
+    let scan = |offset: u64, nonce: &str| {
+        let owner = ("codex", "canon", nonce, "720103");
+        let in_attempt = crate::services::tui_input::human_frame::history::v2::in_attempt;
+        in_attempt(owner, &path, offset, &framed, || {
+            submitted(&path, offset, nonce)
+        })
+    };
     let response = |id: &str| serde_json::json!({"type":"response_item", "payload":{"type":"message", "role":"user", "id":id, "content":[{"type":"input_text", "text":framed}], "internal_chat_message_metadata_passthrough":{"turn_id":"target"}}});
     let completed = |id: &str| serde_json::json!({"type":"event_msg", "payload":{"type":"item_completed", "turn_id":"target", "item":{"type":"UserMessage", "id":id, "content":[{"type":"text", "text":framed}]}}});
     let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
-    let mut opening = response("unused-response-id");
-    opening["payload"].as_object_mut().unwrap().remove("id");
-    writeln!(file, "{opening}").unwrap();
-    assert_eq!(submitted(&path, 0, "ca720106"), None);
+    writeln!(file, "{}", response("response-alias")).unwrap();
+    assert_eq!(scan(0, "ca720106"), None);
     writeln!(file, "{}", completed("row-a")).unwrap();
-    drop(file);
-    assert_eq!(submitted(&path, 0, "ca720106"), Some(Some("target".into())));
+    assert_eq!(scan(0, "ca720106"), Some(Some("target".into())));
     let second = fs::metadata(&path).unwrap().len();
-    register(
-        ("codex", &session, "ca720107", "720103"),
-        &path,
-        second,
-        &framed,
-    )
-    .unwrap();
-    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
-    writeln!(file, "{}", completed("row-a")).unwrap();
-    assert_eq!(
-        submitted(&path, second, "ca720107"),
-        None,
-        "a late completion keeps the first attempt's native identity"
-    );
-    for has_id in [false, true] {
-        let mut alias = response("response-alias");
-        if !has_id {
-            alias["payload"].as_object_mut().unwrap().remove("id");
-        }
-        writeln!(file, "{alias}").unwrap();
-        assert_eq!(submitted(&path, second, "ca720107"), None);
-    }
+    assert_eq!(scan(second, "ca720107"), None);
     let mut anonymous = completed("row-anonymous");
     anonymous["payload"]["item"]
         .as_object_mut()
         .unwrap()
         .remove("id");
     writeln!(file, "{anonymous}").unwrap();
-    assert_eq!(submitted(&path, second, "ca720107"), None);
     for extra in [
         serde_json::json!({"type":"input_image", "image_url":"unexpected.png"}),
         serde_json::json!({"type":"tool_result", "text":""}),
@@ -182,12 +158,8 @@ fn plain_receipts_do_not_use_a_late_completed_alias_for_the_second_attempt() {
             .unwrap()
             .push(extra);
         writeln!(file, "{mixed}").unwrap();
-        assert_eq!(submitted(&path, second, "ca720107"), None);
     }
-    writeln!(file, "{opening}").unwrap();
+    assert_eq!(scan(second, "ca720107"), None);
     writeln!(file, "{}", completed("row-b")).unwrap();
-    assert_eq!(
-        submitted(&path, second, "ca720107"),
-        Some(Some("target".into()))
-    );
+    assert_eq!(scan(second, "ca720107"), Some(Some("target".into())));
 }

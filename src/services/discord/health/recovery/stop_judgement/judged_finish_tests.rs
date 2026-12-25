@@ -69,9 +69,6 @@ impl Channel {
         assert!(start(&shared, channel, judged.clone(), UserId::new(7), user_msg).await);
         crate::services::discord::health::test_support::seed_runtime_session(&shared, channel)
             .await;
-        shared
-            .turn_start_times
-            .insert(channel, std::time::Instant::now());
         let queued = ChannelMailboxRegistry::queued_for_test(channel.get() + QUEUED);
         let persistence = discord::queue_persistence_context(&shared, &claude(), channel);
         shared
@@ -123,7 +120,6 @@ impl Channel {
         self.assert_runtime_kept(case).await;
     }
 
-    /// The provider session and turn start time a cleanup would clear are still there.
     pub(crate) async fn assert_runtime_kept(&self, case: &str) {
         let session = self
             .shared
@@ -139,8 +135,10 @@ impl Channel {
             Some("runtime-provider-session"),
             "{case}"
         );
-        let started = self.shared.turn_start_times.contains_key(&self.channel);
-        assert!(started, "{case}: the start time stays");
+        assert!(
+            self.shared.mailbox_peek(self.channel).is_some(),
+            "{case}: the mailbox stays"
+        );
     }
 
     fn target(&self) -> TurnLifecycleTarget {
@@ -210,7 +208,7 @@ fn a_stop_leaves_a_turn_admitted_after_the_judged_one_ended() {
     run(async {
         let fx = Channel::new(5_340_131_000).await;
         let target = fx.target();
-        let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue;
+        let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue_without_cancel_event;
         let stop = stop(Some(fx.registry.as_ref()), &target, "rs13");
         let race = async {
             let next = fx.admit_successor_after_cancel().await;
@@ -240,7 +238,7 @@ fn a_stop_leaves_a_turn_admitted_after_the_judged_one_ended() {
         // A finish the channel's actor does not answer clears nothing and keeps the turn.
         let fx = Channel::new(5_340_131_100).await;
         let target = fx.target();
-        let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue;
+        let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue_without_cancel_event;
         let stop = stop(Some(fx.registry.as_ref()), &target, "rs13");
         let unanswered = async {
             fx.wait_judged_cancelled().await;
@@ -262,7 +260,7 @@ fn a_superseded_stop_reports_the_owner_queue_waiting_depth() {
     run(async {
         let fx = Channel::new(5_340_134_000).await;
         let target = fx.target();
-        let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue;
+        let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue_without_cancel_event;
         let stop = stop(Some(fx.registry.as_ref()), &target, "rs13");
         let race = async {
             let next = fx.admit_successor_after_cancel().await;

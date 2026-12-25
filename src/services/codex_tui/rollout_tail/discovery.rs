@@ -1,13 +1,6 @@
-//! Rollout discovery, session metadata matching, and path identity.
-
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// The Codex home this host reads rollouts under, honouring the `CODEX_HOME`
-/// override. Split out of `default_codex_sessions_dir` for #5452 PR-A so
-/// `tmux_common::classify_watcher_jsonl_owner` recognises a provider-owned file
-/// anywhere under the home rather than only under `sessions/` — Codex keeps
-/// other state there too, and none of it is AgentDesk's to rewrite.
 pub fn default_codex_home() -> Option<PathBuf> {
     crate::config::test_instance::environment::default_provider_home(
         "codex",
@@ -19,8 +12,6 @@ pub fn default_codex_sessions_dir() -> Option<PathBuf> {
     default_codex_home().map(|home| home.join("sessions"))
 }
 
-/// Returns the first matching `rollout-*-<session_id>.jsonl` whose filename
-/// ends with the session UUID — codex assigns one rollout per session id.
 pub fn find_rollout_by_session_id(session_id: &str) -> Option<PathBuf> {
     let sessions_dir = default_codex_sessions_dir()?;
     find_rollout_by_session_id_under(&sessions_dir, session_id)

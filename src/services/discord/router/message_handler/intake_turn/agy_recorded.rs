@@ -401,6 +401,7 @@ impl Candidate {
                     started_at: state.started_at.clone(),
                     default_usage_profile,
                     channel_context: true,
+                    prompt_context: state.followup_reply_context.clone(),
                 },
             },
             host,
@@ -515,7 +516,7 @@ impl Handoff {
             projection.recorded_prompt_ended(lease);
             if gate.current().epoch() == Some(epoch.get())
                 && let Err(error) = projection
-                    .apply(lease, Effect::SettleSession(Some(execution)))
+                    .apply(lease, Effect::SettleSession(Some(execution), None))
                     .await
             {
                 tracing::warn!(channel, %error, "agy unsent session settlement held");
@@ -810,8 +811,22 @@ mod tests {
         use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
         for id in [100_000_833_900_002, SYNTHETIC_KEY_BASE + 2] {
             for restart in [false, true] {
-                let completion = Some((id, ["recovered answer"].as_slice()));
-                recorded_sealed_exit(restart, None, completion, None).await;
+                let said = [
+                    "recovered answer\nAPI_FRICTION: {\"endpoint\":\"/api/fixture\",\"friction_type\":\"docs\",\"summary\":\"missing field\"}",
+                ];
+                let turn = Box::pin(recorded_sealed_exit(
+                    restart,
+                    None,
+                    Some((id, said.as_slice())),
+                    None,
+                ));
+                let ((), events) =
+                    crate::services::observability::events::test_capture::capture_async(turn).await;
+                let counted = events
+                    .iter()
+                    .filter(|event| event.payload["quality_event_type"] == "turn_complete")
+                    .count();
+                assert_eq!(counted, 1, "message {id} restart {restart}");
             }
         }
     }
@@ -1115,12 +1130,20 @@ mod tests {
         location.socket_addr = root.path().join("absent-herdr.sock").display().to_string();
         binding.source_ref.initial_source =
             Some(format!("{}:{}", header.log_id, relay_dir.display()));
+        let workspace = root.path().join("workspace").display().to_string();
+        std::fs::create_dir(&workspace).unwrap();
+        crate::services::git::GitCommand::new()
+            .repo(&workspace)
+            .arg("init")
+            .run_output()
+            .unwrap();
+        std::fs::write(root.path().join("workspace/left.txt"), "left").unwrap();
         sqlx::query("INSERT INTO sessions
          (session_key, provider, status, identity_kind, discord_token_hash, channel_id,
-          instance_id, hosted_execution, active_turn_nonce)
-         VALUES ('agy-recorded-fixture','antigravity','turn_active','discord_channel',$1,$2,$3,$4,$5)")
+          instance_id, hosted_execution, active_turn_nonce, cwd)
+         VALUES ('agy-recorded-fixture','antigravity','turn_active','discord_channel',$1,$2,$3,$4,$5,$6)")
         .bind(&owner.discord_token_hash).bind(&channel_name).bind(&owner.owner_node)
-        .bind(sqlx::types::Json(&binding)).bind(nonce).execute(&pool).await.unwrap();
+        .bind(sqlx::types::Json(&binding)).bind(nonce).bind(&workspace).execute(&pool).await.unwrap();
 
         assert!(mailbox_try_start_turn(&shared, channel, cancel.clone(), user, original).await);
         increment_global_active(&shared, "recorded AGY fixture");
@@ -1136,6 +1159,7 @@ mod tests {
             started_at: chrono::Utc::now().to_rfc3339(),
             default_usage_profile: false,
             channel_context: true,
+            prompt_context: None,
         });
         let reserve = |key, execution, transcript| {
             crate::services::tui_o::writer::agy_delivery::LiveReplay::reserve_for_test(
@@ -1463,6 +1487,27 @@ mod tests {
     .await
     .unwrap();
         assert_eq!(saved, ("idle".into(), None));
+        if source.is_some() {
+            let (tokens, warning, reports): (Option<i64>, Option<String>, i64) = sqlx::query_as(
+                "SELECT (SELECT tokens FROM sessions WHERE session_key='agy-recorded-fixture'),
+                        (SELECT value FROM kv_meta WHERE key=$1),
+                        (SELECT count(*) FROM api_friction_events WHERE endpoint='/api/fixture')",
+            )
+            .bind(crate::services::discord::turn_end_wip_warning::stash_key(
+                &provider,
+                channel.get(),
+            ))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let reported = said.concat().contains("API_FRICTION:");
+            let effects = (
+                tokens,
+                warning.is_some_and(|text| text.contains(&workspace)),
+                reports,
+            );
+            assert_eq!(effects, (Some(20), true, i64::from(reported)));
+        }
         for id in bot.into_iter().flat_map(|id| [id, person_message]) {
             use crate::db::turns::{discord_turn_id, find_origin_receipt};
             let origin = discord_turn_id(channel.get(), id);
@@ -1489,7 +1534,10 @@ mod tests {
                 assert_eq!(footer, "-# ✅ · agy-fixture");
             }
         } else {
-            assert_eq!(delivered, ["-# Antigravity 실행 실패"]);
+            assert_eq!(
+                delivered,
+                ["-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."]
+            );
         }
         assert!(idle_clear(root.path(), channel.get(), execution));
         crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
@@ -1620,7 +1668,10 @@ mod tests {
                 .unwrap(),
             "an unsent reservation must remain eligible for delivery"
         );
-        assert_eq!(*sink.0.lock().unwrap(), ["-# Antigravity 실행 실패"; 2]);
+        assert_eq!(
+            *sink.0.lock().unwrap(),
+            ["-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."; 2]
+        );
         let store_fixture = async |pending: &HostedExecution| {
             sqlx::query(
                 "UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'",
@@ -1751,7 +1802,7 @@ mod tests {
             assert!(idle_clear(root.path(), channel.get(), execution));
             assert_eq!(
                 sink.0.lock().unwrap()[before..],
-                ["-# Antigravity 실행 실패"]
+                ["-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."]
             );
             assert_eq!(stored_state().await, "retired");
         }
@@ -1776,6 +1827,10 @@ mod tests {
         check_capped_setup(Some("session_mismatch")).await;
         check_capped_setup(Some("timer_woken")).await;
         check_capped_setup(Some("agy recorded custody held: private relay detail")).await;
+        check_capped_setup(Some(
+            "agy 인증이 필요합니다. 이 컴퓨터에서 agy에 직접 로그인한 뒤 다시 보내 주세요.",
+        ))
+        .await;
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1915,6 +1970,7 @@ mod tests {
                 && posted.len() == 1
                 && notice.contains(match failure {
                     Some("session_mismatch") => "세션 불일치",
+                    Some(login) if login.contains("로그인") => "로그인 필요",
                     Some(_) => "실행 준비 중 내부 오류",
                     None => "전달 기록 판독 실패",
                 })
@@ -2621,6 +2677,7 @@ mod tests {
                 started_at: state.started_at.clone(),
                 default_usage_profile: request.auth_overlay.is_default(),
                 channel_context: true,
+                prompt_context: None,
             },
             state: Box::new(state),
             port: GatewayPort::new(http.clone(), 9),

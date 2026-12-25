@@ -1,13 +1,6 @@
 use super::SharedData;
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::session_host::{
-    HostLiveness, operation_policy::historical_execution_liveness,
-};
 use std::sync::Arc;
-/// A known historical host must confirm death; missing evidence never stands for absence.
-pub fn historical_execution_ended(name: &str) -> bool {
-    historical_execution_liveness(name) == Some(HostLiveness::DeadOrAbsent)
-}
 
 /// Shared #5176 terminal-evidence conjunction.
 pub const fn terminal_evidence_allows_mailbox_release(

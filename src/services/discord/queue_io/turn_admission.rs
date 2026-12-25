@@ -177,36 +177,6 @@ pub async fn mailbox_recovery_kickoff(
 #[path = "turn_admission_tests.rs"]
 mod tests;
 
-/// Replies to each source whose input could not be stored, asking the author to resend it.
-pub async fn input_persistence_refusal_notice(
-    shared: &SharedData,
-    channel: ChannelId,
-    sources: &[u64],
-) {
-    let Some(http) = shared.serenity_http_or_token_fallback() else {
-        return;
-    };
-    let text = "입력을 저장하지 못했습니다. 원본을 유지하고 다시 시도해 주세요.";
-    for source in sources {
-        if super::super::http::send_notice_with_reference(
-            &http,
-            channel,
-            text,
-            channel,
-            MessageId::new(*source),
-        )
-        .await
-        .is_err()
-        {
-            tracing::warn!(
-                channel_id = channel.get(),
-                source,
-                "input refusal notice failed; responsibility retained"
-            );
-        }
-    }
-}
-
 /// `observed` is the claim observation of the snapshot that
 /// classified `intervention` (catch-up); `None` for live intake.
 pub async fn mailbox_enqueue_observed_intervention(

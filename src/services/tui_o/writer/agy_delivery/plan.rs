@@ -4,11 +4,12 @@ use sha2::{Digest, Sha256};
 
 use crate::db::turns::TerminalOutcome;
 use crate::domain::message_split::split_with_source_ranges;
-use crate::services::agy_acp::{dialect::Dialect, protocol::RecordedToolSpan};
+use crate::services::agy_acp::protocol::RecordedToolSpan;
 use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Origin};
 use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, Stage, State, TurnKey};
 pub(crate) use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal};
 use crate::services::tui_o::store::{StoreError, damage};
+use crate::services::turn_summary_line::{CANCELLED_MARK, FAILED_MARK};
 use crate::utils::format::is_no_reply_only;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -25,7 +26,7 @@ pub struct Plan {
 /// The footer after a completed body; it reports progress, not the reply.
 pub(super) const FAILED_FOOTER: &str = "-# Antigravity 실행 실패";
 pub const DONE_FOOTER: &str = "-# 완료";
-pub(super) const STOPPED_FOOTER: &str = "-# 중단했습니다";
+const STOPPED_FOOTER: &str = "-# 중단했습니다";
 pub(super) const DONE_SPLIT_VERSION: u32 = 2;
 pub(super) const STEERING_NOTICE: &str =
     "작업 중에 접수한 추가 입력 중 처리하지 못한 것이 있습니다. 자동으로 다시 보내지 않았습니다.";
@@ -41,8 +42,13 @@ pub struct Piece {
     pub reply_to: Option<u64>,
 }
 
-pub(super) fn failed_footer(dialect: Dialect) -> String {
-    format!("-# {} 실행 실패", dialect.label())
+fn shows_failure(footer: &str) -> bool {
+    let line = footer.lines().next().unwrap_or_default();
+    line.starts_with(FAILED_MARK) || line.ends_with(" 실행 실패")
+}
+
+fn shows_stop(footer: &str) -> bool {
+    footer.starts_with(CANCELLED_MARK) || footer.lines().next() == Some(STOPPED_FOOTER)
 }
 
 impl State {
@@ -80,12 +86,10 @@ impl Plan {
     }
 
     pub(super) fn outcome(&self) -> TerminalOutcome {
-        let shows = |text: &str| self.footer.payload.lines().next() == Some(text);
+        let footer = self.footer.payload.as_str();
         match &self.recorded.terminal {
-            Terminal::Done { .. } if shows(STOPPED_FOOTER) => TerminalOutcome::Cancelled,
-            Terminal::Done { .. } if !Dialect::ALL.iter().any(|d| shows(&failed_footer(*d))) => {
-                TerminalOutcome::Completed
-            }
+            Terminal::Done { .. } if shows_stop(footer) => TerminalOutcome::Cancelled,
+            Terminal::Done { .. } if !shows_failure(footer) => TerminalOutcome::Completed,
             _ => TerminalOutcome::Failed,
         }
     }
@@ -126,7 +130,7 @@ impl Plan {
     ) -> Result<Self, &'static str> {
         let unsent = seal.last_seq == 0
             && matches!(&seal.terminal, Terminal::Failed)
-            && recorded_footer.as_deref() == Some(FAILED_FOOTER);
+            && recorded_footer.as_deref().is_some_and(shows_failure);
         if seal.key.nonce.is_nil() || (seal.last_seq == 0 && !unsent) {
             return Err("invalid agy seal identity");
         }
@@ -175,12 +179,7 @@ impl Plan {
         };
         let footer_text = match recorded_footer.as_deref() {
             Some(text)
-                if (matches!(&seal.terminal, Terminal::Done { .. })
-                    || text == footer
-                    || text
-                        .strip_prefix(footer)
-                        .and_then(|v| v.strip_prefix("\n-# "))
-                        == Some(STEERING_NOTICE))
+                if (matches!(&seal.terminal, Terminal::Done { .. }) || shows_failure(text))
                     && (silent || !text.trim().is_empty())
                     && text.encode_utf16().count() <= 2000 =>
             {

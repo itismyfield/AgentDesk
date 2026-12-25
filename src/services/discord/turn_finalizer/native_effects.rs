@@ -6,7 +6,7 @@ use tracing::Instrument;
 use super::cleanup::schedule_input_reaction;
 use super::execution_context::ExecutionContext;
 use super::terminal_handler::native_supply::native_completion::{
-    CompletionPayload, classifier_refusal, post_terminal_idle,
+    CompletionPayload, NativeEnd, classifier_refusal, post_terminal_idle,
 };
 use super::terminal_handler::withdrawal_notice_expired;
 use super::{Arc, ChannelId, SharedData, TurnKey};
@@ -38,6 +38,8 @@ pub fn port_for_tests(
 struct CapturedProof {
     evidence: Evidence,
     transcript_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transcript_version: Option<crate::db::session_transcripts::NativeTranscriptRevision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,12 +162,13 @@ pub fn capture_evidence(
             }
         }
     };
-    let transcript_digest = (disposition.ran() && attribution.owning_episode.is_some())
+    let captured = (disposition.ran() && attribution.owning_episode.is_some())
         .then(|| CompletionPayload::capture_digest(evidence))
         .flatten();
     let proof = CapturedProof {
         evidence: evidence.clone(),
-        transcript_digest,
+        transcript_digest: captured.as_ref().map(|(digest, _)| digest.clone()),
+        source_digest: captured.and_then(|(_, digest)| digest),
         transcript_version,
         classifier_view: None,
     };
@@ -551,8 +554,12 @@ impl<'a> NativeEffectPorts<'a> {
                 let completion = if let Some(proof) = transcript {
                     let source = proof.evidence.ticket.source.as_ref();
                     let session = source.map(|source| source.session_id.clone());
-                    let payload =
-                        CompletionPayload::replay(proof.evidence, proof.transcript_digest).await;
+                    let payload = CompletionPayload::replay(
+                        proof.evidence,
+                        proof.transcript_digest,
+                        proof.source_digest,
+                    )
+                    .await;
                     Some((payload, session, proof.transcript_version))
                 } else {
                     None
@@ -570,22 +577,29 @@ impl<'a> NativeEffectPorts<'a> {
                 )
                 .instrument(crate::logging::pg_census::path("native_completion.receipt"))
                 .await?;
-                let usage =
-                    if let Some((payload, session, revision)) = completion.filter(|_| !ended) {
-                        let session = session.ok_or("native transcript source not captured")?;
-                        payload
-                            .persist_exact(
-                                self.shared,
-                                &turn,
-                                owner.map(|value| (value, claim.attempt())),
-                                revision.as_ref(),
-                                &session,
-                            )
-                            .await?;
-                        payload.usage
-                    } else {
+                let usage = if let Some((payload, session, revision)) = completion {
+                    let session = session.ok_or("native transcript source not captured")?;
+                    payload
+                        .persist_exact(
+                            self.shared,
+                            &turn,
+                            owner.map(|value| (value, claim.attempt())),
+                            revision.as_ref(),
+                            NativeEnd {
+                                session: &session,
+                                outcome: terminal_outcome(claim.outcome().disposition),
+                                retired_host: ended,
+                            },
+                        )
+                        .await?;
+                    if ended {
                         Default::default()
-                    };
+                    } else {
+                        payload.usage
+                    }
+                } else {
+                    Default::default()
+                };
                 post_terminal_idle(self.shared, &turn, usage).await;
                 Ok(Confirm::Done)
             }
@@ -699,7 +713,7 @@ impl crate::services::discord::shared_state::ChannelOwners {
         &self,
         shared: &SharedData,
         delivery: &crate::services::turn_orchestrator::native_settlement::Delivery,
-    ) -> Result<Arc<ChannelOwner>, String> {
+    ) -> Result<(Arc<ChannelOwner>, bool), String> {
         use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
         let owner = self.channel(delivery.channel).await?;
         let mut store = owner.lock().await;
@@ -710,8 +724,9 @@ impl crate::services::discord::shared_state::ChannelOwners {
             .delivery_event(DeliveryEvent::Import(delivery.clone()))
             .await
             .map_err(|e| format!("{e:?}"))?;
+        let awaits_receipt = store.awaits_receipt(delivery);
         drop(store);
-        Ok(owner)
+        Ok((owner, awaits_receipt))
     }
 }
 
@@ -719,14 +734,16 @@ impl ChannelOwner {
     pub async fn receipt_committed(
         self: Arc<Self>,
         shared: &Arc<SharedData>,
-        delivery: crate::services::turn_orchestrator::native_settlement::Delivery,
+        unreceived: Option<crate::services::turn_orchestrator::native_settlement::Delivery>,
     ) -> Result<(), String> {
         use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
-        self.lock()
-            .await
-            .delivery_event(DeliveryEvent::Receipt(delivery))
-            .await
-            .map_err(|e| format!("{e:?}"))?;
+        if let Some(delivery) = unreceived {
+            self.lock()
+                .await
+                .delivery_event(DeliveryEvent::Receipt(delivery))
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+        }
         let shared = shared.clone();
         tokio::spawn(async move {
             drain_reactions(&shared, &self).await;
