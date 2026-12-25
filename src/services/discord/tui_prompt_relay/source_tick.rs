@@ -37,7 +37,7 @@ pub(super) async fn claude_rehydrate_source_phase(
 
 pub(super) async fn claude_source_phase(shared: &Arc<SharedData>) {
     for (tmux_session_name, binding) in
-        super::background_child_completion::claude_bindings_after_child_completions(shared).await
+        crate::services::tui_prompt_dedupe::runtime_bindings_for_kind(RuntimeHandoffKind::ClaudeTui)
     {
         if let Some(channel) =
             crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(&tmux_session_name)
