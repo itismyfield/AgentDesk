@@ -630,6 +630,7 @@ mod relay_state_contract_refs {
         let _ = crate::services::tui_o::writer::PostOutcome::Created;
         let _ = crate::services::tui_o::writer::PostOutcome::Refused;
         let _ = crate::services::tui_o::writer::PostOutcome::Withheld;
+        let _ = crate::services::tui_o::writer::PostOutcome::NotSent;
         let _ = crate::services::tui_o::writer::PostOutcome::Uncertain;
     }
 }
