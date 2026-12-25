@@ -656,6 +656,17 @@ impl ChannelSettlement {
         self.issued = self.issued.checked_add(1).ok_or(Refusal::OverBudget)?;
         next.revision = self.issued;
         let revision = next.revision;
+        for (id, old) in &self.committed.attempts {
+            if matches!(old.phase, AttemptPhase::Keyed { .. })
+                && let Some(entry) = next.attempts.get(id)
+                && let Some(outcome) = entry.phase.outcome()
+                && let Some(live) = entry.live()
+                && live.receipts.is_empty()
+                && live.absorbed_membership.is_none()
+            {
+                tracing::warn!(channel_id = self.channel, user_msg_id = entry.ticket.input, status = ?outcome.disposition, "native membership receipt held");
+            }
+        }
         self.pending = Some(next);
         Ok(Some(revision))
     }
