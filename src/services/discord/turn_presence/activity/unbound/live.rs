@@ -362,7 +362,13 @@ impl Snapshot {
             .is_ok_and(|saved| !saved);
         let recoverable = files.nameless_canonical_recoverable(&config, effective);
         let mut canonical_target = if recoverable
-            && !crate::config::session_hosts::has_herdr_endpoint(channel.get())
+            && !matches!(
+                policy_host,
+                PolicyHost::Hosted {
+                    via_parent: None,
+                    ..
+                }
+            )
             && matches!(&canonical, HostedLookup::Found(found) if found.record == HostedRecord::Legacy)
         {
             Some(canonical_target::collect(pool, provider, &shared.token_hash, channel.get()).await)

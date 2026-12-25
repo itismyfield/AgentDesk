@@ -578,10 +578,10 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
         .v2_request(|owner| owner.as_ref().unwrap().json())
         .await
         .unwrap();
-    let items = state["items"].as_array().unwrap();
-    assert_eq!(items.len(), 1, "{state}");
+    let admitted = state["admission_binds"].as_array().unwrap();
+    assert_eq!(admitted.len(), 1, "{state}");
     assert!(
-        items[0]["text"]
+        admitted[0]["context"]["original"]["text"]
             .as_str()
             .unwrap()
             .contains("fresh-context-9747"),

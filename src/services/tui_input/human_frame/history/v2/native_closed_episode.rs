@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(unix)]
+use crate::domain::human_input::native_source::Execution;
 
 const PROOF: &str = "closed_episode_proof";
 const ACK: &str = "closed_episode_ack";
@@ -45,7 +47,7 @@ impl Settlement {
             .strip_prefix("claude/")
             .is_some_and(|token| !token.is_empty())
             || source.provider != "claude"
-            || source.target["host"] != "herdr"
+            || !matches!(source.execution(), Some(Execution::Hosted(_)))
             || row["provider"] != "claude"
             || row["channel_id"] != ticket.channel_id
             || row["user_msg_id"] != episode.user_message_id

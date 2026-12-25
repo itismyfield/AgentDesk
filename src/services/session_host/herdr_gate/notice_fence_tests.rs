@@ -3,6 +3,7 @@ use std::cell::Cell;
 
 fn configured(endpoint: &HerdrEndpoint) -> crate::config::session_hosts::ChannelEndpoint {
     crate::config::session_hosts::ChannelEndpoint {
+        host: crate::domain::host_observation::HostKind::Herdr,
         key: endpoint.config_key_for_test().into(),
         execution_node: endpoint.execution_node_for_test().into(),
         socket_path: endpoint.socket_path_for_test().into(),

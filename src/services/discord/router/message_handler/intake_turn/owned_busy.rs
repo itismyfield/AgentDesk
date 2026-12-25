@@ -178,7 +178,7 @@ pub(in crate::services::discord::router::message_handler::provider_dispatch) asy
     (channel, session, host): (u64, &str, &TurnHost),
     front: &Front,
 ) -> Result<Option<Registration>, Failure> {
-    if *provider != ProviderKind::Claude || !matches!(host, TurnHost::Herdr(_)) {
+    if *provider != ProviderKind::Claude || !matches!(host, TurnHost::Hosted(_)) {
         return Ok(None);
     }
     let observation = claude_handoff::observe_busy(
@@ -272,7 +272,7 @@ impl OwnerTurn {
             owner.recovery.mark();
         }
         let observation = if fresh || *provider == ProviderKind::Codex {
-            if !matches!(host, TurnHost::Herdr(_)) {
+            if !matches!(host, TurnHost::Hosted(_)) {
                 return Ok((Some(owner), true));
             }
             if let Some(read) = dead_bound::execution_alive(&host)
@@ -287,7 +287,7 @@ impl OwnerTurn {
         };
         let state = observation.state();
         match state {
-            BusyState::Idle if matches!(&host, TurnHost::Herdr(_)) => {
+            BusyState::Idle if matches!(&host, TurnHost::Hosted(_)) => {
                 return Ok((Some(owner.finish_reobservation().await?), false));
             }
             BusyState::Idle => return Ok((Some(owner), false)),
@@ -529,7 +529,7 @@ fn prepare(
     let native = observation.session_id().ok_or_else(unavailable)?;
     let target = observation.target().ok_or_else(unavailable)?;
     let source = observation.source().ok_or_else(unavailable)?;
-    let herdr = observation.herdr().ok_or_else(unavailable)?;
+    observation.pane().ok_or_else(unavailable)?;
     let mut registered = Registration::observed(
         mailbox,
         (provider.as_str(), origin, true),
@@ -549,7 +549,6 @@ fn prepare(
     }
     registered.attempt["source"] = source;
     registered.transcript = transcript.into();
-    registered.herdr = Some(herdr);
     registered.until_done = None;
     registered.observation = Some(observation);
     Ok(registered)
@@ -631,7 +630,7 @@ fn recoverable_probe(
     front: Option<&Front>,
 ) -> Option<crate::services::claude_tui::host_input::busy::BusyProbe> {
     let guard = watch_guard(pool, host, mailbox.clone(), front)?;
-    Some(guard(if observation.herdr().is_some() {
+    Some(guard(if observation.pane().is_some() {
         observation.probe()
     } else {
         let alive = dead_bound::execution_alive(host)?;
@@ -653,7 +652,7 @@ fn recovery_probe(
     front: &Front,
 ) -> Option<crate::services::claude_tui::host_input::busy::BusyProbe> {
     use crate::services::discord::herdr_terminate::root_replaced::current;
-    let TurnHost::Herdr(plan) = host else {
+    let TurnHost::Hosted(plan) = host else {
         return None;
     };
     let row = plan.row.as_ref()?.clone();
