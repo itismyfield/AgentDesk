@@ -268,18 +268,6 @@ pub(in crate::services::discord) async fn clear_channel_session_state(
         .await
 }
 
-#[cfg(unix)]
-fn native_clear_endpoint(
-    shared: &SharedData,
-    channel: serenity::ChannelId,
-) -> adk_discord::services::discord::shared_state::PortFuture<'_, Option<String>> {
-    Box::pin(async move {
-        host_decision_of(shared, &ProviderKind::Claude, channel.get())
-            .await
-            .endpoint()
-    })
-}
-
 async fn clear_channel_session_state_with_audit(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -305,7 +293,6 @@ async fn clear_channel_session_state_with_audit(
         audit
             .as_deref_mut()
             .map(|audit| audit as &mut dyn native::settlement::Checkpoint),
-        native::CLEAR_ACTIONS,
     )
     .await
     {

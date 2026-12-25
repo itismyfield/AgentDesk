@@ -29,11 +29,8 @@ pub(super) async fn clear_session_memory(
     super::release_relaunch_pending(shared, channel_id).await;
     #[cfg(unix)]
     if let Some(pool) = &shared.pg_pool {
-        return crate::services::session_host::terminal_switch::forget_conversation(
-            pool,
-            channel_id.get(),
-        )
-        .await;
+        use crate::services::session_host::terminal_switch::forget_conversation;
+        return forget_conversation(pool, channel_id.get()).await;
     }
     Ok(())
 }
@@ -47,59 +44,14 @@ pub(crate) fn clear_ports() -> adk_discord::services::discord::shared_state::Nat
     NativeClearPorts {
         resume: |shared, channel| {
             Box::pin(async move {
-                let _ = settlement::route_clear(
-                    shared,
-                    &shared.provider,
-                    channel,
-                    true,
-                    None,
-                    CLEAR_ACTIONS,
-                )
-                .await;
+                let _ =
+                    settlement::route_clear(shared, &shared.provider, channel, true, None).await;
             })
         },
         commit_host: |shared, channel, owner, request, result| {
             Box::pin(settlement::commit_verified_clear_host(
-                shared,
-                channel,
-                owner,
-                request,
-                result,
-                CLEAR_ACTIONS.apply_memory,
+                shared, channel, owner, request, result,
             ))
         },
     }
 }
-
-#[cfg(unix)]
-pub(super) const CLEAR_ACTIONS: settlement::ClearActions = settlement::ClearActions {
-    apply_memory: |shared, channel, discarded, superseded| {
-        Box::pin(async move {
-            let result = if superseded {
-                Ok(())
-            } else {
-                clear_session_memory(shared, channel).await
-            };
-            super::discard_native_cleared(shared, channel, discarded);
-            result
-        })
-    },
-    session_endpoint: super::native_clear_endpoint,
-    retire: |shared, pool, host| {
-        use adk_discord::services::discord::herdr_terminate::{
-            OperatorTerminate, TerminationResult, terminate_explicit_herdr,
-        };
-        Box::pin(async move {
-            let request = OperatorTerminate {
-                session_key: host.locator,
-                execution_nonce: host.execution.execution_nonce,
-            }
-            .after_retire(|_| async { TerminationResult::Retired })
-            .for_clear();
-            match terminate_explicit_herdr(request, shared.clone(), pool).await {
-                TerminationResult::Retired => Ok(()),
-                result => Err(result.outcome().1),
-            }
-        })
-    },
-};

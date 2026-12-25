@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::domain::provider::ProviderKind;
@@ -22,33 +22,12 @@ pub(in super::super) trait Checkpoint: Send {
     fn checkpoint<'a>(&'a mut self, target: Option<(i64, Option<&'a str>)>) -> PortFuture<'a, ()>;
 }
 
-pub(in super::super) type ApplyMemory = for<'a> fn(
-    &'a Arc<SharedData>,
-    ChannelId,
-    BTreeSet<u64>,
-    bool,
-) -> PortFuture<'a, Result<(), String>>;
-
-type RetireHost = for<'a> fn(
-    &'a Arc<SharedData>,
-    &'a sqlx::PgPool,
-    ClearHostTarget,
-) -> PortFuture<'a, Result<(), String>>;
-
-pub(in super::super) struct ClearActions {
-    pub(super) apply_memory: ApplyMemory,
-    pub(super) session_endpoint:
-        for<'a> fn(&'a SharedData, ChannelId) -> PortFuture<'a, Option<String>>,
-    pub(super) retire: RetireHost,
-}
-
 pub(in super::super) async fn route_clear(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     existing_only: bool,
     audit: Option<&mut dyn Checkpoint>,
-    actions: ClearActions,
 ) -> Option<Result<ClearProgress, String>> {
     if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         return None;
@@ -56,7 +35,10 @@ pub(in super::super) async fn route_clear(
     let hosted = !existing_only
         && *provider == ProviderKind::Claude
         && crate::services::tui_o::writer::host::process_readiness().is_hosted(channel.get())
-        && (actions.session_endpoint)(shared, channel).await.is_some();
+        && super::super::host_decision_of(shared, provider, channel.get())
+            .await
+            .endpoint()
+            .is_some();
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return hosted.then(|| Err("native channel owner not active".into()));
     };
@@ -106,7 +88,7 @@ pub(in super::super) async fn route_clear(
     if *provider != shared.provider {
         return Some(Err("native clear provider mismatch".into()));
     }
-    let settlement = settle(shared, channel, &owner, existing_only, audit, actions);
+    let settlement = settle(shared, channel, &owner, existing_only, audit);
     Some(Box::pin(settlement).await)
 }
 
@@ -164,7 +146,6 @@ pub(super) async fn commit_verified_clear_host(
     owner: &ChannelOwner,
     request: uuid::Uuid,
     result: ClearHostResult,
-    apply_memory: ApplyMemory,
 ) -> Result<(), String> {
     let (discarded, superseded, deferred) = {
         let mut state = owner.lock().await;
@@ -195,7 +176,10 @@ pub(super) async fn commit_verified_clear_host(
         settle_episode(owner, &fence, true).await?;
     }
 
-    apply_memory(shared, channel, discarded, superseded).await?;
+    if !superseded {
+        super::clear_session_memory(shared, channel).await?;
+    }
+    super::super::discard_native_cleared(shared, channel, discarded);
 
     let mut state = owner.lock().await;
     progress(&state, request)?;
@@ -228,11 +212,6 @@ async fn settle(
     owner: &ChannelOwner,
     existing_only: bool,
     mut audit: Option<&mut dyn Checkpoint>,
-    ClearActions {
-        apply_memory,
-        retire,
-        ..
-    }: ClearActions,
 ) -> Result<ClearProgress, String> {
     let provider = &shared.provider;
     let boot = crate::services::herdr_launch::clear_epoch::begin_clear(
@@ -562,12 +541,24 @@ async fn settle(
         });
     drop(state);
     if let Some(result) = finished_host {
-        commit_verified_clear_host(shared, channel, owner, fence.request, result, apply_memory)
-            .await?;
+        commit_verified_clear_host(shared, channel, owner, fence.request, result).await?;
         drop(transition);
     } else if let Some(host) = fence.host {
         drop(transition);
-        retire(shared, pool, host).await?;
+        use adk_discord::services::discord::herdr_terminate::{
+            OperatorTerminate, TerminationResult, terminate_explicit_herdr,
+        };
+
+        let request = OperatorTerminate {
+            session_key: host.locator,
+            execution_nonce: host.execution.execution_nonce,
+        }
+        .after_retire(|_| async { TerminationResult::Retired })
+        .for_clear();
+        match terminate_explicit_herdr(request, shared.clone(), pool).await {
+            TerminationResult::Retired => {}
+            result => return Err(result.outcome().1),
+        }
     }
     if let Some(episode) = &fence.episode {
         NativeEffectPorts::new(shared)

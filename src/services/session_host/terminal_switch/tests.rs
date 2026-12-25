@@ -14,17 +14,20 @@ use crate::services::discord::runtime_store::channel_prefs::end_terminal_move;
 
 const PROVIDERS: [ProviderKind; 2] = [ProviderKind::Claude, ProviderKind::Codex];
 
-async fn moved(rig: &Rig, engine: &str) -> Arc<Outcome> {
+async fn moving(rig: &Rig, engine: &str) -> Moving {
     let conversation = Some(rig.conversation());
     let at = (Some(&rig.pool), &rig.provider, rig.channel);
     let switch = Switch::admit(at, engine, conversation).await;
     let switch = switch.unwrap_or_else(|why| panic!("{why}"));
     let record = rig.record();
     let resume = moved_conversation(&record, "restart-operation".into()).unwrap();
-    let host = record.location.unwrap().host;
-    let outcome = switch.outcome.clone();
-    let moving = switch.begin(resume).await.unwrap();
-    rig.end(HostKind::from_persisted(&host).unwrap());
+    switch.begin(resume).await.unwrap()
+}
+
+async fn moved(rig: &Rig, engine: &str) -> Arc<Outcome> {
+    let moving = moving(rig, engine).await;
+    let outcome = moving.0.outcome.clone();
+    rig.end(HostKind::from_persisted(&rig.record().location.unwrap().host).unwrap());
     moving.settle(true).await;
     outcome
 }
@@ -133,23 +136,20 @@ async fn a_clear_after_the_move_opens_a_new_conversation_on_the_new_core() {
                 rig.answers();
                 assert_eq!(rig.turn(), Ok(()), "{case}");
                 let conversation = rig.conversation();
-                let at = (Some(&rig.pool), &rig.provider, channel);
-                let switch = Switch::admit(at, new.label(), Some(conversation.clone()))
-                    .await
-                    .unwrap_or_else(|why| panic!("{case}: {why}"));
-                let resume = moved_conversation(&rig.record(), "restart-operation".into()).unwrap();
-                let moving = switch.begin(resume).await.unwrap();
+                let moving = moving(&rig, new.label()).await;
                 let clear = async {
                     let _order = order(channel).await;
-                    forget_conversation(&rig.pool, channel).await
+                    forget_conversation(&rig.pool, channel).await.unwrap();
                 };
-                tokio::pin!(clear);
-                let finished =
-                    early && matches!(futures::poll!(&mut clear), std::task::Poll::Ready(Ok(())));
-                rig.end(old);
-                moving.settle(true).await;
-                if !finished {
-                    clear.await.unwrap();
+                let end = async {
+                    rig.end(old);
+                    moving.settle(true).await;
+                };
+                if early {
+                    tokio::join!(biased; clear, end);
+                } else {
+                    end.await;
+                    clear.await;
                 }
                 let cleared =
                     clear_retired_selector_pg(&rig.pool, rig.row().session_id(), &rig.record())
@@ -157,11 +157,8 @@ async fn a_clear_after_the_move_opens_a_new_conversation_on_the_new_core() {
                 assert_eq!(cleared, Ok(true), "{case}");
                 assert_eq!(rig.turn(), Ok(()), "{case}");
                 assert_ne!(rig.conversation(), conversation, "{case}");
-                assert_eq!(
-                    terminals(&rig.pool).await.unwrap().get(&channel).unwrap(),
-                    new.as_str(),
-                    "{case}"
-                );
+                let saved = terminals(&rig.pool).await.unwrap();
+                assert_eq!(saved[&channel], new.as_str(), "{case}");
                 assert_eq!(rig.core(new).world().sessions[0].typed.len(), 1, "{case}");
             }
         }
