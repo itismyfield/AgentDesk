@@ -445,18 +445,19 @@ where
         Ok(switch) => switch,
         Err(why) => return say(format!("터미널 엔진을 바꾸지 않았어요: {why}.")).await,
     };
+    let outcome = switch.outcome.clone();
     herdr::run(
         Arc::clone(shared),
         data.provider.clone(),
         channel_id,
         (id, "/terminal", requester),
-        Some(switch.begin()),
+        Some(switch),
         || warn_active(shared, channel_id, &say),
         &say,
     )
     .await?;
-    match switch.outcome().await {
-        Some(outcome) => say(outcome).await,
+    match outcome.response().await {
+        Some(response) => say(response).await,
         None => Ok(()),
     }
 }
