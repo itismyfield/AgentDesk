@@ -290,11 +290,6 @@ impl HostIo for TestHost {
         Arc::new(Startup { event, notice })
     }
 
-    fn late_adopt_enabled(&self) -> bool {
-        crate::services::tui_o::cutover::boot_snapshot()
-            .is_some_and(|boot| boot.late_adopt_capable())
-    }
-
     fn activation_facts(
         &self,
         _: u64,
@@ -334,7 +329,6 @@ impl HostIo for TestHost {
 async fn first_claude_activation_alarms_if_adoption_was_already_decided() {
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
     use crate::services::tui_o::store::{OStore, StoreConfig, no_channel_store};
-    use crate::services::tui_o::writer::adoption;
     use futures::FutureExt;
 
     let (channel, provider) = (82_705, ShadowProvider::Claude);
@@ -345,11 +339,6 @@ async fn first_claude_activation_alarms_if_adoption_was_already_decided() {
         std::fs::write(&path, b"{\"type\":\"assistant\"}\n").unwrap();
         let source = source_id_for("s1", &path).unwrap();
         let io = TestHost::new([(channel, source)]);
-        assert!(adoption::holds_output(
-            &*io.bindings(channel, provider),
-            channel
-        ));
-
         let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root)
             .unwrap()
             .unwrap();

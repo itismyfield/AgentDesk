@@ -38,8 +38,6 @@ struct GatewayHost {
     turn: TurnConfig,
     #[cfg(test)]
     rest: Option<Arc<serenity::Http>>,
-    /// The boot `tui_o` section; the live config overrides its re-post switch once installed.
-    boot: Option<TuiOConfig>,
 }
 
 pub(super) use super::instance::local_id;
@@ -285,16 +283,6 @@ impl HostIo for GatewayHost {
         Arc::new(ChannelBindingLog::new(channel, provider))
     }
 
-    fn late_adopt_enabled(&self) -> bool {
-        crate::config_live_reload::current()
-            .map(|config| {
-                crate::services::tui_o::channel_policy::tui_o_of(&config)
-                    .writer
-                    .late_adopt()
-            })
-            .unwrap_or_else(|| self.boot.as_ref().is_some_and(|o| o.writer.late_adopt()))
-    }
-
     /// Open intake, sessions of other nodes and node overrides.
     fn activation_facts(
         &self,
@@ -477,7 +465,6 @@ fn parts(
             ),
             #[cfg(test)]
             rest: None,
-            boot: config.cloned(),
         }),
         runtime_root: crate::config::runtime_root(),
         gate: crate::services::tui_o::ownership::gate(provider.as_str()),
@@ -563,7 +550,6 @@ pub(super) mod test_host {
             configured_id: configured_id.map(str::to_owned),
             turn: TurnConfig::off(),
             rest: None,
-            boot: None,
             execution: BTreeMap::new(),
         }
     }
@@ -717,7 +703,6 @@ mod fence_tests {
                 .or_else(|| Some("fence-local".into())),
             turn: TurnConfig::off(),
             rest: None,
-            boot: None,
             execution: BTreeMap::new(),
         };
         let fenced =
@@ -780,7 +765,6 @@ mod legacy_busy_tests {
             configured_id: None,
             turn: TurnConfig::off(),
             rest: None,
-            boot: None,
             execution: BTreeMap::new(),
         };
         let seed = crate::services::discord::test_fixtures::v2_attempted_front;

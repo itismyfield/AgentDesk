@@ -819,7 +819,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | [pre-T3 submission tmux L13](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tui_input/submission_tmux.rs#L13) | `run` | argv 실행 → `run_submission` | 아니오 · T |
 | `src/services/tui_input/writer_lease_tests.rs:34` | `WRITERS[legacy literal]` | 입력 → `send_literal` | 시험 전용 |
 | `src/services/tui_input/writer_lease_tests.rs:46` | `WRITERS[session host text]` | 입력 → `send_text` | 시험 전용 |
-| `src/services/tui_o/writer/late_adopt_host_tests.rs:210` | `late_claude_first_output_after_failed_first_session` | 관찰 → `presence` | 시험 전용 |
+| [당시 시험](https://github.com/itismyfield/AgentDesk/blob/02a5e98bafb5f9a02677d0912cc57dd7c7635216/src/services/tui_o/writer/late_adopt_host_tests.rs#L210) | `late_claude_first_output_after_failed_first_session` | 관찰 → `presence` | 시험 전용 |
 | `src/services/tui_prompt_dedupe/binding_context.rs:482` | `finish_spawn` | 종료 → `kill` | 아니오 · T |
 
 **스크립트(실행하지 않음).** Rust ratchet 밖이다. 이 표의 운영도구와 dev/E2E 계정은 provider의 제품 우회 수에 포함하지 않는다.
