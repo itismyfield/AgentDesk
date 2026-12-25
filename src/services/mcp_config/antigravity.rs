@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::claude_tui::hook_bundle::render_agy_memento_hook;
 use serde_json::json;
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ const EXCLUDED_MEMENTO_TOOLS: &[&str] = &[
     "session_rotate",
     "reflect",
 ];
+const MEMENTO_HOOK: &str = "agentdesk-memento";
 const STATE_FILE: &str = "antigravity-mcp-sync-state.json";
 const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
 
@@ -126,11 +128,37 @@ pub fn sync(config: &Config) -> Result<(), String> {
         &state_path,
         &serde_json::to_value(state).map_err(|_| "Cannot serialize MCP sync state")?,
     )?;
+    sync_memento_hook(config, &home)?;
     if failed {
         Err("Antigravity tool discovery failed; existing allow rules preserved".into())
     } else {
         Ok(())
     }
+}
+
+fn sync_memento_hook(config: &Config, home: &Path) -> Result<(), String> {
+    let path = home.join(".gemini/config/hooks.json");
+    let previous = read_object(&path)?;
+    let mut hooks = previous.clone();
+    let entries = hooks
+        .as_object_mut()
+        .ok_or("Antigravity hooks must be an object")?;
+    if resolved_mcp_servers(config)
+        .get(MEMENTO_SERVER_NAME)
+        .is_some_and(|server| server.bearer_token_env_var.is_some())
+    {
+        let exe = std::env::current_exe().map_err(|_| "AgentDesk executable is unavailable")?;
+        entries.insert(
+            MEMENTO_HOOK.into(),
+            render_agy_memento_hook(exe.display().to_string()),
+        );
+    } else {
+        entries.remove(MEMENTO_HOOK);
+    }
+    if hooks != previous {
+        publish(&path, &hooks)?;
+    }
+    Ok(())
 }
 
 fn read_object(path: &Path) -> Result<Value, String> {

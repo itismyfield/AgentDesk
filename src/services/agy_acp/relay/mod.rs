@@ -85,18 +85,29 @@ struct State {
 impl State {
     fn append(&mut self, mut record: Record) -> io::Result<Span> {
         let frame = self.prompts.frame(&mut record);
-        let observed_ms = (self.idle.dialect() == super::dialect::Dialect::Agy
-            && matches!(record, Record::Inbound { .. })
-            && frame.as_ref().is_some_and(|frame| {
-                let update = &frame["params"]["update"];
-                frame["method"] == "session/update"
-                    && (update["sessionUpdate"] == "tool_call"
-                        || update["sessionUpdate"] == "tool_call_update"
-                            && super::wire::tool_open(false, update["status"].as_str())
-                                == Some(false))
-            }))
+        let update = frame
+            .as_ref()
+            .filter(|frame| {
+                self.idle.dialect() == super::dialect::Dialect::Agy
+                    && matches!(record, Record::Inbound { .. })
+                    && frame["method"] == "session/update"
+            })
+            .map(|frame| &frame["params"]["update"]);
+        let ended = update.filter(|update| {
+            update["sessionUpdate"] == "tool_call_update"
+                && super::wire::tool_open(false, update["status"].as_str()) == Some(false)
+        });
+        let observed_ms = (ended.is_some()
+            || update.is_some_and(|update| update["sessionUpdate"] == "tool_call"))
         .then(|| chrono::Utc::now().timestamp_millis());
         let pos = self.log.append_at(&record, observed_ms)?;
+        if let Some(update) = ended
+            && let Some(session) = frame
+                .as_ref()
+                .and_then(|frame| frame["params"]["sessionId"].as_str())
+        {
+            crate::services::claude_tui::memento_writer_hook::observe_agy_result(session, update);
+        }
         cancel::observe(&mut self.prompts, &record, frame.as_ref());
         self.idle
             .record(&record, pos.start, std::time::Instant::now());

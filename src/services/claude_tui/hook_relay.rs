@@ -238,6 +238,9 @@ where
             .unwrap_or_else(|| hook_stdout(provider, event, &payload));
     let stdout_result = write_hook_stdout(output, &rendered_stdout);
     stdout_result?;
+    if provider.trim().eq_ignore_ascii_case("antigravity") {
+        return Ok(());
+    }
     let relay_result = relay(endpoint, provider, event, &effective_session_id, payload);
     if let Err(error) = relay_result {
         // Provider TUI hooks must not become turn blockers. The receiver path
@@ -327,12 +330,12 @@ pub(super) fn stop_stdout_from_receiver_response(
 }
 
 fn relay_event_session_id(provider: &str, command_session_id: &str, payload: &Value) -> String {
-    if provider.trim().eq_ignore_ascii_case("codex")
-        && let Some(payload_session_id) = payload_session_id(payload)
-    {
-        return payload_session_id;
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "codex" => payload_session_id(payload),
+        "antigravity" => crate::services::tui_input::payload_text(payload, &["conversationId"]),
+        _ => None,
     }
-    command_session_id.to_string()
+    .unwrap_or_else(|| command_session_id.to_string())
 }
 
 fn payload_session_id(payload: &Value) -> Option<String> {
@@ -351,7 +354,7 @@ fn hook_success_stdout(provider: &str) -> &'static str {
         // Codex parses suppressOutput for some events but does not implement it
         // consistently yet; return an empty success object so managed relay
         // hooks stay observational.
-        "codex" => "{}",
+        "codex" | "antigravity" => "{}",
         _ => r#"{"suppressOutput":true}"#,
     }
 }

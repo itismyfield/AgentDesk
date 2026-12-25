@@ -13,6 +13,8 @@ use crate::services::memory::memento_writer_guard::{
     invalidate_writer_receipts, writer_fingerprint,
 };
 
+const AGY: &str = "antigravity";
+
 struct ReceiptStore<'a> {
     dir: &'a Path,
     endpoint: &'a str,
@@ -28,7 +30,11 @@ pub(super) fn observe(
     payload: &Value,
 ) -> Option<String> {
     let provider = provider.trim().to_ascii_lowercase();
-    if !is_write(payload) || !matches!(provider.as_str(), "claude" | "codex") {
+    let agy_payload = (provider == AGY)
+        .then(|| agy_mcp_payload(payload))
+        .flatten();
+    let payload = agy_payload.as_ref().unwrap_or(payload);
+    if !is_write(payload) || !matches!(provider.as_str(), "claude" | "codex" | AGY) {
         return None;
     }
     if !event.eq_ignore_ascii_case("PreToolUse") && !event.eq_ignore_ascii_case("PostToolUse") {
@@ -54,6 +60,35 @@ pub(super) fn observe(
         session,
         payload,
     )
+}
+
+#[cfg(unix)]
+pub(crate) fn observe_agy_result(session: &str, update: &Value) {
+    let completed = update["status"] == "completed";
+    let payload = json!({
+        "toolCall": {
+            "id": update["toolCallId"],
+            "name": update["name"],
+            "args": update["rawInput"],
+        },
+        "tool_response": completed.then_some(&update["rawOutput"]),
+    });
+    observe(AGY, "PostToolUse", session, &payload);
+}
+
+fn agy_mcp_payload(payload: &Value) -> Option<Value> {
+    let call = &payload["toolCall"];
+    let args = &call["args"];
+    if call["name"] != "call_mcp_tool" {
+        return None;
+    }
+    let (server, tool) = (args["ServerName"].as_str()?, args["ToolName"].as_str()?);
+    Some(json!({
+        "tool_name": format!("mcp__{server}__{tool}"),
+        "tool_use_id": call["id"],
+        "tool_input": args["Arguments"],
+        "tool_response": payload["tool_response"],
+    }))
 }
 
 fn tool_name(payload: &Value) -> String {
@@ -114,7 +149,7 @@ fn observe_at(
     }
     let result = process(store, provider, pre, session, payload);
     match result {
-        Ok(reason) => reason.map(deny),
+        Ok(reason) => reason.map(|reason| deny(provider, reason)),
         // Local observation failure does not establish a duplicate. Preserve
         // normal writes instead of making disk/payload problems a tool ban.
         Err(error) => {
@@ -124,7 +159,10 @@ fn observe_at(
     }
 }
 
-fn deny(reason: &str) -> String {
+fn deny(provider: &str, reason: &str) -> String {
+    if provider == AGY {
+        return json!({"decision": "deny", "reason": reason}).to_string();
+    }
     // Claude and Codex (verified against rust-v0.155.1 output_parser.rs)
     // accept this contract with a nonempty permissionDecisionReason.
     json!({"hookSpecificOutput": {"hookEventName":"PreToolUse", "permissionDecision":"deny", "permissionDecisionReason":reason}}).to_string()
@@ -199,7 +237,7 @@ fn process(
         // correlation without permanently suppressing a genuinely new fact.
         if read_receipt(&confirmed)
             .ok()
-            .is_some_and(|owner| valid_owner(&owner))
+            .is_some_and(|stored_by| valid_owner(&stored_by) && stored_by != owner)
         {
             return Ok(Some(
                 "This same Memento write payload was already stored successfully. No new knowledge is present. Skip this write; use amend only for a real correction or remember for genuinely new information.",
