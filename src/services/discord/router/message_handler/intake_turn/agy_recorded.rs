@@ -584,7 +584,7 @@ impl Handoff {
             Ok(plan) => plan,
             Err(ProduceFailure::Held(error)) => {
                 if let Some(owner) = owned() {
-                    owner.settle(OwnedEnd::SetupFailed(error.clone())).await;
+                    owner.settle(OwnedEnd::NextTurn).await;
                 }
                 return Err(Internal(error));
             }

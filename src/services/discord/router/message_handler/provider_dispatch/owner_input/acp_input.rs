@@ -63,7 +63,7 @@ pub(super) async fn settle_running(
         Ok(false) => {}
         Ok(true) => {
             let claim = claim(mailbox, front).await?;
-            return hand_off(mailbox, &claim, 0).await.map(Some);
+            return joined(shared, mailbox, channel, &claim).await.map(Some);
         }
         Err(_) => return wait(None).await.map(Some),
     }
@@ -88,19 +88,55 @@ pub(super) async fn settle_running(
         return wait(None).await.map(Some);
     };
     let claim = claim(mailbox, front).await?;
-    if seat.offer(pool, &shared.token_hash, message, body).await != SteeringOffer::Joined {
-        return wait(Some(claim.number())).await.map(Some);
+    match seat.offer(pool, &shared.token_hash, message, body).await {
+        SteeringOffer::Joined => joined(shared, mailbox, channel, &claim).await,
+        SteeringOffer::Queue | SteeringOffer::Held => wait(Some(claim.number())).await,
+        SteeringOffer::Unconfirmed => unconfirmed(shared, mailbox, channel, &claim).await,
     }
-    let settled = hand_off(mailbox, &claim, 0).await;
+    .map(Some)
+}
+
+async fn note(shared: &Shared, channel: ChannelId, front: &Front, result: &Attempt) {
+    let originals = std::slice::from_ref(&front.1);
+    busy_retry::note_busy_result(shared, &shared.provider, channel, originals, &[], result).await;
+}
+
+async fn joined(
+    shared: &Shared,
+    mailbox: &ChannelMailboxHandle,
+    channel: ChannelId,
+    claim: &FrontClaim,
+) -> Attempt {
+    let settled = hand_off(mailbox, claim, 0).await;
+    let message = MessageId::new(claim.front().1.message_id);
     crate::services::discord::inject_disposition::record_observed(
         &shared.provider,
         channel,
-        MessageId::new(message),
+        message,
     )
     .await;
-    let originals = std::slice::from_ref(&front.1);
-    busy_retry::note_busy_result(shared, &shared.provider, channel, originals, &[], &Ok(())).await;
-    settled.map(Some)
+    note(shared, channel, claim.front(), &Ok(())).await;
+    settled
+}
+
+async fn unconfirmed(
+    shared: &Shared,
+    mailbox: &ChannelMailboxHandle,
+    channel: ChannelId,
+    claim: &FrontClaim,
+) -> Attempt {
+    const REASON: &str = "acp_steering_unconfirmed";
+    let (front, number) = (claim.front().clone(), claim.number());
+    mailbox
+        .v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("V2 not adopted")?;
+            Ok(owner.retain_claimed_unconfirmed((&front, number), REASON))
+        })
+        .await?
+        .map_err(Failure::from)?;
+    let result = Err(REASON.into());
+    note(shared, channel, claim.front(), &result).await;
+    result
 }
 
 impl OwnedInput for OwnerTurn {

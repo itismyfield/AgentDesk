@@ -956,6 +956,13 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
             return Err(Failure::dead_bound_recovery(&reason));
         }
     };
+    let input = match acp_input::imessage_claim(&shared, channel, &front.1).await {
+        Ok(input) => input,
+        Err(error) => {
+            hold_start(&mailbox, channel, &front).await;
+            return Err(error);
+        }
+    };
     let (held, holder) = (front.clone(), mailbox.clone());
     let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
     let claim =
@@ -1000,7 +1007,6 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     let owner_name = crate::services::discord::queue_dispatch::kickoff::queued_owner_name;
     let name = owner_name(deps.http, intervention.author_id).await;
     let at = (shared.provider.clone(), channel);
-    let input = acp_input::imessage_claim(&shared, channel, &owner.front().1).await?;
     let with_claim = crate::services::imsg_reply::agy_input::with_claim;
     let started = match (&kept, deps.ctx_for_chained_dispatch) {
         // Its session key, role, workspace and fresh boundary resolve as its legacy start's do.

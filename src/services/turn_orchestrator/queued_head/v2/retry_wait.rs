@@ -150,6 +150,14 @@ impl Owner {
             .snapshot
             .retry_wait()
             .filter(|wait| matches_front(&wait.ticket, &wait.front));
+        if cause == RetryCause::AcpSetup
+            && let Some(wait) = previous.filter(|wait| wait.armed && wait.cause == cause)
+        {
+            let wait_seq = wait.wait_seq;
+            self.revoke_front();
+            self.held = Some(front.1.message_id);
+            return Ok(Some(wait_seq));
+        }
         let used = self
             .snapshot
             .front_retry()

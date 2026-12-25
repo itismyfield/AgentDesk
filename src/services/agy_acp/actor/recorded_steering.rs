@@ -113,6 +113,7 @@ pub enum SteeringOffer {
     Queue,
     Joined,
     Held,
+    Unconfirmed,
 }
 
 impl Active {
@@ -125,7 +126,7 @@ impl Active {
     async fn withdraw(&self, pool: &PgPool, message: u64) -> SteeringOffer {
         match retract(pool, self.key, &self.header, message).await {
             Ok(true) => SteeringOffer::Queue,
-            Ok(false) | Err(_) => SteeringOffer::Held,
+            Ok(false) | Err(_) => SteeringOffer::Unconfirmed,
         }
     }
 
@@ -134,10 +135,10 @@ impl Active {
         match steering_outcome(relay, message, wait).await {
             Ok(Steered::Declined) => self.withdraw(pool, message).await,
             Ok(Steered::Absent | Steered::Joined | Steered::Refused) => SteeringOffer::Joined,
-            Ok(Steered::Silent) => SteeringOffer::Held,
+            Ok(Steered::Silent) => SteeringOffer::Unconfirmed,
             Err(error) => {
                 tracing::warn!(channel = self.key.destination.get(), %error, "agy steering reply unreadable");
-                SteeringOffer::Held
+                SteeringOffer::Unconfirmed
             }
         }
     }
@@ -254,7 +255,7 @@ impl Active {
             Ok(false) => self.withdraw(pool, message).await,
             Err(error) => {
                 tracing::warn!(channel = self.key.destination.get(), %error, "agy steering prefix held");
-                SteeringOffer::Held
+                SteeringOffer::Unconfirmed
             }
         }
     }

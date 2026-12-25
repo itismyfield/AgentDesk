@@ -33,6 +33,11 @@ impl Owner {
             }
             return match &entry.reason {
                 RetainedReason::Unconfirmed => Held::Unconfirmed,
+                RetainedReason::Rejected { reason, .. }
+                    if reason.starts_with(start_failure::PRIOR_DELIVERY) =>
+                {
+                    Held::Unconfirmed
+                }
                 RetainedReason::Rejected { reason, .. } => Held::NotSent(reason.clone()),
             };
         }
