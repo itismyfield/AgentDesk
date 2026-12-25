@@ -36,11 +36,7 @@ pub(in super::super) fn known(path: &Path, hashes: &[String]) -> Option<bool> {
 }
 
 pub(in super::super) fn unscoped_store(path: &Path) -> Result<Option<Arc<Store>>, String> {
-    owned_store(path, false, |_| true, || {})
-}
-
-pub(in super::super) fn append_store(path: &Path) -> Result<Option<Arc<Store>>, String> {
-    owned_store(path, true, |_| true, || {})
+    owned_store(path, |_| true, || {})
 }
 
 pub(in super::super) fn observed_store(
@@ -52,9 +48,7 @@ pub(in super::super) fn observed_store(
 ) -> Result<Arc<Store>, String> {
     let include = |candidate: &OwnedEntry<'_>| match candidate {
         OwnedEntry::Bound(e) => {
-            e.provider == provider
-                && e.session == session
-                && (e.append.is_some() || hashes.contains(&e.class_hash))
+            e.provider == provider && e.session == session && hashes.contains(&e.class_hash)
         }
         OwnedEntry::Unbound(r) => {
             r.key.provider().unwrap_or_default() == provider
@@ -62,7 +56,7 @@ pub(in super::super) fn observed_store(
                 && hashes.contains(&r.frame.class_hash)
         }
     };
-    match owned_store(path, false, include, on_materialize)? {
+    match owned_store(path, include, on_materialize)? {
         Some(store) => Ok(store),
         None => read(path).map(Arc::new),
     }
@@ -70,19 +64,12 @@ pub(in super::super) fn observed_store(
 
 fn owned_store(
     path: &Path,
-    append: bool,
     include: impl Fn(&OwnedEntry<'_>) -> bool,
     on_materialize: impl FnMut(),
 ) -> Result<Option<Arc<Store>>, String> {
     view(path, |state| {
         state.map(|state| {
-            let mut candidates = (state.live.iter().map(|b| &b.entry))
-                .chain(state.passive.iter().filter_map(|p| p.entry.as_ref()));
-            if append && !candidates.any(|e| e.append.is_some()) {
-                return Arc::default();
-            }
-            let selected = owned(state, include, on_materialize);
-            let entries = selected.map(|(entry, _)| entry).collect();
+            let entries = owned(state, include, on_materialize).collect();
             Arc::new(Store { entries })
         })
     })

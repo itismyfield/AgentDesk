@@ -114,12 +114,22 @@ pub(crate) async fn routine_target(
         Some(None) => return Ok(Some(None)),
         external => external.flatten(),
     };
+    let adopted = external.is_some();
     let Some((policy, pair, fixed)) =
         placements(pool, &id, provider, channel, channel, gateway, external).await?
     else {
         return Ok(None);
     };
-    let (ctx, _) = policy_context(pool, provider, channel, &policy, gateway, pair, fixed).await?;
+    let (ctx, _) = policy_context(
+        pool,
+        provider,
+        channel,
+        &policy,
+        gateway,
+        pair,
+        (fixed, adopted),
+    )
+    .await?;
     let mut tx = pool.begin().await?;
     let shared = snapshot::read_without_custody(&mut tx, &id, &ctx).await?;
     if fixed && shared.availability[0] != owner_record::fallback::Availability::Available {
@@ -203,7 +213,7 @@ async fn policy_context(
     policy: &str,
     gateway: &str,
     pair: [String; 2],
-    fixed: bool,
+    (fixed, adopted): (bool, bool),
 ) -> Result<(snapshot::Context, (String, Vec<String>)), sqlx::Error> {
     let (agent, labels) = agent_id_and_preferred_labels(pool, policy)
         .await?
@@ -214,9 +224,9 @@ async fn policy_context(
         pair,
         fixed,
         gateway: Some(gateway.into()),
-        auth_profile: crate::services::cluster::readiness::expected_auth_profile(
-            provider, channel, &agent,
-        ),
+        auth_profile: (!adopted).then(|| {
+            crate::services::cluster::readiness::expected_auth_profile(provider, channel, &agent)
+        }),
         lease_seconds: i64::try_from(worker_heartbeat_lease_secs()).unwrap_or(i64::MAX),
     };
     Ok((context, (agent, labels)))
@@ -240,7 +250,7 @@ async fn switch(
         policy,
         ctx.leader_instance_id,
         pair,
-        fixed,
+        (fixed, adopted),
     )
     .await?;
     let mut tx = pool.begin().await?;

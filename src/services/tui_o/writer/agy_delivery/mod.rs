@@ -142,7 +142,7 @@ pub trait Transport {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
-    SettleSession(Option<uuid::Uuid>),
+    SettleSession(Option<uuid::Uuid>, Option<crate::db::turns::TurnTokenUsage>),
     ReleaseLease,
 }
 
@@ -439,19 +439,21 @@ impl<'a> Replay<'a> {
                             let recorded = plan.stamp().recorded;
                             let outcome = plan.outcome();
                             let body = plan.done_body();
-                            projection
-                                .confirm_delivery(
-                                    lease,
-                                    (*execution, inputs, transcript.as_ref()),
-                                    outcome,
-                                    body,
-                                    (&recorded.steered, plan.fingerprint),
-                                    (recorded.usage, metadata),
-                                )
-                                .await?;
+                            Box::pin(projection.confirm_delivery(
+                                lease,
+                                (*execution, inputs, transcript.as_ref()),
+                                outcome,
+                                body,
+                                (&recorded.steered, plan.fingerprint),
+                                (recorded.usage, metadata),
+                            ))
+                            .await?;
                         }
                         projection
-                            .apply(lease, Effect::SettleSession(execution))
+                            .apply(
+                                lease,
+                                Effect::SettleSession(execution, plan.stamp().recorded.usage),
+                            )
                             .await
                     },
                     Stage::Release,

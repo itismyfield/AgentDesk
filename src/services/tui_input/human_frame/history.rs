@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-pub mod append;
 #[cfg(test)]
 mod checked_tests;
 mod compat;
@@ -44,7 +43,7 @@ struct Entry {
     screen_prefix: String,
     events: Vec<Event>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    append: Option<append::State>,
+    append: Option<serde_json::Value>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -101,120 +100,22 @@ fn readable(path: &Path) -> Result<std::sync::Arc<Store>, String> {
     read(path).map(std::sync::Arc::new)
 }
 
-/// What the V1 append readers match against: the V1 store, or a V2 history's owned entries when
-/// it holds any append entry.
-fn readable_append(path: &Path) -> Result<std::sync::Arc<Store>, String> {
-    if let Some(store) = v2::reader::append_store(path)? {
-        return Ok(store);
-    }
-    read(path).map(std::sync::Arc::new)
-}
-
-/// A non-scoped writer's change; the ledger's format is chosen under its lock.
-fn update<T>(apply: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
-    v2::keyless::update(&path()?, apply)
-}
-
 fn file_id(meta: &stat::Metadata) -> [u64; 2] {
     file_identity(meta).into()
 }
 
 pub fn register(
-    (provider, session, id, author): (&str, &str, &str, &str),
+    owner: (&str, &str, &str, &str),
     transcript: &Path,
     offset: u64,
     frame: &str,
 ) -> Result<(), String> {
-    if let Some(result) =
-        v2::scoped_register((provider, session, id, author), transcript, offset, frame)
-    {
-        return result;
-    }
-    register_inner(
-        (provider, session, id, author),
-        transcript,
-        offset,
-        frame,
-        None,
-    )
-}
-
-fn register_inner(
-    (provider, session, id, author): (&str, &str, &str, &str),
-    transcript: &Path,
-    offset: u64,
-    frame: &str,
-    append: Option<append::State>,
-) -> Result<(), String> {
-    let file = file_id(&stat::path(transcript).map_err(|error| error.to_string())?);
-    v2::keyless::register(
-        &path()?,
-        Entry {
-            id: id.into(),
-            provider: provider.into(),
-            session: session.into(),
-            path: transcript.into(),
-            file,
-            offset,
-            author: author.into(),
-            hash: hash(frame),
-            body_hash: hash(frame.split_once(']').map_or("", |(_, tail)| {
-                tail.strip_prefix(' ')
-                    .or_else(|| tail.strip_prefix('\n'))
-                    .unwrap_or(tail)
-            })),
-            class_hash: hash(frame.trim()),
-            header: frame
-                .split_once(']')
-                .map_or(frame, |(head, _)| head)
-                .to_string()
-                + "]",
-            screen_prefix: screen_prefix(frame),
-            events: Vec::new(),
-            append,
-        },
-    )
-}
-
-pub fn withdraw(id: &str, transcript: &Path) {
-    // A scoped attempt keeps its registration and writes nothing; only the queue's exact
-    // not-sent proof, projected as abandoned, releases its collision candidate.
-    if v2::scoped() {
-        return;
-    }
-    if let Err(error) = update(|store| {
-        store.entries.retain(|entry| {
-            entry.id != id
-                || entry.path != transcript
-                || !entry.events.is_empty()
-                || entry
-                    .append
-                    .as_ref()
-                    .is_some_and(|a| a.admission != append::Admission::Reserved)
-        });
-        Ok(())
-    }) {
-        tracing::warn!(%error, "unwritten frame ledger reservation retained");
-    }
+    v2::scoped_register(owner, transcript, offset, frame)
+        .unwrap_or_else(|| Err("frame registration outside a channel attempt".into()))
 }
 
 pub fn registered(id: &str, transcript: &Path, frame: &str) -> bool {
-    if let Some(registered) = v2::scoped_registered(id, transcript, frame) {
-        return registered;
-    }
-    let Ok(meta) = stat::path(transcript) else {
-        return false;
-    };
-    // A V2 history's owned entries keep the attempt it recorded while V1.
-    let Some(store) = path().ok().and_then(|path| readable(&path).ok()) else {
-        return false;
-    };
-    store.entries.iter().any(|entry| {
-        entry.id == id
-            && entry.path == transcript
-            && entry.file == file_id(&meta)
-            && entry.hash == hash(frame)
-    })
+    v2::scoped_registered(id, transcript, frame).unwrap_or(false)
 }
 
 pub(crate) fn known(frame: &str) -> bool {
@@ -232,59 +133,8 @@ pub(crate) fn known(frame: &str) -> bool {
         .any(|entry| hashes.contains(&entry.class_hash))
 }
 
-/// Claims a complete exact record once; a known record identity cannot move between attempts.
-pub fn receipt(
-    id: &str,
-    transcript: &Path,
-    offset: u64,
-    kind: &str,
-    row: Option<&str>,
-    frame: &str,
-) -> Option<bool> {
-    if let Some(receipt) = v2::scoped_receipt(id, transcript, offset, frame) {
-        return receipt;
-    }
-    let file = file_id(&stat::path(transcript).ok()?);
-    update(|store| {
-        let Some(target) = store.entries.iter().position(|entry| {
-            entry.id == id
-                && entry.path == transcript
-                && entry.file == file
-                && entry.hash == hash(frame)
-                && entry.offset <= offset
-                && entry.append.is_none()
-        }) else {
-            return Ok(None);
-        };
-        let key = row.map_or_else(|| format!("{kind}:{offset}"), |row| format!("{kind}:{row}"));
-        let same = |entry: &Entry| entry.path == transcript && entry.file == file;
-        if let Some(owner) = store
-            .entries
-            .iter()
-            .position(|entry| same(entry) && entry.events.iter().any(|event| event.key == key))
-        {
-            return Ok((owner == target).then_some(true));
-        }
-        if matches!(kind, "command" | "user")
-            && store.entries.iter().enumerate().any(|(index, entry)| {
-                index != target
-                    && same(entry)
-                    && entry.hash == store.entries[target].hash
-                    && entry.events.iter().any(|event| event.kind == "enqueue")
-            })
-        {
-            return Ok(None);
-        }
-        let owner = target;
-        store.entries[owner].events.push(Event {
-            key,
-            row: row.map(str::to_string),
-            kind: kind.into(),
-        });
-        Ok((owner == target).then_some(true))
-    })
-    .ok()
-    .flatten()
+pub fn receipt(id: &str, transcript: &Path, offset: u64, frame: &str) -> bool {
+    v2::scoped_receipt(id, transcript, offset, frame).unwrap_or(false)
 }
 
 pub enum ObservedAttempt {
@@ -361,10 +211,7 @@ fn observed_at_checked(
         .collect();
     let store = v2::reader::observed_store(&path?, provider, session, &hashes, on_materialize)?;
     let matching = |entry: &Entry| {
-        entry.append.is_none()
-            && entry.provider == provider
-            && entry.session == session
-            && hashes.contains(&entry.class_hash)
+        entry.provider == provider && entry.session == session && hashes.contains(&entry.class_hash)
     };
     if let Some(row) = row
         && let Some(entry) = store.entries.iter().find(|entry| {
@@ -376,9 +223,6 @@ fn observed_at_checked(
         })
     {
         return Ok(ObservedAttempt::Known(entry.id.clone()));
-    }
-    if let Some(observed) = append::observed(&store, provider, session, prompts, row) {
-        return Ok(observed);
     }
     Ok(if store.entries.iter().any(matching) {
         ObservedAttempt::Pending
@@ -484,10 +328,7 @@ fn owner_in(
     row: &str,
 ) -> RowOwner {
     let same = |entry: &&Entry| {
-        entry.append.is_none()
-            && entry.provider == provider
-            && entry.session == session
-            && hashes.contains(&entry.class_hash)
+        entry.provider == provider && entry.session == session && hashes.contains(&entry.class_hash)
     };
     let mut files: Vec<(&Path, [u64; 2])> = Vec::new();
     for entry in store.entries.iter().filter(same) {
@@ -648,7 +489,7 @@ mod tests {
             return;
         }
         let (_root, transcript, session, frame) = setup("claude-replay");
-        register(
+        v2::seed_old_entry(
             ("claude", &session, "ca720101", "720101"),
             &transcript,
             0,
@@ -697,70 +538,25 @@ mod tests {
     #[test]
     fn codex_receipt_identity_selects_each_identical_attempt_and_replays_its_own_entry() {
         use crate::services::tui_prompt_dedupe::{
-            PromptObservation, observe_codex_prompt_in_turn_at, register_injected_steer,
+            PromptObservation, observe_codex_prompt_in_turn_at,
         };
         let _runtime = crate::config::TestRuntimeRootGuard::new();
         let (_root, transcript, session, frame) = setup("codex-order");
-        register(
-            ("codex", &session, "ca720102", "720101"),
-            &transcript,
-            0,
-            &frame,
-        )
-        .unwrap();
-        assert!(register_injected_steer(
-            "codex",
-            &session,
-            "ca720102",
-            "target",
-            Some(1)
-        ));
-        assert_eq!(
-            receipt("ca720102", &transcript, 0, "codex", Some("row-a"), &frame),
-            Some(true)
-        );
-        register(
-            ("codex", &session, "ca720103", "720101"),
-            &transcript,
-            1,
-            &frame,
-        )
-        .unwrap();
-        assert!(register_injected_steer(
-            "codex",
-            &session,
-            "ca720103",
-            "target",
-            Some(2)
-        ));
-        assert_eq!(
-            receipt("ca720103", &transcript, 2, "codex", Some("row-a"), &frame),
-            None
-        );
-        assert!(matches!(
-            observed_attempt(
-                "codex",
-                &session,
-                std::slice::from_ref(&frame),
-                Some("unknown-row")
-            ),
-            ObservedAttempt::Pending
-        ));
-        assert_eq!(
-            observe_codex_prompt_in_turn_at(
-                &session,
-                &frame,
-                Some("row-a"),
-                Some("target"),
-                chrono::Utc::now()
-            ),
-            PromptObservation::InjectedSteer
-        );
-        assert_eq!(
-            receipt("ca720103", &transcript, 3, "codex", Some("row-b"), &frame),
-            Some(true)
-        );
-        for row in ["row-a", "row-b", "row-a", "row-b"] {
+        for (offset, id) in ["ca720102", "ca720103"].into_iter().enumerate() {
+            std::fs::write(&transcript, vec![b'\n'; offset]).unwrap();
+            let owner = ("codex", session.as_str(), id, "720101");
+            v2::seed_old_entry(owner, &transcript, offset as u64, &frame).unwrap();
+        }
+        v2::seed_old_receipt("ca720102", "codex", "row-a").unwrap();
+        v2::seed_old_receipt("ca720103", "codex", "row-b").unwrap();
+        let observed = |row: &str| {
+            observed_attempt("codex", &session, std::slice::from_ref(&frame), Some(row))
+        };
+        for (row, id) in [("row-a", "ca720102"), ("row-b", "ca720103")] {
+            assert!(matches!(observed(row), ObservedAttempt::Known(known) if known == id));
+        }
+        assert!(matches!(observed("unknown-row"), ObservedAttempt::Pending));
+        for row in ["row-a", "row-b", "unknown-row", "row-a"] {
             assert_eq!(
                 observe_codex_prompt_in_turn_at(
                     &session,
@@ -769,59 +565,9 @@ mod tests {
                     Some("target"),
                     chrono::Utc::now()
                 ),
-                PromptObservation::InjectedSteer
+                PromptObservation::InjectedDeferred,
+                "a row of an older release's input never opens a direct turn"
             );
         }
-        let (_cold_root, cold_transcript, cold_session, cold_frame) = setup("codex-cold");
-        register(
-            ("codex", &cold_session, "ca720108", "720101"),
-            &cold_transcript,
-            0,
-            &cold_frame,
-        )
-        .unwrap();
-        for has_receipt in [false, true] {
-            if has_receipt {
-                assert_eq!(
-                    receipt(
-                        "ca720108",
-                        &cold_transcript,
-                        0,
-                        "codex",
-                        Some("cold-row"),
-                        &cold_frame
-                    ),
-                    Some(true)
-                );
-            }
-            assert_eq!(
-                observe_codex_prompt_in_turn_at(
-                    &cold_session,
-                    &cold_frame,
-                    Some("cold-row"),
-                    Some("target"),
-                    chrono::Utc::now()
-                ),
-                PromptObservation::InjectedDeferred
-            );
-        }
-        assert!(register_injected_steer(
-            "codex",
-            &cold_session,
-            "ca720109",
-            "another-target",
-            Some(3)
-        ));
-        assert_eq!(
-            observe_codex_prompt_in_turn_at(
-                &cold_session,
-                &cold_frame,
-                Some("cold-row"),
-                Some("target"),
-                chrono::Utc::now()
-            ),
-            PromptObservation::InjectedDeferred,
-            "a durable identity absent from a nonempty memory ledger stays deferred"
-        );
     }
 }

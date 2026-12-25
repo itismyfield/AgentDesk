@@ -153,7 +153,7 @@ O readiness는 해당 노드에서 출력 소유권이 확인되고, writer가 �
 
 **Codex Herdr cold launch는 다음 조건을 별도로 확인한다.**
 
-1. Codex 바이너리와 Herdr용 source-mode 정책이 유효하다.
+1. Codex 바이너리가 있다.
 2. direct TUI hook overrides가 활성화되어 있다.
 3. 현재 AgentDesk hook endpoint가 존재한다.
 4. 선택된 바이너리의 버전·help 정보로 hook capability가 확인된다.
@@ -651,7 +651,7 @@ Claude와 Codex 실행기는 생산 dispatch에 연결되어 있지만 각각 �
 |---|---|
 | 실행 노드·endpoint 선택과 잘못된 노드에서의 실행 거절 | `src/services/turn_host.rs` (`configured_turn`); `src/services/session_host/herdr_registry.rs:143` |
 | 실행 admission과 O 준비 판정 | `src/services/turn_host.rs` (`configured_turn`); `src/services/herdr_launch.rs:65`, `:72` |
-| Codex hook·source-mode·daemon isolation 사전조건 | `src/services/codex/herdr_turn.rs:194`; [pre-T3 tui session launch L418](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch.rs#L418), [pre-T3 tui session launch L429](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch.rs#L429), [pre-T3 tui session launch L438](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch.rs#L438) |
+| Codex hook·daemon isolation 사전조건 | `src/services/codex/herdr_turn.rs:194`; [pre-T3 tui session launch L418](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch.rs#L418), [pre-T3 tui session launch L429](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch.rs#L429), [pre-T3 tui session launch L438](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch.rs#L438) |
 | 실행 정체성: owner·nonce·노드·endpoint·named session·pane·process stamp·source | `src/db/dispatched_sessions/hosted_execution.rs:33`, `:44`, `:55`, `:64`, `:74`, `:88` |
 | provider transcript/rollout과 실행의 결합 | `src/services/discord/tui_prompt_relay/herdr_source.rs:154`, `:210`, `:274` |
 | 요청의 terminal·배달 증거·큐 해제 | writer가 보내기 전에 기록하고 결과를 확정하며, 강제 종료 뒤에도 AgentDesk 정산을 수행. `src/services/tui_o/writer/deliver/prepared.rs` (`record_outcome`); `src/services/discord/herdr_terminate.rs:416`, `:423` |

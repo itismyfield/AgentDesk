@@ -89,7 +89,20 @@ fn attempt(
             Ok(())
         }),
         Arc::new(|_| Ok(())),
-        || inject(&rig.target, &request, ledger),
+        || {
+            let owner = ("codex", request.session, request.nonce, request.author);
+            let frame = crate::services::claude_tui::busy_inject::frame(
+                request.source,
+                request.author,
+                request.name,
+                request.nonce,
+                request.text,
+            );
+            let in_attempt = crate::services::tui_input::human_frame::history::v2::in_attempt;
+            in_attempt(owner, &rig.rollout, 0, &frame, || {
+                inject(&rig.target, &request, ledger)
+            })
+        },
     );
     let readies = *readies.lock().unwrap();
     (outcome, readies)

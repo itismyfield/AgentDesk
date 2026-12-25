@@ -11,9 +11,6 @@ pub fn measure(sessions: &[String]) -> Result<(Value, Value), String> {
     let owned = reader::unscoped_store(&path)?.ok_or("owned history")?;
     let owned_ns = start.elapsed().as_nanos();
     let start = Instant::now();
-    let store = reader::append_store(&path)?.ok_or("append history")?;
-    let append_ns = start.elapsed().as_nanos();
-    let start = Instant::now();
     let mut notices = Vec::with_capacity(sessions.len());
     for session in sessions {
         notices.push(
@@ -23,10 +20,10 @@ pub fn measure(sessions: &[String]) -> Result<(Value, Value), String> {
         );
     }
     let notice_ns = start.elapsed().as_nanos();
-    let appends = store.entries.iter().filter_map(|e| e.append.as_ref());
+    let appends = owned.entries.iter().filter_map(|e| e.append.as_ref());
     let receipts = appends
         .clone()
-        .filter(|a| a.receipt_start().is_some())
+        .filter(|a| a["receipt"]["start"].is_u64())
         .count();
     let events: usize = owned.entries.iter().map(|e| e.events.len()).sum();
     Ok((
@@ -37,6 +34,6 @@ pub fn measure(sessions: &[String]) -> Result<(Value, Value), String> {
             events,
             notices
         ]),
-        json!({"decode_ns":decode_ns,"owned_ns":owned_ns,"append_ns":append_ns,"notice_ns":notice_ns}),
+        json!({"decode_ns":decode_ns,"owned_ns":owned_ns,"notice_ns":notice_ns}),
     ))
 }

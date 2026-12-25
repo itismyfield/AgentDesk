@@ -70,7 +70,7 @@ pub(super) async fn route_by_preference(
                 let mut reasons = readiness::placement_readiness(
                     node,
                     ctx.provider,
-                    &auth_profile,
+                    Some(&auth_profile),
                     preferred_node.is_some(),
                 )
                 .reasons;

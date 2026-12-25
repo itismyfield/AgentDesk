@@ -57,9 +57,6 @@ fn native_8148_v3_reader_keeps_follower_results_through_projection_and_compactio
         assert_eq!(settlement["future_proof"], json!({"native_id":"run-1"}));
         assert_eq!(settlement["warned"], true);
         assert!(settlement["ticket"]["owning_episode"].is_null());
-        let boot = native::boot_records(&dir.path().join("frames.json"), "claude").unwrap();
-        assert_eq!(boot.len(), 1);
-        assert_eq!(boot[0]["settlement"], *settlement);
         assert!(super::super::compat::read_legacy(&dir.path().join("frames.json")).is_err());
     }
 }
@@ -121,7 +118,7 @@ fn test_dir(runtime: &crate::config::TestRuntimeRootGuard) -> tempfile::TempDir 
 }
 
 #[test]
-fn native_8148_boot_reader_exempts_only_decoded_historical_envelopes() {
+fn native_8148_activation_reader_exempts_only_decoded_historical_envelopes() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let dir = test_dir(&runtime);
     let path = dir.path().join("frames.json");
@@ -130,11 +127,12 @@ fn native_8148_boot_reader_exempts_only_decoded_historical_envelopes() {
         r#"{"version":2,"live":[],"passive":[]}"#,
     ] {
         std::fs::write(&path, raw).unwrap();
-        assert!(native::boot_records(&path, "claude").unwrap().is_empty());
+        let records = native::legacy_activation_records(&path, "claude").unwrap();
+        assert!(records.is_empty());
     }
     for raw in [r#"{"version":2,"live":7,"passive":[]}"#, "{broken"] {
         std::fs::write(&path, raw).unwrap();
-        assert!(native::boot_records(&path, "claude").is_err());
+        assert!(native::legacy_activation_records(&path, "claude").is_err());
     }
     std::fs::remove_file(&path).unwrap();
     let fixture = Fixture::at(path.clone(), 8148500, true);
@@ -142,7 +140,7 @@ fn native_8148_boot_reader_exempts_only_decoded_historical_envelopes() {
     value["version"] = json!(2);
     std::fs::write(&path, value.to_string()).unwrap();
     assert!(
-        native::boot_records(&path, "claude").is_err(),
+        native::legacy_activation_records(&path, "claude").is_err(),
         "a native ticket cannot use the historical exception"
     );
 }
@@ -298,8 +296,14 @@ fn a_keyed_open_record_settles_after_its_device_number_changes() {
     let file = [json!([dev, ino]), json!([dev + 1, ino])].map(|file| file.to_string());
     let raw = f.history.json().unwrap().to_string();
     std::fs::write(&path, raw.replace(&file[0], &file[1])).unwrap();
-    let boot = native::boot_records(&path, "claude").unwrap().remove(0);
-    let record = native::RestoredRecord::decode(boot).unwrap();
+    let live = Registry::at(path).json().unwrap()["live"][0].clone();
+    let record = native::RestoredRecord::decode(json!({
+        "namespace": ns,
+        "settlement": live["registration"]["native_settlement"],
+        "registration": live["registration"],
+        "entry": live,
+    }))
+    .unwrap();
     assert!(record.settlement.outcome.is_none(), "kept open by the boot");
     let ticket = record.settlement.ticket;
     let source = ticket.source.unwrap();
