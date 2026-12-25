@@ -6,7 +6,7 @@ use super::runtime_store;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub(super) struct TurnMetric {
-    pub turn_id: Option<String>,
+    pub turn_id: String,
     pub channel_id: u64,
     pub provider: String,
     pub timestamp: String, // ISO 8601

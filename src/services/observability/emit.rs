@@ -24,12 +24,9 @@ pub fn emit_turn_finished_with_dispatch_kind(
     dispatch_kind: Option<&str>,
 ) {
     let draft = turn_finished(
-        provider,
-        channel_id,
-        session_key,
+        (provider, channel_id, session_key),
         turn_id,
-        outcome,
-        duration_ms,
+        (outcome, duration_ms),
         tmux_handoff,
         dispatch_kind,
     );
@@ -38,14 +35,10 @@ pub fn emit_turn_finished_with_dispatch_kind(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn turn_finished(
-    provider: &str,
-    channel_id: u64,
-    session_key: Option<&str>,
+    (provider, channel_id, session_key): (&str, u64, Option<&str>),
     turn_id: Option<&str>,
-    outcome: &str,
-    duration_ms: i64,
+    (outcome, duration_ms): (&str, i64),
     tmux_handoff: bool,
     dispatch_kind: Option<&str>,
 ) -> Option<EventDraft> {
@@ -57,9 +50,7 @@ fn turn_finished(
     );
     draft_event(
         "turn_finished",
-        Some(provider),
-        Some(channel_id),
-        session_key,
+        (Some(provider), Some(channel_id), session_key),
         turn_id,
         normalized_outcome.as_deref(),
         CounterDelta {
@@ -94,16 +85,13 @@ impl RecordedTurnCompletion {
 pub async fn record_turn_completion(
     conn: &mut sqlx::PgConnection,
     quality: AgentQualityEvent,
-    (provider, channel_id, session_key): (&str, u64, Option<&str>),
-    (outcome, duration_ms): (&str, i64),
+    session: (&str, u64, Option<&str>),
+    ended: (&str, i64),
 ) -> anyhow::Result<RecordedTurnCompletion> {
     let finished = turn_finished(
-        provider,
-        channel_id,
-        session_key,
+        session,
         quality.source_event_id.as_deref(),
-        outcome,
-        duration_ms,
+        ended,
         false,
         None,
     );
@@ -518,9 +506,7 @@ pub(super) fn emit_event(
 ) {
     let draft = draft_event(
         event_type,
-        provider,
-        channel_id,
-        session_key,
+        (provider, channel_id, session_key),
         turn_id,
         status,
         counter_delta,
@@ -531,12 +517,9 @@ pub(super) fn emit_event(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draft_event(
     event_type: &str,
-    provider: Option<&str>,
-    channel_id: Option<u64>,
-    session_key: Option<&str>,
+    (provider, channel_id, session_key): (Option<&str>, Option<u64>, Option<&str>),
     turn_id: Option<&str>,
     status: Option<&str>,
     counter_delta: CounterDelta,

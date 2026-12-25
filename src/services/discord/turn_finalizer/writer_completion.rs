@@ -195,10 +195,7 @@ pub fn measure_completion(
     measured: TurnMeasurement,
 ) {
     let metric = metrics::TurnMetric {
-        turn_id: Some(crate::db::turns::discord_turn_id(
-            turn.channel_id,
-            turn.user_msg_id,
-        )),
+        turn_id: crate::db::turns::discord_turn_id(turn.channel_id, turn.user_msg_id),
         channel_id: turn.channel_id,
         provider: shared.provider.as_str().to_owned(),
         timestamp: measured
