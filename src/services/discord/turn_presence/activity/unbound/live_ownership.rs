@@ -133,7 +133,8 @@ impl OwnerInputs {
         let pool = shared.pg_pool.as_ref().ok_or("database unavailable")?;
         let routines = match membership.receipt_runtimes() {
             Ok(runtimes) => {
-                routine_owner::routine_turn_evidence(pool, &runtimes, names, channel).await
+                let key = adk_session::build_namespaced_session_key;
+                routine_owner::routine_turn_evidence(pool, &runtimes, names, channel, key).await
             }
             Err(error) => Err(error),
         };
