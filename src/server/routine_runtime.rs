@@ -73,9 +73,6 @@ pub(super) async fn routine_upkeep_loop(
         }
         match store.recover_stale_running_runs().await {
             Ok(recovered) if !recovered.is_empty() => {
-                for run in &recovered {
-                    discord_logger.log_recovery(&store, run).await;
-                }
                 tracing::info!(
                     target: TRACING_TARGET,
                     recovered = recovered.len(),

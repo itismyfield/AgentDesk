@@ -502,6 +502,264 @@ async fn consecutive_failure_alert_fires_once_per_streak_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg() {
+    use crate::services::routines::RoutineLifecycleEvent;
+    use crate::services::routines::execution_mode::{
+        ExecutionDefinition, ProviderChoice, RoutineExecutionMode, RunnerSpec,
+    };
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let store = store(&pool);
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_cc, provider_channels)
+         VALUES ('alert-agent', 'alert agent', 'claude', '6553001', $1)",
+    )
+    .bind(json!({"antigravity": "6553002", "codex": "6553003"}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mock = MockDiscord::start().await;
+    let bots = BotHttp(vec![
+        ("claude", mock.http.clone()),
+        ("codex", mock.http.clone()),
+        ("antigravity", mock.http.clone()),
+    ]);
+    let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), Some(Arc::new(bots)));
+
+    for (selected, channel) in [
+        (None, "6553001"),
+        (Some("antigravity"), "6553002"),
+        (Some("codex"), "6553003"),
+    ] {
+        let saved_thread = "1696981466667000001";
+        let new = new_routine("channel-alert", Some("alert-agent"), Some(saved_thread));
+        let definition = ExecutionDefinition {
+            mode: RoutineExecutionMode::Channel,
+            runner: RunnerSpec::quickjs(new.script_ref.as_deref().unwrap()),
+        };
+        let choice = ProviderChoice {
+            provider: selected.map(str::to_owned),
+            model: None,
+        };
+        let routine = store
+            .attach_routine_with_choice(
+                new,
+                Some(&definition),
+                3,
+                &choice,
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+
+        let check = |expected: Vec<&'static str>| {
+            let (pool, routine, mock) = (&pool, &routine, &mock);
+            async move {
+                let mut rows: Vec<(String, String, String)> = sqlx::query_as(
+                    "SELECT target, source, reason_code FROM message_outbox WHERE session_key LIKE $1",
+                )
+                .bind(format!("routine:{}:%", routine.id))
+                .fetch_all(pool)
+                .await
+                .unwrap();
+                assert_eq!(rows.len(), expected.len(), "{rows:?}");
+                for (target, source, reason) in &rows {
+                    assert_eq!(target, &format!("channel:{channel}"));
+                    assert!(
+                        crate::services::message_outbox::is_non_turn_operational_alert(
+                            source,
+                            Some(reason)
+                        )
+                    );
+                }
+                rows.sort_by(|a, b| a.2.cmp(&b.2));
+                let mut expected = expected;
+                expected.sort_unstable();
+                assert_eq!(
+                    rows.iter().map(|r| r.2.as_str()).collect::<Vec<_>>(),
+                    expected
+                );
+                assert!(
+                    mock.every_write().is_empty(),
+                    "alert must only enqueue to the outbox"
+                );
+            }
+        };
+        let run = |result: Option<Value>, failed: bool| {
+            let (store, logger, routine) = (&store, &logger, &routine);
+            async move {
+                let claimed = store.claim_run_now(&routine.id).await.unwrap().unwrap();
+                if failed {
+                    assert!(
+                        store
+                            .fail_run(&claimed.run_id, "fixture failure", result.clone(), None)
+                            .await
+                            .unwrap()
+                    );
+                } else {
+                    assert!(
+                        store
+                            .finish_run(&claimed.run_id, None, None, None, None)
+                            .await
+                            .unwrap()
+                    );
+                }
+                let outcome = RoutineRunOutcome {
+                    run_id: claimed.run_id,
+                    routine_id: claimed.routine_id,
+                    script_ref: claimed.script_ref,
+                    action: "agent".into(),
+                    status: if failed { "failed" } else { "succeeded" }.into(),
+                    result_json: None,
+                    error: failed.then(|| "fixture failure".into()),
+                };
+                assert_eq!(
+                    logger.log_run_outcome(store, &outcome).await.status,
+                    "skipped"
+                );
+                let alert = logger.alert_consecutive_failures(store, &outcome, 3).await;
+                assert_ne!(alert.status, "failed", "{:?}", alert.warning);
+            }
+        };
+        let threshold = "routine_consecutive_failures";
+        for expected in [vec![], vec![], vec![threshold], vec![threshold]] {
+            run(None, true).await;
+            check(expected).await;
+        }
+        run(None, false).await;
+        for _ in 0..3 {
+            run(Some(json!({"delivery": "turn_start"})), true).await;
+            check(vec![threshold]).await;
+        }
+        for expected in [vec![threshold], vec![threshold], vec![threshold, threshold]] {
+            run(None, true).await;
+            check(expected).await;
+        }
+
+        for event in [
+            RoutineLifecycleEvent::Attached,
+            RoutineLifecycleEvent::Resumed,
+            RoutineLifecycleEvent::Detached,
+        ] {
+            assert_eq!(
+                logger
+                    .log_routine_event_by_id(&store, &routine.id, event)
+                    .await
+                    .status,
+                "skipped"
+            );
+        }
+        assert!(store.pause_routine(&routine.id).await.unwrap());
+        assert_eq!(
+            logger
+                .log_routine_event_by_id(&store, &routine.id, RoutineLifecycleEvent::Paused)
+                .await
+                .status,
+            "ok"
+        );
+        check(vec![threshold, threshold, "routine_paused"]).await;
+        let stored = store.get_routine(&routine.id).await.unwrap().unwrap();
+        assert_eq!(stored.discord_thread_id.as_deref(), Some(saved_thread));
+        assert_eq!(
+            logger
+                .log_stale_paused(&store, &stored, 86_400, 3_600)
+                .await
+                .status,
+            "ok"
+        );
+        check(vec![
+            threshold,
+            threshold,
+            "routine_paused",
+            "routine_paused_stale",
+        ])
+        .await;
+        assert!(store.resume_routine(&routine.id, None).await.unwrap());
+        let claim = store.claim_run_now(&routine.id).await.unwrap().unwrap();
+        assert!(
+            store
+                .pause_after_run(&claim.run_id, None, None, None)
+                .await
+                .unwrap()
+        );
+        let outcome = RoutineRunOutcome {
+            run_id: claim.run_id,
+            routine_id: routine.id.clone(),
+            script_ref: claim.script_ref,
+            action: "pause".into(),
+            status: "paused".into(),
+            result_json: None,
+            error: None,
+        };
+        assert_eq!(logger.log_run_outcome(&store, &outcome).await.status, "ok");
+        check(vec![
+            threshold,
+            threshold,
+            "routine_paused",
+            "routine_paused_stale",
+            "routine_run_attention",
+        ])
+        .await;
+
+        sqlx::query("UPDATE routines SET discord_thread_id = NULL WHERE id = $1")
+            .bind(&routine.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let stored = store.get_routine(&routine.id).await.unwrap().unwrap();
+        assert_eq!(
+            logger
+                .log_stale_paused(&store, &stored, 86_400, 3_600)
+                .await
+                .status,
+            "ok"
+        );
+        check(vec![
+            threshold,
+            threshold,
+            "routine_paused",
+            "routine_paused_stale",
+            "routine_run_attention",
+        ])
+        .await;
+
+        assert!(store.resume_routine(&routine.id, None).await.unwrap());
+        let claim = store.claim_run_now(&routine.id).await.unwrap().unwrap();
+        let loader = RoutineScriptLoader::new().unwrap();
+        let failed = crate::services::routines::execute_claimed_script_run(
+            &store, &loader, None, claim, true, None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(failed.status, "failed");
+        assert_eq!(
+            store
+                .get_routine(&routine.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "paused"
+        );
+        assert_eq!(logger.log_run_outcome(&store, &failed).await.status, "ok");
+        check(vec![
+            threshold,
+            threshold,
+            "routine_paused",
+            "routine_paused_stale",
+            "routine_run_attention",
+            "routine_run_attention",
+        ])
+        .await;
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn checkpoint_rejected_completion_counts_toward_the_failure_alert_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
