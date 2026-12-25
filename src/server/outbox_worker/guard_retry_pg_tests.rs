@@ -25,8 +25,9 @@ async fn output_origin_guard_database_error_retries_after_json_read_pg() {
                 .await
                 .unwrap()
         } else {
-            message_outbox::enqueue_outbox_pg_on_tx(&mut tx, message)
+            message_outbox::enqueue_outbox_pg_on_tx_with_ttl(&mut tx, message, 0)
                 .await
+                .unwrap()
                 .unwrap()
         };
         tx.commit().await.unwrap();
@@ -110,8 +111,9 @@ async fn output_origin_confirmed_denials_remain_held_on_real_drain_pg() {
             session_key: None,
         };
         let id = if kind == "unstamped" {
-            message_outbox::enqueue_outbox_pg_on_tx(&mut tx, message)
+            message_outbox::enqueue_outbox_pg_on_tx_with_ttl(&mut tx, message, 0)
                 .await
+                .unwrap()
                 .unwrap()
         } else {
             output::enqueue_on_tx(&mut tx, message, &origin.seal(message.content))
