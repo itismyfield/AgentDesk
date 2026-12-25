@@ -207,13 +207,18 @@ pub(in crate::services::discord) async fn session_endpoint(
     decide(shared, provider, channel.get()).await.endpoint()
 }
 
+#[derive(Debug)]
+pub(in crate::services::discord) struct ModelChange {
+    pub(in crate::services::discord) effort_reset: bool,
+}
+
 pub(in crate::services::discord) async fn update_channel_model_override(
     shared: &Arc<SharedData>,
     token: &str,
     channel_id: serenity::ChannelId,
     provider: &ProviderKind,
     next_override: Option<String>,
-) -> io::Result<bool> {
+) -> io::Result<Option<ModelChange>> {
     shared.check_settings_owner(provider, channel_id).await?;
     let (channel_name, cwd) = super::effort::session_facts(shared, channel_id).await;
     let endpoint = session_endpoint(shared, provider, channel_id).await;
@@ -224,7 +229,7 @@ pub(in crate::services::discord) async fn update_channel_model_override(
         .get(&channel_id)
         .map(|v| v.clone());
     if same_model_override(current.as_deref(), next_override.as_deref()) {
-        return Ok(false);
+        return Ok(None);
     }
     let model = super::effort::model_for_write(
         shared,
@@ -234,7 +239,13 @@ pub(in crate::services::discord) async fn update_channel_model_override(
         next_override.as_deref(),
     );
     let next = (model.as_deref(), cwd.as_deref());
-    super::effort::check_saved_model(&settings, channel_id, provider, next)?;
+    let effort_reset = super::effort::check_saved_model(
+        &settings,
+        channel_id,
+        provider,
+        next,
+        next_override.is_none(),
+    )?;
     let reset = endpoint.is_none()
         && session_reset_required_for_model_change(
             provider,
@@ -243,6 +254,9 @@ pub(in crate::services::discord) async fn update_channel_model_override(
         );
     let mut candidate = settings.clone();
     let key = channel_id.get().to_string();
+    if effort_reset {
+        candidate.channel_effort_levels.remove(&key);
+    }
     candidate.channel_relaunch_pending.remove(&key);
     match &next_override {
         Some(model) => {
@@ -274,7 +288,7 @@ pub(in crate::services::discord) async fn update_channel_model_override(
             .remove(&channel_id);
     }
     sync_session_reset_pending(shared, channel_id);
-    Ok(true)
+    Ok(Some(ModelChange { effort_reset }))
 }
 
 pub(in crate::services::discord) async fn update_channel_fast_mode(
@@ -301,8 +315,8 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
         let held = transition.lock().await;
         if !herdr_settings::dormant(shared, runtime_channel_id).await {
             drop(held);
-            let channels = (runtime_channel_id, channel_id);
-            let applied = herdr_settings::fast(shared, token, channels, Some(enabled)).await;
+            let command = herdr_settings::Command::begin(shared, runtime_channel_id).await;
+            let applied = command.fast(token, channel_id, Some(enabled)).await;
             return applied
                 .map(|(_, changed)| changed)
                 .map_err(io::Error::other);

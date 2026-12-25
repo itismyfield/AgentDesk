@@ -20,11 +20,13 @@ fixtures, generated paths and documentation do not count. Rust inline
 a test-module declaration without an inline body does not hide following code.
 
 `scripts/pr_cap_prod.py` uses the same net limit as the campaign skill.
-Its `EXCLUDE` tuple skips: `tests/*`, `*/tests/*`,
-`*_tests.rs`, `*_test.rs`, `*/fixtures/*`,
+Its `EXCLUDE` tuple skips: `tests/*`, `*/tests/*`, `*/fixtures/*`,
 `*/testdata/*`, `*.snap`, `docs/*`, `*.md`,
 `scripts/lib_test_inventory_manifest.txt`, `scripts/pg_test_lane_manifest.txt`,
 `scripts/sql_execution_surface_inventory.json`, and `*/generated/*`.
+`RUST_TEST_PATH` also skips `.rs` files under `test/`, `tests/`, `benches/` or `examples/`,
+`.rs` files whose stem is `test` or `tests`, files named `*_test.rs`, `*_tests.rs` or `tests_*.rs`,
+and paths where `test_support` is a whole name part, as in `*_test_support.rs`.
 Outside those paths, `test_*.py` files must define tests to qualify for exclusion.
 Only eligible data matching a valid `scripts/cap_generated_data.tsv` row
 gets the additional generated-data exemption.

@@ -286,6 +286,7 @@ pub struct RestartLifecycle {
     /// One deferred drain task per channel, retained until pending arm requests are evaluated.
     pub deferred_hook_channels: dashmap::DashMap<ChannelId, Arc<super::queue_io::BackstopSlot>>,
     pub queue_transition_waiters: dashmap::DashSet<(ChannelId, ChannelId)>,
+    pub setting_commands: super::session_transition::SessionTransitionLocks,
     pub queue_release_waits: dashmap::DashMap<ChannelId, tokio::task::AbortHandle>,
     /// When this provider started reconcile/recovery for the current boot.
     pub recovery_started_at: std::time::Instant,

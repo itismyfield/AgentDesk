@@ -467,7 +467,7 @@ async fn expired_spool_waits_for_initial_and_changed_native_observations() {
             1,
             "native stamp is deferred, first_pending={first_pending}"
         );
-        assert_eq!(answers(&h), ["old answer", "next answer"]);
+        assert_eq!(answers(&h), ["old answer"]);
         let snapshots = port.snapshots.load(Ordering::SeqCst);
         let protected_ledger = std::fs::read(ledger_path(&h)).unwrap();
 

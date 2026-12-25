@@ -10,6 +10,9 @@ const words = {
   clearedUnconfirmed: "cleared unconfirmed",
   settled: "settled",
   lost: "dropped and recoverable",
+  live: "only in Discord history",
+  claimed: "claimed, body not stored",
+  claimLost: "claimed, then lost with the process",
 };
 export const inputLabel = (input) => words[input];
 export const state = (v) => {
@@ -29,6 +32,9 @@ const steps = {
   Drop: "a waiting input is dropped",
   Clear: "the owner clears waiting inputs",
   Scan: "catch-up scans",
+  ClaimLive: "a turn claims the live input",
+  StoreBody: "the turn stores the input body",
+  Crash: "the process ends before storing the body",
   Done: "nothing left to do",
 };
 export const step = (action) => steps[action] ?? action;

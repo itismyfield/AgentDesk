@@ -7,7 +7,7 @@ mod agents_input_result;
 mod agents_remote_requests;
 mod agents_setup;
 mod agents_turn_deliver;
-mod agents_turn_target;
+pub(in crate::server) mod agents_turn_target;
 pub mod analytics;
 #[cfg(test)]
 mod api_transport_tests;
@@ -60,7 +60,6 @@ mod skill_usage_analytics;
 pub mod skills_api;
 pub mod stats;
 mod telemetry_latency;
-mod transcript_rotation;
 mod user_session;
 mod users;
 // Herdr hosting exists only on unix; elsewhere the route is absent.
@@ -69,8 +68,8 @@ mod users;
 mod herdr_terminate;
 
 use axum::{
-    Router,
-    http::header::CONTENT_TYPE,
+    RequestPartsExt, Router,
+    http::{header::CONTENT_TYPE, request::Parts},
     response::{IntoResponse, Response},
 };
 
@@ -333,6 +332,13 @@ pub(super) fn protected_api_domain(router: ApiRouter, state: AppState) -> ApiRou
             auth::auth_middleware,
         ))
         .layer(axum::middleware::map_response(error_envelope_middleware))
+}
+
+async fn is_local_operator(parts: &mut Parts, state: &AppState) -> bool {
+    parts
+        .extract_with_state::<auth::HumanInputCaller, _>(state)
+        .await
+        .is_ok()
 }
 
 async fn error_envelope_middleware(response: Response) -> Response {

@@ -879,6 +879,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     use crate::services::discord::turn_finalizer::{
         active_supply::settle_switched, native_prepare,
     };
+    use owned_busy::dead_bound::DeadBound::{Refused, Reobserve, Retry};
     let transport = QueueTransport::from_runtime(&shared);
     let deps = transport
         .as_ref()
@@ -914,20 +915,37 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         return Err(Failure::veto(NoKey::new(Cause::RestartRecovery, reason)));
     }
     let recovery = super::start_failure::MissingRecovery::default();
-    let refusal_reason = if !native_prepare::ingress_ready(&shared, channel).await {
-        Some("native input ownership unavailable or clearing".into())
+    let setting = shared.restart.setting_commands.lock(channel);
+    let observed = if setting.try_lock().is_err() {
+        Err(Reobserve("setting command in progress".into()))
+    } else if !native_prepare::ingress_ready(&shared, channel).await {
+        Err(Retry(
+            "native input ownership unavailable or clearing".into(),
+        ))
     } else if let Some(context) = kept.as_ref()
-        && let Err(reason) = start_wait::recover_dead(&shared, channel, context, &recovery).await
+        && let Err(why) = start_wait::recover_dead(&shared, channel, context, &recovery).await
     {
-        Some(reason)
+        Err(why)
     } else if seed.is_none()
-        && first_input_hold(&shared, &shared.provider, channel, None)
-            .await
-            .is_some()
+        && let Some(hold) = first_input_hold(&shared, &shared.provider, channel, None).await
     {
-        Some("channel execution unavailable".into())
+        Err(Reobserve(format!("first input held: {hold:?}")))
     } else {
-        None
+        Ok(())
+    };
+    let refusal_reason = match observed {
+        Ok(()) => None,
+        Err(Refused(reason)) => Some(reason),
+        Err(Retry(reason) | Reobserve(reason)) => {
+            hold_start(&mailbox, channel, &front).await;
+            let transition = shared.session_transition_locks.lock(channel);
+            if transition.try_lock().is_err() {
+                use crate::services::discord::queue_io::kick_after_transition;
+                let released = "first_input_transition_released";
+                kick_after_transition(&shared, &shared.provider, channel, channel, released);
+            }
+            return Err(Failure::dead_bound_recovery(&reason));
+        }
     };
     let (held, holder) = (front.clone(), mailbox.clone());
     let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
