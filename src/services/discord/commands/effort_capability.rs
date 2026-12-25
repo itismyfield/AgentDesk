@@ -3,6 +3,7 @@ use poise::serenity_prelude::ChannelId;
 
 use crate::services::provider::ProviderKind;
 
+pub(super) const DEFAULT_EFFORT: &str = "기본값";
 const CLAUDE_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 pub(in crate::services::discord) struct Capability {
@@ -13,27 +14,28 @@ pub(in crate::services::discord) struct Capability {
 }
 
 impl Capability {
-    pub(in crate::services::discord) fn supports(&self, level: &str) -> Result<(), String> {
-        if self.levels.iter().any(|supported| supported == level) {
-            return Ok(());
+    pub(super) fn compatible(&self, level: &str) -> Result<bool, String> {
+        if let Some(reason) = &self.reason {
+            return Err(reason.clone());
         }
         if level == "ultra"
             && let Some(ask) = &self.ultra
         {
-            return match ask()? {
-                true => Ok(()),
-                false => Err("현재 Claude 모델/워크플로에서 ultra를 지원하지 않아 변경하지 않았습니다. 모델은 그대로 유지됩니다.".into()),
-            };
+            return ask();
         }
-        // A reason about ultra, or about a channel with no levels at all, answers only for those.
-        let reason = (level == "ultra" || self.levels.is_empty())
-            .then(|| self.reason.as_ref())
-            .flatten();
-        Err(reason.cloned().unwrap_or_else(|| {
-            format!(
+        Ok(!self.lacks(level))
+    }
+
+    pub(super) fn supports(&self, level: &str) -> Result<(), String> {
+        if self.compatible(level)? {
+            Ok(())
+        } else if self.ultra.is_some() {
+            Err("현재 Claude 모델/워크플로에서 ultra를 지원하지 않아 변경하지 않았습니다. 모델은 그대로 유지됩니다.".into())
+        } else {
+            Err(format!(
                 "현재 채널 모델은 effort `{level}`를 지원하지 않습니다. 모델은 그대로 유지됩니다."
-            )
-        }))
+            ))
+        }
     }
 
     /// Whether the model is known to lack `level`: its levels are listed and `level` is not one,
@@ -60,7 +62,7 @@ impl Capability {
 }
 
 /// A channel that takes no level at all, for `reason`.
-pub(in crate::services::discord) fn refused(reason: String) -> Capability {
+fn refused(reason: String) -> Capability {
     Capability {
         levels: Vec::new(),
         reason: Some(reason),
@@ -134,10 +136,6 @@ fn listed(efforts: Result<Vec<String>, String>) -> Capability {
             reason: None,
             ultra: None,
         },
-        Err(reason) => Capability {
-            levels: Vec::new(),
-            reason: Some(reason),
-            ultra: None,
-        },
+        Err(reason) => refused(reason),
     }
 }

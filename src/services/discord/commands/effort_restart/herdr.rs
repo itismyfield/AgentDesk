@@ -45,7 +45,11 @@ pub(in crate::services::discord) async fn notice(
         .channel_effort_levels
         .get(&key)
         .cloned();
-    if saved.as_deref() == Some(level) {
+    if saved
+        .as_deref()
+        .unwrap_or(super::super::effort_capability::DEFAULT_EFFORT)
+        == level
+    {
         return format!("effort는 이미 `{level}`로 저장돼 있습니다. 바꾼 설정이 없습니다.");
     }
     let Some(target) = target else {

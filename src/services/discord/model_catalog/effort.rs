@@ -26,12 +26,27 @@ pub(in crate::services::discord) fn codex_supported_efforts(
     model: Option<&str>,
     codex_home: Option<&Path>,
 ) -> Result<Vec<String>, String> {
-    let model = exact_model(model)?;
     let home = codex_home
         .map(Path::to_path_buf)
         .or_else(crate::services::codex_tui::rollout_tail::default_codex_home)
         .ok_or_else(|| "Codex launch home을 확인하지 못했습니다.".to_string())?;
     crate::config::test_instance::environment::validate_provider_home("codex", &home)?;
+    let config;
+    let model = if let Some(model) = exact_model(model) {
+        model
+    } else {
+        config = super::bounded_cache_file::read_regular_file_bounded(
+            &home.join("config.toml"),
+            MAX_CACHE_BYTES,
+        )
+        .and_then(|raw| String::from_utf8(raw).ok())
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok());
+        let Some(model) = exact_model(config.as_ref().and_then(|doc| doc.get("model")?.as_str()))
+        else {
+            return Ok(Vec::new());
+        };
+        model
+    };
     let raw = super::bounded_cache_file::read_regular_file_bounded(
         &home.join("models_cache.json"),
         MAX_CACHE_BYTES,
@@ -44,10 +59,20 @@ pub(in crate::services::discord) fn agy_supported_efforts(
     model: Option<&str>,
     channel: u64,
 ) -> Result<Vec<String>, String> {
+    let model = exact_model(model);
     let opened_by = model.is_none().then_some(channel);
-    let options = crate::config::runtime_root()
-        .and_then(|root| super::last_model_options(&root, opened_by))
-        .ok_or("agy가 알려 온 모델 목록이 아직 없습니다. 대화를 한 번 한 뒤 다시 골라 주세요.")?;
+    let Some(options) =
+        crate::config::runtime_root().and_then(|root| super::last_model_options(&root, opened_by))
+    else {
+        return if model.is_none() {
+            Ok(Vec::new())
+        } else {
+            Err(
+                "agy가 알려 온 모델 목록이 아직 없습니다. 대화를 한 번 한 뒤 다시 골라 주세요."
+                    .into(),
+            )
+        };
+    };
     let offered = options.efforts(model);
     if offered.is_empty() {
         return Err("현재 채널 agy 모델에는 고를 수 있는 effort 단계가 없습니다.".into());
@@ -59,11 +84,10 @@ pub(in crate::services::discord) fn agy_supported_efforts(
         .collect())
 }
 
-fn exact_model(model: Option<&str>) -> Result<&str, String> {
+fn exact_model(model: Option<&str>) -> Option<&str> {
     model
         .map(str::trim)
         .filter(|model| !model.is_empty() && !model.eq_ignore_ascii_case("default"))
-        .ok_or_else(|| "현재 채널 Codex 모델을 확인하지 못했습니다.".to_string())
 }
 
 fn from_cache(raw: &[u8], model: &str) -> Result<Vec<String>, String> {
@@ -118,8 +142,8 @@ mod tests {
 
     #[test]
     fn unknown_or_ambiguous_codex_metadata_never_offers_guessed_efforts() {
-        assert!(exact_model(None).is_err());
-        assert!(exact_model(Some("default")).is_err());
+        assert!(exact_model(None).is_none());
+        assert!(exact_model(Some("default")).is_none());
         assert!(from_cache(br#"{"models":[{"slug":"gpt-6-astra"}]}"#, "gpt-6-astra").is_err());
         assert!(from_cache(&metadata(&[("gpt-6-astra", &[])]), "gpt-6-astra").is_err());
         assert!(
