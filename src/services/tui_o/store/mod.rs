@@ -233,6 +233,7 @@ impl OStore {
         }
         let root = runtime_root.join(STORE_DIR_NAME);
         durable::ensure_dir(&root)?;
+        let _sealing = SEALING.lock().unwrap_or_else(PoisonError::into_inner);
         durable::sweep_tmp(&root)?;
         let store = Self { root };
         store.seal_interrupted_takeover(can_seal);
@@ -242,7 +243,6 @@ impl OStore {
     /// Seals the era a late takeover's or a prelaunch's `begin_era_as` left unsealed: only when its
     /// `init` is the store's sole one and the channel recovers under that era. Else it holds.
     fn seal_interrupted_takeover(&self, can_seal: impl FnOnce(u64) -> bool) {
-        let _sealing = SEALING.lock().unwrap_or_else(PoisonError::into_inner);
         let Ok(None) = self.read_era() else { return };
         let Ok(channels) = self.channels_with_init() else {
             return;
