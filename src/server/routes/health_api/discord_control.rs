@@ -68,7 +68,7 @@ pub async fn send_to_agent_handler(
             registry,
             state.pg_pool_ref(),
             &body_str,
-            CommandActor::from(auth_strength),
+            CommandActor::new(auth_strength, None),
         )
         .await;
     legacy_json_response(status_str, &response_body)

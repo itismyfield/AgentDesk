@@ -1,24 +1,24 @@
 use std::io;
 
-use adk_engine::api_caller_observability::AuthStrength;
+use adk_engine::api_caller_observability::{AuthStrength, unverified_actor};
 use serde_json::json;
 use sqlx::PgPool;
 
 use crate::db::discord_audit::{self, Event, PrePostIntent};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum CommandActor {
     ServerAdmin,
     Loopback,
-    Unauthenticated,
+    Unauthenticated(Option<String>),
 }
 
-impl From<AuthStrength> for CommandActor {
-    fn from(strength: AuthStrength) -> Self {
+impl CommandActor {
+    pub fn new(strength: AuthStrength, claimed: Option<String>) -> Self {
         match strength {
             AuthStrength::ServerAdmin => Self::ServerAdmin,
             AuthStrength::Loopback => Self::Loopback,
-            AuthStrength::None | AuthStrength::TailnetPeer => Self::Unauthenticated,
+            AuthStrength::None | AuthStrength::TailnetPeer => Self::Unauthenticated(claimed),
         }
     }
 }
@@ -27,7 +27,7 @@ pub struct CommandPostIntent<'a> {
     pool: &'a PgPool,
     event_key: String,
     channel_id: String,
-    actor: &'static str,
+    actor: String,
     unauthenticated: bool,
     intent: PrePostIntent,
 }
@@ -41,9 +41,9 @@ pub async fn begin_post<'a>(
 ) -> io::Result<CommandPostIntent<'a>> {
     let channel_id = channel_id.to_string();
     let (actor, unauthenticated) = match actor {
-        CommandActor::ServerAdmin => ("api:server-admin", false),
-        CommandActor::Loopback => ("api:loopback", false),
-        CommandActor::Unauthenticated => ("api:unauthenticated", true),
+        CommandActor::ServerAdmin => ("api:server-admin".into(), false),
+        CommandActor::Loopback => ("api:loopback".into(), false),
+        CommandActor::Unauthenticated(claimed) => (unverified_actor(claimed.as_deref()), true),
     };
     let event_key = format!("inject:{channel_id}:attempt:{}", uuid::Uuid::new_v4());
     let mut detail = json!({
@@ -58,7 +58,7 @@ pub async fn begin_post<'a>(
         entity_type: "channel",
         entity_id: &channel_id,
         action: "inject",
-        actor,
+        actor: &actor,
         detail,
     };
     let intent = discord_audit::record_intent(pool, event).await?;
@@ -108,7 +108,7 @@ impl CommandPostIntent<'_> {
             entity_type: "channel",
             entity_id: &self.channel_id,
             action: "inject",
-            actor: self.actor,
+            actor: &self.actor,
             detail,
         };
         match discord_audit::stage(self.pool, event).await {
