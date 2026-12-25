@@ -10,6 +10,8 @@ use super::runtime::DecisionRuntime;
 use crate::db::decisions::discussion;
 use crate::db::decisions::requests::{self, Lifecycle, PublicationOutcome, RequestRow};
 use crate::services::discord::{DiscordBotSettings, Error, SharedData, decision_forums};
+use crate::services::tui_o::repost::io::{send_limited, wire_client};
+use crate::services::tui_o::repost::send::AttemptGuard;
 
 pub(super) const BUTTON: &str = "decision:";
 const FORUM_NAME: &str = "decision";
@@ -106,17 +108,11 @@ pub(super) async fn publish(
             .await
             .map_err(|e| (decision_forums::status(&e), e.to_string()))
     } else {
-        post_images(&ctx.http, channel, body, request)
-            .await
-            .map_err(|e| (e.status().map(|s| s.as_u16()), e.to_string()))
+        post_images(&ctx.http, channel, &body, request).await
     };
     let outcome = match posted {
         Ok(thread) => receipt(thread.id),
         Err((status, error)) => match status {
-            Some(429) => {
-                requests::withdraw_publication(pool, id).await?;
-                return Err(error.into());
-            }
             Some(403) => PublicationOutcome::Rejected("decision_post_forbidden"),
             Some(400 | 401 | 404 | 413 | 422) => {
                 PublicationOutcome::Rejected("decision_post_rejected")
@@ -134,37 +130,41 @@ pub(super) async fn publish(
 async fn post_images(
     http: &discord::Http,
     channel_id: discord::ChannelId,
-    body: Value,
+    body: &Value,
     request: &RequestRow,
-) -> reqwest::Result<discord::GuildChannel> {
+) -> Result<discord::GuildChannel, (Option<u16>, String)> {
     use reqwest::multipart::{Form, Part};
-    let mut form = Form::new().text("payload_json", body.to_string());
-    for (index, (image, bytes)) in request.images.iter().zip(&request.uploads).enumerate() {
-        let mime = if image.filename.ends_with(".png") {
-            "image/png"
-        } else {
-            "image/jpeg"
-        };
-        let file = Part::bytes(bytes.clone())
-            .file_name(image.filename.clone())
-            .mime_str(mime)?;
-        form = form.part(format!("files[{index}]"), file);
-    }
-    let route = Route::ChannelForumPosts { channel_id }.path();
+    let route = Route::ChannelForumPosts { channel_id };
     let base = http.proxy.as_deref().unwrap_or("https://discord.com");
-    let url = route.replacen("https://discord.com", base.trim_end_matches('/'), 1);
-    let post = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?
-        .post(url)
-        .header(reqwest::header::AUTHORIZATION, http.token())
-        .header(reqwest::header::USER_AGENT, discord::USER_AGENT)
-        .multipart(form);
-    admitted(post.send())
-        .await?
-        .error_for_status()?
-        .json()
-        .await
+    let url = (route.path()).replacen("https://discord.com", base.trim_end_matches('/'), 1);
+    let client = wire_client(http.proxy.is_some()).map_err(|error| (None, error))?;
+    let build = || {
+        let mut form = Form::new().text("payload_json", body.to_string());
+        for (index, (image, bytes)) in request.images.iter().zip(&request.uploads).enumerate() {
+            let mime = if image.filename.ends_with(".png") {
+                "image/png"
+            } else {
+                "image/jpeg"
+            };
+            let file = Part::bytes(bytes.clone())
+                .file_name(image.filename.clone())
+                .mime_str(mime)
+                .map_err(|error| error.to_string())?;
+            form = form.part(format!("files[{index}]"), file);
+        }
+        let post = (client.post(&url))
+            .header(reqwest::header::AUTHORIZATION, http.token())
+            .header(reqwest::header::USER_AGENT, discord::USER_AGENT)
+            .multipart(form);
+        post.build().map_err(|error| error.to_string())
+    };
+    let post = Request::new(route, LightMethod::Post);
+    let guard = AttemptGuard::until(None);
+    let sent = send_limited((http, &client), &post, build, &guard, None).await;
+    let sent = sent.map_err(|outcome| (None, format!("{outcome:?}")))?;
+    let refused = |error: reqwest::Error| (error.status().map(|s| s.as_u16()), error.to_string());
+    let sent = sent.error_for_status().map_err(refused)?;
+    sent.json().await.map_err(refused)
 }
 
 fn receipt(thread: discord::ChannelId) -> PublicationOutcome<'static> {

@@ -181,7 +181,7 @@ online이 아닐 때를 "죽음"으로 읽는다(leader의 heartbeat 정리가 o
 |---|---|---|
 | PostBegin → PostFinish(`posts`) | 설계 N01(ask)·N08(provider 최초 글) | intent를 먼저 저장하고 starter를 한 번 게시한다. 응답을 들으면 `disabled`, 못 들으면 `posting`에 남는다 |
 | Reconcile | 설계 N08(reconcile) | 응답 유실 뒤에는 request marker로 같은 글을 찾는다. 새 POST를 하지 않는다 |
-| PostRejected | 설계 §5의 확정 4xx | 게시 확정 거절은 `post_failed`, 자동 재POST 없음. 429는 이 전이가 아니라 게시 전(`new`)으로 되돌아가며 모델에는 없다 |
+| PostRejected | 설계 §5의 확정 4xx | 게시 확정 거절은 `post_failed`, 자동 재POST 없음 |
 | `disabled` phase · Activate | 설계 §13 P2-3 표의 조각 3·4 행 | 조각 3은 비활성 버튼과 "아직 선택을 받지 않음"만 노출한다. Activate는 조각 4의 배선이다 |
 | ThreadMessage(대조, `leaked`) | 설계 E49·N22 | decision 글의 메시지는 일반 agent intake로 가지 않는다. guard는 포럼을 기준으로 해야 thread id 저장 전(`posting`)에도 성립한다 |
 | Bootstrap · `tempHeld` (P2 ①) | `src/services/discord/queue_io/decision_drain.rs` `run`(:54)·`node`(:63), `src/db/decisions.rs` `HOLDER`(:155) | 2c head는 cluster 등록 전에 물으면 임시 이름(hostname-pid)을 holder로 고정한다 = `TempHolderId` |
