@@ -18,6 +18,7 @@ macro_rules! claim_columns {
 mod decision_wait;
 mod definition_reads;
 mod scheduled_claim;
+pub use scheduled_claim::PlacementCandidate;
 mod screen_wait;
 pub use screen_wait::ScreenWaitRef;
 mod terminal_outcomes;
@@ -240,6 +241,7 @@ impl RoutineStore {
             r#"
             FROM routines
             WHERE id = $1 AND agent_id IS NOT DISTINCT FROM $2 AND execution_mode IS NOT DISTINCT FROM $3
+              AND provider IS NOT DISTINCT FROM $4
               AND status = 'enabled'
               AND in_flight_run_id IS NULL
               AND NOT wake_on_check
@@ -247,7 +249,7 @@ impl RoutineStore {
             FOR UPDATE SKIP LOCKED
             "#
         ))
-        .bind(routine_id).bind(&placement.agent_id).bind(&placement.execution_mode)
+        .bind(routine_id).bind(&placement.agent_id).bind(&placement.execution_mode).bind(&placement.choice.provider)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| anyhow!("claim run-now routine {routine_id}: select candidate: {e}"))?;
@@ -265,9 +267,12 @@ impl RoutineStore {
             {
                 channel = crate::db::agents::load_agent_channel_bindings_on(&mut *tx, agent)
                     .await?
-                    .and_then(|row| row.primary_channel())
-                    .as_deref()
-                    .and_then(snowflake);
+                    .and_then(|bindings| {
+                        super::provider_choice::AgentProviderChannels::with_bindings(bindings)
+                            .route(agent, &placement.choice)
+                            .ok()
+                    })
+                    .and_then(|route| snowflake(&route.channel));
             }
             let mut detail = json!({"routine_id":routine_id, "run_id":run.run_id});
             let (entity, key) = if let Some(channel) = channel {

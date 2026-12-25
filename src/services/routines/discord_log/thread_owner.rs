@@ -8,7 +8,7 @@ pub struct ThreadOwnerUnread {
     pub message: String,
 }
 
-pub(super) async fn routine_thread_route(
+pub(in crate::services::routines) async fn routine_thread_route(
     pool: &PgPool,
     routine_id: &str,
     agent_id: &str,

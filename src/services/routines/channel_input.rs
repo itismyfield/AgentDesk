@@ -4,14 +4,13 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
 
+use super::discord_log::routine_thread_route;
 use super::discord_port::{
     RoutineBotHttpPort, RoutineInputClaim, RoutineInputTarget, RoutineTurnStartOutcome,
     RoutineTurnStartRequest,
 };
 use super::execution_mode::RoutineExecutionMode;
-use super::provider_choice::{
-    AgentProviderChannels, ProviderChoice, ProviderRoute, channel_snowflake,
-};
+use super::provider_choice::{ProviderRoute, channel_snowflake};
 use super::store::{ClaimedRoutineRun, RoutineStore};
 use super::text::compact_multiline;
 use crate::domain::message_split::{
@@ -130,8 +129,7 @@ pub(super) async fn agent_channel<'a>(
         .agent_id
         .as_deref()
         .ok_or_else(|| anyhow!("routine agent is required"))?;
-    let channels = AgentProviderChannels::load(store.pool(), agent_id).await?;
-    let route = channels.route(agent_id, &ProviderChoice::default())?;
+    let (_, route, _) = routine_thread_route(store.pool(), &claimed.routine_id, agent_id).await?;
     let parent = channel_snowflake(&route.channel)
         .ok_or_else(|| anyhow!("invalid routine input channel"))?;
     Ok((agent_id, route, parent))

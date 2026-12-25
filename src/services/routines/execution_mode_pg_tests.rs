@@ -618,6 +618,7 @@ const TAIL: &str = "본문끝🚀";
 
 struct InputBotHttp {
     http: Arc<Http>,
+    route: (&'static str, u64),
     starts: Mutex<Vec<(RoutineTurnStartRequest, usize)>>,
     completed_posts: AtomicUsize,
     interrupt_after_accept: AtomicBool,
@@ -630,6 +631,7 @@ impl InputBotHttp {
     fn new(http: Arc<Http>) -> Self {
         Self {
             http,
+            route: ("claude", PARENT),
             starts: Mutex::default(),
             completed_posts: AtomicUsize::default(),
             interrupt_after_accept: AtomicBool::default(),
@@ -651,8 +653,10 @@ impl InputBotHttp {
         assert_eq!(starts.len(), 1, "one handoff per run");
         let (request, completed_posts) = starts.pop().unwrap();
         assert_eq!(completed_posts, expected_posts, "post before handoff");
-        assert_eq!(request.provider, "claude");
-        assert_eq!(request.parent_channel_id, PARENT);
+        assert_eq!(
+            (request.provider.as_str(), request.parent_channel_id),
+            self.route
+        );
         assert_eq!(request.channel_id, channel);
         assert_eq!(request.prompt.as_bytes(), prompt.as_bytes());
         let origin_id = format!("routine:{routine_id}:run:{run_id}");
@@ -693,8 +697,7 @@ impl RoutineBotHttpPort for InputBotHttp {
         _: bool,
     ) -> BoxFuture<'a, anyhow::Result<RoutineInputTarget>> {
         Box::pin(async move {
-            assert_eq!(provider, "claude");
-            assert_eq!(parent_channel_id, PARENT);
+            assert_eq!((provider, parent_channel_id), self.route);
             if let Some((pool, run_id)) = &self.refuse_preflight {
                 let action: Option<String> =
                     sqlx::query_scalar("SELECT action FROM routine_runs WHERE id = $1")
@@ -718,12 +721,12 @@ impl RoutineBotHttpPort for InputBotHttp {
     ) -> BoxFuture<'a, anyhow::Result<u64>> {
         Box::pin(async move {
             assert!(Arc::ptr_eq(&target.owner_http, &self.http));
-            if channel != PARENT {
+            if channel != self.route.1 {
                 assert_eq!(
                     crate::services::channel_roles::config_projection::known_thread_parent(
                         ChannelId::new(channel)
                     ),
-                    Some(PARENT),
+                    Some(self.route.1),
                     "parent must be available for the first notice before the turn starts",
                 );
             }
@@ -763,6 +766,14 @@ impl RoutineBotHttpPort for InputBotHttp {
 }
 
 async fn input_discord(failure: Option<(usize, u16)>) -> MockDiscord {
+    input_discord_at(PARENT, FIRST_THREAD, failure).await
+}
+
+async fn input_discord_at(
+    parent: u64,
+    first_thread: u64,
+    failure: Option<(usize, u16)>,
+) -> MockDiscord {
     use axum::http::Method;
 
     let threads = AtomicUsize::new(0);
@@ -771,13 +782,13 @@ async fn input_discord(failure: Option<(usize, u16)>) -> MockDiscord {
         if *method != Method::POST {
             return None;
         }
-        if path == format!("/api/v10/channels/{PARENT}/threads") {
-            let id = FIRST_THREAD + threads.fetch_add(1, Ordering::SeqCst) as u64;
+        if path == format!("/api/v10/channels/{parent}/threads") {
+            let id = first_thread + threads.fetch_add(1, Ordering::SeqCst) as u64;
             return Some((
                 200,
                 json!({
                     "id": id.to_string(), "type": 11, "name": "input",
-                    "guild_id": "1234", "parent_id": PARENT.to_string()
+                    "guild_id": "1234", "parent_id": parent.to_string()
                 }),
             ));
         }
@@ -1038,6 +1049,88 @@ async fn check_prompt_posts_pg(post_prompt: Option<bool>) {
             assert!(bot.starts.lock().unwrap().is_empty());
             assert_eq!(posted_bodies(&mock, channel), posts);
             assert_no_outbox(&pool).await;
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn routine_thread_uses_saved_non_primary_provider_channel() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let agy_parent = 8_484_201_u64;
+    sqlx::query("UPDATE agents SET provider_channels=$1 WHERE id='boot-agent'")
+        .bind(json!({"antigravity": agy_parent.to_string()}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let store = store(&pool);
+    let temp = tempfile::tempdir().unwrap();
+    let (loader, script_ref) = input_script(temp.path(), "brief");
+    for (chosen, expected, parent, thread) in [
+        (Some("antigravity"), "antigravity", agy_parent, 8_484_202),
+        (None, "claude", PARENT, 8_484_203),
+        (Some("codex"), "codex", PARENT, 8_484_204),
+    ] {
+        let choice = ProviderChoice {
+            provider: chosen.map(str::to_owned),
+            model: chosen.map(|_| "fixture-model".to_owned()),
+        };
+        let row = store
+            .attach_routine_with_choice(
+                routine(&script_ref, "fresh", None),
+                Some(&thread_definition(&script_ref)),
+                3,
+                &choice,
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let saved: ProviderChoice =
+            sqlx::query_as("SELECT provider, model FROM routines WHERE id=$1")
+                .bind(&row.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(saved, choice);
+        let claimed = store.claim_run_now(&row.id).await.unwrap().unwrap();
+        let run = claimed.run_id.clone();
+        let mock = input_discord_at(parent, thread, None).await;
+        let mut bot = InputBotHttp::new(mock.http.clone());
+        bot.route = (expected, parent);
+        let outcome = crate::services::routines::execute_claimed_script_run(
+            &store,
+            &loader,
+            Some(&bot),
+            claimed,
+            false,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        if expected == "codex" {
+            assert_eq!(outcome.status, "failed");
+            assert_eq!(
+                outcome.error.as_deref(),
+                Some("agent boot-agent has no codex provider channel for this routine")
+            );
+            assert!(bot.starts.lock().unwrap().is_empty());
+            assert!(mock.every_write().is_empty());
+        } else {
+            assert_eq!(outcome.status, "succeeded", "{:?}", outcome.error);
+            let result = outcome.result_json.unwrap();
+            assert_eq!(result["provider"], expected);
+            assert_eq!(result["input_thread_id"], thread.to_string());
+            bot.assert_start(thread, "brief", &row.id, &run, 1);
+            assert_eq!(
+                mock.calls_for(parent),
+                vec![format!("POST /api/v10/channels/{parent}/threads")]
+            );
+            assert_eq!(posted_bodies(&mock, thread).len(), 1);
         }
     }
     pool.close().await;

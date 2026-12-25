@@ -4,9 +4,10 @@ use sqlx::{Postgres, Transaction};
 
 use super::{ClaimedRoutineRun, RoutineStore, next_due_on};
 
-type PlacementCandidate = (String, Option<String>, Option<String>);
+pub type PlacementCandidate = (String, Option<String>, Option<String>, Option<String>);
 type DueRow = (
     String,
+    Option<String>,
     Option<String>,
     Option<String>,
     DateTime<Utc>,
@@ -36,17 +37,18 @@ impl RoutineStore {
         limit: u32,
         mut is_local: impl FnMut(PlacementCandidate) -> Fut,
     ) -> Result<Vec<ClaimedRoutineRun>> {
-        let (mut ids, mut agents, mut modes) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut ids, mut agents, mut modes, mut providers) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut screens = Vec::new();
         let mut cursor: Option<(DateTime<Utc>, DateTime<Utc>, String)> = None;
         while ids.len() + screens.len() < limit as usize {
             let page: Vec<DueRow> = sqlx::query_as(
                 "SELECT * FROM (
-                     SELECT id, agent_id, execution_mode, next_due_at, created_at, NULL::text AS screen_run
+                     SELECT id, agent_id, execution_mode, provider, next_due_at, created_at, NULL::text AS screen_run
                      FROM routines WHERE status='enabled' AND next_due_at<=NOW() AND in_flight_run_id IS NULL
                        AND (expires_at IS NULL OR expires_at>clock_timestamp())
                      UNION ALL
-                     SELECT r.id, rr.run_spec->>'agent_id', rr.run_spec->>'execution_mode', rr.updated_at,r.created_at,rr.id
+                     SELECT r.id, rr.run_spec->>'agent_id', rr.run_spec->>'execution_mode', r.provider, rr.updated_at,r.created_at,rr.id
                      FROM routine_runs rr JOIN routines r ON r.id=rr.routine_id AND r.in_flight_run_id=rr.id
                      WHERE rr.screen_state='ready' AND r.status='paused' AND r.pause_reason='screen'
                        AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp())
@@ -59,15 +61,16 @@ impl RoutineStore {
             .fetch_all(self.pool())
             .await?;
             let size = page.len();
-            for (id, agent, mode, due, created, screen) in page {
+            for (id, agent, mode, provider, due, created, screen) in page {
                 cursor = Some((due, created, id.clone()));
-                if is_local((id.clone(), agent.clone(), mode.clone())).await? {
+                if is_local((id.clone(), agent.clone(), mode.clone(), provider.clone())).await? {
                     if let Some(run) = screen {
-                        screens.push((run, agent, mode));
+                        screens.push((run, agent, mode, provider));
                     } else {
                         ids.push(id);
                         agents.push(agent);
                         modes.push(mode);
+                        providers.push(provider);
                     }
                     if ids.len() + screens.len() >= limit as usize {
                         break;
@@ -92,9 +95,10 @@ impl RoutineStore {
               AND next_due_at <= NOW()
               AND in_flight_run_id IS NULL
               AND (expires_at IS NULL OR expires_at > clock_timestamp())
-              AND EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[], $4::text[]) AS placed(rid, agent, mode)
+              AND EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) AS placed(rid, agent, mode, chosen_provider)
                           WHERE rid = routines.id AND agent IS NOT DISTINCT FROM routines.agent_id
-                            AND mode IS NOT DISTINCT FROM routines.execution_mode)
+                            AND mode IS NOT DISTINCT FROM routines.execution_mode
+                            AND chosen_provider IS NOT DISTINCT FROM routines.provider)
             ORDER BY next_due_at ASC, created_at ASC, id ASC
             LIMIT $1
             FOR UPDATE SKIP LOCKED
@@ -104,6 +108,7 @@ impl RoutineStore {
         .bind(ids)
         .bind(agents)
         .bind(modes)
+        .bind(providers)
         .fetch_all(&mut *tx)
         .await
         .map_err(|e| anyhow!("claim due routines: select candidates: {e}"))?;
@@ -112,8 +117,11 @@ impl RoutineStore {
         for candidate in candidates {
             claimed.push(Self::insert_scheduled_run(&mut tx, candidate).await?);
         }
-        for (run, agent, mode) in screens {
-            if let Some(resumed) = self.resume_screen(&mut tx, &run, &agent, &mode).await? {
+        for (run, agent, mode, provider) in screens {
+            if let Some(resumed) = self
+                .resume_screen(&mut tx, &run, &agent, &mode, &provider)
+                .await?
+            {
                 claimed.push(resumed);
             }
         }

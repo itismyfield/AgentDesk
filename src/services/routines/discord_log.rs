@@ -21,8 +21,9 @@ pub mod bot_http_tests;
 mod failure_alert;
 mod presentation;
 mod thread_owner;
+pub(super) use thread_owner::routine_thread_route;
+use thread_owner::thread_owner_bot;
 pub use thread_owner::{ThreadOwnerUnread, routine_thread_delivery_bot};
-use thread_owner::{routine_thread_route, thread_owner_bot};
 
 type LogResult = std::result::Result<bool, String>;
 
