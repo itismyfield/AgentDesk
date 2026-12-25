@@ -6,9 +6,6 @@ pub mod cancel_token_claude_interrupt;
 pub mod cancel_token_cleanup;
 mod cancel_watchdog;
 pub(crate) mod channel_rules;
-#[cfg(all(test, target_os = "linux"))]
-#[path = "provider/reaping_tests.rs"]
-mod child_reaping_tests;
 pub mod herdr_before_start;
 pub mod native_stop;
 mod output_reader;
@@ -78,9 +75,6 @@ impl CancelSource {
         }
     }
 
-    /// Best-effort classification of a free-form label set via
-    /// [`CancelToken::set_cancel_source`]. Unknown labels fall back to
-    /// [`CancelSource::Other`] so consumers can still branch safely.
     pub fn classify(label: &str) -> Self {
         // Order matters: more specific substrings first.
         let lower = label.to_ascii_lowercase();
@@ -336,14 +330,6 @@ impl CancelToken {
         *current_label = Some(label);
     }
 
-    pub fn set_cancel_source(&self, source: impl Into<String>) {
-        let _publication = self
-            .cancellation_publication
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        self.set_cancel_source_locked(source);
-    }
-
     /// Explicitly set the structured cancel source. Also updates the
     /// free-form label (used for tracing / dispatch reason) to the canonical
     /// string for the variant when no label was previously recorded.
@@ -421,10 +407,6 @@ impl CancelToken {
             .clone()
     }
 
-    /// Issue #2335 (a): structured classification of the cancellation
-    /// trigger. Returns `None` only if neither
-    /// [`CancelToken::set_cancel_source`] nor
-    /// [`CancelToken::set_cancel_source_kind`] has been called yet.
     pub fn cancel_source_kind(&self) -> Option<CancelSource> {
         *self
             .cancel_source_kind
@@ -733,12 +715,8 @@ mod cancel_token_tests {
             Some(4242)
         );
 
-        token.set_cancel_source("watchdog_timeout");
+        token.publish_cancel("watchdog_timeout");
         assert_eq!(token.cancel_source().as_deref(), Some("watchdog_timeout"));
-
-        token
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(cancel_requested(Some(&token)));
     }
 
@@ -764,24 +742,21 @@ mod cancel_token_tests {
         );
     }
 
-    /// `set_cancel_source` must keep the structured kind in sync so that a
-    /// caller writing only the legacy free-form label still produces a
-    /// branchable enum value (#2335 a).
     #[test]
-    fn set_cancel_source_populates_kind() {
+    fn publish_cancel_populates_kind() {
         let token = CancelToken::new();
         assert_eq!(token.cancel_source_kind(), None);
-        token.set_cancel_source("explicit_stop");
+        token.publish_cancel("explicit_stop");
         assert_eq!(
             token.cancel_source_kind(),
             Some(CancelSource::ExplicitStop),
-            "set_cancel_source should auto-classify into the enum"
+            "publish_cancel should auto-classify into the enum"
         );
 
         // Explicit kind setter overrides classification when called first.
         let token = CancelToken::new();
         token.set_cancel_source_kind(CancelSource::SessionTeardown);
-        token.set_cancel_source("explicit_stop");
+        token.publish_cancel("explicit_stop");
         assert_eq!(
             token.cancel_source_kind(),
             Some(CancelSource::SessionTeardown),
@@ -793,7 +768,7 @@ mod cancel_token_tests {
     #[test]
     fn cleanup_adapter_preserves_existing_cancel_source_and_kind() {
         let token = CancelToken::new();
-        token.set_cancel_source("explicit_stop");
+        token.publish_cancel("explicit_stop");
         token.set_cancel_source_kind(CancelSource::ExplicitStop);
 
         token.cancel_with_tmux_cleanup();
@@ -815,7 +790,7 @@ mod cancel_token_tests {
     #[test]
     fn concurrent_cleanup_cannot_downgrade_primary_cancel_source() {
         let token = Arc::new(CancelToken::new());
-        token.set_cancel_source("explicit_stop");
+        token.publish_cancel("explicit_stop");
         let barrier = Arc::new(Barrier::new(3));
         let mut cleaners = Vec::new();
         for _ in 0..2 {
@@ -839,7 +814,7 @@ mod cancel_token_tests {
     fn cleanup_first_upgrades_to_specific_source() {
         let token = CancelToken::new();
         token.cancel_with_tmux_cleanup();
-        token.set_cancel_source("explicit_stop");
+        token.publish_cancel("explicit_stop");
 
         assert_eq!(token.cancel_source().as_deref(), Some("explicit_stop"));
         assert_eq!(token.cancel_source_kind(), Some(CancelSource::ExplicitStop));
@@ -868,10 +843,10 @@ mod cancel_token_tests {
             let source_token = Arc::clone(&token);
             if cleanup_first {
                 cleanup_ready.wait();
-                source_token.set_cancel_source("explicit_stop");
+                source_token.publish_cancel("explicit_stop");
                 source_ready.wait();
             } else {
-                source_token.set_cancel_source("explicit_stop");
+                source_token.publish_cancel("explicit_stop");
                 cleanup_ready.wait();
                 source_ready.wait();
             }

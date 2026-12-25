@@ -15,6 +15,7 @@ pub fn daemon_restart(session: &str) {
     let mut state = ledger();
     state.entries.retain(|source, _| source.session != session);
     state.starts.retain(|(started, _), _| started != session);
+    state.dialogs.remove(session);
 }
 
 pub fn pre_source(session: &str, path: &Path) {
@@ -39,6 +40,7 @@ pub fn forget_session(session: &str) {
     let mut state = ledger();
     state.entries.retain(|source, _| source.session != session);
     state.starts.retain(|(logical, _), _| logical != session);
+    state.dialogs.remove(session);
 }
 
 // Reproduce the interval after durable certification and before volatile Start publication.

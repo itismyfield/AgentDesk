@@ -4,26 +4,6 @@ use std::process::{Child, Command, ExitStatus, Output};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-#[cfg(unix)]
-pub(crate) fn wait_for_group_exit(
-    timeout: Duration,
-    interval: Duration,
-    mut is_live: impl FnMut() -> io::Result<bool>,
-) -> io::Result<()> {
-    let deadline = std::time::Instant::now() + timeout;
-    while is_live()? {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "process group is still live",
-            ));
-        }
-        std::thread::sleep(interval.min(remaining));
-    }
-    Ok(())
-}
-
 fn spawn_pipe_reader<R: Read + Send + 'static>(
     pipe: Option<R>,
 ) -> std::sync::mpsc::Receiver<io::Result<Vec<u8>>> {

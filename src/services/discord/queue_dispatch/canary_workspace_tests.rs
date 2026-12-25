@@ -82,7 +82,14 @@ async fn canary_without_core_session_and_unresolved_workspace_parks_original_pg(
     let channel = ChannelId::new(CANARY_CHANNEL);
     fixture.shared.core.lock().await.sessions.remove(&channel);
     crate::services::session_backend::remove_process_session(CANARY_TMUX);
-    crate::services::tmux_common::cleanup_session_temp_files(CANARY_TMUX);
+    {
+        use crate::services::tmux_common as tc;
+        let fence = tc::runtime_hint_fence::RuntimeHintFence::acquire(CANARY_TMUX).unwrap();
+        crate::services::session_host::with_tmux_source_authority(CANARY_TMUX, |authority| {
+            tc::cleanup_session_temp_files_under_source_authority(authority, CANARY_TMUX, &fence)
+        })
+        .unwrap();
+    }
     let persistence = crate::services::discord::queue_persistence_context(
         &fixture.shared,
         &ProviderKind::Codex,
