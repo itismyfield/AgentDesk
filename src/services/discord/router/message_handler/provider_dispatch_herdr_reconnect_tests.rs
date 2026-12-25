@@ -309,7 +309,11 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
         let channel = ChannelId::new(CHANNEL);
         let mut shared = restarted_runtime(&fx);
         Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, channel| {
-            assert!(thread_host::runs_herdr(channel.get()));
+            assert!(
+                thread_host::current_execution_cached(channel.get())
+                    .endpoint()
+                    .is_some()
+            );
             wakes::record_owner_wake(channel);
         };
         let provider = ProviderKind::Claude;
@@ -375,7 +379,7 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
         assert_eq!(reconnect_counts().published, 1);
         assert_eq!(
             thread_host::current_execution_cached(CHANNEL),
-            Execution::Herdr(crate::config::session_hosts::herdr_endpoint(parent).unwrap())
+            Execution::Hosted(crate::config::session_hosts::herdr_endpoint(parent).unwrap())
         );
         assert_eq!(herdr_listing(fx.logical()), Some((nonce, true)));
         assert_eq!(wakes::owner_wakes(channel), woke + 1);
@@ -388,9 +392,16 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
             CHANNEL,
             Some(&session_key(&fx.owner)),
         ));
-        assert!(!thread_host::runs_herdr(CHANNEL));
+        assert_eq!(
+            thread_host::current_execution_cached(CHANNEL).endpoint(),
+            None
+        );
         reconnect_restarted_herdr_with_shared(&shared, &provider);
-        assert!(thread_host::runs_herdr(CHANNEL));
+        assert!(
+            thread_host::current_execution_cached(CHANNEL)
+                .endpoint()
+                .is_some()
+        );
         assert_eq!(wakes::owner_wakes(channel), woke + 2);
         assert!(fx.rt.block_on(mailbox.v2_holds_source(input)).unwrap());
         thread_host::record_judged(CHANNEL, &provider, None);
@@ -686,6 +697,34 @@ fn t_r1_a_restart_reconnects_a_matched_bound_pane_and_its_next_turn_prompts_once
 }
 
 #[test]
+fn a_restart_reconnects_a_running_core_session_and_retires_an_ended_one_pg() {
+    use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+    use crate::services::tui_prompt_dedupe::admitted_herdr_source_at;
+    for kind in [HostKind::HerdrCore, HostKind::Rex] {
+        let (fx, core) = (Fixture::new(kind.as_str(), None), FakeCore::start(kind));
+        let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
+        let HostedRecord::Known(mut record) = fx.record() else {
+            panic!("the launch left no execution");
+        };
+        let moved = core.take_over_stored(&fx.pool, &mut record, &[]);
+        let _hosts = fx.rt.block_on(moved);
+        let _runtime = fx.rt.enter();
+        let _registry = fx.rig.registry_on_this_thread();
+        let restart = || {
+            forget_launched_process(&fx, &nonce);
+            reconnect_restarted_herdr_with_shared(&restarted_runtime(&fx), &ProviderKind::Claude);
+            admitted_herdr_source_at(CHANNEL, fx.logical(), &nonce)
+        };
+        assert!(restart(), "{kind:?}: {:?}", reconnect_counts());
+        assert_eq!(fx.row(), Some(HostedState::Bound), "{kind:?}");
+        core.world().sessions[0].live = false;
+        assert!(!restart(), "{kind:?}: {:?}", reconnect_counts());
+        assert_eq!(fx.row(), Some(HostedState::Retired), "{kind:?}");
+        assert_eq!(fx.rig.sends(), prompt_sends(), "{kind:?}");
+    }
+}
+
+#[test]
 fn reconnect_pass_is_shared_across_threads_and_isolated_between_fixtures_pg() {
     use crate::services::discord::recovery_engine::herdr_reader::{
         ReconnectFixture, local_reconnect_health,
@@ -902,6 +941,7 @@ fn bound_for_first_input(fx: &Fixture, nonce: &str) -> HostedExecution {
     crate::services::claude_tui::readiness::test_support::pre_source(fx.logical(), &transcript);
     HostedExecution {
         ownership: Default::default(),
+        launch: None,
         schema: 1,
         state: HostedState::Bound,
         execution_nonce: nonce.into(),

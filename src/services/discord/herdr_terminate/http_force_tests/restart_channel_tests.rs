@@ -2,6 +2,7 @@ use super::*;
 use crate::services::discord::commands::{SayProbe, restart_channel_probed_for_tests};
 use crate::services::discord::commands::{
     probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests, restart_channel_for_tests,
+    switch_terminal_for_tests,
 };
 use crate::services::discord::previous_provider_session;
 use crate::services::discord::queue_io::cancel_backstop_test_support as wake_probe;
@@ -255,6 +256,95 @@ fn restart_common_retires_disconnects_keeps_selector_and_wakes_owner_pg() {
         assert!(test_turn::active(&node.shared, channel()).await.is_none());
         wakes.after_reopen().await;
         drop(wakes);
+        node.finish().await;
+    });
+}
+
+#[test]
+fn terminal_ends_the_old_session_then_queues_the_greeting_and_tells_what_became_of_it_pg() {
+    use crate::services::session_host::thread_host::{end_switch, switching};
+    use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+    let Some((rig, _)) = rig_child(
+        "restart_channel_tests::terminal_ends_the_old_session_then_queues_the_greeting_and_tells_what_became_of_it_pg",
+    ) else {
+        return;
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let [hc, rex] = [HostKind::HerdrCore, HostKind::Rex].map(FakeCore::start);
+    let configured = CHANNEL.to_string();
+    let at = (herdr::NODE, &*configured, &ProviderKind::Claude);
+    let (rig_threads, core_threads) = (rig.thread_installer(), hc.thread_installer(at, &[&rex]));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(move || {
+            rig_threads();
+            core_threads();
+        })
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        seed_selector(&node).await;
+        let row = (&*node.shared.token_hash, &*node.key);
+        let mut record = rig.record_as(row, herdr::HostedState::Bound, "claude");
+        let _hosts = hc.take_over_stored(&node.pool, &mut record, &[&rex]).await;
+        let live = || hc.world().sessions[0].live;
+        let data = data(&node);
+        let ask = |engine, id| switch_terminal_for_tests(&data, channel(), engine, id);
+
+        ask("rex", "900812810").await.unwrap();
+        let kept = "no greeting could be queued to carry the conversation over";
+        assert!(live() && switching(CHANNEL).is_none(), "{kept}");
+        install_owner(&node).await;
+        node.start(51, "terminal-turn").await;
+
+        let told = ask("hc", "900812811").await.unwrap();
+        assert_eq!(
+            told,
+            ["터미널 엔진을 바꾸지 않았어요: 이미 hc에서 실행해요."]
+        );
+        assert!(live() && test_turn::active(&node.shared, channel()).await.is_some());
+
+        let unsaved =
+            "ALTER TABLE kv_meta ADD CONSTRAINT unsaved CHECK (key NOT LIKE '%terminal_move%')";
+        sqlx::query(unsaved).execute(&node.pool).await.unwrap();
+        let told = tokio::time::timeout(WAIT, ask("rex", "900812813")).await;
+        assert!(live() && switching(CHANNEL).is_none(), "{told:?}");
+        assert!(test_turn::active(&node.shared, channel()).await.is_some());
+        let saved = "ALTER TABLE kv_meta DROP CONSTRAINT unsaved";
+        sqlx::query(saved).execute(&node.pool).await.unwrap();
+
+        let settle = async {
+            while switching(CHANNEL) != Some(HostKind::Rex) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            assert!(!live(), "the channel moved before its old session ended");
+            end_switch(CHANNEL, false);
+        };
+        let mut asked = std::pin::pin!(ask("rex", "900812812"));
+        let answered = async {
+            tokio::select! {
+                told = &mut asked => panic!("the channel never moved: {told:?}"),
+                () = settle => asked.await.unwrap(),
+            }
+        };
+        let told = tokio::time::timeout(WAIT, answered)
+            .await
+            .expect("the command answers once the move is settled");
+        assert!(told[0].contains("진행 중 턴 1회 손실 가능"), "{told:?}");
+        assert!(told[1].contains("기존 세션 종료를 확인"), "{told:?}");
+        assert_eq!(
+            told[2..],
+            ["⚠ rex 세션을 열지 못했어요. 다음 입력은 hc에서 이어 가요."]
+        );
+        assert_eq!(herdr::row(&node.pool, &node.key).await, retired());
+        assert_eq!(items(&node).await, [GREETING]);
+        assert!(
+            rex.world().sessions.is_empty(),
+            "the greeting's turn opens the new session"
+        );
+        assert!(rig.writes().is_empty(), "{:?}", rig.writes());
+        assert!(test_turn::active(&node.shared, channel()).await.is_none());
         node.finish().await;
     });
 }

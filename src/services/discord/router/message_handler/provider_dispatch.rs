@@ -147,7 +147,7 @@ fn execute_inner(
 ) -> crate::services::discord::queue_io::input_owner::refusal::Attempt {
     #[cfg(unix)]
     if let Some(owner) = owner {
-        if *turn.provider == ProviderKind::Claude && matches!(turn.host, TurnHost::Herdr(_)) {
+        if *turn.provider == ProviderKind::Claude && matches!(turn.host, TurnHost::Hosted(_)) {
             let channel = turn.channel_id;
             let claim = (
                 owner.mailbox().clone(),
@@ -193,7 +193,7 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
             return Err(HerdrRefusal::HostUnconfigured.to_string());
         }
         TurnHost::Refused(refusal) => return Err(refusal.to_string()),
-        TurnHost::Herdr(plan) => plan,
+        TurnHost::Hosted(plan) => plan,
     };
     herdr_turn(&turn, plan, sender)
 }
@@ -204,7 +204,7 @@ fn herdr_turn(
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
     #[cfg(unix)]
-    if crate::services::turn_host::herdr_turn_switched_on_for(turn.provider) {
+    if plan.switched_on(turn.provider) {
         return herdr::execute(turn, plan, sender);
     }
     let refusal = HerdrRefusal::ExecutorNotWired;
@@ -223,12 +223,13 @@ mod herdr {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedExecution, HostedLookupKey, HostedOwner,
     };
+    use crate::domain::host_observation::EffortResume;
     use crate::services::agent_protocol::StreamMessage;
-    use crate::services::claude::herdr_turn::{self, AttachRequest, HerdrTurn, HerdrTurnPorts};
-    use crate::services::claude_tui::hook_server::{HookEvent, subscribe_hook_events};
-    use crate::services::codex::herdr_turn::{
-        CodexHerdrPorts, CodexHerdrTurn, restart_intent::EffortResume,
+    use crate::services::claude::herdr_turn::{
+        self, AttachRequest, Confirmed, HerdrTurn, HerdrTurnPorts,
     };
+    use crate::services::claude_tui::hook_server::{HookEvent, subscribe_hook_events};
+    use crate::services::codex::herdr_turn::{CodexHerdrPorts, CodexHerdrTurn};
     use crate::services::discord::commands::effort_restart::intent;
     use crate::services::discord::recovery_engine::host_reconcile::reconcile_hosted_session_pg;
     use crate::services::discord::session_transition::UnplacedLease;
@@ -237,9 +238,9 @@ mod herdr {
     };
     use crate::services::herdr_launch::{HerdrLaunchHost, OwnerPort};
     use crate::services::provider::ProviderKind;
-    use crate::services::session_host::HerdrTarget;
     use crate::services::session_host::{
         HerdrEndpointId, HerdrExecutionReader, HerdrPaneEvidence, HerdrPaneReading,
+        hosted_turn_launch,
     };
     use crate::services::tui_prompt_dedupe::binding_events::SourceId;
     use crate::services::turn_host::HerdrTurnPlan;
@@ -303,17 +304,16 @@ mod herdr {
             };
             let key = crate::services::platform::active_provider_context(turn.provider.as_str())
                 .and_then(|context| context.session_key);
-            let child = plan.codex_child(turn.channel_id, key.as_deref(), &codex.owner)?;
-            return crate::services::codex::herdr_turn::execute_planned(
-                codex, child, &ports, sender,
-            );
+            let thread = (turn.channel_id, key.as_deref());
+            let row = plan.row.as_ref();
+            let child = plan.endpoint.codex_child(&codex.owner, thread, row)?;
+            return hosted_turn_launch::codex(codex, plan.host, child, &ports, sender);
         }
-        let mut herdr = claude_turn(turn, plan, pool, owner(turn.provider, turn.channel_id)?);
+        let herdr = claude_turn(turn, plan, pool, owner(turn.provider, turn.channel_id)?);
         let key = crate::services::platform::active_provider_context(turn.provider.as_str())
             .and_then(|context| context.session_key);
-        let child = herdr.plan_child(plan, key.as_deref())?;
-        herdr.force_fresh |= child.is_some();
-        herdr_turn::dispatch::execute_planned(herdr, child, &ports, sender)
+        let child = herdr.plan_child(plan.row.as_ref(), key.as_deref())?;
+        hosted_turn_launch::claude(herdr, plan.host, child, &ports, sender)
     }
 
     pub(super) fn claude_turn<'a>(
@@ -381,9 +381,9 @@ mod herdr {
             owner: &HostedOwner,
             record: &HostedExecution,
             source: &SourceId,
-            target: &HerdrTarget,
+            confirmed: Confirmed<'_>,
         ) -> Result<bool, String> {
-            let reader = GateReader::of(record, target)?;
+            let reader = GateReader::of(record, confirmed)?;
             let attached = Handle::current().block_on(attach_launched_codex_herdr_source(
                 self.pool,
                 owner,
@@ -402,9 +402,9 @@ mod herdr {
             &self,
             owner: &HostedOwner,
             record: &HostedExecution,
-            target: &HerdrTarget,
+            confirmed: Confirmed<'_>,
         ) -> Result<(), String> {
-            self.confirmed(owner, record, target)
+            self.confirmed(owner, record, confirmed)
         }
 
         fn hold_notice(&self) -> Option<Arc<herdr_turn::HoldNotice>> {
@@ -472,7 +472,7 @@ mod herdr {
         }
 
         fn attach(&self, request: &AttachRequest<'_>) -> Result<bool, String> {
-            let reader = GateReader::of(request.record, request.target)?;
+            let reader = GateReader::of(request.record, request.confirmed)?;
             let attached = Handle::current().block_on(attach_launched_herdr_source(
                 self.pool,
                 request.owner,
@@ -492,9 +492,9 @@ mod herdr {
             &self,
             owner: &HostedOwner,
             record: &HostedExecution,
-            target: &HerdrTarget,
+            confirmed: Confirmed<'_>,
         ) -> Result<(), String> {
-            self.confirmed(owner, record, target)
+            self.confirmed(owner, record, confirmed)
         }
 
         fn unplaced_lease(&self, _: &HostedOwner) -> Result<UnplacedLease, String> {
@@ -544,9 +544,9 @@ mod herdr {
             &self,
             owner: &HostedOwner,
             record: &HostedExecution,
-            target: &HerdrTarget,
+            confirmed: Confirmed<'_>,
         ) -> Result<(), String> {
-            let reader = GateReader::of(record, target)?;
+            let reader = GateReader::of(record, confirmed)?;
             let identity = crate::db::dispatched_session_canonical_identity::CanonicalSessionIdentity {
                 kind: crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
                 discord_token_hash: &owner.discord_token_hash,
@@ -565,17 +565,15 @@ mod herdr {
         }
     }
 
-    /// The pane as its own gate reads it: the stored execution only when the gate's probe confirms
-    /// root, provider and nonce on one server; never a guess.
     struct GateReader<'a> {
         endpoint: HerdrEndpointId,
         pane: &'a str,
         evidence: HerdrPaneEvidence,
-        target: &'a HerdrTarget,
+        confirmed: Confirmed<'a>,
     }
 
     impl<'a> GateReader<'a> {
-        fn of(record: &'a HostedExecution, target: &'a HerdrTarget) -> Result<Self, String> {
+        fn of(record: &'a HostedExecution, confirmed: Confirmed<'a>) -> Result<Self, String> {
             let (Some(location), Some(expected)) = (&record.location, &record.expected) else {
                 return Err("herdr turn: the execution has no launch evidence".into());
             };
@@ -589,7 +587,7 @@ mod herdr {
                 endpoint: HerdrEndpointId::of(location),
                 pane: &location.pane_id,
                 evidence,
-                target,
+                confirmed,
             })
         }
     }
@@ -600,7 +598,7 @@ mod herdr {
         }
 
         fn read_pane(&self, pane_id: &str) -> HerdrPaneReading {
-            if pane_id == self.pane && self.target.execution_confirmed() {
+            if pane_id == self.pane && (self.confirmed)() {
                 return HerdrPaneReading::Present(self.evidence.clone());
             }
             HerdrPaneReading::Unreadable("the pane gate did not confirm the execution".into())

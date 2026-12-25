@@ -213,7 +213,7 @@ pub(crate) fn ended_tail(
     path: &str,
     (from, opened): (u64, SourceFileIdentity),
     submitted_at: chrono::DateTime<chrono::Utc>,
-    target: &super::HerdrTarget,
+    gone: impl Fn() -> bool,
 ) -> Option<String> {
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
@@ -226,7 +226,6 @@ pub(crate) fn ended_tail(
     let whole = tail.len() as u64 == want
         && !tail.contains('\n')
         && serde_json::from_str::<serde_json::Value>(&tail).is_ok();
-    let gone = || target.provider_absent() == Ok(true) && !target.execution_alive();
     let mut ends = || ended_turn(&mut file, submitted_at, len) == Ok(EndedTurn::Terminal);
     (whole && gone() && ends()).then_some(tail)
 }

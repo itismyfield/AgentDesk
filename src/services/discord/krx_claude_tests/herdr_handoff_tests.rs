@@ -8,7 +8,7 @@ use crate::services::claude::herdr_turn::{
 use crate::services::claude_tui::hook_server::HookEvent;
 use crate::services::herdr_launch::{HerdrLaunchEndpoint, HerdrLaunchHost};
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::{HerdrTarget, SocketHerdrLaunchHost};
+use crate::services::session_host::SocketHerdrLaunchHost;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
@@ -52,7 +52,7 @@ fn test_instance_claude_herdr_default_profile_refuses_before_launch_subscription
                     &self,
                     _: &HostedOwner,
                     _: &HostedExecution,
-                    _: &HerdrTarget,
+                    _: crate::services::claude::herdr_turn::Confirmed<'_>,
                 ) -> Result<(), String> {
                     panic!("default profile must never bind")
                 }

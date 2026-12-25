@@ -2,7 +2,7 @@ use sqlx::PgPool;
 
 use crate::config::session_hosts::{self, ChannelEndpoint};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLocation, HostedLookup, HostedLookupKey, HostedObservation, HostedOwner, HostedRecord,
+    HostedExecution, HostedLookup, HostedLookupKey, HostedObservation, HostedOwner, HostedRecord,
     HostedState, load_hosted_execution_pg,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -13,15 +13,18 @@ use crate::services::herdr_admission::{self, StopCause};
 use crate::services::herdr_launch::{HerdrLaunchEndpoint, o_bootstrap_base, o_writer_ready};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::host_decision::HoldReason;
+use crate::services::session_host::registry;
 use crate::services::session_host::thread_host;
+pub use crate::services::session_host::thread_launch::HerdrTurnPlan;
 use crate::services::session_host::thread_launch::{
     HerdrLaunchKind, ThreadLaunch, ThreadLaunchFacts,
 };
+pub use crate::services::session_host::turn_switch::*;
 
 #[derive(Debug)]
 pub enum TurnHost {
     NonTerminal,
-    Herdr(Box<HerdrTurnPlan>),
+    Hosted(Box<HerdrTurnPlan>),
     Refused(HerdrRefusal),
 }
 
@@ -57,15 +60,21 @@ impl ExecutionMode {
     }
 }
 
-#[derive(Debug)]
-pub struct HerdrTurnPlan {
-    pub endpoint: HerdrLaunchEndpoint,
-    /// `None` while the channel has no sessions row yet.
-    #[cfg_attr(not(unix), allow(dead_code))]
-    pub row: Option<HostedObservation>,
-    /// The retired canary's launch its blocked writer waits for; the launch reads the old pane's
-    /// vacancy again before its Pending row.
-    pub bootstrap: bool,
+impl HerdrTurnPlan {
+    pub fn switched_on(&self, provider: &ProviderKind) -> bool {
+        registry::takes_turns(self.host, provider)
+    }
+
+    pub fn places(&self, record: &HostedExecution) -> bool {
+        let endpoint = &self.endpoint;
+        record.location.as_ref().is_some_and(|at| {
+            at.host == self.host.as_str()
+                && at.execution_node == endpoint.execution_node
+                && at.endpoint_config_key == endpoint.config_key
+                && at.socket_addr == endpoint.socket_addr
+                && at.named_session == endpoint.herdr_session
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,7 +226,7 @@ pub async fn for_key(
 /// a return, forgets.
 fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
     match host {
-        TurnHost::Herdr(_) => verified_bound.then_some(true),
+        TurnHost::Hosted(_) => verified_bound.then_some(true),
         TurnHost::NonTerminal => None,
         TurnHost::Refused(
             HerdrRefusal::ProviderUnsupported { .. }
@@ -302,21 +311,19 @@ pub async fn session_start_is_cold(
     match for_observation_in_mode(Some(pool), provider, channel_id, session_key, mode).await {
         TurnHost::NonTerminal => true,
         #[cfg(unix)]
-        TurnHost::Herdr(plan) => {
+        TurnHost::Hosted(plan) => {
             let owner = expected_owner(provider, channel_id, session_key);
             herdr_session_start_is_cold(&plan, owner.as_ref()).await
         }
         #[cfg(not(unix))]
-        TurnHost::Herdr(_) => false,
+        TurnHost::Hosted(_) => false,
         TurnHost::Refused(_) => false,
     }
 }
 
 #[cfg(unix)]
 async fn herdr_session_start_is_cold(plan: &HerdrTurnPlan, owner: Option<&HostedOwner>) -> bool {
-    use crate::services::session_host::{
-        HostKind, HostRecover, HostRecovery, SocketHerdrReader, host_for,
-    };
+    use crate::services::session_host::{HostRecovery, recover};
 
     let record = match plan.row.as_ref().map(|row| &row.record) {
         None | Some(HostedRecord::Legacy) => return true,
@@ -328,22 +335,16 @@ async fn herdr_session_start_is_cold(plan: &HerdrTurnPlan, owner: Option<&Hosted
         HostedState::Pending => return false,
         HostedState::Bound => {}
     }
-    let endpoint = &plan.endpoint;
-    let on_endpoint = record.location.as_ref().is_some_and(|at| {
-        at.execution_node == endpoint.execution_node
-            && at.endpoint_config_key == endpoint.config_key
-            && at.socket_addr == endpoint.socket_addr
-            && at.named_session == endpoint.herdr_session
-    });
-    let Some(reader) = on_endpoint.then(|| SocketHerdrReader::of(record)).flatten() else {
+    if !plan.places(record) {
+        return false;
+    }
+    let Some(reader) = registry::reader_of(record) else {
         return false;
     };
     let record = record.clone();
-    tokio::task::spawn_blocking(move || {
-        host_for(HostKind::Herdr).recover(HostRecover::herdr(&record, &reader))
-    })
-    .await
-    .is_ok_and(|recovery| recovery == HostRecovery::Gone)
+    tokio::task::spawn_blocking(move || recover(&record, &*reader))
+        .await
+        .is_ok_and(|recovery| recovery == HostRecovery::Gone)
 }
 
 /// The turn host, and whether it matched the thread's Bound row at its parent's endpoint.
@@ -383,7 +384,7 @@ async fn resolve(
     let facts = ThreadLaunchFacts::new(channel_id);
     let preflight = facts.preflight(Some(provider));
     let (launch, observed) = match preflight {
-        Some(launch @ ThreadLaunch::Herdr { .. }) => (launch, None),
+        Some(launch @ ThreadLaunch::Hosted { .. }) => (launch, None),
         Some(ThreadLaunch::Unconfigured) if session_key.is_none() => {
             (ThreadLaunch::Unconfigured, Some(Ok(None)))
         }
@@ -395,7 +396,7 @@ async fn resolve(
         }
     };
     match (launch, observed) {
-        (ThreadLaunch::Herdr { endpoint, kind }, row) => {
+        (ThreadLaunch::Hosted { endpoint, kind }, row) => {
             if *provider == ProviderKind::Antigravity
                 && (!execution
                     || !crate::services::agy_acp::ENABLED
@@ -478,17 +479,7 @@ pub(crate) fn is_live_thread_endpoint(
         && record
             .location
             .as_ref()
-            .is_some_and(|location| thread_location_matches(location, endpoint))
-}
-
-pub(crate) fn thread_location_matches(
-    location: &HostedLocation,
-    endpoint: &ChannelEndpoint,
-) -> bool {
-    location.endpoint_config_key == endpoint.key
-        && location.execution_node == endpoint.execution_node
-        && location.socket_addr == endpoint.socket_path.to_string_lossy()
-        && location.named_session == endpoint.herdr_session
+            .is_some_and(|at| at.is_at(endpoint))
 }
 
 pub async fn refusal_before_turn<F>(
@@ -505,7 +496,9 @@ where
     match for_key(pool, provider, channel_id, key.as_deref(), mode).await {
         TurnHost::NonTerminal => Some(HerdrRefusal::HostUnconfigured),
         TurnHost::Refused(refusal) => Some(refusal),
-        TurnHost::Herdr(_) => Some(HerdrRefusal::ExecutorNotWired),
+        TurnHost::Hosted(plan) => {
+            (!plan.switched_on(provider)).then_some(HerdrRefusal::ExecutorNotWired)
+        }
     }
 }
 
@@ -538,78 +531,7 @@ pub async fn intake_refusal_before_turn_in_mode<F>(
 where
     F: std::future::Future<Output = Option<String>>,
 {
-    match refusal_before_turn(pool, provider, channel_id, session_key, mode).await {
-        Some(HerdrRefusal::ExecutorNotWired) if herdr_turn_switched_on_for(provider) => None,
-        judged => judged,
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static FORCED_SWITCH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-    static FORCED_CODEX_SWITCH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
-/// Whether a configured channel's turn of `provider` runs on Herdr; any other provider never does.
-pub fn herdr_turn_switched_on_for(provider: &ProviderKind) -> bool {
-    match provider {
-        ProviderKind::Claude => herdr_turn_switched_on(),
-        ProviderKind::Codex => {
-            #[cfg(any(test, feature = "test-support"))]
-            if let Some(forced) = FORCED_CODEX_SWITCH.with(std::cell::Cell::get) {
-                return forced;
-            }
-            cfg!(unix)
-                && crate::config_live_reload::current()
-                    .and_then(|config| config.runtime.herdr_codex_turn_enabled)
-                    .unwrap_or(false)
-        }
-        _ => false,
-    }
-}
-
-/// Whether a configured channel's Claude turn runs on Herdr; unset or false keeps it refused.
-pub fn herdr_turn_switched_on() -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(forced) = FORCED_SWITCH.with(std::cell::Cell::get) {
-        return forced;
-    }
-    cfg!(unix)
-        && crate::config_live_reload::current()
-            .and_then(|config| config.runtime.herdr_turn_enabled)
-            .unwrap_or(false)
-}
-
-/// Stands in for the live switch on this thread until dropped.
-#[cfg(any(test, feature = "test-support"))]
-pub struct ForcedSwitch(Option<bool>);
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn force_switch_for_test(on: Option<bool>) -> ForcedSwitch {
-    ForcedSwitch(FORCED_SWITCH.with(|cell| cell.replace(on)))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for ForcedSwitch {
-    fn drop(&mut self) {
-        FORCED_SWITCH.with(|cell| cell.set(self.0));
-    }
-}
-
-/// Stands in for the live Codex switch on this thread until dropped.
-#[cfg(any(test, feature = "test-support"))]
-pub struct ForcedCodexSwitch(Option<bool>);
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn force_codex_switch_for_test(on: Option<bool>) -> ForcedCodexSwitch {
-    ForcedCodexSwitch(FORCED_CODEX_SWITCH.with(|cell| cell.replace(on)))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for ForcedCodexSwitch {
-    fn drop(&mut self) {
-        FORCED_CODEX_SWITCH.with(|cell| cell.set(self.0));
-    }
+    refusal_before_turn(pool, provider, channel_id, session_key, mode).await
 }
 
 async fn configured_turn(
@@ -630,7 +552,7 @@ async fn configured_turn(
     )
     .await
     {
-        Ok(plan) => TurnHost::Herdr(Box::new(plan)),
+        Ok(plan) => TurnHost::Hosted(Box::new(plan)),
         Err(refusal) => TurnHost::Refused(refusal),
     }
 }
@@ -646,7 +568,7 @@ async fn configured_plan(
     // Execution checks the provider switch before any read; observation never starts a turn.
     let kind = match provider {
         ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
-        ProviderKind::Codex if !execution || herdr_turn_switched_on_for(provider) => {
+        ProviderKind::Codex if !execution || registry::takes_turns(endpoint.host, provider) => {
             RuntimeHandoffKind::CodexTui
         }
         _ => {
@@ -674,7 +596,7 @@ async fn configured_plan(
         let ready = ready
             || (kind == RuntimeHandoffKind::ClaudeTui
                 && (claude_missing_eligible(channel_id, session_key, row.as_ref(), &endpoint)
-                    || matches!(thread_host::parent_policy(channel_id), thread_host::PolicyHost::Herdr {via_parent:Some(parent), ..} if crate::services::herdr_launch::ChildLaunchPermit::eligible(channel_id,parent,execution,&Ok(row.clone()),crate::services::tui_o::cutover::claude_thread::launch_policy,o_writer_ready))));
+                    || first_child_launch(channel_id, row.as_ref())));
         if ready {
             false
         } else if kind == RuntimeHandoffKind::CodexTui
@@ -687,9 +609,9 @@ async fn configured_plan(
     } else {
         false
     };
-    let endpoint = launch_endpoint(endpoint);
     Ok(HerdrTurnPlan {
-        endpoint,
+        host: endpoint.host,
+        endpoint: launch_endpoint(endpoint),
         row,
         bootstrap,
     })
@@ -712,6 +634,7 @@ async fn recorded_turn(
             let node = endpoint.execution_node;
             return Err(HerdrRefusal::EndpointNotLocal { node });
         }
+        let host = endpoint.host;
         let endpoint = launch_endpoint(endpoint);
         if endpoint != plan.endpoint {
             return held("endpoint");
@@ -734,15 +657,44 @@ async fn recorded_turn(
         }
         herdr_admission::check().map_err(|cause| HerdrRefusal::AdmissionStopped { cause })?;
         Ok(HerdrTurnPlan {
+            host,
             endpoint,
             row,
             bootstrap: false,
         })
     };
     match judged.await {
-        Ok(plan) => TurnHost::Herdr(Box::new(plan)),
+        Ok(plan) => TurnHost::Hosted(Box::new(plan)),
         Err(refusal) => TurnHost::Refused(refusal),
     }
+}
+
+#[cfg(unix)]
+fn first_child_launch(channel: u64, row: Option<&HostedObservation>) -> bool {
+    use crate::services::claude::herdr_turn::unsent_child;
+    use crate::services::herdr_launch::ChildLaunchPermit;
+    let thread_host::PolicyHost::Hosted {
+        via_parent: Some(parent),
+        ..
+    } = thread_host::parent_policy(channel)
+    else {
+        return false;
+    };
+    let unsent = |record: &HostedExecution| match record.state {
+        HostedState::Pending => record.launch.is_some(),
+        _ => unsent_child(record, parent).is_ok(),
+    };
+    let row = row
+        .filter(|row| !matches!(&row.record, HostedRecord::Known(record) if unsent(record)))
+        .cloned();
+    ChildLaunchPermit::eligible(
+        channel,
+        parent,
+        true,
+        &Ok(row),
+        crate::services::tui_o::cutover::claude_thread::launch_policy,
+        o_writer_ready,
+    )
 }
 
 #[cfg(unix)]
@@ -757,7 +709,7 @@ pub fn claude_missing_eligible(
         return false;
     };
     let admits: fn(u64, &str, &str) -> bool = match &record.location {
-        Some(at) if at.host == "herdr" && thread_location_matches(at, endpoint) => {
+        Some(at) if at.is_at(endpoint) || record.ended_on_another_host(endpoint.host.as_str()) => {
             handoff::missing_writer_admits
         }
         None if record.expected.is_none() => handoff::missing_writer_admits_unplaced,
@@ -894,7 +846,7 @@ pub(crate) fn seed_child(
     if context.channel_id == Some(channel)
         && let Some(provider) = ProviderKind::from_str(&context.provider)
         && let Some(parent) = context.thread_parent()
-        && matches!(thread_host::parent_policy(channel),thread_host::PolicyHost::Herdr{via_parent:Some(id),..} if id==parent)
+        && matches!(thread_host::parent_policy(channel),thread_host::PolicyHost::Hosted{via_parent:Some(id),..} if id==parent)
         && let Some(route) = thread_host::reattach_route(channel)
         && launch_endpoint(route.endpoint.clone()) == *endpoint
     {
@@ -917,7 +869,7 @@ pub(crate) mod tests;
 
 pub fn permits_cold_dispatch(host: &TurnHost) -> bool {
     match host {
-        TurnHost::Herdr(plan) => plan.row.as_ref().is_none_or(|row| match &row.record {
+        TurnHost::Hosted(plan) => plan.row.as_ref().is_none_or(|row| match &row.record {
             HostedRecord::Legacy => true,
             HostedRecord::Known(record) => record.state == HostedState::Retired,
             HostedRecord::Unknown(_) => false,
@@ -946,7 +898,7 @@ pub async fn recheck_cold_dispatch(
         None
     };
     match host {
-        TurnHost::Herdr(plan) => match (plan.row.as_ref(), row.as_ref()) {
+        TurnHost::Hosted(plan) => match (plan.row.as_ref(), row.as_ref()) {
             (None, None) => key.is_some(),
             (Some(selected), Some(current))
                 if selected.session_id() == current.session_id()
@@ -955,13 +907,9 @@ pub async fn recheck_cold_dispatch(
                 match &current.record {
                     HostedRecord::Known(record) => {
                         expected_owner(provider, channel, key).as_ref() == Some(&record.owner)
-                            && record.location.as_ref().is_none_or(|location| {
-                                location.host == "herdr"
-                                    && location.execution_node == plan.endpoint.execution_node
-                                    && location.endpoint_config_key == plan.endpoint.config_key
-                                    && location.socket_addr == plan.endpoint.socket_addr
-                                    && location.named_session == plan.endpoint.herdr_session
-                            })
+                            && (record.location.is_none()
+                                || plan.places(record)
+                                || record.ended_on_another_host(plan.host.as_str()))
                     }
                     HostedRecord::Legacy => true,
                     _ => false,
