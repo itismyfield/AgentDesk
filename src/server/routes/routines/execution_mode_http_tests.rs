@@ -1923,7 +1923,10 @@ impl StopNode {
         use std::sync::atomic::Ordering::SeqCst;
 
         let pool = Some(f.pool.clone());
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
+        let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
+        if api_opens_late {
+            Arc::get_mut(&mut shared).unwrap().token_hash = "global-stop-second-node".into();
+        }
         shared.restart.reconcile_done.store(true, SeqCst);
         let registry = HealthRegistry::new();
         registry.register("claude".into(), shared.clone()).await;
