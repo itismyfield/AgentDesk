@@ -232,6 +232,7 @@ pub struct ChannelWriter<P, L, A> {
     /// Shared receipts read at start; a receipted rejection or approval reads as settled.
     receipts: ReceiptOverlay,
     reply_anchors: Option<super::reply_anchor::Anchors>,
+    unanchored: Option<(crate::services::tui_o::shadow::SourceId, usize)>,
 }
 
 /// Whether a re-post request may still leave: re-post on and the writer neither stopped nor gone.
@@ -296,6 +297,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             repost_stops: Vec::new(),
             receipts,
             reply_anchors: None,
+            unanchored: None,
         };
         writer.exclude_stored_tool_results();
         let _ = writer.close_open_image();
