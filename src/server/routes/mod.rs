@@ -7,7 +7,7 @@ mod agents_input_result;
 mod agents_remote_requests;
 mod agents_setup;
 mod agents_turn_deliver;
-mod agents_turn_target;
+pub(in crate::server) mod agents_turn_target;
 pub mod analytics;
 #[cfg(test)]
 mod api_transport_tests;
@@ -60,7 +60,6 @@ mod skill_usage_analytics;
 pub mod skills_api;
 pub mod stats;
 mod telemetry_latency;
-mod transcript_rotation;
 mod user_session;
 mod users;
 // Herdr hosting exists only on unix; elsewhere the route is absent.
