@@ -70,6 +70,7 @@ pub struct CoreSession {
     pub keys: Vec<String>,
     pub conversation: String,
     pub resumes: [&'static str; 2],
+    pub resume_source: Option<&'static str>,
     events: Vec<Event>,
 }
 
@@ -136,6 +137,7 @@ impl World {
             keys: Vec::new(),
             conversation: "native".into(),
             resumes: ["codex", "resume"],
+            resume_source: None,
             events: Vec::new(),
         };
         if let Some(start) = &mut self.on_create
@@ -352,6 +354,7 @@ impl World {
                 let session = &self.sessions[index];
                 let record = |trusted: bool, id: &str| {
                     json!({"owner": "tui", "cwd": session.cwd, "chosen": true, "trusted": trusted,
+                        "source": session.resume_source,
                         "command": [session.resumes[0], session.resumes[1], id]})
                 };
                 let own = record(true, &session.conversation);

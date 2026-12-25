@@ -50,8 +50,20 @@ use crate::services::herdr_launch::{
     retire_unsent, unplaced::launch_in_flight,
 };
 use crate::services::platform::merged_runtime_path;
+use crate::services::process::shell_escape;
 use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
+
+const OUTLIVES_ITS_PROVIDER: &str = r#"bash() {
+  exec 3<&0
+  (trap : INT QUIT; trap - INT QUIT; exec bash "$@" 3<&-) <&3 &
+  trap "kill -HUP $!" HUP
+  trap "kill -TERM $!" TERM
+  trap : INT QUIT
+  while kill -0 $! 2>/dev/null; do wait $!; done
+  wait $!
+}
+"#;
 
 pub fn claude(
     turn: HerdrTurn<'_>,
@@ -295,7 +307,8 @@ impl<'a> Place<'a> {
         let reserved = reserve_alone(self.pool, launch, prepare, resume, core);
         let reserved = self.runtime.block_on(reserved)?;
         let nonce = reserved.in_flight.nonce().to_owned();
-        let program = format!("exec {}", reserved.command.command);
+        let program = format!("{OUTLIVES_ITS_PROVIDER}{}", reserved.command.command);
+        let program = format!("exec bash -c {}", shell_escape(&program));
         let path = merged_runtime_path().map(|path| ("PATH".to_owned(), path));
         let spec = CreateSpec {
             host_name: &self.endpoint.herdr_session,
