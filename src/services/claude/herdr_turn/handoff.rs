@@ -1052,6 +1052,9 @@ mod tests {
         old: Option<PathBuf>,
         channel: u64,
         logical: &'static str,
+        nonce: String,
+        cause: events::BindingCause,
+        verified: bool,
         rows: Vec<serde_json::Value>,
     }
     impl Log {
@@ -1065,11 +1068,16 @@ mod tests {
                 old,
                 channel,
                 logical: "i8077-durable-native",
+                nonce: "old-execution".into(),
+                cause: events::BindingCause::Continuation,
+                verified: true,
                 rows: vec![],
             }
         }
         fn source(&self, id: &str) -> events::SourceId {
-            let path = self.root.path().join(format!("{id}.jsonl"));
+            let projects = self.root.path().join("projects");
+            std::fs::create_dir_all(&projects).unwrap();
+            let path = projects.join(format!("{id}.jsonl"));
             std::fs::write(&path, b"{}\n").unwrap();
             let meta = std::fs::metadata(&path).unwrap();
             events::SourceId {
@@ -1086,10 +1094,10 @@ mod tests {
                 channel_id: self.channel,
                 provider: "claude".into(),
                 tmux_session: self.logical.into(),
-                execution_nonce: Some("old-execution".into()),
+                execution_nonce: Some(self.nonce.clone()),
                 old: None,
                 new: target,
-                cause: events::BindingCause::Continuation,
+                cause: self.cause,
                 parent_hint: None,
                 evidence: events::BindingEvidence {
                     hook_event: Some("session_start".into()),
@@ -1098,7 +1106,7 @@ mod tests {
                 committed_at: at,
             };
             let mut row = serde_json::to_value(event).unwrap();
-            row["verified"] = true.into();
+            row["verified"] = self.verified.into();
             self.rows.push(row);
             events::forget_channel_for_tests(self.channel);
             let bytes = self
@@ -1370,7 +1378,6 @@ mod tests {
             shift: (u64, u64),
             row: Option<&HostedRecord>,
         ) -> Result<Option<String>, String> {
-            use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
             let log = Log::new(8177004);
             let path = log.root.path().join(format!("{}.jsonl", self.session));
             let first = serde_json::json!({"sessionId": self.first});
@@ -1378,29 +1385,8 @@ mod tests {
             let temp = |ext| session_host::session_temp_path(log.logical, ext);
             std::fs::write(temp("spawn_nonce"), &self.marker).unwrap();
             std::fs::write(temp("host_kind"), "herdr").unwrap();
-            let context = BindingContext {
-                schema: 1,
-                provider: "claude".into(),
-                created_at: chrono::Utc::now(),
-                execution_nonce: self.nonce.clone(),
-                tmux_session: log.logical.into(),
-                channel_id: Some(log.channel),
-                owner_runtime_root: "/root".into(),
-                host: None,
-                expected_native_session_id: Some(self.context_session.clone()),
-                launch_mode: "resume".into(),
-                provider_root: None,
-                first_prompt_digest: None,
-                source_policy: None,
-                resume_start: None,
-            };
-            let own = crate::services::tui_prompt_dedupe::binding_context::context_path(
-                "claude",
-                &self.nonce,
-            )
-            .unwrap();
-            std::fs::create_dir_all(own.parent().unwrap()).unwrap();
-            std::fs::write(&own, serde_json::to_vec(&context).unwrap()).unwrap();
+            let expected = Some(self.context_session.as_str());
+            let own = write_context(&log, &self.nonce, chrono::Utc::now(), expected);
             let meta = std::fs::metadata(&path).unwrap();
             let at = chrono::Utc::now();
             let event = events::BindingEvent {
@@ -1461,13 +1447,43 @@ mod tests {
         assert!(session_host::execution_closing(&nonce));
     }
 
+    fn write_context(
+        log: &Log,
+        nonce: &str,
+        created_at: chrono::DateTime<chrono::Utc>,
+        resumed: Option<&str>,
+    ) -> PathBuf {
+        let launch_mode = if resumed.is_some() { "resume" } else { "fresh" };
+        let context = context::BindingContext {
+            schema: 1,
+            provider: "claude".into(),
+            created_at,
+            execution_nonce: nonce.into(),
+            tmux_session: log.logical.into(),
+            channel_id: Some(log.channel),
+            owner_runtime_root: owner().runtime_root,
+            host: (resumed.is_none())
+                .then(context::stable_host_identity)
+                .flatten(),
+            expected_native_session_id: resumed.map(str::to_string),
+            launch_mode: launch_mode.into(),
+            provider_root: None,
+            first_prompt_digest: None,
+            source_policy: None,
+            resume_start: None,
+        };
+        let own = context::context_path("claude", nonce).unwrap();
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, serde_json::to_vec(&context).unwrap()).unwrap();
+        own
+    }
+
     fn idle_herdr_pin(
         log: &Log,
         nonce: &str,
         started: chrono::DateTime<chrono::Utc>,
         ino_shift: u64,
     ) -> String {
-        use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, context_path};
         let session = uuid::Uuid::new_v4().to_string();
         let path = log.root.path().join(format!("{session}.jsonl"));
         let first = serde_json::json!({"sessionId": session});
@@ -1475,25 +1491,7 @@ mod tests {
         let temp = |ext| session_host::session_temp_path(log.logical, ext);
         std::fs::write(temp("spawn_nonce"), nonce).unwrap();
         std::fs::write(temp("host_kind"), "herdr").unwrap();
-        let context = BindingContext {
-            schema: 1,
-            provider: "claude".into(),
-            created_at: started,
-            execution_nonce: nonce.into(),
-            tmux_session: log.logical.into(),
-            channel_id: Some(log.channel),
-            owner_runtime_root: owner().runtime_root,
-            host: context::stable_host_identity(),
-            expected_native_session_id: None,
-            launch_mode: "fresh".into(),
-            provider_root: None,
-            first_prompt_digest: None,
-            source_policy: None,
-            resume_start: None,
-        };
-        let own = context_path("claude", nonce).unwrap();
-        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
-        std::fs::write(&own, serde_json::to_vec(&context).unwrap()).unwrap();
+        write_context(log, nonce, started, None);
         let meta = std::fs::metadata(&path).unwrap();
         let at = chrono::Utc::now();
         let event = events::BindingEvent {
@@ -1523,6 +1521,117 @@ mod tests {
         events::forget_channel_for_tests(log.channel);
         renumber_record(log, 1, ino_shift, true);
         session
+    }
+
+    fn next_instructions(log: &Log, selected: &Selection) -> Option<String> {
+        use crate::services::provider::session_prompt;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let pool = {
+            let _entered = runtime.enter();
+            sqlx::postgres::PgPoolOptions::new()
+                .acquire_timeout(std::time::Duration::from_millis(200))
+                .connect_lazy("postgres://fixture@127.0.0.1:1/unused")
+                .unwrap()
+        };
+        let token = std::sync::Arc::new(CancelToken::new());
+        session_prompt::arm(
+            &token,
+            None,
+            &ProviderKind::Claude,
+            log.channel,
+            "turn",
+            vec![],
+        );
+        session_prompt::arm_fallback(&token, |old| {
+            let old = old.unwrap();
+            let path = old.path.map(|path| format!(" path={}", path.display()));
+            let path = path.unwrap_or_default();
+            format!("[직전 세션 session_id={}{path}]", old.session_id)
+        });
+        let turn = HerdrTurn {
+            pool: &pool,
+            owner: owner(),
+            channel_id: log.channel,
+            endpoint: HerdrLaunchEndpoint {
+                execution_node: String::new(),
+                config_key: String::new(),
+                socket_addr: String::new(),
+                herdr_session: String::new(),
+            },
+            row: None,
+            prompt: "after reboot",
+            working_dir: "/tmp",
+            session_id: None,
+            force_fresh: false,
+            system_prompt: None,
+            model: None,
+            effort: None,
+            fast_mode: None,
+            hook_endpoint: None,
+            cancel: Some(token),
+        };
+        let mut overlay = ProviderAuthOverlay::default_for(ProviderKind::Claude);
+        overlay.home = Some(log.root.path().to_path_buf());
+        let decision = resumed_session(&turn, runtime.handle(), &overlay, selected).unwrap();
+        assert_eq!(decision.source, None);
+        assert_eq!(turn.prompt, "after reboot");
+        decision
+            .instructions(&turn)
+            .map(|system| system.into_owned())
+    }
+
+    #[test]
+    fn an_ended_conversation_with_no_usable_binding_is_handed_to_the_next_session() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let (mut told, mut expected) = (Vec::new(), Vec::new());
+        for (channel, case) in (9_483_001..).zip(["unstarted", "cleared", "unmarked", "deleted"]) {
+            let mut log = Log::new(channel);
+            log.nonce = uuid::Uuid::new_v4().simple().to_string();
+            let session = uuid::Uuid::new_v4().to_string();
+            let source = log.source(&session);
+            let mut previous = format!("[직전 세션 session_id={session}");
+            if case != "deleted" {
+                let path = source.path.canonicalize().unwrap();
+                previous += &format!(" path={}", path.display());
+            }
+            let previous = Some(previous + "]");
+            if matches!(case, "unmarked" | "deleted") {
+                write_context(&log, &log.nonce, chrono::Utc::now(), Some(&session));
+                (log.cause, log.verified) = (events::BindingCause::Resume, false);
+                log.push(events::BindingTarget::Source(source.clone()));
+            } else {
+                log.push(events::BindingTarget::Source(source.clone()));
+                if case == "cleared" {
+                    log.cause = events::BindingCause::Clear;
+                }
+                log.push(events::BindingTarget::Pending {
+                    payload_session_id: uuid::Uuid::new_v4().to_string(),
+                    payload_transcript_path: None,
+                });
+            }
+            if case == "deleted" {
+                std::fs::remove_file(&source.path).unwrap();
+            }
+            let owner = owner();
+            let retired = hosted_row(owner.clone(), &log.nonce, HostedState::Retired);
+            let mut prior = PriorExecution {
+                owner: &owner,
+                row: Some(&retired),
+            };
+            let selected = select_session(channel, log.logical, None, &mut prior).unwrap();
+            let next = next_instructions(&log, &selected);
+            let notices = super::super::super::fresh_notice::posted_for_tests(&session);
+            told.push((case, next, notices));
+            expected.push(match case {
+                "cleared" => (case, None, 0),
+                _ => (case, previous, 1),
+            });
+        }
+        assert_eq!(told, expected);
     }
 
     #[test]
@@ -1613,63 +1722,11 @@ mod tests {
         let selected = selected.unwrap();
         assert_eq!(selected.session, None);
         assert_eq!(selected.replaced.as_ref(), Some(&session));
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
-        let pool = {
-            let _entered = runtime.enter();
-            sqlx::postgres::PgPoolOptions::new()
-                .acquire_timeout(std::time::Duration::from_millis(200))
-                .connect_lazy("postgres://fixture@127.0.0.1:1/unused")
-                .unwrap()
-        };
-        use crate::services::provider::session_prompt;
-        let token = std::sync::Arc::new(CancelToken::new());
-        session_prompt::arm(
-            &token,
-            None,
-            &ProviderKind::Claude,
-            log.channel,
-            "turn",
-            vec![],
-        );
-        session_prompt::arm_fallback(&token, |old| {
-            let old = old.unwrap();
-            assert!(old.path.is_none());
-            format!("[직전 세션 session_id={}]", old.session_id)
-        });
-        let turn = HerdrTurn {
-            pool: &pool,
-            owner: owner.clone(),
-            channel_id: log.channel,
-            endpoint: HerdrLaunchEndpoint {
-                execution_node: String::new(),
-                config_key: String::new(),
-                socket_addr: String::new(),
-                herdr_session: String::new(),
-            },
-            row: None,
-            prompt: "after reboot",
-            working_dir: "/tmp",
-            session_id: None,
-            force_fresh: false,
-            system_prompt: None,
-            model: None,
-            effort: None,
-            fast_mode: None,
-            hook_endpoint: None,
-            cancel: Some(token),
-        };
-        let overlay = ProviderAuthOverlay::default_for(ProviderKind::Claude);
         for _ in 0..2 {
-            let resumed = resumed_session(&turn, runtime.handle(), &overlay, &selected);
-            let decision = resumed.unwrap();
-            assert_eq!(decision.source, None);
-            let system = decision.instructions(&turn).unwrap();
-            assert_eq!(system.as_ref(), format!("[직전 세션 session_id={session}]"));
-            assert_eq!(turn.prompt, "after reboot");
+            assert_eq!(
+                next_instructions(&log, &selected),
+                Some(format!("[직전 세션 session_id={session}]"))
+            );
         }
         assert_eq!(
             super::super::super::fresh_notice::posted_for_tests(&session),
