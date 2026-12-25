@@ -7,9 +7,7 @@ import AgentPersona from "../AgentPersona";
 import * as api from "../../api";
 import { catalogLabel, useProviderCatalog } from "../../api/providers";
 import { isThreadSession } from "../../contexts/session-overlay";
-import { Button } from "../../kit/free/button-clean";
 import { AlertDialog } from "../../kit/free/dialog-clean";
-import { TextField } from "../../kit/free/text-field-clean";
 import { computePromptCacheStatus } from "../../lib/agentObservability";
 import { useNow } from "../../lib/useNow";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
@@ -97,9 +95,6 @@ export function AgentInfoCardContent({
       }),
     };
   };
-  const [editingAlias, setEditingAlias] = useState(false);
-  const [aliasValue, setAliasValue] = useState(agent.alias ?? "");
-  const [savingAlias, setSavingAlias] = useState(false);
   const configuredProvider = (agent.cli_provider || (agent as { provider?: string }).provider)?.trim() || "claude";
   const [selectedProvider, setSelectedProvider] = useState<string>(configuredProvider);
   const providerCatalog = useProviderCatalog(selectedProvider);
@@ -109,34 +104,14 @@ export function AgentInfoCardContent({
   const profiles = shared.authProfiles;
 
   useEffect(() => {
-    setAliasValue(agent.alias ?? "");
-    setEditingAlias(false);
     setSelectedProvider((agent.cli_provider || (agent as { provider?: string }).provider)?.trim() || "claude");
-  }, [agent, agent.alias, agent.cli_provider, agent.id]);
+  }, [agent, agent.cli_provider, agent.id]);
 
   useEffect(() => {
     if (!profiles) return;
     const override = profiles.agent_profile_overrides?.find((entry) => entry.agent_id === agent.id && entry.provider === selectedProvider);
     setSelectedAuthProfile(override?.profile_id ?? "__primary__");
   }, [profiles, agent.id, selectedProvider]);
-
-  const saveAlias = async () => {
-    const newAlias = aliasValue.trim() || null;
-    if (newAlias === (agent.alias ?? null)) {
-      setEditingAlias(false);
-      return;
-    }
-    setSavingAlias(true);
-    try {
-      await api.updateAgent(agent.id, { alias: newAlias });
-      setEditingAlias(false);
-      onAgentUpdated?.();
-    } catch (e) {
-      console.error("Alias save failed:", e);
-    } finally {
-      setSavingAlias(false);
-    }
-  };
 
   const saveProvider = async (nextProvider: string) => {
     if (nextProvider === selectedProvider) return;
@@ -316,45 +291,7 @@ export function AgentInfoCardContent({
           <h2 id={titleId} tabIndex={-1} className="m-0 text-[17px] leading-6 font-semibold tracking-[-0.01em] text-(--fg) outline-none">
             {primaryName}
           </h2>
-          <div className="flex min-w-0 flex-wrap items-center gap-x-1 text-xs leading-5 text-(--fg-muted)">
-            {secondaryName ? <span className="min-w-0">{secondaryName}</span> : null}
-            {editingAlias ? (
-              <TextField
-                size="sm"
-                autoFocus
-                aria-label={tr("별명 입력", "Enter alias")}
-                value={aliasValue}
-                onChange={(event) => setAliasValue(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void saveAlias();
-                  }
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    setEditingAlias(false);
-                    setAliasValue(agent.alias ?? "");
-                  }
-                }}
-                onBlur={() => void saveAlias()}
-                disabled={savingAlias}
-                placeholder={tr("별명 입력", "Enter alias")}
-                className="max-w-56"
-              />
-            ) : (
-              <Button
-                variant="ghost"
-                size="sm"
-                title={tr("별명 편집", "Edit alias")}
-                onClick={() => {
-                  setAliasValue(agent.alias ?? "");
-                  setEditingAlias(true);
-                }}
-              >
-                {agent.alias ? `aka ${agent.alias}` : `+ ${tr("별명", "alias")}`}
-              </Button>
-            )}
-          </div>
+          {secondaryName ? <div className="min-w-0 text-xs leading-5 text-(--fg-muted)">{secondaryName}</div> : null}
         </div>
         {actions ? <div className="flex shrink-0 items-center gap-1.5">{actions}</div> : null}
       </div>

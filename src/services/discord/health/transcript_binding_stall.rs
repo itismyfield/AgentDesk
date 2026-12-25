@@ -30,8 +30,6 @@ const ALERT_REASON_FRESH: std::time::Duration = std::time::Duration::from_secs(1
 mod o_witness;
 mod transition_log;
 
-#[cfg(test)]
-pub(in crate::services::discord) use o_witness::backdate_for_tests as o_witness_backdate_for_tests;
 pub(in crate::services::discord) use o_witness::{OWitness, classify_relay_stall, o_owns};
 pub(in crate::services::discord) use transition_log::{Transition, TransitionLog};
 

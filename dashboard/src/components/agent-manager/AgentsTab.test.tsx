@@ -49,7 +49,7 @@ const base = {
   stats_tasks_done: 0, stats_tokens: 0, created_at: 0,
 } as const;
 const AGENTS: Agent[] = [
-  { ...base, id: "agent-ada", name: "Ada Dashboard", alias: "ada", name_ko: "아다", status: "working", cli_provider: "codex" },
+  { ...base, id: "agent-ada", name: "Ada Dashboard", name_ko: "아다", status: "working", cli_provider: "codex" },
   { ...base, id: "agent-luna", name: "Luna Ops", name_ko: "루나", status: "idle", cli_provider: "claude" },
   { ...base, id: "agent-nova", name: "Nova Watch", name_ko: "노바", status: "idle", cli_provider: "claude", visual_status_code: "stuck-suspect" } as Agent,
 ];
@@ -151,8 +151,8 @@ describe("AgentsTab", () => {
     act(() => row.click());
     await flush();
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
-    expect(dialog.getAttribute("aria-label")).toBe("ada — Agent details");
-    expect(dialog.querySelector("h2")?.textContent).toBe("ada");
+    expect(dialog.getAttribute("aria-label")).toBe("Ada Dashboard — Agent details");
+    expect(dialog.querySelector("h2")?.textContent).toBe("Ada Dashboard");
     expect(row.getAttribute("aria-current")).toBe("true");
     expect(document.querySelector('[data-testid="agents-list"]')).not.toBeNull();
 
@@ -336,9 +336,7 @@ describe("AgentsTab detail and filters", () => {
 });
 
 describe("agentSecondaryLine", () => {
-  it("shows the real name under an alias and the other-language name otherwise", () => {
-    expect(agentSecondaryLine(AGENTS[0], "ko")).toBe("아다");
-    expect(agentSecondaryLine(AGENTS[0], "en")).toBe("Ada Dashboard");
+  it("shows the other-language name", () => {
     expect(agentSecondaryLine(AGENTS[1], "ko")).toBe("Luna Ops");
     expect(agentSecondaryLine(AGENTS[1], "en")).toBe("루나");
   });

@@ -146,7 +146,6 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name alignment", () => {
     const agent: Agent = {
       id: "agent-ada",
       name: "Ada Dashboard",
-      alias: "ada",
       name_ko: "아다",
       name_ja: null,
       name_zh: null,
@@ -186,7 +185,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name alignment", () => {
     expect(rowBtn.hasAttribute("aria-label")).toBe(false);
     expect(rowBtn.getAttribute("aria-current")).toBe("true");
     const textEn = accessibleTextContent(rowBtn);
-    expect(textEn).toContain("ada");
+    expect(textEn).toContain("Ada Dashboard");
     expect(textEn).toContain("Codex");
     expect(textEn).toContain("12 done");
     expect(rowBtn.querySelector(".sr-only")?.textContent).toBe("Settings to check");
