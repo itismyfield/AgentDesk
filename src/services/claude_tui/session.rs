@@ -146,7 +146,7 @@ fn single_artifact_session_id(
     }
 }
 
-fn atomic_replace_preserving_permissions(path: &Path, data: &str) -> Result<(), String> {
+pub(crate) fn atomic_replace_preserving_permissions(path: &Path, data: &str) -> Result<(), String> {
     let permissions = fs::metadata(path)
         .map_err(|error| format!("stat {}: {error}", path.display()))?
         .permissions();

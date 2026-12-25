@@ -2,8 +2,10 @@ flowchart LR
     In["일반 입력 또는 /compact · /exit · /effort · /fast"] --> Lock["입력 뮤텍스 획득"]
     Lock --> Gate{"세션 소유와 준비 상태가 유효하고 모달과 copy-mode가 없는가?"}
     Gate -->|아니요| Hold["해당 사유로 보류 또는 거절"]
+    Gate -->|"/fast 끄기이고 지금 모델이 채널 모델과 다름"| Relaunch["/restart 와 같은 경로로 옛 실행 종료 → 종료를 확인하면 끔으로 저장, 거절되면 그대로 둠"]
     Gate -->|예| Inject["입력창 확인 없이 바로 주입<br/>PasteBuffer 또는 Literal → settle → Enter"]
     Inject --> Post["전송 결과 확인 및 응답 연결"]
+    Post -->|"/effort · /fast 적용 확인"| Shared["공용 설정에서 명령이 쓴 칸만 앞 값으로 되돌림"]
     Idle["유휴 정리"] --> IdleGate{"활성 턴 · 모달 · 큐 · 백그라운드 작업이 있는가?"}
     IdleGate -->|예| Keep["유지"]
     IdleGate -->|아니요| Close["입력창 확인 없이 워크스페이스 종료"]
