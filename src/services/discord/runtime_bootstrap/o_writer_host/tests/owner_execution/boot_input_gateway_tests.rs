@@ -329,8 +329,12 @@ async fn input_placed_off_the_gateway_waits_and_runs_once_when_it_returns_pg() {
                 let _env = super::enforce_intake_routing_on("mac-a");
                 let pool = f.shared.pg_pool.as_ref().unwrap();
                 let channel = f.channel.to_string();
-                sqlx::query("UPDATE intake_outbox SET status='done', completed_at=NOW() WHERE channel_id=$1")
-                    .bind(&channel).execute(pool).await.unwrap();
+                let settled = sqlx::query(
+                    "UPDATE intake_outbox SET status='done', completed_at=NOW()
+                     WHERE channel_id=$1 AND routing_state='admitted'",
+                )
+                .bind(&channel).execute(pool).await.unwrap();
+                assert_eq!(settled.rows_affected(), 1);
                 sqlx::query(
                     "INSERT INTO worker_nodes (instance_id, status, role, effective_role,
                      labels, capabilities, last_heartbeat_at, started_at, updated_at)
