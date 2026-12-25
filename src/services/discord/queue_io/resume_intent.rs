@@ -12,7 +12,7 @@ pub async fn record(
 ) -> Result<EffortRestart<PendingQueueItem>, String> {
     let generation = crate::services::discord::runtime_store::process_generation();
     let mailbox = shared.mailbox(channel);
-    let persistence = shared.queue_persistence_context(&shared.provider, channel);
+    let persistence = shared.queue_persistence_context(&shared.provider);
     mailbox.v2_ensure_channel(&persistence, channel).await?;
     mailbox
         .v2_request(move |slot| {
