@@ -531,6 +531,27 @@ pub async fn bind_pg(
 
 pub type BoundSource<'a> = (&'a str, &'a std::path::Path, (u64, u64));
 
+pub(super) async fn set_selector(
+    executor: impl sqlx::PgExecutor<'_>,
+    session_row_id: i64,
+    session: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE sessions
+         SET claude_session_id = $2, raw_provider_session_id = $2,
+             claude_session_id_recorded_at = NOW()
+         WHERE id = $1
+           AND (claude_session_id, raw_provider_session_id) IS DISTINCT FROM ($2, $2)
+           AND NOT COALESCE(provider_resume_fence->>'execution_nonce'
+                            = hosted_execution->>'execution_nonce', FALSE)",
+    )
+    .bind(session_row_id)
+    .bind(session)
+    .execute(executor)
+    .await
+    .map(drop)
+}
+
 pub async fn bind_published_source_pg(
     pool: &PgPool,
     observed: &HostedObservation,
@@ -556,6 +577,11 @@ pub async fn bind_published_source_pg(
         .map_err(database)?
     {
         return Ok(HostedCasOutcome::Stale);
+    }
+    if let Some((session, ..)) = source {
+        set_selector(&mut *tx, observed.session_id, session)
+            .await
+            .map_err(database)?;
     }
     tx.commit().await.map_err(database)?;
     Ok(HostedCasOutcome::Written)
