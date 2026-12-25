@@ -27,7 +27,6 @@ fn actionable_ops_alert_registry_is_exact_and_excludes_recovery_noise() {
     for (source, reason) in [
         ("auto-queue-monitor", "auto_queue.monitor_review_long"),
         ("auto-queue-monitor", "auto_queue.monitor_recovery"),
-        ("routine-runtime", "routine_recovery_resumed"),
         ("lifecycle_notifier", "runtime_started"),
         ("catch_up", "catch_up.too_old"),
     ] {
@@ -49,6 +48,8 @@ fn operational_alert_registry_includes_notify_only_alerts() {
         ("auto-queue-monitor", "auto_queue.monitor_review_long"),
         ("queue_overflow_notice", "queue_overflow.evict"),
         ("auto-queue-monitor", "auto_queue.monitor_recovery"),
+        ("routine-runtime", "routine_paused"),
+        ("routine-runtime", "routine_run_attention"),
     ] {
         assert!(
             is_non_turn_operational_alert(source, Some(reason)),
