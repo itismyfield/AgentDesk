@@ -1288,6 +1288,83 @@ async fn clear_discards_only_unposted_changes_of_the_retired_execution() {
     assert_eq!(wire.edits.load(Ordering::Relaxed), 0);
 }
 
+#[tokio::test(start_paused = true)]
+async fn clear_hands_back_the_exact_posted_turn_without_clearing_its_successor() {
+    struct Finishing(tokio::sync::Semaphore);
+    impl Projection for Finishing {
+        async fn apply(&self, _: TurnLease, effect: Effect) -> Result<(), String> {
+            if matches!(effect, Effect::SettleSession(..)) {
+                self.0.acquire().await.unwrap().forget();
+            }
+            Ok(())
+        }
+
+        async fn wake_queue(&self, _: TurnLease) -> Result<QueueEvidence, String> {
+            Ok(QueueEvidence::CheckedEmpty)
+        }
+    }
+
+    for releases in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let gate = OwnershipGate::default();
+        let epoch = gate.acquired();
+        let record = |id_num, body: &str| {
+            let execution = Uuid::new_v4();
+            let key = TurnKey {
+                destination: id(7),
+                id: id(id_num),
+                nonce: Uuid::new_v4(),
+            };
+            let lease = TurnLease {
+                key,
+                revision: id(1),
+            };
+            let plan = Plan::sealed_answer_for_test(root, lease, execution, body);
+            (execution, plan)
+        };
+        let (execution, plan) = record(101, "old answer");
+        let wire = Wire::default();
+        let projection = Finishing(tokio::sync::Semaphore::new(0));
+        let finish = finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &projection);
+        tokio::pin!(finish);
+        assert!(futures::poll!(finish.as_mut()).is_pending());
+        assert_eq!(
+            wire.messages.lock().unwrap().last().unwrap().content,
+            DONE_FOOTER
+        );
+        let clear = close_for_clear(root, &gate, epoch, 7, execution);
+        tokio::pin!(clear);
+        assert!(futures::poll!(clear.as_mut()).is_pending());
+        if !releases {
+            assert!(clear.await.unwrap_err().would_block());
+            continue;
+        }
+        projection.0.add_permits(1);
+        assert!(finish.await.unwrap());
+        clear.await.unwrap();
+        let (_, next) = record(102, "new answer");
+        for _ in 0..2 {
+            close_for_clear(root, &gate, epoch, 7, execution)
+                .await
+                .unwrap();
+            assert!(
+                finish_recorded(root, &gate, epoch, &next, &wire, &Delivery, &Settled)
+                    .await
+                    .unwrap()
+            );
+        }
+        let messages = wire.messages.lock().unwrap();
+        assert_eq!(
+            messages
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>(),
+            ["old answer", DONE_FOOTER, "new answer", DONE_FOOTER]
+        );
+    }
+}
+
 #[derive(Default)]
 struct Probe(Mutex<std::collections::BTreeMap<u64, (Option<Uuid>, bool)>>);
 

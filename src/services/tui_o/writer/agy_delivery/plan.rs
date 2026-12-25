@@ -78,6 +78,38 @@ impl State {
 }
 
 impl Plan {
+    #[cfg(all(unix, any(test, feature = "test-support")))]
+    pub fn sealed_answer_for_test(
+        root: &std::path::Path,
+        lease: super::TurnLease,
+        execution: uuid::Uuid,
+        body: &str,
+    ) -> Self {
+        let plan = Self::record(
+            Seal {
+                key: lease.key,
+                last_seq: 2,
+                steered: Vec::new(),
+                terminal: Terminal::Done {
+                    conversation: execution,
+                    sha256: hash(body),
+                    body: body.into(),
+                    split_version: DONE_SPLIT_VERSION,
+                    posted: 0,
+                },
+            },
+            None,
+            Some(DONE_FOOTER.into()),
+            None,
+        )
+        .unwrap();
+        super::Journal::live_recorded(root, lease, (execution, &[], None), None, true)
+            .unwrap()
+            .seal(plan.stamp())
+            .unwrap();
+        plan
+    }
+
     pub(super) fn done_body(&self) -> Option<&str> {
         match &self.recorded.terminal {
             Terminal::Done { body, .. } => Some(body.as_str()),
