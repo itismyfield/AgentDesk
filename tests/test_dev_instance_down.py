@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 from tests import test_dev_instance as fixture, test_dev_instance_lifecycle as supervisor
-from scripts.dev_instance import __main__ as cli, identity, discord_rest, keeper, lifecycle
+from scripts.dev_instance import __main__ as cli, identity, discord_rest, keeper, lease, lifecycle
 from scripts.dev_instance.files import write_private_json
 
 
@@ -503,7 +503,7 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         for pid in pids:
             with self.assertRaises(ProcessLookupError): os.kill(pid, 0)
         self.assertFalse(self.root.exists())
-        self.assertFalse((self.root.parent / keeper.MARKER_NAME).exists())
+        self.assertFalse((self.root.parent / lease.seat_file(keeper.MARKER_NAME, fixture.profile()["channels"])).exists())
 
     def test_stale_full_owner_is_removed_only_after_all_pids_and_lease_are_gone(self):
         import uuid
@@ -526,7 +526,7 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
              'keeper_pid':dead.pid,'known_resources_closed':False,'gateway_exit_confirmed':False,
              'sockets':{},'resources':[{'kind':kind,'pid':dead.pid,'exitcode':None,'state':'LIVE'}
                                       for kind in ['postgres','herdr','tmux']]})
-        with acquire(self.root,self.root.name),patch('scripts.dev_instance.lifecycle.MAX_STOP_GRACE_SECONDS',.05):
+        with acquire(self.root, self.root.name, fixture.profile()["channels"]),patch('scripts.dev_instance.lifecycle.MAX_STOP_GRACE_SECONDS',.05):
             self.assertEqual(self.down()[0],6)
         self.assertTrue((self.root/'receipt.json').exists())
 
