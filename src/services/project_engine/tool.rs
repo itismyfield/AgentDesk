@@ -71,6 +71,7 @@ impl Runner {
         let mut calls = Vec::new();
         let mut called = BTreeSet::new();
         let mut cancelled = BTreeSet::new();
+        let stopped = crate::db::global_stop::current(&self.pool).await?.is_some();
         for (run, workspace) in runs::callable(&self.pool, &self.node).await? {
             if run.evidence["cancel"] == true {
                 cancelled.insert(run.id);
@@ -79,7 +80,8 @@ impl Runner {
             let here = nodes.is_some_and(|nodes| nodes.is_empty() || nodes.contains(&self.node));
             let ours = run.node_id.is_some();
             let lock = run.batch_id.unwrap_or(run.id);
-            if !(ours || here)
+            if stopped
+                || !(ours || here)
                 || halted(&run)
                 || !ours && !landing::may_call(config, &workspace, &self.node, &run)
                 || !called.insert(lock)

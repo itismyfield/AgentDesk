@@ -502,15 +502,18 @@ impl ChannelMailboxHandle {
         self.sender.is_closed()
     }
 
-    async fn request<T>(
+    fn request<T, B: FnOnce(oneshot::Sender<T>) -> ChannelMailboxMsg>(
         &self,
-        build: impl FnOnce(oneshot::Sender<T>) -> ChannelMailboxMsg,
-    ) -> Result<T, MailboxUnreachable> {
+        build: B,
+    ) -> impl Future<Output = Result<T, MailboxUnreachable>> + use<T, B> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.sender
-            .send(build(reply_tx))
-            .map_err(|_| MailboxUnreachable)?;
-        reply_rx.await.map_err(|_| MailboxUnreachable)
+        let sent = self.sender.send(build(reply_tx)).is_ok();
+        async move {
+            if !sent {
+                return Err(MailboxUnreachable);
+            }
+            reply_rx.await.map_err(|_| MailboxUnreachable)
+        }
     }
 
     pub async fn snapshot(&self) -> ChannelMailboxSnapshot {
@@ -579,7 +582,7 @@ impl ChannelMailboxHandle {
             .unwrap_or(false)
     }
 
-    pub async fn try_start_turn_kinded_with_persistence(
+    pub fn try_start_turn_kinded_with_persistence(
         &self,
         cancel_token: Arc<CancelToken>,
         request_owner: UserId,
@@ -587,7 +590,7 @@ impl ChannelMailboxHandle {
         turn_kind: ActiveTurnKind,
         admission_order: TurnAdmissionOrder,
         persistence: QueuePersistenceContext,
-    ) -> TryStartTurnResult {
+    ) -> impl Future<Output = TryStartTurnResult> + use<> {
         self.try_start_turn_kinded_result(
             cancel_token,
             request_owner,
@@ -596,10 +599,9 @@ impl ChannelMailboxHandle {
             admission_order,
             Some(persistence),
         )
-        .await
     }
 
-    async fn try_start_turn_kinded_result(
+    fn try_start_turn_kinded_result(
         &self,
         cancel_token: Arc<CancelToken>,
         request_owner: UserId,
@@ -607,8 +609,8 @@ impl ChannelMailboxHandle {
         turn_kind: ActiveTurnKind,
         admission_order: TurnAdmissionOrder,
         persistence: Option<QueuePersistenceContext>,
-    ) -> TryStartTurnResult {
-        self.request(|reply| ChannelMailboxMsg::TryStartTurn {
+    ) -> impl Future<Output = TryStartTurnResult> + use<> {
+        let started = self.request(move |reply| ChannelMailboxMsg::TryStartTurn {
             cancel_token,
             request_owner,
             user_message_id,
@@ -618,9 +620,8 @@ impl ChannelMailboxHandle {
             owner_front: None,
             persistence,
             reply,
-        })
-        .await
-        .unwrap_or_default()
+        });
+        async move { started.await.unwrap_or_default() }
     }
 
     /// The owner's claimed front starting its turn behind queued inbound work.

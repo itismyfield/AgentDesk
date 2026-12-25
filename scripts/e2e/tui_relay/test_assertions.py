@@ -149,7 +149,7 @@ class E4ProviderBodyWait(unittest.TestCase):
         rows = []
         client = MagicMock(base_url="http://offline.invalid")
         client.send_control.side_effect = lambda channel, content: {"id": "10" if "SETUP" in content else "99"}
-        client.send_prompt.side_effect = lambda *a, **kw: rows.extend(direct) or {"id": "10"}
+        client.send.side_effect = lambda *a, **kw: rows.extend(direct) or {"id": "10"}
         def fetch(channel, after_id=None, limit=100):
             page = [r for r in rows if int(r["id"]) > int(after_id or 0)]
             if delete_bodies_after_first_fetch:
@@ -163,32 +163,31 @@ class E4ProviderBodyWait(unittest.TestCase):
         clock = [0.0]
         with patch.object(driver.time, "monotonic", side_effect=lambda: clock[0]), \
              patch.object(driver.time, "sleep", side_effect=lambda t: clock.__setitem__(0, clock[0] + t)), \
-             patch.object(driver, "assert_cell_idle", return_value={"status": "idle"}), \
-             patch.object(driver, "_collect_wait_timeout_diagnostics", return_value={}):
+             patch.object(driver.herdr, "observe", return_value={"herdr": {}}):
             result = driver.run_scenario(scenario, args=args, client=client, run_id="run")
-        client.send_prompt.assert_called_once()
+        client.send.assert_called_once()
         return result
 
     def test_notice_quoting_the_expected_text_does_not_satisfy_the_body_wait(self):
-        for cell, notice_bot in (("claude-tui", None), ("codex-tui", None),
-                                 ("claude-tui", assertions.provider_bot_id("claude"))):
+        for cell, notice_bot in (("claude-herdr", None), ("codex-herdr", None),
+                                 ("claude-herdr", assertions.provider_bot_id("claude"))):
             with self.subTest(cell=cell, notice_bot=notice_bot):
                 if notice_bot:
                     self.NOTICE_BOT = notice_bot
                 result = self.run_e4(cell, [])
                 self.assertEqual(result["status"], "fail", result)
-                self.assertIn("timeout waiting for Discord text 'DIRECT_E4_OK'", result["reason"])
+                self.assertIn("Herdr Discord marker timeout: DIRECT_E4_OK", result["reason"])
 
     def test_response_bot_body_satisfies_the_wait_and_other_bots_do_not(self):
         claude, codex = (assertions.provider_bot_id(p) for p in ("claude", "codex"))
-        for cell, author, status in (("claude-tui", claude, "pass"), ("codex-tui", codex, "pass"),
-                                     ("codex-tui", claude, "fail"), ("claude-tui", "999", "fail")):
+        for cell, author, status in (("claude-herdr", claude, "pass"), ("codex-herdr", codex, "pass"),
+                                     ("codex-herdr", claude, "fail"), ("claude-herdr", "999", "fail")):
             with self.subTest(cell=cell, author=author):
                 self.assertEqual(self.run_e4(cell, [author])["status"], status)
 
     def test_final_assertion_needs_the_provider_body_after_post_idle_refetch(self):
         claude = assertions.provider_bot_id("claude")
-        result = self.run_e4("claude-tui", [claude], delete_bodies_after_first_fetch=True)
+        result = self.run_e4("claude-herdr", [claude], delete_bodies_after_first_fetch=True)
         self.assertEqual(result["status"], "fail", result)
         self.assertIn("provider bot", result["reason"])
         window = _window({"id": "12", "content": "-# ⌨️ DIRECT_E4_OK",
