@@ -67,6 +67,47 @@ fn herdr_delivery_sends_once_for_both_providers() {
     });
 }
 
+#[test]
+fn a_session_core_takes_one_stop_and_an_ended_session_none() {
+    use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+    for kind in [HostKind::HerdrCore, HostKind::Rex] {
+        with_cases(|case, _fx, runtime| {
+            let (core, mut record) = (FakeCore::start(kind), case.record.clone());
+            let pool = case.shared.pg_pool.as_ref().unwrap();
+            let _hosts = runtime.block_on(core.take_over_stored(pool, &mut record, &[]));
+            let ended = match case.provider {
+                ProviderKind::Codex => HerdrNotSent::Idle,
+                _ => HerdrNotSent::Gate,
+            };
+            core.world().sessions[0].live = false;
+            assert_eq!(
+                runtime.block_on(case.delivery("/stop")),
+                HerdrDelivery::NotSent(ended),
+                "{kind:?}"
+            );
+            core.world().sessions[0].live = true;
+            if case.provider == ProviderKind::Codex {
+                core.world().sessions[0].report("blocked");
+                assert_eq!(
+                    runtime.block_on(interrupt_herdr(pool, &case.token, &case.provider)),
+                    HerdrDelivery::NotSent(HerdrNotSent::Unobserved),
+                    "{kind:?}"
+                );
+                core.world().sessions[0].report("working");
+            }
+            for expected in [
+                HerdrDelivery::Sent,
+                HerdrDelivery::NotSent(HerdrNotSent::Duplicate),
+            ] {
+                let stop = interrupt_herdr(pool, &case.token, &case.provider);
+                assert_eq!(runtime.block_on(stop), expected, "{kind:?}");
+            }
+            assert_eq!(core.world().sessions[0].keys.len(), 1, "{kind:?}");
+            assert_eq!(case.escapes(), 0, "Herdr took a key of {kind:?}");
+        });
+    }
+}
+
 fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

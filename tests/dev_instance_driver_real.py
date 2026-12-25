@@ -52,7 +52,7 @@ class SentinelDriverRealTests(unittest.TestCase):
                 if path.endswith('/threads'):
                     return {'id':'900008','parent_id':parent,'owner_id':'900006','type':11}
                 if method=='POST':
-                    marker=body['content'].split('Reply with exactly: ',1)[1]
+                    marker=body['content'].split()[-1]
                     client_factory.marker=marker
                     transcript=provider_home(fixture.root,'claude')/'projects/fixture/fixture-session.jsonl'
                     transcript.parent.mkdir(parents=True,exist_ok=True)

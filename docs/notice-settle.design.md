@@ -64,7 +64,7 @@ relevant 99, sha256 약 300, pane_liveness 314+207, legacy-body-census-writer 73
 | 최종 owner 판정 | `src/services/tui_input/human_frame/history/notice_owner.rs:132` | Owned / Unowned / Pending(reason). reason은 증거 상태가 아닌 진단 사유 |
 | admission/exclude | `src/services/tui_o/writer/input_notices/admission.rs:25`, `:45`, `:72`, `:79`, `:242` | 현재 source 불필요 판정도 complete origin과 tmux authority 뒤에 있음; Excluded는 UnitKey 필요 |
 | actor 재준비/사유 로그 | `src/services/tui_o/writer/actor/notice_work.rs:295`, `:328`, `:411` | migration_unresolved/incomplete/authority_busy/ownership reason; reason 교대 시 다시 info |
-| legacy migration 소비 | `src/services/tui_o/writer/input_notices/migration.rs:98`, `:116`, `:126`, `:194`, `:207` | 모든 evidence를 읽음; 불확실 기존 메시지는 MigrationUnresolved 및 후보 ID 예약으로 보존 |
+| legacy migration 소비 | `src/services/tui_o/writer/input_notices/migration.rs`, `:116`, `:126`, `:194`, `:207` | 모든 evidence를 읽음; 불확실 기존 메시지는 MigrationUnresolved 및 후보 ID 예약으로 보존 |
 | durable state의 이관 소비 | `src/services/tui_o/store/ledger/input_notices.rs:246`, `:284`; `src/services/tui_o/store/ledger.rs:449` | Imported→Excluded, unresolved는 감사 부채; 새로운 proof 없는 무조건 청소 불가 |
 | 실제 게시/재시도/확인 | `src/services/tui_o/writer/deliver.rs:589`, `:621`, `:850`; `src/services/tui_o/writer/local_retry/notice_selection.rs:12` | Prepared/Posted/NotFound/Ambiguous; unresolved POST와 local retry는 만료로 대체 불가 |
 | debt/retention/queued 소비 | `src/services/tui_o/writer/actor/notice_work.rs:390`, `:434`, `:457`; `src/services/tui_o/writer/actor.rs:509`, `:565`, `:575` | debt count와 raw-independent/notice-only 판정 모두 새 terminal을 보아야 함 |

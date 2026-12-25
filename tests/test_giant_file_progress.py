@@ -471,15 +471,23 @@ class GiantProtectedMainDispatchTest(unittest.TestCase):
                 rc, evidence, scan, archive, diff = self.run_main(**overrides)
                 self.assertEqual(rc, 2, evidence)
                 self.assertEqual(evidence["verdict"], "fail")
-                self.assertIn("dispatch requires protected main head", evidence["reason"])
+                self.assertIn("dispatch requires a protected main commit", evidence["reason"])
                 scan.assert_not_called()
                 archive.assert_not_called()
                 diff.assert_not_called()
 
-    def test_dispatch_rejects_stale_candidate_and_missing_main_before_scan(self):
+    def test_dispatch_accepts_a_candidate_after_main_advances(self):
         newer = self.git("commit-tree", self.git("rev-parse", self.base + "^{tree}"),
                          "-p", self.base, "-m", "main advanced")
-        for main_sha in (newer, None):
+        self.git("update-ref", "refs/remotes/origin/main", newer)
+        rc, evidence, _, archive, _ = self.run_main()
+        self.assertEqual(rc, 0, evidence)
+        self.assertEqual(evidence["main_head_sha"], newer)
+        archive.assert_called_once_with(self.base, mock.ANY)
+
+    def test_dispatch_rejects_unmerged_candidate_and_missing_main_before_scan(self):
+        unrelated = self.git("commit-tree", self.git("rev-parse", self.base + "^{tree}"), "-m", "other history")
+        for main_sha in (unrelated, None):
             with self.subTest(main_sha=main_sha):
                 if main_sha:
                     self.git("update-ref", "refs/remotes/origin/main", main_sha)

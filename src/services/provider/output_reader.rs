@@ -1,13 +1,9 @@
-//! Shared output-file polling for provider streams.
-
 use super::{
     CancelToken, ReadOutputResult, ReadyForInputIdleState, ReadyForInputIdleTracker,
     cancel_requested,
 };
 use crate::services::session_backend::ReadOutputFailure;
 
-/// Under settlement a Herdr turn's reader ends only on its provider's own terminal record; the
-/// pane's logical name identifies its frames. Settlement is read first, so production reads nothing.
 pub fn herdr_provider_terminal_only(token: Option<&CancelToken>) -> Option<String> {
     use super::cancel_token_claude_interrupt::herdr_stop_settlement_available;
     if !herdr_stop_settlement_available() {
@@ -220,7 +216,6 @@ where
                 no_data_count += 1;
                 if no_data_count % 25 == 0 {
                     let alive = is_alive();
-                    // Growth belongs to the descriptor being read, never a replacement path.
                     let file_len = file
                         .metadata()
                         .map(|meta| meta.len())

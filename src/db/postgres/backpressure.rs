@@ -35,7 +35,6 @@ pub fn pressure_snapshot(pool: &PgPool) -> PressureSnapshot {
     }
 }
 
-// Existing boundary tests use the same snapshot predicate as the runtime gate.
 #[cfg(test)]
 pub(super) fn should_yield_for_counters(
     reserve: u32,

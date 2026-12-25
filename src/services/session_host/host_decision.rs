@@ -29,7 +29,7 @@ impl std::fmt::Display for HoldReason {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostDecision {
     Unconfigured,
-    Herdr {
+    Hosted {
         endpoint_key: String,
         execution_node: String,
     },
@@ -37,15 +37,18 @@ pub enum HostDecision {
 }
 
 impl HostDecision {
-    fn herdr(endpoint: ChannelEndpoint) -> Self {
-        Self::Herdr {
+    fn hosted(endpoint: ChannelEndpoint) -> Self {
+        Self::Hosted {
             endpoint_key: endpoint.key,
             execution_node: endpoint.execution_node,
         }
     }
 
-    pub fn is_herdr(&self) -> bool {
-        matches!(self, Self::Herdr { .. })
+    pub fn endpoint(self) -> Option<String> {
+        match self {
+            Self::Hosted { endpoint_key, .. } => Some(endpoint_key),
+            Self::Unconfigured | Self::Hold(_) => None,
+        }
     }
 }
 
@@ -98,7 +101,7 @@ enum Source<'a> {
 impl From<ThreadLaunch> for HostDecision {
     fn from(launch: ThreadLaunch) -> Self {
         match launch {
-            ThreadLaunch::Herdr { endpoint, .. } => Self::herdr(endpoint),
+            ThreadLaunch::Hosted { endpoint, .. } => Self::hosted(endpoint),
             ThreadLaunch::Unconfigured => Self::Unconfigured,
             ThreadLaunch::Hold(reason) => Self::Hold(reason),
         }
@@ -119,7 +122,7 @@ pub async fn admits_thread_bootstrap(
             channel,
         )
         .await,
-        ThreadLaunch::Herdr {
+        ThreadLaunch::Hosted {
             kind: HerdrLaunchKind::ChildFresh,
             ..
         }

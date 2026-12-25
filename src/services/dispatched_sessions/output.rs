@@ -188,7 +188,7 @@ async fn capture_hosted(
 
     let execution = execution.clone();
     let (backend, screen) = tokio::task::spawn_blocking(move || {
-        crate::services::session_host::herdr_endpoints().capture_execution(&execution, -lines)
+        crate::services::session_host::registry::capture_execution(&execution, lines.unsigned_abs())
     })
     .await
     .map_err(|_| "session output capture failed")?

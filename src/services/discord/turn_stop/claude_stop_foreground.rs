@@ -1,8 +1,5 @@
 use super::claude_stop_delivery::ClaudeTuiInterruptPhase;
 use crate::services::claude_tui::activity::{self, Foreground, Snapshot};
-use crate::services::session_host::{
-    HostError, HostMutation, HostSessionRef, InteractiveSessionHost,
-};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
 use std::path::Path;
 
@@ -58,11 +55,4 @@ impl ForegroundEvidence {
         let now = Self::observe(session, path, nonce, None);
         self.matches_source && now.matches_source && self.snapshot.same_turn(&now.snapshot)
     }
-}
-
-pub(super) fn send_escape(
-    host: &dyn InteractiveSessionHost,
-    session: HostSessionRef<'_>,
-) -> Result<HostMutation, HostError> {
-    host.send_keys(session, &["Escape"])
 }

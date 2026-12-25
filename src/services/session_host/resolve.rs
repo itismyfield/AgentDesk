@@ -1,7 +1,4 @@
-use super::herdr_host::UnconfiguredHerdrHost;
 use super::model::HostKind;
-use super::process_host::ProcessHost;
-use super::traits::InteractiveSessionHost;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
 /// One host-location witness as its reader saw it.
@@ -57,19 +54,5 @@ impl SessionTargetEvidence {
             runtime_kind_marker: None,
             process_registry_hit: false,
         }
-    }
-}
-
-static PROCESS_HOST: ProcessHost = ProcessHost;
-static UNCONFIGURED_HERDR_HOST: UnconfiguredHerdrHost = UnconfiguredHerdrHost;
-
-/// Herdr gets the boot registry's one local endpoint, read-only since input goes through its
-/// gate; without exactly one it gets the fail-closed host, never a default socket.
-pub fn host_for(kind: HostKind) -> &'static dyn InteractiveSessionHost {
-    match kind {
-        HostKind::Process => &PROCESS_HOST,
-        HostKind::Herdr => super::herdr_registry::registry()
-            .sole_host()
-            .unwrap_or(&UNCONFIGURED_HERDR_HOST),
     }
 }

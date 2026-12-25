@@ -126,6 +126,7 @@ pub(super) const SLASH_COMMAND_RISKS: &[(&str, CommandRisk)] = {
         ("/stop", Mutating),
         ("/cancel-queued", Mutating),
         ("/restart", Mutating),
+        ("/terminal", Mutating),
         ("/sidecar", Mutating),
         ("/allowall", CredentialSystem),
     ]

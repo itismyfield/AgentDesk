@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::human_input::native_source::Episode;
+use crate::domain::human_input::native_source::{Episode, Execution};
 use crate::services::turn_orchestrator::queued_head::v2_types::TargetIdentity;
 use serde_json::Value;
 use uuid::Uuid;
@@ -67,7 +67,8 @@ impl ClearFence {
         self.queue.is_some()
             && self.host.is_some()
             && self.episode.as_ref().is_some_and(|owner| {
-                owner.target.host == "herdr" && owner.episode.extra.contains_key("execution")
+                matches!(owner.target.execution(), Some(Execution::Hosted(_)))
+                    && owner.episode.extra.contains_key("execution")
             })
     }
 }

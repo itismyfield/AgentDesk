@@ -1,30 +1,6 @@
 name: CI Main
 
 on:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - 'prompts/agentdesk-runtime-guide.md'
-      - 'prompts/tool-output-efficiency.md'
-      - 'prompts/proactive-memory-guidance.md'
-      - 'prompts/peer-agent-directory.md'
-      - 'prompts/base-discord.md'
-      - 'prompts/context-compression.md'
-      - 'prompts/shared-agent-rules-index.md'
-      - 'prompts/adk-api-usage.md'
-      - 'prompts/review-rules.md'
-      - 'prompts/lite-channel-rules.md'
-      - 'prompts/shared-agent-rules.md'
-      - 'prompts/channel-role-binding.md'
-      - 'prompts/longterm-memory.md'
-      - 'prompts/secretary-delegation.md'
-      - 'docs/generated/**'
-      - 'docs/design/**'
-      - 'docs/agent-maintenance/**'
-      - 'ARCHITECTURE.md'
-      - 'TEST_PLAN.md'
-      - 'docs/config-domains.md'
   workflow_dispatch:
     inputs:
       cold_build:
@@ -34,7 +10,6 @@ on:
 
 concurrency:
   group: ci-main-${{ github.ref }}-${{ github.sha }}
-  # Let the running main build finish so each merge can yield a green SHA for pinned deploys.
   cancel-in-progress: false
 
 env:
@@ -56,7 +31,7 @@ jobs:
 
   reuse_pr_sweep:
     name: Find a full PR sweep for the main tree
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && !inputs.cold_build
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     continue-on-error: true

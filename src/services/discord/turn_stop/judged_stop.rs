@@ -331,7 +331,7 @@ async fn restarted_stop(
             tracing::warn!(channel_id = channel.get(), %reason, "restarted stop host held");
             return Some(CommandStop::HostRefused);
         }
-        HostDecision::Herdr { .. } => {}
+        HostDecision::Hosted { .. } => {}
     }
     if !crate::services::tui_o::turn_mode::transcript_turns(channel.get()) {
         return Some(CommandStop::NoActiveTurn);
