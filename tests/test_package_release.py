@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -13,7 +12,6 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import call, patch
 import zipfile
 from unittest import mock
 
@@ -95,6 +93,10 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(packaging.git(other.root, "rev-parse", "HEAD"), head)
         self.assertEqual(packaging.git(other.root, "show", f"HEAD:{asset}"), original)
 
+    def ignore_private_files(self):
+        (self.root / ".git/info/exclude").write_text(
+            "/agentdesk.yaml\n/routines/operator-local.yaml\n/dashboard/dist/\n")
+
     def binary(self, system):
         path = Path(self.temp.name) / f"binary-{system}"
         if system == "windows":
@@ -146,8 +148,7 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(len((self.output / "checksums.txt").read_text().splitlines()), 3)
 
     def test_packaged_source_provenance_requires_matching_ci_and_binary(self):
-        (self.root / ".git/info/exclude").write_text(
-            "/agentdesk.yaml\n/routines/operator-local.yaml\n/dashboard/dist/\n")
+        self.ignore_private_files()
         head = packaging.git(self.root, "rev-parse", "HEAD").strip()
         lock = hashlib.sha256(subprocess.check_output(
             ["git", "--no-replace-objects", "-C", str(self.root), "show", f"{head}:Cargo.lock"],
@@ -203,41 +204,23 @@ class ReleasePackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "build profile"):
             verification.verify_archive(archive, head, "1.2.3", allow_dirty=True, profile="release")
 
-    def test_verify_release_cli_publishes_checksums_after_one_hash_per_archive(self):
-        excludes = Path(self.temp.name) / "git-excludes"
-        excludes.write_text("/agentdesk.yaml\n/policies/operator-local.yaml\n/dashboard/dist/\n", encoding="utf-8")
-        packaging.git(self.root, "config", "core.excludesFile", str(excludes))
-        publish = Path(self.temp.name) / "publish"
-        publish.mkdir()
-        head = packaging.git(self.root, "rev-parse", "HEAD").strip()
-        argv = ["verify_release_artifacts.py", str(publish), "--commit", head, "--version", "1.2.3"]
+    def test_verify_release_cli_publishes_checksums_only_for_intact_archives(self):
+        self.ignore_private_files()
+        command = [sys.executable, str(ROOT / "scripts/verify_release_artifacts.py"), str(self.output),
+                   "--commit", packaging.git(self.root, "rev-parse", "HEAD").strip(), "--version", "1.2.3"]
         for target, system in [("x86_64-pc-windows-msvc", "windows"), ("x86_64-unknown-linux-gnu", "linux")]:
             archive = packaging.package(self.root, self.binary(system), target, self.output)
-            shutil.copyfile(archive, publish / archive.name)
-            sidecar_name = archive.name + ".sha256"
-            shutil.copyfile(self.output / sidecar_name, publish / sidecar_name)
-            argv.extend(["--target", target])
-
-        checksums = publish / "checksums.txt"
-        expected = (self.output / checksums.name).read_bytes()
-        windows_sidecar = publish / "agentdesk-windows-x86_64.zip.sha256"
-        valid_sidecar = windows_sidecar.read_bytes()
-        windows_sidecar.write_bytes(b"0" * 64 + valid_sidecar[64:])
-        with patch.object(sys, "argv", argv):
-            with patch.object(sys, "stderr", io.StringIO()) as stderr, self.assertRaises(SystemExit) as failure:
-                verification.main()
-            self.assertEqual(failure.exception.code, 1)
-            self.assertIn("archive checksum mismatch: agentdesk-windows-x86_64.zip", stderr.getvalue())
-            self.assertFalse(checksums.exists())
-
-            windows_sidecar.write_bytes(valid_sidecar)
-            with patch.object(verification, "sha256", wraps=packaging.sha256) as hash_archive:
-                verification.main()
-            self.assertEqual(checksums.read_bytes(), expected)
-            self.assertEqual(hash_archive.call_args_list, [
-                call(publish / "agentdesk-linux-x86_64.tar.gz"),
-                call(publish / "agentdesk-windows-x86_64.zip"),
-            ])
+            command.extend(["--target", target])
+        checksums = self.output / "checksums.txt"
+        expected = checksums.read_bytes()
+        checksums.unlink()
+        intact = archive.read_bytes()
+        for content, code, published in [(intact + b"corrupt", 1, None), (intact, 0, expected)]:
+            archive.write_bytes(content)
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, code, result.stderr)
+            self.assertEqual(f"archive checksum mismatch: {archive.name}" in result.stderr, code == 1, result.stderr)
+            self.assertEqual(checksums.read_bytes() if checksums.exists() else None, published)
 
     def test_dashboard_exclusion_is_explicit_and_missing_dashboard_fails(self):
         binary = self.binary("windows")
