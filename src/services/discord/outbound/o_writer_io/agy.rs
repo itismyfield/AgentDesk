@@ -931,10 +931,10 @@ mod tests {
         use crate::db::turns::{TerminalOutcome, discord_turn_id};
         use crate::services::discord::shared_state::ChannelOwners;
         use crate::services::discord::turn_end_wip_warning::{stash_key, store};
-        use crate::services::maintenance::jobs::db_retention::db_retention_job;
         use crate::services::observability::retention::prune_quality_events_with_turn_rollup;
         use crate::services::tui_o::writer::agy_delivery::TranscriptSource;
         use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+        use adk_engine::services::maintenance::jobs::db_retention::db_retention_job;
         use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
 
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
