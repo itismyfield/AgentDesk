@@ -11,7 +11,7 @@ pub struct Context {
     pub(crate) fixed: bool,
     pub pair: [String; 2],
     pub gateway: Option<String>,
-    pub auth_profile: String,
+    pub auth_profile: Option<String>,
     pub lease_seconds: i64,
 }
 
@@ -142,7 +142,8 @@ pub(crate) async fn read_without_custody(
             id.provider(),
             true,
         );
-        let ready = readiness::evaluate(node, id.provider(), &context.auth_profile, now).eligible
+        let ready = readiness::evaluate(node, id.provider(), context.auth_profile.as_deref(), now)
+            .eligible
             && requirements
                 .as_ref()
                 .is_ok_and(|items| items.iter().all(|r| r.explain(node, now).is_empty()));

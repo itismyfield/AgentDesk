@@ -51,7 +51,7 @@ impl Registry {
         if !path.try_exists().map_err(|error| error.to_string())? {
             return Ok(());
         }
-        Self::shared(path).locked(true, |_| Ok(()), |_| Ok(()))
+        Self::shared(path).locked(|_| Ok(()), |_| Ok(()))
     }
 
     /// Prunes retired evidence inside a blocking transaction once the last prune is old enough.
@@ -82,10 +82,17 @@ fn held(passive: &Passive) -> bool {
                 !settlement.closed_episode_acked()
                     && (settlement.outcome.is_none() || !settlement.cleanup_complete)
             })
-    }) || passive
-        .entry
+    }) || passive.entry.as_ref().is_some_and(unbound_append)
+}
+
+fn unbound_append(entry: &Entry) -> bool {
+    use crate::services::tui_o::shadow::capture::stat;
+    entry
+        .append
         .as_ref()
-        .is_some_and(|entry| entry.append.is_some() && append::unbound(entry))
+        .is_some_and(|append| append["receipt"].is_null())
+        && stat::path(&entry.path)
+            .is_ok_and(|meta| file_id(&meta) == entry.file && meta.len() >= entry.offset)
 }
 
 fn identity(passive: &Passive) -> Result<Option<(&Path, [u64; 2])>, ()> {

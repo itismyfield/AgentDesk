@@ -65,7 +65,7 @@ fn a_tagged_busy_frame_reads_as_its_untagged_one() {
     let transcript = crate::config::runtime_root().unwrap().join("t.jsonl");
     std::fs::write(&transcript, "").unwrap();
     for (nonce, frame) in [("abcdef12", first), ("1e1e1e1e", idle("ann", "7", "same"))] {
-        history::register(("claude", "s", nonce, "7"), &transcript, 0, &frame).unwrap();
+        history::v2::seed_old_entry(("claude", "s", nonce, "7"), &transcript, 0, &frame).unwrap();
         let (header, body) = parse(&frame).expect("a recorded frame reads as injected");
         let read = (header.name, header.author, body);
         assert_eq!(read, ("ann", "7", " same"), "{frame}");

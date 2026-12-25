@@ -150,6 +150,11 @@ pub fn by_channel(channel: u64) -> Option<Arc<HostedExecution>> {
     find(|held| held.owner.channel_id.parse() == Ok(channel))
 }
 
+pub fn channel_name(channel: u64) -> Option<String> {
+    let record = by_channel(channel)?;
+    Some(record.external()?.channel_name.clone())
+}
+
 pub fn by_logical(logical: &str) -> Option<Arc<HostedExecution>> {
     find(|held| held.owner.logical_key == logical)
 }

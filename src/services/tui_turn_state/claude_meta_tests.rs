@@ -459,17 +459,18 @@ fn classified_records_keep_user_tool_and_terminal_evidence_separate() {
 #[test]
 fn prompt_extractors_keep_role_checks_and_scheduled_meta_exception() {
     use crate::services::tui_prompt_dedupe::{
-        extract_claude_transcript_user_prompt, extract_claude_writer_input_with_entry_id,
+        extract_claude_transcript_user_prompt_with_entry_id,
+        extract_claude_writer_input_with_entry_id,
     };
     use serde_json::json;
 
     let mut row: Value = serde_json::from_str(PROMPT).unwrap();
     row["message"]["role"] = json!("assistant");
-    assert!(extract_claude_transcript_user_prompt(&row).is_none());
+    assert!(extract_claude_transcript_user_prompt_with_entry_id(&row).is_none());
     assert!(extract_claude_writer_input_with_entry_id(&row).is_none());
 
     row["message"]["role"] = Value::Null;
-    assert!(extract_claude_transcript_user_prompt(&row).is_some());
+    assert!(extract_claude_transcript_user_prompt_with_entry_id(&row).is_some());
     assert!(
         !extract_claude_writer_input_with_entry_id(&row)
             .unwrap()
@@ -477,7 +478,7 @@ fn prompt_extractors_keep_role_checks_and_scheduled_meta_exception() {
     );
     row["isMeta"] = json!(true);
     row["scheduledTaskId"] = json!("fixture");
-    assert!(extract_claude_transcript_user_prompt(&row).is_none());
+    assert!(extract_claude_transcript_user_prompt_with_entry_id(&row).is_none());
     assert!(
         extract_claude_writer_input_with_entry_id(&row)
             .unwrap()
