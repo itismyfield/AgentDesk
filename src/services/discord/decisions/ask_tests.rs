@@ -245,6 +245,7 @@ mod forum {
         posts: usize,
         lose_post: bool,
         limit_post: bool,
+        post_attempts: Vec<std::time::Instant>,
         refuse_moderation: bool,
         dms: Vec<Value>,
         dm_recipients: Vec<String>,
@@ -308,8 +309,10 @@ mod forum {
         let payload = &form[form.find('{').unwrap()..=form.rfind('}').unwrap()];
         let body: Value = serde_json::from_str(payload).unwrap();
         let mut forum = mock.lock().unwrap();
-        if forum.limit_post {
-            return refused(StatusCode::TOO_MANY_REQUESTS);
+        forum.post_attempts.push(std::time::Instant::now());
+        if std::mem::take(&mut forum.limit_post) {
+            let limit = [("retry-after", "0.5"), ("x-ratelimit-global", "true")];
+            return (limit, refused(StatusCode::TOO_MANY_REQUESTS)).into_response();
         }
         forum.wire = wire;
         forum.initial = body["message"].clone();
@@ -972,16 +975,24 @@ mod forum {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn decision_rate_limited_image_post_is_sent_once_by_a_later_sweep_pg() {
+    async fn decision_rate_limited_image_post_waits_out_the_limit_and_is_sent_once_pg() {
         let rig = Rig::new().await;
         let id = rig.ask_with(json!({"images":[{"file":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]})).await;
         rig.mock.lock().unwrap().limit_post = true;
         rig.sweep().await;
-        assert_eq!(rig.mock.lock().unwrap().posts, 0);
-        rig.mock.lock().unwrap().limit_post = false;
         rig.sweep().await;
-        rig.sweep().await;
-        assert_eq!(rig.mock.lock().unwrap().posts, 1);
+        {
+            let forum = rig.mock.lock().unwrap();
+            let [limited, sent] = forum.post_attempts[..] else {
+                panic!("{:?}", forum.post_attempts);
+            };
+            let waited = sent - limited;
+            assert!(
+                waited >= std::time::Duration::from_millis(500),
+                "{waited:?}"
+            );
+            assert_eq!(forum.posts, 1);
+        }
         let shown = rig.read(id).await;
         assert_eq!(shown.publication.publication, PublicationState::Disabled);
         assert_eq!(shown.publication.forum_thread_id.as_deref(), Some("800"));
