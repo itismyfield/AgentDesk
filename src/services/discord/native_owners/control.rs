@@ -22,15 +22,17 @@ pub(in crate::services::discord) enum ControlTurn<'a> {
     Live(&'a Arc<CancelToken>),
     Restarted {
         execution: &'a HostedExecution,
-        turn_nonce: &'a str,
+        turn_nonce: Option<&'a str>,
     },
 }
 
 impl ControlTurn<'_> {
-    fn unrecorded(self) -> Result<Authority, String> {
+    fn unrecorded(self, another_runs: bool) -> Result<Authority, String> {
         match self {
-            Self::Live(_) => Ok(Authority::Ordinary),
-            Self::Restarted { .. } => Err("restarted turn has no recorded attempt".into()),
+            Self::Restarted { .. } if another_runs => {
+                Err("restarted turn is not the recorded attempt".into())
+            }
+            _ => Ok(Authority::Ordinary),
         }
     }
 }
@@ -98,13 +100,13 @@ pub(in crate::services::discord) async fn begin<C>(
     mailbox: impl Fn() -> Option<ChannelMailboxHandle>,
 ) -> Result<Authority, String> {
     let Some(owners) = owners else {
-        return turn.unrecorded();
+        return turn.unrecorded(false);
     };
     if matches!(turn, ControlTurn::Live(token) if token.turn_nonce().is_none()) {
         return Ok(Authority::Ordinary);
     }
     let Some(store) = owners.existing(channel).await? else {
-        return turn.unrecorded();
+        return turn.unrecorded(false);
     };
     let current_actor = mailbox().ok_or("native control mailbox unavailable")?;
     let snapshot = current_actor
@@ -120,6 +122,7 @@ pub(in crate::services::discord) async fn begin<C>(
         return Err("native control actor superseded".into());
     }
     let mut state = store.lock().await;
+    let runs = |phase: &AttemptPhase| phase.may_have_sent() && phase.unresolved();
     let matches: Vec<_> = state
         .settlement()
         .attempts()
@@ -142,17 +145,19 @@ pub(in crate::services::discord) async fn begin<C>(
                     execution,
                     turn_nonce,
                 } => {
-                    episode.turn_nonce == turn_nonce
+                    turn_nonce == Some(episode.turn_nonce.as_str())
                         && execution.holds_target(&json!(attribution.key.attempt.target))
-                        && candidate.phase.may_have_sent()
-                        && candidate.phase.unresolved()
+                        && runs(&candidate.phase)
                 }
             };
             held.then_some((id.clone(), candidate.phase.unresolved()))
         })
         .collect();
     let id = match matches.as_slice() {
-        [] => return turn.unrecorded(),
+        [] => {
+            let mut attempts = state.settlement().attempts();
+            return turn.unrecorded(attempts.any(|(_, attempt)| runs(&attempt.phase)));
+        }
         [(_, false)] => return Ok(Authority::Settled),
         [(id, true)] => id.clone(),
         _ => return Err("native control current attempt ambiguous".into()),

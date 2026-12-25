@@ -167,12 +167,12 @@ pub(super) async fn stop_restarted(
     {
         return RestartedStop::Refused;
     }
-    let Ok(Some(turn_nonce)) = found.turn_nonce(pool).await else {
+    let Ok(turn_nonce) = found.turn_nonce(pool).await else {
         return RestartedStop::Refused;
     };
     if let Some(expected) = expected
         && (expected.execution != record
-            || expected.turn_nonce.as_ref() != Some(&turn_nonce)
+            || expected.turn_nonce != turn_nonce
             || !expected.still_assigned(pool).await)
     {
         return RestartedStop::Refused;
@@ -185,7 +185,7 @@ pub(super) async fn stop_restarted(
         id,
         ControlTurn::Restarted {
             execution: &record,
-            turn_nonce: &turn_nonce,
+            turn_nonce: turn_nonce.as_deref(),
         },
         NativeControlKind::Stop,
         || shared.mailbox_peek(channel),
@@ -193,7 +193,7 @@ pub(super) async fn stop_restarted(
     .await
     {
         Ok(Authority::Claimed(claim)) => claim,
-        Ok(Authority::Ordinary) => return RestartedStop::Refused,
+        Ok(Authority::Ordinary) => return RestartedStop::Idle,
         Ok(Authority::AlreadyRequested | Authority::Settled) => {
             return RestartedStop::Stop(HerdrStop::AlreadyRequested);
         }
