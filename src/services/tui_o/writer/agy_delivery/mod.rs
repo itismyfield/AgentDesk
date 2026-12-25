@@ -18,8 +18,8 @@ mod producer;
 #[cfg(unix)]
 pub use producer::{
     ApprovedTurn, Placement, ProduceFailure, PromptHandedOff, can_reattach, footer_quota,
-    is_resident_hold, prepare_recorded, produce_recorded, recorded_conversation,
-    recorded_resume_selector, resident_setup_released,
+    prepare_recorded, produce_recorded, recorded_conversation, recorded_resume_selector,
+    resident_setup_released,
 };
 
 #[cfg(unix)]

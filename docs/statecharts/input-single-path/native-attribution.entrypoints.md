@@ -960,7 +960,7 @@ RouteBefore는 삭제 전 반례이며 RouteFixed가 mac-0659에서 승인한 pr
 | BeginExit / Exit / Late | `src/services/discord/queue_io/backstop.rs:129` | DashMap 슬롯 검사와 제거는 같은 entry lock에서 실행한다. pending이 있으면 그 task가 다시 보고, 제거 뒤 도착하면 새 task가 등록된다. |
 | CancelRequest | `src/services/discord/commands/stop.rs:58` | 취소는 원래 토큰만 표시한다. 실행 종료 증거 전에는 대기 원본을 풀지 않는다. |
 | HostClears / Wake | `src/services/discord/zombie_foreground_release.rs:111` | 같은 토큰·child generation의 실제 reap 또는 확정된 유휴만 해제한다. hosted는 별도 canonical 종료 증거를 유지한다. |
-| HostClears / Wake | `src/services/provider.rs:285` | child의 실제 종료 기록으로 watch를 깨운다. 다른 세대의 reap은 현재 취소 앵커를 해제하지 않는다. |
+| HostClears / Wake | `src/services/provider.rs:247` | child의 실제 종료 기록으로 watch를 깨운다. 다른 세대의 reap은 현재 취소 앵커를 해제하지 않는다. |
 | HostClears / Wake | `src/services/discord/host_liveness/herdr_turn_end.rs:11` | Herdr의 같은 실행 증거로만 종료한다. 실행 중/다른 epoch/증거 불명은 보존한다. |
 | HostClears / Wake | `src/services/discord/queue_io/backstop.rs:273` | queue-eligible terminal만 연다. 누락 가능한 bus 등록·lag는 기존 부팅/lag snapshot에서 회복한다. |
 | HostClears / Wake | `src/services/discord/queue_io.rs:557` | 착지한 채널쌍 guard 경계를 재사용한다. lock 획득 뒤 내려놓고 같은 경로를 한 번 깨운다. |
@@ -970,7 +970,7 @@ RouteBefore는 삭제 전 반례이며 RouteFixed가 mac-0659에서 승인한 pr
 | RouteClears / Wake | `src/services/discord/router/intake_dispatch/queued.rs:171` | 해제 관찰은 routing 입구에서 채집하고 실제 영속 handback 뒤에만 대기한다. 알려진 read 장애는 기존 transient watch를 사용한다. |
 | RouteClears / Wake | `src/services/discord/queue_io/backstop.rs:196` | 설정·PG commit/reconnect·기존 deadline 중 첫 신호에서만 재판정한다. 채널마다 마지막에 건 대기자 하나만 남기고 단순한 관찰은 대기자를 교체하지 않는다. |
 | RouteClears / Wake | `migrations/postgres/20261225072700_queue_release_wakeup.sql:1` | 채널의 outbox terminal/proof와 소유권/세션 전환(host 실행 기록 포함)만 기존 PG 알림으로 전달한다. worker 적격성 변경은 관련 대기자에게 전달한다. |
-| RouteClears / Wake | `src/services/discord/queue_dispatch/canary_workspace.rs:27` | 기존 설정 reload와 core 세션 첫 attach에서 실제 park가 적격으로 바뀔 때만 즉시 kick한다. |
+| RouteClears / Wake | `src/services/discord/queue_dispatch/canary_workspace.rs:38` | 보류가 건 단발 대기가 설정 변경, core 세션 첫 attach, 작업 디렉터리 생성(OS 파일 이벤트) 중 첫 신호에서 재판정한다. |
 | Clear / Retire / Successor | `src/services/turn_orchestrator/registry_purge.rs:90` | close 또는 V2 인수 뒤 옛 actor의 release 요청이 후속 epoch/record를 바꾸지 않는다. |
 
 | 환경·실패 조건 | 기대 | 검증 |

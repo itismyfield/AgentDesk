@@ -1,7 +1,13 @@
 //! The canary keeps its queued input while nothing could run it in the configured workspace.
 
+use std::path::PathBuf;
+
+use notify::{RecursiveMode, Watcher};
+use tokio::sync::Notify;
+
 use super::super::*;
 use crate::services::codex_tui::canary::CANARY_CHANNEL;
+use crate::services::discord::queue_io::QueueReleaseWatch;
 
 /// Without a core session intake can only auto-start, and an unusable workspace would consume the
 /// input with an error reply. Not cached, so a config reload is picked up on the next kick.
@@ -9,54 +15,46 @@ pub async fn parked(shared: &Arc<SharedData>, provider: &ProviderKind, channel: 
     if !matches!(provider, ProviderKind::Codex) || channel.get() != CANARY_CHANNEL {
         return false;
     }
-    let mut core = shared.core.lock().await;
-    let held = unavailable(&core, channel);
-    let newly_held = held && !core.canary_waiting;
-    core.canary_waiting = held;
-    if newly_held {
-        core.canary_recheck.notify_one();
+    let release = QueueReleaseWatch::observe(shared, provider, channel);
+    let core = shared.core.lock().await;
+    let workspace =
+        crate::services::discord::settings::resolve_workspace(channel, None).map(PathBuf::from);
+    if core.sessions.contains_key(&channel) || workspace.as_ref().is_some_and(|at| at.is_dir()) {
+        return false;
     }
-    held
-}
-
-fn unavailable(
-    core: &crate::services::discord::health::state::session::CoreState,
-    channel: ChannelId,
-) -> bool {
-    !core.sessions.contains_key(&channel)
-        && crate::services::discord::settings::resolve_workspace(channel, None)
-            .is_none_or(|workspace| !std::path::Path::new(&workspace).is_dir())
-}
-
-pub async fn wait_for_eligibility(shared: Arc<SharedData>) {
-    let channel = ChannelId::new(CANARY_CHANNEL);
-    let provider = ProviderKind::Codex;
-    let mut updates = crate::config_live_reload::subscribe();
-    let recheck = shared.core.lock().await.canary_recheck.clone();
-    loop {
-        let _workspace = shared.core.lock().await.canary_waiting.then(|| {
-            let workspace = crate::services::discord::settings::resolve_workspace(channel, None)?;
-            super::super::queue_io::path_watch::watch_path(workspace.as_ref(), recheck.clone())
-        });
-        let released = {
-            let mut core = shared.core.lock().await;
-            let released = core.canary_waiting && !unavailable(&core, channel);
-            if released {
-                core.canary_waiting = false;
+    let attached = core.canary_recheck.clone();
+    release.arm_until(
+        async move {
+            tokio::select! {
+                () = attached.notified() => {}
+                () = directory_ready(workspace) => {}
             }
-            released
-        };
-        if released {
-            super::super::queue_io::schedule_deferred_idle_queue_kickoff_immediate(
-                shared.clone(),
-                provider.clone(),
-                channel,
-                "canary_workspace_ready",
-            );
+        },
+        "canary_workspace_ready",
+    );
+    true
+}
+
+async fn directory_ready(path: Option<PathBuf>) {
+    let nearest = || path.as_deref()?.ancestors().find(|at| at.is_dir());
+    while let Some(parent) = nearest() {
+        if path.as_deref() == Some(parent) {
+            return;
         }
-        tokio::select! {
-            changed = updates.changed() => if changed.is_err() { return; },
-            () = recheck.notified() => {},
+        let changed = Arc::new(Notify::new());
+        let seen = changed.clone();
+        let watch =
+            notify::recommended_watcher(move |_| seen.notify_one()).and_then(|mut watch| {
+                watch.watch(parent, RecursiveMode::NonRecursive)?;
+                Ok(watch)
+            });
+        if let Err(error) = &watch {
+            tracing::warn!(%error, "canary workspace cannot be watched");
+            break;
+        }
+        while nearest() == Some(parent) {
+            changed.notified().await;
         }
     }
+    std::future::pending().await
 }

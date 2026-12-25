@@ -11,8 +11,10 @@ use crate::services::discord::router::intake_dispatch::replay_admission::{
     self as admission, StartStop,
 };
 #[cfg(unix)]
+use crate::services::tui_o::ownership;
+#[cfg(unix)]
 use crate::services::tui_o::writer::agy_delivery::{
-    SettledInput, custody_open, is_resident_hold, resident_setup_released,
+    SettledInput, custody_open, resident_setup_released,
 };
 
 type Checked = Result<(), Result<IntakeExecution, Error>>;
@@ -262,25 +264,43 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
         (_, SetupError::Failed(why)) if why == TRANSITION_BUSY => {
             kick_after_transition(shared, &provider, held, held, hold);
         }
-        (_, SetupError::Failed(why)) if is_resident_hold(why) => {
+        (_, SetupError::Failed(why)) if why == WRITER_NOT_READY => {
+            let mut owner = ownership::gate(provider.as_str()).subscribe();
+            let reconciled = shared
+                .restart
+                .reconcile_done
+                .load(std::sync::atomic::Ordering::Acquire);
+            let ready = reconciled && owner.borrow().epoch().is_some();
+            release.arm_until(
+                async move {
+                    while !ready && owner.changed().await.is_ok() {
+                        if owner.borrow().epoch().is_some() {
+                            return;
+                        }
+                    }
+                },
+                hold,
+            );
+        }
+        (_, SetupError::Failed(why)) if why != EXECUTION_UNSETTLED => {
             let (pool, token_hash) = (shared.pg_pool.clone(), shared.token_hash.clone());
             release.arm_until(
                 async move {
-                    let Some(pool) = pool else {
-                        return std::future::pending().await;
+                    let released = match &pool {
+                        Some(pool) => {
+                            resident_setup_released(pool, &token_hash, &held.to_string()).await
+                        }
+                        None => Err("agy session store is unavailable".into()),
                     };
-                    let channel_id = held.to_string();
-                    let relay = resident_setup_released(&pool, &token_hash, &channel_id);
-                    if let Err(error) = relay.await {
-                        tracing::warn!(channel, %error, "agy relay hold unreadable; input is tried again");
+                    if let Err(error) = released {
+                        tracing::warn!(channel, %error, "agy input waits for its session row");
+                        std::future::pending::<()>().await;
                     }
                 },
                 hold,
             );
         }
         (_, SetupError::TimerWoken) => release.arm(None, hold),
-        (_, SetupError::Failed(why)) if why == WRITER_NOT_READY => release.arm(None, hold),
-        (_, SetupError::Failed(why)) if why != EXECUTION_UNSETTLED => kick(),
         _ if custody_open(channel) => release.arm(None, hold),
         _ => kick(),
     }

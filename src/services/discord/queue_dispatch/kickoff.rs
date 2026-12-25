@@ -194,9 +194,6 @@ async fn kickoff_idle_queue_channel_inner(
                 }
                 return IdleQueueKickoffChannelOutcome { started: false };
             }
-            let attachments = (!intervention.pending_uploads.is_empty())
-                .then(crate::services::cluster::attachment_transfer::temporary::root)
-                .and_then(Result::ok);
             let restored = mailbox_restore_dequeued_head(
                 shared,
                 provider,
@@ -209,10 +206,7 @@ async fn kickoff_idle_queue_channel_inner(
             )
             .await;
             if restored.enqueued && restored.persistence_error.is_none() {
-                release.arm_until(
-                    queue_io::path_watch::path_changed(attachments),
-                    "queued_start_dependency_released",
-                );
+                release.arm(None, "queued_start_dependency_released");
             } else {
                 let reason = restored
                     .refusal_reason

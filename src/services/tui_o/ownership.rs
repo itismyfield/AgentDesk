@@ -46,7 +46,7 @@ pub enum GatewayTransition {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct GatewayObservation {
+pub struct GatewayObservation {
     ownership: GatewayOwnership,
     deadline: Option<Instant>,
 }
@@ -72,7 +72,7 @@ impl GatewayObservation {
         }
     }
 
-    pub(crate) fn epoch(self) -> Option<u64> {
+    pub fn epoch(self) -> Option<u64> {
         self.current().epoch()
     }
 }
@@ -224,7 +224,7 @@ impl OwnershipGate {
         )
     }
 
-    pub(crate) fn subscribe(&self) -> watch::Receiver<GatewayObservation> {
+    pub fn subscribe(&self) -> watch::Receiver<GatewayObservation> {
         self.tx.subscribe()
     }
 

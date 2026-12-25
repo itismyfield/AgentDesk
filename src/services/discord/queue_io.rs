@@ -3,7 +3,6 @@ pub(in crate::services::discord) mod backstop;
 pub mod held_sources;
 pub mod human_input;
 pub mod input_owner;
-pub mod path_watch;
 #[cfg(any(test, feature = "test-support"))]
 pub use input_owner::admission as input_admission;
 pub mod retained_notice;

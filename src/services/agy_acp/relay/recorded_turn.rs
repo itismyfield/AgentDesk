@@ -921,10 +921,10 @@ impl super::Spec {
             {
                 let _ = super::super::retire_quiet(&self.dir, self.header.clone(), end).await;
             }
-            match transport::progressed(&self.dir, self.header.clone(), end).await {
-                Ok(next) if next > end => end = next,
-                _ => return self.exited().await.map_err(|e| error(e).into()),
-            }
+            let Ok(next) = transport::progressed(&self.dir, end).await else {
+                return Ok(());
+            };
+            end = next;
         }
     }
 

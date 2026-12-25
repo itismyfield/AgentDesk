@@ -47,7 +47,7 @@ use crate::services::turn_host::{self, TurnHost};
 use crate::services::turn_summary_line::quota::Quota;
 
 mod resident_hold;
-pub use resident_hold::{is_resident_hold, resident_setup_released};
+pub use resident_hold::resident_setup_released;
 
 pub struct Placement {
     pub(super) execution: ExecutionPlan,
@@ -622,7 +622,17 @@ pub async fn produce_recorded(
     };
     let retry = match &failure {
         ProduceFailure::TimerWoken => true,
-        ProduceFailure::Unsent(reason) => is_resident_hold(reason) || reason == "cli_launch_failed",
+        ProduceFailure::Unsent(reason) => matches!(
+            reason.as_str(),
+            "relay_ended"
+                | "socket_unavailable"
+                | "pending_rpc"
+                | "activity_not_quiet"
+                | "session_mismatch"
+                | "setup_incomplete"
+                | "cli_launch_failed"
+                | "agy recorded turn awaits custody recovery"
+        ),
         ProduceFailure::Held(_) => return Err(failure),
     };
     if retry && !crate::services::provider::cancel_requested(cancel.as_deref()) {

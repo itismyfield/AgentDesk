@@ -8,7 +8,6 @@ use crate::ui::ai_screen::HistoryItem;
 #[derive(Default)]
 pub struct CoreState {
     pub canary_recheck: std::sync::Arc<tokio::sync::Notify>,
-    pub canary_waiting: bool,
     pub sessions: HashMap<ChannelId, EngineSession>,
 }
 

@@ -14,15 +14,6 @@ pub(in crate::services::discord) fn run_bot_spawn_execution_runtime_tasks(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {
-    #[cfg(unix)]
-    if matches!(provider, ProviderKind::Codex) {
-        crate::services::resident_loops::spawn_resident(
-            "codex:canary_workspace_ready",
-            crate::services::discord::queue_dispatch::canary_workspace::wait_for_eligibility(
-                shared.clone(),
-            ),
-        );
-    }
     run_bot_spawn_deferred_restart_poller(shared, provider);
     crate::services::discord::decision_drain::spawn_boot_recovery(shared.pg_pool.clone());
     run_bot_spawn_orphan_delete_retry(shared, provider);

@@ -61,7 +61,7 @@ pub mod staged {
         .map_err(|e| e.to_string())?
     }
 }
-pub mod temporary;
+pub(crate) mod temporary;
 pub mod uploads;
 
 pub(crate) use crate::domain::cluster_policy::{

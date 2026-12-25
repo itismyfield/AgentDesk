@@ -1,18 +1,5 @@
 use super::*;
 
-pub fn is_resident_hold(reason: &str) -> bool {
-    matches!(
-        reason,
-        "relay_ended"
-            | "socket_unavailable"
-            | "pending_rpc"
-            | "activity_not_quiet"
-            | "session_mismatch"
-            | "setup_incomplete"
-            | "agy recorded turn awaits custody recovery"
-    )
-}
-
 pub async fn resident_setup_released(
     pool: &PgPool,
     discord_token_hash: &str,
@@ -26,19 +13,24 @@ pub async fn resident_setup_released(
     let provider = ProviderKind::Antigravity.as_str();
     let key = HostedLookupKey::Canonical { provider, identity };
     let HostedLookup::Found(row) = load_hosted_execution_pg(pool, key).await else {
-        return Ok(());
+        return Err("agy session row is not readable yet".into());
     };
-    let HostedRecord::Known(record) = &row.record else {
-        return Ok(());
+    let record = match &row.record {
+        HostedRecord::Known(record) if record.state == HostedState::Bound => record,
+        HostedRecord::Known(record) if record.state == HostedState::Retired => return Ok(()),
+        HostedRecord::Legacy => return Ok(()),
+        _ => return Err("agy execution is not bound yet".into()),
     };
-    let Some(spec) = resident_spec(record).filter(|_| record.state == HostedState::Bound) else {
-        return Ok(());
-    };
+    let spec = resident_spec(record).ok_or("agy bound relay is unreadable")?;
     let selector = row
         .provider_session_ids(pool)
         .await?
         .and_then(|ids| ids.raw_provider_session_id);
-    spec.setup_released(&record.owner.runtime_root, selector.as_deref())
+    match spec
+        .setup_released(&record.owner.runtime_root, selector.as_deref())
         .await
-        .map_err(problem)
+    {
+        Ok(()) | Err(ProduceFailure::TimerWoken) => Ok(()),
+        Err(error) => Err(problem(error)),
+    }
 }

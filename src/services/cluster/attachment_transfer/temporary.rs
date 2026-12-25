@@ -11,7 +11,7 @@ pub(super) struct Directory {
     directory: tempfile::TempDir,
 }
 
-pub fn root() -> std::io::Result<PathBuf> {
+pub(super) fn root() -> std::io::Result<PathBuf> {
     attachments_root(crate::config::runtime_root())
 }
 

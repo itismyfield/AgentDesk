@@ -22,7 +22,6 @@ pub use output_reader::herdr_provider_terminal_only;
 pub use output_reader::poll_output_file_until_result;
 #[cfg(any(test, feature = "test-support"))]
 pub mod read_fault;
-pub use cancel_watchdog::{CancelWatchdog, spawn_cancel_watchdog};
 pub use registry::{
     ProviderCatalogEntry, ProviderExecutionAdapter, ProviderReadinessAdapter,
     ProviderRegistryEntry, StreamJsonDialectId, intern_provider_id, provider_registry,
@@ -277,16 +276,6 @@ impl CancelToken {
             pid,
             identity: None,
         });
-    }
-
-    pub(crate) fn clear_child_pid_if_matches(&self, pid: u32) {
-        let mut child = self
-            .child_pid
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if child.as_ref().is_some_and(|current| current.pid == pid) {
-            *child = None;
-        }
     }
 
     pub(crate) fn clear_child_pid(&self) {
