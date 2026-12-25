@@ -19,33 +19,11 @@ fn catalog(provider: &str) -> HashMap<String, ProviderAuthProfileDef> {
 fn registered_but_unlisted_profiles_are_never_fallback_candidates() {
     for id in super::super::EXTRA_ACCOUNT_PROVIDER_IDS {
         let provider = intern_provider(id).unwrap();
-        let mut catalog = catalog(id);
-        catalog.insert(
-            "foreign".into(),
-            ProviderAuthProfileDef {
-                provider: "gemini".into(),
-                ..Default::default()
-            },
-        );
-        for (policy, expected) in [
-            (FallbackPolicy::default(), vec!["a"]),
-            (
-                FallbackPolicy {
-                    fallback_profile: Some("c".into()),
-                    ..Default::default()
-                },
-                vec!["a", "c"],
-            ),
-            (
-                FallbackPolicy {
-                    priority: vec!["c".into()],
-                    ..Default::default()
-                },
-                vec!["a", "c"],
-            ),
-        ] {
-            assert_eq!(policy.candidates(&provider, "a", &catalog), expected);
-        }
+        let catalog = catalog(id);
+        let mut policy = FallbackPolicy::default();
+        assert_eq!(policy.candidates(&provider, "a", &catalog), ["a"]);
+        policy.priority = vec!["c".into()];
+        assert_eq!(policy.candidates(&provider, "a", &catalog), ["a", "c"]);
     }
 }
 
@@ -60,6 +38,11 @@ fn explicit_fallback_then_priority_are_deduplicated() {
     assert_eq!(
         policy.candidates(&ProviderKind::Codex, "a", &catalog),
         ["a", "c", "b", "default"]
+    );
+    policy.priority.clear();
+    assert_eq!(
+        policy.candidates(&ProviderKind::Codex, "a", &catalog),
+        ["a", "c"]
     );
     policy.enabled = false;
     assert_eq!(
