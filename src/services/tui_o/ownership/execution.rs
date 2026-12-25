@@ -138,6 +138,14 @@ pub struct ReadError {
     pub remote_owner: Option<(String, bool)>,
 }
 impl ReadError {
+    pub fn remote(executor: String, routed: bool) -> Self {
+        Self {
+            reason: format!("channel execution owner is {executor}"),
+            temporary: false,
+            remote_owner: (!executor.trim().is_empty()).then_some((executor, routed)),
+        }
+    }
+
     pub fn temporary(reason: impl ToString) -> Self {
         Self {
             reason: reason.to_string(),
@@ -226,12 +234,7 @@ pub async fn read_observation_on(
         })
     })?;
     if executor != local {
-        return Err(ReadError {
-            reason: format!("channel execution owner is {executor}"),
-            temporary: false,
-            remote_owner: (!executor.trim().is_empty())
-                .then_some((executor, managed.unwrap_or(true))),
-        });
+        return Err(ReadError::remote(executor, managed.unwrap_or(true)));
     }
     if let Some(adopted) = adopted {
         let HostedRecord::Known(record) = HostedRecord::decode(Some(&adopted)) else {

@@ -1,3 +1,4 @@
+use super::hold_notice::HoldNoticeAnswer;
 use super::*;
 use serde_json::json;
 
@@ -434,7 +435,12 @@ fn regrants_of_one_held_original_post_its_notice_once_and_edit_it() {
         };
         regrant(&mut owner, now + 1);
         let posted = request.edit.is_none().then_some(9_001);
-        assert!(owner.finish_hold_notice(&request, posted).unwrap(), "{now}");
+        assert!(
+            owner
+                .finish_hold_notice(&request, HoldNoticeAnswer::Sent(posted))
+                .unwrap(),
+            "{now}"
+        );
         requests.push((now, request.stage, request.edit, request.semantic_id()));
     }
     let expected = vec![
@@ -503,7 +509,11 @@ fn a_later_episode_times_its_notice_from_its_own_start() {
             .unwrap();
         let posted = owner.claim_hold_notice(30_000).unwrap().expect("30 s post");
         if answered {
-            assert!(owner.finish_hold_notice(&posted, Some(9_003)).unwrap());
+            assert!(
+                owner
+                    .finish_hold_notice(&posted, HoldNoticeAnswer::Sent(Some(9_003)))
+                    .unwrap()
+            );
         }
         owner.end_episode_for_turn(&front).unwrap();
         assert!(ended < restarted);
@@ -511,7 +521,9 @@ fn a_later_episode_times_its_notice_from_its_own_start() {
         owner.open_episode(&front, restarted);
         owner.keep_episode(&front, restarted).unwrap();
         if !answered {
-            let late = owner.finish_hold_notice(&posted, Some(9_003)).unwrap();
+            let late = owner
+                .finish_hold_notice(&posted, HoldNoticeAnswer::Sent(Some(9_003)))
+                .unwrap();
             assert!(late, "row {row}: the late answer keeps its message");
         }
         let mut claimed = vec![];

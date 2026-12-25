@@ -97,10 +97,8 @@ pub(in crate::services::discord) async fn prepare(
     let Some(snapshot) = cutover::boot_snapshot() else {
         return;
     };
-    let (shadow, kind) = match provider {
-        ProviderKind::Claude => (ShadowProvider::Claude, RuntimeHandoffKind::ClaudeTui),
-        ProviderKind::Codex => (ShadowProvider::Codex, RuntimeHandoffKind::CodexTui),
-        _ => return,
+    let Some((shadow, kind)) = tui_kind(provider) else {
+        return;
     };
     seed_external(&snapshot, provider, kind, pool).await;
     let channels: Vec<_> = snapshot
@@ -140,10 +138,10 @@ pub(in crate::services::discord) async fn prepare(
     }
 }
 
-fn tui_kind(provider: &ProviderKind) -> Option<RuntimeHandoffKind> {
+fn tui_kind(provider: &ProviderKind) -> Option<(ShadowProvider, RuntimeHandoffKind)> {
     match provider {
-        ProviderKind::Claude => Some(RuntimeHandoffKind::ClaudeTui),
-        ProviderKind::Codex => Some(RuntimeHandoffKind::CodexTui),
+        ProviderKind::Claude => Some((ShadowProvider::Claude, RuntimeHandoffKind::ClaudeTui)),
+        ProviderKind::Codex => Some((ShadowProvider::Codex, RuntimeHandoffKind::CodexTui)),
         _ => None,
     }
 }
@@ -208,6 +206,31 @@ fn legacy_present(
         SpawnNonceMarker::Absent => Ok(false),
         SpawnNonceMarker::Known(_) => Ok(true),
         SpawnNonceMarker::Unreadable => Err("local native marker unreadable".into()),
+    }
+}
+
+pub(in crate::services::discord) async fn learn_remote_owner(
+    pool: &sqlx::PgPool,
+    provider: &ProviderKind,
+    channel: u64,
+) -> Result<bool, execution::ReadError> {
+    let (Some(snapshot), Some((shadow, _))) = (cutover::boot_snapshot(), tui_kind(provider)) else {
+        return Ok(false);
+    };
+    let Some(local) = snapshot.configured_id() else {
+        return Ok(false);
+    };
+    let read_pool = snapshot.execution_read_pool(pool);
+    match read_refresh(pool, &read_pool, provider, channel, local, shadow)
+        .await
+        .0
+    {
+        Err(error) if error.remote_owner.is_some() => {
+            snapshot.suspend_execution_observation(channel, error);
+            Ok(true)
+        }
+        Err(error) if error.temporary => Err(error),
+        _ => Ok(false),
     }
 }
 
@@ -461,11 +484,7 @@ fn local_channels(
     provider: &ProviderKind,
 ) -> Option<(ShadowProvider, Vec<u64>)> {
     snapshot.refresh_child_records();
-    let (shadow, kind) = match provider {
-        ProviderKind::Claude => (ShadowProvider::Claude, RuntimeHandoffKind::ClaudeTui),
-        ProviderKind::Codex => (ShadowProvider::Codex, RuntimeHandoffKind::CodexTui),
-        _ => return None,
-    };
+    let (shadow, kind) = tui_kind(provider)?;
     let channels = snapshot
         .proactive_channels()
         .into_iter()
@@ -533,7 +552,7 @@ pub(super) async fn refresh(
     let Some(snapshot) = cutover::boot_snapshot() else {
         return Some(Settled::default());
     };
-    if let Some(kind) = tui_kind(provider) {
+    if let Some((_, kind)) = tui_kind(provider) {
         seed_external(&snapshot, provider, kind, pool).await;
     }
     let Some((shadow, channels)) = local_channels(&snapshot, provider) else {

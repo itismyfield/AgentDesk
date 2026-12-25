@@ -1,5 +1,7 @@
+use super::TransientIntake;
 use super::{IntakeAdmission, IntakeBlockedReason, IntakeDeps, IntakeRoute, IntakeSubmission};
-use crate::services::tui_o::{cutover, cutover::intake_route, ownership::execution};
+use crate::services::discord::runtime_bootstrap::owner_execution;
+use crate::services::tui_o::{cutover, cutover::intake_route};
 
 pub(crate) async fn admit_text_intake(
     deps: &IntakeDeps<'_>,
@@ -82,10 +84,22 @@ pub(super) async fn admit(
     let transient = |observed: &Result<IntakeRoute, _>| {
         intake_route::transient_placement(provider, channel, observed.as_ref().ok()?)
     };
-    if transient(&observed) == Some(super::TransientIntake::WriterStarting)
-        && learned_remote_owner(deps, provider, channel).await
+    if let Some(reason @ (TransientIntake::WriterStarting | TransientIntake::ExecutionRead)) =
+        transient(&observed)
+        && (reason == TransientIntake::ExecutionRead
+            || cutover::boot_snapshot().is_some_and(|s| s.execution(channel).is_none()))
+        && let Some(pool) = &deps.shared.pg_pool
     {
-        observed = intake_route::observe_input_placement(provider, channel).await;
+        match owner_execution::learn_remote_owner(pool, &submission.provider, channel).await {
+            Ok(true) => observed = intake_route::observe_input_placement(provider, channel).await,
+            Err(_) => {
+                return Some(IntakeAdmission::Transient(
+                    TransientIntake::ExecutionRead,
+                    Vec::new(),
+                ));
+            }
+            Ok(false) => {}
+        }
     }
     if let Some(reason) = transient(&observed) {
         return Some(IntakeAdmission::Transient(reason, Vec::new()));
@@ -107,21 +121,6 @@ pub(super) async fn admit(
         }
         Ok(IntakeRoute::Unselected | IntakeRoute::Gateway) => None,
     }
-}
-
-async fn learned_remote_owner(deps: &IntakeDeps<'_>, provider: &str, channel: u64) -> bool {
-    let Some(snapshot) = cutover::boot_snapshot().filter(|s| s.execution(channel).is_none()) else {
-        return false;
-    };
-    let (Some(pool), Some(local)) = (deps.shared.pg_pool.as_ref(), snapshot.configured_id()) else {
-        return false;
-    };
-    let read = execution::read_observation(pool, provider, channel, local, || Ok(false)).await;
-    let Some(error) = read.err().filter(|error| error.remote_owner.is_some()) else {
-        return false;
-    };
-    snapshot.suspend_execution_observation(channel, error);
-    true
 }
 
 fn leave_unread(remote: intake_route::RemoteWriter) -> IntakeAdmission {
