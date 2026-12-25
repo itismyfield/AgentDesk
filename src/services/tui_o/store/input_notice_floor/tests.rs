@@ -22,3 +22,43 @@ fn a_floor_symlink_is_never_followed_or_replaced() {
     );
     assert_eq!(fs::read(target).unwrap(), b"1\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn writers_booting_together_on_an_empty_root_all_raise_the_floor() {
+    use crate::services::tui_o::store::{OStore, STORE_DIR_NAME, StoreConfig};
+    const WRITERS: usize = 40;
+    for _ in 0..10 {
+        let runtime = tempfile::tempdir().unwrap();
+        let root = runtime.path().join(STORE_DIR_NAME);
+        let start = std::sync::Barrier::new(WRITERS);
+        let boot = || {
+            start.wait();
+            OStore::open_if_enabled(&StoreConfig { enabled: true }, runtime.path())?;
+            before_append(&root, true)?;
+            before_scheduled_append(&root)
+        };
+        let failed: Vec<io::Error> = std::thread::scope(|scope| {
+            let writers: Vec<_> = (0..WRITERS).map(|_| scope.spawn(&boot)).collect();
+            let results = writers.into_iter().map(|writer| writer.join().unwrap());
+            results.filter_map(Result::err).collect()
+        });
+        assert!(failed.is_empty(), "{failed:?}");
+        let mut names: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, [FILE_NAME, SCHEDULED_FILE_NAME]);
+    }
+}
+
+#[test]
+fn a_refused_publication_leaves_no_temp_file_behind() {
+    let root = tempfile::tempdir().unwrap();
+    let floor = root.path().join(FILE_NAME);
+    fs::write(&floor, b"1\n").unwrap();
+    let error = durable::create_once(&floor, b"1\n").unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+}
