@@ -168,6 +168,8 @@ pub(in crate::services::discord::router) async fn steer_bot(
     let snapshot = shared.mailbox(channel).snapshot().await;
     assert!(snapshot.intervention_queue.is_empty());
     assert!(mock.written_texts().is_empty());
+    settle(&ctx, &data, &input, BusyOffer::Held).await;
+    assert!(mock.written_texts().iter().any(|text| text == "❓ 보낸 글이 전달됐는지 확인하지 못했습니다. 중복이면 무시하세요."));
     server.abort();
     bot
 }

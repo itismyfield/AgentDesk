@@ -14,6 +14,8 @@ pub(super) struct Request<'a> {
     pub channel: ChannelId,
     pub text: &'a str,
     pub owner: UserId,
+    #[cfg(unix)]
+    pub owner_name: &'a str,
     pub source: Option<&'a str>,
     pub metadata: Option<&'a serde_json::Value>,
     pub channel_hint: Option<&'a str>,
@@ -47,6 +49,7 @@ impl Request<'_> {
             self.shared,
             self.channel.get(),
         ) {
+            use super::super::input_payload::steering_frame;
             use crate::services::agy_acp::recorded_steering::SteeringOffer;
             use crate::services::discord::router::intake_gate::busy_inject::acp_steer;
             use crate::services::routines::discord_port::RoutineTurnStartRequest;
@@ -67,10 +70,16 @@ impl Request<'_> {
                 self.reservation.user_msg_id().get(),
                 self.text,
                 async {
-                    Some(render_input_chunks(
+                    let body = render_input_chunks(
                         &[],
                         self.steering_context(),
                         decision_drain::turn_input(self.text),
+                    );
+                    Some(steering_frame(
+                        "http_start",
+                        self.owner.get(),
+                        self.owner_name,
+                        &body,
                     ))
                 },
             )
