@@ -1,12 +1,3 @@
-/// SQL-list form of every status protected by the channel open-route invariant.
-/// Shared between migration schema (index WHERE clause) and Rust query sites to prevent
-/// drift. Lifecycle: pending → claimed → accepted → spawned → dispatched → done.
-/// Keep synchronized with:
-///   - `migrations/postgres/0105_intake_outbox_dispatched_status.sql` (staged index WHERE)
-///   - `migrations/postgres/0106_intake_outbox_dispatched_status_swap.sql` (CHECK and index swap)
-///   - `migrations/postgres/0107_intake_outbox_dispatched_clock.sql` (nine-state CHECK)
-///   - All usages in `src/db/intake_outbox.rs` and related services
-///   - Partial unique index `intake_outbox_one_open_route_per_channel` predicate
 pub const INTAKE_OUTBOX_OPEN_STATUSES_SQL: &str =
     "'pending', 'claimed', 'accepted', 'spawned', 'dispatched'";
 
@@ -17,7 +8,6 @@ mod tests {
     use crate::db::test_postgres_db::TestPostgresDb;
     use std::collections::BTreeSet;
 
-    /// The single-quoted values of a SQL list or a catalog definition.
     fn quoted_statuses(sql: &str) -> BTreeSet<String> {
         sql.split('\'')
             .skip(1)
@@ -26,8 +16,6 @@ mod tests {
             .collect()
     }
 
-    /// After every migration, the open-route fence covers exactly the shared open statuses
-    /// and the status CHECK admits exactly the typed statuses.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn migrated_open_route_fence_and_status_check_match_the_shared_statuses_pg() {
         let pg_db = TestPostgresDb::create().await;

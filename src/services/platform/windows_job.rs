@@ -1,4 +1,3 @@
-//! Own dcserver descendants across normal exit, crashes and Task Scheduler stop.
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::OnceLock;
@@ -9,8 +8,6 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-// Static storage deliberately outlives Rust shutdown. Windows closes this
-// non-inheritable handle even when TerminateProcess skips every destructor.
 static RUNTIME_JOB: OnceLock<Result<OwnedHandle, String>> = OnceLock::new();
 
 pub fn own_runtime_children() -> Result<(), String> {

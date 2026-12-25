@@ -97,7 +97,7 @@ Before retains the channel sum; PinSupplyBefore has the repaired P gate but lack
 | 4–5 | `ObserveBusyReceipt`, `SupplyBusyPin` | Existing `warm_followup (T3 이전)::busy_owner_observer` actual-user branch; impl-7 adds only its approved callback and the arm/source guard |
 | 6–8 | `ShutdownRestamps`, `SettleBoot`, `RestoreAlive` | Original `inflight.rs:807–809` refreshes the marker; `restore_inflight.rs` re-registers through `reregister_active_turn_from_inflight`; refused adoption does not own A |
 | 9–11 | Second shutdown, boot and restore | Same existing lifecycle, with current-generation shutdown refresh preserved |
-| 12–14 | A ends, N starts, output is captured/delivered | Original native boundary predicate `completion_scan.rs:207`; O gate `carried_turn_close.rs:376` |
+| 12–14 | A ends, N starts, output is captured/delivered | Original native boundary predicate `completion_scan.rs:147`; O gate `carried_turn_close.rs:376` |
 | 15–17 | B is admitted, claims, collides, and releases its own claim | Original `foreign_row.rs:44–53` headless / `:70–80` intake; queue front stays pending |
 | 18–20 | N ends, B retries once and collides again | Existing owner boundary wake and foreign-admission unwind |
 | lasso | `HealthKeepsA` | Before's aggregate gate includes notice20; reviewed closer `:171–175` refuses a missing historical pin even after P passes |

@@ -20,11 +20,8 @@ use dashboard_response::{
     CampaignStaleResponse, CampaignWriteResponse,
 };
 
-/// A ledger write carries the whole DAG, so campaign routes need far more than the
-/// axum default body limit; below it every checkpoint write is refused.
 pub const LEDGER_BODY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
 
-/// Replaces the plain-text limit rejection with the limit that was hit and the remedy.
 pub async fn body_limit_envelope(response: Response) -> Response {
     if response.status() != StatusCode::PAYLOAD_TOO_LARGE {
         return response;
@@ -77,7 +74,6 @@ pub struct CreateCampaign {
 #[derive(Deserialize)]
 pub struct ReplaceCampaign {
     pub expected_revision: i64,
-    /// Set on summary-view copies; saving one would clear the node fields it left out.
     #[serde(default)]
     pub nodes_partial: bool,
     #[serde(flatten)]
@@ -106,11 +102,9 @@ pub struct ListQuery {
 pub enum ListView {
     #[default]
     Full,
-    /// Drops the node fields only the task details show; the detail GET stays full.
     Summary,
 }
 
-/// Most of a ledger's bytes; a summary campaign carries `nodes_partial: true` instead.
 pub(super) const SUMMARY_OMITTED_NODE_FIELDS: [&str; 4] =
     ["details", "evidence", "evidence_records", "findings"];
 
@@ -298,7 +292,6 @@ pub async fn replace(
     write_campaign(&state, id, Some(body.expected_revision), body.campaign).await
 }
 
-/// Responds with JSON like every other campaign route, so clients parse one body shape.
 pub async fn delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -429,7 +422,6 @@ mod tests {
         super::super::domains::admin::router(state.clone()).with_state(state)
     }
 
-    /// Sends `filler_bytes` of JSON payload to the ledger PUT and returns the raw response.
     async fn put_ledger_payload(app: &Router, filler_bytes: usize) -> (StatusCode, Vec<u8>) {
         let body = format!(
             r#"{{"expected_revision":1,"title":"size probe","status":"active","round":1,"nodes":[],"description":"{}"}}"#,
@@ -624,7 +616,6 @@ mod tests {
                 .0,
             StatusCode::CREATED
         );
-        // A bundle PR that only mentioned (#61) left the issue open; reading it needs no GitHub call.
         let open = |number: i64| crate::github::sync::GhIssue {
             number,
             state: "OPEN".into(),
@@ -653,7 +644,6 @@ mod tests {
         let (_, listed) = request(&app, Method::GET, "/campaigns", None, true).await;
         assert_eq!(listed["issue_drift"]["drift"][0]["node_id"], "bundled");
 
-        // Relinking the node to another issue drops the report about the old one.
         let mut relinked = single["campaign"].clone();
         relinked["expected_revision"] = single["campaign"]["revision"].clone();
         relinked["nodes"][0]["issue_url"] = json!(issue(63));
@@ -706,8 +696,6 @@ mod tests {
             StatusCode::CREATED
         );
 
-        // Past axum's 2 MiB default, so a pass here proves the raised limit carries a
-        // real document through parse, validation and persistence, not merely past the layer.
         let bulk = "d".repeat(3 * 1024 * 1024);
         let update = json!({"expected_revision": 1, "title": "Oversize ledger", "status": "active",
                             "round": 1,

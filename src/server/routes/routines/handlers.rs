@@ -113,7 +113,6 @@ pub async fn list_routines(
     Ok(Json(RoutineListResponse { routines }))
 }
 
-/// A listed routine with its newest run (`null` before the first run).
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(serde::Serialize)]
 pub(crate) struct RoutineListItem {

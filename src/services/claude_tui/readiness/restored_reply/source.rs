@@ -1,4 +1,3 @@
-//! Exact launch, nonce-scoped pin, native identity and the descriptor behind the reply.
 use super::super::{evidence::Stamp, source::Source};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::source_verify::{self, FirstRecord, OpenedTranscript};

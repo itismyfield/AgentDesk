@@ -27,7 +27,6 @@ impl Drop for Restored {
     }
 }
 
-/// Runs `turn` on this thread as the greeting of restart `operation`; `None` changes nothing.
 pub fn scope<R>(operation: Option<String>, turn: impl FnOnce() -> R) -> R {
     let Some(operation) = operation else {
         return turn();
@@ -218,7 +217,6 @@ pub fn moved_conversation(
     }))
 }
 
-/// The live O cursor of the exact execution, while older sources can still be draining.
 pub fn live_source(
     channel: u64,
     execution: &HostedExecution,

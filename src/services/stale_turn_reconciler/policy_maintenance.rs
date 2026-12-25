@@ -1,4 +1,3 @@
-//! Owns the policy maintenance contract; automatic and keyed sweeps keep their own gates.
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
@@ -8,8 +7,6 @@ const DEADLOCK_SCAN_MINUTES: i32 = 30;
 const DEADLOCK_SCAN_LIMIT: i32 = 50;
 const HISTORY_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
-// These are the existing typed DB/host/file operations. Only this owner chooses
-// their thresholds, candidate order, observations and repair arguments.
 #[async_trait::async_trait]
 pub(crate) trait PolicyMaintenanceIo: Send {
     async fn clear_fresh(&mut self, minutes: i32) -> Result<(), String>;

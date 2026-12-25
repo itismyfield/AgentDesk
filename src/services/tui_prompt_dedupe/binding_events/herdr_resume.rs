@@ -1,5 +1,3 @@
-//! A Herdr launch that resumes the transcript its pane already names.
-
 use super::*;
 
 pub(crate) fn herdr_resume_launch(tmux_session: &str) -> Option<String> {
@@ -54,8 +52,6 @@ fn logged_session(target: &BindingTarget) -> Option<&str> {
     }
 }
 
-/// A Herdr launch resuming the source its pane already names is still a new execution there: its
-/// first record names it, so the row can bind it. Every other repeat of a source stays unchanged.
 pub(super) fn resumes_under_new_execution(p: &Proposal, logged: Option<&str>) -> bool {
     p.provider == "claude"
         && matches!(p.cause, CauseSource::Launch)

@@ -1,4 +1,3 @@
-//! A Herdr incarnation may discard its inherited TUI runtime hint, never its execution evidence.
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -20,7 +19,6 @@ pub(super) fn clear_fresh(
     })
 }
 
-/// `Ok(true)` when the retired execution's runtime hint was removed.
 pub async fn clear_retired(record: &HostedExecution) -> Result<bool, String> {
     if record.state != HostedState::Retired {
         return Err("runtime marker cleanup requires a retired execution".into());
@@ -28,7 +26,6 @@ pub async fn clear_retired(record: &HostedExecution) -> Result<bool, String> {
     clear(&record.owner, &record.execution_nonce).await
 }
 
-/// Clears the hint retired execution `nonce` left, Codex's or Claude's; any other is kept.
 pub(super) async fn clear(owner: &HostedOwner, nonce: &str) -> Result<bool, String> {
     let runtime = match owner.provider.as_str() {
         "codex" => "codex_tui",
@@ -68,7 +65,6 @@ fn read_runtime(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-/// `runtime` is the hint the execution's provider writes; `Ok(true)` when one was removed.
 fn clear_owned(
     logical: &str,
     nonce: &str,
@@ -100,7 +96,6 @@ fn clear_owned(
     if crate::services::session_backend::process_session_pid(logical).is_some() {
         return Err("runtime marker session vacancy is not proven".into());
     }
-    // Recheck the execution and bytes under both locks before deleting either location.
     if !owned()
         || markers.iter().any(|(path, bytes)| {
             !read_runtime(path).is_ok_and(|current| current.as_deref() == Some(bytes.as_slice()))

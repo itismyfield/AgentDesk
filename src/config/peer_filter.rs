@@ -1,17 +1,11 @@
-//! `server.peer_filter`: how the HTTP surface treats socket peers outside
-//! loopback and Tailscale ranges.
 use serde::{Deserialize, Serialize};
 
 enum_labels!(
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum PeerFilterMode {
-        /// No filter layer at all.
         Off => "off",
-        /// Warn about such peers but serve them unchanged.
         Log => "log",
-        /// Answer such peers, private LAN included, with 403.
-        /// `enforce` is its former name and is still accepted.
         #[default]
         #[serde(alias = "enforce")]
         TailnetOnly => "tailnet_only",
@@ -31,7 +25,6 @@ mod tests {
         let missing: Config = serde_yaml::from_str("server:\n  port: 8791\n").unwrap();
         assert_eq!(missing.server.peer_filter, PeerFilterMode::TailnetOnly);
 
-        // `enforce` is the value deployed configs already spell out; it must stay the strict mode.
         for value in ["tailnet_only", "enforce"] {
             let parsed: Config =
                 serde_yaml::from_str(&format!("server:\n  peer_filter: {value}\n")).unwrap();

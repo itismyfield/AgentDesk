@@ -1,4 +1,3 @@
-//! Forward launch preparation preserves the existing source/account and resume checks.
 use super::super::fresh_notice::{Lost, announce_herdr};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::resume_plan;
@@ -52,7 +51,6 @@ fn missing_writer_admission(
 struct Selection {
     session: Option<String>,
     binding: Option<BindingEvent>,
-    // The original pin and the observed file differ only by device after a verified reboot.
     target: Option<Approval>,
     renumbered: Option<events::SourceId>,
     replaced: Option<String>,
@@ -67,7 +65,6 @@ struct Approval {
     reboot_handoff: bool,
 }
 
-/// Preserve the wrapper's scheduling-refusal prefix while adding stages to launch errors.
 fn launch_error(stage: &str, error: String) -> String {
     if error.starts_with("NotSent(") {
         error
@@ -291,7 +288,6 @@ fn select_operator(
     ))
 }
 
-/// The launch and attach of a turn's source, for tests outside this module.
 #[cfg(any(test, feature = "test-support"))]
 pub fn launched_source_for_test(
     turn: &HerdrTurn<'_>,
@@ -301,8 +297,6 @@ pub fn launched_source_for_test(
     launched_source(turn, runtime, ports)
 }
 
-/// A new execution: create, evidence, SessionStart, then attach; no prompt before the attach.
-/// A resume closes only its verified old pane, then reads the latest native binding again.
 pub(super) fn launched_source(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
@@ -460,7 +454,6 @@ pub(crate) fn launch_on<T: Seat>(
         return Err(launch_error("moved_session", why));
     }
     let prepare = |prepared: &PreparedIncarnation, _: &HostedRecord| {
-        // A greeting's own execution is known before its Pending row or pane can exist.
         crate::services::claude_tui::owner_input::record_successor(
             &prepared.context.execution_nonce,
         )
@@ -573,7 +566,6 @@ pub(crate) fn launch_on<T: Seat>(
             operator,
         },
     };
-    // Subscribe before the create so SessionStart cannot pass unseen.
     let mut hooks = ports.hook_events();
     let outcome = start(launch, Box::new(prepare), Some(preparation));
     if let Ok(HerdrLaunchOutcome::Launched {
@@ -660,7 +652,6 @@ fn select_session(
     let Some(latest) = bound_event(&records, logical) else {
         return Ok(fallback(None));
     };
-    // A record without a nonce does not reset the writer's execution fold.
     let nonce = latest.execution_nonce.as_deref().or_else(|| {
         records
             .iter()
@@ -724,8 +715,6 @@ fn select_session(
         use crate::services::tui_prompt_dedupe::binding_context::{
             SpawnNonceMarker, observe_spawn_nonce_marker,
         };
-        // A failed create can leave a marker without logging a native execution. A tmux resume
-        // of the same transcript logs nothing either, so its marker is no live owner once it ended.
         match (nonce, observe_spawn_nonce_marker(logical)) {
             (Some(recorded), SpawnNonceMarker::Known(current))
                 if recorded != current
@@ -850,7 +839,6 @@ fn awaited_transcript(candidate: &BindingEvent, session: &str) -> Option<events:
     }
 }
 
-/// What can prove that the execution which logged a binding has ended.
 pub(super) struct PriorExecution<'a> {
     pub(super) owner: &'a HostedOwner,
     pub(super) row: Option<&'a HostedRecord>,
@@ -904,8 +892,6 @@ impl PriorExecution<'_> {
             })
     }
 
-    /// Whether the channel's row names execution `nonce` of this owner Retired: that state is
-    /// written only for a confirmed-ended execution of its owner and nonce.
     fn retired(&self, nonce: &str) -> bool {
         matches!(self.row, Some(HostedRecord::Known(record))
             if record.state == HostedState::Retired
@@ -914,8 +900,6 @@ impl PriorExecution<'_> {
     }
 }
 
-/// A Herdr resume logs its own SessionStart as a stat; the pin stays unverified until a same-session
-/// hook proves it or it re-pins a renumbered one. Once the row names it Retired, it is pinned now.
 fn pin_retired_resume(
     channel: u64,
     logical: &str,
@@ -941,7 +925,6 @@ fn pin_retired_resume(
     };
     let resumed = latest.cause == BindingCause::Resume
         && latest.evidence.hook_event.as_deref() == Some("session_start");
-    // The start must be the one that execution's own launch context resumed, as its hook was.
     let own = execution_context("claude", nonce).is_ok_and(|context| {
         context.launch_mode == "resume"
             && context.tmux_session == logical
@@ -1157,7 +1140,6 @@ mod tests {
             runtime_root: "/root".into(),
         }
     }
-    /// The judgment with only the tmux proof available, as every channel without a hosted row.
     fn current_session(
         channel: u64,
         logical: &str,
@@ -1286,7 +1268,6 @@ mod tests {
         }
     }
 
-    /// The channel's hosted row naming execution `nonce` of `owner` in `state`.
     fn hosted_row(owner: HostedOwner, nonce: &str, state: HostedState) -> HostedRecord {
         use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, SourceRef};
         let source = SourceRef {
@@ -1303,7 +1284,6 @@ mod tests {
         HostedRecord::Known(Box::new(record))
     }
 
-    /// Rewrites every logged source as if a host reboot after the record renumbered its volume.
     fn renumber_record(log: &Log, dev_shift: u64, ino_shift: u64, pin_before_boot: bool) {
         let text = std::fs::read_to_string(log.path()).unwrap();
         let mut rows = String::new();
@@ -1369,7 +1349,6 @@ mod tests {
         assert_eq!(judged(&session, 0, Some(&retired), false), Ok(None));
     }
 
-    /// What a Herdr resume's own start leaves: its launch context, marker and a stat record of it.
     struct ResumeStart {
         session: String,
         nonce: String,
@@ -1396,7 +1375,6 @@ mod tests {
             }
         }
 
-        /// Logs the start, then judges it after a reboot moving the recorded identity by `shift`.
         fn judged(
             &self,
             shift: (u64, u64),

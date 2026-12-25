@@ -43,7 +43,6 @@ async fn dormant_schema_keeps_runtime_delivery_and_preaccept_retry_attempt_polic
         0
     );
 
-    // A registered replay-only receipt at attempt one does not consume normal attempts 1/2/3.
     receipt_on(
         &pool,
         "retry-delivery",

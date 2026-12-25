@@ -2,7 +2,6 @@
 
 use crate::db::intake_outbox::IntakeOutboxRow;
 
-/// Owned evidence issued inside the worker scope and consumed before effects.
 pub struct BeforeEffects(IntakeOutboxRow);
 
 impl BeforeEffects {

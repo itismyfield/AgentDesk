@@ -64,14 +64,11 @@ fn command(_: &PreparedIncarnation) -> Result<HerdrLaunchCommand, String> {
 
 type Hook = Box<dyn Fn() + Send + Sync>;
 
-/// Records every Herdr call; `on_create`/`on_evidence` run inside the call, on its thread.
 struct FakeHost {
     fixture_grants: crate::services::herdr_launch::policy::fixture::Grants,
     reply: Mutex<HerdrCreateOutcome>,
-    /// The root pid of the evidence the probe finds for the asked nonce, or its gap.
     evidence: Mutex<Result<u32, EvidenceGap>>,
     creates: AtomicUsize,
-    /// The creates that arrived through the session host's create port.
     through_port: AtomicUsize,
     probes: AtomicUsize,
     probed: Mutex<Vec<EvidenceProbe>>,
@@ -157,7 +154,6 @@ fn marker() -> HostKindMarker {
 #[tokio::test]
 async fn herdr_launch_refuses_an_incomplete_endpoint_or_restore_resume_before_any_io() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    // A lazy pool connects on first use; an admitted launch would fail on the row instead.
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://127.0.0.1:1/unused")
         .unwrap();
@@ -238,7 +234,6 @@ fn decoded(raw: Option<Value>) -> HostedRecord {
     HostedRecord::decode(raw.as_ref())
 }
 
-/// Blocks a Herdr call's thread on the database, as a concurrent actor would act.
 fn run<F: std::future::Future>(future: F) -> F::Output {
     tokio::runtime::Handle::current().block_on(future)
 }
@@ -296,7 +291,6 @@ async fn herdr_launch_commits_pending_then_marker_then_one_create_and_fills_that
     );
     assert_eq!(host.creates.load(Ordering::SeqCst), 1);
     assert_eq!(host.through_port.load(Ordering::SeqCst), 1);
-    // The probe is tied to the pane, the nonce and the server the create went to.
     let probed = host.probed.lock().unwrap().clone();
     assert_eq!(probed.len(), 1);
     assert_eq!(
@@ -391,7 +385,6 @@ async fn herdr_launch_creates_nothing_unless_its_own_pending_commits_pg() {
     assert!(matches!(missing.await, Err(HerdrLaunchError::Row(_))));
     assert_eq!(host.creates.load(Ordering::SeqCst), 0);
 
-    // Another launch or an explicit delete lands between this launch's read and its CAS.
     for rival in [Rival::SecondLaunch, Rival::ExplicitDelete] {
         sqlx::query("DELETE FROM sessions")
             .execute(&pool)
@@ -431,7 +424,6 @@ async fn herdr_launch_creates_nothing_unless_its_own_pending_commits_pg() {
     }
     assert_eq!(stored(&pool).await, None);
 
-    // A failed launch script leaves no Pending; a failed marker retires its own, which names no pane.
     seed_row(&pool, None).await;
     let host = Arc::new(FakeHost::created("pane-1"));
     let failed = |_: &PreparedIncarnation| Err("launch script".to_string());
@@ -454,7 +446,6 @@ async fn herdr_launch_creates_nothing_unless_its_own_pending_commits_pg() {
     db.drop().await;
 }
 
-// A Pending that names a pane may have made one, so an unsent create of its launch never retires it.
 #[tokio::test(flavor = "multi_thread")]
 async fn herdr_launch_keeps_a_pending_that_names_a_pane_after_an_unsent_create_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -510,7 +501,6 @@ async fn herdr_launch_keeps_pending_and_never_recreates_after_a_lost_create_repl
             }
             (_, other) => panic!("{reply:?}: {other:?}"),
         }
-        // Only a create that never left retires its Pending; one that may have made a pane keeps it.
         let mut kept = pending(&owner(CHANNEL), &left.execution_nonce);
         if matches!(reply, HerdrCreateOutcome::NotSent(_)) {
             kept.state = HostedState::Retired;
@@ -531,7 +521,6 @@ async fn herdr_launch_writes_the_pane_only_to_its_pending_and_keeps_stored_evide
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
 
-    // The record moves to another nonce while the create call is out.
     seed_row(&pool, None).await;
     let other = wire(&pending(&owner(CHANNEL), "other"));
     let mut host = FakeHost::created("pane-1");
@@ -551,7 +540,6 @@ async fn herdr_launch_writes_the_pane_only_to_its_pending_and_keeps_stored_evide
     assert_eq!(stored(&pool).await, Some(other));
     assert_eq!(host.probes.load(Ordering::SeqCst), 0);
 
-    // Evidence stored first for this nonce is never replaced by a later reading.
     sqlx::query("DELETE FROM sessions")
         .execute(&pool)
         .await
@@ -600,8 +588,6 @@ async fn herdr_launch_writes_the_pane_only_to_its_pending_and_keeps_stored_evide
     db.drop().await;
 }
 
-// A launch whose provider was not confirmed keeps its Pending pane; a later launch only probes
-// that pane again under the server admitted now, and records the evidence once it is found.
 #[tokio::test(flavor = "multi_thread")]
 async fn herdr_launch_probes_a_pending_pane_without_evidence_again_and_never_recreates_it_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -651,7 +637,6 @@ async fn herdr_launch_probes_a_pending_pane_without_evidence_again_and_never_rec
         Err(HerdrLaunchError::Occupied(Some(HostedState::Pending)))
     );
     assert_eq!(host.creates.load(Ordering::SeqCst), 1, "never recreated");
-    // Retries probe the recorded pane; the provider must postdate the execution's context.
     let probed = host.probed.lock().unwrap().clone();
     let created =
         crate::services::tui_prompt_dedupe::binding_context::execution_context("claude", &nonce)
@@ -666,7 +651,6 @@ async fn herdr_launch_probes_a_pending_pane_without_evidence_again_and_never_rec
         assert_eq!(retry.launched_at, std::time::SystemTime::from(created));
     }
 
-    // A Pending pane on an endpoint other than the admitted one is not probed.
     let mut elsewhere = pending(&owner(CHANNEL), &nonce);
     elsewhere.location = Some(HostedLocation {
         endpoint_config_key: "herdr.other".into(),
@@ -686,8 +670,6 @@ async fn herdr_launch_probes_a_pending_pane_without_evidence_again_and_never_rec
     db.drop().await;
 }
 
-// A command or cwd that cannot run is refused before Pending, so it never occupies the row;
-// a pane whose command was not confirmed is recorded where reconcile finds it, and left alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn herdr_launch_refuses_ineligible_commands_before_pending_and_keeps_unconfirmed_panes_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -776,7 +758,6 @@ async fn herdr_launch_refuses_ineligible_commands_before_pending_and_keeps_uncon
     db.drop().await;
 }
 
-/// Every path under `root` with its bytes; a directory reads as empty.
 fn store_tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut tree = Vec::new();
     let mut pending = vec![root.to_path_buf()];
@@ -792,8 +773,6 @@ fn store_tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     tree
 }
 
-// Only a channel O owns, whose writer accepts work and whose existing store holds a binding
-// checkpoint reaches Herdr; reading that evidence creates, sweeps and rewrites nothing.
 #[test]
 fn herdr_launch_gate_needs_an_owned_ready_channel_with_a_checkpoint_and_changes_no_store() {
     use crate::services::tui_o::cutover::test_override::{
@@ -808,7 +787,6 @@ fn herdr_launch_gate_needs_an_owned_ready_channel_with_a_checkpoint_and_changes_
     let root = tempfile::tempdir().unwrap();
     let ready = |channel| o_ready_at(Some(root.path()), channel, RuntimeHandoffKind::ClaudeTui);
     let _gate = force_writer_accepts(Some(true));
-    // Windows has no directory fsync, so the O store refuses to open and no channel is ready.
     if cfg!(windows) {
         use crate::services::tui_o::store::{OStore, StoreConfig};
         let opened = OStore::open_if_enabled(&StoreConfig { enabled: true }, root.path());
@@ -874,7 +852,6 @@ fn herdr_launch_gate_needs_an_owned_ready_channel_with_a_checkpoint_and_changes_
     );
 }
 
-// The O store fixture for late ownership requires confirmed parent directory fsync.
 #[cfg(unix)]
 #[test]
 fn a_late_reserved_channel_is_not_o_owned_for_a_herdr_turn() {

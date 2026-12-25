@@ -1,6 +1,3 @@
-//! Recovery only backs up the enqueue path's own worker start: brisk while a queue holds work,
-//! else once a second, with queue garbage collected at most every ten seconds.
-
 use std::time::{Duration, Instant};
 
 const BUSY: Duration = Duration::from_millis(100);
@@ -13,7 +10,6 @@ pub(super) struct Pace {
 }
 
 impl Pace {
-    /// Whether the scan starting at `now` also collects garbage; the first scan always does.
     pub(super) fn collect(&mut self, now: Instant) -> bool {
         let due = self
             .collected_at
@@ -24,8 +20,6 @@ impl Pace {
         due
     }
 
-    /// The wait before the next scan, from the active queues the last one found; a failed
-    /// scan retries at the busy pace.
     pub(super) fn wait(active: Option<usize>) -> Duration {
         match active {
             Some(0) => IDLE,

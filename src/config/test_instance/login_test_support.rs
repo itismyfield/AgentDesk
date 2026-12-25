@@ -1,6 +1,3 @@
-//! Claude login instance fixtures shared by KRX test_instance tests and the root-hosted
-//! environment tests; they stay in KRX.
-
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 

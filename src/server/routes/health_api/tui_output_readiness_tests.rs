@@ -1,5 +1,3 @@
-//! The public health body built from a real snapshot drives the deploy readiness shell predicate.
-
 use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
@@ -27,7 +25,6 @@ async fn public_body(standby: bool, channels: Option<&[(u64, RuntimeHandoffKind)
     }
     let _o = channels.map(test_override::force_channels);
     let mut json = serde_json::to_value(build_public_health_snapshot(&registry).await).unwrap();
-    // The database, dashboard and standby axes `health_response` sets around the snapshot.
     for axis in ["db", "server_up", "dashboard"] {
         json[axis] = true.into();
     }
@@ -44,7 +41,6 @@ async fn public_body(standby: bool, channels: Option<&[(u64, RuntimeHandoffKind)
     super::super::tests::public_health_json(json)
 }
 
-/// Every executable on PATH except jq, so the predicate takes its jq-less path.
 fn path_without_jq(farm: &Path) -> std::ffi::OsString {
     for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap()) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -57,7 +53,6 @@ fn path_without_jq(farm: &Path) -> std::ffi::OsString {
     farm.as_os_str().to_owned()
 }
 
-/// Whether the deploy-release and deploy.sh readiness calls both accept the raw `body`; they must agree.
 fn ready(body: &str, jq: bool) -> bool {
     let farm = tempfile::tempdir().unwrap();
     let mut command = Command::new("bash");
@@ -172,7 +167,6 @@ async fn public_health_proves_the_tui_gateway_reason_to_the_readiness_predicate(
         return;
     }
     let reason = "provider:claude:tui_output_requires_gateway";
-    // An empty writer list carries no gateway reason.
     let empty = public_body(false, Some(&[])).await;
     assert!(
         empty.get("tui_output_gateway_channels").is_none(),
@@ -188,7 +182,6 @@ async fn public_health_proves_the_tui_gateway_reason_to_the_readiness_predicate(
         json!(["claude:worker:complete:1"])
     );
     assert_ready("verified worker", &worker.to_string(), true);
-    // Served bytes need not be compact: whitespace between array tokens must not change the verdict.
     let pretty = serde_json::to_string_pretty(&worker).unwrap();
     assert_ready("verified worker, pretty-printed", &pretty, true);
     assert_ready(
@@ -238,8 +231,6 @@ async fn public_health_proves_the_tui_gateway_reason_to_the_readiness_predicate(
     );
 }
 
-/// A configured runner's standby reads healthy and carries the marker that makes the readiness
-/// predicate accept it; without the marker the same healthy standby stays contradictory.
 #[tokio::test]
 async fn configured_runner_standby_is_healthy_and_deploy_ready_by_its_marker() {
     if !test_override::isolated_binding_case(concat!(

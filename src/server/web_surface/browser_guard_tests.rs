@@ -1,5 +1,3 @@
-//! Browser guard: Host allowlist, cross-site rule, JSON body type, and WebSocket alignment.
-
 use super::super::browser_guard::{BrowserGuard, RAW_JSON_ROUTES, Violation, is_raw_json_route};
 use super::super::host_allowlist::{HostAllowlist, configured_hosts, parse_tailscale_self};
 use super::*;
@@ -100,7 +98,6 @@ fn browser_guard_warnings(buffer: &LogBuffer) -> Vec<String> {
         .collect()
 }
 
-// Every surface, including the loopback-trusted prefixes that skip the token.
 const HOST_PROBES: &[(&str, &str)] = &[
     ("GET", "/"),
     ("GET", "/ws"),
@@ -240,7 +237,6 @@ async fn browser_guard_enforce_rejects_cross_site_state_changes() {
             }
         }
     }
-    // Safe methods are left to the Host rule.
     let (_, body) = send(
         &app,
         browser_request(
@@ -263,19 +259,16 @@ async fn browser_guard_passes_cli_and_same_origin_dashboard_requests() {
     let root = tempfile::tempdir().unwrap();
     let app = guarded_app(root.path(), None);
     let cases: &[&[(&str, &str)]] = &[
-        // CLI / MCP / node-to-node: no Origin, no Sec-Fetch-Site.
         &[
             ("host", "127.0.0.1:8791"),
             ("content-type", "application/json"),
         ],
         &[("host", "localhost:8791")],
-        // Dashboard served by this server.
         &[
             ("host", "localhost:8791"),
             ("origin", "http://localhost:8791"),
             ("sec-fetch-site", "same-origin"),
         ],
-        // Vite dev server proxy keeps Host and sends its own loopback Origin.
         &[
             ("host", "localhost:5173"),
             ("origin", "http://localhost:5173"),
@@ -294,7 +287,6 @@ async fn browser_guard_passes_cli_and_same_origin_dashboard_requests() {
         assert_ne!(status, StatusCode::FORBIDDEN, "{headers:?}: {body}");
         assert!(!body.contains("origin_not_allowed") && !body.contains("host_not_allowed"));
     }
-    // Without Origin a loopback CLI call still needs the token: the guard adds no bypass.
     let cli = browser_request(
         Method::POST,
         PEER_PROBE_PATH,
@@ -317,7 +309,6 @@ async fn browser_guard_passes_cli_and_same_origin_dashboard_requests() {
         "{body}"
     );
 
-    // Tailnet clients use the configured server name without entering a token.
     let mut config: crate::config::Config =
         serde_yaml::from_str("server:\n  host: 0.0.0.0\n  allow_insecure_nonloopback_bind: true\n")
             .unwrap();
@@ -344,7 +335,6 @@ async fn browser_guard_passes_cli_and_same_origin_dashboard_requests() {
                 "",
                 StatusCode::OK,
             ),
-            // Native CLI/MCP JSON bodies reach the handler without browser headers.
             (
                 Method::POST,
                 "/api/channels/1234567890/queued-inputs/cancel",
@@ -368,7 +358,6 @@ async fn browser_guard_passes_cli_and_same_origin_dashboard_requests() {
             assert_eq!(status, expected, "{peer} {method} {path}: {body}");
         }
     }
-    // A loopback-only control route passes auth and reaches its missing-PG response.
     let (status, body) = send(
         &tokenless,
         browser_request(
@@ -527,7 +516,6 @@ async fn browser_guard_requires_json_on_every_raw_body_handler() {
                 ),
             )
             .await;
-            // A mounted route past the guard: neither the 415 nor the 404/405 fallback.
             for unexpected in [
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 StatusCode::NOT_FOUND,
@@ -675,7 +663,6 @@ fn origin_must_match_the_request_host_or_an_exact_allowlisted_host() {
         ("https://evil.example", Some("localhost:8791")),
         ("null", Some("localhost:8791")),
         ("file:///tmp/x.html", Some("localhost:8791")),
-        // The *.ts.net fallback guards Host only, never a foreign Origin.
         ("https://mac-mini.tail9999.ts.net", Some("localhost:8791")),
         ("http://192.168.1.99", Some("localhost:8791")),
         ("http://localhost.evil.example:8791", Some("localhost:8791")),
@@ -834,7 +821,6 @@ fn websocket_admission_uses_the_same_host_allowlist_and_mode() {
     let (ticket, _) = enforce.issue(&own).unwrap();
     assert!(enforce.authorize_ws(&own, Some(&ticket)));
 
-    // Log mode leaves the decision to the HTTP layer's warning.
     let log = DashboardAccess::new(&config).with_browser_guard(BrowserGuard::with_hosts(
         BrowserGuardMode::Log,
         fixed_hosts(),

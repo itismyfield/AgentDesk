@@ -9,7 +9,6 @@ thread_local! {
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) struct IsolatedHerdrPath(Option<String>);
 
-// The real-client fixture controls its execution environment without changing provider resolution.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(crate) fn isolated_herdr_path_for_test(root: &std::path::Path) -> IsolatedHerdrPath {
     let root = root.canonicalize().unwrap();
@@ -33,19 +32,16 @@ impl Drop for IsolatedHerdrPath {
     }
 }
 
-/// The TUI argv up to its prompt, for tests outside `codex`.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn codex_tui_option_args_for_test(options: &CodexLaunchOptions) -> Vec<String> {
     codex_tui_option_args(options)
 }
 
-/// The resolved Codex binary, for tests outside `codex`.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn resolve_codex_binary_for_test() -> crate::services::platform::BinaryResolution {
     resolve_codex_binary()
 }
 
-/// The TUI argv up to its prompt; Herdr types the prompt into the composer instead.
 pub fn codex_tui_option_args(options: &CodexLaunchOptions) -> Vec<String> {
     let mut args = Vec::new();
     if options.resume_session_id.is_some() {
@@ -57,7 +53,6 @@ pub fn codex_tui_option_args(options: &CodexLaunchOptions) -> Vec<String> {
     {
         args.extend(["-c".to_string(), value]);
     }
-    // Startup menus must never turn a routed Enter into a global toolchain update.
     args.extend([
         "-c".to_string(),
         "check_for_update_on_startup=false".to_string(),
@@ -172,7 +167,6 @@ fn validate_herdr_resume_argv(args: &[String], session: &str) -> Result<(), Stri
     Ok(())
 }
 
-/// The Herdr pane command of one prepared incarnation, for tests outside this module.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn prepare_codex_herdr_launch_for_test(
     prepared: &PreparedIncarnation,
@@ -184,8 +178,6 @@ pub fn prepare_codex_herdr_launch_for_test(
     prepare_codex_herdr_launch(prepared, launchable, launch_options, auth_overlay, home)
 }
 
-/// The Herdr pane command of one prepared incarnation: no prompt in the argv, `--no-daemon`,
-/// hooks and an exported home, with the Herdr pane variables unset right before the exec.
 #[cfg(unix)]
 pub fn prepare_codex_herdr_launch(
     prepared: &PreparedIncarnation,
@@ -239,7 +231,6 @@ pub fn prepare_codex_herdr_launch(
     .with_exit_status(&prepared.path))
 }
 
-/// Fresh panes must carry no resume command, even if the renderer changes its option order.
 #[cfg(unix)]
 pub fn validate_herdr_fresh_argv(
     mode: &str,

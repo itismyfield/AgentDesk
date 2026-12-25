@@ -1,6 +1,3 @@
-//! Why a hook's continuation adoption changed nothing, so the receiver can tell a pane it does
-//! not manage from one whose binding is not ready yet.
-
 use std::sync::MutexGuard;
 use std::sync::atomic::{
     AtomicBool,
@@ -16,32 +13,19 @@ pub enum AdoptSkip {
     UnmappedCommandSession,
     NotClaudeTui,
     MalformedBindingPath,
-    /// The pane has no channel, so there is no log to write; a verified transcript is adopted in
-    /// memory only.
     NoChannel,
-    /// A file-less candidate on a pane the rehydrate pass maps, whose channel mapping lapsed.
     ChannelNotRestored,
-    /// The command session names a pane whose runtime binding lapsed; the next pass registers it.
     RuntimeNotRestored,
-    /// A return to a session the pane left that the hook could not prove; nothing is adopted.
     ResumeConflict,
-    /// The hook names no transcript, so there is no candidate to check.
     PayloadPathMissing,
-    /// The pane's binding event log could not be loaded; the hook is retried.
     HistoryUnreadable,
     SourceRejected(crate::services::claude_tui::source_verify::SourceRejection),
-    /// The bound transcript was replaced or rewritten; the pane stays as it is.
     SourceAnomaly,
-    /// The bound transcript's pinned file could not be read; the hook is retried.
     SourceUnreadable,
-    /// A Herdr pane whose execution the latest reconcile did not admit; the hook is retried.
     HostNotAdmitted,
 }
 
 impl AdoptSkip {
-    /// The pane a command session names and its binding. Only Claude TUI panes get a claude alias
-    /// and explicit clears drop it with the binding, so a named pane without one only lapsed.
-    /// A withheld Herdr pane is not handed out, so its source stays where it is.
     pub(super) fn bound_pane<'s>(
         state: &'s TuiPromptDedupeState,
         command_key: &PromptKey,
@@ -90,8 +74,6 @@ pub(crate) fn adopt_claude_continuation_moved(
     failure.map_or(Ok(((adopted, skip), previous)), Err)
 }
 
-/// Herdr panes by logical key: the latest installed or judged execution's nonce and whether a
-/// reconcile admitted it. A withheld pane keeps its binding and cursor; tmux panes are not listed.
 type HerdrExecutions = HashMap<String, (String, bool)>;
 
 struct HerdrRegistry {
@@ -148,12 +130,9 @@ pub(crate) fn with_empty_herdr_hook_registry<R>(hook: impl FnOnce() -> R) -> R {
     HOOK_REGISTRY.sync_scope(HerdrRegistry::new(), hook)
 }
 
-/// Per-pane locks ordering a listing against a handoff's owner judgement; outermost of the locks.
 static LISTING_ORDER: LazyLock<Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>> =
     LazyLock::new(Default::default);
 
-/// The lock a handoff holds on `logical` from its owner judgement until its claim commits, so a
-/// launch or reconcile lists the pane before that judgement or after the claim, never between.
 pub fn herdr_listing_order(logical: &str) -> std::sync::Arc<Mutex<()>> {
     let mut locks = LISTING_ORDER.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(lock) = locks.get(logical).and_then(std::sync::Weak::upgrade) {
@@ -165,8 +144,6 @@ pub fn herdr_listing_order(logical: &str) -> std::sync::Arc<Mutex<()>> {
     lock
 }
 
-/// Changes `logical`'s hold in the source authority hooks adopt under, so a hook past its check
-/// commits before the change returns and a later hook sees the change.
 fn change_hold(logical: &str, change: impl FnOnce(&mut HerdrExecutions)) {
     let order = herdr_listing_order(logical);
     #[cfg(any(test, feature = "test-support"))]
@@ -183,19 +160,14 @@ fn change_hold(logical: &str, change: impl FnOnce(&mut HerdrExecutions)) {
 thread_local! {
     #[cfg(test)]
     pub(crate) static HERDR_HOLD_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// Told when this thread's hold change waits on a handoff or a claim holding the map.
     pub static HOLD_CONTENDED: std::cell::RefCell<Option<std::sync::mpsc::Sender<&'static str>>> =
         const { std::cell::RefCell::new(None) };
-    /// Parks this thread's next claim before it reads its admission, until the test resumes it.
     pub static ADMISSION_PAUSE: std::cell::RefCell<
         Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
     > = const { std::cell::RefCell::new(None) };
-    /// Admission reads this thread lets pass before `ADMISSION_PAUSE` parks one.
     pub static ADMISSION_PAUSE_SKIPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The admission a watcher claim on `logical` commits under, the map locked until it drops.
-/// `Err` withholds a listed pane no reconcile admitted, or a Herdr host the map does not list.
 #[allow(clippy::result_unit_err)]
 pub fn herdr_claim_admission(
     logical: &str,
@@ -223,16 +195,12 @@ pub fn herdr_claim_admission(
     }
 }
 
-/// A launch installed execution `nonce` on `logical`: it is held until a reconcile admits it, and
-/// an earlier execution's admission ends here.
 pub fn install_herdr_execution(logical: &str, nonce: &str) {
     change_hold(logical, |executions| {
         executions.insert(logical.to_owned(), (nonce.to_owned(), false));
     });
 }
 
-/// Restores a validated Pending execution without replacing a listed execution or its admission.
-/// The caller holds listing order and source authority, after checking the row and spawn marker.
 pub(crate) fn restore_herdr_execution_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     nonce: &str,
@@ -247,7 +215,6 @@ pub(crate) fn restore_herdr_execution_under_source_authority(
     }
 }
 
-/// The reconcile admitted execution `nonce` on `logical`, unless a newer one is installed there.
 pub fn admit_herdr_execution(logical: &str, nonce: &str) {
     change_hold(logical, |executions| {
         admit_current(executions, logical, nonce);
@@ -276,8 +243,6 @@ fn admit_current(executions: &mut HerdrExecutions, logical: &str, nonce: &str) -
     }
 }
 
-/// The reconcile refused execution `nonce` on `logical`, or could not name one (`None`): that
-/// only withholds a listed pane, and a refusal of another execution leaves the listed one alone.
 pub fn withhold_herdr_execution(logical: &str, nonce: Option<&str>) {
     change_hold(logical, |executions| {
         withhold_current(executions, logical, nonce)
@@ -303,8 +268,6 @@ fn withhold_current(executions: &mut HerdrExecutions, logical: &str, nonce: Opti
     }
 }
 
-/// Execution `nonce` left `logical` for tmux: its listing ends, so the pane's hooks and watcher
-/// read as tmux again. A newer execution listed there stays.
 #[cfg(any(test, feature = "test-support"))]
 pub fn release_herdr_execution(logical: &str, nonce: &str) {
     change_hold(logical, |executions| {
@@ -317,12 +280,10 @@ pub fn release_herdr_execution(logical: &str, nonce: &str) {
     });
 }
 
-/// Whether a launch or a reconcile listed `logical` as a Herdr pane, admitted or not.
 pub fn herdr_execution_listed(logical: &str) -> bool {
     HERDR_EXECUTIONS.ever_listed() && HERDR_EXECUTIONS.lock().contains_key(logical)
 }
 
-/// Whether this exact execution is still listed; read under the pane's source authority.
 pub(crate) fn herdr_execution_is(logical: &str, nonce: &str) -> bool {
     HERDR_EXECUTIONS
         .lock()
@@ -334,7 +295,6 @@ pub fn herdr_listed_execution(logical: &str) -> Option<String> {
     herdr_listing(logical).map(|(nonce, _)| nonce)
 }
 
-/// The execution listed on `logical` and whether a reconcile admitted it; the lock is a leaf.
 pub fn herdr_listing(logical: &str) -> Option<(String, bool)> {
     HERDR_EXECUTIONS.lock().get(logical).cloned()
 }
@@ -408,7 +368,6 @@ pub fn admitted_herdr_source_at(channel: u64, logical: &str, nonce: &str) -> boo
     })
 }
 
-/// Whether hooks must leave the pane on its current source; the lock is a leaf.
 fn herdr_execution_withheld(logical: &str) -> bool {
     #[cfg(any(test, feature = "test-support"))]
     if let Ok(held) = HOOK_REGISTRY.try_with(|registry| registry.withheld(logical)) {

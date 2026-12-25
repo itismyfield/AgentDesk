@@ -17,7 +17,6 @@ impl Context {
             return Reading::held(HeldReason::OutputNotReady);
         }
         try_with_tmux_source_authority(&self.logical, |authority| {
-            // A clear delegates before a new file exists; no pane socket is read under this lock.
             if self.cleared() {
                 return Reading::idle();
             }
@@ -59,7 +58,6 @@ impl Context {
         if current().is_none_or(|again| again.id != source.id) {
             return Reading::held(HeldReason::SourceChanged);
         }
-        // Route an undecided turn through the same receipt-tracked write as an active turn.
         let state = if idle {
             BusyState::Idle
         } else {
@@ -73,7 +71,6 @@ impl Context {
         }
     }
 
-    // This only delegates; the Idle driver reserves and checks again before its first key.
     fn idle_ready(&self) -> bool {
         use crate::services::tui_prompt_dedupe::binding_context::{
             SpawnNonceMarker, observe_spawn_nonce_marker,

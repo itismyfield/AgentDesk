@@ -1,37 +1,11 @@
-//! `relay_dead_letter` table primitives — #4260 durable dead-letter sink for
-//! the silent message-loss vectors (catch-up "too old" drop + intervention-queue
-//! capacity-overflow evict). Preserves dropped content for operator recovery.
-//!
-//! Hot-path callers use [`record_detached`]. Catch-up awaits bounded durable
-//! recording before retiring an input from its scanner frontier.
-//!
-//! Retention (#4260 dual-review r1, opus#2): the table is self-maintaining —
-//! after each successful recording, a spawned task best-effort
-//! DELETEs rows older than [`RETENTION_DAYS`], so no separate maintenance job
-//! is needed and the table cannot grow unboundedly.
-//!
-//! Outbox terminal failures (loss vector 3) are NOT recorded here: the
-//! `message_outbox` row already flips to `status='failed'` and serves as its
-//! own natural dead-letter (migration 0001). That vector only gains a
-//! notification (see `server::outbox_delivery_alert`).
-
 use sqlx::PgPool;
 
-/// Loss-vector discriminators for the `kind` column. Constants so the producer
-/// sites and tests share one spelling.
 pub const KIND_CATCH_UP_TOO_OLD: &str = "catch_up_too_old";
 pub const KIND_QUEUE_OVERFLOW: &str = "queue_overflow";
-/// Terminal frame body that ended with no delivery owner (sink did not deliver,
-/// soft-terminal authority denied). Sole writer is `#[cfg(unix)]`.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub const KIND_TERMINAL_NO_DELIVERY_OWNER: &str = "terminal_no_delivery_owner";
-/// Self-maintenance horizon: rows older than this are pruned opportunistically
-/// after each successful insert.
 pub(crate) const RETENTION_DAYS: i64 = 30;
 
-/// Owned payload for one dead-letter row. `content`/`reason` are required;
-/// `author_id`/`message_id` are optional because a queue-overflow evict may
-/// carry a merged intervention with no single resolvable source message.
 #[derive(Clone, Debug)]
 pub struct RelayDeadLetterRecord {
     pub kind: String,
@@ -42,9 +16,6 @@ pub struct RelayDeadLetterRecord {
     pub reason: String,
 }
 
-/// INSERT one dead-letter row, returning its id. Prefer [`record_detached`] on
-/// the hot path; this variant surfaces the error for tests and callers that
-/// want the id.
 pub async fn insert(pool: &PgPool, record: &RelayDeadLetterRecord) -> Result<i64, sqlx::Error> {
     insert_with_outcome(pool, record).await.map(|(id, _)| id)
 }
@@ -73,7 +44,6 @@ async fn insert_with_outcome(
             .bind(key)
             .execute(&mut *tx)
             .await?;
-        // A separate statement takes a fresh snapshot after the preceding writer commits.
         let existing: Option<i64> = sqlx::query_scalar(
             "SELECT id FROM relay_dead_letter
              WHERE kind=$1 AND channel_id=$2 AND message_id=$3 ORDER BY id LIMIT 1",
@@ -125,7 +95,6 @@ pub enum TooOldRecordOutcome {
     Existing,
 }
 
-/// A missing pool or failed commit cannot retire an unpreserved catch-up input.
 pub async fn record_too_old(
     pool: Option<&PgPool>,
     record: RelayDeadLetterRecord,
@@ -149,7 +118,6 @@ pub async fn record_too_old(
     }
 }
 
-/// Best-effort retention sweep: DELETE rows older than [`RETENTION_DAYS`].
 async fn prune_expired(pool: PgPool) {
     if let Err(error) = sqlx::query(
         "DELETE FROM relay_dead_letter
@@ -165,13 +133,6 @@ async fn prune_expired(pool: PgPool) {
     }
 }
 
-/// Fire-and-forget dead-letter recording: the INSERT (and the opportunistic
-/// retention sweep after a successful insert) run on a detached `tokio::spawn`,
-/// so the origin path never awaits a PG pool acquire. Failures only warn-log —
-/// a broken DLQ write cannot compound the original loss. A `None` pool (no PG
-/// configured) is a silent no-op. Logs the channel under the relay's standard
-/// `channel_id` field (#4218 drift gate). Returns the join handle so tests can
-/// await completion deterministically; production callers drop it.
 pub fn record_detached(
     pool: Option<&PgPool>,
     record: RelayDeadLetterRecord,
@@ -179,8 +140,6 @@ pub fn record_detached(
     record_detached_reporting(pool, record, |_| {})
 }
 
-/// [`record_detached`] that also reports whether the row landed: `on_recorded(false)`
-/// when there is no pool or the INSERT fails, `on_recorded(true)` after a successful write.
 pub fn record_detached_reporting(
     pool: Option<&PgPool>,
     record: RelayDeadLetterRecord,
@@ -194,8 +153,6 @@ pub fn record_detached_reporting(
         match insert(&pool, &record).await {
             Ok(_) => {
                 on_recorded(true);
-                // Self-maintenance piggybacks on write traffic: no writes ⇒ no
-                // growth ⇒ nothing to prune.
                 prune_expired(pool).await;
             }
             Err(error) => {
@@ -320,7 +277,6 @@ mod tests {
         .await;
         let pool = pg_db.connect_and_migrate().await;
 
-        // Vector 1: catch-up too-old drop with a full author + message id.
         let too_old = RelayDeadLetterRecord {
             kind: KIND_CATCH_UP_TOO_OLD.to_string(),
             channel_id: "123".to_string(),
@@ -358,7 +314,6 @@ mod tests {
             "lost message body"
         );
 
-        // Vector 2: queue-overflow evict with NULL author/message id must persist.
         let overflow = RelayDeadLetterRecord {
             kind: KIND_QUEUE_OVERFLOW.to_string(),
             channel_id: "999".to_string(),
@@ -376,7 +331,6 @@ mod tests {
                 .expect("read overflow author");
         assert_eq!(author, None);
 
-        // Detached path: spawns and completes; None pool is a no-spawn no-op.
         let handle =
             record_detached(Some(&pool), too_old.clone()).expect("live pool must spawn a task");
         handle.await.expect("detached DLQ task must not panic");
@@ -391,8 +345,6 @@ mod tests {
             .expect("count rows");
         assert_eq!(count, 2, "detached TooOld reuses the explicit row");
 
-        // Retention (#4260 dual r1 opus#2): age one row past the horizon; the
-        // next detached record must sweep it within the same spawned task.
         sqlx::query(
             "UPDATE relay_dead_letter
                 SET created_at = NOW() - INTERVAL '31 days'

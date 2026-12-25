@@ -1,12 +1,3 @@
-//! Pure PostgreSQL fixture-target parsing and comparison.
-//!
-//! SQLx 0.9 chooses a physical peer from `socket`, `hostaddr`, `host`, and `port`, then
-//! uses `host` plus `ssl_mode` while negotiating TLS. Fixture authorization
-//! therefore compares both the physical peer and those TLS routing inputs.
-//! URL authority host and port must be explicit so `PGHOSTADDR`, `PGHOST`,
-//! `PGPORT`, and SQLx's filesystem-based default-host probe cannot select the
-//! peer.
-
 use std::fmt;
 use std::str::FromStr;
 
@@ -153,8 +144,6 @@ pub(super) fn parse_fixture_url_parts(
     Ok((ParsedFixtureUrl { options }, password, url))
 }
 
-/// `hostaddr` (URL or ambient `PGHOSTADDR`) is dialed instead of `host` and has no getter.
-/// Role and host are replaced: `to_url_lossy` writes them unescaped and panics on `:`, `/` or `@`.
 fn dials_hostaddr(options: &PgConnectOptions) -> bool {
     options
         .clone()

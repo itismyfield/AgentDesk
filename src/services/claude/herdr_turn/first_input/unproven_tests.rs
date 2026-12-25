@@ -19,13 +19,9 @@ use std::time::Duration;
 enum Case {
     Restarted,
     RestartedOld,
-    /// A fresh launch whose SessionStart the ledger refused.
     StartRefused,
-    /// Restarted like the first, over a turn the transcript shows still running.
     Running,
-    /// Restarted like the first, keeping the start record its accepted resume left.
     Recorded,
-    /// A continuing turn's summary arrives after the restart lost its hook's volatile latch.
     Continuing,
 }
 
@@ -52,7 +48,6 @@ fn unbound_launch_without_session_start_retains_with_one_resend_notice_pg() {
 fn owner_outcome(cases: &[(Case, u64)]) {
     for &(case, channel) in cases {
         let env_guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        // Keep shared binding resets out of this readiness observation.
         let dedupe_guard = tui_prompt_dedupe::TEST_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -69,7 +64,6 @@ fn owner_outcome(cases: &[(Case, u64)]) {
         let projects = root.path().join("projects");
         let path = projects.join("workspace").join(format!("{native}.jsonl"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        // The earlier run's history predates every launch here.
         let old = chrono::Utc::now() - chrono::Duration::hours(8);
         let rows = |rows: &[Value]| {
             use std::io::Write;
@@ -97,7 +91,6 @@ fn owner_outcome(cases: &[(Case, u64)]) {
             ]),
         }
         if case == Case::RestartedOld {
-            // The tail a day-idle Claude 2.1.330+ leaves after its turn.
             rows(&[
                 json!({"type":"data-flow-records","records":[{"response_id":"r1"}],"v":1}),
                 json!({"type":"system","subtype":"away_summary","content":"recap","timestamp":old}),
@@ -125,7 +118,6 @@ fn owner_outcome(cases: &[(Case, u64)]) {
                 Some(root.path().join("no-stop")),
             ),
         );
-        // A start published before its launch was created is refused, as one lost would be.
         let published = match resumed {
             true => chrono::Utc::now(),
             false => old,
@@ -174,7 +166,6 @@ fn owner_outcome(cases: &[(Case, u64)]) {
             readiness::test_support::daemon_restart(&logical);
             attach();
             if case == Case::Continuing {
-                // This ledger belongs to the restarted daemon; the earlier Stop's latch is gone.
                 rows(&[json!({"type":"system","subtype":"stop_hook_summary",
                     "hookCount":1,"hookErrors":[],"hookAdditionalContext":["continue"],
                     "preventedContinuation":false,"hasOutput":true})]);
@@ -223,7 +214,6 @@ fn owner_outcome(cases: &[(Case, u64)]) {
         let session = logical.clone();
         let leaf = effect::created(
             Box::new(move |frame: String| {
-                // The readiness budget runs out on the leaf's own thread.
                 let budget = Some(Duration::from_millis(450));
                 composer::READY_WAIT_FOR_TESTS.with(|wait| wait.set(budget));
                 let result = guarded_outcome::capture_preparation_value(|| {
@@ -283,7 +273,6 @@ fn owner_outcome(cases: &[(Case, u64)]) {
                 "{case:?}: one resend ask is owed"
             );
             assert!(!held_watch::armed(channel), "{case:?}: no look resends it");
-            // Only the `_pg` test's channel checks the actual outbox enqueue.
             let notice_db = (channel == 816_106).then(|| {
                 runtime.block_on(async {
                     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;

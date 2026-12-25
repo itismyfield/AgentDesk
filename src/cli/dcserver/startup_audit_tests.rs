@@ -51,7 +51,6 @@ async fn stale_agent_and_unlisted_skill_emit_one_boot_warning_in_same_process() 
         .unwrap()
         .unwrap();
     assert!(message.contains("ghost-agent"));
-    // The warning embeds paths as JSON strings, which escape Windows separators.
     assert!(message.contains(&serde_json::json!(skill.display().to_string()).to_string()));
     assert_eq!(rx.recv().await, None);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -95,7 +94,6 @@ async fn clean_audit_emits_no_boot_warning_and_scheduling_never_waits_for_inspec
     );
 }
 
-/// A launchd MallocStackLogging override applies to dcserver alone, never to the children it spawns.
 #[cfg(unix)]
 #[test]
 fn dcserver_children_do_not_inherit_malloc_stack_logging() {

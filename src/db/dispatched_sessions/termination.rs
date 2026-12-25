@@ -1,5 +1,3 @@
-//! The session reads and writes of a session force-kill.
-
 use sqlx::PgPool;
 
 use super::resolve_session_locator_pg;
@@ -13,8 +11,6 @@ type ForceKillSession = (
     Option<String>,
 );
 
-/// The row a primary key or alias names, with the row's current primary key: every later read,
-/// write and tmux name must follow that key, never the tail of the key that was asked for.
 pub async fn load_force_kill_session_pg(
     pool: &PgPool,
     session_key: &str,
@@ -23,8 +19,6 @@ pub async fn load_force_kill_session_pg(
     Ok(selected.map(|(session, row)| (row.session_key, session)))
 }
 
-/// The selected row's own key, identity columns (provider, identity kind, token hash, channel)
-/// and hosted execution record, as the same read returned them.
 pub struct ForceKillHosted {
     pub execution: KillExecution,
     pub session_key: String,
@@ -32,7 +26,6 @@ pub struct ForceKillHosted {
     pub hosted: Option<serde_json::Value>,
 }
 
-/// [`load_force_kill_session_pg`]'s read with the selected row's hosted record.
 pub async fn load_force_kill_session_hosted_pg(
     pool: &PgPool,
     session_key: &str,
@@ -110,7 +103,6 @@ async fn select(
         return Ok(None);
     };
 
-    // The row's own provider, else what its current key records; the request names neither.
     let key_provider = crate::domain::session_identity::naming::recorded_provider(
         None,
         Some(&resolved_session_key),

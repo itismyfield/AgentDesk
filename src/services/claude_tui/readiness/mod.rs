@@ -1,4 +1,3 @@
-//! Current-source Idle readiness; external Busy injection keeps its own entry path.
 mod clear;
 mod closed_turn;
 #[cfg(unix)]
@@ -9,7 +8,6 @@ mod resume_record;
 mod source;
 #[cfg(unix)]
 pub(crate) use source::launch_start_hook;
-/// Ledger fixtures and the reservation hook upper-crate tests reuse (KRX-TS).
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 #[cfg(any(test, feature = "test-support"))]
@@ -36,9 +34,7 @@ struct Entry {
     revision: u64,
     start: bool,
     clear_start: bool,
-    /// Transcript length seen by the clear hook, or by a restored certificate over an empty tail.
     cleared: Option<u64>,
-    /// Hook or restored certificate time when the clear transcript did not yet exist.
     clear_missing_at: Option<DateTime<Utc>>,
     #[cfg(unix)]
     launch_start: Option<HookSignal>,
@@ -48,26 +44,21 @@ struct Entry {
     recovery: Option<(u64, DateTime<Utc>)>,
     file: Option<(u64, u64)>,
     high_water: u64,
-    /// A resume start's transcript length and launch time; its history is no turn of this run.
     resumed: Option<(u64, DateTime<Utc>)>,
 }
 impl Entry {
-    /// A restarted daemon's first look: everything up to the transcript's end is history.
     fn restart(tail: Option<&evidence::Tail>) -> Self {
         Self {
             recovery: Some((tail.map_or(0, |tail| tail.stamp.len), *STARTED)),
             ..Self::default()
         }
     }
-    /// The accepted start no input of ours has consumed yet.
     fn start_open(&self) -> bool {
         self.start && !self.submitted && self.pending.is_none()
     }
-    /// Only the restart's floor stands: nothing of ours is reserved, controlled or started.
     fn restart_floor(&self) -> bool {
         self.recovery.is_some_and(|(_, at)| at == *STARTED) && self.pending.is_none() && !self.start
     }
-    /// The resumed start still admits its first input: only metadata followed it.
     fn resumed_quiet(&self, tail: &evidence::Tail) -> bool {
         self.start_open()
             && self
@@ -189,13 +180,10 @@ pub fn observe(session: &str, path: Option<&Path>) -> Option<Proof> {
     evidence(session, path, None, false)
 }
 
-/// A turn of the current source ended, including a hard terminal followed by session metadata.
 #[cfg(unix)]
 pub fn observe_terminal_completion(session: &str, path: &Path) -> bool {
     evidence(session, Some(path), None, true).is_some()
 }
-/// Herdr only: current evidence, else a pane that outlived the daemon restart idling on its
-/// last hard terminal.
 pub fn observe_restored(session: &str, path: Option<&Path>) -> Option<Proof> {
     evidence(session, path, Some(ProofOrigin::RestoredHard), false)
         .or_else(|| observe_restored_reply(session, path))
@@ -206,13 +194,10 @@ pub fn control_ready(session: &str, nonce: Option<&str>) -> bool {
             nonce.is_none_or(|nonce| proof.source.nonce.as_deref() == Some(nonce))
         })
 }
-/// Only a pinned reply of this launch; never the composer's historical hard-terminal proof.
 pub fn observe_restored_reply(session: &str, path: Option<&Path>) -> Option<Proof> {
     evidence(session, path, Some(ProofOrigin::RestoredReply), false)
         .filter(|proof| proof.origin == ProofOrigin::RestoredReply)
 }
-/// The shared observer stops at a `permission-mode`; a session-state block after a hard
-/// terminal, with nothing else after it, is still that turn's end.
 fn idle_reading(path: &Path, tail: &evidence::Tail) -> bool {
     use crate::services::tui_turn_state::TuiTurnState;
     match crate::services::claude_tui::transcript_tail::observe_transcript_turn_state(path) {
@@ -221,7 +206,6 @@ fn idle_reading(path: &Path, tail: &evidence::Tail) -> bool {
         _ => false,
     }
 }
-/// The incarnation was launched before this daemon run, so it never sent this run a Start.
 fn launched_before_start(source: &Source) -> bool {
     source.nonce.as_deref().is_some_and(launched_before_run)
 }
@@ -288,8 +272,6 @@ fn evidence(
             .as_ref()
             .is_some_and(|tail| restored_reply::current(&source, &tail.stamp));
     let mut state = ledger();
-    // The restart forgot this execution's resume start; its record restores it, floor kept, ahead
-    // of the early return an old cut or permission-marked history would otherwise take.
     if let Some(resumed) = restored
         && state.entries.get(&source).is_none_or(Entry::restart_floor)
     {
@@ -344,14 +326,12 @@ fn evidence(
         {
             entry.recovery = Some((tail.stamp.len, Utc::now()));
             entry.start = false;
-            // A byte offset of the old file says nothing of the new one.
             entry.resumed = None;
             entry.revision += 1;
         }
         entry.file = Some(tail.stamp.file);
         entry.high_water = tail.stamp.len;
     }
-    // The restart forgot this turn's Stop; the file still shows this execution's quiet Stop closed it.
     if native_idle
         && blocked.is_none()
         && entry.restart_floor()
@@ -392,7 +372,6 @@ fn evidence(
             return None;
         }
     }
-    // A stop that ended its turn unanswered leaves no terminal; it settles only that turn's fence.
     let stopped = native_idle
         && blocked.is_none()
         && crate::services::claude::herdr_unanswered_stop::settled_end(&source.path)
@@ -410,8 +389,8 @@ fn evidence(
                     let after_pending = entry.pending.is_none_or(|(floor, _)| ends_after(floor));
                     let after_clear = !entry.clear_start
                         || (clear_floor.is_some_and(ends_after)
-                            && clear_at.is_none_or(|at| tail.activity_at.is_some_and(|seen| seen > at)));
-                    // Finishing an old partial row is not activity from the requested continuation.
+                            && clear_at
+                                .is_none_or(|at| tail.activity_at.is_some_and(|seen| seen > at)));
                     let after_continuation = blocked.is_none_or(|(floor, at)| {
                         ends_after(floor) && tail.activity_at.is_some_and(|seen| seen > at)
                     });
@@ -429,18 +408,15 @@ fn evidence(
                         && matches!(source.path.try_exists(), Ok(false))
                 }
             })
-            // A resumed run's terminal is its own; the old history's never settles it.
-            && entry.resumed.is_none_or(|(floor, _)| {
-                tail.as_ref().is_none_or(|tail| tail.activity > floor)
-            });
+            && entry
+                .resumed
+                .is_none_or(|(floor, _)| tail.as_ref().is_none_or(|tail| tail.activity > floor));
     if terminal_only && !settled {
         return None;
     }
-    // A resumed session idles at its composer whatever its old history ends with.
     let resumed = !settled
         && blocked.is_none()
         && tail.as_ref().is_some_and(|tail| entry.resumed_quiet(tail));
-    // Only the restart's own floor, over a hard terminal nothing followed.
     let restart = restart_ok
         && !settled
         && !resumed
@@ -652,7 +628,6 @@ impl Reservation {
         self.not_sent()
     }
 
-    /// Only a known pre-key refusal releases a local reservation; uncertainty stays fenced.
     pub(crate) fn not_sent(self) {
         let mut released = false;
         let mut state = ledger();
@@ -720,7 +695,6 @@ pub(crate) fn dialog_open(session: &str) -> bool {
     })
 }
 
-/// Both root output blocking and feedback continuation use this same fence before replying.
 pub fn note_hook(
     provider: &str,
     kind: &HookEventKind,
@@ -815,7 +789,6 @@ pub fn note_hook(
             let stamp = metadata.as_ref().ok().and_then(Stamp::of);
             let resumed = (payload["source"] == "resume")
                 .then(|| (stamp.as_ref().map_or(0, |stamp| stamp.len), ctx.created_at));
-            // Recorded before the hook answers, and only for the execution its spawn marker names.
             if resumed.is_some()
                 && let Some(stamp) = &stamp
                 && source::nonce(&ctx.tmux_session) == Some(Some(ctx.execution_nonce.clone()))
@@ -963,7 +936,6 @@ pub fn note_hook(
             }
         }
     }
-    // Invalidate every outstanding proof of this exact file before returning a continuation.
     for (source, entry) in &mut state.entries {
         if source.path == path
             && context

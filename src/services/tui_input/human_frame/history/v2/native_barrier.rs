@@ -1,4 +1,3 @@
-//! A source observation can withhold execution attribution without changing delivery settlement.
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,7 +64,6 @@ impl Settlement {
     }
 }
 
-/// A stored barrier whose foreign row was the strict interrupt that closed the member's own run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Supersession {
     pub(crate) barrier_digest: String,

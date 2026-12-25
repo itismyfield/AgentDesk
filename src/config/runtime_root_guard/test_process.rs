@@ -1,4 +1,3 @@
-// Mark the process before libtest starts threads, including children spawned before a root lookup.
 #[used]
 #[cfg_attr(
     all(unix, not(target_vendor = "apple")),

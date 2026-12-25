@@ -31,7 +31,6 @@ pub mod integration_sync;
 pub(crate) mod message_outbox;
 pub mod my_tasks;
 pub mod o_channel_activation;
-// Stays at its allowlisted path: its forwarding loop waits on a channel without a cap.
 #[cfg(any(test, feature = "test-support"))]
 #[path = "../services/health_diagnostics/pg_wire_proxy_tests.rs"]
 pub mod pg_wire_proxy;
@@ -62,7 +61,6 @@ pub(crate) fn normalized_opt(value: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// A PostgreSQL observation can be repeated after pool, transport, or timeout failures.
 pub fn retryable_pg_read(error: &sqlx::Error) -> bool {
     matches!(
         error,

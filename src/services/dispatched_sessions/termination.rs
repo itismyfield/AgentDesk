@@ -79,10 +79,8 @@ async fn herdr_reply<R: CancelRegistry + 'static>(
     Some(((status, Json(body)), audited))
 }
 
-/// What the session read and the forward fence settled for a force-kill run on this node.
 pub(super) struct Prepared<'a> {
     pub(super) session_key: String,
-    /// The key as asked, which may be an alias the row kept from an earlier name.
     pub(super) requested_key: &'a str,
     pub(super) provider: Option<ProviderKind>,
     pub(super) pool: &'a sqlx::PgPool,

@@ -1,5 +1,3 @@
-//! Physical targets an owner transaction holds right now. A content write from a thread without
-//! that owner's scope fails closed; a target no owner holds keeps main's behavior.
 use std::collections::BTreeMap;
 use std::sync::{
     Mutex, PoisonError,
@@ -14,7 +12,6 @@ pub(crate) fn key(host: &str, physical: &str) -> String {
     format!("{host}:{physical}")
 }
 
-/// One owner's holds; dropping it releases every target it took.
 pub(crate) struct Holder {
     id: u64,
     keys: Mutex<Vec<String>>,
@@ -57,8 +54,6 @@ impl Drop for Holder {
     }
 }
 
-/// Whether a content write to `physical` may run, and whether an owner scope runs it. An owner
-/// writes only its own target; a thread without one is refused while any owner holds it.
 pub(crate) fn admits(host: &str, physical: &str) -> Result<bool, String> {
     let key = key(host, physical);
     match owner_input::hold_content(host, physical, &key) {
@@ -74,7 +69,6 @@ pub(crate) fn admits(host: &str, physical: &str) -> Result<bool, String> {
     }
 }
 
-/// One content write behind `admits`; an owner's write also passes its ready and start.
 pub(crate) fn content<R>(
     host: &str,
     physical: &str,

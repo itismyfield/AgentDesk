@@ -1,6 +1,3 @@
-//! A Herdr resume after a host reboot renumbered the pinned transcript's device: the resumed start
-//! is logged under the new execution and answered; only an earlier boot's pin may be renumbered.
-
 use super::*;
 use crate::services::claude_tui::source_verify::boot_time_for_tests;
 use crate::services::session_host;
@@ -18,7 +15,6 @@ use crate::services::tui_prompt_dedupe::{
 use chrono::{DateTime, Utc};
 use std::os::unix::fs::MetadataExt;
 
-/// Channel `CHANNEL`'s pane, its session S, and the Herdr execution A that pinned S.
 struct Reboot {
     ingress: Ingress,
     tmux: String,
@@ -31,7 +27,6 @@ struct Reboot {
 const CHANNEL: u64 = 7_641;
 
 impl Reboot {
-    /// Execution A launches S and a check pins it verified, as a bound Herdr pane's log holds it.
     fn bound() -> Self {
         let context = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
         let ingress = Ingress::new();
@@ -65,7 +60,6 @@ impl Reboot {
         reboot
     }
 
-    /// A Herdr launch of S in `mode` on the pane: its context, nonce marker, listing and binding.
     fn launch(&self, mode: &str) -> BindingContext {
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let context = BindingContext {
@@ -107,13 +101,11 @@ impl Reboot {
             .0
     }
 
-    /// B's resumed SessionStart of S, as its relay sends it.
     fn resumed_start(&self, b: &BindingContext) -> u16 {
         let payload = self.ingress.payload(&self.s, Some("resume"));
         self.hook("SessionStart", &payload, Some(b))
     }
 
-    /// S's transcript as a stat finds it now.
     fn identity(&self) -> SourceId {
         identity(&self.s, &self.path)
     }
@@ -122,14 +114,11 @@ impl Reboot {
         pinned_source(CHANNEL, &self.tmux).unwrap()
     }
 
-    /// A reboot as the log sees it: every record of S names another device, and the process
-    /// forgets the channel. Returns the boot time that follows every record so far.
     fn renumber(&self) -> DateTime<Utc> {
         reboot(&self.ingress, self.identity().dev)
     }
 }
 
-/// `session`'s transcript at `path` as a stat finds it now.
 fn identity(session: &str, path: &std::path::Path) -> SourceId {
     let meta = fs::metadata(path).unwrap();
     let (session_id, path) = (session.to_owned(), path.to_path_buf());
@@ -142,8 +131,6 @@ fn identity(session: &str, path: &std::path::Path) -> SourceId {
     }
 }
 
-/// A reboot as `CHANNEL`'s log sees it: every record of device `dev` names another device, and the
-/// process forgets the channel. Returns the boot time that follows every record so far.
 fn reboot(ingress: &Ingress, dev: u64) -> DateTime<Utc> {
     let log = (ingress._root.path())
         .join(crate::services::tui_prompt_dedupe::binding_events::BINDING_EVENTS_DIR)

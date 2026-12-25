@@ -1,5 +1,3 @@
-//! A cursor advances only across complete, hash-linked records in the synced prefix.
-
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
 #[cfg(unix)]
@@ -198,7 +196,6 @@ pub enum Direction {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Action {
     pub key: String,
-    /// Start of the Intent or Inbound record which caused this action, in this log.
     pub cause: u64,
     pub members: Vec<String>,
     pub direction: Direction,
@@ -372,7 +369,6 @@ impl Journal {
         if self.held {
             return Err(invalid("relay log is held"));
         }
-        // A short write or an uncertain frontier publication forbids all later appends.
         self.held = true;
         let bytes = if observed_ms.is_some() {
             serde_json::to_vec(&TimedRecord {
@@ -402,7 +398,6 @@ impl Journal {
 
 pub(super) struct Scan(pub(super) Frontier);
 
-/// Reads one execution. The header is checked on open and the first position is just after it.
 pub struct Prefix {
     file: File,
     frontier_path: PathBuf,
@@ -492,8 +487,6 @@ impl Prefix {
         {
             return Err(invalid("invalid relay frontier"));
         }
-        // Rename becomes visible before its directory sync. An independent reader also
-        // confirms that entry before publishing its snapshot, including after a writer crash.
         fsync_parent_dir(&self.frontier_path)?;
         self.limit = next;
         Ok(next.end)

@@ -1,5 +1,3 @@
-//! Provider and channel resolution shared by the agent turn entry routes.
-
 use axum::{Json, http::StatusCode};
 use serde_json::json;
 
@@ -257,7 +255,6 @@ impl RequesterWaker for HealthRegistry {
     }
 }
 
-/// Resolves the provider and channel an agent turn runs on, honoring the allowed overrides.
 pub(super) async fn resolve_agent_turn_target(
     pool: &sqlx::PgPool,
     registry: Option<&HealthRegistry>,
@@ -381,7 +378,6 @@ fn resolve_direct_bound_target(
     })
 }
 
-/// The start metadata with the body's `origin_id` in place, or the 400 that refuses it.
 pub(super) fn start_metadata(
     metadata: Option<serde_json::Value>,
     origin_id: Option<String>,
@@ -465,7 +461,6 @@ pub(super) async fn check_http_start(
     None
 }
 
-/// The supervised presence of the agent's turn channel; null outside turn mode.
 pub(super) fn turn_presence(
     bindings: &crate::db::agents::AgentChannelBindings,
     id: &str,

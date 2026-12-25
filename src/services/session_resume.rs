@@ -1,6 +1,3 @@
-//! Shared HTTP/Discord resume: verify the Claude transcript's worktree before any mutation.
-//! Commit the binding before teardown, then mirror it into the channel runtime.
-
 use axum::{
     Json,
     http::{HeaderMap, StatusCode},
@@ -55,25 +52,14 @@ fn start_resume_critical_section_watchdog(
     }))
 }
 
-/// Request body for `POST /api/sessions/{session_key}/resume-previous`.
-///
-/// Both fields optional: supply `session_id` (+ optional `cwd`) to force a
-/// specific rebind; omit both to auto-select the channel's most recent prior
-/// provider session.
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct ResumePreviousOptions {
-    /// Target provider session id to resume. When omitted, the previous session
-    /// is auto-selected from the workspace's transcripts.
     #[serde(default)]
     pub session_id: Option<String>,
-    /// Target working directory (worktree) the resumed session lives in. When
-    /// omitted with an explicit Claude `session_id`, the transcript's worktree is used.
     #[serde(default)]
     pub cwd: Option<String>,
 }
 
-/// Successful rebind result — returned to the HTTP caller and rendered into the
-/// slash-command reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResumeRuntimeBindingClearOutcome {
     Cleared { tmux_session: String },
@@ -109,31 +95,18 @@ pub struct ResumeRebindOutcome {
     pub lifecycle_path: &'static str,
     pub runtime_binding_clear: ResumeRuntimeBindingClearOutcome,
     pub in_memory_rebound: bool,
-    /// `true` when the target was auto-selected (no explicit `session_id`).
     pub auto_selected: bool,
 }
 
-/// Failure modes, each mapping to a distinct HTTP status.
 #[derive(Debug)]
 pub enum ResumeRebindError {
-    /// No `sessions` row exists for the given `session_key`.
     SessionNotFound,
-    /// The channel has an in-flight dispatch or active turn; rebinding now would
-    /// leave the running process writing to the old transcript.
     ActiveTurn,
-    /// Another intake/resume transition held the channel lock beyond the bounded
-    /// acquisition window. The caller may retry without partial mutation.
     TransitionBusy,
-    /// Auto mode found no prior provider session to resume.
     NoPreviousSession,
-    /// Explicit `session_id` given but no `cwd` is known (row has no `cwd` and
-    /// none was supplied).
     MissingCwd,
-    /// The requested Claude transcript cannot be located at the target cwd.
     TargetTranscriptMissing(String),
-    /// The target runs as a Claude Code background session, which a launch here would fight.
     BackgroundSession(String),
-    /// The host guard keeps the session (Herdr, unknown or conflicting host evidence).
     HostUnsupported(String),
     Database(String),
     Filesystem(String),
@@ -163,12 +136,6 @@ impl ResumeRebindOutcome {
     }
 }
 
-/// Shared entry point for the HTTP route and the `/resume` slash command: load
-/// the owning node, forward cross-node when this node is not the owner (so a
-/// gateway node never mutates a session it does not run — S1), and otherwise
-/// run the local rebind. HTTP callers pass the incoming headers so forwarded
-/// requests are fenced against both the expected and current database owner;
-/// in-process callers pass `None` and can originate (but never receive) forwarding.
 pub async fn dispatch_resume_previous<R: ResumeRuntimePort + TurnStopPort>(
     pool: &PgPool,
     ports: ResumePorts<'_, R>,
@@ -186,9 +153,6 @@ pub async fn dispatch_resume_previous<R: ResumeRuntimePort + TurnStopPort>(
         );
     };
 
-    // Resolve the runtime channel + owning node exactly like force-kill so
-    // cross-node requests forward to the owner instead of rebinding a row this
-    // node does not run.
     let (current_key, session) = match load_force_kill_session_pg(pool, session_key).await {
         Ok(Some(selected)) => selected,
         Ok(None) => {
@@ -204,7 +168,6 @@ pub async fn dispatch_resume_previous<R: ResumeRuntimePort + TurnStopPort>(
             );
         }
     };
-    // An alias names the row; the rebind and its teardown follow the row's current primary.
     let session_key = current_key.as_str();
     let tmux_name = tmux_name_from_session_key(session_key).unwrap_or(tmux_name);
     let (_agent_id, runtime_channel_id, session_provider, owner_instance_id) = session;
@@ -274,11 +237,6 @@ pub async fn dispatch_resume_previous<R: ResumeRuntimePort + TurnStopPort>(
     }
 }
 
-/// Core rebind logic shared by the HTTP route and the slash command. Callers
-/// resolve `provider` / `channel_id` (and do any forwarding) first, then hand
-/// off here. `provider` is `None` only for unparseable session keys — in that
-/// case tmux teardown and the in-memory mirror are skipped but the DB rebind
-/// still runs.
 pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
     pool: &PgPool,
     ports: ResumePorts<'_, R>,
@@ -310,13 +268,6 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
         ),
         None => None,
     };
-    // Keep the guard through the conservatively-biased pane probe below. Releasing
-    // it earlier would let intake claim the channel from the old runtime snapshot
-    // while `/resume` is still deciding whether that runtime must be kept. The
-    // critical section deliberately has no cancelling timeout: after the durable
-    // DB rebind commits, cancelling before teardown, the pane decision, and the
-    // in-memory mirror complete would expose a mixed binding. Observe overruns
-    // instead, while preserving the transition atomically through completion.
     let _critical_section_watchdog = match channel_id.zip(provider.as_ref()) {
         Some((channel_id, provider)) if _transition_guard.is_some() => {
             Some(start_resume_critical_section_watchdog(
@@ -357,10 +308,7 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
         return Err(ResumeRebindError::ActiveTurn);
     }
 
-    // A Herdr-configured channel, then the stored rows, are judged before the target lookup, which
-    // may copy a transcript into the active home, and before any binding or teardown change.
     if let Some(channel) = channel_id {
-        // The key in hand finds the row, a legacy key included.
         use crate::services::session_host::host_decision::host_decision_for_key;
         let channel = channel.get();
         let decided =
@@ -453,8 +401,6 @@ impl From<crate::services::discord::health::health_port::HostedResumeError> for 
     }
 }
 
-/// An auto-selected previous-session candidate: the worktree and provider
-/// session id to resume.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PreviousSessionCandidate {
     cwd: String,

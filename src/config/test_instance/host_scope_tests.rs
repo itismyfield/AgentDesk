@@ -15,7 +15,6 @@ pub fn instance_child(test_name: &str, marker: &str) -> bool {
     if std::env::var_os(marker).is_some() {
         return true;
     }
-    // Callers in more than one crate pass their own `module_path!()`, so drop whichever crate segment leads.
     let selector = test_name
         .split_once("::")
         .map_or(test_name, |(_, rest)| rest);
@@ -31,8 +30,6 @@ pub fn instance_child(test_name: &str, marker: &str) -> bool {
 
 #[test]
 fn instance_child_refuses_missing_selector() {
-    // libtest exits 0 with "0 passed" when `--exact` matches nothing; a real self-exec here
-    // would name no resolvable child test, which the PG classifier rejects.
     let selector = "config::test_instance::tests::__i3a_missing_selector";
     let output = std::process::Output {
         status: std::process::ExitStatus::default(),

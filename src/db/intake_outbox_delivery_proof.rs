@@ -1,5 +1,3 @@
-//! Stale intake delivery-debt queries and transactional settlement.
-
 use super::intake_outbox_status::IntakeOutboxStatus;
 use chrono::{DateTime, Utc};
 use sqlx::{AssertSqlSafe, PgConnection, PgPool};
@@ -11,16 +9,6 @@ const LIST_STALE_SPAWNED_SQL: &str = "SELECT id FROM public.intake_outbox
 
 const DURABLE_INFLIGHT_SESSION_SCOPE_SQL: &str = "s.status = 'turn_active'";
 
-/// Builds the shared durable-session liveness classification used by both the
-/// sweep's cheap preflight and its authoritative terminal CAS.
-///
-/// The surrounding query must expose the intake row as `io` and the session as
-/// `s`. The result is 2 for a fresh live heartbeat, 1 for evidence that must be
-/// deferred, and 0 when the active-session heartbeat has been absent past the
-/// state's cutoff. An active dispatch binding is deliberately irrelevant:
-/// ordinary interactive turns normally leave it NULL. Migration 0028's
-/// `sessions_status_known_check` rejects the legacy `working` status, so the
-/// durable liveness scope does not include it.
 fn durable_inflight_liveness_case_sql(fresh_param: usize, absence_param: usize) -> String {
     format!(
         "CASE
@@ -31,8 +19,6 @@ fn durable_inflight_liveness_case_sql(fresh_param: usize, absence_param: usize) 
     )
 }
 
-/// The query coalesces no matching `turn_active` rows to 0 (Absent), draining the fence for missing or non-active sessions.
-/// Deferring zero rows would fence dead turns forever; no other drain exists (`intake_dispatch.rs` only recovers stale Pending rows).
 pub fn durable_inflight_liveness_sql() -> String {
     let liveness = durable_inflight_liveness_case_sql(2, 3);
     let scope = DURABLE_INFLIGHT_SESSION_SCOPE_SQL;
@@ -178,8 +164,6 @@ impl SettlementPhase {
     }
 }
 
-/// Whether any spawned or dispatched row remains unsettled.
-/// The sweep uses this to skip an idle table; open debt alone is not anomalous.
 pub async fn open_stamp_debt_exists(pool: &PgPool) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM public.intake_outbox
@@ -189,13 +173,6 @@ pub async fn open_stamp_debt_exists(pool: &PgPool) -> Result<bool, sqlx::Error> 
     .await
 }
 
-/// Locks every existing durable session row for the intake row's channel and
-/// re-evaluates inflight liveness while those locks remain held.
-///
-/// Locking all channel rows, rather than only rows currently marked
-/// `turn_active`, also serializes a concurrent status transition on an existing
-/// row. PostgreSQL cannot row-lock an absent row, so a concurrent first INSERT
-/// remains the explicitly documented Absent case.
 async fn lock_and_classify_durable_inflight(
     conn: &mut PgConnection,
     outbox_id: i64,
@@ -245,7 +222,6 @@ async fn settle_operator_unknown(
     .map(|result| result.rows_affected() == 1)
 }
 
-/// Cutoff-free operator settlement. It never creates a retry child row.
 pub async fn settle_unknown_by_operator(
     conn: &mut PgConnection,
     outbox_id: i64,

@@ -50,7 +50,6 @@ pub(super) fn resolve_with_policy(
                         return None;
                     }
                 }
-                // Keep fallback paths stable across threads without changing the process environment.
                 let stamp = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()

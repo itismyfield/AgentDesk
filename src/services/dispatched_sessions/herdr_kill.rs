@@ -42,7 +42,6 @@ pub(super) async fn herdr_force_kill<R: crate::services::queue::CancelRegistry +
     let record = placed_execution(hosted.hosted.as_ref(), &hosted.identity)?;
     let provider = ProviderKind::from_str(&record.owner.provider)?;
     let named = request.provider;
-    // Only a request that named the row's own primary reaches the terminate service.
     let chosen = hosted.session_key == request.requested_key
         && (request.channel_id).is_none_or(|c| c == record.owner.channel_id)
         && named.is_none_or(|named| named == &provider);

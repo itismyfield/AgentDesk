@@ -85,8 +85,6 @@ pub fn record_path(root: &Path, session: &str) -> PathBuf {
     root.join(format!("{:x}.json", Sha256::digest(session.as_bytes())))
 }
 
-/// Also re-runs on a timer: an idle session emits no update events, and a live settings change
-/// is confirmed only by a record written after it.
 pub(super) fn settings(root: &Path) -> Value {
     let wrapper = if crate::config::test_instance::environment::claude_login_enabled() {
         WRAPPER.replace(
@@ -114,7 +112,6 @@ pub(super) fn hook_settings(
             &config.endpoint,
         )
     {
-        // Only the prepared acknowledgement enters flag settings; user hooks and MCP stay excluded.
         value["skipDangerousModePermissionPrompt"] = json!(true);
     }
     value

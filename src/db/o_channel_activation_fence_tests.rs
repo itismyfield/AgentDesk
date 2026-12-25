@@ -160,8 +160,6 @@ async fn fenced_rows_preserve_all_open_status_and_legacy_session_predicates_pg()
     Ok(())
 }
 
-/// The prelaunch fence passes over only an unclaimed Claude row for this instance that waits for the
-/// writer; another node's, another owner's, another provider's or a claimed row still blocks it.
 #[tokio::test]
 async fn prelaunch_fence_skips_only_an_unclaimed_pending_input_row_pg() -> Result<(), sqlx::Error> {
     let pg_db = TestPostgresDb::create().await;
@@ -194,7 +192,6 @@ async fn prelaunch_fence_skips_only_an_unclaimed_pending_input_row_pg() -> Resul
     );
     set("owner_instance_id = 'other'").await?;
     assert_eq!(prelaunch_open().await?, 1, "another owner's row blocks");
-    // A Codex row blocks the launch while its own worker, which no reservation holds, settles it.
     set("provider = 'codex', owner_instance_id = NULL, owner_generation = NULL").await?;
     assert_eq!(prelaunch_open().await?, 1, "another provider's row blocks");
     let claim = claim_pending_for_target_except(&pool, "gateway", "codex", "w", &[]);

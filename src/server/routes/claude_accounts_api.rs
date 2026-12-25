@@ -20,7 +20,6 @@ pub struct SwitchClaudeAccountRequest {
     pub account: String,
 }
 
-/// GET /api/claude-accounts — local cswap account usage + active account.
 pub async fn get_claude_accounts(State(state): State<AppState>) -> impl IntoResponse {
     let hostname = crate::services::platform::hostname_short();
     let instance_id = state.cluster_instance_id.clone();
@@ -235,7 +234,6 @@ fn valid_timestamp(raw: &str) -> Option<DateTime<chrono::FixedOffset>> {
     DateTime::parse_from_rfc3339(raw).ok()
 }
 
-/// POST /api/claude-accounts/switch — switch this node's global Claude auth.
 pub async fn switch_claude_account(
     State(state): State<AppState>,
     Json(body): Json<SwitchClaudeAccountRequest>,

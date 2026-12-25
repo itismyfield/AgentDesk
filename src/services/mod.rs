@@ -14,7 +14,6 @@ pub use adk_runtime::services::claude_tui;
 pub use adk_runtime::services::cluster;
 pub use adk_runtime::services::codex;
 pub use adk_runtime::services::codex_tui;
-// Storage primitives remain dormant until the input actor is wired.
 pub use adk_runtime::services::cswap;
 pub(crate) use adk_runtime::services::dcserver_singleton;
 pub mod discord;
@@ -37,7 +36,6 @@ pub use adk_runtime::services::message_outbox;
 pub(crate) use adk_runtime::services::tui_input;
 
 pub mod observability {
-    // Named instead of a glob so the layer audit can follow each path to its owner.
     #[allow(unused_imports)]
     pub use adk_runtime::services::observability::{
         AgentQualityEvent, InvariantSeverity, InvariantViolation, RecordedTurnCompletion, emit,

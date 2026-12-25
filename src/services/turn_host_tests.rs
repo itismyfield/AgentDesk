@@ -37,8 +37,6 @@ fn refusal(host: TurnHost) -> HerdrRefusal {
     }
 }
 
-// A configured channel is refused for its provider or a remote endpoint before the row is read,
-// and without a readable row before admission; none of it falls back to tmux.
 #[tokio::test]
 async fn configured_turn_refuses_provider_and_remote_endpoint_before_the_row_and_an_unread_row() {
     let _hosts = force_hosts(Some("mac-mini"), &[(CHANNEL, "mac-mini"), (7, "mac-book")]);
@@ -70,15 +68,12 @@ async fn configured_turn_refuses_provider_and_remote_endpoint_before_the_row_and
         },
         "a node without cluster.instance_id runs no endpoint"
     );
-    // An unconfigured channel without a readable row keeps its existing path.
     assert!(matches!(
         for_turn(None, &ProviderKind::Claude, 8, Some(SESSION_KEY)).await,
         TurnHost::Refused(HerdrRefusal::HostUnconfigured)
     ));
 }
 
-// Unconfigured: a Pending, Bound or unreadable Herdr row refuses, any other row keeps tmux.
-// Configured: an unreadable record refuses, a readable row goes on to the admission switch.
 #[tokio::test(flavor = "multi_thread")]
 async fn unconfigured_channel_with_a_herdr_row_is_refused_and_a_configured_one_needs_a_readable_row_pg()
  {
@@ -195,8 +190,6 @@ async fn unconfigured_tui_refuses_without_refusing_nonterminal_channel_input_pg(
     db.drop().await;
 }
 
-// A live entry put in by a test helper, with no writer host started, is judged by the turn host as
-// the writer itself judges it.
 #[test]
 fn turn_host_writer_judgement_matches_the_writer_for_any_live_entry() {
     use crate::services::tui_o::writer::actor::Owing;
@@ -216,8 +209,6 @@ fn turn_host_writer_judgement_matches_the_writer_for_any_live_entry() {
     assert_eq!(writer_refusal(channel + 1), Some("host_missing"));
 }
 
-// A channel no policy routes to Herdr passes without a read, and an unresolved thread is
-// judged instead of passing as tmux.
 #[tokio::test]
 async fn the_first_judgement_distinguishes_nonherdr_parent_from_unknown_relation() {
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
@@ -257,7 +248,6 @@ async fn the_first_judgement_distinguishes_nonherdr_parent_from_unknown_relation
     assert_eq!(judged(parent).await.1, 1);
 }
 
-// The final judgement of a thread under a Herdr parent is what its synchronous readers read.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_threads_final_judgement_is_recorded_for_its_synchronous_readers_pg() {
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
@@ -274,7 +264,6 @@ async fn a_threads_final_judgement_is_recorded_for_its_synchronous_readers_pg() 
         TurnHost::Refused(_) | TurnHost::Hosted(_)
     ));
     assert_eq!(current_execution_cached(child), Execution::Unknown);
-    // A refused judgement forgets the execution; it is not left reading tmux.
     seed(&pool, recorded(HostedState::Pending)).await;
     assert!(matches!(judge().await, TurnHost::Refused(_)));
     assert_eq!(current_execution_cached(child), Execution::Unknown);
@@ -282,7 +271,6 @@ async fn a_threads_final_judgement_is_recorded_for_its_synchronous_readers_pg() 
     db.drop().await;
 }
 
-/// A Bound row of `CHANNEL`'s owner on `node`'s forced endpoint, as the turn host verifies it.
 pub(crate) fn bound_on_forced_endpoint(
     channel: u64,
     node: &str,
@@ -305,7 +293,6 @@ fn bound_for_owner(owner: &HostedOwner, socket: &std::path::Path) -> Option<Valu
     Some(serde_json::to_value(record).unwrap())
 }
 
-/// Seeds `channel`'s own row under the shared test key.
 pub(crate) async fn seed_channel(pool: &PgPool, channel: u64, raw: Option<Value>) {
     seed_owned(pool, SESSION_KEY, &owner(&channel.to_string()), raw).await;
 }
@@ -328,8 +315,6 @@ async fn seed_owned(pool: &PgPool, key: &str, owner: &HostedOwner, raw: Option<V
     .unwrap();
 }
 
-// A thread's recorded execution follows the row the judgement verified: a refusal of this turn
-// alone keeps its live Bound pane, a refusal on the row forgets it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_refused_over_a_verified_bound_thread_keeps_its_recorded_pane_pg() {
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
@@ -399,7 +384,6 @@ async fn a_turn_refused_over_a_verified_bound_thread_keeps_its_recorded_pane_pg(
     db.drop().await;
 }
 
-// A refused turn of a thread no judgement verified on a Bound row records no current Herdr pane.
 #[tokio::test]
 async fn a_refused_turn_without_a_verified_bound_row_records_no_current_pane() {
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
@@ -407,7 +391,6 @@ async fn a_refused_turn_without_a_verified_bound_row_records_no_current_pane() {
     let (parent, child) = (8_118_330, 8_118_331);
     let _child = force_relation_for_test(child, Relation::Child { parent });
     {
-        // The thread's own boot entry sends it to a configured turn no row of it verified.
         let _own = force_hosts(Some("mac-mini"), &[(child, "mac-book")]);
         let host = for_turn(None, &ProviderKind::Claude, child, Some(SESSION_KEY)).await;
         assert!(matches!(
@@ -419,7 +402,6 @@ async fn a_refused_turn_without_a_verified_bound_row_records_no_current_pane() {
     assert_eq!(current_execution_cached(child), Execution::Unknown);
 }
 
-// The record table: verified evidence sets it, the row's own refusal or a return forgets it.
 #[test]
 fn the_recorded_execution_is_the_verified_evidence_not_the_turns_permission() {
     let _hosts = force_hosts(Some("test-node"), &[(CHANNEL, "test-node")]);
@@ -454,8 +436,6 @@ fn the_recorded_execution_is_the_verified_evidence_not_the_turns_permission() {
     }
 }
 
-// With the ACP switch off a plan carries no relay and is judged as `for_turn` judges it; a relay
-// plan is judged on its relay and is never handed to tmux.
 #[cfg(unix)]
 #[tokio::test]
 async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmux() {
@@ -511,7 +491,6 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
         refusal(judge(on(endpoint.clone()), 8).await),
         HerdrRefusal::RecordedPlanHeld { detail: "owner" }
     );
-    // Past its plan the relay turn reads the row; it is neither tmux nor provider-refused.
     assert!(matches!(
         refusal(judge(on(endpoint), CHANNEL).await),
         HerdrRefusal::HostedRowUnreadable { .. }

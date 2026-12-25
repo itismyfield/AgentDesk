@@ -1,5 +1,3 @@
-//! Two durable generations, with absence distinguished from unreadable or unknown snapshots.
-
 use std::path::PathBuf;
 
 use super::BootSessionHosts;
@@ -79,7 +77,6 @@ impl ApprovalStore for FileApprovalStore {
                 Ok(bytes) => {
                     let initial_seed = serde_json::from_slice::<PendingMarker>(&bytes)
                         .is_ok_and(|marker| marker.state == "pending" && !marker.had_previous);
-                    // Only a known first seed may ignore its uncommitted current file.
                     if initial_seed
                         && matches!(std::fs::symlink_metadata(root.join("previous.json")),
                             Err(error) if error.kind() == std::io::ErrorKind::NotFound)
@@ -138,7 +135,6 @@ impl ApprovalStore for FileApprovalStore {
         write_atomic_checked(&pending, &marker)?;
         runtime_store::fsync_parent_dir(&pending).map_err(|error| error.to_string())?;
         self.write("current.json", hosts)?;
-        // Clear pending state durably without unlinking store files.
         write_atomic_checked(&pending, "committed")?;
         if let Err(error) = cleanup_sync(&pending) {
             write_atomic_checked(&pending, &marker).map_err(|restore| {

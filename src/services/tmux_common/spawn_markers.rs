@@ -1,23 +1,8 @@
-//! Writes a tmux session's per-spawn `.generation` and `.spawn_nonce` markers under its source authority.
-
 use crate::services::session_host::{
     TmuxSourceAuthority, resolve_session_temp_path, session_temp_path, with_tmux_source_authority,
 };
 use std::io::Write;
 
-/// Read the `.generation` marker file mtime in nanoseconds since the unix
-/// epoch. Returns 0 when the marker is missing in BOTH the canonical
-/// persistent location (`runtime_root()/runtime/sessions/`) and the legacy
-/// `/tmp/` fallback supported by `resolve_session_temp_path` (#892
-/// migration window). All of those conditions are treated by callers as
-/// "fresh wrapper".
-///
-/// `.generation` is atomically replaced once per successful provider spawn and
-/// rewritten through a pinned fd when a surviving wrapper is adopted after a
-/// dcserver restart. Spawn replacement changes the wrapper identity mtime;
-/// adoption preserves it. NOTE: this mtime signal is the #1270 wrapper-identity
-/// consumer ONLY. The status-panel session-instance key (#3087) reads the
-/// dedicated `.spawn_nonce` marker content instead.
 pub fn read_generation_file_mtime_ns(tmux_session_name: &str) -> i64 {
     let Some(path) = resolve_session_temp_path(tmux_session_name, "generation") else {
         return 0;
@@ -35,11 +20,6 @@ pub fn read_generation_file_mtime_ns(tmux_session_name: &str) -> i64 {
         .unwrap_or(0)
 }
 
-/// The per-spawn marker-file suffix carrying the status-panel session-INSTANCE
-/// nonce (#3087). Distinct from `.generation`, whose mtime is the #1270
-/// wrapper-identity signal and whose CONTENT is the runtime generation number
-/// parsed by the adoption path (`watchers::lifecycle`). The nonce lives in its
-/// own file so neither of those `.generation` consumers is perturbed.
 pub const SPAWN_NONCE_SUFFIX: &str = "spawn_nonce";
 
 #[cfg(any(test, feature = "test-support"))]
@@ -60,10 +40,6 @@ fn run_generation_stamp_before_create_hook_for_tests() {
     }
 }
 
-/// Hook fired on the freshly written temp inode BEFORE its mtime is read, so a
-/// test can give it any mtime the host filesystem would never produce on its own
-/// — notably one that exactly equals the previous incarnation's (#5437), which an
-/// APFS/ext4 host cannot reproduce because its timestamps advance every spawn.
 #[cfg(any(test, feature = "test-support"))]
 pub type GenerationStampAfterCreateHook = std::sync::Arc<dyn Fn(&str) + Send + Sync + 'static>;
 #[cfg(any(test, feature = "test-support"))]
@@ -82,12 +58,6 @@ fn run_generation_stamp_after_create_hook_for_tests(tmp_path: &str) {
     }
 }
 
-/// Escalating offsets (ns past the previous incarnation's mtime) tried when a
-/// freshly stamped `.generation` inode does not land strictly after it (#5437).
-/// The first steps cover nanosecond/microsecond-granularity filesystems; the
-/// later ones cover coarse ones (HFS+/ext3 at 1s, FAT at 2s), where a `+1ns`
-/// request truncates straight back onto the colliding value. The list length is
-/// the re-check loop's upper bound.
 const GENERATION_MTIME_BUMP_STEPS_NS: &[i64] = &[
     1,
     1_000,
@@ -115,8 +85,6 @@ fn generation_mtime_bump_steps_ns() -> Vec<i64> {
     GENERATION_MTIME_BUMP_STEPS_NS.to_vec()
 }
 
-/// Read an open marker inode's mtime as nanoseconds since the unix epoch, in the
-/// same units `read_generation_file_mtime_ns` reports to consumers.
 fn generation_marker_mtime_ns(file: &std::fs::File) -> std::io::Result<i64> {
     let modified = file.metadata()?.modified()?;
     modified
@@ -126,25 +94,6 @@ fn generation_marker_mtime_ns(file: &std::fs::File) -> std::io::Result<i64> {
         .ok_or_else(|| std::io::Error::other("generation marker mtime is out of range"))
 }
 
-/// Push a freshly created `.generation` inode's mtime strictly past the previous
-/// incarnation's, so two incarnations of one tmux session name cannot share the
-/// receipt-projection generation key when the filesystem's timestamp resolution
-/// is coarser than the respawn interval (#5437).
-///
-/// What this GUARANTEES when it returns a value greater than `previous_ns`: that
-/// value is what a later `stat` observes, because every step is verified by
-/// RE-READING the mtime rather than trusting the request (a coarse filesystem
-/// silently truncates it), and the escalation is bounded by
-/// `generation_mtime_bump_steps_ns()`.
-///
-/// What it deliberately does NOT guarantee: success. Uniqueness here is a
-/// best-effort hardening of the key, never a gate on the provider spawn. If
-/// `set_times` is unsupported or refused, if the mtime cannot be re-read, or if
-/// every escalation step is truncated back onto the collision, this warns once
-/// and returns the last OBSERVED mtime; the caller still publishes the marker
-/// and the spawn proceeds exactly as it did before this bump existed. A missing
-/// marker (mtime 0, "fresh wrapper") is strictly worse for every consumer than a
-/// marker whose uniqueness is merely unproven.
 fn bump_generation_mtime_past_previous(
     file: &std::fs::File,
     previous_ns: i64,
@@ -206,11 +155,6 @@ fn stamp_session_generation_marker_under_source_authority(
         std::process::id(),
         uuid::Uuid::new_v4().simple()
     );
-    // The generation key the previous incarnation of this session name published,
-    // read through the resolver consumers stat (canonical, then the legacy `/tmp`
-    // fallback). 0 = no readable prior marker, so this spawn has nothing to
-    // collide with and no comparison is needed. Read under source authority, which
-    // serializes this session's marker writers.
     let previous_mtime_ns = read_generation_file_mtime_ns(tmux_session_name);
 
     #[cfg(any(test, feature = "test-support"))]
@@ -267,8 +211,6 @@ fn run_spawn_markers_after_generation_hook_for_tests() {
     }
 }
 
-/// Validate prepared evidence and publish both markers under the source authority; generation remains best-effort.
-/// Nonce failures remove the stale destination; the v4 UUID is mtime-independent and never rewritten by live wrappers between turns.
 pub fn stamp_spawn_markers(
     tmux_session_name: &str,
     prepared: Option<&crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation>,
@@ -288,7 +230,6 @@ pub fn stamp_spawn_markers(
     })
 }
 
-/// Create a fresh nonce for legacy callers; production spawns use the combined gate.
 #[cfg(any(test, feature = "test-support"))]
 pub fn write_spawn_nonce(tmux_session_name: &str) -> std::io::Result<String> {
     with_tmux_source_authority(tmux_session_name, |authority| {
@@ -306,8 +247,6 @@ fn write_spawn_nonce_value(
     nonce: String,
 ) -> std::io::Result<String> {
     let path = session_temp_path(tmux_session_name, SPAWN_NONCE_SUFFIX);
-    // Distinct per-process temp sibling to avoid clobbering across concurrent
-    // spawns; replaced atomically into `path` on success.
     let tmp_path = format!("{path}.tmp.{}", std::process::id());
 
     let changed = std::fs::read(&path).ok().as_deref() != Some(nonce.as_bytes());
@@ -320,9 +259,6 @@ fn write_spawn_nonce_value(
     };
 
     if let Err(e) = write_then_rename() {
-        // Leave NO stale/torn nonce behind: remove both the temp sibling and any
-        // pre-existing destination so the key resolves to `None`, never to a
-        // prior spawn's nonce.
         let _ = std::fs::remove_file(&tmp_path);
         if std::fs::symlink_metadata(&path).is_ok() {
             authority.invalidate();
@@ -333,7 +269,6 @@ fn write_spawn_nonce_value(
     Ok(nonce)
 }
 
-/// Test seams of the spawn stamp; `None` clears one.
 #[cfg(any(test, feature = "test-support"))]
 pub fn set_generation_before_create_hook(hook: Option<GenerationStampBeforeCreateHook>) {
     *GENERATION_STAMP_BEFORE_CREATE_HOOK

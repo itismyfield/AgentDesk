@@ -184,7 +184,6 @@ async fn pg_migration_rerun_preserves_checksum_and_check_contract() {
     f.close().await;
 }
 
-/// An admitting obligation on channel `7`, as the S1a route reserves it.
 async fn admitting(pool: &PgPool, origin: &str) {
     let identity = AdmissionIdentity {
         origin_id: origin,

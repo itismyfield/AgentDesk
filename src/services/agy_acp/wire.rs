@@ -1,12 +1,9 @@
-//! ACP v1 message shapes AgentDesk sends to and reads from `agy acp`.
-
 use serde_json::{Value, json};
 
 use super::dialect::Dialect;
 
 pub(super) const PROTOCOL_VERSION: u64 = 1;
 
-/// What `initialize` told us about the agent; unknown capabilities stay unread.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Agent {
     pub system_prompt_append: bool,
@@ -20,7 +17,6 @@ pub(super) fn initialize_params() -> Value {
     })
 }
 
-/// A protocol version other than 1 is refused; v2 is out of scope.
 pub(super) fn parse_initialize(result: &Value) -> Result<Agent, String> {
     let version = result.get("protocolVersion").and_then(Value::as_u64);
     if version != Some(PROTOCOL_VERSION) {
@@ -44,7 +40,6 @@ pub(super) fn open_params(dialect: Dialect, cwd: &str, system_append: Option<&st
     params
 }
 
-/// Session ids are opaque strings; no UUID shape is assumed.
 pub(super) fn parse_session_id(result: &Value) -> Result<String, String> {
     result
         .get("sessionId")
@@ -79,7 +74,6 @@ pub(super) fn prompt_params(session: &str, text: &str) -> Value {
     json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]})
 }
 
-/// The `session/cancel` notification; agy still answers the open prompt with `cancelled`.
 pub(super) fn cancel_notification(session: &str) -> Value {
     super::rpc::notification("session/cancel", json!({"sessionId": session}))
 }
@@ -190,7 +184,6 @@ pub(super) fn bounded(text: &str) -> String {
     format!("{}…", &text[..end])
 }
 
-/// D1 = A: pick `allow_once`, else `allow_always`; with neither, or while cancelling, cancel.
 pub(super) fn permission_outcome(params: &Value, cancelling: bool) -> Value {
     let options = params.get("options").and_then(Value::as_array);
     let pick = |field: &str, wanted: &str| {

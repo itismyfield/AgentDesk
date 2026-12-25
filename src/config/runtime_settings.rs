@@ -1,22 +1,16 @@
-//! Runtime-adjustable operational settings and their default/empty contract.
 use super::*;
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct RuntimeSettingsConfig {
-    /// Heartbeat-absence TTL for stale dispatched debt; unset defaults to 1800 seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intake_delivery_sweep_dispatched_cutoff_secs: Option<u64>,
-    /// Heartbeat-absence TTL for stale spawned debt; defaults to 1800s because queued forwarding can stay spawned for a full turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intake_delivery_sweep_spawned_cutoff_secs: Option<u64>,
-    /// Per-state sweep batch limit; unset defaults to 200 and values clamp to 1..=500.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intake_delivery_sweep_batch_limit: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_compact_percent_codex: Option<u64>,
-    /// YAML-only Claude TUI window. Unset exports nothing; all set values,
-    /// including zero, clamp to 100_000..=1_000_000 at launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_compact_window_claude: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -25,37 +19,22 @@ pub struct RuntimeSettingsConfig {
     pub rate_limit_danger_pct: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit_stale_sec: Option<u64>,
-    /// Completed same-channel pairs supplied to fresh sessions.
-    /// Read live per turn; defaults to 3, zero disables, maximum 10.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_context_recent_pairs: Option<u64>,
-    /// Live follow-up readiness timeout; unset/zero defaults to 45s.
-    /// Claude additionally caps busy-turn waits at 900s; Codex does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub followup_prompt_ready_timeout_secs: Option<u64>,
-    /// Internal staged rollout gate for queue-owner pre-key holds; unset defaults off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_owner_pre_key_hold_enabled: Option<bool>,
-    /// Live dispatch pressure gate; defaults on. Entries remain pending
-    /// until provider utilization clears the threshold. False bypasses the gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_rate_limit_gate_enabled: Option<bool>,
-    /// Live dispatch-only utilization threshold; defaults to 100.
-    /// Independent of rate_limit_danger_pct used by dashboard coloring.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_rate_limit_gate_danger_pct: Option<u8>,
-    /// Live switch for Claude turns on a Herdr-configured channel; unset or false keeps refusing
-    /// them before any pane I/O.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_turn_enabled: Option<bool>,
-    /// The same switch for Codex turns on a Herdr-configured channel; unset or false refuses them
-    /// as an unsupported provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_codex_turn_enabled: Option<bool>,
-    /// Requested Herdr Escape switch; delivery stays disabled until terminal settlement is available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_cancel_enabled: Option<bool>,
-    /// Live operator pane-close switch; unset or false sends no close.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_terminate_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -85,7 +64,6 @@ pub struct ProviderConfig {
     pub tui_hosting: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<String>,
-    /// Extra Claude config homes that `/resume` may copy a transcript from into the active home.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transcript_homes: Vec<String>,
 }

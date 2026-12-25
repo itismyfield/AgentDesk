@@ -1,13 +1,3 @@
-//! In-process broadcast event bus for pushing live events to dashboard clients.
-//!
-//! This is shared infrastructure consumed by both the HTTP/WebSocket server
-//! layer (`crate::server::ws`, which owns the axum upgrade handler) and
-//! background services (`crate::services::*`). It lives at
-//! the crate root — below both `server` and `services` in the dependency graph —
-//! so services can emit events without reaching up into `crate::server`
-//! (#3037 service→server backflow removal). The axum `ws_handler`/`handle_socket`
-//! that consume these primitives remain in `crate::server::ws`.
-
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{
@@ -16,10 +6,8 @@ use std::sync::{
 };
 use tokio::sync::{Mutex, broadcast};
 
-/// Shared broadcast sender for pushing events to all connected WS clients.
 pub type BroadcastTx = Arc<BroadcastBus>;
 
-/// Buffer for batched events — groups events by key, flushes periodically.
 pub type BatchBuffer = Arc<Mutex<HashMap<String, PendingEvent>>>;
 
 const BROADCAST_HISTORY_LIMIT: usize = 256;
@@ -78,8 +66,6 @@ pub struct PendingEvent {
 pub struct BroadcastBus {
     tx: broadcast::Sender<Arc<BroadcastEvent>>,
     history: StdMutex<VecDeque<Arc<BroadcastEvent>>>,
-    /// Random per-process token prefixed to every event id, so a cursor saved
-    /// before a restart is never compared numerically with the new sequence.
     incarnation: String,
     next_event_id: AtomicU64,
 }
@@ -95,8 +81,6 @@ impl BroadcastBus {
         }
     }
 
-    /// Id assignment, history append and broadcast share one critical section so
-    /// history and live delivery always follow id order under concurrent publishers.
     fn send(&self, event: &str, data: serde_json::Value) -> Arc<BroadcastEvent> {
         let mut history = self
             .history
@@ -124,8 +108,6 @@ impl BroadcastBus {
         self.tx.subscribe()
     }
 
-    /// Events after `last_event_id`. A cursor from another incarnation (or the
-    /// legacy bare-number form) replays the whole retained history instead.
     pub fn replay_since(&self, last_event_id: &str) -> Replay {
         let last_seen = self.sequence_of(last_event_id);
         let history = self
@@ -148,7 +130,6 @@ impl BroadcastBus {
         Replay { missed, events }
     }
 
-    /// Sequence number of an id minted by this incarnation, `None` otherwise.
     fn sequence_of(&self, event_id: &str) -> Option<u64> {
         let (incarnation, sequence) = event_id.rsplit_once('-')?;
         if incarnation != self.incarnation {
@@ -162,12 +143,10 @@ pub fn new_broadcast() -> BroadcastTx {
     Arc::new(BroadcastBus::new())
 }
 
-/// Immediately emit an event to all connected WebSocket clients.
 pub fn emit_event(tx: &BroadcastTx, event_name: &str, payload: serde_json::Value) {
     tx.send(event_name, payload);
 }
 
-/// Queue a batched event — deduplicates by key, flushed periodically.
 pub fn emit_batched_event(
     buffer: &BatchBuffer,
     event_name: &str,
@@ -188,7 +167,6 @@ pub fn emit_batched_event(
     });
 }
 
-/// Spawn background flusher that drains batch buffer every 200ms.
 pub fn spawn_batch_flusher(tx: BroadcastTx) -> BatchBuffer {
     let buffer: BatchBuffer = Arc::new(Mutex::new(HashMap::new()));
     let flush_buffer = buffer.clone();
@@ -241,8 +219,6 @@ mod replay_incarnation_tests {
         });
     }
 
-    /// Live subscribers must see ids in increasing order even when publishers race,
-    /// otherwise the dashboard's saved cursor can move backwards.
     #[test]
     fn concurrent_publishers_deliver_live_events_in_id_order() {
         let bus = BroadcastBus::new();
@@ -272,8 +248,6 @@ mod replay_incarnation_tests {
         );
     }
 
-    /// A client that saw history up to some event must get back exactly the events
-    /// delivered after it: no duplicates of earlier deliveries, nothing skipped.
     #[test]
     fn same_incarnation_cursor_replays_exactly_the_events_delivered_after_it() {
         let bus = BroadcastBus::new();
@@ -296,8 +270,6 @@ mod replay_incarnation_tests {
         }
     }
 
-    /// A cursor saved before a restart must not hide the new process's events,
-    /// even when the old cursor is numerically ahead of the new ids.
     #[test]
     fn cursor_from_previous_process_replays_new_process_history() {
         let previous = BroadcastBus::new();
@@ -320,7 +292,6 @@ mod replay_incarnation_tests {
             .collect();
 
         assert_eq!(ids(&restarted.replay_since(&cursor).events), emitted);
-        // Tabs open across the upgrade still hold a bare numeric cursor.
         assert_eq!(ids(&restarted.replay_since("10000").events), emitted);
     }
 
@@ -348,7 +319,6 @@ mod replay_incarnation_tests {
         );
     }
 
-    /// Reconnecting to the same process still replays only events after the cursor.
     #[test]
     fn cursor_from_same_process_replays_only_newer_events() {
         let bus = BroadcastBus::new();

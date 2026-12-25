@@ -1,5 +1,3 @@
-//! Account-specific provider usage synchronization and cache writes.
-
 use sqlx::PgPool;
 
 use super::rate_limit_sync;

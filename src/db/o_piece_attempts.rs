@@ -1,6 +1,3 @@
-//! Consumed POST slots (`o_piece_attempts`): slot 0 is the original and only [`grant`] consumes
-//! slot 1 or 2. A slot is never deleted or reused, so a crash or refusal before its POST spends it.
-
 use std::time::Duration;
 
 use sqlx::{AssertSqlSafe, PgPool, Postgres, Row, Transaction};
@@ -10,7 +7,6 @@ use super::o_piece_delivery::{
     Failure, KEY_COLUMNS, KEY_MATCH, LedgerError, NewDelivery, PieceKey, advance,
 };
 
-/// Slots 0, 1 and 2: the original and at most two further sends.
 pub(crate) const SLOTS: u8 = 3;
 
 enum_labels!(
@@ -19,9 +15,7 @@ enum_labels!(
         Created => "created",
         Rejected => "rejected",
         Uncertain => "uncertain",
-        /// Refused after the slot was consumed and before any request; the slot stays spent.
         NotSent => "not_sent",
-        /// Its holder is gone past the deadline; whether it posted is unknown.
         Abandoned => "abandoned",
     }
     fn as_str(self) -> &'static str
@@ -37,7 +31,6 @@ impl AttemptResult {
     ];
 }
 
-/// Why a further send is asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Intent {
     AutoReconfirm,
@@ -48,7 +41,6 @@ enum_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum AttemptKind {
         Original => "original",
-        /// A counted send made before the piece was admitted.
         PriorRetry => "prior_retry",
         AutoReconfirm => "auto_reconfirm",
         OperatorResume => "operator_resume",
@@ -79,17 +71,13 @@ pub struct AttemptRow {
 
 pub struct GrantRequest<'a> {
     pub key: &'a PieceKey,
-    /// The row revision the caller's evidence was read at; any later change refuses the grant.
     pub expected_revision: i64,
     pub intent: Intent,
     pub owner: &'a str,
     pub run_id: &'a str,
-    /// How long the send may run; past it another holder may settle the slot as abandoned.
     pub ttl: Duration,
 }
 
-/// Proof that one grant call consumed `slot`. Only [`grant`] builds it, never from a read, and it
-/// is not `Clone`, so a lost commit reply or a re-read cannot mint a second one.
 #[derive(Debug, PartialEq, Eq)]
 pub struct SlotGrant {
     key: PieceKey,
@@ -116,22 +104,13 @@ impl SlotGrant {
 pub enum GrantOutcome {
     Granted(SlotGrant),
     NotAdmitted,
-    /// A receipt exists; nothing more is sent.
     Resolved,
     Failed(Failure),
-    /// The row moved past the caller's revision; its evidence is stale.
-    Stale {
-        revision: i64,
-    },
-    /// An earlier slot is still open; it must be settled before another is consumed.
-    Open {
-        slot: u8,
-    },
+    Stale { revision: i64 },
+    Open { slot: u8 },
     CapReached,
 }
 
-/// Consumes the next slot under the piece's row lock, or says why not. PostgreSQL failure is an
-/// error, never a grant.
 pub async fn grant(pool: &PgPool, request: GrantRequest<'_>) -> Result<GrantOutcome, LedgerError> {
     let key = request.key;
     let mut tx = pool.begin().await?;
@@ -203,8 +182,6 @@ pub async fn grant(pool: &PgPool, request: GrantRequest<'_>) -> Result<GrantOutc
     }))
 }
 
-/// Records how the granted send ended. `None` when the slot was already settled, by this grant or
-/// by another holder after its deadline; the slot stays spent either way.
 pub async fn settle(
     pool: &PgPool,
     grant: &SlotGrant,
@@ -233,8 +210,6 @@ pub async fn settle(
     Ok(revision)
 }
 
-/// Settles as abandoned every open slot of the piece whose deadline has passed on the database
-/// clock, so one node's clock never decides another's lease. Returns the slots it settled.
 pub(crate) async fn settle_expired(pool: &PgPool, key: &PieceKey) -> Result<Vec<u8>, LedgerError> {
     let mut tx = pool.begin().await?;
     let sql = AssertSqlSafe(format!(
@@ -260,7 +235,6 @@ fn slot_of(raw: i16) -> Result<u8, LedgerError> {
         .ok_or_else(|| LedgerError::Invalid(format!("stored slot {raw}")))
 }
 
-/// Writes the slots a piece spent before admission, inside the admitting transaction.
 pub(super) async fn record_spent(
     tx: &mut Transaction<'_, Postgres>,
     new: &NewDelivery,
@@ -313,7 +287,6 @@ async fn attempts_in(
         .collect()
 }
 
-/// The piece's consumed slots in order.
 pub async fn attempts(pool: &PgPool, key: &PieceKey) -> Result<Vec<AttemptRow>, LedgerError> {
     let mut tx = pool.begin().await?;
     let rows = attempts_in(&mut tx, key).await?;

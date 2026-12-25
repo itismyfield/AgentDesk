@@ -1,4 +1,3 @@
-//! Completion tombstones outlive the activity lease; replay never refreshes a Pre.
 use super::transcript::{Frame, Turn};
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
@@ -102,7 +101,6 @@ impl Tools {
                 pair.complete = true;
             }
         }
-        // A current terminal is a high-water mark, not a timeout-based tombstone eviction.
         if frame.terminal > 0 {
             self.pairs
                 .retain(|(turn, _), _| turn.floor >= frame.terminal);

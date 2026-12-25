@@ -1,6 +1,3 @@
-//! A Claude SessionStart whose send fails is sent again as the same request until it is judged;
-//! every other hook keeps the marker-and-complete outcome, and a receipt replay judges nothing.
-
 use crate::services::session_host;
 use std::collections::HashMap;
 
@@ -10,20 +7,16 @@ use crate::services::tui_prompt_dedupe::{
     clear_claude_session_rotation, runtime_binding_for_tmux_session,
 };
 
-/// What the proxy does with one request: hand it to the receiver, drop the connection, or answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fate {
     Forward,
     Drop,
 }
 
-/// `(provider, event, attempt from 1)` of a request decides its fate.
 type Rule = Arc<dyn Fn(&str, &str, usize) -> Fate + Send + Sync>;
 
-/// `(request id, provider, event, published at, deadline, fate)` of every request the proxy read.
 type Attempts = Arc<Mutex<Vec<(String, String, String, String, String, Fate)>>>;
 
-/// A Claude pane on A behind a proxy whose rule can fail sends, with one worker per queue.
 struct Retry {
     _log_root: tempfile::TempDir,
     dir: tempfile::TempDir,
@@ -105,7 +98,6 @@ impl Retry {
         runtime_binding_for_tmux_session(&self.tmux).and_then(|b| b.session_id)
     }
 
-    /// Waits for `session` to be bound, then drains the rotation as the delivery consumer would.
     async fn adopted(&self, session: &str) {
         self.until(session, |tq| tq.bound().as_deref() == Some(session))
             .await;
@@ -126,7 +118,6 @@ impl Retry {
         std::fs::read_dir(dir).map_or(0, |d| d.count())
     }
 
-    /// Waits up to `LIVENESS`; the caller asserts the outcome so a mutant fails at its assertion.
     async fn settled(&self, mut done: impl FnMut(&Self) -> bool) -> bool {
         let deadline = Instant::now() + LIVENESS;
         while !done(self) && Instant::now() < deadline {
@@ -165,8 +156,6 @@ async fn proxy_with_rule(
     let counts: Arc<Mutex<HashMap<String, usize>>> = Arc::default();
     while let Ok((mut socket, _)) = listener.accept().await {
         let (app, seen, rule, counts) = (app.clone(), seen.clone(), rule.clone(), counts.clone());
-        // A connection that is not a relay request, such as a local port probe, panics the
-        // reader; the panic ends that connection only, as in `proxy_every_request`.
         let _ = tokio::spawn(async move {
             let encoded = read_async_http_request(&mut socket).await;
             let path = request_path(&encoded);
@@ -201,7 +190,6 @@ async fn proxy_with_rule(
     }
 }
 
-/// `forward_actual_request` for a request the proxy already read to choose its fate.
 async fn forward_read_request(
     encoded: &[u8],
     app: Router,
@@ -300,15 +288,11 @@ fn a_session_start_whose_first_send_fails_is_retried_and_adopted() {
     });
 }
 
-// A withheld Herdr pane's switch goes out through the real relay queue, is refused by the
-// receiver and resent as the same request until the pane is admitted, whatever tmux offers.
 #[test]
 fn a_withheld_herdr_pane_switch_is_resent_through_the_relay_until_admitted() {
     use crate::config::TestEnvVarGuard as Guard;
     use crate::services::tui_prompt_dedupe::{admit_herdr_execution, withhold_herdr_execution};
     use std::os::unix::fs::PermissionsExt;
-    // The fake tmux below sits on the process PATH, so this runs in a process of its own: tmux
-    // run by a test beside it would land in the fake's log.
     const CHILD: &str = "ADK_TEST_WITHHELD_HERDR_RELAY_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let name = "a_withheld_herdr_pane_switch_is_resent_through_the_relay_until_admitted";
@@ -327,7 +311,6 @@ fn a_withheld_herdr_pane_switch_is_resent_through_the_relay_until_admitted() {
         return;
     }
     for condition in ["tmux", "exit-127 tmux", "no tmux server"] {
-        // `TqLocks::take`'s locks, taken here since this test writes PATH and TMUX under them.
         let root = tempfile::tempdir().unwrap();
         let _root = crate::config::set_agentdesk_root_for_test(root.path());
         let _state = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
@@ -366,7 +349,6 @@ fn a_withheld_herdr_pane_switch_is_resent_through_the_relay_until_admitted() {
         current_thread().block_on(async {
             let rule: Rule = Arc::new(|_, _, _| Fate::Forward);
             let tq = Retry::new(7_545, "herdr-p7s-relay", rule);
-            // The receiver reads the hold per thread in test builds, so it is set on its thread.
             let tmux = tq.tmux.clone();
             tq.receiver
                 .run(move || withhold_herdr_execution(&tmux, Some("n1")));

@@ -1,6 +1,3 @@
-//! `/api/health` against a real database behind a latency and stall proxy: the acquire budget,
-//! the shared deadline, and which blocks a timeout may drop.
-
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,7 +16,6 @@ pub(super) mod resource_regression_tests;
 const RTT: Duration = Duration::from_millis(300);
 const BUDGET: Duration = Duration::from_secs(2);
 
-/// A migrated database, a direct pool for seeding, and a proxied pool for the handler.
 struct Db {
     db: TestPostgresDb,
     seed: sqlx::PgPool,
@@ -63,7 +59,6 @@ impl Db {
         }
     }
 
-    /// Opens `count` connections at once and returns them, so later acquires find them idle.
     async fn warm(&self, count: usize) {
         let mut held = Vec::new();
         for _ in 0..count {
@@ -80,8 +75,6 @@ impl Db {
         self.settle().await;
     }
 
-    /// Waits until every pooled connection is idle again: sqlx pings a connection on release,
-    /// so for one round trip after a response its connections cannot be reused.
     async fn settle(&self) {
         crate::test_support::wait::poll_within(
             async || {
@@ -116,7 +109,6 @@ async fn serve(app: axum::Router) -> SocketAddr {
     addr
 }
 
-/// One GET over a real loopback connection; the elapsed time runs to the body's last byte.
 async fn http_get(addr: SocketAddr, path: &str) -> (u16, Value, Duration) {
     let started = Instant::now();
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -136,7 +128,6 @@ async fn http_get(addr: SocketAddr, path: &str) -> (u16, Value, Duration) {
     )
 }
 
-/// A provider registry whose detail body lists one busy mailbox per channel.
 async fn registry_with_mailboxes(channels: &[u64]) -> Arc<HealthRegistry> {
     let registry = Arc::new(HealthRegistry::new());
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -153,7 +144,6 @@ async fn registry_with_mailboxes(channels: &[u64]) -> Arc<HealthRegistry> {
     registry
 }
 
-/// A gateway node in an enabled cluster, so an empty registry takes the standby worker lookup.
 fn standby_config() -> crate::config::Config {
     let mut config = crate::config::Config::default();
     config.cluster.enabled = true;
@@ -173,7 +163,6 @@ fn reasons(body: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A label, the arm's registry and config, the path, and the acquires it may make.
 type BudgetCase = (
     &'static str,
     Option<Arc<HealthRegistry>>,
@@ -182,7 +171,6 @@ type BudgetCase = (
     u64,
 );
 
-/// The global probe counters are shared, so their tests hold the counter lock on a plain thread.
 fn counted_runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -191,8 +179,6 @@ fn counted_runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-/// Acquires per request, counted by `ProbedPool` and, independently, by the statements the
-/// proxy saw executed, so a query outside a probe bracket still counts.
 #[test]
 fn health_handler_acquire_budget_public_and_detail() {
     let _serial = hang_forensics::counter_test_lock();
@@ -428,7 +414,6 @@ pub(super) fn state(
     }
 }
 
-/// The registry arm with its snapshot held back by `delay`, timed from the request start.
 async fn registry_body_after(
     state: &super::AppState,
     detailed: bool,
@@ -536,14 +521,11 @@ fn mailbox_rows(body: &Value) -> &Vec<Value> {
     body["mailboxes"].as_array().expect("detail mailboxes")
 }
 
-/// Three mailbox channels per test, so no two tests share a channel actor.
 fn mailboxes(test: u64) -> [u64; 3] {
     let base = 6_871_200_000 + test * 10;
     [base + 1, base + 2, base + 3]
 }
 
-/// Over the 300 ms link with a warm pool, every block arrives and nothing reads as slow: the
-/// 2 s bound comes from concurrency, not from the deadline cutting reads short.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn health_handler_parallel_db_preserves_complete_results() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -555,7 +537,6 @@ async fn health_handler_parallel_db_preserves_complete_results() {
     let registry = registry_with_mailboxes(&channels).await;
     let addr = serve(app(&db.pool, Some(registry), Default::default())).await;
     for path in ["/health/detail", "/health"] {
-        // Each request starts on the warm pool, not on new connections opened over the slow link.
         db.settle().await;
         let (_, body, elapsed) = http_get(addr, path).await;
         assert!(elapsed < BUDGET, "{path} {elapsed:?}: {body}");
@@ -583,14 +564,11 @@ async fn health_handler_parallel_db_preserves_complete_results() {
     db.finish().await;
 }
 
-/// A pool wait, a stalled statement and a late read after a slow snapshot each still answer
-/// inside 2 s with `db_slow`, keeping every read that did finish.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn health_handler_db_deadline_covers_late_queries() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let registry = registry_with_mailboxes(&mailboxes(2)).await;
 
-    // The only connection is checked out, so every acquire waits.
     let db = Db::start(Duration::ZERO, 1).await;
     let held = db.pool.acquire().await.unwrap();
     let addr = serve(app(&db.pool, Some(registry.clone()), Default::default())).await;
@@ -608,7 +586,6 @@ async fn health_handler_db_deadline_covers_late_queries() {
     drop(held);
     db.finish().await;
 
-    // One stalled statement costs only its own block.
     let db = Db::start(Duration::ZERO, 8).await;
     db.seed_blocks().await;
     db.proxy.stall("FROM kv_meta");
@@ -624,7 +601,6 @@ async fn health_handler_db_deadline_covers_late_queries() {
     }
     db.finish().await;
 
-    // A snapshot that takes 1 s leaves the late reads only the remaining 0.5 s.
     let db = Db::start(Duration::ZERO, 8).await;
     db.seed_blocks().await;
     db.proxy.stall("DISTINCT ON (thread_channel_id)");
@@ -654,8 +630,6 @@ async fn health_handler_db_deadline_covers_late_queries() {
     db.finish().await;
 }
 
-/// A SELECT 1 that never answers is an unready database, not a slow diagnostic: 503 with
-/// `db_slow` and without `db_unavailable`, on both arms. The watchdog still reads it as an answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn health_handler_select1_timeout_is_unhealthy() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -705,8 +679,6 @@ async fn health_handler_select1_timeout_is_unhealthy() {
     db.finish().await;
 }
 
-/// A snapshot that runs past the deadline is not a slow database: no `db_slow`, every mailbox
-/// row unmeasured rather than absent, and the dispatch-gate read from the initial reads.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn health_handler_snapshot_delay_marks_bulk_unmeasured() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -738,8 +710,6 @@ async fn health_handler_snapshot_delay_marks_bulk_unmeasured() {
     db.finish().await;
 }
 
-/// Repeated requests add no connection or thread; a cut or cancelled one leaves no probe in flight,
-/// and the next reads correctly. It reruns alone in a new process, so it counts only its threads.
 #[test]
 fn health_handler_timeout_drops_all_db_guards() {
     if resource_regression_tests::rerun_alone(concat!(
@@ -792,7 +762,6 @@ async fn health_handler_timeout_drops_all_db_guards_body() {
     );
     assert_eq!(later.db_in_flight, before.db_in_flight);
 
-    // Dropping the handler future mid-read, as a closed client connection does.
     let mut request = axum::http::Request::builder()
         .uri("/health/detail")
         .body(axum::body::Body::empty())

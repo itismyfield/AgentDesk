@@ -101,7 +101,6 @@ pub fn load_runtime_config(root: &Path) -> Result<LoadedRuntimeConfig, String> {
     })
 }
 
-/// An explicit audit validates TUI host coverage before reconciling configuration.
 pub async fn audit_runtime_config(
     root: &Path,
     loaded: LoadedRuntimeConfig,

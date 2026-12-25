@@ -1,4 +1,3 @@
-//! Backend-neutral output API with authoritative owner fencing.
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,

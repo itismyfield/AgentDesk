@@ -1,10 +1,8 @@
-//! Runtime crate built from the files in place; the parent re-exports each module under its old path.
 #![recursion_limit = "256"]
 #![deny(clippy::drop_non_drop)]
 #![deny(clippy::await_holding_lock)]
 #![deny(clippy::mistyped_literal_suffixes)]
 #![deny(clippy::correctness)]
-// The parent's crate-wide style/complexity debt list, carried with the modules it covered.
 #![allow(
     clippy::assertions_on_constants,
     clippy::bind_instead_of_map,
@@ -89,7 +87,6 @@ pub mod receipt;
 pub mod runtime_layout;
 pub mod utils;
 
-// The scoped `dead_code` allows below moved here from the parent's `mod` lines unchanged.
 pub mod services {
     pub mod agent_identity;
     pub mod agent_protocol;
@@ -135,7 +132,6 @@ pub mod services {
     #[allow(dead_code)]
     pub mod session_backend;
     pub mod session_forwarding;
-    // Consumer-free until call sites move onto the host boundary.
     #[allow(dead_code, unused_imports)]
     pub mod session_host;
     pub mod session_identity_metadata;

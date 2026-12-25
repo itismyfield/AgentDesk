@@ -1,5 +1,3 @@
-//! The read that ends a Pending execution's retry wait before its due: only a change of the cause
-//! that refused it. A logged start never clears a pane whose evidence is missing.
 use std::cell::RefCell;
 
 use sqlx::PgPool;
@@ -11,7 +9,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::domain::retry_wait::RetryCause as Cause;
 use crate::services::claude_tui::busy_inject::Screen;
 
-/// One read of the cause a retry wait holds on.
 pub type CauseRead = Box<dyn FnMut() -> Screen + Send>;
 
 pub type RetryObservation = (Cause, CauseRead);
@@ -20,7 +17,6 @@ thread_local! {
     static LEFT: RefCell<Option<RetryObservation>> = const { RefCell::new(None) };
 }
 
-/// The typed refusal of `cause` with `detail`, leaving the read of that cause on this thread.
 pub(crate) fn refused(
     turn: &HerdrTurn<'_>,
     session_id: &str,
@@ -54,8 +50,6 @@ pub fn read_for_test(
     read(pool, owner, channel, session, cause)
 }
 
-/// Reads `owner`'s row (and, for a never-started pane, the binding log) for a change of `cause`:
-/// `Ready` once it cleared, `Unknown` while it holds or the read failed.
 pub(crate) fn read(
     pool: PgPool,
     owner: HostedOwner,

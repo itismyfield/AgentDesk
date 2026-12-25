@@ -456,7 +456,6 @@ mod recorded_relay {
             let sent = action(cause, "prompt/A", &raw);
             let accepted = old.accept(sent.clone()).await.unwrap();
 
-            // An unrelated or incompatible attachment cannot revoke the current seat.
             assert!(Controller::attach(&dir, &header()).await.is_err());
             let mut incompatible = id.clone();
             incompatible.wire_version += 1;
@@ -589,8 +588,6 @@ mod recorded_relay {
             pipe.write_all(&payload).await.unwrap();
         }
 
-        // An independent controller exits without reading its ACKs. Its last request crosses
-        // the socket in two parts with a controller replacement between them.
         const PEER: &str = r#"import os, socket, sys
 source = sys.stdin.buffer
 def frame():

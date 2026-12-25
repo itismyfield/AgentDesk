@@ -9,7 +9,6 @@ fn frame_with(nonce: &str, body: &str) -> String {
     frame("discord:1:2", "200", "ann", nonce, body)
 }
 
-/// Observes `prompt` as a Codex record of `turn` and returns what was published for it.
 fn observe(tmux: &str, prompt: &str, entry: Option<&str>, turn: Option<&str>) -> Observed {
     let mut rx = subscribe_observed_prompts();
     let observation = observe_codex_prompt_in_turn_at(tmux, prompt, entry, turn, Utc::now());
@@ -39,8 +38,6 @@ fn register(tmux: &str, nonce: &str, turn: &str) -> bool {
     register_injected_steer("codex", tmux, nonce, turn, Some(7))
 }
 
-/// An input that landed in another turn joins that turn when it already has an owner; otherwise
-/// it takes the ordinary direct-input path exactly once, however many observers see it.
 #[test]
 fn an_input_in_another_turn_joins_its_owner_or_takes_the_direct_path_once() {
     let _guard = TEST_LOCK

@@ -1,4 +1,3 @@
-//! Each exact child rollout is replayed once, then read from its saved cursor.
 use super::super::source::Source;
 use crate::services::agent_protocol::claude_record::LocalCommand;
 use chrono::{DateTime, Utc};
@@ -50,8 +49,6 @@ pub(super) fn read(
 
 fn open_child(parent_path: &Path, id: &str, extension: &str) -> Result<(PathBuf, File), ()> {
     let path = child_path(parent_path, id, extension).ok_or(())?;
-    // Resolve accepted source-parent aliases without allowing links to redirect
-    // the exact child subtree or transcript.
     let parent = parent_path.parent().ok_or(())?;
     let expected = fs::canonicalize(parent)
         .map_err(|_| ())?
@@ -181,7 +178,6 @@ fn read_rollout(
     Ok(result)
 }
 
-/// Incremental child completion evidence for consumers of a verified parent transcript.
 #[derive(Default)]
 pub struct ChildCompletion {
     cursor: Option<Cursor>,

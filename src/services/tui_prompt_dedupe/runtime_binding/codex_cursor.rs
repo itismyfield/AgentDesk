@@ -3,7 +3,6 @@ use crate::services::codex_tui::session::checkpoint::Source;
 #[cfg(unix)]
 use std::{io, path::Path};
 
-/// The parent's re-exports of this module, kept here so the giant parent does not grow.
 pub(super) mod exports {
     #[cfg(unix)]
     pub use super::{

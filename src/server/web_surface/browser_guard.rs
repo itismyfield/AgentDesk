@@ -1,8 +1,3 @@
-//! Browser-borne request guard for the whole HTTP surface: a Host allowlist
-//! against DNS rebinding, and a cross-site rule for state-changing methods.
-//! CLI, MCP and node-to-node callers send no Origin or Sec-Fetch-Site, so only
-//! the Host rule applies to them.
-
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,11 +17,8 @@ use super::host_allowlist::HostAllowlist;
 use crate::config::{BrowserGuardMode, Config};
 
 const WARN_INTERVAL: Duration = Duration::from_secs(60);
-// Bounds the warn throttle; overflow only means extra warn lines.
 const MAX_WARN_KEYS: usize = 1024;
 
-/// Handlers that take the body as raw `Bytes` and parse JSON themselves, so no
-/// `Json` extractor checks the media type. `{}` matches one path segment.
 pub(crate) const RAW_JSON_ROUTES: &[&str] = &[
     "/api/agents/{}/turn/deliver",
     "/api/doctor/stale-mailbox/repair",
@@ -91,7 +83,6 @@ impl BrowserGuard {
         router.layer(axum::middleware::from_fn_with_state(self, guard))
     }
 
-    /// For the WebSocket admission check, which already requires Origin == Host.
     pub(crate) fn rejects_host(&self, headers: &HeaderMap) -> bool {
         self.mode == BrowserGuardMode::Enforce
             && !request_host(headers, None).is_some_and(|host| self.hosts.host_allowed(host))
@@ -136,7 +127,6 @@ impl BrowserGuard {
                 return Some(Violation::OriginNotAllowed);
             }
         }
-        // An empty body carries nothing to parse; CLI cancels send none.
         if may_have_body && is_raw_json_route(path) && !is_json(headers) {
             return Some(Violation::JsonBodyRequired);
         }
@@ -191,7 +181,6 @@ impl BrowserGuard {
 }
 
 async fn guard(State(guard): State<BrowserGuard>, mut req: Request, next: Next) -> Response {
-    // In-process requests have no socket; the served listener always supplies one.
     let Some(peer) = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -256,7 +245,6 @@ async fn guard(State(guard): State<BrowserGuard>, mut req: Request, next: Next) 
     next.run(req).await
 }
 
-// Forwarded headers are never consulted; a proxy must preserve the public Host.
 fn request_host<'a>(headers: &'a HeaderMap, uri_authority: Option<&'a str>) -> Option<&'a str> {
     header_str(headers, header::HOST.as_str()).or(uri_authority)
 }

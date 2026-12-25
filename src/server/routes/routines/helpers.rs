@@ -127,7 +127,6 @@ pub(super) fn validate_run_status_filter(status: &str) -> AppResult<()> {
     }
 }
 
-/// Applies the public routine-run paging policy before store-level clamping.
 pub(super) fn normalize_routine_run_limit(limit: Option<i64>) -> i64 {
     const DEFAULT_LIMIT: i64 = 20;
 

@@ -1,4 +1,3 @@
-//! Complete root records only; the screen and file age never establish activity.
 use super::source::{Source, Stamp};
 use crate::services::agent_protocol::claude_record::{ClaudeKind, ClaudeRecord, LocalCommand};
 use crate::services::tui_o::shadow::capture::{read_at, update_guard};

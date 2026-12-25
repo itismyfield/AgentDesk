@@ -1,27 +1,11 @@
 use serde::{Deserialize, Serialize};
 
-/// Retention + per-layer size cap for `prompt_manifest_layers` (#1699).
-///
-/// Storage growth bound: rows older than `full_content_days` get their
-/// `full_content` trimmed to NULL by the periodic sweeper, while metadata and
-/// `content_sha256` are preserved. Layers whose original content exceeds the
-/// per-visibility byte cap are stored truncated at write-time with `is_truncated`
-/// set; the hash always reflects the *original* content.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct PromptManifestRetentionConfig {
-    /// When false, neither write-time truncation nor the periodic sweeper apply.
-    /// Defaults to true so deployments are bounded out of the box.
     pub enabled: bool,
-    /// Keep `full_content` for rows newer than this many days. Older rows have
-    /// `full_content` trimmed (set to NULL) by `prompt_manifest_retention` job.
     pub full_content_days: u32,
-    /// Per-layer maximum stored bytes for `adk_provided` content. Layers larger
-    /// than this are stored truncated + flagged; the hash covers the original.
     pub per_layer_max_bytes_adk_provided: u64,
-    /// Per-layer maximum stored bytes for `user_derived` redacted previews.
-    /// User-derived layers already store only a redacted preview, so this is the
-    /// upper bound on that preview to prevent pathological growth.
     pub per_layer_max_bytes_user_derived: u64,
 }
 
@@ -37,8 +21,6 @@ impl Default for PromptManifestRetentionConfig {
 }
 
 impl PromptManifestRetentionConfig {
-    /// Returns `Some(cap)` when the per-layer max is finite (> 0). A zero or
-    /// missing cap means "no truncation for this visibility".
     pub fn cap_for(&self, visibility: PromptManifestVisibilityKind) -> Option<usize> {
         let raw = match visibility {
             PromptManifestVisibilityKind::AdkProvided => self.per_layer_max_bytes_adk_provided,
@@ -51,8 +33,6 @@ impl PromptManifestRetentionConfig {
     }
 }
 
-/// Lightweight enum mirror of `db::prompt_manifests::PromptContentVisibility`
-/// — kept here so `config` does not depend on `db`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptManifestVisibilityKind {
     AdkProvided,

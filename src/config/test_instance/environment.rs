@@ -27,7 +27,6 @@ pub struct Environment {
     pub(super) flags: BTreeMap<String, String>,
 }
 
-/// Loads the environment for the instance tests mounted in the root test host.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn load_for_test(root: &Path, manifest: &Value, config: &Value) -> Result<(), String> {
     Environment::load(root, manifest, config).map(drop)
@@ -655,7 +654,6 @@ pub fn claude_login_presence() -> Option<bool> {
 pub fn claude_login_metadata_command() -> Option<Command> {
     let user = crate::utils::home_path::effective_login_user()?;
     let mut command = Command::new(metadata_program());
-    // No -w/-g: inspect existence, never request the secret value.
     command
         .args([
             "find-generic-password",

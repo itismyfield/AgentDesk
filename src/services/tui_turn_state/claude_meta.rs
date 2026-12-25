@@ -1,5 +1,3 @@
-//! Claude's standard transcript walk can reach a completed reply or running tool beneath session
-//! markers. A busy writer's walk also reaches a prompt or tool result still owed a reply.
 use super::*;
 use crate::services::agent_protocol::claude_record::{
     ClaudeKind as Kind, ClaudeRecord, LocalCommand,
@@ -52,11 +50,8 @@ fn observe_tail(path: &Path, running: bool) -> TuiTurnState {
     }
 }
 
-/// The widest tail a turn-state read loads before calling the state unknown.
 const MAX_DECIDING_TAIL_BYTES: u64 = 4 * 1024 * 1024;
 
-/// The recent records with proven closed compactions taken out, and whether one is
-/// still open, read further back while nothing decides; `None` when nothing in reach does.
 fn window(
     path: &Path,
     decides: fn(&JsonlTailWindow) -> bool,
@@ -68,7 +63,6 @@ fn window(
             .iter()
             .map(|line| serde_json::from_str(line).unwrap_or(Value::Null))
             .collect();
-        // A torn last line cannot close a compaction it may belong to, so it is read after it.
         let torn = records.last().is_some_and(Value::is_null);
         let complete = &records[..records.len() - usize::from(torn)];
         if !window.window_covers_file
@@ -91,7 +85,6 @@ fn window(
             if torn {
                 return Some(None);
             }
-            // A compact cannot turn an earlier API request or Stop continuation into a terminal.
             if let Some(work) = complete
                 .iter()
                 .map(ClaudeRecord::new)
@@ -128,7 +121,6 @@ fn window(
     .flatten()
 }
 
-/// Whether some record ends the walk over `window`, be it only a session marker.
 fn decides(window: &JsonlTailWindow) -> bool {
     let state = walk(
         window,
@@ -138,7 +130,6 @@ fn decides(window: &JsonlTailWindow) -> bool {
     state != TuiTurnState::Unknown
 }
 
-/// As `decides` for the busy writer, whose walk past the markers can only answer busy.
 fn decides_running(window: &JsonlTailWindow) -> bool {
     let state = walk(
         window,
@@ -157,7 +148,6 @@ fn completed_tail_at_path(path: &Path, window: &JsonlTailWindow, require_close: 
     })
 }
 
-/// `None` asks for more bytes when the cut tail contains only metadata.
 fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool> {
     let mut metadata = false;
     let mut closed = false;
@@ -206,7 +196,6 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
 struct CompactionScan {
     open: bool,
     manual: bool,
-    // A terminal before this turn opener cannot settle the raw transcript walk.
     floor: usize,
 }
 
@@ -653,7 +642,6 @@ fn walk(
     )
 }
 
-/// A torn line cannot show a tool call, so past the markers it only ends the walk.
 fn past_marker_partial(line: &str) -> Option<TuiTurnState> {
     (partial_turn_state(line)? != TuiTurnState::Unknown).then_some(TuiTurnState::Unknown)
 }

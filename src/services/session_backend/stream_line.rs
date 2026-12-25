@@ -7,30 +7,17 @@ use crate::services::agent_protocol::claude_record::{
 pub struct StreamLineState {
     pub last_session_id: Option<String>,
     pub last_model: Option<String>,
-    /// #1918: input/cache_read/cache_create record the **last** API call's
-    /// per-message usage so the status panel Context line reflects current
-    /// context occupancy (sum across multi-call turns inflated past the
-    /// window). `accum_output_tokens` stays cumulative because turn analytics
-    /// and persisted token totals expect the sum across all calls.
     pub accum_input_tokens: u64,
     pub accum_cache_create_tokens: u64,
     pub accum_cache_read_tokens: u64,
     pub accum_output_tokens: u64,
-    /// True once any per-message `usage` block has been observed in the
-    /// stream. Lets the result-event handler fall back to `result.usage`
-    /// only for providers that emit token counts solely on the
-    /// terminal result event.
     pub saw_per_message_usage: bool,
     pub final_result: Option<String>,
     pub stdout_error: Option<String>,
     pub tool_use_names: HashMap<String, String>,
     pub task_starts: HashMap<String, TaskStartInfo>,
-    /// #3281 observability-only harvest counters (never gate delivery); see
-    /// [`ReadHarvestStats`] for the counting rules.
     pub forwarded_message_count: u64,
     pub forwarded_assistant_text_bytes: u64,
-    /// A Claude turn-end record (result, interrupt, turn_duration, stop_hook_summary) was read, and
-    /// whether it was the interrupt marker; only the Herdr terminal reader ends on them.
     pub turn_ended: bool,
     pub interrupted: bool,
     pub(crate) claude_prompts: OpenPrompts,
@@ -97,7 +84,6 @@ pub struct TaskStartInfo {
     pub task_type: Option<String>,
 }
 
-/// Native TUI transcripts expose their visible blocks as ordered body frames.
 pub fn process_claude_transcript_line(
     line: &str,
     sender: &Sender<StreamMessage>,
@@ -132,9 +118,6 @@ pub fn process_claude_transcript_line(
     }
 
     if row.kind == Kind::Result {
-        // #1918/#3344: provenance + magnitude gated. Codex-legacy terminal usage
-        // is known-cumulative and suppressed so analytics re-parse never carries
-        // poisoned context numbers. See [`adopt_terminal_result_usage`].
         adopt_terminal_result_usage(&json, state);
 
         if let Some(status) = state.result_status(&json) {
@@ -192,8 +175,6 @@ pub fn process_claude_transcript_line(
         _ => {}
     }
 
-    // #3281: harvest accounting, observation-only (counted on successful send).
-    // `StatusUpdate` (turn_duration housekeeping) is metadata, not content.
     let harvested = match &message {
         StreamMessage::Done { .. } | StreamMessage::StatusUpdate { .. } => 0,
         _ => 1,
@@ -447,9 +428,6 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    /// #3292 non-regression: normal assistant text still counts as harvested
-    /// content, while the following `Done` terminator does not inflate the
-    /// count.
     #[test]
     fn assistant_text_plus_done_counts_text_only() {
         let (sender, receiver) = mpsc::channel();
@@ -476,13 +454,6 @@ mod tests {
         ));
     }
 
-    /// #3281 zero side: a transcript window containing ONLY housekeeping lines
-    /// (queued-prompt attachment / last-prompt / ai-title / mode records /
-    /// `turn_duration` telemetry) harvests nothing — the counters stay 0 even
-    /// though `turn_duration` still reaches the bridge as a `StatusUpdate`.
-    /// This is the substrate of the `Completed`-only zero-harvest gate: such a
-    /// read may complete via an uncounted synthetic idle-timeout `Done`, and
-    /// the producer-exit log must then report `lines=0` as a REAL measurement.
     #[test]
     fn housekeeping_only_window_harvests_nothing() {
         let (sender, receiver) = std::sync::mpsc::channel();

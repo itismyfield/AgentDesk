@@ -1,5 +1,3 @@
-//! The per-process boot incarnation on both `health_response` arms.
-
 use std::sync::Arc;
 
 use super::super::tests::health_body;
@@ -127,7 +125,6 @@ fn m9_running_health_reports_a_verified_release_pair() {
         )
         .unwrap()
     );
-    // Publication is pinned at startup; the service never rereads the pathname.
     fs::remove_file(exe.with_file_name("agentdesk.source.json")).unwrap();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

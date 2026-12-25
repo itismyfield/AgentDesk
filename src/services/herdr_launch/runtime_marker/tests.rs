@@ -173,8 +173,6 @@ async fn i8069_fresh_claim_clears_before_provider_and_keeps_new_nonce() {
     );
 }
 
-// A retired Claude execution's hint goes with it; a cleanup arriving after the next incarnation
-// stamped its nonce leaves that incarnation's hint and admission alone.
 #[tokio::test]
 async fn late_old_nonce_cleanup_keeps_new_marker_and_admission() {
     use crate::services::tui_prompt_dedupe as dedupe;
