@@ -21,8 +21,10 @@ use crate::db::dispatched_sessions::hosted_execution::{
     record_launch_evidence_pg,
 };
 use crate::domain::host_observation::EffortResume;
+use crate::domain::provider::naming::build_channel_session_name;
 use crate::domain::retry_wait::RetryCause;
 use crate::services::agent_protocol::StreamMessage;
+use crate::services::channel_roles::config_projection::known_channel_name;
 use crate::services::claude::herdr_turn::first_input::{
     Notice, Written, before_payload, run_input,
 };
@@ -283,6 +285,9 @@ impl<'a> Place<'a> {
     ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
         let parent =
             herdr_parent(self.channel).map_err(|why| HerdrLaunchError::NotSent(why.into()))?;
+        let plain_name = &self.endpoint.herdr_session;
+        let host_name = known_channel_name(parent.unwrap_or(self.channel))
+            .and_then(|name| build_channel_session_name(&name, parent.map(|_| self.channel)));
         let labels = [
             ("adk_provider", Some(self.owner.provider.clone())),
             ("adk_channel", Some(self.owner.channel_id.clone())),
@@ -298,7 +303,8 @@ impl<'a> Place<'a> {
         let program = format!("exec {}", reserved.command.command);
         let path = merged_runtime_path().map(|path| ("PATH".to_owned(), path));
         let spec = CreateSpec {
-            host_name: &self.endpoint.herdr_session,
+            host_name: host_name.as_ref().unwrap_or(plain_name),
+            plain_name,
             cwd: &reserved.command.cwd,
             argv: &["/bin/sh".into(), "-c".into(), program],
             env: &path.into_iter().collect::<Vec<_>>(),
@@ -372,7 +378,7 @@ impl<'a> Place<'a> {
             return Err(format!("launch {nonce} is still being created"));
         }
         let host = self.host()?;
-        let found = host.find_by_idempotency_key(&self.endpoint.herdr_session, nonce);
+        let found = host.find_by_idempotency_key(nonce);
         if let Some(found) = found.map_err(|error| format!("launch {nonce}: {error:?}"))? {
             let session = HostSessionRef {
                 kind: self.kind,
@@ -457,7 +463,7 @@ fn make(host: &dyn InteractiveSessionHost, spec: &CreateSpec<'_>) -> Made {
     let session = match host.create(spec) {
         Ok(session) => session,
         Err(CreateError::Indeterminate(why)) => {
-            match host.find_by_idempotency_key(spec.host_name, spec.idempotency_key) {
+            match host.find_by_idempotency_key(spec.idempotency_key) {
                 Ok(Some(session)) => session,
                 other => return Made::Unknown(format!("{why}; looked for it again: {other:?}")),
             }

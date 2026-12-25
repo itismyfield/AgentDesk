@@ -292,13 +292,15 @@ fn terminal_ends_the_old_session_then_queues_the_greeting_and_tells_what_became_
         let data = data(&node);
         let ask = |engine, id| switch_terminal_for_tests(&data, channel(), engine, id);
 
-        ask("rex", "900812810").await.unwrap();
+        ask(Some("rex"), "900812810").await.unwrap();
+        let told = ask(None, "900812809").await.unwrap();
+        assert_eq!(told, ["터미널 엔진은 hc예요."]);
         let kept = "no greeting could be queued to carry the conversation over";
         assert!(live() && switching(CHANNEL).is_none(), "{kept}");
         install_owner(&node).await;
         node.start(51, "terminal-turn").await;
 
-        let told = ask("hc", "900812811").await.unwrap();
+        let told = ask(Some("hc"), "900812811").await.unwrap();
         assert_eq!(
             told,
             ["터미널 엔진을 바꾸지 않았어요: 이미 hc에서 실행해요."]
@@ -308,7 +310,7 @@ fn terminal_ends_the_old_session_then_queues_the_greeting_and_tells_what_became_
         let unsaved =
             "ALTER TABLE kv_meta ADD CONSTRAINT unsaved CHECK (key NOT LIKE '%terminal_move%')";
         sqlx::query(unsaved).execute(&node.pool).await.unwrap();
-        let told = tokio::time::timeout(WAIT, ask("rex", "900812813")).await;
+        let told = tokio::time::timeout(WAIT, ask(Some("rex"), "900812813")).await;
         assert!(live() && switching(CHANNEL).is_none(), "{told:?}");
         assert!(test_turn::active(&node.shared, channel()).await.is_some());
         let saved = "ALTER TABLE kv_meta DROP CONSTRAINT unsaved";
@@ -321,7 +323,7 @@ fn terminal_ends_the_old_session_then_queues_the_greeting_and_tells_what_became_
             assert!(!live(), "the channel moved before its old session ended");
             end_switch(CHANNEL, false);
         };
-        let mut asked = std::pin::pin!(ask("rex", "900812812"));
+        let mut asked = std::pin::pin!(ask(Some("rex"), "900812812"));
         let answered = async {
             tokio::select! {
                 told = &mut asked => panic!("the channel never moved: {told:?}"),

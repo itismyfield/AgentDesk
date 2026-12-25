@@ -118,13 +118,9 @@ impl InteractiveSessionHost for RexHost {
         })
     }
 
-    fn find_by_idempotency_key(
-        &self,
-        host_name: &str,
-        key: &str,
-    ) -> Result<Option<CreatedSession>, HostError> {
+    fn find_by_idempotency_key(&self, key: &str) -> Result<Option<CreatedSession>, HostError> {
         let sessions = self.sessions()?;
-        for listed in sessions.iter().filter(|it| it["label"] == host_name) {
+        for listed in &sessions {
             let Some(session) = session_id(listed) else {
                 return Err(HostError::Protocol("session.list named no session".into()));
             };

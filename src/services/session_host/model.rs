@@ -195,6 +195,7 @@ pub struct SettingApplied {
 
 pub struct CreateSpec<'a> {
     pub host_name: &'a str,
+    pub plain_name: &'a str,
     pub cwd: &'a Path,
     pub argv: &'a [String],
     pub env: &'a [(String, String)],

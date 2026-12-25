@@ -23,6 +23,7 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::host_observation::EffortResume;
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::channel_roles::config_projection::remember_channel_identity;
 use crate::services::claude::herdr_turn::{AttachRequest, ChildExecution, Confirmed, child};
 use crate::services::claude_tui::hook_server::{
     self, HookEndpointGuard, HookEvent, HookEventKind, observation_ingress,
@@ -690,6 +691,11 @@ impl CodexHerdrPorts for Rig {
     }
 }
 
+pub fn name_channel(channel: u64, name: &str) {
+    let channel = json!({"id": channel.to_string(), "type": 0, "name": name});
+    remember_channel_identity(&serde_json::from_value(channel).unwrap());
+}
+
 fn creates(world: &World) -> usize {
     let create = |call: &&String| matches!(call.as_str(), "terminal.run" | "session.create");
     world.calls.iter().filter(create).count()
@@ -716,15 +722,21 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
             let case = format!("{kind:?} {provider:?} under {parent:?}");
             let rig = Rig::open(kind, provider.clone(), channel, parent).await;
             rig.answers();
+            let korean = provider == ProviderKind::Claude;
+            let called = if korean { "스마트홈-cc" } else { "adk-cdx" };
+            name_channel(parent.unwrap_or(channel), called);
             assert_eq!(rig.turn(), Ok(()), "{case}");
             let record = rig.record();
             assert_eq!(record.state, HostedState::Bound, "{case}");
             let at = record.location.unwrap();
-            let name = format!("adk-{channel}");
+            let plain = format!("adk-{channel}");
             assert_eq!(
                 (at.host.as_str(), &at.named_session),
-                (kind.as_str(), &name)
+                (kind.as_str(), &plain)
             );
+            let wanted = parent.map_or(called.into(), |_| format!("{called}-{channel}"));
+            let refused = korean && kind == HostKind::HerdrCore;
+            let name = if refused { plain } else { wanted.clone() };
             assert_eq!(record.expected.unwrap().root.pid, std::process::id());
             {
                 let world = rig.core(kind).world();
@@ -741,7 +753,7 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
                 if kind == HostKind::HerdrCore {
                     let mut labels = json!({"adk_op": record.execution_nonce,
                         "adk_provider": provider.as_str(), "adk_channel": channel.to_string(),
-                        "adk_logical": rig.owner.logical_key});
+                        "adk_logical": rig.owner.logical_key, "adk_name": wanted});
                     if let Some(parent) = parent {
                         labels["adk_parent"] = json!(parent.to_string());
                     }
@@ -838,6 +850,7 @@ async fn a_session_its_launch_never_recorded_is_closed_before_the_next_one_start
         assert!(rig.turn().is_err(), "{case}: nobody can say what it left");
         assert_eq!(rig.record().execution_nonce, left.execution_nonce, "{case}");
         rig.lose_temp_files();
+        name_channel(channel, "renamed-cc");
         rig.core(kind).world().down = false;
         assert_eq!(rig.turn(), Ok(()), "{case}");
         assert_eq!(

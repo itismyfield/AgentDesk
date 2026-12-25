@@ -7,7 +7,7 @@ use crate::services::discord::admin_host_guard::ManagedReset;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::host_decision::{HostDecision, host_decision};
 #[cfg(unix)]
-use crate::services::session_host::terminal_switch::Switch;
+use crate::services::session_host::terminal_switch::{Switch, current};
 
 use super::super::{
     Context, Data, Error, SharedData, check_auth, mailbox_cancel_active_turn,
@@ -405,7 +405,7 @@ pub(in crate::services::discord) enum TerminalEngine {
 #[poise::command(slash_command, rename = "terminal")]
 pub(in crate::services::discord) async fn cmd_terminal(
     ctx: Context<'_>,
-    #[description = "hc / rex"] engine: TerminalEngine,
+    #[description = "hc / rex"] engine: Option<TerminalEngine>,
 ) -> Result<(), Error> {
     let (user, data) = (ctx.author(), ctx.data());
     if !check_auth(user.id, &user.name, &data.shared, &data.token).await {
@@ -414,13 +414,17 @@ pub(in crate::services::discord) async fn cmd_terminal(
     log_command_received!(ctx.channel_id().get(), &user.name, "/terminal");
     ctx.defer().await?;
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
-    let engine = poise::ChoiceParameter::name(&engine);
+    #[cfg(unix)]
+    let engine = engine.as_ref().map(poise::ChoiceParameter::name);
     #[cfg(unix)]
     let by = (&*ctx.id().to_string(), user.name.as_str());
     #[cfg(unix)]
     let switched = switch_terminal(data, ctx.channel_id(), engine, by, say).await;
     #[cfg(not(unix))]
-    let switched = say(format!("이 플랫폼에는 {engine}이(가) 없어요.")).await;
+    let switched = say(format!(
+        "이 플랫폼에서는 터미널 엔진을 고를 수 없어요({engine:?})."
+    ))
+    .await;
     switched
 }
 
@@ -428,7 +432,7 @@ pub(in crate::services::discord) async fn cmd_terminal(
 async fn switch_terminal<Say, SayFut>(
     data: &Data,
     channel_id: serenity::ChannelId,
-    engine: &str,
+    engine: Option<&str>,
     (id, requester): (&str, &str),
     say: Say,
 ) -> Result<(), Error>
@@ -436,6 +440,9 @@ where
     Say: Fn(String) -> SayFut,
     SayFut: std::future::Future<Output = Result<(), Error>>,
 {
+    let Some(engine) = engine else {
+        return say(current(channel_id.get())).await;
+    };
     let shared = &data.shared;
     let conversation = match resolve_restart_action(shared, channel_id).await {
         RestartAction::ActiveSessionResumable { session_id } => Some(session_id),
@@ -556,7 +563,7 @@ pub(in crate::services::discord) async fn restart_channel_for_tests(
 pub(in crate::services::discord) async fn switch_terminal_for_tests(
     data: &Data,
     channel: serenity::ChannelId,
-    engine: &str,
+    engine: Option<&str>,
     id: &str,
 ) -> Result<Vec<String>, Error> {
     let replies = std::sync::Mutex::new(Vec::new());
