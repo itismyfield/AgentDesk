@@ -374,8 +374,13 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
     let session_key = channel_key(shared, provider, channel, preferred)
         .await
         .ok_or("ticketless run session unavailable")?;
-    let pool = shared.pg_pool.as_ref();
-    let role = turn_role(pool, ChannelId::new(channel), None, Some(&session_key)).await;
+    let role = turn_role(
+        Some(pool),
+        ChannelId::new(channel),
+        None,
+        Some(&session_key),
+    )
+    .await;
     let entry = PersistSessionTranscript {
         turn_id: &turn_id,
         session_key: Some(&session_key),
