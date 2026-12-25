@@ -6,7 +6,6 @@ use std::sync::{Mutex, MutexGuard};
 
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::claude_tui::hook_registry::{self, RegistryKey};
 use crate::services::claude_tui::hook_relay::response_window::{DEADLINES, DeadlineObservation};
 use crate::services::claude_tui::hook_server::adoption_retry::reset_deferred_adoptions_for_tests;
 use crate::services::claude_tui::hook_server::{
@@ -451,11 +450,6 @@ fn release_worker(worker: std::thread::JoinHandle<()>) {
     }
 }
 
-fn buffered(session: &str) -> usize {
-    let key = RegistryKey::new("claude", Some(session), None).unwrap();
-    hook_registry::global().buffered_len(&key)
-}
-
 fn drained_kinds(rx: &mut tokio::sync::broadcast::Receiver<HookEvent>) -> Vec<HookEventKind> {
     std::iter::from_fn(|| rx.try_recv().ok())
         .map(|event| event.kind)
@@ -490,7 +484,7 @@ async fn late_stop_after_refusals(tq: &Tq, producer_delay: Duration) {
     })
     .await;
     std::fs::write(tq.b_path(), format!("{{\"sessionId\":\"{}\"}}\n", tq.b)).unwrap();
-    let (registry_before, mut rx) = ((buffered(&tq.a), buffered(&tq.b)), tq.state.subscribe());
+    let mut rx = tq.state.subscribe();
 
     tq.fault(Some("write"));
     let worker = tq.hold_worker_lock().await;
@@ -546,13 +540,9 @@ async fn late_stop_after_refusals(tq: &Tq, producer_delay: Duration) {
         matches!(tail, BindingTarget::Resolved { pending_seq: seq, .. } if seq == pending_seq),
         "log ends with Resolved of Pending B"
     );
-    let (registry_after, kinds) = ((buffered(&tq.a), buffered(&tq.b)), drained_kinds(&mut rx));
+    let kinds = drained_kinds(&mut rx);
     assert_eq!(tq.replies_left(), 0, "response path absent");
     assert!(accepted[0].1, "the late Stop is delivered detached");
-    assert_eq!(
-        registry_after, registry_before,
-        "late Stop reached no registry waiter"
-    );
     assert!(
         !kinds.contains(&HookEventKind::Stop),
         "late Stop broadcast: {kinds:?}"

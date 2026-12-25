@@ -11,7 +11,6 @@ impl Clone for Logged {
         LOGGED_CLONES.with(|count| count.set(count.get() + 1));
         Self {
             event: self.event.clone(),
-            codex_ownership: self.codex_ownership.clone(),
             ..*self
         }
     }

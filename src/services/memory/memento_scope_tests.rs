@@ -1,7 +1,7 @@
 use crate::domain::memory::MemoryBackendKind;
 use crate::domain::memory::ResolvedMemorySettings;
 use crate::runtime_layout;
-use crate::services::discord::settings::resolve_role_binding;
+use crate::services::discord::settings::direct_role_binding;
 use crate::services::memory::*;
 use axum::{Json, Router, extract::State, routing::post};
 use poise::serenity_prelude::ChannelId;
@@ -18,7 +18,7 @@ fn fixture(root: &Path, group: Option<&str>) -> crate::services::discord::settin
     let path = runtime_layout::config_file_path(root);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, serde_yaml::to_string(&config).unwrap()).unwrap();
-    resolve_role_binding(ChannelId::new(4242), None).unwrap()
+    direct_role_binding(ChannelId::new(4242), None).unwrap()
 }
 
 async fn scoped_calls(
@@ -209,5 +209,30 @@ async fn memory_group_anchor_cache_tracks_group_changes() {
             ("context", "family-counsel", "default"),
             ("remember", "cookingheart", "ch-td"),
         ]
+    );
+}
+
+#[tokio::test]
+async fn a_thread_remembers_in_its_parents_scope_unless_another_role_speaks() {
+    let root = tempfile::tempdir().unwrap();
+    let _guard = crate::config::set_agentdesk_root_for_test(root.path());
+    let thread = 1_489_000_000_010_926_039;
+    crate::services::channel_roles::config_projection::remember_thread_parent(
+        ChannelId::new(thread),
+        ChannelId::new(4242),
+    );
+    for (group, scope) in [
+        (Some("cookingheart"), "cookingheart"),
+        (None, "agentdesk-ch-td"),
+    ] {
+        fixture(root.path(), group);
+        assert_eq!(
+            resolve_memento_workspace(UNBOUND_MEMORY_ROLE_ID, thread, None),
+            scope
+        );
+    }
+    assert_eq!(
+        resolve_memento_workspace("other-agent", thread, None),
+        "agentdesk-other-agent"
     );
 }
