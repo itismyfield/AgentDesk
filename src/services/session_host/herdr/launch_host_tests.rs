@@ -15,13 +15,10 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedLocation;
 use crate::services::session_host::herdr::provenance::{ProcessStart, StartIdentity};
 use crate::services::session_host::herdr::wire::LineJsonFraming;
-use crate::services::session_host::herdr_socket_rig_tests::CANONICAL_CONFIG;
+use crate::services::session_host::herdr_socket_rig_tests::{CANONICAL_CONFIG, idle_terminal};
 
 #[test]
 fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
-    use std::fs::{File, FileTimes};
-    use std::os::fd::FromRawFd;
-
     use crate::services::session_host::IdleWorkspaceSweep;
     use crate::services::session_host::herdr_host::HerdrHost;
 
@@ -52,34 +49,10 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
     .into_iter()
     .enumerate()
     {
-        let (mut master, mut slave) = (-1, -1);
-        let mut name = [0; 256];
-        // SAFETY: openpty writes the descriptors and a terminal name into live buffers.
-        let rc = unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                name.as_mut_ptr(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        assert_eq!(rc, 0);
-        // SAFETY: the successful openpty supplied new descriptors and a NUL-terminated name.
-        let (master, slave, tty) = unsafe {
-            (
-                File::from_raw_fd(master),
-                File::from_raw_fd(slave),
-                std::ffi::CStr::from_ptr(name.as_ptr()),
-            )
-        };
-        slave
-            .set_times(
-                FileTimes::new()
-                    .set_accessed(now - Duration::from_secs(input * 60))
-                    .set_modified(now - Duration::from_secs(output * 60)),
-            )
-            .unwrap();
+        let (master, slave, tty) = idle_terminal(
+            now - Duration::from_secs(input * 60),
+            now - Duration::from_secs(output * 60),
+        );
         terminals.push((master, slave));
         let label = match id {
             "current-marker" => current[0].1.clone(),
@@ -110,9 +83,12 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
         } else {
             json!([{"pid": 10}])
         };
-        processes.insert(id, json!({"type": "pane_process_info", "process_info": {
-            "pane_id": id, "shell_pid": 10, "foreground_processes": foreground, "tty": tty.to_str().unwrap()
-        }}));
+        processes.insert(
+            id,
+            json!({"type": "pane_process_info", "process_info": {
+                "pane_id": id, "shell_pid": 10, "foreground_processes": foreground, "tty": tty
+            }}),
+        );
     }
 
     let workspaces = Arc::new(Mutex::new(workspaces));

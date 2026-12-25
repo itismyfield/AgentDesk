@@ -120,12 +120,25 @@ mod tests {
         }
     }
 
+    async fn locked_after_sweep(pool: &PgPool) -> Vec<String> {
+        let node = super::super::herdr_socket_rig_tests::NODE;
+        sweep(pool, node, "/adk/runtime", Duration::ZERO)
+            .await
+            .unwrap();
+        sqlx::query_scalar(
+            "SELECT channel_id FROM sessions WHERE xmax::text <> '0' ORDER BY channel_id COLLATE \"C\"",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
     #[test]
-    fn sweep_locks_only_retired_channels_with_a_listed_workspace() {
+    fn sweep_locks_only_listed_workspaces_until_the_listing_is_unreadable() {
         use serde_json::json;
 
         use super::super::herdr::{model::HerdrEndpoint, policy::permit::grant_for_test};
-        use super::super::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, SESSION};
+        use super::super::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, SESSION, idle_terminal};
         use crate::db::dispatched_sessions::hosted_execution::test_support;
         use crate::services::herdr_launch::{HerdrLaunchEndpoint, HerdrLaunchHost};
 
@@ -133,6 +146,8 @@ mod tests {
         const THREAD: &str = "1234567891234567";
         let gone = ("8468", "AgentDesk-claude-gone".to_owned());
         let kept = (THREAD, format!("AgentDesk-claude-kept-t{THREAD}"));
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        let (_master, _slave, tty) = idle_terminal(hour_ago, hour_ago);
         let rig = HerdrRig::start();
         let workspace = |id: &str, label: &str| json!({"workspace_id": id, "label": label, "pane_count": 1, "tab_count": 1});
         let tab =
@@ -144,7 +159,7 @@ mod tests {
             "tabs": [tab("idle"), tab("personal")], "panes": [pane("idle"), pane("personal")],
         }}));
         rig.answer("pane.process_info", json!({"type": "pane_process_info", "process_info": {
-            "pane_id": "idle", "shell_pid": 10, "foreground_processes": [{"pid": 10}], "tty": "/dev/null",
+            "pane_id": "idle", "shell_pid": 10, "foreground_processes": [{"pid": 10}], "tty": tty,
         }}));
         let launch = HerdrLaunchEndpoint {
             execution_node: NODE.into(),
@@ -181,15 +196,11 @@ mod tests {
                     location.named_session = SESSION.into();
                     test_support::insert_session(&pool, &record).await;
                 }
-                sweep(&pool, NODE, "/adk/runtime", Duration::ZERO)
-                    .await
-                    .unwrap();
-                let locked: Vec<String> =
-                    sqlx::query_scalar("SELECT channel_id FROM sessions WHERE xmax::text <> '0'")
-                        .fetch_all(&pool)
-                        .await
-                        .unwrap();
-                assert_eq!(locked, [THREAD]);
+                let listed = locked_after_sweep(&pool).await;
+                assert_eq!(listed, [THREAD]);
+                rig.answer("session.snapshot", json!({"type": "ok"}));
+                let unreadable = locked_after_sweep(&pool).await;
+                assert_eq!(unreadable, [THREAD, "8468"]);
                 pool.close().await;
                 db.drop().await;
             });
