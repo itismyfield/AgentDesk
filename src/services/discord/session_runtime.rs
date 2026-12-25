@@ -14,8 +14,8 @@ pub use self::channel_routing::is_actual_thread_kind;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::channel_routing::remember_thread_parent_for_tests;
 pub use self::channel_routing::{
-    IntakeChannelObservation, observe_intake_channel, resolve_intake_channel_binding_status,
-    restart_intake_reads,
+    IntakeChannelObservation, intake_parent_id, observe_intake_channel, read_deadline,
+    resolve_intake_channel_binding_status, restart_intake_reads, scope_read_deadline,
 };
 pub use self::channel_routing::{
     RuntimeChannelBindingStatus, checked_thread_parent, fallback_channel_name, interaction_binding,

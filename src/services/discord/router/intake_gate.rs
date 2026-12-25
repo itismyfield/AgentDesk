@@ -116,9 +116,25 @@ pub(in crate::services::discord) async fn handle_event(
     data: &Data,
 ) -> Result<(), Error> {
     let event_started = std::time::Instant::now();
-    if let serenity::FullEvent::Message { new_message } = event {
+    let _order = if let serenity::FullEvent::Message { new_message } = event {
         intake_stage::mark(new_message.id.get(), "gate_enter", None);
-    }
+        let channel = new_message.channel_id;
+        if new_message.guild_id.is_some()
+            && !settings::has_configured_channel_binding(channel, None)
+        {
+            let lock = data.shared.dispatch.cold_intake.lock(channel);
+            match lock.clone().try_lock_owned() {
+                Ok(guard) => session_runtime::known_thread_parent(channel)
+                    .is_none()
+                    .then_some(guard),
+                Err(_) => Some(lock.lock_owned().await),
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     match event {
         serenity::FullEvent::InteractionCreate { interaction } => scope_intake_reads(false, async {
             if let Some(modal)=interaction.as_modal_submit().filter(|m|m.guild_id.is_some()){

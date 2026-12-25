@@ -919,7 +919,7 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
         .unwrap()
         .unwrap();
     assert!(
-        matches!(entries.try_get(&key), TryResult::Present(stamp) if *stamp == (first, false)),
+        matches!(entries.try_get(&key), TryResult::Present(stamp) if *stamp == (first, false, None)),
         "an unfinished mailbox probe must not pin its DashMap shard"
     );
     let right = promote();
@@ -940,7 +940,7 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
 
     let changed = serenity::MessageId::new(parent.get() + 2);
     let changed_key = format!("mid:{changed}");
-    entries.insert(changed_key.clone(), (first, false));
+    entries.insert(changed_key.clone(), (first, false, None));
     let (ready_probe, waiting) = oneshot::channel();
     let (release_probe, wait_for_change) = oneshot::channel();
     let changed_shared = shared.clone();
@@ -963,8 +963,8 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
         .await
         .unwrap()
         .unwrap();
-    let new_stamp = (Instant::now(), false);
-    assert_ne!(new_stamp, (first, false));
+    let new_stamp = (Instant::now(), false, None);
+    assert_ne!(new_stamp, (first, false, None));
     entries.insert(changed_key.clone(), new_stamp);
     release_probe.send(()).unwrap();
     assert_eq!(
@@ -1035,7 +1035,7 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
         Instant::now(),
     );
     for original in [active, merged, injected] {
-        entries.insert(format!("mid:{original}"), (first, false));
+        entries.insert(format!("mid:{original}"), (first, false, None));
         assert_eq!(
             admit_message_id(
                 entries,

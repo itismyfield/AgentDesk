@@ -15,13 +15,20 @@ tokio::task_local! {
 }
 
 pub fn scope_intake_reads<F: Future>(enabled: bool, handler: F) -> impl Future<Output = F::Output> {
+    scope_read_deadline(enabled.then(|| Instant::now() + REQUEST_LIMIT), handler)
+}
+
+pub fn scope_read_deadline<F: Future>(
+    deadline: Option<Instant>,
+    handler: F,
+) -> impl Future<Output = F::Output> {
     INTAKE_DEADLINE.scope(
-        enabled.then(|| Instant::now() + REQUEST_LIMIT).into(),
-        INTAKE_READS.scope(enabled.then(ChannelReads::default), handler),
+        deadline.into(),
+        INTAKE_READS.scope(deadline.map(|_| ChannelReads::default()), handler),
     )
 }
 
-fn read_deadline() -> Option<Instant> {
+pub fn read_deadline() -> Option<Instant> {
     INTAKE_DEADLINE
         .try_with(std::cell::Cell::get)
         .ok()
@@ -583,19 +590,14 @@ pub async fn resolve_thread_parent(
     http: &Arc<serenity::Http>,
     channel_id: serenity::model::id::ChannelId,
 ) -> Option<(serenity::model::id::ChannelId, Option<String>)> {
-    let read = timed_channel_read(http, channel_id, "policy_http_thread_target")
-        .await
-        .ok()?;
-    thread_parent_from_read(http, channel_id, read).await
+    resolve_parent(http, channel_id, false).await
 }
 
 pub async fn resolve_thread_parent_and_record(
     http: &Arc<serenity::Http>,
     channel_id: serenity::ChannelId,
 ) -> Option<(serenity::ChannelId, Option<String>)> {
-    let read = timed_channel_read(http, channel_id, "policy_http_thread_guard_target").await;
-    record_thread_parent_read(channel_id, read.as_ref().map_err(ToString::to_string));
-    thread_parent_from_read(http, channel_id, read.ok()?).await
+    resolve_parent(http, channel_id, true).await
 }
 
 fn record_thread_parent_read(
@@ -613,19 +615,49 @@ fn record_thread_parent_read(
     }
 }
 
-async fn thread_parent_from_read(
+pub async fn intake_parent_id(
     http: &Arc<serenity::Http>,
-    channel_id: serenity::ChannelId,
-    read: serenity::Channel,
-) -> Option<(serenity::ChannelId, Option<String>)> {
-    let serenity::Channel::Guild(gc) = read else {
-        return None;
+    channel_id: ChannelId,
+    record: bool,
+) -> Result<Option<ChannelId>, serenity::Error> {
+    let stage = if record {
+        "policy_http_thread_guard_target"
+    } else {
+        "policy_http_thread_target"
+    };
+    let read = timed_channel_read(http, channel_id, stage).await;
+    if record {
+        record_thread_parent_read(channel_id, read.as_ref().map_err(ToString::to_string));
+    }
+    if read.is_err()
+        && read_deadline().is_some_and(|end| end <= Instant::now())
+        && let Some(parent) = known_thread_parent(channel_id).map(ChannelId::new)
+        && settings::has_configured_channel_binding(parent, None)
+    {
+        return Ok(Some(parent));
+    }
+    let serenity::Channel::Guild(gc) = read? else {
+        return Ok(None);
     };
     if gc.id != channel_id || !is_actual_thread_kind(gc.kind) {
-        return None;
+        return Ok(None);
     }
-    let parent_id = gc.parent_id.filter(|parent| *parent != channel_id)?;
-    remember_thread_parent(channel_id, parent_id);
+    let parent =
+        gc.parent_id
+            .filter(|parent| *parent != channel_id)
+            .ok_or(serenity::Error::Other(
+                "Discord thread has no parent channel",
+            ))?;
+    remember_thread_parent(channel_id, parent);
+    Ok(Some(parent))
+}
+
+async fn resolve_parent(
+    http: &Arc<serenity::Http>,
+    channel_id: ChannelId,
+    record: bool,
+) -> Option<(ChannelId, Option<String>)> {
+    let parent_id = intake_parent_id(http, channel_id, record).await.ok()??;
     let parent_name = match timed_channel_read(http, parent_id, "policy_http_thread_parent").await {
         Ok(serenity::Channel::Guild(parent)) => Some(parent.name),
         _ => None,
