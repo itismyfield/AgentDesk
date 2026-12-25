@@ -366,12 +366,23 @@ async fn assert_retired_child_holds(id: u64, named: bool) {
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn a_live_pane_whose_row_is_gone_holds_until_only_its_shell_is_left_pg() {
+#[test]
+fn a_live_pane_whose_row_is_gone_holds_until_only_its_shell_is_left_pg() {
+    let id = 71_340_450;
+    presence_runtime(id).block_on(rowless_pane_holds_until_its_shell_is_left(id, "1"));
+}
+
+#[test]
+fn a_live_pane_in_a_tab_named_with_a_hash_holds_until_only_its_shell_is_left_pg() {
+    let id = 71_340_451;
+    presence_runtime(id).block_on(rowless_pane_holds_until_its_shell_is_left(id, "fix #8959"));
+}
+
+async fn rowless_pane_holds_until_its_shell_is_left(id: u64, tab: &str) {
+    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
     use crate::services::session_host::herdr::pane_probe::test_support::{FakeOs, env_naming};
     use crate::services::session_host::herdr_socket_rig_tests::SHELL;
     let make = crate::services::discord::make_shared_data_for_tests_with_storage;
-    let id = 71_340_450;
     let rig = Rig::new_on(make, id, true, false).await;
     rig.shared.core.lock().await.sessions.remove(&rig.channel);
     unname(&rig, id);
@@ -384,7 +395,7 @@ async fn a_live_pane_whose_row_is_gone_holds_until_only_its_shell_is_left_pg() {
     let snapshot = serde_json::json!({"version": "0.9.3", "protocol": 22, "layouts": [], "agents": [],
         "workspaces": [{"workspace_id": "w1", "label": format!("before-rename#{NONCE}"),
             "pane_count": 1, "tab_count": 1}],
-        "tabs": [{"workspace_id": "w1", "tab_id": "w1:1", "label": "1", "pane_count": 1}],
+        "tabs": [{"workspace_id": "w1", "tab_id": "w1:1", "label": tab, "pane_count": 1}],
         "panes": [{"pane_id": PANE, "terminal_id": "t1", "workspace_id": "w1", "tab_id": "w1:1",
             "focused": false, "agent_status": "idle", "revision": 7}]});
     herdr.answer(
@@ -405,7 +416,17 @@ async fn a_live_pane_whose_row_is_gone_holds_until_only_its_shell_is_left_pg() {
         host
     });
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-    assert_eq!(tick(&rig).await.reason, "session_identity_unresolved");
+    let supervisor = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, id);
+    let now = tokio::time::Instant::now();
+    supervisor.tick_at(now).await;
+    assert_eq!(supervisor.state()["reason"], "session_identity_unresolved");
+    let next = now + LiveSupervisor::SUPERVISOR_TICK;
+    supervisor.tick_at(next).await;
+    assert_eq!(supervisor.state()["reason"], "session_identity_unresolved");
     herdr.foreground(&[SHELL]);
+    let shell_only = next + LiveSupervisor::SUPERVISOR_TICK;
+    supervisor.tick_at(shell_only).await;
+    assert_eq!(supervisor.state()["reason"], "no_session");
+    drop(supervisor);
     assert_eq!(settle_and_take(&rig, "shell").await, ("no_session", true));
 }
