@@ -346,6 +346,11 @@ create 응답을 잃었거나 위치 기록 전에 실패해 pane이 있을 수�
 T3에서 관리형 tmux host와 복귀 경로를 퇴역했다. Herdr에서 처리 중인 입력은 실행 신원과
 종료·정산 여부를 확인한다. 다른 호스트를 만드는 복귀 동작으로 우회하지 않는다.
 
+#### 평소에는 rex로 복귀한다. hc 채널을 Herdr로 되돌리는 절차는 비상시에만 사용한다.
+1. 해당 채널의 답변이 끝나면 `kv_meta`에서 `channel_pref:terminal:<channel_id>`와 `channel_pref:terminal_move:<channel_id>` 두 행을 삭제한다.
+2. 해당 채널을 맡은 노드에서 `agentdesk restart-dcserver`로 서버를 재시작한다.
+3. 해당 채널에서 `/restart`를 실행한다. hc로 열린 스레드마다 한 번씩 실행한다.
+4. 2단계와 3단계 사이에 온 글은 실행되지 않으므로 3단계가 끝난 뒤 다시 보낸다.
 ## 4. Herdr 서버 업데이트·복구
 
 ### 4.1 호환 클라이언트 업데이트 — 서버 유지
