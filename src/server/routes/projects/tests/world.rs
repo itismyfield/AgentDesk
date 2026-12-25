@@ -304,7 +304,8 @@ pub(super) async fn actual_lane_finished(
                 return Ok(run);
             }
             sqlx::query(
-                "UPDATE stage_runs SET check_after = NOW() WHERE id = $1 AND check_after > NOW()",
+                "UPDATE stage_runs SET check_after = NOW()
+                 WHERE id = $1 AND check_after > NOW() AND state <> 'settled'",
             )
             .bind(id)
             .execute(&world.site.pool)
