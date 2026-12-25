@@ -219,14 +219,13 @@ mod cancel_force_tests {
 mod cancel_queue_preserve_pg_tests {
 
     use std::sync::Arc;
-    use std::time::Instant;
 
     use axum::{
         Router,
         body::{Body, to_bytes},
         http::{Method, Request, StatusCode, header},
     };
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+    use poise::serenity_prelude::{ChannelId, MessageId};
     use serde_json::Value;
     use tower::ServiceExt;
 
@@ -235,7 +234,7 @@ mod cancel_queue_preserve_pg_tests {
     use crate::server::routes::api_transport_tests::pg_route_state;
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{
-        ChannelMailboxRegistry, Intervention, InterventionMode, QueuePersistenceContext,
+        ChannelMailboxRegistry, Intervention, QueuePersistenceContext,
     };
 
     const AUTH_TOKEN: &str = "cancel-queue-preserve-test-token";
@@ -550,20 +549,14 @@ mod cancel_queue_preserve_pg_tests {
 
     fn queued_user_message(message_id: u64) -> Intervention {
         Intervention {
-            author_id: UserId::new(4_242),
-            author_is_bot: false,
-            message_id: MessageId::new(message_id),
             queued_generation: crate::services::discord::runtime_store::process_generation(),
-            source_message_ids: vec![MessageId::new(message_id)],
             source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: QUEUED_TEXT.to_string(),
-            mode: InterventionMode::Soft,
-            created_at: Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
             merge_consecutive: false,
-            pending_uploads: Vec::new(),
+            ..crate::services::turn_orchestrator::queued_head::root_test_support::human(
+                message_id,
+                4_242,
+                QUEUED_TEXT,
+            )
         }
     }
 

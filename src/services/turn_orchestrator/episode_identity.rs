@@ -401,9 +401,7 @@ mod tests {
 
     use super::*;
     use crate::services::provider::{CancelToken, ProviderKind};
-    use crate::services::turn_orchestrator::{
-        ChannelMailboxRegistry, Intervention, InterventionMode,
-    };
+    use crate::services::turn_orchestrator::{ChannelMailboxRegistry, Intervention};
 
     use std::sync::atomic::Ordering::Relaxed;
 
@@ -506,20 +504,14 @@ mod tests {
 
     fn pending_intervention(message_id: u64) -> Intervention {
         Intervention {
-            author_id: UserId::new(99),
-            author_is_bot: false,
-            message_id: MessageId::new(message_id),
             queued_generation: crate::services::discord::runtime_store::process_generation(),
-            source_message_ids: vec![MessageId::new(message_id)],
             source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: "queued successor work".to_string(),
-            mode: InterventionMode::Soft,
-            created_at: Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
             merge_consecutive: false,
-            pending_uploads: Vec::new(),
+            ..crate::services::turn_orchestrator::queued_head::root_test_support::human(
+                message_id,
+                99,
+                "queued successor work",
+            )
         }
     }
 

@@ -5,7 +5,6 @@ mod decision_drain_tests;
 mod idle_queue_backlog_tests {
 
     use std::sync::Arc;
-    use std::time::Instant;
 
     use serenity::model::id::{ChannelId, MessageId, UserId};
 
@@ -27,24 +26,16 @@ mod idle_queue_backlog_tests {
         make_shared_data_for_tests, queue_persistence_context,
     };
     use crate::services::provider::{CancelToken, ProviderKind};
-    use crate::services::turn_orchestrator::{ActiveTurnKind, Intervention, InterventionMode};
+    use crate::services::turn_orchestrator::{ActiveTurnKind, Intervention};
 
     fn user_intervention(id: u64, text: &str) -> Intervention {
         Intervention {
-            author_id: UserId::new(id),
-            author_is_bot: false,
-            message_id: MessageId::new(id),
             queued_generation: crate::services::discord::runtime_store::process_generation(),
-            source_message_ids: vec![MessageId::new(id)],
             source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: text.to_string(),
-            mode: InterventionMode::Soft,
-            created_at: Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
             merge_consecutive: false,
-            pending_uploads: Vec::new(),
+            ..crate::services::turn_orchestrator::queued_head::root_test_support::human(
+                id, id, text,
+            )
         }
     }
 

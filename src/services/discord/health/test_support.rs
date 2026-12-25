@@ -1,7 +1,7 @@
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{Intervention, InterventionMode};
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+use crate::services::turn_orchestrator::Intervention;
+use poise::serenity_prelude::{ChannelId, MessageId};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -174,20 +174,14 @@ pub(in crate::services::discord) fn queued_at_generation(
     generation: u64,
 ) -> Intervention {
     Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id: MessageId::new(message_id),
         queued_generation: generation,
-        source_message_ids: vec![MessageId::new(message_id)],
         source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: format!("queued behind orphan token {message_id}"),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
         merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..crate::services::turn_orchestrator::queued_head::root_test_support::human(
+            message_id,
+            7,
+            &format!("queued behind orphan token {message_id}"),
+        )
     }
 }
 

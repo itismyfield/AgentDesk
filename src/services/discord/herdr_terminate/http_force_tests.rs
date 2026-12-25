@@ -22,7 +22,7 @@ use crate::services::discord::herdr_terminate::{
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
 use crate::services::discord::{ChannelId, SharedData, runtime_store};
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{Intervention, InterventionMode};
+use crate::services::turn_orchestrator::Intervention;
 
 const CHANNEL: u64 = 123_456_789_006_772_101;
 const OTHER: u64 = 6_772_109;
@@ -428,20 +428,10 @@ fn disconnected() -> (String, Option<String>) {
 fn intervention(id: u64, text: &str) -> Intervention {
     use serenity::model::id::{MessageId, UserId};
     Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
         queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![MessageId::new(id)],
         source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: text.into(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
         merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..crate::services::turn_orchestrator::queued_head::root_test_support::human(id, 7, text)
     }
 }
 

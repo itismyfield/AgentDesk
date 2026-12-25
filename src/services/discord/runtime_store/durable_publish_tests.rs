@@ -1,9 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+use poise::serenity_prelude::{ChannelId, MessageId};
 
 use crate::services::discord::runtime_store::durable_publish::flush_probe::{
     Gate, Plan, Step, Watch,
@@ -14,7 +14,7 @@ use crate::services::discord::runtime_store::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
-    ChannelMailboxRegistry, Intervention, InterventionMode, QueuePersistenceContext,
+    ChannelMailboxRegistry, Intervention, QueuePersistenceContext,
 };
 
 const TOKEN: &str = "durable-token";
@@ -79,20 +79,14 @@ fn persistence() -> QueuePersistenceContext {
 
 fn intervention(id: u64) -> Intervention {
     Intervention {
-        author_id: UserId::new(1),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
         queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![MessageId::new(id)],
         source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: format!("msg-{id}"),
-        mode: InterventionMode::Soft,
-        created_at: Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
         merge_consecutive: false,
-        pending_uploads: Vec::new(),
+        ..crate::services::turn_orchestrator::queued_head::root_test_support::human(
+            id,
+            1,
+            &format!("msg-{id}"),
+        )
     }
 }
 

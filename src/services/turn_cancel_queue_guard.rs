@@ -303,30 +303,20 @@ fn report(target: &TurnLifecycleTarget, outcome: &CancelQueueLoss, reason: &'sta
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
     use super::*;
     use crate::services::provider::ProviderKind;
-    use crate::services::turn_orchestrator::{InterventionMode, QueuePersistenceContext};
+    use crate::services::turn_orchestrator::QueuePersistenceContext;
 
     fn queued(message_id: u64, text: &str) -> Intervention {
         Intervention {
-            author_id: UserId::new(1),
-            author_is_bot: false,
-            message_id: MessageId::new(message_id),
             queued_generation: crate::services::discord::runtime_store::process_generation(),
-            source_message_ids: vec![MessageId::new(message_id)],
             source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: text.to_string(),
-            mode: InterventionMode::Soft,
-            created_at: Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
             merge_consecutive: false,
-            pending_uploads: Vec::new(),
+            ..crate::services::turn_orchestrator::queued_head::root_test_support::human(
+                message_id, 1, text,
+            )
         }
     }
 
