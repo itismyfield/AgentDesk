@@ -1,6 +1,3 @@
-//! One supervisor per provider runtime over its confirmed turn-mode channels: typing while a direct
-//! turn reads busy, notices when unknown affects a token or waiting input, and idle queue wakeups.
-
 use std::collections::{BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -24,10 +21,8 @@ pub const NOTICE_EVERY: Duration = Duration::from_secs(30 * 60);
 const HELD_CHECK_AFTER: Duration = Duration::from_secs(30);
 const HELD_NOTICE_AFTER: Duration = Duration::from_secs(120);
 
-/// Channels each provider runtime confirmed into turn mode.
 pub static REGISTERED: LazyLock<Mutex<HashMap<String, BTreeSet<u64>>>> =
     LazyLock::new(Default::default);
-/// What each supervised channel last published, for the turn endpoint.
 pub(in crate::services::discord) static PRESENCE: LazyLock<
     Mutex<HashMap<u64, Arc<Mutex<Presence>>>>,
 > = LazyLock::new(Default::default);
@@ -84,7 +79,6 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Adds channels a confirmation point returned; only their names are kept.
 pub fn register(provider: &ProviderKind, channels: &[u64]) {
     if channels.is_empty() {
         return;
@@ -101,19 +95,16 @@ pub fn registered(provider: &ProviderKind) -> Vec<u64> {
         .unwrap_or_default()
 }
 
-/// Watched and health-reported only on turn mode and while config leaves its binding running.
 fn supervised(channel: u64) -> bool {
     let stopped = crate::config::retired_providers::channel_binding_stopped;
     crate::services::tui_o::turn_mode::transcript_turns(channel)
         && !crate::config_live_reload::current().is_some_and(|config| stopped(&config, channel))
 }
 
-/// A pending hourglass is safe only while this provider supervises the confirmed channel.
 pub fn observes(provider: &ProviderKind, channel: u64) -> bool {
     lock(&STARTED).contains_key(provider.as_str()) && registered(provider).contains(&channel)
 }
 
-/// Spawns the provider's supervisor; call once its bot token is set so no send precedes HTTP.
 pub fn spawn(shared: Arc<SharedData>, provider: ProviderKind) {
     super::activity::initialize_tail();
     LazyLock::force(&PROCESS_STARTED);
@@ -125,7 +116,6 @@ pub fn spawn(shared: Arc<SharedData>, provider: ProviderKind) {
     });
 }
 
-/// The binding root a test installed; a plain build always reads the real one.
 #[cfg(unix)]
 pub fn binding_read_root() -> Option<std::path::PathBuf> {
     #[cfg(any(test, feature = "test-support"))]
@@ -134,7 +124,6 @@ pub fn binding_read_root() -> Option<std::path::PathBuf> {
     None
 }
 
-/// An attachment's Busy read joins the existing stamped presence publication and effects.
 #[cfg(unix)]
 pub async fn observe_source_busy(
     shared: &Arc<SharedData>,
@@ -209,7 +198,6 @@ pub struct Presence {
     session: Option<String>,
     source: Option<String>,
     activity_since: DateTime<Utc>,
-    /// Moves on every activity transition; a send from an older generation counts nothing.
     generation: u64,
     pub next_typing_at: Option<Instant>,
     sending: Option<AbortHandle>,
@@ -221,7 +209,6 @@ pub struct Presence {
     notice: Option<Arc<notices::Owner>>,
     kickoffs_total: u64,
     woken_head: Option<(u64, Instant)>,
-    /// The owned front this busy spell already handed to its owner for a mid-turn inject.
     busy_woken: Option<u64>,
     queue_held: Option<(&'static str, DateTime<Utc>, Instant)>,
     held_noticed: bool,
@@ -287,19 +274,16 @@ impl Presence {
     }
 }
 
-/// What a published observation asks the supervisor to do after releasing its locks.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     Typing(u64),
     Kickoff,
-    /// The idle transition or busy spell of a channel whose input owner holds the queue wakes it.
     WakeOwner,
     CheckHeld(u64),
     Notice(String),
     UnknownDrive,
 }
 
-/// Everything the supervisor reads or sends outside its own state; tests script it.
 #[async_trait]
 pub trait Effects: Send + Sync + 'static {
     fn channels(&self) -> Vec<u64>;
@@ -310,7 +294,6 @@ pub trait Effects: Send + Sync + 'static {
     fn supervises(&self, channel: u64) -> bool {
         self.channels().contains(&channel)
     }
-    /// Whether an effect point is reading the channel; a read now would supersede it.
     fn effect_read_pending(&self, _channel: u64) -> bool {
         false
     }
@@ -319,8 +302,6 @@ pub trait Effects: Send + Sync + 'static {
         None
     }
     async fn read(&self, channel: u64, quiet: Supervised<'_>) -> Reading;
-    /// Whether a mailbox token holds the channel, its oldest waiting input, and whether an input
-    /// owner holds that queue.
     async fn mailbox(&self, channel: u64) -> (bool, Option<u64>, bool);
     async fn typing(&self, channel: u64) -> Result<(), String>;
     fn idle(&self, channel: u64, aborted: bool);
@@ -359,7 +340,6 @@ impl<E: Effects> Supervisor<E> {
                 let presence = self.presence(channel);
                 let mut worker = Self::new(self.effects.clone());
                 worker.channels.insert(channel, presence);
-                // Preserve the channel key when the worker unwinds.
                 workers.spawn(async move {
                     (
                         channel,
@@ -388,7 +368,6 @@ impl<E: Effects> Supervisor<E> {
     }
 
     async fn run_channel(self) {
-        // Each channel observes independently; slow reads cannot hold another channel's Idle.
         tokio::select! {
             biased;
             () = self.observe() => {},
@@ -396,7 +375,6 @@ impl<E: Effects> Supervisor<E> {
         }
     }
 
-    /// A worker ends once its channel leaves the supervised set, taking typing and heartbeats along.
     fn still_supervised(&self) -> bool {
         self.channels
             .keys()
@@ -488,7 +466,6 @@ impl<E: Effects> Supervisor<E> {
             let quiet = None;
             let reading = self.effects.read(channel, quiet).await;
             let waiting = self.effects.mailbox(channel).await;
-            // A judgment a later read or rebuild already moved past is never published.
             let published = reading
                 .publish_if_current(|| {
                     let mut presence = lock(presence);
@@ -533,7 +510,6 @@ impl<E: Effects> Supervisor<E> {
         }
     }
 
-    /// The published Busy generation owns the refresh, including turns with a mailbox token.
     fn send_due(&self, now: Instant) {
         for (&channel, presence) in &self.channels {
             let generation = {
@@ -615,7 +591,6 @@ impl<E: Effects> Supervisor<E> {
                         .await;
                 });
             }
-            // Posted off the tick like typing, so a slow notice holds no other channel.
             Action::Notice(text) => {
                 tracing::warn!(channel, "[turn_presence] unknown_notice channel={channel}");
                 let effects = self.effects.clone();
@@ -629,7 +604,6 @@ impl<E: Effects> Supervisor<E> {
         }
     }
 
-    /// Logs once per change when the busy inject would pick another pane or transcript.
     async fn watch_target(&self, channel: u64, presence: &Arc<Mutex<Presence>>, reading: &Reading) {
         let (Some(session), Some(source)) = (reading.session(), reading.source()) else {
             return;
@@ -654,12 +628,10 @@ impl<E: Effects> Supervisor<E> {
     }
 }
 
-/// The lowercase activity name the endpoint and log markers share.
 fn name(activity: Activity) -> String {
     format!("{activity:?}").to_lowercase()
 }
 
-/// Applies one published observation and returns what to do outside the locks.
 pub fn apply(
     presence: &mut Presence,
     channel: u64,
@@ -713,7 +685,6 @@ pub fn apply(
         let at = (now, moved || first);
         wake(presence, at, (token, head, owned), &mut actions);
     }
-    // A busy pane takes its owned front mid-turn, even behind a token an older turn still holds.
     if observed.activity == Activity::Busy
         && let Some(head) = head.filter(|_| owned)
         && presence.busy_woken.replace(head) != Some(head)
@@ -764,7 +735,6 @@ fn wake(
     }
 }
 
-/// Counts a send only for the generation that started it while the channel still reads busy.
 pub fn typed(
     presence: &mut Presence,
     channel: u64,
@@ -822,8 +792,6 @@ fn held_notice(reason: &str) -> String {
     crate::services::discord::session_notice::subtext("⚠️", &text)
 }
 
-/// The mailbox token and the oldest waiting input, read without minting a mailbox: an owner's
-/// unattempted front, else queue head, reservation, then the on-disk marker a failed requeue left.
 async fn waiting_input(
     shared: &SharedData,
     provider: &ProviderKind,

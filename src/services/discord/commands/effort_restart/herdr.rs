@@ -1,5 +1,3 @@
-//! `/effort` on a Herdr Codex pane: the exact execution ends and the level is saved under its held
-//! exclusion; the next launch from that retired row resumes the thread, owing a cut turn one continuation.
 use std::sync::Arc;
 
 use futures::FutureExt;
@@ -25,7 +23,6 @@ use crate::services::provider::ProviderKind;
 
 type Target = super::super::restart::herdr::Target;
 
-/// Validates, ends and saves `level` for a Herdr Codex channel, and says what that did.
 pub(in crate::services::discord) async fn notice(
     shared: &Arc<SharedData>,
     token: &str,
@@ -53,7 +50,6 @@ pub(in crate::services::discord) async fn notice(
         return format!("effort는 이미 `{level}`로 저장돼 있습니다. 바꾼 설정이 없습니다.");
     }
     let Some(target) = target else {
-        // Nothing runs to take the old options: the next launch reads the saved level.
         let save = super::super::config::update_channel_effort;
         return match save(shared, token, channel, provider, level).await {
             Ok(_) => format!(
@@ -91,7 +87,6 @@ pub(in crate::services::discord) async fn notice(
     }
 }
 
-/// The channel's execution to end: `None` when none runs, refused while one is still starting.
 async fn live(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -108,12 +103,10 @@ async fn live(
     match target.record.state {
         HostedState::Retired => Ok(None),
         HostedState::Bound => Ok(Some(target)),
-        // Its thread is not bound yet, so nothing names the session a restart would resume.
         _ => Err("세션이 아직 시작 중입니다. 시작이 끝난 뒤 다시 골라 주세요".into()),
     }
 }
 
-/// The save that runs only once the exact execution is retired, under its held exclusion.
 struct Save {
     shared: Arc<SharedData>,
     token: String,
@@ -125,8 +118,6 @@ struct Save {
 struct Saved(Result<(), String>);
 impl Released for Saved {}
 
-/// Runs once the exact execution is retired: the provider session stays for the next launch to
-/// resume, and the level is saved before any launch can read it.
 async fn postlude(held: &RetiredExclusion, pool: sqlx::PgPool, save: Save) -> Saved {
     if let Err(error) = held.disconnect_session_keeping_provider(&pool).await {
         tracing::warn!(%error, "effort restart disconnect failed");
@@ -140,20 +131,16 @@ async fn postlude(held: &RetiredExclusion, pool: sqlx::PgPool, save: Save) -> Sa
     } = save;
     let update = super::super::config::update_channel_effort;
     let saved = update(&shared, &token, channel, &provider, level).await;
-    // The next launch reads every saved option; the resets they owed are spent with this end.
     super::super::control::consume_reflected(&shared, &provider, channel).await;
     Saved(saved.map(drop).map_err(|error| error.to_string()))
 }
 
-/// Ends `target` and saves the level in its retire postlude. The second value is that save's
-/// result, absent when nothing was ended.
 async fn restart(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     (target, save): (Target, Save),
 ) -> (Restart, Option<Result<(), String>>) {
-    // Owner delivery waits for this restart; its release wakes the owner.
     let Ok(gate) = Gate::begin(shared, channel) else {
         return (
             Restart::Kept("다른 재시작 요청을 처리하고 있습니다".into()),
@@ -186,7 +173,6 @@ async fn restart(
     {
         return kept("앞선 재기동의 자동 이어하기가 아직 시작되지 않았습니다".into());
     }
-    // The owner is adopted first: an idle restart's intent is stored there too.
     if !intent::owner_takes(shared, provider, channel).await {
         return kept("이 채널의 입력 경로는 즉시 재기동을 지원하지 않습니다".into());
     }
@@ -225,7 +211,6 @@ async fn restart(
     )
     .await;
     let Some(Saved(saved)) = saved else {
-        // The execution keeps running: its turn owes nothing and the level stays unsaved.
         cancel_pending(shared, channel, &operation).await;
         return kept(format!(
             "기존 실행을 종료하지 못했습니다({})",
@@ -255,8 +240,6 @@ async fn restart(
     (restart, Some(saved))
 }
 
-/// Whether the Herdr execution `nonce` a restart named is retired: `Some(false)` while it, or a
-/// row the restart cannot tell from it, still runs; `None` when the row is unreadable.
 pub(super) async fn ended(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

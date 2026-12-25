@@ -218,7 +218,6 @@ async fn binary_wire_nonce_dedupes_retries_across_process_memory_loss() {
             "message_outbox:42:deliver",
         ),
     ] {
-        // A new in-memory deduper models a process restart or a lost HTTP receipt.
         let (status, body) = send_image(
             &client,
             &OutboundDeduper::new(),

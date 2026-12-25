@@ -1,5 +1,3 @@
-//! A root recovery still held refuses the owner's front before any claim: the front waits on the
-//! grant it held, for its due or for the restart reader retiring that recovery.
 use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
@@ -10,8 +8,6 @@ use crate::services::discord::queue_io::input_owner::drive::Front;
 use crate::services::discord::queue_io::input_owner::refusal::{Attempt, Cause, Failure, NoKey};
 use crate::services::turn_orchestrator::RetryWaitCause;
 
-/// Checks the channel's root recovery before `front` is claimed; a held one spends `front`'s
-/// grant into its wait and refuses.
 pub(super) async fn before_claim(
     shared: &Arc<SharedData>,
     channel: ChannelId,

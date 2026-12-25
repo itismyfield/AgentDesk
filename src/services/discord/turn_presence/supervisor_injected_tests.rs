@@ -312,7 +312,6 @@ async fn idle_retries_each_failed_reaction_once_then_discards_the_list() {
         let owners = Arc::strong_count(&shared);
         let cleanup = async || {
             supervisor.tick(Instant::now()).await;
-            // The cleanup task owns a reference to shared data until it finishes.
             tokio::time::timeout(Duration::from_secs(2), async {
                 while Arc::strong_count(&shared) != owners {
                     tokio::task::yield_now().await;

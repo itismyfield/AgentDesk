@@ -34,7 +34,6 @@ impl CheckpointLock {
                 handle.as_file().try_lock().map_err(io::Error::from)?;
             }
 
-            // A waiter may have opened a lock inode that retention unlinked.
             match open_existing(path).and_then(Handle::from_file) {
                 Ok(current) if current == handle => return Ok(Self { handle, created }),
                 Ok(_) => {}

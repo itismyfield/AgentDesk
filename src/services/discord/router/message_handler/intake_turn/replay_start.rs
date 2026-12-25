@@ -44,8 +44,6 @@ pub(super) fn check<'a>(
     })
 }
 
-/// Settles a start that did not happen: a consumed request releases its claim, a deferred one
-/// goes back to the front of its queue; `Err` when that custody was refused.
 async fn stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

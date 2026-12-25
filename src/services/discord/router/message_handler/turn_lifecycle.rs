@@ -11,11 +11,6 @@ pub(in crate::services::discord) async fn mailbox_try_start_turn_with_terminal_m
         Option<crate::services::turn_orchestrator::OwnerFront>,
     ),
 ) -> bool {
-    // #5937 — every bail-out below returns through this one closure, so none of
-    // them can drift back to the unordered claim that lets text intake overtake
-    // queued inbound work. Structural, not measured: of the five returns only
-    // the no-pool one is execution-covered (by the test below); the other four
-    // need a live Postgres, which the lib test target does not have.
     let claim = async move || {
         crate::services::discord::queue_io::mailbox_try_start_turn_behind_queue(
             shared,
@@ -238,9 +233,6 @@ mod tests {
         }
     }
 
-    /// #5937 — the production text-intake entry point, not just the mailbox
-    /// gate underneath it, must admit behind queued inbound work. Routing this
-    /// function back to the unordered claim turns this test red.
     #[tokio::test(flavor = "current_thread")]
     async fn text_intake_turn_start_waits_behind_queued_inbound() {
         let _root = scoped_runtime_root();

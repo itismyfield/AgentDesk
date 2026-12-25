@@ -50,7 +50,6 @@ impl SettledFrontier {
         self.record(message_id, FrontierEvidence::of_commit(commit));
     }
 
-    /// Only `Dispatched` evidence may join the contiguous settled run.
     fn record(&mut self, message_id: u64, evidence: FrontierEvidence) {
         match evidence {
             FrontierEvidence::Dispatched => self.settle(message_id),
@@ -84,22 +83,17 @@ impl SettledFrontier {
     }
 }
 
-/// An open barrier: phase 1 hands its own to phase 2; both reach the retry arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct RetainedBarrier {
     pub(super) barrier: u64,
     pub(super) retry_after: u64,
-    /// A retry budget ran out this sweep, so no fresh retry may be armed.
     pub(super) exhausted: bool,
 }
 
-/// A retry cursor may sit just before the barrier so the next scan rereads it.
 pub(super) fn clamp_retry_cursor(candidate: u64, barrier: Option<u64>) -> u64 {
     barrier.map_or(candidate, |b| candidate.min(b.saturating_sub(1)))
 }
 
-/// A durable checkpoint must be an observed settled id, so a candidate at or
-/// past the barrier is dropped rather than lowered to `barrier - 1`.
 pub(super) fn safe_durable_candidate(candidate: Option<u64>, barrier: Option<u64>) -> Option<u64> {
     candidate.filter(|&n| barrier.is_none_or(|b| n < b))
 }

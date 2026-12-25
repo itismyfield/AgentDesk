@@ -1,5 +1,3 @@
-//! The clear reply counts each discarded waiting source once, and says so when it cannot count.
-
 use crate::services::discord::health::test_support::queued_for_process;
 use std::sync::Arc;
 
@@ -35,8 +33,6 @@ fn count_line(report: &ClearReport) -> String {
     report.reply().lines().nth(1).unwrap_or_default().to_owned()
 }
 
-/// A merged entry of three sources, a dispatch marker left from before a restart and the running
-/// turn: the merged sources and the marker's own source count once each, the running turn never.
 #[tokio::test]
 async fn clear_reply_counts_each_waiting_source_once() {
     let _root = crate::config::TestRuntimeRootGuard::new();

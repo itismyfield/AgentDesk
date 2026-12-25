@@ -227,8 +227,6 @@ async fn busy_front_reobserves_only_proven_transients_within_one_call() {
     }
 }
 
-/// A boot re-adopts a channel's kept V2 queue and wakes its owner drive, which grants the kept front
-/// and hands it to the idle start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_boot_recovery_hands_the_kept_front_to_the_owner_drive() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -267,7 +265,6 @@ async fn a_boot_recovery_hands_the_kept_front_to_the_owner_drive() {
         .unwrap();
 }
 
-/// Carries the real turn claim into the normal launch hook and its input settlement.
 pub(crate) fn claimed_root_recovery_launch(
     owner: OwnerTurn,
     text: &str,

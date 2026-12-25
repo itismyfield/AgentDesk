@@ -1,5 +1,3 @@
-//! Observe every reaction request, including transient Pending before a refused claim.
-
 use super::{AbortOnDrop, CHANNEL_ID, RelayE2eHarness, discord_mock::USER_ID};
 use crate::services::discord::router::message_handler::{IntakeRequest, execute_intake_turn_core};
 use crate::services::discord::{self, SharedData, turn_view_reconciler as view};

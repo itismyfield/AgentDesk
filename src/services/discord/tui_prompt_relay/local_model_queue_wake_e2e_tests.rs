@@ -1,9 +1,3 @@
-//! Scenario: a local-only `/model` observation must wake an idle durable queue
-//! through the production workers, without dispatching the queued turn twice.
-//!
-//! The mock Discord transport, the `serenity::Context` over it and the
-//! production entry points live in [`super::relay_e2e`].
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -134,7 +128,6 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
         );
     }
 
-    // A 404 the mock never routed reads as green while production degrades.
     let unhandled = harness.unhandled_requests();
     assert!(
         unhandled.is_empty(),

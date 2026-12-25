@@ -1,5 +1,3 @@
-//! The automatic end of a Claude Pending execution that never started: asked only by the front
-//! that waited a due on it, it closes nothing once a start is logged or any turn holds the channel.
 use std::{future::Future, sync::Arc, time::SystemTime};
 
 use sqlx::PgPool;
@@ -15,18 +13,15 @@ use crate::services::session_host::{self, HerdrGateRefusal, TerminationFence};
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events};
 use crate::services::turn_orchestrator::RetryWaitCause;
 
-/// One front's request to end the execution its wait named; nothing here is an operator's word.
 pub struct NeverStartedTerminate {
     pub session_key: String,
     pub execution_nonce: String,
-    /// The native session the launch named, whose logged start means the execution started.
     pub session_id: String,
     pub front: Front,
     pub claim_number: u64,
 }
 
 impl NeverStartedTerminate {
-    /// The requested nonce must still be a placed Claude Pending.
     pub(super) fn admits(&self, record: &HostedExecution) -> bool {
         record.owner.provider == "claude"
             && record.state == HostedState::Pending
@@ -62,8 +57,6 @@ impl NeverStartedTerminate {
         Ok(())
     }
 
-    /// Shuts the execution's fence only when the log was read and holds no start. The read and the
-    /// shut share the pane's source authority with every writer of a start, so one wins whole.
     pub(super) async fn fence(
         &self,
         shared: &Arc<SharedData>,
@@ -87,7 +80,6 @@ impl NeverStartedTerminate {
     }
 }
 
-/// Take the fence under the same source authority used by the start writer.
 pub(super) fn placed_fence(
     channel: ChannelId,
     record: &HostedExecution,
@@ -175,8 +167,6 @@ pub(super) async fn end_placed(
     Ok(())
 }
 
-/// Ends the execution `request` names if it still never started; `Retired` only once its pane and
-/// provider are gone. No turn is captured or settled, and the asking drive is not woken.
 pub async fn terminate_never_started(
     request: NeverStartedTerminate,
     shared: Arc<SharedData>,

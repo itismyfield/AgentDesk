@@ -1,4 +1,3 @@
-//! Full canonical payload and both prepared-upload reference formats across the actual restore.
 use super::*;
 use crate::services::cluster::attachment_transfer::{self as transfer, uploads::Upload};
 use crate::services::turn_orchestrator::PendingQueueItem;
@@ -69,7 +68,6 @@ async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_p
                 serde_json::json!([local_record, reference]));
             assert_eq!(f.effects.load(Ordering::SeqCst), 0);
             assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
-            // Retire the in-memory actor, retaining its exact queue file; restore through production.
             f.shared.mailboxes.remove_fixture_for_test(channel(f));
             let http = f.shared.http.cached_serenity_ctx.get().unwrap().http.clone();
             crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(

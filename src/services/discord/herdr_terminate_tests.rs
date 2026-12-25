@@ -188,8 +188,6 @@ fn m1_host_terminated_settles_exact_turn_and_publishes_queue_once() {
         });
 }
 
-// A natural terminal settled A and B took the channel before the late HostTerminated for A:
-// that duplicate settles nothing of B and still reports the retire.
 #[test]
 fn m2_natural_a_then_b_late_settlement_preserves_b() {
     let _lock = crate::config::shared_test_env_lock();

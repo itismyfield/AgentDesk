@@ -1,5 +1,3 @@
-//! Fixtures for restart-reader tests against an in-process Herdr server.
-
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedLookup, HostedOwner, HostedRecord, HostedState,
     SourceRef,

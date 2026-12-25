@@ -1,5 +1,3 @@
-//! Stored-row cases and a scripted tmux the router, idle and resume host-check tests share.
-
 use crate::services::session_host;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -13,11 +11,9 @@ use crate::services::discord::host_teardown_gate::test_support::{Stored, seed};
 use crate::services::discord::{DiscordSession, SharedData};
 use crate::services::provider::ProviderKind;
 
-/// What the stored rows say about one session, as a host-checked caller reads them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Case {
     Stored(Stored),
-    /// A row whose hosted record names another channel's owner.
     Conflict,
 }
 
@@ -53,7 +49,6 @@ pub fn isolated_runtime_root() -> crate::config::TestRuntimeRootGuard {
     crate::config::TestRuntimeRootGuard::new()
 }
 
-/// Maps `channel` to `channel_name` in the runtime's session table.
 pub async fn map_channel(shared: &SharedData, channel: ChannelId, channel_name: &str) {
     let session = DiscordSession {
         session_id: None,
@@ -74,15 +69,12 @@ pub async fn map_channel(shared: &SharedData, channel: ChannelId, channel_name: 
     shared.core.lock().await.sessions.insert(channel, session);
 }
 
-/// PATH-first tmux logging each call: no session exists, `list-sessions` prints the
-/// listed names, and with probes failing every other call is a transport error.
 pub struct ScriptedTmux {
     dir: tempfile::TempDir,
     _env: crate::config::TestEnvVarGuard,
 }
 
 impl ScriptedTmux {
-    /// Needs the shared test-env lock held, e.g. by a `TestRuntimeRootGuard`.
     pub fn install() -> Self {
         let dir = tempfile::TempDir::new().expect("tmux dir");
         let binary = dir.path().join("tmux");
@@ -146,7 +138,6 @@ impl ScriptedTmux {
         .unwrap();
     }
 
-    /// The logged calls, oldest first, and clears the log.
     pub fn take_calls(&self) -> Vec<String> {
         let log = self.dir.path().join("calls");
         let calls = std::fs::read_to_string(&log).unwrap_or_default();
@@ -162,9 +153,7 @@ pub enum Nameless {
     Future,
     Missing,
     LegacyHerdrMarker,
-    /// Legacy rows for the channel under two registered bot hashes.
     TwoRows,
-    /// A hosted row stored under the session key alone, with no bot hash for the channel.
     HostedKeyOnly,
 }
 
@@ -178,7 +167,6 @@ impl Nameless {
         Self::TwoRows,
     ];
 
-    /// Seeds the case's `(claude, hash, channel)` row keyed by `tmux_name`; two rows add `other`'s.
     pub async fn seed(self, pool: &PgPool, hash: &str, other: &str, channel: u64, tmux_name: &str) {
         use crate::db::dispatched_sessions::hosted_execution::HostedState;
         use crate::db::dispatched_sessions::hosted_execution::test_support::{

@@ -7,10 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::services::discord::runtime_store;
 use crate::services::provider::ProviderKind;
 
-/// Sidecar subtree name — a sibling of `discord_delivery_records/`.
 const COMPLETED_TURN_LEDGER_DIR: &str = "discord_completed_turn_ledger";
 
-/// Episode `turn_nonce` of merged head `primary` absorbed `absorbed`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergedAlias {
     pub primary: u64,
@@ -32,7 +30,6 @@ impl CompletedTurnLedger {
         self.cancelled_at_ms.keys().copied().collect()
     }
 
-    /// The ids episode `turn_nonce` of `primary` absorbed, per its durable alias.
     pub fn absorbed_by_episode(&self, primary: u64, turn_nonce: &str) -> Vec<u64> {
         self.merged_aliases
             .iter()
@@ -46,7 +43,6 @@ fn ledger_root() -> Option<PathBuf> {
     runtime_store::runtime_root().map(|root| root.join(COMPLETED_TURN_LEDGER_DIR))
 }
 
-/// `<runtime_root>/discord_completed_turn_ledger/<provider>/<channel_id>.json`.
 pub fn ledger_path(provider: &ProviderKind, channel_id: u64) -> Option<PathBuf> {
     ledger_root().map(|root| {
         root.join(provider.as_str())
@@ -59,8 +55,6 @@ pub fn read_ledger_at(path: &Path) -> Option<CompletedTurnLedger> {
     serde_json::from_str(&content).ok()
 }
 
-/// Read the durable ledger for `(provider, channel_id)`. `None` when the runtime
-/// root is unavailable, the file is missing, or the content is malformed.
 pub fn read_ledger(provider: &ProviderKind, channel_id: u64) -> Option<CompletedTurnLedger> {
     read_ledger_at(&ledger_path(provider, channel_id)?)
 }

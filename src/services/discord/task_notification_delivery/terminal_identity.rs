@@ -1,11 +1,7 @@
-//! Provider-entry identity for terminal task cards (#4295).
-
 use poise::serenity_prelude::ChannelId;
 
 use super::*;
 
-/// Stable outbox identity shared by prompt observation and watcher suppression
-/// for one footer-owned background completion.
 pub(in crate::services::discord) fn footer_background_marker_session_key(
     channel_id: ChannelId,
     event_key: &str,
@@ -50,9 +46,6 @@ impl TaskCardEvent {
             .map(str::trim)
             .filter(|source_event_id| !source_event_id.is_empty())
             .map(|source_event_id| terminal_source_fingerprint(provider, source_event_id));
-        // The provider entry id is a supplementary replay identity, never the
-        // card's claim key. XML observation and stream-JSON promotion must keep
-        // converging on the same semantic row.
         let event_key = semantic_event_key(
             task_id.as_deref(),
             tool_use_id.as_deref(),

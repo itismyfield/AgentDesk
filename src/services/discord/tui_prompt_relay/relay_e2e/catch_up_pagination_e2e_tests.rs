@@ -1,11 +1,6 @@
-//! Phase-1 `catch_up` over the relay e2e mock: one unanswered user message in a
-//! channel of bot posts is only recovered if the mock pages from the cursor.
-
 use super::stop_command_catch_up_e2e::recent_snowflake_base;
 use super::{HistoryQuery, RelayE2eHarness};
 
-/// Starts a role-map-bound channel holding 120 posts, oldest first in the
-/// returned ids, all from the bot except the one at `user_index`.
 async fn harness_with_history(user_index: usize) -> (RelayE2eHarness, Vec<u64>) {
     let harness = RelayE2eHarness::start().await;
     harness.register_channel_in_role_map();

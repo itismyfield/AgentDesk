@@ -1,10 +1,5 @@
-//! #6035 — ids a claimed merged head absorbed are held while its turn runs and
-//! re-offered once it ends: an absorbing turn is neither evidence nor a leap.
-
 use super::*;
 
-/// A real merge (`absorbed` first, newer `primary` folds it in), then its claim.
-/// Returns the claimed episode's turn nonce.
 pub(super) async fn absorb_and_claim(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -24,7 +19,6 @@ pub(super) async fn absorb_and_claim(
     turn_nonce
 }
 
-/// The merge alone: the head carrying `absorbed` is taken, not yet claimed.
 pub(super) async fn merge_and_take(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -54,8 +48,6 @@ pub(super) async fn merge_and_take(
 
 const ABSORBED: Option<EnqueueRefusalReason> = Some(EnqueueRefusalReason::AbsorbedByActiveTurn);
 
-/// T-F1a: H < X < P. P's claim absorbs H before H's enqueue and X defers; H
-/// stays below the retry, and once P ends undelivered the retry recovers H.
 async fn t_f1a_undelivered_absorbing_turn_does_not_lose_h_case(with_dispatch_evidence: bool) {
     let fx = Fixture::new().await;
     let channel_id = ChannelId::new(4_603_543);

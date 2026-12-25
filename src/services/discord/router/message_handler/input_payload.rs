@@ -1,4 +1,3 @@
-//! Shared preparation leaves raw provenance and file lifetimes with the caller.
 use super::super::response_format::retry_prompt_context;
 #[cfg(test)]
 pub(in crate::services::discord) use super::intake_turn::session_preparation::selected_reply;
@@ -47,7 +46,6 @@ pub(in crate::services::discord) fn steering_frame(
     plain_inject(source, &author.to_string(), name, &fresh_nonce(), body)
 }
 
-/// Input chunks have one ordering regardless of the transport's outer author frame.
 pub(in crate::services::discord) fn render_input_chunks(
     uploads: &[String],
     context: impl IntoIterator<Item = String>,
@@ -122,8 +120,6 @@ pub(in crate::services::discord) fn owned_original(
     original.with_verified_human_origin(request.prompt_origin.verified_human())
 }
 
-/// A queued original's body for a running turn, its uploads prepared first; a failed preparation
-/// leaves it queued, unsent.
 pub(in crate::services::discord) async fn busy_body(
     channel: u64,
     item: &crate::services::turn_orchestrator::PendingQueueItem,
@@ -134,8 +130,6 @@ pub(in crate::services::discord) async fn busy_body(
     Ok(member_body(item, &uploads))
 }
 
-/// One queued original's prompt body as a single dispatch builds it before any channel prelude is
-/// selected: its uploads, the restored reply context, then its text.
 pub(in crate::services::discord) fn member_body(
     item: &crate::services::turn_orchestrator::PendingQueueItem,
     uploads: &[String],

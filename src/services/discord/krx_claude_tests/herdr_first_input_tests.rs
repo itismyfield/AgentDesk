@@ -1,5 +1,3 @@
-//! Moved from src/services/claude/herdr_turn/first_input.rs: drives the discord input owner.
-
 use crate::services::claude::herdr_turn::{
     Attached, composer, regression_attached, write_for_test,
 };

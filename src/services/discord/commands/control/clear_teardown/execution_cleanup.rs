@@ -1,4 +1,3 @@
-//! End the stored incarnation under its local transition, without clear's queue mutations.
 use crate::services::cluster::intake_router_hook::owner_record::cleanup::{self, Record, Response};
 use crate::services::discord::{self as discord, SharedData};
 use crate::services::session_host::{current_tmux_owner_marker, try_with_tmux_source_authority};

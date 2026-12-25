@@ -44,7 +44,6 @@ pub(super) async fn current_row_typed(
     .await
 }
 
-/// A durable ordinary identity can vouch for its current key and its own promoted aliases.
 #[cfg(unix)]
 pub(super) async fn owns_completion_key(
     pool: &PgPool,
@@ -69,7 +68,6 @@ pub(super) async fn owns_completion_key(
     .await
 }
 
-/// Both wire formats refer to the one stored actual name; all read evidence must converge.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn candidates(
     pool: Option<&PgPool>,
@@ -222,8 +220,6 @@ pub async fn channel_key(
     Some(row.map_or(preferred, |(_, key)| key))
 }
 
-/// A verified thread may propose a name without a registered channel binding. Its selected
-/// locator must still be free or resolve to the current row for this exact channel identity.
 pub async fn verified_thread_key(
     shared: &SharedData,
     provider: &ProviderKind,

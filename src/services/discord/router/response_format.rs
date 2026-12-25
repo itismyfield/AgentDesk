@@ -2,12 +2,6 @@ use super::super::*;
 
 pub(in crate::services::discord) mod retry_prompt_context;
 
-/// Shared Agent Knowledge placement for a turn.
-///
-/// #5168: this used to also carry the memento `external_recall` / file-backend
-/// `longterm_catalog` payloads fetched by the server on the turn's behalf
-/// (path A). Server-side recall is gone — the model calls `context`/`recall`
-/// through the Memento MCP itself — so only the SAK routing decision remains.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct MemoryInjectionPlan {
     pub(super) shared_knowledge_for_context: Option<String>,
@@ -55,11 +49,6 @@ pub(super) fn dispatch_profile_label(dispatch_profile: DispatchProfile) -> &'sta
     }
 }
 
-/// #4196: wraps the turn-end WIP (uncommitted-changes) warning stashed at the
-/// end of the previous turn into a labeled context block for the next turn's
-/// prompt, so the agent is reminded to commit/stash before the worktree state is
-/// lost. Returns `None` for an empty warning so the prompt is byte-for-byte
-/// unchanged when nothing was stashed (clean worktree at the previous turn end).
 pub(super) fn format_turn_end_wip_warning_injection(warning: &str) -> Option<String> {
     let warning = warning.trim();
     if warning.is_empty() {
@@ -87,7 +76,6 @@ pub(super) fn build_headless_trigger_context(
     source: Option<&str>,
     metadata: Option<&serde_json::Value>,
 ) -> Option<String> {
-    // An iMessage prompt carries its own `[아이메시지 요청 · …]` header, so the source line only repeats it.
     let source = source
         .map(str::trim)
         .filter(|value| !value.is_empty() && *value != "imessage");
@@ -207,11 +195,6 @@ mod tests {
         assert!(!automation.source_message_queued_generations[0].preserve_on_cancel);
     }
 
-    /// #4310: the SAK layer must not depend on memory-backend state. #5168
-    /// removed the recall payload the plan used to carry, so the surviving
-    /// guard is that SAK still lands in the Claude system prompt across every
-    /// dispatch profile that is supposed to receive it, and stays out of the
-    /// ones that are not.
     #[test]
     fn issue_4310_sak_layer_is_independent_of_memory_backend_state() {
         let runtime_root = tempfile::tempdir().expect("runtime root");
@@ -239,8 +222,6 @@ mod tests {
             );
         }
 
-        // Non-Claude providers get SAK through the user context instead, and
-        // only on a fresh session.
         let fresh = build_memory_injection_plan(&ProviderKind::Codex, false, DispatchProfile::Full);
         assert_eq!(
             fresh.shared_knowledge_for_context.as_deref(),
@@ -252,8 +233,6 @@ mod tests {
         assert_eq!(resumed.shared_knowledge_for_context, None);
     }
 
-    /// The SAK file is a fallback for deployments whose agents lack the Memento
-    /// MCP: `auto` follows the live config's MCP catalog, `on`/`off` override it.
     #[test]
     fn sak_injection_is_a_fallback_for_configs_without_memento_mcp() {
         let runtime_root = tempfile::tempdir().expect("runtime root");

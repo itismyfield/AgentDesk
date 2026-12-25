@@ -1,6 +1,3 @@
-//! Live intake's record of the `!` text commands it consumed, by original message id.
-//! Catch-up settles a recorded command instead of replaying its text as a provider prompt.
-
 use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -15,13 +12,10 @@ use super::handled_command::{TextCommandEvidence, is_text_command, text_command_
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::EnqueueRefusalReason;
 
-/// Records kept per channel. Older ones are dropped with a warning and may replay.
 pub(super) const MAX_CONSUMED_PER_CHANNEL: usize = 1024;
 
 type ChannelLock = Arc<tokio::sync::Mutex<()>>;
 
-/// One lock per channel record: a live record never lands between catch-up's
-/// final re-read and its enqueue commit.
 static CHANNEL_LOCKS: LazyLock<DashMap<(String, u64), ChannelLock>> = LazyLock::new(DashMap::new);
 
 fn channel_lock(provider: &ProviderKind, channel_id: ChannelId) -> ChannelLock {
@@ -29,13 +23,11 @@ fn channel_lock(provider: &ProviderKind, channel_id: ChannelId) -> ChannelLock {
     CHANNEL_LOCKS.entry(key).or_default().clone()
 }
 
-/// Beside the channel's checkpoint; the checkpoint scan and stale prune skip this name.
 fn record_path(provider: &ProviderKind, channel_id: ChannelId) -> Option<PathBuf> {
     let file = format!("{}.consumed.json", channel_id.get());
     runtime_store::last_message_root().map(|root| root.join(provider.as_str()).join(file))
 }
 
-/// Recorded ids, oldest first. A missing, unreadable or malformed record is no evidence.
 fn load(path: &Path) -> Vec<u64> {
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
@@ -51,7 +43,6 @@ fn load(path: &Path) -> Vec<u64> {
     })
 }
 
-/// Records that live intake consumed the command `message_id`. Call before its handler runs.
 pub(in crate::services::discord) async fn record(
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -82,7 +73,6 @@ pub(in crate::services::discord) async fn record(
     }
 }
 
-/// One scan's view of a channel's record.
 pub(super) struct ConsumedCommands {
     provider: ProviderKind,
     channel_id: ChannelId,
@@ -99,12 +89,10 @@ pub(super) fn read(provider: &ProviderKind, channel_id: ChannelId) -> ConsumedCo
 }
 
 impl ConsumedCommands {
-    /// Whether this snapshot shows `text` as a command live intake consumed.
     pub(super) fn settles(&self, text: &str, message_id: u64) -> bool {
         is_text_command(text) && self.ids.contains(&message_id)
     }
 
-    /// The live record first, then this bot's reply in the scanned history.
     pub(super) fn evidence(
         &self,
         text: &str,
@@ -118,8 +106,6 @@ impl ConsumedCommands {
         text_command_evidence(text, message_id, scanned, bot_user_id)
     }
 
-    /// Commits `enqueue` unless live intake consumed the command since this snapshot.
-    /// The re-read and the commit share the record lock; a refusal re-classifies next scan.
     pub(super) async fn guard(
         &self,
         enqueue: impl Future<Output = MailboxEnqueueOutcome>,
@@ -148,7 +134,6 @@ impl ConsumedCommands {
     }
 }
 
-/// Parks catch-up's final check for one message so a scenario can act at a fixed point.
 #[cfg(test)]
 pub(in crate::services::discord) mod test_gate {
     use std::sync::{Arc, Mutex};
@@ -158,9 +143,7 @@ pub(in crate::services::discord) mod test_gate {
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(in crate::services::discord) enum Stage {
-        /// Before the record lock is taken.
         BeforeLock,
-        /// Under the lock, after the re-read found no record and before the commit.
         AfterRead,
     }
 
@@ -173,7 +156,6 @@ pub(in crate::services::discord) mod test_gate {
 
     static GATES: Mutex<Vec<Gate>> = Mutex::new(Vec::new());
 
-    /// Arms one hold; returns `(held, release)`. `held` is signalled when the check parks.
     pub(in crate::services::discord) fn hold(
         stage: Stage,
         message_id: u64,

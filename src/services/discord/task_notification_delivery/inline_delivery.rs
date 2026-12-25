@@ -1,4 +1,3 @@
-//! Old POST attempts retain their original bytes and only reconcile; they never re-send.
 use super::*;
 
 pub(super) fn needs_reconciliation(

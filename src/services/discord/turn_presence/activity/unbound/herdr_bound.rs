@@ -1,4 +1,3 @@
-//! A Herdr channel's own admitted Bound execution, found before any watcher claims it.
 use super::*;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,

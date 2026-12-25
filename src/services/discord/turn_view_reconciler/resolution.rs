@@ -255,8 +255,6 @@ impl TurnViewReconciler {
         }
 
         let current = self.current_view(shared, target, source);
-        // A successful human input has one final view. Completion reports and delayed
-        // cleanup can arrive after the original live view was evicted.
         if target.kind == TurnViewTargetKind::IntakeUserMessage {
             if let Some(current) = current.as_ref()
                 && owner.generation <= current.owner.generation
@@ -352,10 +350,6 @@ impl TurnViewReconciler {
                     && current.applied == TurnViewState::Queued
                     && current.owner.turn_id == owner.turn_id
                 {
-                    // Restart generation handoff: the same queued message may
-                    // be promoted by a fresh dcserver generation. This remains
-                    // monotonic (`Queued` -> `Pending`) and preserves the
-                    // original reaction identity for the mailbox removal.
                 } else if desired == TurnViewState::Pending || desired.is_queue_marker() {
                     if current.applied == desired {
                         let transferred = Self::applied_target(

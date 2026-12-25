@@ -22,7 +22,6 @@ async fn retired_rotation_moves_the_channel_selector_to_the_rotated_session_pg()
         return;
     }
     let f = Fixture::new().await;
-    // A user /clear emptied the cache and the stored selector; the rotation must not refill them.
     f.set(None, true, None).await;
     f.rotate();
     f.settle().await;
@@ -30,14 +29,12 @@ async fn retired_rotation_moves_the_channel_selector_to_the_rotated_session_pg()
     assert_eq!(f.turn_start_session().await, Some(None));
     assert_eq!(f.stored().await, (None, None));
 
-    // A stored selector that no longer names the old session is newer and stays.
     let newer = "0e5a7c11-0000-4000-8000-000000008261";
     f.set(Some(OLD), false, Some(newer)).await;
     f.rotate();
     f.settle().await;
     assert_eq!(f.stored().await.0.as_deref(), Some(newer));
 
-    // An empty cache leaves the next turn to the stored selector, which follows the pane.
     f.set(None, false, Some(OLD)).await;
     f.rotate();
     f.settle().await;
@@ -45,8 +42,6 @@ async fn retired_rotation_moves_the_channel_selector_to_the_rotated_session_pg()
     assert_eq!(f.stored().await, (new.clone(), new.clone()));
     assert_eq!(f.restore().await, (new.clone(), "selector_loaded"));
 
-    // While a turn start holds the channel transition, between its selector read and its claim,
-    // the settle pass moves nothing; that turn picks the pending rotation itself.
     f.set(None, false, Some(OLD)).await;
     f.rotate();
     let transition = f
@@ -65,7 +60,6 @@ async fn retired_rotation_moves_the_channel_selector_to_the_rotated_session_pg()
     assert!(f.followed());
     assert_eq!(f.stored().await, (new.clone(), new.clone()));
 
-    // With no row for the channel the rotation stays until a row takes the selector.
     f.set(Some(OLD), false, Some(OLD)).await;
     f.move_row("0").await;
     f.rotate();
@@ -110,7 +104,6 @@ async fn a_failed_selector_store_keeps_the_rotation_until_it_lands_pg() {
     assert!(f.followed());
     let new = Some(NEW.to_string());
     assert_eq!(f.stored().await, (new.clone(), new.clone()));
-    // A restart rebuilds the cache from the stored selector at the next turn start.
     f.set(None, false, Some(NEW)).await;
     assert_eq!(f.restore().await, (new, "selector_loaded"));
     f.close().await;
@@ -133,12 +126,10 @@ impl Fixture {
         let root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = postgres().await;
         let mut shared = shared_on(&pool).await;
-        // A token hash shape the runtime API accepts on a session hook.
         Arc::get_mut(&mut shared).unwrap().token_hash = "discord_8261826182618261".to_string();
         let api = serve_api(&pool).await;
         let channel = ChannelId::new(1_479_671_303_840_000_000);
         let tmux = ProviderKind::Claude.build_tmux_session_name("rotation-selector");
-        // The canonical row's own key, not the one the pane name would compose.
         let key = format!("claude/{}/lane-node:{}", shared.token_hash, tmux);
         let dir = tempfile::tempdir().unwrap();
         map_channel(&shared, channel, "rotation-selector").await;
@@ -202,7 +193,6 @@ impl Fixture {
         db.drop().await;
     }
 
-    /// The channel's cache and clear mark, and the stored selector.
     async fn set(&self, cached: Option<&str>, cleared: bool, stored: Option<&str>) {
         let mut core = self.shared.core.lock().await;
         let session = core.sessions.get_mut(&self.channel).unwrap();
@@ -225,7 +215,6 @@ impl Fixture {
             .unwrap();
     }
 
-    /// The session the next turn start's restore picks when the cache is empty.
     async fn restore(&self) -> (Option<String>, &'static str) {
         let (mut session, mut memento, mut reason) = (None, false, "before");
         let input_payload =
@@ -259,7 +248,6 @@ impl Fixture {
         }
     }
 
-    /// The row's selector and what the turn-start restore reads through the runtime API.
     async fn stored(&self) -> (Option<String>, Option<String>) {
         let row: Option<String> =
             sqlx::query_scalar("SELECT claude_session_id FROM sessions WHERE session_key = $1")
@@ -286,7 +274,6 @@ impl Fixture {
     }
 }
 
-/// Serves the real runtime API on `pool`, so the selector hook writes and reads real rows.
 async fn serve_api(pool: &sqlx::PgPool) -> tokio::task::JoinHandle<()> {
     let config = crate::config::Config::default();
     let broadcast = crate::eventbus::new_broadcast();

@@ -7,9 +7,6 @@ pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePort
     consent_endpoint: crate::services::discord::recovery_engine::consent_endpoint::endpoint,
 };
 
-/// #3479 Item 3: runtime services/handles/backends consumed by the SharedData
-/// builder. Field names match the original arguments so the builder body stays
-/// explicit at the ownership boundary.
 pub(super) struct RuntimeServices {
     pub(super) initial_skills: Vec<(String, String)>,
     pub(super) token_hash: String,
@@ -18,17 +15,12 @@ pub(super) struct RuntimeServices {
     pub(super) pg_pool: Option<sqlx::PgPool>,
 }
 
-/// #3479 Item 3: process-wide lifecycle counters shared across all providers
-/// (injected so every provider's `SharedData` shares the same atomics).
 pub(super) struct ProcessLifecycleCounters {
     pub(super) global_active: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) global_finalizing: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) shutdown_remaining: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-/// #3479 Item 3: session state restored from persisted bot settings. Borrowed
-/// because run_bot reuses these slices for logging + session-reset bootstrap
-/// after the builder returns.
 pub(super) struct RestoredSessionState<'a> {
     pub(super) model_overrides: &'a [(ChannelId, String)],
     pub(super) fast_mode_channels: &'a [ChannelId],
@@ -41,7 +33,6 @@ pub(super) fn run_bot_build_shared_data(
     counters: ProcessLifecycleCounters,
     restored: RestoredSessionState<'_>,
 ) -> Arc<SharedData> {
-    // Keep supplied handles as owned inputs at the bootstrap boundary.
     let RuntimeServices {
         initial_skills,
         token_hash,
@@ -119,7 +110,6 @@ pub(super) fn run_bot_build_shared_data(
             intake_dedup: dashmap::DashMap::new(),
         },
         bot_connected: std::sync::atomic::AtomicBool::new(false),
-        // #3038 S2: wrapped verbatim at the first-member position (evaluation-order preserved).
         overrides: SessionOverrideState {
             model_overrides: {
                 let map = dashmap::DashMap::new();
@@ -191,7 +181,6 @@ pub(crate) fn shared_data_without_policy_for_tests(
     shared
 }
 
-/// `SharedData` fixtures over the ports this layer owns.
 #[cfg(test)]
 pub(in crate::services::discord) mod test_fixture {
     use crate::services::discord::SharedData;
@@ -233,7 +222,6 @@ pub(in crate::services::discord) mod test_fixture {
         make_shared_data_for_tests_with_barrier(pg_pool, Arc::new(AtomicUsize::new(0)))
     }
 
-    /// One process's providers share `shutdown_remaining`; a test of that barrier injects it.
     pub(in crate::services) fn make_shared_data_for_tests_with_barrier(
         pg_pool: Option<sqlx::PgPool>,
         shutdown_remaining: Arc<AtomicUsize>,

@@ -1,9 +1,3 @@
-//! Derived relay-health model and side-effect-free stall classification.
-//!
-//! The runtime remains the source of truth. The classifiers describe a
-//! point-in-time, read-only view that health endpoints and future recovery
-//! paths can share.
-
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -45,35 +39,15 @@ impl RelayStallState {
     }
 }
 
-// ---------------------------------------------------------------------------
-// #5071 relay-tail S1 (I-4): frontier provenance
-// ---------------------------------------------------------------------------
-
-/// What the in-memory relay-coordinate map said about this channel's frontier.
-///
-/// `Absent` is NOT `Advanced { offset: 0 }`. The map holding no entry and an
-/// entry holding a zero are different observations, and
-/// `health::session_enrichment::load` flattens both into the same `0` through
-/// its `unwrap_or((0, 0, 0))` — which is why E2's frontier reads cannot be
-/// attributed to either. This records which of the two happened.
-///
-/// Recording only: every value derived from the coordinate keeps its current
-/// source and polarity. Making an unsourced frontier *unknown* is S2's change,
-/// not this one's.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CoordFrontierObservation {
-    /// The map holds an entry whose `confirmed_end_offset` is past zero.
     Advanced { offset: u64 },
-    /// The map holds an entry that has never committed a byte.
     PresentZero,
-    /// The map holds no entry for this channel at all.
     Absent,
 }
 
 impl CoordFrontierObservation {
-    /// `None` means the lookup missed; `Some` carries that entry's
-    /// `confirmed_end_offset`.
     pub fn observe(confirmed_end_offset: Option<u64>) -> Self {
         match confirmed_end_offset {
             None => Self::Absent,
@@ -97,9 +71,6 @@ pub struct RelayHealthSnapshot {
     pub tmux_session: Option<String>,
     pub tmux_alive: Option<bool>,
     pub watcher_attached: bool,
-    /// #3277 (Defect D): the attached watcher handle's heartbeat is stale.
-    /// Cancel flags are handled by watcher replacement paths and are not folded
-    /// into this heartbeat label. `false` whenever `watcher_attached` is false.
     pub watcher_attached_stale: bool,
     pub watcher_owner_channel_id: Option<u64>,
     pub watcher_owns_live_relay: bool,
@@ -179,13 +150,6 @@ impl RelayHealthSnapshot {
         !self.watcher_attached || self.watcher_attached_stale || !self.watcher_owns_live_relay
     }
 
-    /// True for the restart/desync signature where a watcher handle still looks
-    /// live and may even own the tmux session, but the relay frontier never
-    /// advanced while the transcript/capture accumulated bytes.
-    ///
-    /// A dead tmux session is not available as one of those witnesses:
-    /// `tmux_alive == Some(true)` is a conjunct here, so every shape this
-    /// predicate describes is a live pane whose relay is dead.
     pub fn relay_frontier_never_advanced_with_unread_tail(&self) -> bool {
         self.desynced
             && self.tmux_alive == Some(true)
@@ -246,9 +210,6 @@ mod tests {
 
     use super::*;
 
-    /// The shape every #5071 relay-tail S3 row shares: a live pane, a desync,
-    /// and a capture coordinate ahead of a relay frontier that never moved. Only
-    /// the tail term and the three watcher terms vary across the rows.
     fn dead_frontier_shape(
         unread_bytes: Option<u64>,
         watcher_attached: bool,
@@ -269,13 +230,6 @@ mod tests {
         }
     }
 
-    /// #5071 relay-tail S3: the tail term alone under-fires once S1 made
-    /// `unread_bytes` three-valued, so an independent watcher witness fires the
-    /// predicate on an unmeasured tail — and only on an unmeasured one.
-    ///
-    /// Deleting the `watcher_binding_is_not_a_live_relay_owner()` disjunct from
-    /// the predicate kills the three witness rows; deleting the
-    /// `unread_bytes.is_none()` gate beside it kills the drained-tail row.
     #[test]
     fn dead_frontier_fires_on_an_unmeasured_tail_only_with_an_independent_witness() {
         let cases: Vec<(&str, Option<u64>, bool, bool, bool, bool)> = vec![
@@ -346,8 +300,6 @@ mod tests {
         }
     }
 
-    /// S3 widened the tail term and nothing else: the shared conjuncts still
-    /// gate every firing, the witness-driven one included.
     #[test]
     fn dead_frontier_shared_conjuncts_still_gate_the_witness_disjunct() {
         let witnessed = || dead_frontier_shape(None, true, true, true);
@@ -415,13 +367,6 @@ mod tests {
         }
     }
 
-    /// #5071 relay-tail S3 blast radius at the one consumer that CLASSIFIES
-    /// rather than repairs. `classify` guards its predicate read with
-    /// `watcher_binding_is_not_a_live_relay_owner()`, which is exactly what the
-    /// new disjunct requires, so `A || (rest && (U || (!measured && A)))`
-    /// absorbs back to the pre-S3 `A || (rest && U)`. This enumerates the whole
-    /// watcher x tail cross-product on the dead-frontier shape and finds no
-    /// input whose classification moved.
     #[test]
     fn s3_widening_moves_no_relay_stall_classification() {
         for attached in [false, true] {
@@ -434,10 +379,6 @@ mod tests {
                             "attached={attached} stale={stale} owns_live_relay={owns_live_relay} unread_bytes={unread_bytes:?}"
                         );
 
-                        // Every shared conjunct of the predicate holds on this
-                        // shape, so its pre-S3 value here was exactly the tail
-                        // term — which is what makes this a faithful stand-in
-                        // for the branch `classify` took before S3.
                         let pre_s3_relay_dead = snapshot
                             .watcher_binding_is_not_a_live_relay_owner()
                             || snapshot.unread_bytes.is_some_and(|bytes| bytes > 0);
@@ -646,23 +587,6 @@ mod tests {
         }
     }
 
-    /// #5833 DoD 4 — the classifier's side of the contending-identity fixture.
-    ///
-    /// The moment AFTER two contending identities resolve to one owner still
-    /// carries the transient `desynced` the race left behind, on a live pane.
-    /// That pair alone must not read as a dead relay: the surviving identity IS
-    /// the recorded live relay owner and its frontier HAS moved, so
-    /// `TmuxAliveRelayDead` — which would recover a channel whose relay is in
-    /// fact live and owned — must not be returned. `ActiveForegroundStream` is
-    /// asserted rather than a bare `!= TmuxAliveRelayDead`, which it subsumes.
-    ///
-    /// Both conjuncts that could fire it are false for a STRUCTURAL reason here,
-    /// not a tail reason: an owner is recorded, and `last_relay_ts_ms` is `Some`
-    /// with `last_relay_offset` off zero. `unread_bytes` therefore cannot move
-    /// this verdict at all — `relay_frontier_never_advanced_with_unread_tail`
-    /// short-circuits on `last_relay_ts_ms.is_none()` — so one measured row is
-    /// asserted, not a loop of readings that cannot differ. The three-valued
-    /// `None` reading stays the subject of the S3 tests above.
     #[test]
     fn contending_turn_identities_do_not_classify_tmux_alive_relay_dead() {
         assert_eq!(
@@ -672,10 +596,6 @@ mod tests {
              stream it is, and is not a dead relay"
         );
 
-        // Non-vacuity: this shape is ONE field away from the state it denies.
-        // Withdraw the resolution and the same live pane plus desync DOES
-        // classify relay-dead, so the assertion above rests on the contention
-        // having resolved, not on the shape being unable to reach that state.
         assert_eq!(
             RelayStallClassifier::classify(&RelayHealthSnapshot {
                 watcher_owns_live_relay: false,

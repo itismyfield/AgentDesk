@@ -139,9 +139,6 @@ pub(in crate::services::discord) use self::headless_turn::{
 };
 pub(in crate::services::discord) use self::intake_turn::IntakeDeps;
 pub(crate) use self::intake_turn::{IntakeRequest, execute_intake_turn_core};
-// #4270 — pre-teardown hosted-TUI readiness probe + live-dispatch defer for the
-// queued-turn promote entrypoints (idle kickoff in discord/mod.rs, live
-// dispatch in gateway.rs).
 pub(in crate::services::discord) use self::tui_followup::hosted_tui_promote_readiness_blocked;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use self::tui_followup::set_hosted_tui_promote_busy_for_tests;

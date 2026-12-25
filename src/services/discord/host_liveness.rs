@@ -2,7 +2,6 @@ use super::SharedData;
 use crate::services::provider::{CancelToken, ProviderKind};
 use std::sync::Arc;
 
-/// Shared #5176 terminal-evidence conjunction.
 pub const fn terminal_evidence_allows_mailbox_release(
     mailbox_holds_active_turn: bool,
     release_authorized: bool,

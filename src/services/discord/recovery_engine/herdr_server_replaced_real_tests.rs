@@ -1,5 +1,3 @@
-//! The replaced-server owner and pane-end read against a real protocol-22 herdr in an isolated
-//! HOME under `/private/tmp`, granted to an old server that no longer answers.
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
@@ -9,7 +7,6 @@ use crate::services::session_host::autostart::real_tests::{FALSE, Home};
 use crate::services::session_host::{self, StartIdentity};
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 
-/// A test that rereads this file's runtime root and the user_default endpoint of `home`.
 struct Real {
     fx: Fx,
     home: Home,
@@ -30,7 +27,6 @@ impl Real {
         );
         let root = (root_dir, [config_env, root_env]);
         let runtime_root = crate::config::runtime_root().unwrap().display().to_string();
-        // The launch marked its session as herdr-hosted.
         let marker = session_host::session_temp_path(LOGICAL, "host_kind");
         let marker = std::path::Path::new(&marker);
         std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
@@ -49,7 +45,6 @@ impl Real {
             .restart
             .reconcile_done
             .store(true, Ordering::Release);
-        // The admitting server: answered once, now gone.
         fx.grant(ServerWitness {
             socket: fx.socket(),
             pid: 1,
@@ -88,7 +83,6 @@ impl Real {
         .unwrap();
     }
 
-    /// A server started more than the policy margin after its config was written.
     async fn serve(&mut self) -> u32 {
         self.wait_for_startup_margin().await;
         let socket = self.home.socket();
@@ -123,7 +117,6 @@ impl Real {
         }
     }
 
-    /// The execution's launch context, made at `created`.
     fn context(&self, created: SystemTime) {
         let context = BindingContext {
             schema: 1,
@@ -145,7 +138,6 @@ impl Real {
     }
 }
 
-/// The recorded processes' pid runs now (this test), but they started long before this boot.
 fn before_boot(edit: &mut HostedExecution) {
     let expected = edit.expected.as_mut().unwrap();
     let pid = std::process::id();
@@ -166,8 +158,6 @@ fn boot() -> SystemTime {
     }
 }
 
-/// Without startup proof for the server answering now the owner retires nothing; once a server
-/// with that proof replaced the granted one, the Bound row whose pane it lacks is retired.
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "needs ADK_TEST_HERDR_BIN: a protocol-22 herdr run in an isolated HOME"]
 async fn t7638_the_owner_retires_a_bound_row_only_with_startup_proof() {
@@ -175,7 +165,6 @@ async fn t7638_the_owner_retires_a_bound_row_only_with_startup_proof() {
     real.fx.insert(before_boot).await;
     crate::services::claude::herdr_turn::hold(NONCE).unwrap();
     real.serve().await;
-    // A config written after the server started is its next start's, not this one's.
     std::fs::write(real.home.home.join(".config/herdr/config.toml"), FALSE).unwrap();
     let unproved = real.recover().await;
     assert!(
@@ -193,8 +182,6 @@ async fn t7638_the_owner_retires_a_bound_row_only_with_startup_proof() {
     real.fx.close().await;
 }
 
-/// A Pending placed before this boot, on a server that replaced the granted one and lacks its
-/// pane, is retired by the owner.
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "needs ADK_TEST_HERDR_BIN: a protocol-22 herdr run in an isolated HOME"]
 async fn t7638_the_owner_retires_a_placed_pending_from_before_the_boot() {
@@ -212,8 +199,6 @@ async fn t7638_the_owner_retires_a_placed_pending_from_before_the_boot() {
     real.fx.close().await;
 }
 
-/// A Pending that never recorded a pane is resolved by the existing unplaced resolver: held
-/// while its launch is recent, retired once quiet with no pane of its channel on the server.
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "needs ADK_TEST_HERDR_BIN: a protocol-22 herdr run in an isolated HOME"]
 async fn t7638_the_owner_resolves_an_unplaced_pending() {
@@ -254,8 +239,6 @@ async fn t7638_the_owner_resolves_an_unplaced_pending() {
     real.fx.close().await;
 }
 
-/// A lone shell now in the recorded pane, whose recorded processes' pids run again only after a
-/// reboot, reads as ended on the replacing server and not on the granted one.
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "needs ADK_TEST_HERDR_BIN: a protocol-22 herdr run in an isolated HOME"]
 async fn t7638_a_pane_reads_as_ended_across_a_reboot_only_on_a_replacing_server() {

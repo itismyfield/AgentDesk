@@ -1,5 +1,3 @@
-//! Each retained or refused original owes one outbox notice; a local submit or a missing receipt
-//! owes none.
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use poise::serenity_prelude::Http;
 use serde_json::{Value, json};
@@ -8,8 +6,6 @@ use tokio::time::{Duration, Instant};
 
 pub type HttpSource<'a> = &'a (dyn Fn() -> Option<Arc<Http>> + Sync);
 
-/// Posts every owed retained notice and marks the attempted ones; the outbox's persistent dedupe
-/// keeps a repeat after a crash, a restart or an attemptless entry to one post.
 pub async fn drain(
     pool: &sqlx::PgPool,
     handle: &ChannelMailboxHandle,
@@ -17,8 +13,6 @@ pub async fn drain(
     channel: u64,
     http: Option<HttpSource<'_>>,
 ) -> Result<usize, String> {
-    // A closed Decision original leaves here, before its record could owe a resend notice; one
-    // whose removal failed keeps its notice back until the next drain.
     let held = crate::services::discord::decision_drain::settle_channel(pool, handle, channel);
     let batch = owed(handle, held.await).await?;
     let http = http
@@ -32,7 +26,6 @@ pub async fn drain(
     }) {
         let (pool, handle, provider) = (pool.clone(), handle.clone(), provider.to_string());
         let count = batch.1.len();
-        // Retention is already committed; outbox I/O must not hold the drive's next wake.
         tokio::spawn(async move {
             let work = finish(&pool, &handle, &provider, channel, &batch, http.as_deref());
             if let Err(error) = work.await {
@@ -44,8 +37,6 @@ pub async fn drain(
     finish(pool, handle, provider, channel, &batch, http.as_deref()).await
 }
 
-/// The namespace and every retained or refused entry whose notice is still owed, except those
-/// of the originals `held` names.
 async fn owed(
     handle: &ChannelMailboxHandle,
     held: Vec<u64>,

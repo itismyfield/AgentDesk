@@ -11,7 +11,6 @@ use crate::services::discord::{SharedData, queue_persistence_context};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::QueuedCancelTarget;
 
-/// The HTTP queued-input cancel against the `/cancel-queued` functions on a busy V2 mailbox.
 mod waiting_input_cancel {
     use super::*;
     use crate::services::discord::health::register_inject_runtime;
@@ -43,12 +42,10 @@ mod waiting_input_cancel {
         token: Arc<CancelToken>,
     }
 
-    /// A V2 mailbox mid-turn on `ACTIVE`, with a user, a bot and a synthetic input waiting.
     async fn busy_rig(channel: u64, pool: Option<sqlx::PgPool>) -> Rig {
         busy_rig_of(channel, pool, &ITEMS).await
     }
 
-    /// `busy_rig` with `items` waiting instead; a repeated ID gets its own ticket.
     async fn busy_rig_of(
         channel: u64,
         pool: Option<sqlx::PgPool>,
@@ -116,7 +113,6 @@ mod waiting_input_cancel {
             report.unwrap_or_else(|_| panic!("cancel refused"))
         }
 
-        /// Message IDs that got the 🚫 queue-exit reaction.
         fn banned(&self) -> Vec<u64> {
             let ops = self.shared.turn_view_reconciler.ops().into_iter();
             let ops =
@@ -139,8 +135,6 @@ mod waiting_input_cancel {
         }
     }
 
-    /// The HTTP cancel removes exactly what `/cancel-queued`'s functions remove, with the same 🚫
-    /// reactions, and leaves the running turn alone, on a tmux channel and on a Herdr channel.
     #[tokio::test(flavor = "current_thread")]
     async fn http_cancel_matches_the_slash_command_on_both_hosts() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -209,7 +203,6 @@ mod waiting_input_cancel {
         }
     }
 
-    /// Every input a queued-input cancel removes leaves a `cancel_queue_discard` row.
     #[tokio::test(flavor = "current_thread")]
     async fn queued_input_cancel_records_cancel_queue_discard_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -232,12 +225,10 @@ mod waiting_input_cancel {
 
     const MERGED: [u64; 2] = [1_000_000_000_000_849_711, 1_000_000_000_000_849_712];
 
-    /// A mailbox without a V2 owner mid-turn on `ACTIVE`, holding one input merged from `MERGED`.
     async fn legacy_rig(channel: u64, pool: Option<sqlx::PgPool>) -> Rig {
         legacy_rig_in(Arc::new(HealthRegistry::new()), channel, pool).await
     }
 
-    /// `legacy_rig` on a runtime registered in `registry`, beside any runtimes already there.
     async fn legacy_rig_in(
         registry: Arc<HealthRegistry>,
         channel: u64,
@@ -270,7 +261,6 @@ mod waiting_input_cancel {
     }
 
     impl Rig {
-        /// Source IDs of each input in the mailbox's own queue.
         async fn queued(&self) -> Vec<Vec<u64>> {
             let snapshot = self.shared.mailbox(self.channel).snapshot().await;
             let queue = snapshot.intervention_queue.iter();
@@ -358,8 +348,6 @@ mod waiting_input_cancel {
         body
     }
 
-    /// A legacy clear answered through the protected router: every merged original removed, each
-    /// with its 🚫 and audit row, and the running turn left alone.
     async fn assert_cleared(
         rig: &Rig,
         pool: &sqlx::PgPool,
@@ -374,8 +362,6 @@ mod waiting_input_cancel {
         rig.assert_turn_runs().await;
     }
 
-    /// A POST with no body, with only whitespace, or with `{}` clears every waiting input, as
-    /// `/cancel-queued` without an ID does.
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_accepts_an_empty_or_blank_body_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -394,8 +380,6 @@ mod waiting_input_cancel {
         db.drop().await;
     }
 
-    /// A runtime of the same bot started on the queue file `before` left, with no mailbox for the
-    /// channel yet, as a restart finds it; `before` keeps running without its V2 owner.
     async fn restarted(before: &Rig, pool: &sqlx::PgPool) -> Rig {
         let registry = Arc::new(HealthRegistry::new());
         let channels = [before.channel.get()];
@@ -410,8 +394,6 @@ mod waiting_input_cancel {
         }
     }
 
-    /// `busy_rig`'s V2 queue after `shape` ran on its owner, left on disk only: the owner is taken
-    /// off, and the old runtime, a restarted one and the snapshot `shape` left are returned.
     async fn kept_on_disk(
         channel: u64,
         pool: &sqlx::PgPool,
@@ -429,7 +411,6 @@ mod waiting_input_cancel {
         (before, after, left)
     }
 
-    /// An armed head over the user input on `pane`, the bot and synthetic inputs waiting behind it.
     fn arm_user_input(owner: &mut Owner, pane: &str) -> Result<(), String> {
         let attempt = serde_json::from_value(serde_json::json!({"nonce": "armed-849701",
             "provider": "claude", "target": {"host": "tmux", "owner": pane,
@@ -464,7 +445,6 @@ mod waiting_input_cancel {
         }
     }
 
-    /// Bound admission records a snapshot holds against an attempt rather than a queue slot.
     fn attempt_binds(snapshot: &serde_json::Value) -> Vec<serde_json::Value> {
         let binds = snapshot["admission_binds"].as_array().cloned();
         let binds = binds.unwrap_or_default().into_iter();
@@ -473,8 +453,6 @@ mod waiting_input_cancel {
             .collect()
     }
 
-    /// A restarted runtime with only the queue file lists every input in it, cancels one by ID with
-    /// its 🚫 and audit row, and a later restart does not bring that input back.
     #[tokio::test(flavor = "current_thread")]
     async fn http_lists_and_cancels_one_input_of_a_queue_kept_only_on_disk_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -503,7 +481,6 @@ mod waiting_input_cancel {
         db.drop().await;
     }
 
-    /// The same queue left on disk, cleared without an ID, removes every input in the file.
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_cancels_a_queue_kept_only_on_disk_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -542,8 +519,6 @@ mod waiting_input_cancel {
         db.drop().await;
     }
 
-    /// A V2 file left holding only a retained input an earlier clear already cancelled: a clear on
-    /// the restarted runtime removes nothing and reports nothing removed.
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_skips_retained_inputs_an_earlier_clear_cancelled_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -580,8 +555,6 @@ mod waiting_input_cancel {
         db.drop().await;
     }
 
-    /// A V2 file left with an armed head and inputs waiting behind it: a clear on the restarted
-    /// runtime removes only the waiting inputs and keeps the head, its attempt and its binds.
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_keeps_the_armed_head_of_an_unadopted_queue_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -605,8 +578,6 @@ mod waiting_input_cancel {
         db.drop().await;
     }
 
-    /// Two providers serve the channel; one holds a waiting input and the other only a V2 file left
-    /// empty. A request naming no provider is answered by the one with the input.
     #[tokio::test(flavor = "current_thread")]
     async fn http_list_picks_the_provider_with_an_input_over_an_empty_queue_file_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -776,8 +747,6 @@ mod waiting_input_cancel {
         assert_eq!(disk, serde_json::json!([]));
     }
 
-    /// Two runtimes under one provider name both hold a mailbox for the channel; the one whose
-    /// channels include it is cancelled through, not refused as ambiguous.
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_picks_the_owning_runtime_of_two_with_one_name_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -794,8 +763,6 @@ mod waiting_input_cancel {
         db.drop().await;
     }
 
-    /// HTTP clears `api`, the shared `/cancel-queued` function clears its twin `slash`: same removals,
-    /// 🚫 and audit rows, and a second clear takes nothing. Returns both snapshots after the first.
     async fn clear_like_the_slash_command(
         api: &Rig,
         slash: &Rig,
@@ -834,7 +801,6 @@ mod waiting_input_cancel {
         snapshots
     }
 
-    /// Arms the user input and lets its delivery window lapse, so it is held back as `Unconfirmed`.
     async fn retain_unconfirmed(rig: &Rig) -> serde_json::Value {
         let handle = rig.shared.mailbox(rig.channel);
         let left = handle.v2_request(|slot| {
@@ -859,8 +825,6 @@ mod waiting_input_cancel {
         retained[0].clone()
     }
 
-    /// Only an `Unconfirmed` retained input, which the picker never offers: the HTTP clear takes it
-    /// as the slash clear does and keeps its attempt for a late delivery confirmation.
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_takes_an_unconfirmed_retained_input_like_the_slash_clear_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -890,8 +854,6 @@ mod waiting_input_cancel {
         db.drop().await;
     }
 
-    /// Two inputs admitted under one synthetic primary ID (the namespace the source fence leaves
-    /// open), which the picker hides as ambiguous: the HTTP clear takes both as the slash clear does.
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_takes_inputs_sharing_one_primary_id_like_the_slash_clear_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -967,7 +929,6 @@ mod waiting_input_cancel {
         let marker = dispatch_marker_path(&rig);
         assert!(marker.is_file());
         drop(lease);
-        // A symlink loop fails the open while leaving an entry the clear can unlink.
         std::fs::remove_file(&marker).unwrap();
         std::os::unix::fs::symlink(marker.file_name().unwrap(), &marker).unwrap();
         let restarted = Arc::new(HealthRegistry::new());
@@ -991,8 +952,6 @@ mod waiting_input_cancel {
             .with_extension("dispatch")
     }
 
-    /// A V1 mailbox whose last input was dequeued for dispatch but not yet claimed, holding only the
-    /// reservation; the lease is returned so the reservation outlives the fixture.
     async fn reserved_rig(
         channel: u64,
         pool: Option<sqlx::PgPool>,
@@ -1035,8 +994,6 @@ mod waiting_input_cancel {
 
     const RESERVED: u64 = 1_000_000_000_000_849_731;
 
-    /// An input dequeued for dispatch but not yet claimed by a turn: the HTTP clear takes its
-    /// reservation as the slash clear does, and both mailboxes are left without one.
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_takes_a_dequeued_unclaimed_input_like_the_slash_clear_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -1057,7 +1014,6 @@ mod waiting_input_cancel {
         db.drop().await;
     }
 
-    /// `clear_like_the_slash_command` for a V1 mailbox, which has no V2 owner snapshot to return.
     async fn clear_like_the_slash_command_v1(api: &Rig, slash: &Rig, pool: &sqlx::PgPool) {
         assert_cancelled(api.post(pool, "{}").await, &[RESERVED]);
         let cleared =
@@ -1084,8 +1040,6 @@ mod waiting_input_cancel {
         assert_eq!(again.await.queued.len(), 0);
     }
 
-    /// A misspelt key is refused, not read as an ID-less clear: the queue, its reactions and its
-    /// audit rows stay as they were.
     #[tokio::test(flavor = "current_thread")]
     async fn http_cancel_refuses_an_unknown_key_and_keeps_the_queue_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();

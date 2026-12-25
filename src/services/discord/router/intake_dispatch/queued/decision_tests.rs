@@ -1,5 +1,3 @@
-//! A Decision original on a queue no input owner drives is admitted only while its event is open
-//! and as PG approved it; a closed or unapproved one leaves the queue unrun.
 use super::*;
 use crate::db::decisions::EventKind;
 use crate::db::decisions::test_support::{insert_event, row};
@@ -11,7 +9,6 @@ use crate::services::turn_orchestrator::{
 const TEXT: &str = "[사용자 결정 ref=r1] 질문 → 선택: A";
 const ACTOR: u64 = 7;
 
-/// The queue entry the Decision delivery makes of an approved event: its source names the origin.
 fn entry(message: u64, origin: Option<String>, (actor, text): (u64, &str)) -> Intervention {
     let message = serenity::MessageId::new(message);
     let mut source = SourceMessageQueuedGeneration::user_instruction(message, 1);
@@ -59,7 +56,6 @@ async fn decision_original_leaves_the_queue_unrun_unless_its_event_is_open_pg() 
         shared: &shared,
         token: "queued-decision-test",
     };
-    // (case, the event's state, what the queue entry claims, admitted, the state it ends in)
     type Claim = fn(&str) -> Option<(String, u64, &'static str)>;
     fn own(_: &str) -> Option<(String, u64, &'static str)> {
         None

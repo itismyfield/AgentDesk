@@ -2,13 +2,11 @@ use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::turn_presence::activity::tests::BindingRoot;
 
-/// Builds a fixture runtime over an optional pool.
 pub type MakeShared = fn(Option<sqlx::PgPool>) -> Arc<SharedData>;
 
 #[cfg(any(test, feature = "test-support"))]
 const SHARED: MakeShared = crate::services::discord::make_shared_data_for_tests_with_storage;
 
-/// The collector's verdict for `channel` before its public reason is aggregated.
 pub async fn verdict_for_tests(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -219,7 +217,6 @@ impl Rig {
 }
 
 impl Rig {
-    /// [`Rig::new_on`] on the ports this build's `SharedData` fixtures use.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn new(id: u64, hosted: bool, retired: bool) -> Self {
         Self::new_on(SHARED, id, hosted, retired).await
@@ -248,7 +245,6 @@ impl Rig {
     ) -> Self {
         Self::with_live_guard_on(SHARED, id, hosted, retired, live).await
     }
-    /// `make` builds the runtime over the rig's pool: the layer above owns its ports.
     pub async fn new_on(make: MakeShared, id: u64, hosted: bool, retired: bool) -> Self {
         let live = crate::config_live_reload::test_live_guard(
             crate::config::test_env_lock::acquire_shared_test_env_lock(),
@@ -275,7 +271,6 @@ impl Rig {
         let root = tempfile::tempdir().unwrap();
         let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
         let root_env = set("AGENTDESK_ROOT_DIR", root.path());
-        // tmux reports canonical socket paths, including macOS's /var -> /private/var alias.
         let namespace = set("TMUX_TMPDIR", &root.path().canonicalize().unwrap());
         let target = [(id, "test-node")];
         let hosts = crate::config::session_hosts::force_for_test(

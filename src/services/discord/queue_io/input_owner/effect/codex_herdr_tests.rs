@@ -1,5 +1,3 @@
-//! The owner's busy Codex effect on a real Herdr socket rig: the adapter takes main's Codex busy
-//! order on the execution's gate, so one paste and one Enter reach the pane or no key does.
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
@@ -15,10 +13,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 const PROMPT: &str = "owner herdr codex question";
-/// The open model turn of the captured rollout's first eleven records.
 const T: &str = "01a11d88-ef31-7860-9d48-88926c4b1809";
 
-/// A busy Codex screen whose composer shows `draft`, as Herdr reads the pane.
 fn screen(draft: &str) -> Value {
     let text = format!(
         "• Working (3s • esc to interrupt)\n\n› {draft}\n\n  gpt-5.4 xhigh · 87% context left"
@@ -29,14 +25,11 @@ fn screen(draft: &str) -> Value {
     }})
 }
 
-/// Every thread admits Herdr input, as an unstopped node does.
 fn open() {
     let stop = std::env::temp_dir().join(format!("adk-och-none-{}", uuid::Uuid::new_v4()));
     std::mem::forget(force_for_test(Admission::new(true, Some(stop))));
 }
 
-/// A Bound Codex execution on a real rig's pane, owned by a logical session that is not its pane
-/// id, over a rollout whose open model turn is `T`.
 struct Pane {
     rig: HerdrRig,
     channel: u64,
@@ -148,7 +141,6 @@ impl Pane {
         busy_inject::frame("discord", "7", "tester", &self.nonce(), PROMPT)
     }
 
-    /// One admitted original on the real mailbox, shared by one attempt or an automatic retry.
     fn with_owner<R>(
         &self,
         run: impl FnOnce(
@@ -217,7 +209,6 @@ impl Pane {
         .leaf()
     }
 
-    /// One owner attempt through the V2 pump with this pane's leaf aimed at `target_turn`.
     fn attempt(&self, target_turn: &str) -> (Completion, Value) {
         self.attempt_on(self.leaf(target_turn))
     }
@@ -233,7 +224,6 @@ impl Pane {
         })
     }
 
-    /// The legacy ledger holds no row for this nonce: registering it again is accepted.
     fn ledger_free(&self) -> bool {
         let (register, withdraw) = (
             crate::services::tui_prompt_dedupe::register_injected_steer,
@@ -245,8 +235,6 @@ impl Pane {
     }
 }
 
-/// A busy Codex Herdr arrival takes the adapter: one paste of the reserved frame and one Enter on
-/// the bound pane, the head settled, and the legacy ledger row released.
 #[test]
 fn owner_herdr_busy_codex_pastes_and_enters_once() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -307,7 +295,6 @@ fn a_session_core_takes_a_busy_codex_input_once_also_while_it_asks() {
     }
 }
 
-/// Model turn observations and a person's draft do not veto an owned delivery.
 #[test]
 fn owner_herdr_busy_codex_delivers_a_moved_turn_or_a_draft_once() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -331,8 +318,6 @@ fn owner_herdr_busy_codex_delivers_a_moved_turn_or_a_draft_once() {
     }
 }
 
-/// The owner's ready pins the bound physical pane, not the logical session; a pin it cannot take
-/// refuses before any key and leaves no ledger row.
 #[test]
 fn owner_ready_refusal_pins_the_physical_pane_and_sends_nothing() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -404,8 +389,6 @@ fn a_busy_codex_input_outside_a_channel_attempt_sends_no_key() {
     assert!(pane.ledger_free());
 }
 
-/// A real Codex Modal veto holds the same admission with no timer; the next wake retries the
-/// actual adapter.
 #[test]
 fn a_codex_modal_is_retried_by_the_drive_on_its_next_wake() {
     use crate::services::discord::queue_io::input_owner::drive::{self, Drive, Handoff};
@@ -567,7 +550,6 @@ fn a_pre_write_herdr_gate_refusal_has_no_unknown_attempt() {
     });
 }
 
-/// A paste with no acknowledgement remains Unknown through checked purge; an explicit clear removes it.
 #[test]
 fn a_possible_herdr_paste_stays_owned_through_purge_until_explicit_clear() {
     use crate::services::turn_orchestrator::QueuePersistenceContext;

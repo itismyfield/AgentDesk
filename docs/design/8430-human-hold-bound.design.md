@@ -71,7 +71,7 @@ terminal이 빠진 상류 원인도 있다. 02:47:35에 watcher instance 7이 �
 | E28 | src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:111-158 | refuse_readiness_front / refuse_expired_front | 기한이 지나면 front를 refused_fronts로 버림 | ReadinessHold | **버림 경로 D1** |
 | E29 | src/services/turn_orchestrator/queued_head/v2/readiness_hold.rs:183-211 | approve_first_key / leaf_outlived_due | 기한 뒤 첫 키 거부 | ReadinessHold | **버림 경로 D2**(i8343 재현 2) |
 | E30 | src/services/turn_orchestrator/queued_head/v2/retry_wait.rs:62-89 | enter_retry_wait | Pending*/OwnLaunchTimeout/RootRecoveryHeld 30→300초 | grant/claim | 발동 금지(원인이 따로 있다) |
-| E31 | src/services/discord/router/message_handler/provider_dispatch/owner_input/preclaim_wait.rs:14-46 | before_claim | `herdr_root_recovery_held` | root_replaced::preclaim | 발동 금지 |
+| E31 | src/services/discord/router/message_handler/provider_dispatch/owner_input/preclaim_wait.rs:11-42 | before_claim | `herdr_root_recovery_held` | root_replaced::preclaim | 발동 금지 |
 | E32 | OI:770-821, 974-981, 1080-1123 | start_waits / start_idle | synthetic 전용 Watch/Event, WRITER_HELD, TURN_MODE_AWAITED | row, 화면, activity | synthetic이라 상한 밖이다 |
 | E33 | OI:1121 ← src/services/discord/router/message_handler/foreign_row.rs:75-99 ← live_bridge.rs:271-331 ← intake_turn.rs | start_idle → admit | **another turn's durable inflight row**: NotSent인데 hold하지 않음 → `stalled` | inflight row(Managed) | **i8372**. Target은 보류로 바꾸고 상한이 다룬다(§6.5) |
 | E34 | OI:1171-1178 | hold_start | owner.hold_front | – | 공통 hold 기록 지점 |

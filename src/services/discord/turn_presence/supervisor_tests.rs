@@ -15,7 +15,6 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// Busy types at once, refreshes at each deadline, and stops when the channel reads idle.
 #[tokio::test(start_paused = true)]
 async fn busy_types_at_once_then_at_refresh_interval_and_idle_stops_it() {
     let interval = TYPING_EVERY.as_secs();
@@ -41,8 +40,6 @@ async fn busy_types_at_once_then_at_refresh_interval_and_idle_stops_it() {
     }
 }
 
-/// A send still in flight when the channel turns idle is aborted: it counts nothing and leaves
-/// no deadline; a late success observed for an older generation counts only as late.
 #[tokio::test(start_paused = true)]
 async fn a_send_overtaken_by_idle_counts_nothing_and_schedules_nothing() {
     let channel = 6_200_002;
@@ -57,7 +54,6 @@ async fn a_send_overtaken_by_idle_counts_nothing_and_schedules_nothing() {
     assert_eq!(fake.typed_secs(channel), [0]);
     assert_eq!(typing_counts(channel), (0, 0));
 
-    // A send from an earlier busy spell that lands in a later one is late, not this spell's.
     let (mut presence, now) = (Presence::new(), Instant::now());
     let read = |observed| Reading::unwatched_for_tests(observed, Some("pane"), Some("/t.jsonl"));
     let mut first = None;
@@ -84,8 +80,6 @@ async fn a_send_overtaken_by_idle_counts_nothing_and_schedules_nothing() {
     );
 }
 
-/// Waiting input sees one notice after a minute; recovery starts a fresh grace and a
-/// continuous cause then remains suppressed.
 #[tokio::test(start_paused = true)]
 async fn unknown_for_a_minute_notices_once_per_cause_spell() {
     let channel = 6_200_004;
@@ -108,7 +102,6 @@ async fn unknown_for_a_minute_notices_once_per_cause_spell() {
     assert!(status(channel).unwrap()["unknown_notice"]["posted_at"].is_string());
 }
 
-/// An unaffected Unknown appears in health and the first waiting input gets its own grace.
 #[tokio::test(start_paused = true)]
 async fn unknown_without_input_notices_only_when_a_waiting_head_is_affected() {
     let channel = 6_200_031;
@@ -158,8 +151,6 @@ async fn unknown_without_input_notices_only_when_a_waiting_head_is_affected() {
     assert!(fake.kick_secs().is_empty(), "Unknown never wakes the queue");
 }
 
-/// A token alone is affected input: one notice after the grace, none again for the same cause,
-/// and none once the token is released.
 #[tokio::test(start_paused = true)]
 async fn unknown_with_only_a_token_notices_until_the_token_is_released() {
     let channel = 6_200_032;
@@ -185,7 +176,6 @@ async fn unknown_with_only_a_token_notices_until_the_token_is_released() {
     assert_eq!(fake.notice_secs(), [60]);
 }
 
-/// A new supervisor over an idle channel sends nothing, wakes nothing and posts nothing.
 #[tokio::test(start_paused = true)]
 async fn a_new_supervisor_over_an_idle_channel_stays_silent() {
     let channel = 6_200_005;
@@ -276,8 +266,6 @@ async fn a_marker_left_on_disk_alone_is_woken_on_transition() {
     assert_eq!(fake.kick_secs(), [12]);
 }
 
-/// A front only an input owner holds is read from that owner: the busy spell and the idle transition
-/// each wake the owner once, and an unchanged Idle at 2, 5, 30 and 60 seconds wakes neither.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn an_owned_front_wakes_its_owner_once_at_the_idle_transition_and_never_by_time() {
@@ -319,8 +307,6 @@ async fn an_owned_front_wakes_its_owner_once_at_the_idle_transition_and_never_by
     assert_eq!(fake.kick_secs(), Vec::<u64>::new());
 }
 
-/// Self-started turns hold no token and leave idle gaps too short to admit an owned front: each
-/// busy spell wakes the owner once so the front joins the running turn instead of starving.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn an_owned_front_joins_consecutive_self_started_turns_at_each_busy_spell() {
@@ -356,8 +342,6 @@ async fn an_owned_front_joins_consecutive_self_started_turns_at_each_busy_spell(
     assert_eq!(fake.kick_secs(), Vec::<u64>::new());
 }
 
-/// The live presence read of a channel without a mailbox mints none: it reports no input, or the
-/// on-disk marker's input; a channel whose owner holds a front still reports that front.
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn the_live_presence_read_never_mints_a_mailbox_for_an_absent_channel() {
@@ -406,8 +390,6 @@ async fn the_live_presence_read_never_mints_a_mailbox_for_an_absent_channel() {
     assert_eq!(observed, expected, "(channel, read, registry entry)");
 }
 
-/// The live effects' owner wake reaches the channel's owner drive, which grants the queued front
-/// and hands it to the idle start.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_live_owner_wake_hands_the_queued_front_to_the_owner_drive() {
@@ -447,7 +429,6 @@ async fn the_live_owner_wake_hands_the_queued_front_to_the_owner_drive() {
     assert!(handed, "the owner drive granted its front");
 }
 
-/// A slow effect on one channel leaves another channel's typing cadence intact.
 #[tokio::test(start_paused = true)]
 async fn a_slow_notice_holds_only_its_own_channel() {
     for (slow, fast, notice, duration) in [
@@ -483,7 +464,6 @@ async fn a_slow_notice_holds_only_its_own_channel() {
     }
 }
 
-/// A reading a later poll moved past publishes nothing: no transition, no typing, no wake.
 #[tokio::test(start_paused = true)]
 async fn an_overtaken_reading_is_never_published() {
     let channel = 6_200_011;
@@ -502,8 +482,6 @@ async fn an_overtaken_reading_is_never_published() {
     );
 }
 
-/// Only confirmed turn-mode channels are supervised, and only they get a `turn_presence` block,
-/// which carries every field the turn endpoint documents.
 #[tokio::test(start_paused = true)]
 async fn only_confirmed_channels_are_supervised_and_reported() {
     let (confirmed, unconfirmed) = (6_200_012, 6_200_013);
@@ -578,8 +556,6 @@ fn injection_hourglass_requires_registration_confirmation_and_a_running_supervis
     lock(&REGISTERED).remove(provider.as_str());
 }
 
-/// A channel config binds only through a binding that does not run leaves the supervised set and
-/// health, even with turn mode confirmed and an Unknown already held.
 #[tokio::test(start_paused = true)]
 async fn a_channel_whose_binding_does_not_run_is_neither_supervised_nor_reported() {
     let channel = 6_200_041;
@@ -614,7 +590,6 @@ async fn a_channel_whose_binding_does_not_run_is_neither_supervised_nor_reported
     lock(&REGISTERED).remove(provider.as_str());
 }
 
-/// A worker ends with its channel's supervision, so a Busy spell left behind refreshes no typing.
 #[tokio::test(start_paused = true)]
 async fn a_channel_leaving_supervision_ends_its_worker_and_its_typing() {
     let channel = 6_200_042;

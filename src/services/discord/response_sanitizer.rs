@@ -1,5 +1,3 @@
-//! Outbound response sanitizer for AgentDesk-owned hidden context.
-
 use crate::domain::memory_guidance;
 
 #[path = "subagent_notification_card.rs"]
@@ -83,10 +81,6 @@ impl PromptSection {
     ];
 }
 
-/// Remove leading Claude/Codex TUI housekeeping text that can be emitted by
-/// resume/meta prompts before the real assistant body. Preserve legitimate
-/// prose like "No response requested. But ..." where the phrase is part of
-/// the answer rather than a standalone chrome chunk.
 pub fn strip_leading_tui_response_chrome(input: &str) -> String {
     let mut stripped = input;
     let mut changed = false;
@@ -108,7 +102,6 @@ pub fn strip_leading_tui_response_chrome(input: &str) -> String {
     }
 }
 
-/// True when `text` is exactly one TUI chrome phrase apart from surrounding whitespace.
 pub(crate) fn is_standalone_tui_response_chrome(text: &str) -> bool {
     TUI_IDLE_RESPONSE_CHROME_PREFIXES.contains(&text.trim())
 }

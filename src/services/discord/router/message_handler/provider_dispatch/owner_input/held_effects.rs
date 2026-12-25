@@ -41,7 +41,6 @@ pub(super) async fn settle(
     }
 }
 
-/// Counts, per channel, the hold-notice candidates and handback markers a refusal reached.
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) mod spy {
     use std::collections::HashMap;
@@ -53,7 +52,6 @@ pub(in crate::services::discord) mod spy {
         SEEN.lock().unwrap().entry(channel).or_default()[effect] += 1;
     }
 
-    /// The (notice candidates, markers) `channel` reached so far.
     pub fn seen(channel: u64) -> (usize, usize) {
         let [notices, markers] = SEEN
             .lock()

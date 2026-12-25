@@ -25,22 +25,13 @@ use crate::services::discord::queue_io::input_owner::restart_seed::PROMPT as RES
 const RESTART_SEED_PROMPT: &str = "안녕하세요. 세션 재시작 완료.";
 const LOSES_TURN: &str = "⚠ 진행 중 턴 1회 손실 가능 — 안전하게 중단합니다.";
 
-/// Outcome of resolving the reload action against the current session state.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum RestartAction {
-    /// No active session — the seed turn will create one when a workspace is resolvable.
     NoActiveSession,
-    /// Active session, no captured provider session_id (fresh session, hasn't completed
-    /// its first turn yet). Killing tmux is safe but resume isn't possible.
     ActiveSessionWithoutSessionId,
-    /// Active session with a captured provider session_id. Providers with resume support
-    /// receive it on the immediate seed turn.
     ActiveSessionResumable { session_id: String },
 }
 
-/// Inspect the channel's current session state and decide what kind of reload action
-/// applies. Pure with respect to the captured snapshot, so it can be unit-tested by
-/// passing the (`session_present`, `session_id`) tuple directly via the helper below.
 pub(super) async fn resolve_restart_action(
     shared: &SharedData,
     channel_id: poise::serenity_prelude::ChannelId,
@@ -54,7 +45,6 @@ pub(super) async fn resolve_restart_action(
     classify_restart_action(snapshot)
 }
 
-/// Pure classifier — exposed for tests.
 pub(super) fn classify_restart_action(session_snapshot: Option<Option<String>>) -> RestartAction {
     match session_snapshot {
         None => RestartAction::NoActiveSession,
@@ -171,7 +161,6 @@ where
     const MAX_ATTEMPTS: usize = 2;
     const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
 
-    // Conflict is a pre-spawn rejection; an accepted seed is never submitted again.
     for attempt in 0..MAX_ATTEMPTS {
         match start().await {
             Ok(_) => return RestartSeedStatus::Started,
@@ -194,8 +183,6 @@ where
     RestartSeedStatus::Busy
 }
 
-/// Cancels the in-flight turn and resets the managed session, after the host check: `Err`
-/// carries why a session the guard keeps was left as it was, turn and process included.
 async fn restart_managed_session<Warn, WarnFut>(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -267,8 +254,6 @@ where
     }
 }
 
-/// The restart `/restart` and `!restart` share once the sender is authorized; every
-/// reply goes through `say`.
 async fn restart_channel<Say, SayFut, Seed, SeedFut>(
     http: &Arc<serenity::Http>,
     data: &Data,
@@ -293,7 +278,6 @@ where
     let token = Some(data.shared.token_hash.as_str());
     let decided = host_decision(pool, token, Some(&data.provider), channel_id.get()).await;
     match decided {
-        // No host is restarted while the execution's host is not known.
         HostDecision::Hold(reason) => {
             say(format!(
                 "♻ 실행 호스트를 확인하지 못해 재시작하지 않았어요({reason})"
@@ -362,8 +346,6 @@ async fn run_restart(ctx: Context<'_>, command_name: &'static str) -> Result<(),
     .await
 }
 
-/// `!restart`, the agents' `/restart`: intake has already authorized the sender, and
-/// each reply answers the command message.
 pub(super) async fn run_text_restart(
     ctx: &serenity::Context,
     msg: &serenity::Message,
@@ -573,7 +555,6 @@ pub(in crate::services::discord) async fn switch_terminal_for_tests(
 pub(in crate::services::discord) type SayProbe =
     Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
 
-/// Runs the common restart and lets `probe` observe the channel as each reply is said.
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) async fn restart_channel_probed_for_tests(
     http: &Arc<serenity::Http>,

@@ -1,10 +1,3 @@
-//! Opt-in destructive Discord controls for the live E2E harness (#4488).
-//!
-//! The HTTP route subtree is mounted only when `AGENTDESK_E2E_CONTROL=1` was
-//! present when dcserver started, and every operation is restricted to channel
-//! IDs captured from `AGENTDESK_E2E_CHANNEL_IDS` at boot. Failure injections are
-//! scoped to one provider/channel/operation, consumed once, and expire quickly.
-
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

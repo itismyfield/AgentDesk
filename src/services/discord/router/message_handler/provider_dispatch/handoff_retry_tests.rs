@@ -1,6 +1,4 @@
 mod held_once_tests {
-    //! A person's refused front owes its hold-notice candidate and handback marker once per
-    //! hold, however often the owner drive re-judges it; A→B→A is a new hold each time.
     use super::super::super::super::owner_drive_for_test as owner_drive;
     use super::super::super::super::owner_input::held_effects::spy;
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
@@ -19,7 +17,6 @@ mod held_once_tests {
 
     const PORT_DISCOVERY_AGENT: &str = "Go-http-client/1.1";
 
-    /// A Discord REST client whose every request is recorded and whose every post fails.
     async fn failing_rest(
         on_first_post: impl FnOnce() + Send + 'static,
     ) -> (Requests, Arc<crate::services::discord::serenity::Http>) {
@@ -64,7 +61,6 @@ mod held_once_tests {
     async fn hold_effects_run_once_per_writer_generation_even_when_the_writer_changes_mid_notice() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let (channel, message) = (100_000_008_458_300, 100_000_008_458_301_u64);
-        // The owner's notice and marker read the channel through the runtime's own mailbox.
         let shared = crate::services::discord::make_shared_data_for_tests();
         let readiness = crate::services::tui_o::writer::host::process_readiness();
         let writer = readiness.claim_for_test(channel);
@@ -137,7 +133,6 @@ mod held_once_tests {
         });
         let at = (ProviderKind::Codex, channel);
         let drive = owner_drive((mailbox.clone(), None), at, idle, Some(shared.clone()));
-        // After each look settled: the queue file's inode and bytes, REST requests, reaction ops.
         let mut after = Vec::new();
         let mut discovery_status = None;
         for index in 0..=HOLDS.len() {
@@ -176,13 +171,11 @@ mod held_once_tests {
             "one marker per hold; a notice candidate only per hold waiting for a person"
         );
         let (file, rest, ops, _) = &after[1];
-        // The first hold claimed its notice durably, tried its post once and added its marker.
         let stored: serde_json::Value = serde_json::from_slice(&file.1).unwrap();
         assert_eq!(stored["items"][0]["queue_notice_claimed"], true, "{stored}");
         let posts = |rest: &[String]| rest.iter().filter(|r| r.starts_with("POST ")).count();
         assert_eq!(posts(rest), 1, "one failed notice post: {rest:?}");
         assert_eq!(ops.1, 1, "the first hold's one 📬 marker");
-        // Re-judging that hold published no queue write, sent nothing and touched no reaction.
         let (file, rest, ops, _) = &after[2];
         for (look, later) in after[3..=5].iter().enumerate() {
             assert_eq!(later.0.0, file.0, "look {}: no publish", look + 2);
@@ -195,7 +188,6 @@ mod held_once_tests {
                 look + 2
             );
         }
-        // The failed post is never retried by a later hold either: the claim stays spent.
         assert_eq!(posts(&after[8].1), 1, "{:?}", after[8].1);
         assert_eq!(discovery_status, Some(reqwest::StatusCode::NOT_FOUND));
 

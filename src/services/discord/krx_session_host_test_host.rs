@@ -1,6 +1,3 @@
-//! KRX session_host tests that call discord-layer items, declared here so they leave the KRX crate.
-//! Mounted ungated: each `mod` carries its original cfg chain; every `#[path]` file stays in place.
-
 #[cfg(test)]
 #[path = "../session_host/herdr_gate_tests.rs"]
 mod herdr_gate;

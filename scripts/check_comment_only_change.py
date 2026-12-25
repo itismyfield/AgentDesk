@@ -4,7 +4,8 @@
 Usage: ``check_comment_only_change.py <base-ref> [head-ref]``
 
 For every changed ``.rs`` file the two sides are reduced to a normal form that
-drops comments, collapses code whitespace to single spaces, and keeps string,
+drops comments (except ``///`` docs that clap and poise turn into runtime help,
+which count as code), collapses code whitespace to single spaces, and keeps string,
 raw-string and char literal bytes verbatim. The verdict is byte equality of
 those normal forms, so the answer does not move with line numbers, indentation
 or where a comment sat on its line. Any other change -- one character of code,
@@ -28,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import json
 import re
 import subprocess
 import sys
@@ -38,6 +40,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from rust_lex import COMMENT, SPACE, StripState, lex_segments  # noqa: E402
+from strip_comments import ParseError, runtime_doc_lines  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKING_TREE = "<working tree>"
@@ -66,6 +69,7 @@ def normalize(text: str) -> tuple[str, list[int], list[int]]:
     """Return the comment-free normal form plus an offset -> source line map."""
 
     state = StripState()
+    help_lines = set().union(*runtime_doc_lines(text, "<source>").values())
     pieces: list[str] = []
     starts: list[int] = []
     lines: list[int] = []
@@ -81,7 +85,9 @@ def normalize(text: str) -> tuple[str, list[int], list[int]]:
 
     for lineno, line in enumerate(text.splitlines(), start=1):
         for kind, chunk in lex_segments(line, state):
-            if kind in (COMMENT, SPACE):
+            if kind == COMMENT and lineno in help_lines and chunk.startswith("///"):
+                chunk = f"#[doc = {json.dumps(chunk[3:].strip(), ensure_ascii=False)}]"
+            elif kind in (COMMENT, SPACE):
                 pending_space = True
                 continue
             if pending_space and pieces:
@@ -275,7 +281,11 @@ def check(base_ref: str, head_ref: str, allow_non_rust: bool) -> int:
         if base_text is None or head_text is None:
             failures.append(f"{new_path}: could not read both sides as UTF-8 text")
             continue
-        divergence = first_divergence(base_text, head_text)
+        try:
+            divergence = first_divergence(base_text, head_text)
+        except (ParseError, ValueError) as error:
+            failures.append(f"{new_path}: could not locate runtime help docs: {error}")
+            continue
         if divergence is None or same_after_rustfmt(base_text, head_text):
             continue
         base_line, head_line = divergence

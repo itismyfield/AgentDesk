@@ -1,9 +1,5 @@
-//! Durable task-notification card authority (#4055).
-//!
-//! Prompt observation and terminal response delivery both converge here. A
-//! semantic event owns one durable row and one stable Discord nonce; only this
-//! module may create, edit, or replace its completion card.
-
+#[cfg(unix)]
+pub mod background_child_completion;
 mod card_post;
 mod card_render;
 mod footer_only_marker;
@@ -12,9 +8,6 @@ mod inline_delivery;
 mod response_chunks;
 mod store;
 mod terminal_identity;
-// Background-child completions from transcript task notifications, re-imported by `tui_prompt_relay`.
-#[cfg(unix)]
-pub mod background_child_completion;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod inline_contract_test_support {

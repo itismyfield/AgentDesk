@@ -467,9 +467,6 @@ async fn durable_terminal_identity_suppresses_restart_compaction_exact_replay_pg
     .expect("age delivered card past the former one-hour dedupe window");
     pool.close().await;
 
-    // A process restart loses every in-memory nonce/message cache. Compaction
-    // also shifts the transcript byte boundary and can mint a new synthetic
-    // anchor/session, but the provider entry id remains byte-for-byte stable.
     let restarted_pool = pg_db.connect_and_migrate().await;
     let replay_event = sourced_event(
         "AgentDesk-claude-4295-after-compact-offset-reset",

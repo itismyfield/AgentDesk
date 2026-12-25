@@ -1,5 +1,3 @@
-//! Herdr termination fixture with a scripted OS and a fake socket server.
-
 use crate::services::session_host;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
@@ -134,8 +132,6 @@ impl Drop for LiveTerminateSwitch {
     }
 }
 
-/// An OS whose launch evidence can be swapped between requests and whose answer for the
-/// recorded provider's existence is scripted.
 pub(super) struct ScriptedOs {
     inner: Mutex<Arc<dyn ProcessOs>>,
     exists: Result<bool, RestoreUnverified>,
@@ -158,7 +154,6 @@ impl ScriptedOs {
     pub(super) fn swap(&self, inner: Arc<dyn ProcessOs>) {
         *self.inner.lock().unwrap() = inner;
     }
-    /// Runs once, inside the next read of whether the recorded provider still exists.
     fn on_exists(&self, hook: CloseHook) {
         *self.on_exists.lock().unwrap() = Some(hook);
     }
@@ -199,8 +194,6 @@ impl ProcessOs for ScriptedOs {
     }
 }
 
-/// Re-runs test `path` in a child owning its boot section, O writer list and Herdr
-/// provenance (config written before it started); returns whether this is that child.
 pub fn in_child(path: &str, channel: u64) -> bool {
     let name = path.split_once("::").unwrap().1;
     if let Some(child) = std::env::var_os(TERMINATE_TEST_CHILD) {
@@ -230,13 +223,10 @@ pub struct P11TerminationRig {
 }
 
 impl P11TerminationRig {
-    /// The server and the boot section for `channel`, installed for this whole child
-    /// process; nothing under the runtime root is written yet.
     pub fn boot(channel: u64) -> Self {
         Self::boot_with(channel, false)
     }
 
-    /// As `boot`, with the recorded provider's process read as alive when `provider_alive`.
     pub fn boot_with(channel: u64, provider_alive: bool) -> Self {
         assert!(std::env::var_os(TERMINATE_TEST_CHILD).is_some());
         let server = serve();
@@ -271,8 +261,6 @@ impl P11TerminationRig {
         }
     }
 
-    /// Installs this node's registry and an accepting O writer on the calling thread for the
-    /// rest of its life; a runtime runs it on every thread it starts.
     pub fn thread_installer(&self) -> impl Fn() + Send + Sync + 'static {
         let (boot, os) = (self.boot.clone(), self.os.clone());
         let mut witness =
@@ -293,15 +281,12 @@ impl P11TerminationRig {
             std::mem::forget(crate::services::herdr_launch::force_writer_accepts(Some(
                 true,
             )));
-            // Intake's own O readiness read, as a writer that accepts answers it.
             std::mem::forget(
                 crate::services::tui_o::cutover::intake_route::test_probe::answer_with(|_| true),
             );
         }
     }
 
-    /// Execution `EXECUTION` in `state` on the server's pane under `session_key`, provider
-    /// alive and, unless retired, its hold taken; the live terminate and turn switches on.
     pub async fn bind(
         &self,
         pool: &sqlx::PgPool,
@@ -314,7 +299,6 @@ impl P11TerminationRig {
             .await
     }
 
-    /// As `bind` for a Pending execution no attach ever took: no hold, evidence recorded.
     pub async fn bind_never_attached(
         &self,
         pool: &sqlx::PgPool,
@@ -326,7 +310,6 @@ impl P11TerminationRig {
             .await
     }
 
-    /// As `bind_never_attached` for a launch whose provider was never proven: no evidence.
     pub async fn bind_without_evidence(
         &self,
         pool: &sqlx::PgPool,
@@ -338,7 +321,6 @@ impl P11TerminationRig {
             .await
     }
 
-    /// An existing channel identity whose first hosted execution will come from the launch.
     pub async fn bind_legacy(
         &self,
         pool: &sqlx::PgPool,
@@ -396,7 +378,6 @@ impl P11TerminationRig {
         switches
     }
 
-    /// The record `bind` stored, as a fresh input target would read it.
     pub fn record(&self, token_hash: &str, session_key: &str) -> HostedExecution {
         let logical = session_key.rsplit_once(':').unwrap().1;
         let mut record = self.record_at_runtime_root(HostedState::Bound);
@@ -406,7 +387,6 @@ impl P11TerminationRig {
         record
     }
 
-    /// As `bind`, for an execution of `provider` whose launch context file is `context`.
     pub async fn bind_as(
         &self,
         pool: &sqlx::PgPool,
@@ -436,7 +416,6 @@ impl P11TerminationRig {
         switches
     }
 
-    /// The record `bind_as` stores for `provider` in `state`.
     pub fn record_as(
         &self,
         (token_hash, session_key): (&str, &str),
@@ -456,15 +435,12 @@ impl P11TerminationRig {
         record
     }
 
-    /// Every write the server received, as `(method, params)`, in order.
     pub fn writes_with_params(&self) -> Vec<(String, Value)> {
         let method = |m: &Value| m["method"].as_str().unwrap_or("").to_owned();
         let writes = self.server.mutations().into_iter();
         writes.map(|m| (method(&m), m["params"].clone())).collect()
     }
 
-    /// Holds the next provider-existence read, which only the service's end check makes
-    /// after its close: `arrived` fires there and the read waits until `release` is sent.
     pub fn pause_end_check(&self) -> EndCheckPause {
         let (arrived_tx, arrived) = tokio::sync::oneshot::channel();
         let (release, wait) = std::sync::mpsc::channel::<()>();
@@ -479,13 +455,11 @@ impl P11TerminationRig {
         self.os.fail_next_read();
     }
 
-    /// The recorded pane's provider now names another execution's launch context.
     pub fn run_other_execution(&self) {
         let other = context("fedcba9876543210fedcba9876543210");
         self.os.swap(Arc::new(FakeOs::launched(env_naming(&other))));
     }
 
-    /// A restarted server restored the pane as shell `FRESH` alone.
     pub fn restore_shell(&self) {
         let os = FakeOs::launched(Vec::new()).starting(FRESH, &[start(2_000)]);
         self.os.swap(Arc::new(os));
@@ -540,7 +514,6 @@ impl P11TerminationRig {
         self.os.swap(Arc::new(os));
     }
 
-    /// Every write the server received, as `(method, pane_id)`, in order.
     pub fn writes(&self) -> Vec<(String, String)> {
         self.server
             .mutations()
@@ -554,11 +527,9 @@ impl P11TerminationRig {
     }
 }
 
-/// Restores the live config the child started with.
 pub struct LiveSwitches(LiveTerminateSwitch);
 
 impl LiveSwitches {
-    /// The live terminate switch set to `enabled`, the turn switch on.
     pub fn set_terminate(&self, enabled: Option<bool>) {
         let mut config = self.0.0.clone();
         config.runtime.herdr_terminate_enabled = enabled;
@@ -567,18 +538,15 @@ impl LiveSwitches {
     }
 }
 
-/// A held end check: the service waits between its close and its retire CAS.
 pub struct EndCheckPause {
     pub arrived: tokio::sync::oneshot::Receiver<()>,
     pub release: std::sync::mpsc::Sender<()>,
 }
 
-/// Whether the execution's input hold is still taken.
 pub fn held() -> bool {
     input_hold_active(NONCE)
 }
 
-/// The execution `session_key`'s row records, if it is a readable known record.
 pub async fn row(pool: &sqlx::PgPool, session_key: &str) -> Option<(HostedState, String)> {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
@@ -593,7 +561,6 @@ pub async fn row(pool: &sqlx::PgPool, session_key: &str) -> Option<(HostedState,
     }
 }
 
-/// A fresh input target of the execution, refused while its termination fence is shut.
 pub fn input_pin(record: &HostedExecution) -> Result<(), HerdrGateRefusal> {
     let target = herdr_registry::registry()
         .target(record)
@@ -603,13 +570,10 @@ pub fn input_pin(record: &HostedExecution) -> Result<(), HerdrGateRefusal> {
     pinned
 }
 
-/// The server's reply to the next write, withheld until `release` is sent or dropped;
-/// `reached` fires once that write is at the server. Reads pass straight through.
 pub struct WriteHold {
     pub reached: tokio::sync::oneshot::Receiver<()>,
     pub release: std::sync::mpsc::Sender<()>,
     stop: Arc<AtomicBool>,
-    /// The server's own socket, moved aside while the relay owns its path.
     real: PathBuf,
     path: PathBuf,
     thread: Option<JoinHandle<()>>,
@@ -618,7 +582,6 @@ pub struct WriteHold {
 impl Drop for WriteHold {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // A reply still held is let go, so the relay thread can end.
         drop(std::mem::replace(
             &mut self.release,
             std::sync::mpsc::channel().0,
@@ -635,8 +598,6 @@ type Held = Option<(
     std::sync::mpsc::Receiver<()>,
 )>;
 
-/// Carries one connection's request to `real` and its reply back, holding a write's reply;
-/// with `hide`, snapshots list no pane.
 fn relay(client: UnixStream, real: &std::path::Path, held: &mut Held, hide: bool) {
     let _ = client.set_nonblocking(false);
     let _ = client.set_read_timeout(Some(Duration::from_secs(3)));
@@ -655,7 +616,6 @@ fn relay(client: UnixStream, real: &std::path::Path, held: &mut Held, hide: bool
         parsed["result"]["snapshot"]["panes"] = json!([]);
         reply = format!("{parsed}\n");
     }
-    // A witness-only dial carries no request; only a named write is held.
     let write = serde_json::from_str::<Value>(&request).is_ok_and(|request| {
         request["method"].as_str().is_some_and(|method| {
             !matches!(method, "ping" | "session.snapshot" | "pane.process_info")
@@ -671,12 +631,10 @@ fn relay(client: UnixStream, real: &std::path::Path, held: &mut Held, hide: bool
 }
 
 impl P11TerminationRig {
-    /// Puts a relay at the server's path that holds the next write's reply.
     pub fn hold_next_write(&self) -> WriteHold {
         self.relay(true, false)
     }
 
-    /// Puts a relay at the server's path under which every pane is gone.
     pub fn hide_panes(&self) -> WriteHold {
         self.relay(false, true)
     }
@@ -709,8 +667,6 @@ impl P11TerminationRig {
         }
     }
 
-    /// While `required`, a close is answered as Herdr 0.9.3 answers a worktree-group
-    /// parent's last pane, and the pane stays.
     pub fn require_confirmation(&self, required: bool) {
         let reply = json!({"error": {
             "code": "confirmation_required",
@@ -723,8 +679,6 @@ impl P11TerminationRig {
     }
 }
 
-/// The child `in_child` would start for test `path`, its Herdr config written under `home`,
-/// for a caller that judges the child's exit itself.
 pub fn child_command(path: &str, channel: u64, home: &std::path::Path) -> std::process::Command {
     let name = path.split_once("::").unwrap().1;
     let config = home.join("config.toml");
@@ -746,12 +700,10 @@ pub fn child_command(path: &str, channel: u64, home: &std::path::Path) -> std::p
     command
 }
 
-/// Whether this process is a terminate test's child.
 pub fn is_child() -> bool {
     std::env::var_os(TERMINATE_TEST_CHILD).is_some()
 }
 
-/// This thread sees no Herdr endpoint until its installer runs again.
 pub fn clear_endpoints_here() {
     let none = BootSessionHosts::from_config(&crate::config::Config::default()).unwrap();
     std::mem::forget(herdr_registry::force_for_test(HerdrRegistry::build(&none)));

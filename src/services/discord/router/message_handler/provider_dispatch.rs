@@ -1,6 +1,3 @@
-//! Shared provider invocation for user intake and explicit headless turns.
-//! Keep their provider selection, cancellation and session options identical.
-
 use std::sync::{Arc, mpsc::Sender};
 
 use crate::services::agent_protocol::StreamMessage;
@@ -24,7 +21,6 @@ pub(in crate::services::discord) use owner_input::{
     owner_drive as owner_drive_for_test, start_idle as start_idle_for_test, wake_drive_for_test,
 };
 
-/// No input owner runs a turn off unix.
 #[cfg(not(unix))]
 pub(in crate::services::discord) enum OwnerTurn {}
 #[cfg(not(unix))]
@@ -47,7 +43,6 @@ pub(super) struct StreamingTurn<'a> {
     #[cfg(unix)]
     pub native_context: Option<serde_json::Value>,
     pub pool: Option<&'a sqlx::PgPool>,
-    /// The bot whose channel lease a Herdr turn takes to resolve an unplaced launch.
     pub shared: Option<&'a Arc<crate::services::discord::SharedData>>,
     pub provider: &'a ProviderKind,
     pub prompt: &'a str,
@@ -62,7 +57,6 @@ pub(super) struct StreamingTurn<'a> {
     pub channel_id: u64,
     pub model: Option<&'a str>,
     pub native_fast_mode: Option<bool>,
-    /// The channel's requested reasoning effort for the provider launch.
     pub effort: Option<&'a str>,
     pub compact_token_limit: Option<u64>,
     pub force_fresh: bool,
@@ -350,7 +344,6 @@ mod herdr {
         }
     }
 
-    /// The channel's canonical row owner, named by the session key the turn runs under.
     fn owner(provider: &ProviderKind, channel_id: u64) -> Result<HostedOwner, String> {
         let context = crate::services::platform::active_provider_context(provider.as_str());
         let key = context.and_then(|context| context.session_key);
@@ -532,7 +525,6 @@ mod herdr {
             })
         }
 
-        /// Waits on the channel's transition lease as any transition claim does.
         fn lease(&self) -> Result<UnplacedLease, String> {
             let shared = self.shared.ok_or("no channel lease")?;
             let channel = crate::services::discord::ChannelId::new(self.channel_id);
@@ -541,7 +533,6 @@ mod herdr {
                 .map_err(|_| "transition_busy".to_string())
         }
 
-        /// `Ok` only while the reconcile reads the Bound execution as a match.
         fn confirmed(
             &self,
             owner: &HostedOwner,

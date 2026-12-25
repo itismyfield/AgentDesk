@@ -1,5 +1,3 @@
-//! `#[path]` files keep their original cfg chain; the other children hold moved inline tests.
-
 #[cfg(test)]
 #[path = "../memory/memento_scope_tests.rs"]
 mod memento_scope_tests;

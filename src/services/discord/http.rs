@@ -79,9 +79,6 @@ pub(in crate::services::discord) fn discord_content_or_zwsp(
     Ok(content)
 }
 
-// This guard covers only the Serenity send/edit builders in this module.
-// The outbound-v3 `DiscordGateway` transport does not pass through it.
-
 fn channel_message_builder(
     agent_channel: Option<ChannelId>,
     content: &str,
@@ -102,24 +99,6 @@ fn channel_message_builder(
     Ok(message)
 }
 
-/// #2839 (relay-stability): mention policy applied wherever a Serenity request
-/// builder calls this helper — this module's builders plus the outbound-v3
-/// `gateway`, `outbound::transport`, and `outbound::serenity_reference` paths.
-/// Call sites that build a request without it are not covered; grep this
-/// function's callers rather than assuming a module boundary.
-///
-/// Relayed agent output regularly contains `@everyone`/`@here` or role mentions
-/// (an agent literally echoing "@everyone" in its answer) that must NEVER ping
-/// — a single such relay would alert the entire server. With no
-/// `allowed_mentions` set, Discord parses and fires ALL mentions in the content
-/// by default, so a builder skipping this helper carries a mass-ping hole when
-/// the content contains them.
-///
-/// Suppress @everyone/@here and ALL role mentions unconditionally, while still
-/// allowing user mentions so the bot's own intentional requester pings
-/// (`<@requester>` — prompt-too-long, escalation) keep working. Tightening the
-/// residual agent-echoed user-ping case is deferred to the relay-content path
-/// in the delivery-lease consolidation (it must not break directed pings).
 use crate::services::message_outbox::mentions::relay_allowed_mentions;
 
 pub async fn send_channel_message(
@@ -132,7 +111,6 @@ pub async fn send_channel_message(
     dispatch_channel_message(http, channel_id, message).await
 }
 
-/// Preserve the SDK reply's author-ping behavior while applying the relay policy.
 pub async fn send_channel_message_reply(
     http: &serenity::Http,
     original: &Message,
@@ -207,7 +185,6 @@ pub(in crate::services::discord) async fn send_notice_with_reference(
     admitted(channel.send_message(http, notice)).await
 }
 
-/// Send control components through the ordinary channel request boundary.
 pub async fn send_channel_message_with_components(
     http: &serenity::Http,
     channel_id: ChannelId,
@@ -244,7 +221,6 @@ fn channel_edit_builder(
     Ok(edit)
 }
 
-/// Edit interactive components, preserving the current body when content is absent.
 pub async fn edit_channel_message_with_components<'a>(
     http: &serenity::Http,
     channel_id: ChannelId,
@@ -328,9 +304,6 @@ pub async fn dispatch_channel_edit(
     admitted(http.edit_message(channel_id, message_id, &payload, Vec::new())).await
 }
 
-/// Delete a single channel message by id. Errors are propagated; callers
-/// that don't care about Discord-side 404s (already deleted) should wrap
-/// the call in `let _ =`.
 pub async fn delete_channel_message(
     http: &serenity::Http,
     channel_id: ChannelId,
@@ -480,9 +453,6 @@ mod tests {
 
     #[test]
     fn relay_allowed_mentions_suppresses_everyone_and_roles_allows_users() {
-        // #2839: agent output echoing "@everyone"/"@here"/role mentions must
-        // never ping; intentional bot user pings (<@requester>) must still fire.
-        // Discord encodes the "allow all of a kind" toggles in the `parse` array.
         let value = serde_json::to_value(relay_allowed_mentions()).expect("serialize");
         let parse: Vec<String> = value
             .get("parse")

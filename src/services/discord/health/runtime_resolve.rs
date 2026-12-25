@@ -1,7 +1,3 @@
-//! Extracted from `services::discord::health` (#3038 Phase A) — verbatim
-//! move; behavior unchanged. Bot-HTTP resolution by name plus the
-//! channel-aware direct channel runtime/shared resolver pair.
-
 use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;
@@ -16,8 +12,6 @@ use crate::services::discord::shared_state::health_ports::RuntimeHealth;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::MailboxUnreachable;
 
-/// Resolve the bot HTTP client by alias.
-/// Utility aliases are parsed into a stable role before provider lookup.
 pub async fn resolve_bot_http(
     registry: &HealthRegistry,
     bot: &str,
@@ -242,7 +236,6 @@ pub(super) async fn resolve_direct_channel_runtime(
     owner_provider: &ProviderKind,
 ) -> Result<(Arc<serenity::Http>, Arc<SharedData>), String> {
     let provider_name = owner_provider.as_str();
-    // Keep every candidate alive through HTTP resolution.
     let shared_candidates = collect_provider_runtimes(registry, provider_name).await;
     let (shared, unbound_fallback) =
         select_direct_channel_shared(&shared_candidates, channel_id, owner_provider).await?;
@@ -269,9 +262,6 @@ pub(super) async fn resolve_direct_channel_runtime(
     Ok((http, shared))
 }
 
-/// A provider queue may be polled by several bots. The claimant is not the
-/// channel owner: all execution state and REST credentials must come from the
-/// same channel-resolved runtime before the worker accepts the row.
 pub(crate) async fn resolve_intake_worker_runtime(
     claimant: &SharedData,
     channel_id: ChannelId,
@@ -340,9 +330,6 @@ pub(super) async fn resolve_direct_channel_shared(
 }
 
 async fn unbound_single_runtime_allowed(shared: &SharedData) -> bool {
-    // During worker startup the eventual channel owner may not be registered
-    // yet. A single restricted REST runtime is not proof that it owns every
-    // channel. Preserve legacy gateway and unrestricted single-bot behavior.
     shared.http.cached_serenity_ctx.get().is_some()
         || shared.settings.read().await.allowed_channel_ids.is_empty()
 }
@@ -447,8 +434,6 @@ mod direct_channel_candidate_tests {
     }
 }
 
-/// A lone runtime with REST credentials, registered under `provider`, that an intake worker
-/// resolves as any channel's owner.
 #[cfg(test)]
 pub(crate) mod owner_runtime_for_tests {
     use super::super::HealthRegistry;

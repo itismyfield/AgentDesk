@@ -1,5 +1,3 @@
-//! Read-only evidence for releasing a cancelled Herdr mailbox token.
-
 use super::{Arc, CancelToken, ProviderKind, SharedData};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::services::discord::herdr_terminate::{ExecutionEnd, execution_end};
@@ -76,7 +74,6 @@ pub(in crate::services::discord) async fn confirmed(
         }
     }
 
-    // The execution's exit is separate evidence from its transcript or composer.
     match record.state {
         HostedState::Retired => retired_ended(&record).await.then_some(()),
         HostedState::Bound => (execution_end(*record).await == ExecutionEnd::Ended).then_some(()),

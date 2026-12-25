@@ -16,8 +16,6 @@ const SENTINEL: &str = "sentinel queued behind the cancelled turn [herdr-http-ca
 const AUTH: &str = "herdr-http-cancel-e2e";
 const BUSY: &str = "\u{b7} Actioning\u{2026} (4m 7s \u{b7} esc to interrupt)";
 
-/// Sits at the fixture's socket path: screen reads see a working Claude pane, and every other
-/// request passes through to the fixture.
 struct BusyPane {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -91,7 +89,6 @@ fn an_http_cancel_waits_for_provider_abort_then_starts_the_queued_input_once_pg(
         return;
     }
     let rig = herdr::P11TerminationRig::boot_with(CHANNEL_ID, true);
-    // Test builds read and write the binding log only under a root set on the running thread.
     let events = tempfile::tempdir().unwrap();
     let (registry, root) = (rig.thread_installer(), events.path().to_path_buf());
     let install = move || {
@@ -124,7 +121,6 @@ fn launch_context(tmux: &str, session: &str, projects: &std::path::Path) -> std:
     prepared.path
 }
 
-/// The production router's non-forced cancel of the channel, served by the harness runtime.
 async fn http_cancel(harness: &RelayE2eHarness) -> (axum::http::StatusCode, Value) {
     let registry = std::sync::Arc::new(crate::services::discord::health::HealthRegistry::new());
     let provider = ProviderKind::Claude.as_str().into();
@@ -173,7 +169,6 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         .bind(&pool, &shared.token_hash, &session_key, bound)
         .await;
     crate::services::claude::herdr_turn::release_hold(herdr::EXECUTION);
-    // Only the live config enables the Escape; no test override decides it.
     let mut config = (*crate::config_live_reload::current().unwrap()).clone();
     config.runtime.herdr_cancel_enabled = Some(true);
     crate::config_live_reload::install(config);
@@ -261,7 +256,6 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     .await;
     assert!(prompted, "no Herdr prompt: {:?}", rig.writes());
 
-    // The sentinel arrives while the first turn runs and waits in the queue.
     let sentinel_id = first + 1;
     harness
         .deliver_user_message(sentinel_id, SENTINEL)
@@ -287,7 +281,6 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         queued.iter().any(|text| text.contains(SENTINEL)),
         "{queued:?}"
     );
-    // The provider took the input and is generating.
     let prompt_id = uuid();
     activity::deliver_hook_payload_for_tests(
         &tmux,
@@ -315,8 +308,6 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     }))]);
     let live = harness.mailbox().await.cancel_token.expect("the live turn");
 
-    // The turn start's status marker goes through the internal API this harness does not serve,
-    // and the rig's row names a placeholder root where a launch records the turn owner's own.
     let root = live
         .herdr_interrupt_state()
         .unwrap()
@@ -333,7 +324,6 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         .location
         .unwrap();
     let busy = BusyPane::at(std::path::Path::new(&location.socket_addr));
-    // The router answers the holder's stop: a stop on the turn, never its end.
     let (status, answer) = http_cancel(&harness).await;
     assert_eq!(status, axum::http::StatusCode::OK, "{answer}");
     let claims = json!({

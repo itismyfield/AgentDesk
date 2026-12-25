@@ -1,6 +1,3 @@
-//! History catch-up waits while a non-preferred node only briefly holds the gateway, so the
-//! hand-back self-fence never persists inputs the preferred node handles itself.
-
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -11,10 +8,8 @@ use crate::services::provider::ProviderKind;
 
 const LOG_TARGET: &str = "agentdesk::services::discord::catch_up::tenure_gate";
 
-/// Longer than the longest observed deploy tenure (120 s) plus one keepalive tick.
 pub const SETTLE_AFTER: Duration = Duration::from_secs(150);
 
-/// The bot's current non-preferred tenure; empty for preferred, unpreferred and lease-less bots.
 #[derive(Default)]
 pub struct TenureCell(Mutex<Option<Tenure>>);
 
@@ -24,7 +19,6 @@ struct Tenure {
     seq: u64,
     settled: bool,
     armed: bool,
-    /// Wall time of the first refusal in this tenure, and the span it waited once settled.
     deferred_at: Option<DateTime<Utc>>,
     waited: Option<(DateTime<Utc>, DateTime<Utc>)>,
 }
@@ -48,7 +42,6 @@ pub fn tenure_sequence(shared: &SharedData) -> Option<u64> {
     cell(shared).as_ref().map(|t| t.seq)
 }
 
-/// A lease was acquired; `preferred` names the node this one stands in for, if any.
 pub fn begin(shared: &SharedData, preferred: Option<&str>) {
     let mut tenure = cell(shared);
     let seq = tenure.as_ref().map_or(0, |t| t.seq + 1);
@@ -63,14 +56,12 @@ pub fn begin(shared: &SharedData, preferred: Option<&str>) {
     });
 }
 
-/// The keepalive owns the ownership gate from here on, so a closed gate means the lease is gone.
 pub fn armed(shared: &SharedData) {
     if let Some(tenure) = cell(shared).as_mut() {
         tenure.armed = true;
     }
 }
 
-/// A re-acquired lease starts a fresh provisional tenure.
 pub fn restart<E>(shared: &SharedData, resume: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
     let mut locked = cell(shared);
     resume()?;
@@ -92,7 +83,6 @@ fn gate_lost(tenure: &Tenure, provider: &ProviderKind) -> bool {
             .is_none()
 }
 
-/// Memory-only check before the queue-drain retry takes its checkpoint.
 pub(in crate::services::discord) fn retry_may_take(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -103,8 +93,6 @@ pub(in crate::services::discord) fn retry_may_take(
     }
 }
 
-/// `reference` moved back by the part of the message's life this tenure spent waiting to settle;
-/// a message already past the age limit when the wait began stays past it.
 pub fn credited_reference(
     shared: &SharedData,
     reference: DateTime<Utc>,
@@ -128,8 +116,6 @@ fn decide(
     now: chrono::DateTime<chrono::Utc>,
 ) -> Decision {
     if let Some(row) = preferred {
-        // The stored status is not used: the leader's stale-row GC marks a restarting node
-        // offline until its next heartbeat.
         let heartbeat_age = row
             .get("last_heartbeat_at")
             .and_then(serde_json::Value::as_str)
@@ -148,8 +134,6 @@ fn decide(
     }
 }
 
-/// `Ok` when history catch-up may run now, `Err(Some(wait))` when it may after `wait`.
-/// `(wall, instant)` is the sweep clock's sample.
 pub async fn history_allowed(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -189,7 +173,6 @@ pub async fn history_allowed(
     });
     let decision = decide(row, provider, age, Utc::now());
     let mut guard = cell(shared);
-    // The read awaited PG: a restart or a closed gate since then makes its answer stale.
     let Some(tenure) = guard
         .as_mut()
         .filter(|t| t.seq == seq && !gate_lost(t, provider))
@@ -223,7 +206,6 @@ pub fn system_sample() -> (DateTime<Utc>, Instant) {
     (Utc::now(), Instant::now())
 }
 
-/// The first gate of every sweep, timed by the sweep's own clock.
 pub async fn sweep_allowed_at(
     shared: &SharedData,
     provider: &ProviderKind,

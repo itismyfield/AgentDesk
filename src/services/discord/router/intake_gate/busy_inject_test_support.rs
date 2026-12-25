@@ -6,7 +6,6 @@ use super::Gate;
 static OPEN: std::sync::LazyLock<Mutex<HashMap<u64, usize>>> =
     std::sync::LazyLock::new(Default::default);
 
-/// Opens the gate for `channel` until the guard drops.
 pub(crate) struct OpenGate(u64);
 
 impl Drop for OpenGate {

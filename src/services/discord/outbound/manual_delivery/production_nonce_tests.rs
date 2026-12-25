@@ -211,10 +211,6 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
         let correlation_id =
             format!("message_outbox:{source}:{correlation_variant}session-{row_id_spelling}");
         let semantic_event_id = format!("message_outbox:{row_id_spelling}:deliver");
-        // A fresh deduper bypasses process-local suppression so a second
-        // attempt reaches Discord. This proves a stable wire nonce for
-        // Discord's bounded recent-nonce retention window; it does not claim
-        // indefinite deduplication across an arbitrarily late restart.
         let dedup = OutboundDeduper::new();
         let request = super::ResolvedManualMessage {
             channel_id_raw: CHANNEL_ID,

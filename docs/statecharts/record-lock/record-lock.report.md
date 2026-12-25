@@ -51,7 +51,7 @@ TLA2TOOLS="$HOME/.local/share/tla2tools/tla2tools-1.7.4.jar" \
 | `Return` | `record_lock.rs:73–75`에서 현재 경로와 비교하고 동일한 경우 guard를 반환한다. |
 | `Reject` | `record_lock.rs:74–80`에서 파일이 교체되었거나 사라졌으면 기존 핸들을 닫는다. |
 | `Retry` | `record_lock.rs:62–65,80`에서 제한 내 다음 시도를 시작한다. |
-| `Exhaust` | `record_lock.rs:81–84,36`에서 상한 오류를 문자열로 전달한다. |
+| `Exhaust` | `record_lock.rs:75–78,31`에서 상한 오류를 문자열로 전달한다. |
 | `IoError` | `record_lock.rs:32,36,65,68–70,73,78`에서 I/O 오류를 전달한다. |
 | `Drop` | `record_lock.rs:18–26`에서 guard를 해제하고 필드의 핸들을 닫는다. |
 | `Done` | `record_lock.rs:26,36,44`의 호출/해제 완료를 나타내는 모델의 정지 전이다. |

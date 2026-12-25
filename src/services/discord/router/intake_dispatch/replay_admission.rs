@@ -2,8 +2,6 @@ use crate::db::replay_disposition::receipt::{self, Disposition};
 use crate::db::replay_disposition::write::CanonicalInput;
 use sqlx::PgPool;
 
-/// The canonical identity of a Discord request: its first message keys it, every absorbed source
-/// stays with it, and a later re-entry keeps the same key.
 pub(crate) fn discord_input(
     provider: &str,
     channel: u64,
@@ -34,12 +32,9 @@ pub(crate) fn discord_input(
     }
 }
 
-/// Why a start did not happen; the request keeps its custody either way.
 #[derive(Debug)]
 pub(crate) enum StartStop {
-    /// A held or finished request covers the input; nothing reruns it.
     Consumed,
-    /// The start is undecided; the input waits in its existing custody.
     Deferred(String),
 }
 
@@ -70,7 +65,6 @@ pub(crate) enum ReplayPreflight {
     Defer(ReplayDefer),
 }
 
-/// Classifies the input against every receipt that names its key or any of its sources.
 pub(crate) async fn preflight_source(pool: &PgPool, input: &CanonicalInput) -> ReplayPreflight {
     let named = [&input.request_key, &input.provider, &input.channel];
     if named

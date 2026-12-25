@@ -10,7 +10,6 @@ fn settings_owner_uses_installed_lease_ttl_pg() {
             "cluster: {lease_ttl_secs: 2}",
             "cluster: {lease_ttl_secs: 9}",
         );
-        // The single-test child sets identity before starting its async runtime.
         unsafe {
             std::env::set_var("AGENTDESK_INSTANCE_ID", "snapshot-settings-local");
         }

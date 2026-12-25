@@ -1,16 +1,12 @@
-//! Which forums the intake guard knows, and what it answers while PG is away.
 use super::*;
 use crate::db::decision_forums::{ForumState, store};
 use crate::db::test_postgres_db::TestPostgresDb;
 
-/// Makes the guard's last read old enough to be read again.
 fn age(forums: &Forums) {
     let mut read = forums.0.lock().unwrap();
     read.as_mut().unwrap().0 = Instant::now();
 }
 
-/// Only a ready or configured forum is guarded; one recorded later is known at the next read,
-/// and a failed read keeps what was known.
 #[tokio::test(flavor = "current_thread")]
 async fn decision_forum_guard_knows_ready_and_configured_forums_pg() {
     let db = TestPostgresDb::create().await;
@@ -47,8 +43,6 @@ async fn decision_forum_guard_knows_ready_and_configured_forums_pg() {
     assert!(!forums.contains(Some(&pool), &config, 8_211_003).await);
     age(&forums);
     assert!(forums.contains(Some(&pool), &config, 8_211_003).await);
-    // PG goes away: a guard that read before keeps its set, one that never read knows the
-    // configured forums only.
     pool.close().await;
     age(&forums);
     assert!(forums.contains(Some(&pool), &config, 8_211_001).await);
@@ -59,8 +53,6 @@ async fn decision_forum_guard_knows_ready_and_configured_forums_pg() {
     db.drop().await;
 }
 
-/// A forum added to the configuration is guarded at once, inside the refresh window and while
-/// PG is away, and the forums already read stay guarded.
 #[tokio::test(flavor = "current_thread")]
 async fn decision_forum_guard_takes_a_newly_configured_forum_at_once_pg() {
     let db = TestPostgresDb::create().await;

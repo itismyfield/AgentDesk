@@ -318,7 +318,6 @@ fn gateway_snapshot_for_owner_observes_live_breaker_without_touching_state() {
     assert_eq!(std::fs::read(&path).unwrap(), state);
 }
 
-// Publish automatic handback suppression in health until it expires.
 #[test]
 fn timed_hold_is_a_degraded_health_reason_until_it_expires() {
     let fixture = Fixture::new();
@@ -389,14 +388,12 @@ async fn set_preferred(pool: &sqlx::PgPool, status: &str, heartbeat_secs: i64, w
     .unwrap();
 }
 
-/// An armed non-preferred tenure: lease taken for `provider` and the keepalive owns its gate.
 fn armed_tenure(shared: &SharedData, provider: &ProviderKind) {
     tenure_gate::begin(shared, Some("tenure-preferred"));
     crate::services::tui_o::ownership::gate(provider.as_str()).acquired();
     tenure_gate::armed(shared);
 }
 
-/// The real hand-back order: release closes the gate, then the self-fence persists the queue.
 async fn hand_back(shared: &Arc<SharedData>, provider: &ProviderKind, channel: u64) -> String {
     let gate = crate::services::tui_o::ownership::gate(provider.as_str());
     release_gateway(&gate, async {}).await;
@@ -410,8 +407,6 @@ async fn hand_back(shared: &Arc<SharedData>, provider: &ProviderKind, channel: u
     std::fs::read_to_string(file).unwrap_or_default()
 }
 
-/// One deploy restart: P's heartbeat passes the 30 s TTL (the GC already stored it offline), N's
-/// first sweep runs, P re-registers and asks back, N hands back. No catch-up item is persisted.
 #[tokio::test(flavor = "current_thread")]
 async fn preferred_restart_crossing_heartbeat_ttl_leaves_no_catch_up_residue_pg() {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
@@ -446,8 +441,6 @@ async fn preferred_restart_crossing_heartbeat_ttl_leaves_no_catch_up_residue_pg(
     );
 }
 
-/// Each case is a fresh tenure. Settles: P silent for T, or T without a waiter. Holds: P past the
-/// TTL but under T (stored offline by the GC), P waiting, an unreadable pool, a closed gate.
 #[tokio::test(flavor = "current_thread")]
 async fn fresh_tenures_settle_only_for_a_refused_or_offline_preferred_node_pg() {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -482,8 +475,6 @@ async fn fresh_tenures_settle_only_for_a_refused_or_offline_preferred_node_pg() 
     assert_eq!(observed, [true, true, false, false, true, true]);
 }
 
-/// A brief tenure (P online, not yet asking) hands back through release and self-fence: the live
-/// input is persisted, no catch-up item is.
 #[tokio::test(flavor = "current_thread")]
 async fn brief_tenure_self_fence_persists_no_catch_up_item_pg() {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
@@ -516,7 +507,6 @@ async fn brief_tenure_self_fence_persists_no_catch_up_item_pg() {
     );
 }
 
-/// A settle answer read while PG was held does not open the tenure a restart or a closed gate left.
 #[tokio::test(flavor = "current_thread")]
 async fn stale_settle_answer_does_not_open_a_restarted_or_closed_tenure_pg() {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -547,7 +537,6 @@ async fn stale_settle_answer_does_not_open_a_restarted_or_closed_tenure_pg() {
         held.rollback().await.unwrap();
         observed.push(pending.await.unwrap());
     }
-    // Control: the same row settles an untouched fresh tenure.
     armed_tenure(&shared, &provider);
     observed.push(tenure_gate::sweep_allowed_at(&shared, &provider, system_sample()).await);
     pool.close().await;

@@ -1,5 +1,3 @@
-//! Scripted Discord HTTP endpoint the re-post and raw-output tests answer with.
-
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
@@ -14,14 +12,11 @@ use crate::services::tui_o::repost::io::RepostHttp;
 
 pub const CHANNEL: u64 = 63250101;
 
-/// Each request the mock answered: its path and body.
 type Seen = Arc<StdMutex<Vec<(String, Vec<u8>)>>>;
 
 pub enum Reply {
     Raw(String),
-    /// Closes the connection without answering.
     Drop,
-    /// Holds the connection open without answering.
     Stall,
 }
 
@@ -41,7 +36,6 @@ pub fn reply(status: &str, headers: &[(&str, &str)], body: &str) -> Reply {
 pub struct Mock {
     pub base: String,
     pub(super) seen: Seen,
-    // Read only by the unix-gated local retry test.
     #[cfg(unix)]
     pub probes: Arc<AtomicUsize>,
 }
@@ -67,7 +61,6 @@ impl Mock {
                 let Some(request) = read_request(&mut socket).await else {
                     continue;
                 };
-                // Local port probes must not consume scripted Discord replies.
                 if request.0 == "/" {
                     ignored.fetch_add(1, Ordering::SeqCst);
                     let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;

@@ -1,4 +1,3 @@
-//! Owned Codex delivery on either host, with physical refusals kept apart from uncertain writes.
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -9,12 +8,9 @@ use crate::services::codex_tui::busy_inject as codex_inject;
 use crate::services::codex_tui::signal::CodexPane;
 use crate::services::discord::queue_io::human_input::CodexLedger;
 
-/// One input as main's Codex busy transaction takes it, whichever host the pane runs on.
 pub struct CodexInput {
-    /// The logical session the history and the legacy ledger name.
     pub session: String,
     pub rollout: PathBuf,
-    /// An observed model turn for diagnostics; empty when the readable rollout has none.
     pub target_turn: String,
     pub channel: u64,
     pub message: Option<u64>,
@@ -26,7 +22,6 @@ pub struct CodexInput {
 }
 
 impl CodexInput {
-    /// A reserved frame that is not main's busy frame of this input is refused before any key.
     fn frame_refused(&self, frame: &str) -> Option<Completion> {
         let (source, author, name) = (&self.source, &self.author, &self.name);
         if busy_inject::frame(source, author, name, &self.nonce, &self.text) == frame {
@@ -87,7 +82,6 @@ impl BusyCodexHerdr {
             if let Some(refused) = self.input.frame_refused(&frame) {
                 return Ok(refused);
             }
-            // The owner's first ready pins this pane, so it is bound before the adapter runs.
             if let Err(refused) = owner_input::bind_writer(&self.writer) {
                 owner_input::vetoed(&refused);
                 return Ok(Completion::NotSent(NoKey::new(Cause::Other, refused)));
@@ -130,8 +124,6 @@ fn refuse_veto(veto: codex_inject::Veto, pre_key_hold: bool) -> Completion {
     refused(NoKey::new(cause, format!("{veto:?}")), wait, pre_key_hold)
 }
 
-/// Main's `run_codex` mapping: a veto proves nothing reached the pane, a paste or Enter failure
-/// and a panic may have, and a local paste and Enter is the submission.
 fn map(
     outcome: std::thread::Result<codex_inject::Outcome>,
     pre_key_hold: bool,
@@ -151,7 +143,6 @@ fn map(
     }
 }
 
-/// The one alert of an effect that may have reached the pane, as main records it.
 fn unconfirmed(channel: u64, session: &str, nonce: &str, detail: &str) -> String {
     let payload = serde_json::json!({
         "detail": detail,

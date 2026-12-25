@@ -1,6 +1,3 @@
-//! Shared `<root>/<provider>/<token_hash>/<channel_id>.json` layout for the
-//! abandon-request, status-panel-orphan and status-panel-singleton stores.
-
 use std::path::{Path, PathBuf};
 
 use crate::services::provider::ProviderKind;

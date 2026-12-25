@@ -31,15 +31,10 @@ pub(super) struct ProviderHealthSnapshot {
     sessions: usize,
     restart_pending: bool,
     last_turn_at: Option<String>,
-    /// #5951 — per-channel re-mint fence cells; never pruned, so this only
-    /// grows with the distinct channels the runtime has served.
     remint_fence_cells: usize,
-    /// Boot writer channels this node leaves to the gateway; present only when there are some, since
-    /// readiness reads it as proof the restriction is all.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     tui_output_gateway_channels: Option<usize>,
-    /// Standby reasons this node's configured role makes normal; they do not move `status`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
     role_expected_reasons: Vec<String>,
@@ -60,16 +55,10 @@ struct ProviderProbeSignals {
     connected: bool,
     restart_pending: bool,
     reconcile_done: bool,
-    /// How long this runtime has been up, measured from the same anchor
-    /// `recovery_duration_secs` uses. Only consulted while `reconcile_done` is
-    /// false, to bound how long the block stays anonymous (#5449).
     reconcile_age: Duration,
     deferred_hooks: usize,
     recovering_channels: usize,
-    /// This node leaves some of the provider's writer channels to the gateway, cannot tell, or
-    /// refuses the provider's intake outright.
     tui_output_requires_gateway: bool,
-    /// The node is configured as a runner, so a non-gateway role is its job, not a failover.
     role_expected_standby: bool,
 }
 
@@ -80,8 +69,6 @@ struct ProviderHealthClassification {
     role_expected_reasons: Vec<String>,
 }
 
-/// Counts and classifies a provider from its mailbox reads: only answered reads are counted,
-/// and an unanswered one leaves the runtime state incomplete instead of idle.
 pub(super) fn probe_provider(
     entry: &ProviderEntry,
     observations: &HashMap<ChannelId, Result<ChannelMailboxSnapshot, MailboxObservationFailure>>,
@@ -191,7 +178,6 @@ pub(super) fn probe_provider(
             role_expected_reasons: classification.role_expected_reasons,
         },
         status: classification.status,
-        // A channel that did not answer may be recovering, so recovery is not claimed.
         fully_recovered: classification.fully_recovered && runtime_state_complete,
         deferred_hooks,
         queue_depth,
@@ -224,7 +210,6 @@ fn classify_provider(
             crate::services::tui_o::topology::TUI_OUTPUT_REQUIRES_GATEWAY
         ));
     }
-    // A configured runner leaves the gateway to the hub by design; elsewhere its absence degrades.
     let role_expected = signals.role_expected_standby && role != ProviderRuntimeRole::Gateway;
     let mut role_expected_reasons = Vec::new();
     if role_expected {
@@ -240,12 +225,6 @@ fn classify_provider(
         ));
     }
     if !signals.reconcile_done {
-        // The promotion renames a finite obligation; the `status` and
-        // `fully_recovered` effects are identical to `reconcile_in_progress`, so
-        // no reader of those two axes changes polarity. The reason STRING is what
-        // discriminates the two: the deploy readiness gate tolerates
-        // `reconcile_in_progress` and denies `reconcile_stalled`
-        // (`_defaults.sh::_health_json_has_reconcile_stalled`, #5071 S0 r2 F3).
         status = status.worsen(HealthStatus::Degraded);
         let reason = if reconcile_stalled(signals.reconcile_done, signals.reconcile_age) {
             PROVIDER_RECONCILE_STALLED
@@ -279,7 +258,6 @@ fn classify_provider(
     }
 }
 
-/// Writer channels this entry's role leaves to the gateway; `None` when the boot list is unknown.
 fn tui_output_gateway(
     provider_name: &str,
     role: ProviderRuntimeRole,
@@ -301,22 +279,12 @@ fn tui_output_gateway(
     )
 }
 
-/// Whether an unfinished reconcile has outlived its boot-relative deadline and
-/// must be reported as stalled rather than in-progress (#5449). One predicate so
-/// the reason string and the WARN cannot disagree about the promotion.
 fn reconcile_stalled(reconcile_done: bool, reconcile_age: Duration) -> bool {
     !reconcile_done && reconcile_age >= super::RECONCILE_STALL_AFTER
 }
 
-/// Providers already WARNed about a stalled reconcile in this process. The
-/// promotion is re-derived on every health poll, so the diagnostic is latched per
-/// provider name instead of repeating once per poll.
 static RECONCILE_STALL_WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-/// Name a stalled reconcile once per provider per process. The registry is not
-/// reachable from a per-provider probe, so this reports the entry's own name and
-/// role plus the one process-wide fact that explains the common cause — whether
-/// this boot's startup doctor found an empty provider registry.
 fn warn_reconcile_stall_once(provider_name: &str, role: ProviderRuntimeRole, age: Duration) {
     let Ok(mut warned) = RECONCILE_STALL_WARNED.lock() else {
         return;
@@ -500,7 +468,6 @@ mod tests {
         let json = serde_json::to_value(snapshot).expect("serialize standby health");
         assert_eq!(json["providers"][0]["connected"], false);
         assert_eq!(json["providers"][0]["runtime_state_complete"], true);
-        // TUI-O writer alarms are process-global and raised by concurrent tests.
         let reasons: Vec<&str> = json["degraded_reasons"]
             .as_array()
             .unwrap()
@@ -511,7 +478,6 @@ mod tests {
         assert_eq!(reasons, ["provider:codex:gateway_standby"]);
     }
 
-    /// #5951 — the fence cell of a purged channel stays, and health says so.
     #[tokio::test]
     async fn provider_health_counts_fence_cells_that_outlive_their_actor() {
         let registry = HealthRegistry::new();
@@ -528,8 +494,6 @@ mod tests {
         assert_eq!(json["providers"][0]["remint_fence_cells"], 1);
     }
 
-    /// The snapshot with its reasons other than the process-global TUI-O writer alarms read just
-    /// before and after it; a `tui_o:` prefix alone does not make a reason such an alarm.
     async fn snapshot_apart_from_process_alarms(
         registry: &HealthRegistry,
     ) -> (HealthStatus, serde_json::Value, Vec<String>) {
@@ -616,8 +580,6 @@ mod tests {
         assert_eq!(json["mailboxes"][0]["has_cancel_token"], true);
     }
 
-    /// The snapshot reads the configured role: a runner's idle standby is healthy and lists the
-    /// reason it set aside, while the same standby elsewhere stays degraded.
     #[tokio::test]
     async fn snapshot_follows_the_configured_runner_role() {
         let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
@@ -641,7 +603,6 @@ mod tests {
                     "{provider}"
                 );
             }
-            // Concurrent tests raise process-global writer alarms; only they may degrade it beyond `own`.
             let expected = if json["degraded_reasons"].as_array().unwrap().is_empty() {
                 HealthStatus::Healthy
             } else {
@@ -664,8 +625,6 @@ mod tests {
         }
     }
 
-    // T-S0-3: an unfinished reconcile is a finite obligation — once it outlives
-    // the threshold it must stop being reported as merely in progress.
     #[test]
     fn unfinished_reconcile_is_promoted_to_stalled_after_the_threshold() {
         let stalled = classify_provider(

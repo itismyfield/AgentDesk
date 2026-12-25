@@ -1,5 +1,3 @@
-//! Retained originals owe one notice each, worded by what the owner knows; a local submit owes none,
-//! a restart posts nothing twice, and a failed history projection holds no notice.
 use super::super::drive::{Drive, claim_turn, wake};
 use super::super::effect::{Completion, Leaf, PreparedPayload};
 use super::super::pump::submit_front;
@@ -26,8 +24,6 @@ async fn admit(handle: &ChannelMailboxHandle, original: PendingQueueItem, ticket
         .unwrap();
 }
 
-/// Reserves the queue front under `nonce` and arms it; `Some(true)` submits it, `Some(false)` lets
-/// its deadline lapse, `None` leaves it armed and unsettled.
 async fn attempt(handle: &ChannelMailboxHandle, nonce: &str, submitted: Option<bool>) {
     let attempt = json!({"nonce":nonce,"provider":"claude",
         "target":{"host":"tmux","owner":format!("notice-{nonce}"),"root":"/test","execution_nonce":"e"},
@@ -163,8 +159,6 @@ async fn owed_notices_post_once_by_kind_and_a_local_submit_owes_none_pg() {
     db.drop().await;
 }
 
-/// A restart settles an armed head whose window passed while nothing ticked: the original is
-/// retained and its unconfirmed notice posts once, from `recover` alone.
 #[tokio::test(flavor = "current_thread")]
 async fn a_restart_retains_an_expired_unsettled_head_and_posts_its_notice_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -213,8 +207,6 @@ async fn a_restart_retains_an_expired_unsettled_head_and_posts_its_notice_pg() {
     db.drop().await;
 }
 
-/// A front refused before a crash whose notice reached the outbox but not its ack: the restart
-/// posts the same record again by its key, so one notice stays and no body is kept or requeued.
 #[tokio::test(flavor = "current_thread")]
 async fn a_refusal_notice_enqueued_before_a_crash_is_reused_after_restart_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -286,7 +278,6 @@ async fn a_refusal_notice_enqueued_before_a_crash_is_reused_after_restart_pg() {
     db.drop().await;
 }
 
-/// A delivering drive: each handed front is recorded, claimed and submitted once.
 fn delivering(mailbox: &ChannelMailboxHandle, handed: Arc<Mutex<Vec<u64>>>) -> Arc<Drive> {
     let at = mailbox.clone();
     let handoff: super::super::drive::Handoff = Arc::new(move |front| {
@@ -548,8 +539,6 @@ async fn expired_unattempted_http_without_origin_owes_one_retained_notice_pg() {
     db.drop().await;
 }
 
-/// Told retained inputs stay unchanged and unannounced through restarts, a day and another cancel;
-/// an untold one is requeued and handed on once at the boot's wake, owing no ask or correction.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn told_retained_inputs_stay_and_an_untold_one_is_handed_on_once_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -567,8 +556,6 @@ async fn told_retained_inputs_stay_and_an_untold_one_is_handed_on_once_pg() {
             .unwrap();
         (registry, handle)
     };
-    // As the four production entries were left: each refused NotBusy, retained known unsent with
-    // its resend ask posted; a fifth retained before its ask went out, and one input queued.
     for k in 1..=5_u64 {
         let (registry, handle) = adopt().await;
         if k == 1 {
@@ -651,7 +638,6 @@ async fn told_retained_inputs_stay_and_an_untold_one_is_handed_on_once_pg() {
         assert_eq!(queued(&snapshot), expected, "boot {boot}: {snapshot}");
         last = Some((registry, handle));
     }
-    // The boot's wake, then a duplicate one: only the untold input is handed on, once.
     let (_registry, handle) = last.unwrap();
     let handed = Arc::new(Mutex::new(Vec::new()));
     let drive = delivering(&handle, handed.clone());

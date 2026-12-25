@@ -1,6 +1,3 @@
-//! Shared registered-channel helpers for the relay e2e scenarios: the agentdesk.yaml
-//! registration under a fallback name and the production idle kickoff.
-
 use super::{CHANNEL_ID, RelayE2eHarness};
 use crate::services::discord::{ProviderKind, kickoff_idle_queue_channel, router};
 
@@ -25,7 +22,6 @@ pub(super) fn register_channel(harness: &RelayE2eHarness) {
     crate::config_live_reload::install(validated);
 }
 
-/// The production idle kickoff for the channel; whether it started a turn.
 pub(super) async fn kick_off(harness: &RelayE2eHarness) -> bool {
     let deps = router::IntakeDeps {
         http: &harness.ctx.http,

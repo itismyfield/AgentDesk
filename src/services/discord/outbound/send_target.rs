@@ -1,14 +1,6 @@
-//! Extracted from `services::discord::health` (#3038 Phase A) — verbatim
-//! move; behavior unchanged. `/api/discord/send` target parsing and
-//! channel/agent/routine-thread target resolution.
-
 use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 
-/// Canonical public contract for the routed `send` target grammar.
-///
-/// CLI help and resolver errors share this text so they cannot advertise
-/// prefixes that the parser does not implement.
 pub const SEND_TARGET_CONTRACT: &str = "Target must be channel:<id>, channel:<name>, or agent:<roleId>; bare channel IDs/names are accepted for compatibility.";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -98,7 +90,6 @@ pub(super) async fn routine_thread_parent_hint(
             }
         };
 
-    // The thread was opened under the routine's provider route, which need not be the primary channel.
     use adk_engine::services::routines::provider_choice::{AgentProviderChannels, ProviderChoice};
     let channel = match AgentProviderChannels::load(pg_pool, &agent_id)
         .await
@@ -151,9 +142,6 @@ pub(super) async fn resolve_send_target_channel_id_with_backends(
 
 #[cfg(test)]
 mod send_target_parse_tests {
-    //! #3038 Phase A characterization tests — pin the send-target parsing
-    //! branches (`parse_channel_target_value` / `parse_agent_target`) before
-    //! the health.rs directory decomposition.
 
     use super::{
         SEND_TARGET_CONTRACT, SendTargetResolutionError, parse_agent_target, resolve_channel_target,

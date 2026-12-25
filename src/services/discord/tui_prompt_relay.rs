@@ -32,7 +32,6 @@ use self::observed_prompt_decision::{
 };
 use super::session_notice::observed_prompt_decision;
 
-/// Routes dedupe's binding publications to the observer wake; `HealthRegistry::new` installs it.
 pub(super) fn install_observer_publication() {
     #[cfg(unix)]
     crate::services::tui_prompt_dedupe::observer_publication::install(
@@ -57,7 +56,7 @@ mod codex_idle_rollout;
 #[cfg(unix)]
 use self::codex_idle_rollout::spawn_codex_idle_rollout_relay;
 
-mod synthetic_start_wiring; // #4002 shared Path-X wiring with #4082 neutral-note gate
+mod synthetic_start_wiring;
 
 #[cfg(unix)]
 pub(in crate::services::discord) use super::task_notification_delivery::background_child_completion;
@@ -88,23 +87,7 @@ const CLAUDE_IDLE_REHYDRATE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 static CODEX_IDLE_ROLLOUT_RELAY_STARTED: AtomicBool = AtomicBool::new(false);
 static CLAUDE_IDLE_TRANSCRIPT_RELAY_STARTED: AtomicBool = AtomicBool::new(false);
 
-/// #3178: dedupe window for the machine slash-command control turn. The #3153
-/// `/loop` double-post arrives as TWO independent observed prompts — the raw
-/// `/loop …` ScheduleWakeup echo AND the Claude Code expanded `<command-*>`
-/// wrapper — both within a short window and both mapping to the same command
-/// kind. They are the two halves of ONE injection and arrive within tens to
-/// hundreds of milliseconds, so a tight 2s window collapses them to a SINGLE
-/// active turn (the duplicate half is dropped BEFORE any lease/anchor is
-/// created). Local `/compact` controls bypass this gate entirely; a genuine
-/// second external `/loop` arrives seconds later, well outside this window,
-/// and gets its own active turn (no over-suppression).
 const SLASH_COMMAND_CONTROL_DEDUPE_WINDOW: Duration = Duration::from_secs(2);
-/// #3178: last-seen timestamp per (tmux_session, command_kind) for the
-/// slash-command-control turn, so the two halves of the #3153 double-post create
-/// the active turn only once. Keyed by a stable string built from the REAL
-/// command name (`/loop`, `/compact`, or the command name itself) so the raw echo
-/// and the expanded `<command-*>` wrapper for the SAME command collapse to one
-/// entry, while two DIFFERENT commands within the window never collapse together.
 static SLASH_COMMAND_CONTROL_LAST_POSTED: LazyLock<
     Mutex<std::collections::HashMap<String, std::time::Instant>>,
 > = LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
@@ -134,9 +117,6 @@ pub(super) fn spawn_tui_prompt_relay(shared: Arc<SharedData>, provider: Provider
 
 pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: ObservedTuiPrompt) {
     let _unowned_native_turn = synthetic_start_wiring::UnownedNativeTurnGuard(&prompt);
-    // Local-only controls were classified before publication, so this relay path
-    // never needs to repair pre-publish lease/SSH state. A missing or lagged
-    // receiver therefore cannot strand a local `/compact` relay lease.
     let relay_prompt_decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
     let candidate = owner_channel_for_prompt(&prompt);
     let Some(channel_id) = hosted_source::adoption_channel(shared, &prompt, candidate).await else {
@@ -149,16 +129,6 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
         relay_local_only_control(shared, &prompt, channel_id, control.kind.as_str()).await;
         return;
     }
-    // #3178 (codex P1 lease-overwrite): run the slash-command-control dedupe BEFORE
-    // recording ANY external-input lease. The #3153 double-post (raw echo + expanded
-    // `<command-*>` wrapper, ~tens-of-ms apart) must not let the SECOND half record a
-    // lease: the table is one-per-(provider,session), so it would overwrite the first
-    // turn's lease and its guard would clear that generation, stranding the first
-    // bridge tail. Drop the duplicate here, before any lease/anchor/inflight exists;
-    // a genuine second /loop / /compact falls outside the 2s window → fresh turn.
-    // Only external slash controls enter this broad two-second kind gate. Local
-    // controls bypass it entirely: raw and envelope transcript records may each
-    // render a note rather than risking suppression of a later human command.
     if slash_command_control_turn_is_duplicate_external_replay(
         &relay_prompt_decision,
         &prompt.tmux_session_name,
@@ -167,8 +137,6 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
             .slash_command_kind
             .as_deref()
             .expect("external slash command control decisions carry a kind");
-        // #3153 second half within the 2s window: drop before any lease/anchor/
-        // inflight exists; the first half already relays via its own bridge tail.
         tracing::info!(
             provider = %prompt.provider,
             channel_id = channel_id.get(),
@@ -269,7 +237,6 @@ fn owner_channel_for_tmux_session(
     Some(ChannelId::new(channel))
 }
 
-/// Dedupe the two slash-control halves before lease/anchor/synthetic ownership.
 fn slash_command_control_turn_is_first_sighting(tmux_session_name: &str, kind: &str) -> bool {
     let now = std::time::Instant::now();
     let key = format!("{tmux_session_name}\u{0}{kind}");
@@ -303,7 +270,6 @@ fn prepare_local_only_slash_control_note(prompt: &ObservedTuiPrompt, kind: &str)
     ))
 }
 
-/// The two-second kind gate owns external machine controls such as `/loop`.
 fn slash_command_control_turn_is_duplicate_external_replay(
     decision: &RelayObservedPromptInjectionDecision,
     tmux_session_name: &str,

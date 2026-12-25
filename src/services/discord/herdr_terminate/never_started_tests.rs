@@ -1,5 +1,3 @@
-//! The automatic end of a never-started Pending execution, asked by the front that waited a due
-//! on it: one close, no turn settled, the original and its claim kept for the turn that follows.
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedExecution, HostedOwner, HostedRecord,
@@ -35,8 +33,6 @@ fn channel() -> ChannelId {
     ChannelId::new(CHANNEL)
 }
 
-/// Runs `body` in test `name`'s child process, on a node storing `stored` whose channel holds one
-/// original that waited its first due on the rig's execution and is claimed again.
 fn with_waited(
     name: &str,
     stored: Stored,
@@ -50,7 +46,6 @@ fn with_waited(
     });
 }
 
-/// The owner's front, granted as the drive grants it before a start.
 async fn grant(node: &Node) -> Front {
     let mailbox = node.shared.mailbox(channel());
     let granted = mailbox.v2_request(|slot| {
@@ -67,8 +62,6 @@ async fn claim(node: &Node) -> FrontClaim {
     claimed.unwrap().expect("the granted front is claimed")
 }
 
-/// One original of `node`'s channel whose wait on the rig's execution consumed its first due; the
-/// launch context names the session a logged start would carry.
 async fn waited(node: &Node) {
     let context = binding_context::BindingContext {
         schema: 1,
@@ -421,8 +414,6 @@ fn placed_unproven_pending_recovery_pg() {
     }
 }
 
-/// Whether `claim` is still the owner's claim on its kept original and ticket, and whether its
-/// retry wait remains.
 async fn kept(node: &Node, claim: &FrontClaim) -> (bool, bool) {
     let (front, number, mailbox) = (
         claim.front().clone(),
@@ -449,14 +440,12 @@ fn never_started_b_pending_is_closed_once_then_original_delivered_once() {
         recover(&node.shared, channel(), claim).await;
         assert_eq!((closes(rig), state(node).await), (1, Some(Retired)));
         assert!(execution_closing(herdr::EXECUTION), "its nonce stays shut");
-        // The same claim still holds the original for its fresh launch; its wait is gone.
         assert_eq!(kept(node, claim).await, (true, false));
         recover(&node.shared, channel(), claim).await;
         assert_eq!(closes(rig), 1, "closed once");
     });
 }
 
-/// Logs a start of `SESSION` by the rig's execution on `logical`'s pane, as its hook would.
 fn log_start(logical: &str) -> std::path::PathBuf {
     events::set_test_root(crate::config::runtime_root().as_deref());
     let path = events::log_path(CHANNEL).unwrap().unwrap();
@@ -491,12 +480,10 @@ fn log_start(logical: &str) -> std::path::PathBuf {
 fn start_log_racing_after_fence_row_check_is_ordered_by_source_authority() {
     let name = "start_log_racing_after_fence_row_check_is_ordered_by_source_authority";
     with_waited(name, Stored::NeverAttached, async |rig, node, claim| {
-        // The start was logged first: the judgment reads it under the authority and shuts nothing.
         let logged = log_start(node.key.rsplit_once(':').unwrap().1);
         recover(&node.shared, channel(), claim).await;
         assert_eq!((closes(rig), state(node).await), (0, Some(Pending)));
         assert!(!execution_closing(herdr::EXECUTION));
-        // The judgment came first: the fence is shut before any close, for every later start hook.
         std::fs::remove_file(logged).unwrap();
         events::forget_channel_for_tests(CHANNEL);
         probe_after_fence(Box::new(|| {
@@ -554,7 +541,6 @@ fn auto_terminate_crash_between_close_and_retire_recovers_by_read_end_then_retir
         assert!(stopped.catch_unwind().await.is_err());
         assert_eq!((closes(rig), state(node).await), (1, Some(Pending)));
         assert_eq!(kept(node, claim).await, (true, true));
-        // The wait and its consumed due are durable: the next look reads the end and retires.
         recover(&node.shared, channel(), claim).await;
         assert_eq!((closes(rig), state(node).await), (1, Some(Retired)));
         assert_eq!(kept(node, claim).await, (true, false));
@@ -571,7 +557,6 @@ fn start_idle_closes_the_never_started_pending_before_the_launch_takes_the_origi
             discord_mock::start(discord_mock::DiscordMockState::new()).await;
         let context = discord_mock::serenity_context(proxy, gateway).await;
         crate::services::discord::ready_gateway_for_test(&node.shared, context);
-        // The launch is the handoff a user front reaches after its claim; it stops there unsent.
         let launched = Arc::new(Mutex::new(Vec::new()));
         let seen = launched.clone();
         let stop = Box::new(move |owner: OwnerTurn, text: &str| -> Result<(), String> {

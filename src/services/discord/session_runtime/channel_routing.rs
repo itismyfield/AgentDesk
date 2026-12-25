@@ -103,12 +103,6 @@ pub fn resolve_is_dm_channel(dm_hint: Option<bool>, live_channel_lookup_says_dm:
     dm_hint == Some(true) || live_channel_lookup_says_dm
 }
 
-/// Resolve the channel name and parent category name for a Discord channel.
-///
-/// `cache` is an optional optimization: when present (leader-side), category
-/// names are looked up via the in-memory guild cache and avoid an extra REST
-/// hop. Worker-side callers without a live shard pass `None` and pay the
-/// REST fallback at line ~978 instead. Correctness is identical either way.
 pub async fn resolve_channel_category(
     http: &Arc<serenity::http::Http>,
     cache: Option<&Arc<serenity::cache::Cache>>,
@@ -181,8 +175,6 @@ pub async fn validate_live_channel_routing_with_dm_hint(
     .await
 }
 
-/// Queue execution needs current channel policy, not a Gateway shard. Keep
-/// the same thread inheritance, DM and bot allowlist checks on REST workers.
 pub async fn validate_rest_channel_routing(
     http: &Arc<serenity::Http>,
     _cache: Option<&Arc<serenity::cache::Cache>>,
@@ -259,7 +251,6 @@ async fn rest_route(
             error,
         );
     }
-    // Cached category names never affected routing; keep the policy's parent name live.
     let parent_name = if let Some(parent_id) = parent {
         match fresh_channel_read(http, parent_id, "policy_http_validation_parent").await {
             Ok(serenity::model::channel::Channel::Guild(gc)) => Some(gc.name),
@@ -447,7 +438,6 @@ pub async fn resolve_intake_channel_binding_status(
     .await
 }
 
-/// An explicit binding can restore queued work before Discord is reachable.
 pub async fn resolve_queued_channel_binding_status(
     http: &Arc<serenity::Http>,
     provider: &ProviderKind,
@@ -553,8 +543,6 @@ pub fn remember_thread_parent_for_tests(
     remember_thread_parent(thread, parent);
 }
 
-/// If `channel_id` is a Discord thread, return the parent channel ID and name.
-/// For non-thread channels, returns `None`.
 pub async fn resolve_thread_parent(
     http: &Arc<serenity::Http>,
     channel_id: serenity::model::id::ChannelId,
@@ -565,7 +553,6 @@ pub async fn resolve_thread_parent(
     thread_parent_from_read(http, channel_id, read).await
 }
 
-/// Reuses the routing read from this provider's Discord client to record the relationship.
 pub async fn resolve_thread_parent_and_record(
     http: &Arc<serenity::Http>,
     channel_id: serenity::ChannelId,
@@ -610,8 +597,6 @@ async fn thread_parent_from_read(
     Some((parent_id, parent_name))
 }
 
-/// The thread's parent as an automatic check needs it: a channel that is no thread reads `None`,
-/// and a failed read stays an error rather than passing for a channel with no parent.
 pub async fn checked_thread_parent(
     http: &Arc<serenity::Http>,
     channel_id: serenity::model::id::ChannelId,

@@ -1,5 +1,3 @@
-//! Explicit termination of one Herdr execution, by the operator route, a user clear or an HTTP
-//! force cancel, and the close of an execution no row records.
 mod authority;
 pub(super) use authority::guard_child_close;
 pub mod http_force;
@@ -91,8 +89,6 @@ impl OperatorTerminate {
         request
     }
 
-    /// An operator's terminate that, with the `.host_kind` marker absent, rests on the exact pane
-    /// proof alone: the pane's root shell, provider and binding nonce must be the recorded ones.
     pub fn verified_by_pane(self) -> ExplicitTerminate {
         ExplicitTerminate {
             proof: ExplicitProof::ByPane,
@@ -113,7 +109,6 @@ impl OperatorTerminate {
     }
 }
 impl ExplicitTerminate {
-    /// A user clear can also prove the end of a placed Claude Pending.
     pub fn for_clear(mut self) -> Self {
         self.proof = ExplicitProof::Clear;
         self
@@ -121,7 +116,6 @@ impl ExplicitTerminate {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum TerminationResult {
-    /// The live switch is off; nothing was read or written.
     Disabled,
     Refused(String),
     Close(HerdrTerminateResult),
@@ -131,7 +125,6 @@ pub enum TerminationResult {
 }
 
 impl TerminationResult {
-    /// The result's name and detail, shared by the operator route's reply and the result log.
     pub fn outcome(&self) -> (&'static str, String) {
         use HerdrTerminateResult as Close;
         match self {
@@ -162,8 +155,6 @@ impl TerminationResult {
     }
 }
 
-/// Reopens the fence when the run ends before it could have sent its close, a panic included;
-/// once disarmed, the fence stays shut as the close may have reached Herdr.
 struct UnsentClose(Option<Arc<TerminationFence>>);
 impl UnsentClose {
     fn disarm(mut self) {
@@ -180,11 +171,9 @@ impl Drop for UnsentClose {
 pub struct CapturedTurn {
     key: TurnKey,
     pub(super) token: Arc<CancelToken>,
-    /// The actor seen holding `token`; settlement is confirmed on it, never on a re-resolved one.
     mailbox: ChannelMailboxHandle,
 }
 impl CapturedTurn {
-    /// The captured turn's nonce, which names its episode.
     pub fn nonce(&self) -> Option<&str> {
         self.token.turn_nonce()
     }
@@ -289,7 +278,6 @@ async fn read_end_within(
     exit_wait: std::time::Duration,
 ) -> Result<&'static str, TerminationResult> {
     use crate::services::session_host::PaneReading;
-    // The close may have been applied, so a lost endpoint leaves the outcome open.
     let view = herdr_endpoints().view(&record).ok_or_else(|| {
         TerminationResult::Indeterminate("no local endpoint after the close".into())
     })?;
@@ -327,14 +315,10 @@ async fn read_end_within(
     .await
     .map_err(|e| TerminationResult::Indeterminate(e.to_string()))?
 }
-/// What a fresh read of a stored execution shows; nothing is closed or written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionEnd {
-    /// The pane is gone or left to a lone shell the execution ended under; its provider is gone.
     Ended,
-    /// The pane no longer runs it, but the provider process lives.
     ProviderAlive,
-    /// The pane still runs it, or a read failed.
     Unconfirmed,
 }
 
@@ -395,8 +379,6 @@ pub async fn retire_confirmed(
     };
     match outcome {
         Ok(HostedCasOutcome::Written) => {
-            // A retired execution stays listed but no longer admitted (Claude's move back to tmux
-            // releases its listing); a newer listing is kept.
             crate::services::tui_prompt_dedupe::withhold_herdr_execution(
                 &record.owner.logical_key,
                 Some(&record.execution_nonce),
@@ -426,8 +408,6 @@ pub use terminate_hook_tests::{
     probe_before_postlude, probe_settlement_window,
 };
 
-/// `exclusion` (transition guard and fence) comes back only once the turn settled and is dropped
-/// on any other answer, so input arriving once the hold is gone waits in the queue.
 async fn settle_and_release<E>(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -521,7 +501,6 @@ async fn confirm_captured_released(
         _ => Err("captured mailbox replaced"),
     }
 }
-/// Production callers: [`terminate_registered_herdr`] and a user clear of a Herdr channel.
 pub async fn terminate_explicit_herdr(
     request: impl Into<ExplicitTerminate> + Send,
     shared: Arc<SharedData>,
@@ -549,7 +528,6 @@ pub async fn terminate_explicit_herdr(
     }
 }
 
-/// Lets Unix integration tests drive the Discord-scoped service.
 #[cfg(any(test, feature = "test-support"))]
 #[cfg(unix)]
 pub async fn terminate_explicit_herdr_for_test(
@@ -560,8 +538,6 @@ pub async fn terminate_explicit_herdr_for_test(
     terminate_explicit_herdr(request, shared, pool).await
 }
 
-/// The service up to settlement: `expected` fixes the owner and row dispatch. Its captured flag
-/// also requires the captured turn to own that dispatch; restart can leave a different one on the row.
 async fn terminate_scoped(
     request: OperatorTerminate,
     shared: Arc<SharedData>,
@@ -677,7 +653,6 @@ async fn terminate_with_scope(
         && crate::services::tui_o::cutover::intake_route::provider_kind(provider.as_str())
             .is_some()
         && (never_started.is_some() || proof == ExplicitProof::Clear);
-    // A never-started proof is unavailable while any turn holds the channel.
     if (never_started.is_some() || placed_pending) && turn.is_some() {
         return Err(Refused("turn active".into()));
     }
@@ -697,7 +672,6 @@ async fn terminate_with_scope(
             .await
             .map_err(|_| Refused("transition busy".into()))?,
     };
-    // An unreadable or replaced actor is a changed turn, never an idle channel.
     let actor = shared.mailbox_peek(channel);
     if !same_turn(turn.as_ref(), actor.as_ref()).await {
         return Err(Refused("turn changed under transition".into()));
@@ -1292,8 +1266,6 @@ async fn idle_channel_expired(
     true
 }
 
-/// The service's one close. A close that cannot have reached Herdr reopens the fence; the socket
-/// work stays off the async executor.
 async fn close_fenced(
     target: &HerdrTarget,
     authority: CloseAuthority,
@@ -1377,8 +1349,6 @@ pub async fn load(pool: &PgPool, key: &str) -> Result<HostedObservation, Termina
     }
 }
 
-/// The operator route's entry. The switch is read before any IO; the service then runs on a
-/// detached task so a dropped request cannot stop it between its close and its settlement.
 pub async fn terminate_registered_herdr(
     registry: &(impl ChannelRuntimeLookup + ?Sized),
     pool: PgPool,
@@ -1563,7 +1533,6 @@ async fn terminate_unowned_idle(
     Ok(())
 }
 
-/// The runtime owning the row's channel; a refusal here took and wrote nothing.
 async fn runtime_of(
     registry: &(impl ChannelRuntimeLookup + ?Sized),
     pool: &PgPool,
@@ -1594,13 +1563,11 @@ fn row_runtime(row: &HostedObservation) -> Result<(ProviderKind, ChannelId), Ter
     Ok((provider, channel))
 }
 
-/// One result record per run, written where the run ends so a dropped request still leaves it.
 struct Logged {
     key: String,
     nonce: String,
     reason: String,
     idle: bool,
-    /// The operator asked for the pane proof to stand in for an absent marker.
     verify_by_pane: bool,
     started: std::time::Instant,
 }
@@ -1629,7 +1596,6 @@ impl Logged {
     }
 }
 
-/// Queue access for settlement-window tests that live outside the discord module.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_queue {
     use super::{Arc, ChannelId, ProviderKind, SharedData};
@@ -1690,7 +1656,6 @@ pub mod test_queue {
     }
 }
 
-/// An active turn for settlement tests that live outside the discord module.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_turn {
     use super::{Arc, CancelToken, ChannelId, ProviderKind, SharedData};
@@ -1712,7 +1677,6 @@ pub mod test_turn {
         token
     }
 
-    /// A natural terminal settles turn `nonce`, releasing exactly `token`.
     pub async fn finish_naturally(
         shared: &Arc<SharedData>,
         channel: ChannelId,
@@ -1739,13 +1703,11 @@ pub mod test_turn {
         super::super::saturating_decrement_global_active(shared);
     }
 
-    /// The channel's active token; a mailbox that does not answer fails the test.
     pub async fn active(shared: &SharedData, channel: ChannelId) -> Option<Arc<CancelToken>> {
         let mailbox = shared.mailboxes.peek(channel)?;
         mailbox.cancel_token().await.expect("mailbox answers")
     }
 
-    /// Whether the channel's registered mailbox actor still answers a read.
     pub async fn answers(shared: &SharedData, channel: ChannelId) -> bool {
         let Some(mailbox) = shared.mailboxes.peek(channel) else {
             return false;

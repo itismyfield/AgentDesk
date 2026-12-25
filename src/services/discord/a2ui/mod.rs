@@ -1,5 +1,3 @@
-//! Render the A2UI 1.0 Surface subset as Discord Components V2.
-
 mod chart;
 mod fallback;
 mod render;
@@ -235,7 +233,6 @@ impl Surface {
         }
     }
 
-    /// The caller supplies a server-issued custom ID for each mounted control.
     pub fn render(
         &self,
         mut custom_id: impl FnMut(&str) -> String,
@@ -278,7 +275,6 @@ impl Surface {
         self.replace(next)
     }
 
-    /// Apply a nonempty selection to the path projected by a rendered picker.
     pub fn select(&mut self, path: &str, values: &[Value]) -> Result<(), SurfaceError> {
         if values.is_empty() {
             return Err(SurfaceError("selection must contain at least one value"));

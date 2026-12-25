@@ -1,8 +1,3 @@
-//! Extracted from `services::discord::health` (#3038 Phase A) — verbatim
-//! move; behavior unchanged. The `/api/discord/send` authorization ladder
-//! (content → target → source label → role-map binding → bot resolution;
-//! #2047 Findings 7/9/10) and the caller-class source-label gate.
-
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
@@ -42,9 +37,6 @@ pub struct ManualOutboundOptions {
     pub output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     pub allow_unbound_internal_channel: bool,
-    /// Grants the durable message-outbox producer access to its reserved
-    /// delivery-id namespace and inline Discord nonce rollout. This is
-    /// intentionally independent from unbound-channel authorization.
     pub trusted_internal_outbox: bool,
     pub channel_owner_provider: Option<ProviderKind>,
     pub image_attachment:
@@ -53,7 +45,6 @@ pub struct ManualOutboundOptions {
     pub transcript_source_label: Option<String>,
 }
 
-/// Provider-owned notices use the same channel runtime credentials as tool cards.
 pub async fn resolve_manual_bot_http(
     registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
     bot: &str,
@@ -73,7 +64,6 @@ pub async fn resolve_manual_bot_http(
     .await
 }
 
-/// The durable routing cursor owns retries; this only resolves the bot and posts once.
 pub async fn post_routing_notice(
     registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
     channel_id: u64,
@@ -273,11 +263,6 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
 
     let channel_id = ChannelId::new(channel_id_raw);
 
-    // Validate source is a known agent role_id or internal system source.
-    // Issue #2047 Finding 9 — don't echo the caller-supplied label back in the
-    // response body. That made enumerating the whitelist trivial and gave a
-    // log-injection assist. The full label is preserved in `tracing::warn!`
-    // for operators.
     if !is_allowed_send_source_for(source, caller_class) {
         tracing::warn!(
             source,
@@ -291,9 +276,6 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
         ));
     }
 
-    // Verify target channel exists in role-map (authorization check).
-    // If the target is a thread, resolve its parent channel and check that instead.
-    // Pass channel name so byChannelName-style configs can match.
     let mut preview_parent = None;
     if crate::services::discord::settings::direct_role_binding(channel_id, None).is_none() {
         let routine_parent_hint = routine_thread_parent_hint(pg_pool, channel_id).await;
@@ -307,7 +289,6 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
                     .starts_with("message_outbox:routine-runtime:routine_input:")
             });
         let mut target_read_error = None;
-        // Try resolving as a thread: fetch channel info and check parent_id.
         let http = resolve_manual_bot_http(registry, bot, channel_id, &options).await;
         if let Ok(http) = &http {
             let channel_info = timed_channel_read(http, channel_id, "send_http_target").await;
@@ -437,12 +418,10 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
     .await)
 }
 
-/// Issue #2047 Finding 7 — gate the `source` label by caller-class.
 pub fn is_allowed_send_source_for(source: &str, caller: SendCallerClass) -> bool {
     validate_send_source_for(source, caller).is_ok()
 }
 
-/// A routine thread whose Discord parent could not be read falls back to its owner's bound channel.
 fn routine_hint_authorizes(
     discord_parent: Option<ChannelId>,
     routine_parent_hint: Option<ChannelId>,
@@ -481,7 +460,6 @@ mod send_source_tests {
             Some(outbox),
             false
         ));
-        // Unbound-channel permission is not message-outbox authority.
         let unbound_only = super::ManualOutboundOptions {
             allow_unbound_internal_channel: true,
             ..Default::default()
@@ -502,8 +480,6 @@ mod send_source_tests {
 
     #[test]
     fn dashboard_cannot_impersonate_system_or_headless_turn() {
-        // Issue #2047 Finding 7 — dashboards / browser callers must not be
-        // able to claim 강력 internal labels.
         assert!(!is_allowed_send_source_for(
             "system",
             SendCallerClass::Dashboard
@@ -567,9 +543,6 @@ agents:
 
     #[test]
     fn unknown_caller_class_only_allows_known_agents() {
-        // Without a verified caller class we still let messages through when
-        // the source matches a registered agent role id (the agent identity
-        // itself is the attestation). Strong internal labels are denied.
         assert!(!is_allowed_send_source_for(
             "system",
             SendCallerClass::Unknown
@@ -633,7 +606,6 @@ agents:
 #[cfg(any(test, feature = "test-support"))]
 pub use wire_support::deliver_options_on_wire;
 
-/// Manual sends against a fake Discord REST endpoint, for tests here and above this crate.
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::outbound) mod wire_support {
     use super::*;

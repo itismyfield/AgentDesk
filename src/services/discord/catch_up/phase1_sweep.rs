@@ -11,7 +11,6 @@ pub(super) struct Phase1ChannelOutcome {
     pub(super) recent: Option<Vec<serenity::Message>>,
 }
 
-// Run the checkpoint phase before the unanswered-message phase shares its retry state.
 pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     context: &SweepContext<'_, A>,
     candidate: &CatchUpChannelCandidate,
@@ -164,7 +163,6 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         });
         return Phase1ChannelOutcome::default();
     };
-    // Phase 1's barrier and retry own every id it read, so phase 2 must not retry them.
     if let Some(newest) = messages.last() {
         phase1_read_through.insert(channel_id, newest.id.get());
     }
@@ -236,9 +234,6 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         );
     }
 
-    // Persist the contiguous settled frontier even when a retry is pending.
-    // The current cap/defer item was deliberately not folded in, so this
-    // retires permanent skips without crossing work that still needs retry.
     let retained = frontier.retained_barrier(scan_checkpoint, retry_exhausted);
     if let Some(newest) = frontier.newest() {
         scan_progress::advance(
@@ -326,7 +321,6 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
     }
 }
 
-// Fetch a complete channel range while returning the caller's channel-skip decision.
 async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
     context: &SweepContext<'_, A>,
     candidate: &CatchUpChannelCandidate,
@@ -340,17 +334,6 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
     let provider = context.deps.provider;
     let scan_wall_time = context.scan_wall_time;
     let channel_id = candidate.channel_id;
-    // Fetch messages after the saved cursor when one exists. Configured
-    // channels can legitimately have no last_message checkpoint yet (for
-    // example after `/clear` or stale-checkpoint pruning), so fall back to a
-    // bounded recent-message scan instead of silently skipping the channel.
-    // #1227: limit was 10 — channels with bursty bot activity (streaming
-    // replies + many short turns) routinely fill that window with bot
-    // messages, pushing user messages outside the page. Discord applies
-    // `limit` BEFORE author filtering; 50 keeps the single-page contract with
-    // headroom for the realistic
-    // bot:user ratio. Discord per-channel rate limit (5 req / 5 sec)
-    // has plenty of margin for this 5x cost.
     let mut request = CatchUpFetchRequest::new(CATCH_UP_FETCH_LIMIT);
     if let CatchUpFetchMode::After(last_id) = fetch_mode {
         request = request.after(last_id);
@@ -362,14 +345,11 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
             tracing::warn!(target: "agentdesk::services::discord::catch_up",
                 "  [{ts}] ⚠ catch-up: failed to fetch messages for channel {channel_id}: {e}"
             );
-            // A failed first page leaves the Recent or held range unproven.
-            // Phase 2 must not replace that gap with a newer last-20 frontier.
             if matches!(fetch_mode, CatchUpFetchMode::Recent)
                 || retry_state.is_some_and(|state| state.is_exhausted_hold())
             {
                 incomplete_recent_channels.insert(channel_id);
             }
-            // #429: permanent errors — remove checkpoint to avoid retrying every restart
             if e.contains("Missing Access") || e.contains("Unknown Channel") {
                 scan_progress::remove(provider, channel_id);
                 if let Some(path) = candidate.checkpoint_path.as_ref() {
@@ -382,7 +362,6 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
         }
     };
 
-    // Membership barriers keep their retry anchor, but must not hide later pages.
     if matches!(fetch_mode, CatchUpFetchMode::After(_)) && retry_state.is_some() {
         messages = match held_range::complete(api, channel_id, messages).await {
             Ok(messages) => messages,
@@ -397,18 +376,10 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
         };
     }
 
-    // #3668 F3: `Recent` mode (no checkpoint) has no lower bound, so a single
-    // newest-first page can be fully consumed by newer bot/system noise and
-    // bury an age-window-eligible user message past page 1. Page backward
-    // with `.before(oldest)` up to `CATCH_UP_RECENT_MAX_PAGES`, stopping as
-    // soon as a page's oldest message exceeds the age window. Fresh `After`
-    // scans keep one page; retries finish the finite snapshot above.
     let mut fetch_completeness = CatchUpFetchCompleteness::Complete;
     if matches!(fetch_mode, CatchUpFetchMode::Recent) {
         let mut pages_fetched: u8 = 1;
         loop {
-            // The oldest message currently held is the smallest id (Discord
-            // returns newest-first; ids are time-ordered snowflakes).
             let Some(oldest) = messages.iter().min_by_key(|msg| msg.id.get()) else {
                 break;
             };
@@ -441,10 +412,6 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
                 CatchUpFetchRequest::new(CATCH_UP_FETCH_LIMIT).before(oldest_id.get());
             match api.fetch_messages(channel_id, older_request).await {
                 Ok(mut older) if !older.is_empty() => {
-                    // A non-advancing/overlapping REST page is not proof that
-                    // the unbounded Recent gap is complete. Keep only ids
-                    // below the requested cursor and retry on a later sweep
-                    // if the cursor did not move at all.
                     older.retain(|message| message.id.get() < oldest_id.get());
                     if older.is_empty() {
                         fetch_completeness = CatchUpFetchCompleteness::Incomplete;
@@ -457,7 +424,7 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
                     pages_fetched += 1;
                     messages.extend(older);
                 }
-                Ok(_) => break, // no older messages → done
+                Ok(_) => break,
                 Err(e) => {
                     fetch_completeness = CatchUpFetchCompleteness::Incomplete;
                     let ts = chrono::Local::now().format("%H:%M:%S");
@@ -470,10 +437,6 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
         }
     }
 
-    // A partial newest-first Recent prefix is not contiguous with the
-    // unknown lower bound. Processing it could durably checkpoint terminal
-    // noise past an unseen recoverable message, so leave the whole batch to
-    // the periodic Recent backstop instead.
     if fetch_completeness == CatchUpFetchCompleteness::Incomplete {
         incomplete_recent_channels.insert(channel_id);
         return ControlFlow::Break(());

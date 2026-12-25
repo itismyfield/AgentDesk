@@ -1,4 +1,3 @@
-//! Continuations enter as machine input with an owner-persisted original, never a user replay.
 use super::admission::AdmissionTicket;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 

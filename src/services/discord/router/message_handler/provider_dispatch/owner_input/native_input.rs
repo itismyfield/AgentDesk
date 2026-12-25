@@ -1,4 +1,3 @@
-//! Explicit producer intent survives cold launch; the scope observes keys before it unwinds.
 use super::super::super::writer_turn;
 use super::*;
 use crate::services::discord::queue_io::input_owner::refusal::NoKey;

@@ -1,5 +1,3 @@
-//! Between two episodes of one front: a Claude Pending execution that never started, on which the
-//! front's wait consumed a due, is closed before the front's next turn is published.
 #![cfg(unix)]
 use std::sync::Arc;
 
@@ -21,8 +19,6 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_host::operation_policy::terminate_enabled;
 use crate::services::turn_orchestrator::RetryWaitCause;
 
-/// Ends the never-started execution `claim`'s front waited on, then drops that wait. A turn still
-/// holding the channel, a logged start or the switch off closes nothing; the next turn follows.
 pub async fn recover(shared: &Arc<SharedData>, channel: ChannelId, claim: &FrontClaim) {
     let Some(pool) = shared
         .pg_pool
@@ -91,8 +87,6 @@ pub async fn recover(shared: &Arc<SharedData>, channel: ChannelId, claim: &Front
     }
 }
 
-/// The request the current claim may make: the owner's wait is read first, so a front with no
-/// such wait, or a node with the switch off, reads no row at all.
 async fn qualified(
     pool: &PgPool,
     token_hash: &str,
@@ -129,7 +123,6 @@ async fn qualified(
     })
 }
 
-/// The session key of the channel's canonical Claude row.
 async fn pending_key(pool: &PgPool, token_hash: &str, channel: ChannelId) -> Option<String> {
     let channel = channel.get().to_string();
     let identity = CanonicalSessionIdentity {

@@ -20,8 +20,6 @@ fn item(id: u64) -> Intervention {
     }
 }
 
-/// A head that reaches its retry cap between selection and take goes back to the front, in
-/// memory and on disk, and the automatic dequeue moves on to the eligible tail.
 #[tokio::test(flavor = "current_thread")]
 async fn automatic_dequeue_restores_a_head_capped_after_selection_and_takes_the_tail() {
     use super::super::busy_followup_retry_store::{MAX_BUSY_RETRY_COUNT, record_busy_retry};

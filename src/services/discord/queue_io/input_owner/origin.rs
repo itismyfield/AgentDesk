@@ -2,22 +2,18 @@
 pub enum InputOrigin {
     Discord,
     Imessage,
-    /// A selection or opinion the Decision service approved; its origin names the PG event.
     Decision,
     HttpStart,
     EffortContinue,
-    /// The greeting an authorized restart command queued; only its durable bind names it.
     RestartSeed,
     Routine,
     #[cfg(any(test, feature = "test-support"))]
     DirectHeadless,
 }
 
-/// The verified execution of the target, never read from an origin name or a source string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Execution {
     LocalTui,
-    /// A TUI on another node: placement hands it to that node's owner.
     RemoteTui,
     Process,
     NonTuiProvider,
@@ -32,7 +28,6 @@ impl InputOrigin {
         matches!(self, Self::EffortContinue | Self::RestartSeed)
     }
 
-    /// Old headless iMessage contexts and new ones follow the same person policy as the queue.
     pub fn from_context(context: Option<&serde_json::Value>) -> Self {
         if super::effort_continue::is_continuation(context) {
             return Self::EffortContinue;
@@ -59,7 +54,6 @@ impl InputOrigin {
         }
     }
 
-    /// A channel and the original GUID fix both the reservation and admission across retries.
     pub fn imessage_identity(
         channel: u64,
         source: Option<&str>,
@@ -84,7 +78,6 @@ impl InputOrigin {
         ))
     }
 
-    /// One domain's message id and ticket for a channel and an origin key.
     fn hashed_identity(domain: &[u8], channel: u64, key: &str, tag: &str) -> (u64, String) {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
@@ -96,8 +89,6 @@ impl InputOrigin {
         (message, format!("{tag}-{}", hex::encode(&digest[..28])))
     }
 
-    /// The Decision counterpart under its own domain: the channel and the event origin fix the
-    /// message and the ticket, never the session that was current when the request was made.
     pub fn decision_identity(
         channel: u64,
         source: Option<&str>,
@@ -116,7 +107,6 @@ impl InputOrigin {
         ))
     }
 
-    /// The identity an input's own origin fixes, whichever domain names it.
     pub fn stable_identity(
         channel: u64,
         source: Option<&str>,
@@ -154,8 +144,6 @@ impl Execution {
         Self::NonTuiProvider,
     ];
 
-    /// Any TUI target goes to a TUI owner whatever the origin, a remote one to its own node's
-    /// through placement; a process or non-TUI provider keeps its own path.
     pub fn owner_takes(self, _origin: InputOrigin) -> bool {
         matches!(self, Self::LocalTui | Self::RemoteTui)
     }
@@ -179,7 +167,6 @@ mod tests {
             assert_eq!(read, InputOrigin::Decision, "{origin}");
             assert!(read.is_person());
         }
-        // The source name alone, a malformed event, or a routine's metadata is not a Decision.
         let mut routine = input(event);
         routine["routine_id"] = "r1".into();
         let others = [

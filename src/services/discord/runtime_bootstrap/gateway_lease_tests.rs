@@ -1,8 +1,3 @@
-//! Tests for `gateway_lease`.
-//!
-//! Split out of `gateway_lease.rs` (#4356): the file crossed the 700-LoC
-//! namespace cap once these gained coverage of self-id resolution.
-
 use super::*;
 use super::{SelfFenceReason, create_gateway_self_fence_restart_request};
 use crate::services::cluster::readiness::ScopedExecutionProbe;
@@ -154,7 +149,6 @@ async fn gateway_observability_snapshot_timeout_preserves_held_and_budget_pg() {
         .await
         .unwrap()
         .unwrap();
-    // Only pooled diagnostics see this view; real lease tries use dedicated connections.
     sqlx::raw_sql(
         "CREATE SCHEMA diagnostic_timeout;
          CREATE VIEW diagnostic_timeout.pg_locks AS
@@ -300,7 +294,6 @@ async fn gateway_observability_snapshot_timeout_preserves_held_and_budget_pg() {
 
 #[test]
 fn gateway_self_fence_publishes_process_restart_marker() {
-    // A fresh marker logs exactly one success line; a second attempt does not.
     let (_capture, reader) = observability_capture();
     let root = tempfile::tempdir().expect("restart marker root");
     let nonce = "gateway-self-fence-test";
@@ -339,15 +332,6 @@ fn cluster(enabled: bool, preferred: Option<&str>) -> crate::config::ClusterConf
     }
 }
 
-/// #4356. The tests above all *hand* the self-id to the pure function, so they
-/// could not see that the caller derived it from
-/// `resolve_self_instance_id_without_config()` — which returns `hostname-pid`
-/// until `cluster::bootstrap` populates `SELF_INSTANCE_ID`, and the gateway
-/// acquires its lease before that happens. The preferred node never recognized
-/// itself in production.
-///
-/// `SELF_INSTANCE_ID` is deliberately left unset here: that is exactly the state
-/// at gateway-acquire time, and the configured id must still win.
 #[tokio::test]
 async fn self_id_is_read_from_config_not_from_the_bootstrap_race() {
     let mut cluster = cluster(true, Some("mac-book-release"));
@@ -371,13 +355,6 @@ fn waiting_node(instance_id: &str, status: &str, waiting: &[&str]) -> serde_json
     })
 }
 
-/// #4351 review (cdx, REJECT round 1). The preferred node's dcserver can be
-/// up and heartbeating while its bot never starts — no token for this
-/// provider, a startup failure, or an acquire that gave up. Yielding on
-/// `status == "online"` alone handed the gateway to nobody: the holder
-/// released, self-fenced, restarted, re-acquired, and yielded again — an
-/// outage loop. Only a live `waiting_providers` advertisement may trigger a
-/// yield.
 #[test]
 fn never_yields_to_a_preferred_node_that_is_merely_online() {
     let no_capability = vec![json!({"instance_id": "mac-book-release", "status": "online"})];
@@ -394,7 +371,6 @@ fn never_yields_to_a_preferred_node_that_is_merely_online() {
         "claude"
     ));
 
-    // Bot for the *other* provider is waiting; ours is not.
     let other_provider_only = vec![waiting_node("mac-book-release", "online", &["codex"])];
     assert!(!should_yield_to_preferred(
         &other_provider_only,
@@ -593,8 +569,6 @@ mod gateway_admission {
         fixture.drop().await;
     }
 
-    // Each boot gets its own task lifetime. Shut down its background probe and
-    // heartbeat before switching the simulated process's local capabilities.
     async fn boot_peer(pool: &sqlx::PgPool) {
         let mut config = crate::config::Config::default();
         config.cluster.enabled = true;
@@ -658,8 +632,6 @@ mod gateway_admission {
         }
         {
             let _pending = ScopedExecutionProbe::pending();
-            // The replacement process has registered its node, while native
-            // preparation still delays the gateway and the first probe.
             boot_peer(&pool).await;
         }
 
@@ -795,8 +767,6 @@ async fn execution_owner_rows(pool: &sqlx::PgPool, channel: u64) -> Vec<serde_js
     .unwrap()
 }
 
-/// Losing the gateway transport stops Discord intake, not native execution: the PG execution
-/// owner, the permit it grants and the channel's provider session all survive the self-fence.
 #[tokio::test]
 async fn gateway_self_fence_keeps_the_execution_owner_and_native_session_pg() {
     use crate::services::tui_o::ownership::execution;
@@ -876,8 +846,6 @@ async fn gateway_self_fence_keeps_the_execution_owner_and_native_session_pg() {
     fixture.drop().await;
 }
 
-/// A peer that takes the lease after our lease socket dropped must fence this node even
-/// while every local pool connection is busy.
 #[tokio::test(flavor = "current_thread")]
 async fn saturated_pool_still_self_fences_when_a_peer_takes_the_lease_pg() {
     use crate::db::postgres::AdvisoryLockLease;
@@ -1262,7 +1230,6 @@ mod preferred_holder {
         let (root, _live, _paths) = snapshot_root();
         let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
-        // Only the holder query reads mode. Diagnostics can still read the lock snapshot.
         sqlx::raw_sql(
             "CREATE SCHEMA holder_timeout;
              CREATE FUNCTION holder_timeout.wait_for_holder(mode text) RETURNS text

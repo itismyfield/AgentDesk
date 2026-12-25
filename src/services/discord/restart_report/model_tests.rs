@@ -58,7 +58,6 @@ pub(super) struct ReportPin<E> {
     pub state: RestartReportState,
 }
 
-// E is the existing full episode pin. Evidence verification belongs to the future entry.
 pub(super) enum Evidence<E> {
     RowCompleted(RowBinding<E>),
     ExplicitRestartSettle {

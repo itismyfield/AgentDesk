@@ -1,4 +1,3 @@
-//! Recover O threads through the same Discord parent proof used by live intake.
 use std::collections::BTreeSet;
 
 use adk_runtime::services::discord_http::admitted;
@@ -173,7 +172,6 @@ pub(super) fn has_attachments(message: &Message) -> bool {
             }))
 }
 
-/// Classification needs a nonempty surface for attachment-only human messages.
 pub(super) fn classification_text(text: &str, message: &Message) -> String {
     if text.is_empty() && has_attachments(message) {
         return message.attachments[0].filename.clone();

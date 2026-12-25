@@ -1,6 +1,3 @@
-//! A registered Herdr channel whose execution was retired starts its queued input once
-//! through the real kickoff.
-
 use crate::services::session_host;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -17,7 +14,6 @@ use crate::test_support::wait::{WAIT_CAP, await_within, recv_within};
 
 const ORIGINAL: &str = "input arriving inside the settlement window [5340-m2a]";
 
-/// The launch's one input typed, with Enter, the launch script prepared for session `tmux`.
 fn assert_launch_typed_its_script(rig: &herdr::P11TerminationRig, tmux: &str, nonce: &str) {
     let writes = rig.writes_with_params();
     let typed: Vec<_> = writes
@@ -48,8 +44,6 @@ fn assert_launch_typed_its_script(rig: &herdr::P11TerminationRig, tmux: &str, no
     );
 }
 
-/// A registered Herdr channel whose execution was retired and has no session name
-/// starts its first catch-up input once through the real kickoff.
 #[test]
 fn m2q_registered_herdr_channel_without_channel_name_starts_its_input_once_pg() {
     let path = concat!(

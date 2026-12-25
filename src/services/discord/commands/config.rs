@@ -521,7 +521,6 @@ pub(in crate::services::discord) async fn build_model_picker_components_from_sna
     .await
 }
 
-/// `/allowall` action; `status` reports the setting without changing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, poise::ChoiceParameter)]
 enum AllowAllAction {
     #[name = "on"]
@@ -603,8 +602,6 @@ pub(in crate::services::discord) async fn cmd_allowall(
     Ok(())
 }
 
-/// Note appended to `/allowall` replies: what public access really grants, and
-/// that it covers only this bot on this node.
 fn build_allowall_policy_note() -> &'static str {
     "**Note:** this setting applies only to this bot on this node. Agents run with \
      permission prompts bypassed, so anyone who can chat here can make the agent run \
@@ -634,9 +631,6 @@ mod session_override_cluster_characterization_tests {
         }
     }
 
-    /// Pin BOTH the runtime root AND the explicit config path to the temp dir
-    /// so `save_bot_settings` (called by the `update_channel_*` helpers under
-    /// test) can never fall back to the developer's real cwd/home config.
     pub(super) fn isolate_persistence(tmp: &std::path::Path) -> EnvGuard {
         unsafe {
             std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.to_str().unwrap());
@@ -648,10 +642,6 @@ mod session_override_cluster_characterization_tests {
         EnvGuard
     }
 
-    // Current-thread runtime so the async update helpers can be driven from a
-    // synchronous `#[test]`: the `test_support` env-lock guard is then never
-    // held across an `.await`, keeping the await_holding_lock ratchet flat
-    // (same pattern as the S1/S0 queued-placeholder characterization tests).
     pub(in crate::services::discord::commands) fn test_rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()

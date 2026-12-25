@@ -13,9 +13,7 @@ use crate::services::claude_tui::hook_server::{
 };
 use crate::services::tui_prompt_dedupe as dedupe;
 
-// These views expose fixture evidence without changing the mock transport's production census.
 impl super::discord_mock::DiscordMockState {
-    /// Every minted message, with its final edited body.
     pub(in crate::services::discord) fn message_snapshot(&self) -> Vec<(u64, String)> {
         self.messages
             .lock()
@@ -25,7 +23,6 @@ impl super::discord_mock::DiscordMockState {
             .collect()
     }
 
-    /// POST bodies include the announcement later edited into an answer.
     pub(in crate::services::discord) fn post_snapshot(&self) -> Vec<(u64, String)> {
         self.channel_posts.lock().expect("channel posts").clone()
     }
@@ -36,7 +33,6 @@ const PROMPT_ID: &str = "7d4a7a0e-d052-488b-9a89-d0f3aac426bb";
 const QUIET: Duration = Duration::from_millis(1500);
 const WAIT: Duration = Duration::from_secs(10);
 
-/// What the relay can reach when the hook arrives; either can be restored later.
 struct Setup {
     provider_timeout: Option<Duration>,
     owner: bool,
@@ -47,8 +43,6 @@ const READY: Setup = Setup {
     owner: true,
 };
 
-/// Boots the relay over the mock and runs the production observer loop and relay on
-/// `hooks`; the counter holds how many relays have returned.
 async fn start(
     tmux: &str,
     sessions: &[&str],
@@ -180,7 +174,6 @@ fn hook_event(session: &str) -> HookEvent {
     }
 }
 
-/// Announcements Discord created (`...` placeholders are counted apart).
 fn announcements(harness: &RelayE2eHarness) -> usize {
     announcements_of(harness, PROMPT)
 }
@@ -199,7 +192,6 @@ async fn wait_for_announcement(harness: &RelayE2eHarness) {
     wait_for_announcement_of(harness, PROMPT).await;
 }
 
-/// Waits for `prompt`'s announcement and the `placeholders`-th `...` placeholder.
 async fn wait_for_announcement_of(harness: &RelayE2eHarness, prompt: &str) {
     let messages = harness.mock.messages.clone();
     let wanted = prompt.to_string();
@@ -225,7 +217,6 @@ async fn wait_for_announcement_of(harness: &RelayE2eHarness, prompt: &str) {
     );
 }
 
-/// After a quiet window: POSTs made, announcements created, `...` placeholders.
 async fn settled_counts(harness: &RelayE2eHarness) -> (usize, usize, usize) {
     tokio::time::sleep(QUIET).await;
     let unhandled = harness.unhandled_requests();
@@ -240,7 +231,6 @@ async fn settled_counts(harness: &RelayE2eHarness) -> (usize, usize, usize) {
     )
 }
 
-/// The hook server's alias fan-out: one hook, re-sent under the second registered session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_aliased_hook_broadcast_twice_is_announced_once() {
     let tmux = "AgentDesk-claude-5845-aliased-hook";

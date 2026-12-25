@@ -257,7 +257,6 @@ fn merge_entries(
         )
         .filter(|entry| seen.insert(entry.value.to_ascii_lowercase()))
         .collect::<Vec<_>>();
-    // Choose metadata before promotion so shared IDs retain the gateway label.
     entries.sort_by_key(|entry| {
         if CURATED_ALIASES
             .iter()

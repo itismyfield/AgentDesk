@@ -1,5 +1,3 @@
-//! The greeting from the restart command's side: one ticket per operation, read before it is
-//! admitted, joined by a second request, and closed to every other ingress.
 use super::super::drive::Drive;
 use super::super::ingress::Intake;
 use super::super::origin::{Execution, InputOrigin};
@@ -13,7 +11,6 @@ use std::sync::Arc;
 const BY: (&str, &str) = ("!restart", "restart-fixture");
 
 async fn mailbox(registry: &ChannelMailboxRegistry, channel: u64) -> ChannelMailboxHandle {
-    // A greeting is a queued original: it needs the process generation every boot allocates.
     assert_ne!(
         crate::services::discord::runtime_store::allocate_process_generation(),
         0
@@ -60,7 +57,6 @@ async fn restart_seed_is_created_once_joined_by_a_second_request_and_read_by_tic
     assert!(matches!(created, Admitted::Created));
     assert_eq!(queued(&mailbox).await, [PROMPT]);
     assert_eq!(Seed::prior(&mailbox, &first).await, Ok(SeedStatus::Queued));
-    // The durable bind alone names the origin, the execution to end and its dispatch.
     let kept = mailbox
         .v2_admission_context(seed.original.clone(), seed.ticket.as_str().into())
         .await
@@ -76,11 +72,9 @@ async fn restart_seed_is_created_once_joined_by_a_second_request_and_read_by_tic
         (read.nonce, read.dispatch),
         (Some("old-nonce"), Some("dispatch-1"))
     );
-    // The same operation against a row that moved on is a conflict, never a second greeting.
     let mut again = Seed::of(&mailbox, &first).await.unwrap();
     let conflict = again.admit(&mailbox, BY, against("another-nonce")).await;
     assert!(matches!(conflict, Admitted::Conflict));
-    // Another request reuses the queued greeting and may not withdraw it.
     let second = operation(channel, "message:2");
     let mut other = Seed::of(&mailbox, &second).await.unwrap();
     let joined = other.admit(&mailbox, BY, against("old-nonce")).await;
@@ -89,7 +83,6 @@ async fn restart_seed_is_created_once_joined_by_a_second_request_and_read_by_tic
     assert_eq!(Seed::prior(&mailbox, &second).await, Ok(SeedStatus::Queued));
     seed.withdraw(&mailbox).await;
     assert!(queued(&mailbox).await.is_empty());
-    // The withdrawn greeting owes its cancelled receipt under the operation's own origin.
     let owed = mailbox
         .v2_request(|slot| Ok(slot.as_ref().ok_or("no owner".to_string())?.owed_drops()))
         .await

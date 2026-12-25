@@ -11,7 +11,6 @@ mod resume_key_tests;
 use super::super::formatting::send_long_message_ctx;
 use super::super::{Context, Error, check_auth};
 
-/// The key needs the channel's name: from its live session or its agentdesk.yaml binding.
 const RESUME_SESSION_KEY_UNRESOLVED: &str = "이 채널의 session_key를 만들 수 없어요. agentdesk.yaml 채널 바인딩에 이 채널의 이름이나 별칭이 있는지 확인하거나, 일반 메시지를 한 번 보내 세션을 연 뒤 다시 시도해 주세요.";
 
 /// Rebind this channel to a previous provider session (empty = auto-select).
@@ -38,8 +37,6 @@ pub(in crate::services::discord) async fn cmd_resume(
         provider_session_id = ?session_id,
         cwd = ?cwd
     );
-    // A transition may legitimately wait for an intake mailbox claim. Acknowledge
-    // the interaction before any database, forwarding, or bounded-lock work.
     ctx.defer().await?;
 
     let shared = &ctx.data().shared;
@@ -69,10 +66,6 @@ pub(in crate::services::discord) async fn cmd_resume(
         }),
     };
 
-    // S1: route through the same forwarding-aware dispatch the HTTP endpoint
-    // uses so a gateway node whose runtime does not own this channel delegates
-    // to the owner node (mirrors `/stop`'s remote-cancel forwarding) instead of
-    // mutating a session it does not run.
     let forward_context =
         crate::services::session_forwarding::ForwardCallerContext::from_live_globals(Some(
             pool.clone(),

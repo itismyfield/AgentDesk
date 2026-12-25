@@ -14,8 +14,6 @@ pub fn render_subagent_usage(summary: &SubagentSummary) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-/// Compact count formatting mirroring the TUI (`28824` → `28.8k`, `1_500_000`
-/// → `1.5m`). Values under 1000 render verbatim.
 fn format_compact_count(value: u64) -> String {
     if value < 1_000 {
         return value.to_string();
@@ -28,8 +26,6 @@ fn format_compact_count(value: u64) -> String {
     format!("{}m", trim_one_decimal(scaled))
 }
 
-/// Renders a one-decimal number without a trailing `.0` (`28.8` stays,
-/// `19.0` → `19`).
 fn trim_one_decimal(value: f64) -> String {
     let rounded = (value * 10.0).round() / 10.0;
     if (rounded.fract()).abs() < f64::EPSILON {
@@ -39,7 +35,6 @@ fn trim_one_decimal(value: f64) -> String {
     }
 }
 
-/// Humanizes a duration in seconds the way the TUI does: `45s`, `19m`, `1h2m`.
 fn format_duration_secs(secs: u64) -> String {
     if secs < 60 {
         return format!("{secs}초");

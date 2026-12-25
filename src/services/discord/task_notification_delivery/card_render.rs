@@ -1,4 +1,3 @@
-//! Single-line task surfaces; completion metadata remains with the response footer.
 use super::super::{session_notice as inline, tui_task_card as card};
 use super::*;
 use crate::domain::outbound::alert_origin::prepend_inline_operational_alert_origin;

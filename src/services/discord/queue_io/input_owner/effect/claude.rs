@@ -1,4 +1,3 @@
-//! One owned Claude busy effect; the prepared host operation preserves its key-time guards.
 use std::path::PathBuf;
 
 use super::{Cause, Completion, Leaf, NoKey, refused};

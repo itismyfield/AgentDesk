@@ -1,5 +1,3 @@
-//! Durable network-boundary handling for task-card POSTs.
-
 use sqlx::PgPool;
 
 use super::{

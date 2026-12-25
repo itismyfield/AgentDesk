@@ -1,10 +1,7 @@
-//! Discord outbound delivery domain (#1006).
-//!
-
 use std::sync::OnceLock;
 pub mod bot_http;
 
-pub mod completed_turn_ledger; // #4564
+pub mod completed_turn_ledger;
 pub mod confirmation;
 pub mod delivery;
 pub use adk_runtime::services::discord::outbound::image_format;
@@ -38,18 +35,11 @@ pub use transport::{
 };
 pub(super) use transport::{SerenityOutboundClient, outbound_full_fingerprint, parse_message_id};
 
-/// Process-wide in-memory outbound deduper shared by every Discord producer.
-///
-/// This is the last guard around actual Discord sends. Durable SQL outbox
-/// uniqueness still belongs to the `message_outbox` enqueue/claim pipeline;
-/// this helper only suppresses duplicate sends once a producer has built an
-/// outbound delivery key in-process.
 pub fn shared_outbound_deduper() -> &'static OutboundDeduper {
     static DEDUPER: OnceLock<OutboundDeduper> = OnceLock::new();
     DEDUPER.get_or_init(OutboundDeduper::new)
 }
 
-/// Installs the ports engine producers use to reach Discord outbound, before any command runs.
 pub fn install_engine_ports() {
     adk_runtime::services::discord_http::install(
         transport::engine_http_deliver,

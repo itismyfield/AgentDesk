@@ -1,5 +1,3 @@
-//! The domain half of a raw EOF proof: exact custody and lineage, one bounded tail read, and the
-//! execution's own end. It only reads; nothing here closes, retires or deletes.
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
 use crate::services::discord::SharedData;
 use crate::services::discord::herdr_terminate::{ExecutionEnd, execution_end};
@@ -94,7 +92,6 @@ pub(in crate::services::discord::turn_finalizer) fn still_holds(
     Ok(now == *before || now.len > before.len)
 }
 
-/// Reads exactly `through..EOF` once; a stamp or byte that differs from the capture discards it.
 fn read_tail(source: &Source, tail: &Tail) -> Result<(Vec<u8>, std::fs::File), String> {
     read_tail_with(source, tail, |reader, bytes| {
         let count = reader.read_to_end(bytes)?;

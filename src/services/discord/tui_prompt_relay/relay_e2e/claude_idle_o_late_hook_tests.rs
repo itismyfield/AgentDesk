@@ -1,4 +1,3 @@
-//! A discovered Pending source must yield to its later explicit re-pin.
 use super::*;
 use crate::services::session_host;
 use crate::services::tui_o::store::rotation::SourceLink;
@@ -96,7 +95,6 @@ fn refinement_survives_restart_before_checkpoint_and_duplicate_hook() {
             e.sources.follow(&mut e.writer).unwrap();
             assert!(link(&f).hot_candidate.is_none());
             drop(e);
-            // Simulate the durable boundary replacement succeeding before checkpoint replacement.
             std::fs::write(&checkpoint, before).unwrap();
             let mut e = f.engine();
             hook(&f, cause);

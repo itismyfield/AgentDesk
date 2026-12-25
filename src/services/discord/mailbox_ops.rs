@@ -1,5 +1,3 @@
-//! Mailbox and idle-queue operations the Discord runtime runs against a channel's actor.
-
 use std::time::{Instant, SystemTime};
 
 use super::shared_state::catch_up_retry::{
@@ -68,13 +66,6 @@ pub fn idle_queue_snapshot_has_kickable_backlog(
     channel_id: ChannelId,
     snapshot: &ChannelMailboxSnapshot,
 ) -> bool {
-    // #3167 — a background turn (monitor relay / self-paced TUI loop) holds the
-    // slot but must NOT block a queued user intervention. Only a real
-    // (non-background) active turn blocks the kickoff. The previous
-    // `cancel_token.is_none()` / `active_request_owner.is_none()` /
-    // `active_user_message_id.is_none()` checks all proxied "no active turn at
-    // all" and so starved a queued user message behind a continuously-cycling
-    // background turn.
     let blocked_by_real_turn =
         snapshot.cancel_token.is_some() && !snapshot.active_turn_kind.is_background();
     !blocked_by_real_turn
@@ -113,10 +104,6 @@ pub async fn mailbox_try_start_turn(
     .await
 }
 
-/// #3167 — kinded variant of [`mailbox_try_start_turn`]. The monitor auto-turn
-/// and the self-paced TUI loop claim the slot as `ActiveTurnKind::Background`
-/// so a queued external USER intervention is not perpetually deferred behind
-/// the continuously-cycling background turn.
 pub async fn mailbox_try_start_turn_kinded(
     shared: &SharedData,
     channel_id: ChannelId,
@@ -169,10 +156,6 @@ pub fn maybe_schedule_catch_up_retry_after_queue_drain(
         return false;
     }
 
-    // Phase 5.2 of intake-node-routing (issue #2009): catch-up retry runs
-    // on whatever node hosts the channel; on standby workers it falls back
-    // to a token-built REST `Arc<Http>` so retries still fire even
-    // without a gateway runtime.
     let Some(http) = shared.serenity_http_or_token_fallback() else {
         return false;
     };
@@ -231,40 +214,10 @@ pub async fn idle_queue_take_next_soft_if_ready(
         }
     };
 
-    // #3167 — only a real (non-background) active turn blocks the dequeue. The
-    // cleanup-retry guard remains a correctness guard; the hosted-TUI busy-pane
-    // re-scrape gate was removed in #4048 S3 because finalize completion is now
-    // the drain authority.
     if mailbox_has_blocking_active_turn(shared, channel_id).await {
         return MailboxTakeNextSoftOutcome::default();
     }
 
-    // #3167 — the blocking gate above passed, but a *background* turn (monitor
-    // relay / self-paced TUI loop) may still hold the slot. Dequeuing now would
-    // race the background turn for the single active-turn slot. Instead, cancel
-    // the background turn's token and re-kick: the background turn's own
-    // identity-guarded finalizer releases the slot, and the immediate re-kick
-    // retries against a now-idle mailbox and dequeues the user intervention.
-    //
-    // #3167 BLOCKER-1 — the kind check and the cancel are performed as a SINGLE
-    // atomic, kind-guarded actor step. The previous code read
-    // `active_turn_kind()` and THEN sent a separate unguarded
-    // `cancel_active_turn_with_reason()`; between the two the background turn
-    // could finalize and a real user turn start, and the unguarded cancel would
-    // abort the freshly-started real turn. `cancel_active_background_turn_if_current`
-    // returns `true` ONLY when it performs a NEW cancel. We re-kick exactly once
-    // on that NEW cancel to drain the superseded slot once the background
-    // finalizer releases it.
-    //
-    // CRITICAL (no hot-loop): when the background token is ALREADY cancelling,
-    // the call returns `false` (no-op) — NOT `true`. If it returned `true` here,
-    // every re-kick would re-observe the same already-cancelled slot (finalizer
-    // not done yet), reply `true`, and spawn yet another immediate re-kick: a
-    // livelock. On `false` we spawn NO new re-kick and fall through to the
-    // normal dequeue/await path below; the deferred-retry cadence (queue_io.rs,
-    // ~2s) waits for the finalizer to release the slot. `false` also covers an
-    // idle slot (fall through to dequeue) or a real turn holding it (the
-    // blocking gate above would already have returned).
     if shared
         .mailbox(channel_id)
         .cancel_active_background_turn_if_current()
@@ -288,12 +241,6 @@ pub async fn idle_queue_take_next_soft_if_ready(
     .await
 }
 
-/// #3864: in-actor merge of SIGTERM-restored disk queue items into the live
-/// mailbox queue. Replaces the out-of-actor snapshot→build→`replace_queue`
-/// read-modify-write the startup restore path used, which silently lost any
-/// live reconcile-window `Enqueue` landing between its snapshot and its
-/// replace. The actor reads, dedups, front-inserts and persists in one
-/// serialized step (cf. `mailbox_hydrate_pending_queue_from_disk`, #1683).
 pub async fn mailbox_merge_restored_queue_items(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -324,7 +271,6 @@ pub async fn mailbox_merge_restored_dispatch_marker(
     .await
 }
 
-/// Read and merge disk items inside the actor so stale snapshots cannot reintroduce dequeued work.
 pub async fn mailbox_hydrate_pending_queue_from_disk(
     shared: &SharedData,
     provider: &ProviderKind,

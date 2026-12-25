@@ -1,5 +1,3 @@
-//! The greeting's permit takes the execution its own launch recorded before creating it as its
-//! own, after a reboot too, and still refuses any other live execution.
 use super::*;
 use crate::services::discord::queue_io::input_owner::drive::claim_turn;
 use crate::services::turn_orchestrator::{
@@ -7,8 +5,6 @@ use crate::services::turn_orchestrator::{
 };
 use serde_json::json;
 
-/// The greeting's stored context as a new process reads it, after its claimed launch recorded
-/// `nonce` through the record the owner's turn installs.
 async fn rebooted_context(channel: u64, nonce: &str) -> serde_json::Value {
     let path = crate::config::runtime_root().unwrap();
     let path = path.join(format!("runtime/successor-{channel}.json"));

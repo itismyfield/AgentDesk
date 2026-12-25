@@ -142,7 +142,6 @@ pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
     Ok(None)
 }
 
-/// The body and events of the run alone: from its opener (never an earlier enqueue) to its closer.
 fn read_run(
     source: &Source,
     run: Option<u64>,
@@ -411,7 +410,6 @@ async fn record_selector(
     generation: Option<u64>,
     started: chrono::DateTime<chrono::Utc>,
 ) -> bool {
-    // A pane that already left this session keeps the one it runs now.
     let rotated = turn
         .tmux_session_name
         .as_deref()

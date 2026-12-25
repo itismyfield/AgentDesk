@@ -49,7 +49,7 @@ async fn check_slash_sweep(phase2: bool) {
         .with_scripted_fetches(vec![
             Ok(if phase2 { Vec::new() } else { messages }),
             Ok(history.clone()),
-            Ok(Vec::new()), // The next After query returns nothing past the checkpoint.
+            Ok(Vec::new()),
             Ok(history),
         ])
         .with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));

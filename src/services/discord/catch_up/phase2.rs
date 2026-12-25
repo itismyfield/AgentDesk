@@ -32,7 +32,6 @@ pub(super) fn phase2_pre_gate(
         return Phase2PreGate::Skip;
     }
     let message_id = message.id.get();
-    // Membership keeps its evidence-based frontier semantics before any age skip.
     if existing_ids.contains(&message_id) {
         return Phase2PreGate::Duplicate;
     }
@@ -68,17 +67,8 @@ pub(super) fn log_catch_up_phase2_age_out(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase2EnqueueCommit {
     Accepted,
-    /// `AlreadyActiveTurn` — the refusal names THIS message as the mailbox's
-    /// active user turn, so a turn took it.
     DuplicateActiveTurn,
-    /// `SourceIdAlreadyQueued` — the refusal names a queued entry holding this
-    /// id, which says accepted, not dispatched. #5996 keeps it apart from the
-    /// arm above for that reason alone; both still skip.
     DuplicateQueued,
-    /// `AbsorbedByActiveTurn` — the id runs inside a turn that may still
-    /// end undelivered, so the enqueue is skipped but the id stays open.
-    /// `ClaimedSinceObservation` — a claim after the classifying snapshot may
-    /// have taken the id; the retry re-classifies it from a fresh snapshot.
     NotYetEvidenced,
     LastItemDedup,
     Capacity,

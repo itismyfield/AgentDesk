@@ -1,5 +1,3 @@
-//! The router functions every `SharedData` carries as its `RouterPorts`.
-
 use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
@@ -55,7 +53,6 @@ fn promote_readiness_blocked<'a>(
     ))
 }
 
-/// The queued admission both queue runners share: admit, run the caller's step, finish.
 fn admit_and_finish_queued<'a>(
     deps: &'a IntakeDeps<'a>,
     admission: QueuedAdmission<'a>,

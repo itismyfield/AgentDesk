@@ -1,5 +1,3 @@
-//! Prepares only a locally owned Bound execution already known to need root recovery.
-
 use super::{Recovery, RootReplacedCandidate, candidate_for, current, local, remember_candidate};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 use crate::services::discord::recovery_engine::{herdr_reader, herdr_server_replaced as replaced};
@@ -26,7 +24,6 @@ pub(in crate::services::discord) async fn hold_queued_input(
     Ok(true)
 }
 
-/// Returns true only for a fresh exact match; legacy dequeue may omit its broad server hold.
 pub async fn before_idle(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -35,7 +32,6 @@ pub async fn before_idle(
     if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         return Ok(false);
     }
-    // A thread's Bound execution runs on its parent's endpoint.
     use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
     let PolicyHost::Hosted { endpoint, .. } = parent_policy(channel.get()) else {
         return Ok(false);
@@ -100,7 +96,6 @@ pub async fn before_idle(
             return Ok(true);
         }
         Some(Ok(Some(candidate))) => candidate,
-        // A replaced server supplies only the candidate; strict recovery still proves its end.
         _ => previous.unwrap_or_else(|| RootReplacedCandidate(row.clone())),
     };
     remember_candidate(&candidate);

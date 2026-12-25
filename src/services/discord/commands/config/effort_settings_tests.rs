@@ -573,8 +573,6 @@ fn effort_rechecks_the_role_after_waiting_for_settings() {
     });
 }
 
-// A model that changes under a saved level without the save check, as a role's does, never
-// launches with a level it is known to lack; unknown support and the saved value are left alone.
 #[test]
 fn a_launch_drops_a_saved_level_the_current_model_lacks() {
     fixture(|shared, channel, _| {
@@ -628,7 +626,6 @@ fn a_bound_codex_thread_under_a_herdr_parent_accepts_effort_pg() {
                 pool.clone(),
             ));
             let (parent, thread, tmux) = (8_118_490, 8_118_491, "AgentDesk-codex-s2a1-effort");
-            // The settings owner check compares the pane's node with this instance.
             let node =
                 crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
             let hosts = [(parent, node.as_str())];
@@ -647,7 +644,6 @@ fn a_bound_codex_thread_under_a_herdr_parent_accepts_effort_pg() {
                 (shared.token_hash.clone(), node.clone());
             owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
             let mut bound = test_support::record(&owner, "nonce-effort", HostedState::Bound);
-            // A Bound record is read only when its process evidence names the owner's provider.
             bound.expected.as_mut().unwrap().binding_provider = "codex".into();
             let at = bound.location.as_mut().unwrap();
             (at.execution_node, at.endpoint_config_key) =

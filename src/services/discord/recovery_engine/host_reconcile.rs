@@ -1,5 +1,3 @@
-//! Restart reconcile of a Herdr-hosted session: the host's recover port reads the stored execution
-//! on its exact pane and the row's state picks the verdict. It never writes, adopts or closes.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use sqlx::PgPool;
@@ -16,13 +14,9 @@ use crate::services::{session_host::HerdrExecutionMatch, session_host::HerdrExec
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostReconcile {
     NotHosted,
-    /// The stored Bound execution against what its pane runs now.
     Herdr(HerdrExecutionMatch),
-    /// The same comparison for a launch that never reached Bound; nothing reconnects to it.
     Pending(HerdrExecutionMatch),
-    /// A complete snapshot of the stored endpoint has no such pane; no other pane stands in.
     Missing,
-    /// No row, a failed or conflicting read, an unreadable or retired record.
     Unresolved(String),
 }
 
@@ -39,7 +33,6 @@ pub fn reconcile_hosted(lookup: &HostedLookup, reader: &dyn HerdrExecutionReader
     }
 }
 
-/// The record's state picks the verdict; its execution is read only through the recover port.
 fn reconcile_record(record: &HostedRecord, reader: &dyn HerdrExecutionReader) -> HostReconcile {
     use HerdrExecutionMatch::{Match, Mismatch, Unknown};
     let record = match record {
@@ -64,7 +57,6 @@ fn reconcile_record(record: &HostedRecord, reader: &dyn HerdrExecutionReader) ->
     }
 }
 
-/// Reads the session's row and reconciles it; the row is never written.
 pub async fn reconcile_hosted_session_pg(
     pool: &PgPool,
     key: HostedLookupKey<'_>,
@@ -74,7 +66,6 @@ pub async fn reconcile_hosted_session_pg(
     reconcile_hosted(&lookup, reader)
 }
 
-/// The hosted row of a Claude channel.
 pub(in crate::services::discord) async fn claude_row(
     pool: &PgPool,
     discord_token_hash: &str,

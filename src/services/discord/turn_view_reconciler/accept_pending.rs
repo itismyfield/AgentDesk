@@ -1,4 +1,3 @@
-//! Reconciles the idle acceptance reaction until a start takes ownership of it.
 use super::apply::display_result;
 use super::*;
 
@@ -65,7 +64,6 @@ impl TurnViewReconciler {
         noted
     }
 
-    /// Returns persisted early inputs for this queue namespace, optionally scoped to a channel.
     pub(in crate::services::discord) fn persisted_accept_pending(
         &self,
         shared: &SharedData,
@@ -127,7 +125,6 @@ impl TurnViewReconciler {
     {
         const BACKOFF: time::Duration = time::Duration::from_millis(250);
         for attempt in 0..3 {
-            // The PUT can hold the target lock before an early view exists in memory or on disk.
             let lock = self.existing_target_lock(target).or_else(|| {
                 let recorded = self
                     .targets

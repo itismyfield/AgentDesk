@@ -1,9 +1,3 @@
-//! Tests for `spawns`.
-//!
-//! Split out of `spawns.rs` (#4735): the restart persistence barrier and
-//! cancellation Drop-guard coverage pushed the file past the 700-LoC
-//! namespace cap. Production logic is unchanged; only these tests moved.
-
 use super::*;
 
 #[tokio::test]
@@ -203,8 +197,6 @@ async fn cancellation_during_prepare_drain_drops_guard_and_restores_admission() 
         tokio::task::yield_now().await;
     }
 
-    // Mirror the timeout helper's safe handoff while prepare is awaiting
-    // its active tick drain: cancellation publishes before marker removal.
     std::fs::write(
         root.path().join("restart_cancelled"),
         format!("nonce={nonce}\n"),
@@ -224,7 +216,6 @@ async fn cancellation_during_prepare_drain_drops_guard_and_restores_admission() 
     assert!(!shared.restart.shutdown_counted.load(Ordering::Acquire));
 }
 
-// Cancellation at the commit boundary must leave no staged artifacts.
 #[test]
 fn cancellation_before_any_staging_publishes_nothing_and_rolls_back() {
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -339,7 +330,6 @@ fn cancellation_before_durable_commit_rolls_back_but_after_commit_stays_committe
     assert!(shared.restart.shutting_down.load(Ordering::Acquire));
 }
 
-// Release the previous owner's slot while keeping intake fenced for the next nonce.
 #[test]
 fn superseded_owner_releases_slot_but_preserves_fence_for_next_nonce() {
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -407,14 +397,6 @@ fn stale_nonce_cannot_commit_persistence_or_remove_newer_marker() {
     );
 }
 
-/// #5254 D11-2: the identity name is what the commit publishes, and the index
-/// is a hard link derived from it. Same inode is the whole point — a reader that
-/// finds our nonce under the fixed name with no identity beside it is looking at
-/// a pre-I2c publisher. That is a proposition about the current request's
-/// terminal-proof judging window only (R3-E5 correction 1): a later sweep may
-/// unlink the identity and leave our own index standing. Even inside the window
-/// it holds only while this publisher never writes the index by itself (ERRATUM
-/// §E5.2, tightened by §E8.2 to a parent-directory fsync that returned `Ok`).
 #[test]
 fn commit_publishes_the_identity_and_derives_the_index_from_it() {
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -458,8 +440,6 @@ fn commit_publishes_the_identity_and_derives_the_index_from_it() {
     }
 }
 
-/// ERRATUM §E8.2 on every host: an `Ok` parent sync that did not flush leaves the
-/// identity entry not known durable, so the index must not be derived from it.
 #[test]
 fn an_unflushed_parent_sync_publishes_the_identity_without_an_index() {
     let root = tempfile::tempdir().expect("runtime root");
@@ -481,9 +461,6 @@ fn an_unflushed_parent_sync_publishes_the_identity_without_an_index() {
     assert_eq!(committed_nonce().as_deref(), Some(nonce));
 }
 
-/// ERRATUM §E5.2 corollary: a nonce that cannot spell an identity name fails the
-/// commit. Publishing the index alone would be the one shape that breaks the
-/// inference above, so this path publishes nothing at all.
 #[test]
 fn an_unsafe_nonce_publishes_nothing_and_refuses_the_commit() {
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -517,8 +494,6 @@ fn an_unsafe_nonce_publishes_nothing_and_refuses_the_commit() {
     );
 }
 
-/// #5254 D11-4 step (2) + [r3]-3: the identity name is the authority, so
-/// disposal takes both of this request's names and repeating it is a no-op.
 #[test]
 fn disposal_removes_both_of_its_own_names_and_repeats_harmlessly() {
     let root = tempfile::tempdir().expect("runtime root");
@@ -531,8 +506,6 @@ fn disposal_removes_both_of_its_own_names_and_repeats_harmlessly() {
     assert!(!root.path().join("restart_pending").exists());
     assert!(!identity.exists());
 
-    // A newer request now owns the canonical name. The second disposal call must
-    // not touch it: no name it is allowed to unlink exists any more.
     std::fs::write(root.path().join("restart_pending"), "nonce=next-request\n")
         .expect("newer request");
     identity_safe_dispose_restart_marker(root.path(), nonce);
@@ -542,7 +515,6 @@ fn disposal_removes_both_of_its_own_names_and_repeats_harmlessly() {
     );
 }
 
-/// #5254 D4②: a stale disposer that finds someone else's lease restores it.
 #[test]
 fn disposal_restores_a_foreign_lease_and_leaves_its_identity_alone() {
     let root = tempfile::tempdir().expect("runtime root");
@@ -644,12 +616,6 @@ fn commit_latch_child() {
     assert_eq!(shared.restart.shutdown_remaining.load(Ordering::Acquire), 0);
 }
 
-/// #5254 ERRATUM §E8.1: every rollback site re-reads the identity artifact when
-/// the latch reads `None`, so the rename→`latch_commit` preemption window cannot
-/// unfence a runtime whose point of no return is already on disk. The latch is
-/// deliberately never set for this nonce — that absence *is* the window — and
-/// the first arm keeps the pre-E8.1 behaviour for the case where no identity
-/// exists, which is still a genuine abort.
 #[test]
 fn an_absent_latch_defers_to_the_identity_artifact_before_rolling_back() {
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -672,10 +638,6 @@ fn an_absent_latch_defers_to_the_identity_artifact_before_rolling_back() {
         "the window under test is exactly an unset latch"
     );
 
-    // No identity artifact — only a fixed-name index carrying our nonce, which
-    // `terminal_proof` grades `LegacyIndexOnly`: a pre-I2c publisher's artifact,
-    // never this process's commit. The guard has nothing to defer to, so the
-    // cancellation still wins and admission is restored.
     std::fs::write(
         root.path().join("restart_persisted"),
         format!("nonce={nonce}\n"),
@@ -697,8 +659,6 @@ fn an_absent_latch_defers_to_the_identity_artifact_before_rolling_back() {
     );
     assert_eq!(shared.restart.shutdown_remaining.load(Ordering::Acquire), 1);
 
-    // The identity artifact exists now — published by the task that has not yet
-    // reached `latch_commit`. It is the point of no return, latch or no latch.
     std::fs::write(
         root.path().join(format!("restart_persisted.{nonce}")),
         format!("nonce={nonce}\n"),
@@ -722,11 +682,6 @@ fn an_absent_latch_defers_to_the_identity_artifact_before_rolling_back() {
     assert_eq!(shared.restart.shutdown_remaining.load(Ordering::Acquire), 0);
 }
 
-/// #5254 ERRATUM §E8.5: D4④'s exclusion is process-wide, not nonce-scoped. Once
-/// this process has latched *any* commit it is bound for `exit(0)`, so no other
-/// request's late cancellation may unfence the runtime on the way out. Here the
-/// latch carries a foreign nonce and this request published no identity at all —
-/// exactly the shape the nonce-scoped guard of §E8.1 still rolled back.
 #[test]
 fn a_commit_under_another_nonce_forbids_this_ones_rollback() {
     let shared = crate::services::discord::make_shared_data_for_tests();
