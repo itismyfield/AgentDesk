@@ -1,45 +1,11 @@
-//! Provider-neutral classification for local-completing TUI slash controls.
-//!
-//! Prompt observation runs below the Discord relay layer, so it must be able to
-//! decide whether a transcript record can create an external-turn lifecycle
-//! without depending on Discord command/rendering modules. The Discord relay
-//! collapses a raw echo plus `<command-*>` envelope, and any sub-two-second
-//! same-kind machine repeat, into one cosmetic marker. This suppresses only the
-//! Discord note after local execution has completed; it cannot swallow command
-//! injection or execution, and the first marker is always retained.
-
-/// Claude TUI commands that complete locally: AgentDesk pass-throughs plus `/cost` and `/context`.
 pub const LOCAL_ONLY_SLASH_COMMANDS: [&str; 3] = ["/compact", "/cost", "/context"];
 
-/// Claude-native controls observed from a TUI that also complete locally.
 pub const OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS: [&str; 3] = ["/model", "/effort", "/fast"];
 
-/// #5188: slash controls that RESET the provider session — Claude Code opens a
-/// brand-new transcript JSONL and stops writing to the current one.
-///
-/// These are load-bearing for turn lifecycle, not just rendering. Such a command
-/// produces NO assistant output, and any inflight created for it is bound to a
-/// transcript that will never grow again — so it can never receive a terminal
-/// signal and wedges the channel (`FOREIGN prior inflight is still live` on every
-/// later turn). They are deliberately kept OUT of
-/// [`is_local_only_slash_command_kind`] so the existing note-dedupe behaviour for
-/// local-only controls is untouched; this list only governs the active-turn
-/// lifecycle gate.
 pub(crate) const SESSION_RESETTING_SLASH_COMMANDS: [&str; 1] = ["/clear"];
 
-/// #5660: Codex TUI controls that complete locally inside the wrapper.
-///
-/// Deliberately a registry separate from [`LOCAL_ONLY_SLASH_COMMANDS`], which
-/// `local_only_whitelist_matches_passthrough_command_set` pins to the Claude
-/// passthrough variant set. The classification primitives below are shared
-/// across providers; the command registries are not.
 pub const CODEX_LOCAL_CONTROLS: [&str; 2] = ["/model", "/help"];
 
-/// #5660 rule R3: single-segment filesystem roots that must reach the provider
-/// as prompt text instead of being read as a command. Stored lowercase and
-/// matched case-insensitively, so `/TMP` and `/users` are protected too. An
-/// enumerated list, never a `Path::exists` probe: routing must not vary with
-/// host filesystem state.
 pub(crate) const FS_ROOT_SEGMENTS: [&str; 20] = [
     "applications",
     "bin",
@@ -63,15 +29,10 @@ pub(crate) const FS_ROOT_SEGMENTS: [&str; 20] = [
     "volumes",
 ];
 
-/// #5660: how one raw Codex wrapper input line must be routed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CodexInputClass {
-    /// Forward to the provider as a turn, exactly as before this issue.
     ProviderPrompt,
-    /// Completes locally in the wrapper; no provider turn is created.
     LocalControl { name: String, args: String },
-    /// Command-shaped but outside the registry. Rejected explicitly with the
-    /// raw spelling echoed back, never forwarded as a prompt.
     UnsupportedControl { raw_name: String },
 }
 
@@ -80,10 +41,6 @@ pub struct LocalOnlySlashControl {
     pub kind: String,
 }
 
-/// Returns the local-only control carried by `prompt`, if it is a complete,
-/// start-anchored local command representation. Unknown slash commands and
-/// `/loop` deliberately return `None`: they retain their normal external-turn
-/// lifecycle and raw/envelope dedupe behavior.
 pub fn classify_local_only_slash_control(prompt: &str) -> Option<LocalOnlySlashControl> {
     let (normalized, peeled_caveat) = normalize_local_control_prompt(prompt);
     if peeled_caveat && normalized.is_empty() {
@@ -121,16 +78,10 @@ pub fn is_local_only_slash_command_kind(kind: &str) -> bool {
         || OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS.contains(&kind)
 }
 
-/// #5188: does this slash-control kind rotate the provider session (new
-/// transcript JSONL, old one frozen)? See [`SESSION_RESETTING_SLASH_COMMANDS`].
 pub(crate) fn is_session_resetting_slash_command_kind(kind: &str) -> bool {
     SESSION_RESETTING_SLASH_COMMANDS.contains(&kind)
 }
 
-/// Strip ANSI/terminal control sequences while preserving meaningful layout.
-/// This intentionally mirrors the TUI task-card sanitizer; it lives at the
-/// service layer because pre-publish prompt observation cannot depend on
-/// Discord rendering code.
 pub(crate) fn strip_terminal_controls(value: &str) -> String {
     let mut output = String::with_capacity(value.len());
     let mut chars = value.chars().peekable();
@@ -154,7 +105,6 @@ pub(crate) fn strip_terminal_controls(value: &str) -> String {
     output
 }
 
-/// Normalizes a local control echo and reports whether one leading caveat was removed.
 pub fn normalize_local_control_prompt(prompt: &str) -> (String, bool) {
     let normalized = strip_terminal_controls(prompt);
     let normalized = normalized.trim_start();
@@ -164,8 +114,6 @@ pub fn normalize_local_control_prompt(prompt: &str) -> (String, bool) {
     (normalized.trim_start().to_string(), peeled_caveat)
 }
 
-/// Removes one start-anchored SSH-direct injection wrapper. Human text that
-/// merely quotes the marker mid-body is intentionally left untouched.
 pub(crate) fn strip_leading_injection_wrapper(text: &str) -> &str {
     const WRAPPER_MARKER: &str = "터미널에 직접 주입된 입력";
     if !text.starts_with(WRAPPER_MARKER) {
@@ -184,11 +132,6 @@ pub(crate) fn strip_leading_injection_wrapper(text: &str) -> &str {
     after_wrapper_line
 }
 
-/// Returns true only for a structured task lifecycle record at the beginning of
-/// an observed prompt. This seam is deliberately provider-neutral so the
-/// pre-publish dedupe layer can classify status records before it records any
-/// generic external-input lease. Human text quoting the tag mid-prompt is not a
-/// lifecycle record.
 pub(crate) fn is_start_anchored_task_notification_prompt(prompt: &str) -> bool {
     let normalized = strip_terminal_controls(prompt);
     let normalized = strip_leading_injection_wrapper(normalized.trim_start()).trim_start();
@@ -263,26 +206,12 @@ fn first_xml_tag_token(text: &str, tag: &str) -> Option<String> {
     (!token.is_empty()).then(|| token.to_string())
 }
 
-/// #5660: classifies one Codex wrapper input line.
-///
-/// The default is inverted relative to an allowlist: anything command-shaped is
-/// handled (run locally or refused by name), and only tokens that resolve as
-/// filesystem paths escape to the provider. An allowlist cannot satisfy
-/// "unsupported `/...` must not fall through" — falling through is exactly what
-/// an allowlist does with everything it does not list. Terminal input (S2) and,
-/// once the upstream admission gate lands, Discord intake (S3) call this same
-/// function, so the two origins cannot drift on what counts as a command.
 pub fn classify_codex_input(text: &str) -> CodexInputClass {
     let normalized = strip_terminal_controls(text);
     let normalized = normalized.trim();
-    // External prompts are base64-framed and routinely multi-line. Only a
-    // single line can be a command, and reading just its first line would
-    // silently drop the rest of the body.
     if normalized.contains('\n') || normalized.contains('\r') {
         return CodexInputClass::ProviderPrompt;
     }
-    // Start-anchored by construction: this returns None unless the very first
-    // token begins with `/`, so a slash quoted mid-sentence stays a prompt.
     let Some((raw_name, args)) = raw_slash_invocation_parts(normalized) else {
         return CodexInputClass::ProviderPrompt;
     };
@@ -300,10 +229,6 @@ pub fn classify_codex_input(text: &str) -> CodexInputClass {
     }
 }
 
-/// #5660 rule R: must this command token be preserved as a filesystem path?
-/// Judged on the raw spelling, before any case normalization. R3 compares only
-/// the leading ASCII alphanumeric run, so `/tmp에`, `/ETC를` and `/opt)` stay
-/// paths; `/model에` runs to `model`, not a root, so it stays command-shaped.
 fn is_fs_path_token(raw_name: &str) -> bool {
     let rest = &raw_name[1..];
     let root_run = rest
@@ -316,9 +241,6 @@ fn is_fs_path_token(raw_name: &str) -> bool {
             .any(|root| root_run.eq_ignore_ascii_case(root))
 }
 
-/// The split and start-anchoring rule of record. Returns the command token
-/// exactly as written; only [`raw_slash_invocation`] lowercases, so case
-/// normalization has a single home.
 pub fn raw_slash_invocation_parts(value: &str) -> Option<(String, String)> {
     let value = value.trim();
     let (name, args) = match value.split_once(char::is_whitespace) {
