@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 pub(crate) type Hash = [u8; 32];
 const DIR: &str = "agy-delivery";
-pub const READABLE_VERSIONS: [u32; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+pub const READABLE_VERSIONS: [u32; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TurnKey {
@@ -89,6 +89,8 @@ pub(crate) struct Recorded {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_spans: Vec<crate::services::agy_acp::protocol::RecordedToolSpan>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thoughts: Vec<usize>,
 }
 
 pub(crate) struct PlanStamp<'a> {
@@ -255,7 +257,7 @@ impl State {
     fn valid_attempt(&self) -> bool {
         match self.attempt {
             Some(Attempt::HandedOffWithHistory { .. }) => {
-                matches!(self.version, 2..=8) && self.receipts.is_empty()
+                matches!(self.version, 2..=9) && self.receipts.is_empty()
             }
             Some(Attempt::HandedOff) => self.version == 1 || !self.receipts.is_empty(),
             _ => true,
@@ -315,7 +317,7 @@ impl State {
         let mut positions = std::collections::HashSet::new();
         let mut messages = std::collections::HashSet::new();
         let mut bot = None;
-        matches!(self.version, 4..=8)
+        matches!(self.version, 4..=9)
             && (self.ended != Some(Stage::Cleared)
                 || (self.version >= 5
                     && self.attempt.is_none()
@@ -369,6 +371,7 @@ impl State {
             | (6, 6, Some(source))
             | (7, 7, Some(source))
             | (8, 8, Some(source))
+            | (9, 9, Some(source))
                 if source == plan.recorded =>
             {
                 plan.fingerprint
@@ -629,7 +632,7 @@ impl<'a> Journal<'a> {
         {
             return Ok(false);
         }
-        if !matches!(state.version, 5..=8) || !state.valid_live() {
+        if !matches!(state.version, 5..=9) || !state.valid_live() {
             return Err(damage("invalid recorded journal for clear"));
         }
         if state.is_terminal() || (only_unsealed && state.sealed()) {
