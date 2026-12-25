@@ -291,7 +291,7 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | [pre-T3 entry L69](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/entry.rs#L69) | provider/channel로 inflight 복원하여 watcher nonce/offset 기준 선택 | I/B/M |
 | [pre-T3 host gate L126](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/host_gate.rs#L126) | watcher host guard provider 결정; 현재 실패 시 Claude 기본값 | I/B/M |
 | [pre-T3 provider session persistence L91](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/provider_session_persistence.rs#L91) | provider selector 저장 후 heartbeat 대상 thread ID 생성 | T/I/S/M |
-| `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs`의 `resolve_known_tmux_channel_id` | durable·watcher 조회가 빗나가면 legacy decoder 또는 현재 runtime scope 관리 표식에서 provider를 확인 | I/B/T/M |
+| [pre-S5 known tmux channel L67](https://github.com/itismyfield/AgentDesk/blob/7fc44f0c61050582e098e3360b69a868ff55298b/src/services/discord/tui_prompt_relay/claude_idle_runtime.rs#L67) | durable·watcher 조회가 빗나가면 legacy decoder 또는 현재 runtime scope 관리 표식에서 provider를 확인 | I/B/T/M |
 | `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs`의 `rehydrated_channel_id_for_segment` | provider를 포함한 legacy 세션 이름이 정확히 일치하거나 그 뒤에 `-t<id>`가 붙은 경우만 인정 | I/B/T/M |
 | `src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs:113` | scheduled-smsg 세션만 완료된 routine 소유 증거 후보로 수집 | S/R/M |
 | `src/services/discord/turn_presence/activity/unbound/routine_owner.rs:72` | 이름의 provider로 routine owner receipt 대조 대상 선택 | S/R/M |
@@ -431,7 +431,7 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 - canonical tuple로 channel collision을 구분하고 exact·alias 증거 divergence를 막는 코드가 이미 있다: 위 SHA `canonical_identity.rs:320`, `:492`, `:825`; `session_canonical_identity.rs:42`의 sanitize/truncate collision 계약시험.
 - inflight와 binding log의 **파일명**은 이미 channel ID 기반: `inflight/store.rs:90`, `binding_events.rs:240`. 새 이름 때문에 이를 다시 migration할 이유가 없다.
 - unknown host locator 원문 보존과 fail-closed 판독은 이미 있다: `inflight/host_locator.rs:32`, `:72`; full session key를 그대로 받는 host resolver [조사 당시 `SessionTargetInput`](https://github.com/itismyfield/AgentDesk/blob/5bcbb82297f5cc3ab8897b81ddb9891459e0321b/src/services/session_host/resolve.rs#L67-L80).
-- durable owner/channel sidecar가 이미 있다: `src/services/tmux_common.rs`의 `tmux_owner_path`·`tmux_channel_path`. tmux `@agentdesk_*`는 아직 신규 **설계**이며 현재 구현됐다고 쓰면 안 된다.
+- durable owner/channel sidecar가 이미 있다: `src/services/tmux_common.rs`의 `tmux_channel_path`와 `session_temp_path(…, "owner")`. tmux `@agentdesk_*`는 아직 신규 **설계**이며 현재 구현됐다고 쓰면 안 된다.
 
 ### 권장 해법과 자동 ownership
 

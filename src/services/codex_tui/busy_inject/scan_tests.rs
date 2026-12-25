@@ -58,8 +58,6 @@ fn nine_megabyte_open_turn_reads_past_the_old_fixed_tail() {
     assert_eq!(read.bytes_read, 9 * 1024 * 1024);
 }
 
-/// Only the latest turn's own complete or abort is its end; another turn's end, an unnamed or
-/// unreadable record, a torn last line or a rollout with no start proves none.
 #[test]
 fn a_native_end_is_only_the_latest_turns_own() {
     let abort = |turn: &str| event(serde_json::json!({"type":"turn_aborted","turn_id":turn}));

@@ -1,10 +1,8 @@
-//! Metadata comparison only: native IDs are not ADK turn/lease or launch proof.
 use super::*;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
 use std::io::{BufRead, BufReader, Read};
 
 enum_labels!(
-    /// Which Codex front end a launch expects the rollout header to name.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum CodexRolloutSource {
         Cli => "cli",
@@ -19,7 +17,6 @@ pub enum CodexHookSourceRoute {
     RolloutIndex,
 }
 
-/// One Codex hook's claim: native session id, optional rollout path, launch mode.
 #[derive(Debug, Clone, Copy)]
 pub struct CodexHookSourceClaim<'a> {
     pub session_id: &'a str,
@@ -53,7 +50,6 @@ pub enum CodexHookSourceRejection {
 }
 
 impl CodexHookSourceRejection {
-    /// A retry hint only; none of these outcomes is ever an accepted source.
     pub(crate) fn may_resolve_later(&self) -> bool {
         matches!(
             self,
@@ -72,7 +68,6 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Accepts a hook's rollout only when its file name, root, header id and source all agree.
 pub fn verify_codex_hook_source(
     sessions_root: &Path,
     claim: &CodexHookSourceClaim<'_>,
@@ -141,7 +136,6 @@ fn rollout_file_name_matches(path: &Path, suffix: &str) -> bool {
         .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(suffix))
 }
 
-/// Resolves symlinks and requires the resolved file to keep the rollout name and stay under root.
 fn rooted_rollout(
     root: &Path,
     path: &Path,
@@ -173,10 +167,8 @@ fn path_identity(path: &Path) -> SourceFileIdentity {
     SourceFileIdentity::Unavailable
 }
 
-// Real 0.157.1 headers are about 23 KiB; a longer unterminated line is not a header.
 const FIRST_RECORD_BYTES: u64 = 1024 * 1024;
 
-/// Judges only the first record: unfinished is retryable, a finished non-header is final.
 fn first_record_session_meta(
     file: &std::fs::File,
 ) -> Result<
@@ -264,7 +256,6 @@ fn verify_rollout(
         });
     }
     before_identity();
-    // The header came from this descriptor; the path must still resolve, inside root, to it.
     let current = rooted_rollout(&root, path, suffix)?;
     if current != canonical || path_identity(&current) != identity {
         return Err(Reject::RolloutReplaced);

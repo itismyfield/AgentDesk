@@ -32,7 +32,6 @@ fn source_for(run: &Value) -> CodexRolloutSource {
     }
 }
 
-/// Maps a captured `~/.codex/sessions/...` path under a test sessions root.
 fn local_path(root: &Path, captured: &str) -> PathBuf {
     let (_, relative) = captured
         .split_once("/.codex/sessions/")
@@ -54,7 +53,6 @@ fn meta_for<'a>(run: &'a Value, session_id: &str) -> &'a Value {
         .expect("captured session_meta for hook session")
 }
 
-/// Writes every captured rollout header where its hooks said it lives.
 fn materialize(root: &Path, fixture: &Value) -> Vec<(String, PathBuf, CodexRolloutSource)> {
     let mut hooks = Vec::new();
     for run in runs(fixture) {
@@ -258,7 +256,6 @@ fn rollout_index_with_two_candidates_rejects_instead_of_picking_one() {
     );
     assert!(!result.unwrap_err().may_resolve_later());
 
-    // A second file that only claims the id in its header still makes the lookup ambiguous.
     let header_only = tempfile::tempdir().expect("tempdir");
     let named = header_only
         .path()

@@ -15,13 +15,10 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedLocation;
 use crate::services::session_host::herdr::provenance::{ProcessStart, StartIdentity};
 use crate::services::session_host::herdr::wire::LineJsonFraming;
-use crate::services::session_host::herdr_socket_rig_tests::CANONICAL_CONFIG;
+use crate::services::session_host::herdr_socket_rig_tests::{CANONICAL_CONFIG, idle_terminal};
 
 #[test]
 fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
-    use std::fs::{File, FileTimes};
-    use std::os::fd::FromRawFd;
-
     use crate::services::session_host::IdleWorkspaceSweep;
     use crate::services::session_host::herdr_host::HerdrHost;
 
@@ -52,34 +49,10 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
     .into_iter()
     .enumerate()
     {
-        let (mut master, mut slave) = (-1, -1);
-        let mut name = [0; 256];
-        // SAFETY: openpty writes the descriptors and a terminal name into live buffers.
-        let rc = unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                name.as_mut_ptr(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        assert_eq!(rc, 0);
-        // SAFETY: the successful openpty supplied new descriptors and a NUL-terminated name.
-        let (master, slave, tty) = unsafe {
-            (
-                File::from_raw_fd(master),
-                File::from_raw_fd(slave),
-                std::ffi::CStr::from_ptr(name.as_ptr()),
-            )
-        };
-        slave
-            .set_times(
-                FileTimes::new()
-                    .set_accessed(now - Duration::from_secs(input * 60))
-                    .set_modified(now - Duration::from_secs(output * 60)),
-            )
-            .unwrap();
+        let (master, slave, tty) = idle_terminal(
+            now - Duration::from_secs(input * 60),
+            now - Duration::from_secs(output * 60),
+        );
         terminals.push((master, slave));
         let label = match id {
             "current-marker" => current[0].1.clone(),
@@ -110,9 +83,12 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
         } else {
             json!([{"pid": 10}])
         };
-        processes.insert(id, json!({"type": "pane_process_info", "process_info": {
-            "pane_id": id, "shell_pid": 10, "foreground_processes": foreground, "tty": tty.to_str().unwrap()
-        }}));
+        processes.insert(
+            id,
+            json!({"type": "pane_process_info", "process_info": {
+                "pane_id": id, "shell_pid": 10, "foreground_processes": foreground, "tty": tty
+            }}),
+        );
     }
 
     let workspaces = Arc::new(Mutex::new(workspaces));
@@ -584,6 +560,45 @@ async fn a_pong_of_another_protocol_is_unsupported_at_both_gates_and_named_in_th
         );
     }
     assert_eq!(server.methods().iter().filter(|m| *m != "ping").count(), 0);
+}
+
+fn untabbed_snapshot() -> Value {
+    json!({"type": "session_snapshot", "snapshot": {"version": "0.9.3", "protocol": 22,
+        "layouts": [], "agents": [], "workspaces": [], "panes": []}})
+}
+
+#[test]
+fn a_server_back_with_an_incomplete_snapshot_may_run_what_it_could_not_while_absent() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let server = serve(Box::new(|_, _| untabbed_snapshot()));
+    let host = launch_host(&server);
+    let refused = |socket: &Path| UnixStream::connect(socket).is_err();
+    let may_run = || host.launch_may_run(|_| true, |_| true, refused);
+    let aside = server.path.with_extension("aside");
+    std::fs::rename(&server.path, &aside).unwrap();
+    assert!(!may_run());
+    std::fs::rename(&aside, &server.path).unwrap();
+    assert!(may_run());
+}
+
+#[test]
+fn a_complete_empty_snapshot_runs_nothing_right_after_an_incomplete_one() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let complete = Arc::new(AtomicBool::new(false));
+    let answers_tabs = complete.clone();
+    let server = serve(Box::new(move |_, _| {
+        let mut answer = untabbed_snapshot();
+        if answers_tabs.load(Ordering::SeqCst) {
+            answer["snapshot"]["tabs"] = json!([]);
+        }
+        answer
+    }));
+    let host = launch_host(&server);
+    let refused = |socket: &Path| UnixStream::connect(socket).is_err();
+    let may_run = || host.launch_may_run(|_| true, |_| true, refused);
+    assert!(may_run());
+    complete.store(true, Ordering::SeqCst);
+    assert!(!may_run());
 }
 
 fn process_info(shell: Value, foreground: Option<&[u32]>) -> Value {

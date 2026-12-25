@@ -199,19 +199,6 @@ def _held(path):
     return False
 
 
-def holds_seat(pool, instance_id):
-    for name in os.listdir(pool):
-        if re.fullmatch(r"\.gateway(\.seat-[0-9a-f]{16})?\.lease", name):
-            path = Path(pool) / name
-            try:
-                owner = json.loads(path.read_bytes())["instance_id"]
-            except (ValueError, KeyError, TypeError):
-                owner = instance_id
-            if owner == instance_id and _held(path):
-                return True
-    return False
-
-
 def admit_memory(owner):
     if not sys.platform.startswith("linux"):
         return

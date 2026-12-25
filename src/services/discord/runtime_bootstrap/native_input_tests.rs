@@ -1089,7 +1089,7 @@ fn a_released_closed_episode_left_by_the_previous_build_does_not_hold_activation
             settlement_boot::adopt_legacy,
         )
         .unwrap();
-    assert!(active.protected_channels().unwrap().is_empty());
+    assert!(active.channels().unwrap().is_empty());
 }
 
 #[tokio::test]

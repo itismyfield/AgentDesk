@@ -8,6 +8,7 @@ pub struct ExecutionContext {
     pub provider: ProviderKind,
     pub channel_id: u64,
     pub channel_name: Option<String>,
+    pub agent_id: Option<String>,
     pub logical_channel_id: Option<u64>,
     pub thread_id: Option<u64>,
     pub thread_title: Option<String>,
@@ -47,6 +48,7 @@ impl ExecutionContext {
             provider,
             channel_id,
             channel_name: None,
+            agent_id: None,
             logical_channel_id: Some(channel_id),
             thread_id: None,
             thread_title: None,
@@ -78,6 +80,7 @@ impl ExecutionContext {
     pub fn stored(&self) -> serde_json::Value {
         serde_json::json!({
             "session_key": self.session_key,
+            "agent_id": self.agent_id,
             "channel_name": self.channel_name,
             "logical_channel_id": self.logical_channel_id,
             "thread_id": self.thread_id,
@@ -133,6 +136,7 @@ impl ExecutionContext {
         turn.request_owner_user_id = field(stored, "request_owner_user_id")?;
         turn.user_text = field(stored, "user_text")?;
         turn.session_key = field(stored, "session_key")?;
+        turn.agent_id = field(stored, "agent_id")?;
         turn.channel_name = field(stored, "channel_name")?;
         turn.logical_channel_id = field(stored, "logical_channel_id")?;
         turn.thread_id = field(stored, "thread_id")?;

@@ -385,3 +385,22 @@ async fn a_session_that_opened_a_conversation_named_like_the_kept_one_is_not_mov
     let refused = refused.unwrap_or_default();
     assert!(refused.contains("다른 대화를 열고 있어요"), "{refused:?}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_whose_resume_command_rex_only_detected_moves_with_its_saved_conversation() {
+    let fresh = [["claude", "--session-id"], ["codex", "--no-daemon"]];
+    for ((provider, argv), channel) in PROVIDERS.into_iter().zip(fresh).zip(7_583_397..) {
+        let rig = Rig::start(HostKind::Rex, provider.clone(), channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
+        let conversation = rig.conversation();
+        {
+            let session = &mut rig.core(HostKind::Rex).world().sessions[0];
+            (session.resumes, session.resume_source) = (argv, Some("detected"));
+        }
+        moved(&rig, "hc").await;
+        assert_eq!(rig.greeting(), Ok(()), "{provider:?}");
+        assert_eq!(rig.conversation(), conversation, "{provider:?}");
+        assert_eq!(policy_host(channel), Some(HostKind::HerdrCore));
+    }
+}

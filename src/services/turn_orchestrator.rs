@@ -883,10 +883,6 @@ impl ChannelMailboxRegistry {
         })
     }
 
-    pub fn global_recovery_done(channel_id: ChannelId) -> Option<Arc<RecoveryDoneSignal>> {
-        Self::global_handle(channel_id).map(|handle| handle.recovery_done)
-    }
-
     pub fn turn_finished(&self, channel_id: ChannelId) -> Arc<TurnFinishedSignal> {
         turn_finished_signal(channel_id)
     }
@@ -3367,13 +3363,6 @@ mod actor_hydrate_regression_tests {
         );
     }
 
-    /// #2374 — two concurrent cancellers must not trample each other's
-    /// reason. The first cancel wins both the flip and the label; a
-    /// second cancel observing `already_stopping=true` must NOT
-    /// overwrite the recorded reason. Without actor ownership of the
-    /// reason write, the caller-side `set_cancel_source` from the second
-    /// canceller could race with the first canceller's write between
-    /// the "is it already cancelled?" read and the actual store.
     #[tokio::test]
     async fn concurrent_cancels_do_not_trample_each_others_reason() {
         let channel_id = ChannelId::new(2374002);
@@ -6579,13 +6568,15 @@ mod recovery_done_signal_tests {
         let registry = ChannelMailboxRegistry::default();
         let channel_id = ChannelId::new(99_443);
         let signal = registry.recovery_done(channel_id);
-        let resolved =
-            ChannelMailboxRegistry::global_recovery_done(channel_id).expect("global signal");
+        let resolved = ChannelMailboxRegistry::global_handle(channel_id).expect("global handle");
         // Identity check via mark_done propagation: marking one wakes
         // the other if they point to the same underlying Arc.
         signal.mark_done();
-        tokio::time::timeout(std::time::Duration::from_millis(50), resolved.wait())
-            .await
-            .expect("global_recovery_done should resolve to the same Arc");
+        tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            resolved.recovery_done().wait(),
+        )
+        .await
+        .expect("the global handle should carry the same recovery signal");
     }
 }
