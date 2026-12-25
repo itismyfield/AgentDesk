@@ -37,7 +37,7 @@ pub(super) enum Claim {
     /// Joined an owned turn now; `first` is false for a later sighting of a settled input.
     Joined { first: bool },
     /// Opened an unowned turn now: the ordinary direct-input path runs once.
-    Handed { verified_row: bool },
+    Handed,
     /// Already handed: a later sighting is a duplicate.
     HandedBefore,
 }
@@ -120,7 +120,7 @@ pub(super) fn claim_injected_steer(
     let observed = observed_attempt(provider, tmux_session_name, prompts, entry_id);
     if !matches!(observed, ObservedAttempt::None) {
         return match provider {
-            "claude" => claude_claim(tmux_session_name, prompts, entry_id),
+            "claude" => Some(Claim::Joined { first: false }),
             _ => Some(Claim::Deferred),
         };
     }
@@ -154,9 +154,7 @@ pub(super) fn claim_injected_steer(
     let claim = if joined {
         Claim::Joined { first: true }
     } else {
-        Claim::Handed {
-            verified_row: false,
-        }
+        Claim::Handed
     };
     tracing::info!(
         tmux_session_name,
@@ -177,46 +175,6 @@ pub(super) fn claim_injected_steer(
     Some(claim)
 }
 
-fn claude_claim(session: &str, prompts: &[String], row: Option<&str>) -> Option<Claim> {
-    use crate::services::tui_input::human_frame::history;
-    let channel = super::owner_channel_for_tmux_session(session);
-    if channel.is_some_and(crate::services::tui_o::turn_mode::transcript_turns) {
-        return Some(Claim::Joined { first: false });
-    }
-    let owner = row.map_or(history::RowOwner::None, |row| {
-        history::row_owner("claude", session, prompts, row)
-    });
-    let id = match owner {
-        history::RowOwner::User(id) => id,
-        // A row not yet readable is decided on a later reading, never joined now.
-        history::RowOwner::Unread => return Some(Claim::Deferred),
-        history::RowOwner::Command(_) | history::RowOwner::None => {
-            return Some(Claim::Joined { first: false });
-        }
-    };
-    let key = PromptKey::new("claude", session);
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    let ledger = state.injected_steer_by_tmux.entry(key).or_default();
-    if let Some(entry) = ledger.iter().find(|entry| entry.value.nonce == id) {
-        return Some(match entry.value.settled {
-            Some(Settled::Handed) => Claim::HandedBefore,
-            _ => Claim::Joined { first: false },
-        });
-    }
-    ledger.push_back(TimedValue {
-        value: InjectedSteer {
-            nonce: id,
-            target_turn: String::new(),
-            message_id: None,
-            settled: Some(Settled::Handed),
-            retained: false,
-        },
-        recorded_at: Instant::now(),
-    });
-    Some(Claim::Handed { verified_row: true })
-}
-
 impl TuiPromptDedupeState {
     pub(super) fn purge_expired_injected_steers(&mut self, now: Instant) {
         self.injected_steer_by_tmux.retain(|_, ledger| {
@@ -227,7 +185,3 @@ impl TuiPromptDedupeState {
         });
     }
 }
-
-#[cfg(test)]
-#[path = "handed_identity_tests.rs"]
-mod handed_identity_tests;

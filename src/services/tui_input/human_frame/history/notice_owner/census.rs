@@ -325,6 +325,7 @@ fn rows(
                 offset,
                 uuid: uuid.into(),
                 hashes: class_hashes(&text),
+                #[cfg(any(test, feature = "test-support"))]
                 user: value["type"] == "user",
             });
         }

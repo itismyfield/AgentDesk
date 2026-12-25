@@ -110,3 +110,38 @@ Reproduce: `TLA2TOOLS=~/.cache/tla2tools/tla2tools.jar python3 scripts/ci/statec
 TLC 1.7.4 SHA256: `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`.
 Raw per-run logs and the lane's incomplete implementation status are recorded in
 `/home/example/adk/lane-runs/i7811/report-1.md`.
+
+## #9054 channel notice reader
+
+The historical pairing modes above are unchanged. `Channel` reads the
+committed channel receipt for each observed row; without one, the matching
+attempt remains pending. Only a complete view without an eligible matching
+attempt can prove a direct row. `ChannelReceiptOnly` forbids inferring that
+a row belongs to an earlier attempt merely because its text matches.
+The existing two-source/three-row fixture also checks a later direct twin and
+restarts. Absorbed membership is another exact proof in production; the model
+abstracts that proof as an exact receipt.
+
+| Model action | Current code boundary |
+|---|---|
+| Register, ObserveReceipt | `src/services/discord/queue_io/input_owner/cold.rs:165,297` takes the existing channel registrations for the scoped send; `src/services/turn_orchestrator/native_settlement/state.rs:2266-2306` projects confirmed registrations and `record_exact_receipt` commits a membership. |
+| Attribute | `src/services/discord/turn_finalizer/active_supply.rs:83-126,951-992` selects the channel, full execution nonce, source identity, offset, physical UUID or exact absorbed range. The input notice projection and admission (`src/services/tui_o/writer/input_notices.rs:108-134`, `input_notices/admission.rs:138-164`) defer unavailable/Busy evidence rather than treating a legacy lookup as proof. |
+| Re-observe | `src/services/tui_o/writer/actor/notice_settlement.rs:130-143` reads the channel work revision. `src/services/tui_input/human_frame/history/notice_owner/generation.rs:147-172` keys the revisit to that revision instead of the shared history path; previously defined retry windows and source fingerprint checks stay unchanged. |
+| Settle | `src/services/tui_o/writer/actor/notice_work.rs:368-381` does not invoke the old census or absorption fallback in native execution. `input_notices/admission.rs:147-153` excludes an exact injected input or admits an unowned one. |
+| Restart | `src/services/discord/runtime_bootstrap/native_input.rs:24-84` activates the channel owner before admitting input. A temporarily unreadable/reopening owner is Pending, not Unowned. |
+
+The actual hook observation (`src/services/tui_prompt_dedupe/hosted_source/observation.rs:11-29`)
+has no transcript UUID. The deleted `row_owner`/hand-off reader was reachable
+only from old scanner test fixtures. Existing hook classification without a
+row, non-Unix ownership fallback and the boot adoption remain: this slice does
+not claim that old global readers or persisted data are all retired. Removing
+the boot reader specifically requires evidence from both deployment nodes.
+The Claude adapter's mixed-row guard now reads the scoped channel registration
+snapshot, including full target/source identity and registration offset; it
+does not infer settlement from a text match.
+
+The five configurations for this model, and only these configurations, were
+checked against their own expectation table: 5/5, 0 incomplete, STEP_RC=0.
+`Channel` and `After` had no violated properties; the existing Before,
+BeforeKnown and AcceptanceGap controls failed only their expected properties.
+Rust execution was not performed.

@@ -96,6 +96,8 @@ pub(crate) fn needs_origin(record: &CapturedRecord) -> bool {
             .is_some_and(|input| !discord_input(&input.prompt) && input.notice().is_some())
 }
 
+pub(crate) use history::legacy_notice_reader;
+
 enum NoticeOwnership {
     Known,
     KnownCommand,
@@ -119,6 +121,9 @@ fn exact_notice_owner(
             NoticeOwner::Unowned => return Ok(NoticeOwnership::Unowned),
             NoticeOwner::Other => {}
         }
+    }
+    if !legacy_notice_reader() {
+        return Ok(NoticeOwnership::Pending);
     }
     observed_notice_attempt(
         &origin.logical_session,

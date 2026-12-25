@@ -55,7 +55,6 @@ pub(super) fn observe_inner(
     let unvouched = claim.is_none()
         && provider == "codex"
         && candidates.iter().any(|prompt| opens_inject(prompt));
-    let first_handed_row = matches!(claim, Some(Claim::Handed { verified_row: true }));
     match claim {
         Some(Claim::Deferred) => return PromptObservation::InjectedDeferred,
         Some(Claim::Joined { first }) => {
@@ -73,7 +72,7 @@ pub(super) fn observe_inner(
             return PromptObservation::InjectedSteer;
         }
         Some(Claim::HandedBefore) => return PromptObservation::SuppressedRecentDuplicate,
-        Some(Claim::Handed { .. }) | None => {}
+        Some(Claim::Handed) | None => {}
     }
     // #4567: structured task lifecycle records are status events, not positive
     // user-input provenance. Publish them for the task-card/status observer, but
@@ -135,7 +134,6 @@ pub(super) fn observe_inner(
             candidates: &candidates,
             entry_id,
             native_turn,
-            first_handed_row,
             local_only: local_only_control.is_some(),
         };
         decide_observation(&mut state, &observation)

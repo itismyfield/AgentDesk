@@ -118,6 +118,29 @@ fn unrelated_history_reuses_notice_scope_and_same_revision_migration_debt_stays_
 
     let mut cache = WorkCache::default();
     assert!(cache.select(writer.store(), &owners).contains(&id));
+
+    let history_path = path().unwrap();
+    let mut canonical = WorkCache::default();
+    let channel_owners = Batch::default();
+    canonical.use_channel(Poll::Ready(Some(1)));
+    io::take(&history_path);
+    assert!(
+        canonical
+            .select(writer.store(), &channel_owners)
+            .contains(&id)
+    );
+    prepare(6, "elsewhere");
+    assert!(canonical.waiting(writer.store(), &channel_owners));
+    assert!(canonical.select(writer.store(), &channel_owners).is_empty());
+    assert_eq!(io::take(&history_path).stats, 0);
+    canonical.use_channel(Poll::Ready(Some(2)));
+    assert!(
+        canonical
+            .select(writer.store(), &channel_owners)
+            .contains(&id)
+    );
+    assert!(canonical.select(writer.store(), &channel_owners).is_empty());
+
     append(
         &mut writer,
         NoticeEntry::MigrationStarted {

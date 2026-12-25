@@ -52,6 +52,7 @@ pub(super) struct NativeAttempt {
     pub(super) owner: NativeOwner,
     pub(super) id: AttemptId,
     ticket: history::native::Ticket,
+    registrations: Arc<[history::native::Shared]>,
 }
 
 pub struct ColdOutcome<O> {
@@ -161,8 +162,14 @@ pub(super) async fn observe<O: Send + 'static>(
             if let Some(source) = existing_source(&key, &ticket.key) {
                 ticket.source = Some(source);
             }
+            let registrations = store.native_evidence_registrations();
             drop(store);
-            let settled = Settled::Native(NativeAttempt { owner, id, ticket });
+            let settled = Settled::Native(NativeAttempt {
+                owner,
+                id,
+                ticket,
+                registrations,
+            });
             (permit, settled, Some(shutdown))
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -287,7 +294,13 @@ pub(super) async fn observe<O: Send + 'static>(
                     },
                 )
             };
-            history::with_channel_attempt(namespace, ticket, &frame, run)
+            history::with_channel_attempt(
+                namespace,
+                ticket,
+                &frame,
+                settled.native().map(|native| native.registrations.clone()),
+                run,
+            )
         })();
         let (result, not_sent) = match outcome {
             Ok(pair) => pair,

@@ -127,9 +127,18 @@ pub(super) fn boundary(
 }
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
-    pub(super) fn changed_notices(&mut self) -> HashSet<RecordId> {
+    pub(super) fn changed_notices(
+        &mut self,
+        native: Option<&super::native_input::NativePort>,
+    ) -> HashSet<RecordId> {
         let mut cache = std::mem::take(&mut self.writer.notice_cache);
         let owners = std::mem::take(&mut self.writer.notice_owners);
+        #[cfg(unix)]
+        if let Some(native) = native {
+            cache.use_channel(native.inner.work_stamp());
+        }
+        #[cfg(not(unix))]
+        let _ = native;
         let selected = cache.select(self.writer.store(), &owners);
         self.writer.notice_owners = owners;
         self.writer.notice_cache = cache;
@@ -169,7 +178,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 None,
             )
         } else {
-            if self.writer.native_notices.is_some() {
+            if self.writer.native_notices.is_some()
+                || !super::super::input_notices::legacy_notice_reader()
+            {
                 return false;
             }
             let (Some(origin), Some(key)) =

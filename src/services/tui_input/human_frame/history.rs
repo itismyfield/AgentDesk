@@ -15,7 +15,6 @@ mod ledger_path;
 pub mod notice_owner;
 pub mod state_measure;
 pub mod v2;
-use v2::native::same_file_at_path;
 
 pub const CAPACITY: usize = 4096;
 
@@ -93,6 +92,7 @@ fn read(path: &Path) -> Result<Store, String> {
 }
 
 /// What a non-scoped reader matches against: the V1 store, or a V2 history's owned entries.
+#[cfg(any(test, feature = "test-support"))]
 fn readable(path: &Path) -> Result<std::sync::Arc<Store>, String> {
     if let Some(store) = v2::reader::unscoped_store(path)? {
         return Ok(store);
@@ -119,6 +119,20 @@ pub fn matches_prepared_frame(id: &str, path: &Path, frame: &str) -> bool {
 
 pub fn matches_prepared_frame_at(id: &str, path: &Path, offset: u64, frame: &str) -> bool {
     v2::matches_prepared_frame_at(id, path, offset, frame)
+}
+
+pub(crate) const fn legacy_notice_reader() -> bool {
+    cfg!(any(test, feature = "test-support", not(unix)))
+}
+
+pub(crate) fn known_prepared_source_frame(path: &Path, offset: u64, frame: &str) -> bool {
+    #[cfg(unix)]
+    if let Some(known) = v2::known_prepared_source_frame(path, offset, frame) {
+        return known;
+    }
+    #[cfg(not(unix))]
+    let _ = (path, offset);
+    legacy_notice_reader() && known(frame)
 }
 
 pub(crate) fn known(frame: &str) -> bool {
@@ -230,163 +244,14 @@ fn observed_at_checked(
     })
 }
 
-/// Who took a native row that carries a registered frame.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RowOwner {
-    /// A non-meta user row: the attempt opened its own turn.
-    User(String),
-    /// A queued command the running turn took for the attempt.
-    Command(String),
-    /// No attempt registered before the row carries it.
-    None,
-    /// The transcript cannot be read now, so nothing is decided.
-    Unread,
-}
-
 /// One row that took a frame: its byte offset, uuid, class hashes and whether it is a user row.
 #[derive(Clone)]
 struct Taken {
     offset: u64,
     uuid: String,
     hashes: Vec<String>,
+    #[cfg(any(test, feature = "test-support"))]
     user: bool,
-}
-
-/// The rows after `from` that take a human frame: non-meta user rows and queued prompt commands.
-fn taken_rows(path: &Path, file: [u64; 2], from: u64) -> Option<Vec<Taken>> {
-    use std::io::{BufRead, Seek, SeekFrom};
-    let mut handle = std::fs::File::open(path).ok()?;
-    same_file_at_path(file_id(&stat::file(&handle).ok()?), file).then_some(())?;
-    handle.seek(SeekFrom::Start(from)).ok()?;
-    let mut reader = std::io::BufReader::new(handle);
-    let (mut rows, mut line, mut at) = (Vec::new(), Vec::new(), from);
-    while reader.read_until(b'\n', &mut line).ok()? > 0 {
-        let offset = at;
-        at += line.len() as u64;
-        let record: serde_json::Value = match line.ends_with(b"\n") {
-            true => serde_json::from_slice(&line).unwrap_or_default(),
-            false => serde_json::Value::Null,
-        };
-        line.clear();
-        if let Some(taken) = taken_record(&record, offset) {
-            rows.push(taken);
-        }
-    }
-    Some(rows)
-}
-
-fn taken_text(record: &serde_json::Value) -> Option<String> {
-    match record["type"].as_str() {
-        Some("user")
-            if record["isMeta"] != true
-                && !crate::services::tui_o::shadow::identity::record_is_compact_summary(record) =>
-        {
-            match &record["message"]["content"] {
-                serde_json::Value::String(text) => Some(text.clone()),
-                serde_json::Value::Array(blocks) => blocks
-                    .iter()
-                    .map(|block| (block["type"] == "text").then(|| block["text"].as_str()))
-                    .collect::<Option<Option<Vec<_>>>>()
-                    .flatten()
-                    .map(|texts| texts.join("\n")),
-                _ => None,
-            }
-        }
-        Some("attachment") if record["attachment"]["type"] == "queued_command" => {
-            record["attachment"]["prompt"].as_str().map(str::to_string)
-        }
-        _ => None,
-    }
-}
-
-fn taken_record(record: &serde_json::Value, offset: u64) -> Option<Taken> {
-    let text = taken_text(record)?;
-    let uuid = record["uuid"].as_str()?;
-    Some(Taken {
-        offset,
-        uuid: uuid.into(),
-        hashes: class_hashes(&text),
-        user: record["type"] == "user",
-    })
-}
-
-/// The attempt `row` took: a receipt's own row, else same-frame rows paired with attempts in
-/// registration order, read afresh each time so rescans and later identical inputs agree.
-pub fn row_owner(provider: &str, session: &str, prompts: &[String], row: &str) -> RowOwner {
-    let Ok(store) = path().and_then(|path| readable(&path)) else {
-        return RowOwner::Unread;
-    };
-    let hashes: Vec<_> = prompts.iter().flat_map(|p| class_hashes(p)).collect();
-    owner_in(&store, (provider, session), &hashes, row)
-}
-
-fn owner_in(
-    store: &Store,
-    (provider, session): (&str, &str),
-    hashes: &[String],
-    row: &str,
-) -> RowOwner {
-    let same = |entry: &&Entry| {
-        entry.provider == provider && entry.session == session && hashes.contains(&entry.class_hash)
-    };
-    let mut files: Vec<(&Path, [u64; 2])> = Vec::new();
-    for entry in store.entries.iter().filter(same) {
-        if !files.contains(&(entry.path.as_path(), entry.file)) {
-            files.push((entry.path.as_path(), entry.file));
-        }
-    }
-    for (path, file) in files {
-        let mut entries: Vec<&Entry> = (store.entries.iter().filter(same))
-            .filter(|entry| entry.path == path && same_file_at_path(entry.file, file))
-            .collect();
-        entries.sort_by_key(|entry| entry.offset);
-        let from = entries.first().map_or(0, |entry| entry.offset);
-        let Some(rows) = taken_rows(path, file, from) else {
-            return RowOwner::Unread;
-        };
-        let Some(this) = rows.iter().find(|taken| taken.uuid == row) else {
-            continue;
-        };
-        return match pair(&entries, &rows, row) {
-            Some(entry) if this.user => RowOwner::User(entry.id.clone()),
-            Some(entry) => RowOwner::Command(entry.id.clone()),
-            None => RowOwner::None,
-        };
-    }
-    RowOwner::None
-}
-
-/// The entry that took `row`: the one whose receipt names it, else the earliest free entry each
-/// earlier unreceipted row did not take.
-fn pair<'a>(entries: &[&'a Entry], rows: &[Taken], row: &str) -> Option<&'a Entry> {
-    let receipt = |entry: &Entry, uuid: &str| {
-        (entry.events.iter()).any(|event| {
-            matches!(event.kind.as_str(), "user" | "command") && event.row.as_deref() == Some(uuid)
-        })
-    };
-    if let Some(entry) = entries.iter().find(|entry| receipt(entry, row)) {
-        return Some(entry);
-    }
-    // An entry a receipt paired with another row takes no other row.
-    let mut free: Vec<&Entry> = (entries.iter().copied())
-        .filter(|entry| !rows.iter().any(|taken| receipt(entry, &taken.uuid)))
-        .collect();
-    for taken in rows
-        .iter()
-        .filter(|taken| !entries.iter().any(|e| receipt(e, &taken.uuid)))
-    {
-        let at = free.iter().position(|entry| {
-            entry.offset <= taken.offset && taken.hashes.contains(&entry.class_hash)
-        });
-        let Some(at) = at else {
-            continue;
-        };
-        let entry = free.remove(at);
-        if taken.uuid == row {
-            return Some(entry);
-        }
-    }
-    None
 }
 
 #[cfg(any(test, feature = "test-support"))]

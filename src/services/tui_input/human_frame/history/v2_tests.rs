@@ -225,6 +225,7 @@ fn history_v2_five_thousand_registrations_return_slots_and_keep_old_recognition(
                     "history-test",
                     &history.scope_ticket("history-test", &k),
                     &frame,
+                    None,
                     || matches_prepared_frame_at(nonce, &path, offset, &frame)
                 )
                 .unwrap()
@@ -278,6 +279,7 @@ fn history_v2_scope_validates_the_prepared_frame_and_is_removed_after_unwind() {
             "history-test",
             &history.scope_ticket("history-test", &a),
             frame,
+            None,
             || {
                 assert!(
                     validate_prepared_frame(("codex", "history-pane", "nonce700"), &path, 0, frame)

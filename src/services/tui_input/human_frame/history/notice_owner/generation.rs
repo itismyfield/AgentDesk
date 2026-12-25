@@ -4,6 +4,7 @@ use super::*;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::store::ledger::input_notices::RecordId;
 use crate::services::tui_prompt_dedupe::binding_events;
+use std::task::Poll;
 use tokio::time::{Duration, Instant};
 
 const RETRY_FIRST: Duration = Duration::from_secs(5);
@@ -25,6 +26,7 @@ pub(crate) fn fingerprint(path: &Path) -> Option<Fingerprint> {
 #[derive(Clone, PartialEq, Eq)]
 struct Dependencies {
     history: Option<Fingerprint>,
+    channel_revision: Option<Poll<Option<u64>>>,
     native: Option<Fingerprint>,
     binding: Option<Fingerprint>,
     through: u64,
@@ -44,11 +46,17 @@ struct Kept {
 #[derive(Default)]
 pub(crate) struct WorkCache {
     records: HashMap<RecordId, Kept>,
+    channel_revision: Option<Poll<Option<u64>>>,
     binding: Option<PathBuf>,
     delivery: HashMap<RecordId, Instant>,
 }
 
 impl WorkCache {
+    #[cfg(unix)]
+    pub(crate) fn use_channel(&mut self, revision: Poll<Option<u64>>) {
+        self.channel_revision = Some(revision);
+    }
+
     pub(crate) fn reevaluate_source(&mut self, source: &SourceId) {
         self.records.retain(|(kept, _, _), _| kept != source);
     }
@@ -136,7 +144,9 @@ impl WorkCache {
         if open.peek().is_none() {
             return Vec::new();
         }
-        let history = path().ok().as_deref().and_then(fingerprint);
+        let history = (self.channel_revision.is_none() && legacy_notice_reader())
+            .then(|| path().ok().as_deref().and_then(fingerprint))
+            .flatten();
         let binding = self.binding.as_deref().and_then(fingerprint);
         let mut fingerprints = super::context_observation::Observations::default();
         let mut sources = HashMap::new();
@@ -153,6 +163,7 @@ impl WorkCache {
                 );
                 Dependencies {
                     history: history.clone(),
+                    channel_revision: self.channel_revision,
                     native: fingerprint(&id.0.path),
                     binding: binding.clone(),
                     through: cursor.map_or(0, |c| c.captured_through),

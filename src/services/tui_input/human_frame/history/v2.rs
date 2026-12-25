@@ -317,6 +317,8 @@ struct Context {
     frame_hash: String,
     class_hash: String,
     namespace: String,
+    #[cfg(unix)]
+    registrations: Option<Arc<[native::Shared]>>,
 }
 thread_local! { static CONTEXT: std::cell::RefCell<Option<Context>> = const { std::cell::RefCell::new(None) }; }
 struct Scope(Option<Context>);
@@ -338,6 +340,7 @@ pub fn with_channel_attempt<T>(
     namespace: &str,
     ticket: &native::Ticket,
     frame: &str,
+    registrations: Option<Arc<[native::Shared]>>,
     f: impl FnOnce() -> T,
 ) -> Result<T, String> {
     Ok(with_context(
@@ -346,6 +349,7 @@ pub fn with_channel_attempt<T>(
             frame_hash: hash(frame),
             class_hash: hash(frame.trim()),
             namespace: namespace.into(),
+            registrations,
         },
         f,
     ))
@@ -355,6 +359,30 @@ pub fn with_channel_attempt<T>(
 pub fn scoped_channel_ticket() -> Result<(String, native::Ticket), String> {
     let context = context().ok_or("native attempt scope unavailable")?;
     Ok((context.namespace, *context.ticket))
+}
+
+#[cfg(unix)]
+pub(super) fn known_prepared_source_frame(path: &Path, offset: u64, frame: &str) -> Option<bool> {
+    let c = context()?;
+    let registrations = c.registrations?;
+    let Some(current) = c.ticket.source.as_ref().filter(|s| s.transcript == path) else {
+        return Some(false);
+    };
+    let hashes = class_hashes(frame);
+    Some(registrations.iter().any(|reg| {
+        reg.namespace == c.namespace
+            && reg.ticket.channel_id == c.ticket.channel_id
+            && !reg.not_sent
+            && hashes.contains(&reg.frame_hash)
+            && reg.ticket.source.as_ref().is_some_and(|source| {
+                source.provider == current.provider
+                    && source.target == current.target
+                    && source.session_id == current.session_id
+                    && source.transcript == current.transcript
+                    && source.file == current.file
+                    && source.offset <= offset
+            })
+    }))
 }
 
 impl Context {

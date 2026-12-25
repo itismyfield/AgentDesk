@@ -50,8 +50,9 @@ Census == /\ rows = Rows /\ ~complete
           /\ UNCHANGED <<registered, rows, receipt, owner, notice, writerPosts,
                          route, response, effect, calls, outbox, echoed, replayed,
                          restart, savedOutbox, savedPosts, lost>>
-ObserveReceipt == /\ 2 \in rows /\ receipt[2] = 0
-                  /\ receipt' = [receipt EXCEPT ![2] = 2]
+ObserveReceipt(a) == /\ a \in rows /\ receipt[a] = 0
+                  /\ (a = 2 \/ Mode = "Channel")
+                  /\ receipt' = [receipt EXCEPT ![a] = a]
                   /\ UNCHANGED <<registered, rows, complete, owner, notice, writerPosts,
                                  route, response, effect, calls, outbox, echoed, replayed,
                                  restart, savedOutbox, savedPosts, lost>>
@@ -61,9 +62,11 @@ Attribute(r) ==
         free == {a \in registered : Source(a) = RowSource(r) /\ a <= Offset(r)
                     /\ receipt[a] = 0
                     /\ ~\E prior \in Rows : owner[prior] = a}
-        candidates == IF exact # {} THEN exact ELSE free
+        candidates == IF exact # {} \/ Mode = "Channel" THEN exact ELSE free
     IN /\ complete /\ owner[r] = -1
        /\ IF Mode = "Before" THEN exact # {}
+             ELSE IF Mode = "Channel" THEN exact # {} \/
+                    (\A a \in registered : Source(a) = RowSource(r) => receipt[a] # 0)
              ELSE \A prior \in rows :
                     RowSource(prior) = RowSource(r) /\ Offset(prior) < Offset(r)
                       => owner[prior] >= 0
@@ -120,14 +123,15 @@ Restart == /\ restart = 0
                           writerPosts, route, response, effect, calls, outbox,
                           echoed, replayed>>
 
-Next == (\E a \in Attempts : Register(a)) \/ Capture \/ Census \/ ObserveReceipt
+Next == (\E a \in Attempts : Register(a)) \/ Capture \/ Census \/ (\E a \in Attempts : ObserveReceipt(a))
         \/ (\E r \in Rows : Attribute(r))
         \/ (\E r \in Rows : Settle(r))
         \/ (\E q \in Requests : (\E endpoint \in {"start", "deliver"} : Http(q, endpoint))
                                 \/ Enqueue(q) \/ Send(q) \/ Replay(q)) \/ Restart
 Spec == Init /\ [][Next]_vars
         /\ (\A a \in Attempts : WF_vars(Register(a)))
-        /\ WF_vars(Capture) /\ WF_vars(Census) /\ WF_vars(ObserveReceipt)
+        /\ WF_vars(Capture) /\ WF_vars(Census)
+        /\ (\A a \in Attempts : WF_vars(ObserveReceipt(a)))
         /\ (\A r \in Rows : WF_vars(Attribute(r)))
         /\ (\A r \in Rows : WF_vars(Settle(r)))
         /\ (\A q \in Requests :
@@ -138,6 +142,8 @@ NoRepostOwned == \A r \in Rows : Truth(r) # 0 => writerPosts[r] = 0
 DirectAtMostOnce == writerPosts[3] <= 1
 OwnerSameSource == \A r \in Rows : owner[r] > 0 =>
                        Source(owner[r]) = RowSource(r) /\ owner[r] <= Offset(r)
+ChannelReceiptOnly == Mode = "Channel" =>
+    \A r \in Rows : owner[r] > 0 => receipt[owner[r]] = r
 OwnerInjective == \A r, s \in Rows : owner[r] > 0 /\ owner[r] = owner[s] => r = s
 SettledIsPostedOrExcluded == \A r \in Rows :
     (notice[r] # "Pending") <=> (notice[r] \in {"Posted", "Excluded"})

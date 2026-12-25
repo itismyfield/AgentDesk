@@ -311,7 +311,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         if !self.deriver.input_notices_enabled() || self.writer.is_stopped() {
             return;
         }
-        let changed = self.changed_notices();
+        let changed = self.changed_notices(native);
         if changed.is_empty() {
             return;
         }
@@ -365,7 +365,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             }
         }
         let mut owners = std::mem::take(&mut self.writer.notice_owners);
-        if native.is_none() {
+        if native.is_none() && super::super::input_notices::legacy_notice_reader() {
             let store = self.writer.store();
             #[cfg(unix)]
             let lookup = |origin: &_, stamp: &_, consumed: &_| {

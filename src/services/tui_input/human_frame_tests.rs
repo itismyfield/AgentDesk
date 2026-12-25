@@ -1,6 +1,4 @@
-use super::human_frame::{
-    history, idle, opens_inject, parse, plain_inject, preserved_decision_body,
-};
+use super::human_frame::{history, idle, opens_inject, plain_inject, preserved_decision_body};
 
 #[test]
 fn only_an_approved_opinion_keeps_its_bytes_to_the_provider_plan() {
@@ -66,15 +64,12 @@ fn a_tagged_busy_frame_reads_as_its_untagged_one() {
     std::fs::write(&transcript, "").unwrap();
     for (nonce, frame) in [("abcdef12", first), ("1e1e1e1e", idle("ann", "7", "same"))] {
         history::v2::seed_old_entry(("claude", "s", nonce, "7"), &transcript, 0, &frame).unwrap();
-        let (header, body) = parse(&frame).expect("a recorded frame reads as injected");
-        let read = (header.name, header.author, body);
-        assert_eq!(read, ("ann", "7", " same"), "{frame}");
         assert!(opens_inject(&frame) && !relayed(&frame), "{frame}");
     }
     // Only the untagged header is the idle relay's; a tag nobody recorded is no relay evidence.
     for (typed, new_turn) in [("", true), (" · deadbeef", false), (" · beef", false)] {
         let typed = format!("[User: bob (ID: 8){typed}] hi");
-        assert!(parse(&typed).is_none() && !opens_inject(&typed), "{typed}");
+        assert!(!opens_inject(&typed), "{typed}");
         assert_eq!(relayed(&typed), new_turn, "{typed}");
     }
     let quoted = "이 형식을 검토해줘: [User: bob (ID: 8) · deadbeef] hi";

@@ -92,6 +92,7 @@ fn enqueue_collector(c: &Case, key: &Value, frame: &str) {
             NAMESPACE,
             &registry.scope_ticket(NAMESPACE, &key),
             &frame,
+            None,
             || {
                 crate::services::claude_tui::busy_inject::await_receipt(
                     (&path, 0, "notice-attempt", &frame),

@@ -495,8 +495,6 @@ pub(super) struct Observation<'a> {
     pub(super) candidates: &'a [String],
     pub(super) entry_id: Option<&'a str>,
     pub(super) native_turn: Option<&'a str>,
-    /// A verified append row's first handoff has its own identity, even when its body repeats.
-    pub(super) first_handed_row: bool,
     pub(super) local_only: bool,
 }
 
@@ -518,7 +516,6 @@ pub(super) fn decide_observation(
         candidates,
         entry_id,
         native_turn,
-        first_handed_row,
         local_only,
     } = *observation;
     if !local_only {
@@ -535,7 +532,7 @@ pub(super) fn decide_observation(
             return Decision::Joined { echo, turn };
         }
         for prompt in candidates {
-            if state.take_or_record_recent(provider, tmux, prompt) && !first_handed_row {
+            if state.take_or_record_recent(provider, tmux, prompt) {
                 return Decision::SuppressedRecent;
             }
         }

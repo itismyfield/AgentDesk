@@ -159,3 +159,67 @@ fn the_current_frame_beside_an_image_is_its_own_mixed_receipt() {
     });
     assert_eq!(submission, Some(false));
 }
+
+#[cfg(unix)]
+#[test]
+fn mixed_receipt_ignores_only_another_frame_from_the_prepared_channel_source() {
+    use crate::services::tui_input::human_frame::history::v2::{self, native};
+    use sha2::{Digest, Sha256};
+    use std::sync::Arc;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let directory = tempfile::tempdir().unwrap();
+    let wanted = frame("discord", "123", "ann", NONCE, "one line");
+    let other = format!("{wanted} and more text");
+    for (name, channel, later, result) in [
+        ("same-source", 1, false, None),
+        ("other-channel", 2, false, Some(false)),
+        ("later-offset", 1, true, Some(false)),
+    ] {
+        let path = directory.path().join(name);
+        fs::write(&path, enqueue_record(&other)).unwrap();
+        let offset = if later {
+            fs::metadata(&path).unwrap().len()
+        } else {
+            0
+        };
+        let (_, mut other_ticket) = v2::in_attempt(
+            ("claude", "mixed-pane", "bbbb1111", "123"),
+            &path,
+            offset,
+            &other,
+            || v2::scoped_channel_ticket().unwrap(),
+        );
+        other_ticket.channel_id = channel;
+        let (namespace, current) = v2::in_attempt(
+            ("claude", "mixed-pane", NONCE, "123"),
+            &path,
+            0,
+            &wanted,
+            || v2::scoped_channel_ticket().unwrap(),
+        );
+        let registration = Arc::new(native::EvidenceRegistration {
+            namespace: namespace.clone(),
+            ticket: other_ticket,
+            frame_hash: native::frame_hashes(&other)[0].clone(),
+            exact_frame_hash: format!("{:x}", Sha256::digest(other.as_bytes())),
+            receipts: Vec::new(),
+            devices: Vec::new(),
+            candidate: true,
+            absorbed_membership: None,
+            not_sent: false,
+            barrier: None,
+        });
+        assert_eq!(
+            v2::with_channel_attempt(
+                &namespace,
+                &current,
+                &wanted,
+                Some(vec![registration].into()),
+                || transcript_submission(&path, 0, NONCE, &wanted),
+            )
+            .unwrap(),
+            result,
+            "{name}"
+        );
+    }
+}

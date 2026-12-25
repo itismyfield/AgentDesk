@@ -155,6 +155,9 @@ pub(crate) fn admit_notice<R>(
             }
         }
         if legacy_lookup {
+            if !super::legacy_notice_reader() {
+                return Err(NoticeRefusal::OwnershipPending);
+            }
             match observed_notice_attempt(
                 &origin.logical_session,
                 std::slice::from_ref(&prompt),

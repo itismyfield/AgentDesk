@@ -85,6 +85,8 @@ pub fn in_attempt<T>(
         frame_hash: hash(frame),
         class_hash: hash(frame.trim()),
         namespace: format!("{provider}/test"),
+        #[cfg(unix)]
+        registrations: None,
     };
     with_context(context, run)
 }
