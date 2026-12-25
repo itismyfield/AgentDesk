@@ -190,7 +190,9 @@ pub(super) async fn mailbox_take_next_automatic_under_transition(
     channel: ChannelId,
     transition: tokio::sync::OwnedMutexGuard<()>,
 ) -> MailboxTakeNextSoftOutcome {
+    let release = super::queue_io::QueueReleaseWatch::observe(shared, provider, channel);
     if (shared.router_ports.promote_readiness_blocked)(shared, provider, channel).await {
+        release.arm("hosted_queue_hold_released");
         return MailboxTakeNextSoftOutcome::default();
     }
     #[cfg(unix)]
@@ -223,13 +225,6 @@ pub async fn mailbox_take_next_automatic_intervention(
             return MailboxTakeNextSoftOutcome::default();
         };
         if held {
-            super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-                shared,
-                provider,
-                channel_id,
-                "herdr server replaced",
-            )
-            .await;
             return MailboxTakeNextSoftOutcome::default();
         }
     }
@@ -242,13 +237,6 @@ pub async fn mailbox_take_next_automatic_intervention(
     )
     .await
     {
-        super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            shared,
-            provider,
-            channel_id,
-            "herdr_reattach_pending",
-        )
-        .await;
         return MailboxTakeNextSoftOutcome::default();
     }
     // A turn-mode direct turn holds no token; a busy or unreadable transcript keeps the queue whole.
@@ -312,21 +300,14 @@ pub async fn mailbox_take_next_automatic_intervention(
                 }
             };
         if result.selection_stale {
-            super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-                shared,
-                provider,
-                channel_id,
-                "automatic queue selection stale",
-            )
-            .await;
-            return result;
+            continue;
         }
         let Some(intervention) = result.intervention.as_ref() else {
             if result.persistence_error.is_none()
                 && result.has_more
                 && let Some(message_id) = selected_message_id
+                && excluded_stale_primary_message_ids.insert(message_id)
             {
-                excluded_stale_primary_message_ids.insert(message_id);
                 continue;
             }
             return result;
@@ -367,12 +348,25 @@ async fn mailbox_take_soft_intervention(
     primary_message_id: Option<MessageId>,
     head_condition: TakeHeadCondition,
 ) -> MailboxTakeNextSoftOutcome {
+    let weak = Arc::downgrade(shared);
+    let kind = provider.clone();
+    let wake = move || {
+        if let Some(shared) = weak.upgrade() {
+            super::schedule_deferred_idle_queue_kickoff_immediate(
+                shared,
+                kind,
+                channel_id,
+                "dispatch_reservation_released",
+            );
+        }
+    };
     let Ok(result) = shared
         .mailbox(channel_id)
         .take_soft_matching_or_refused(
             super::queue_persistence_context(shared, provider, channel_id),
             primary_message_id,
-            head_condition.clone(),
+            head_condition,
+            wake,
         )
         .await
     else {
@@ -494,7 +488,7 @@ pub async fn mailbox_abandon_unclaimed_dispatch_after_success(
     channel_id: ChannelId,
     user_message_id: MessageId,
     dispatch_lease: DispatchLeaseHandle,
-) {
+) -> bool {
     shared
         .mailbox(channel_id)
         .abandon_pending_dispatch_if_lease_matches(
@@ -502,5 +496,5 @@ pub async fn mailbox_abandon_unclaimed_dispatch_after_success(
             dispatch_lease,
             super::queue_persistence_context(shared, provider, channel_id),
         )
-        .await;
+        .await
 }

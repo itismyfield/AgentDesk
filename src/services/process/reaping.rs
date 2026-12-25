@@ -1,6 +1,6 @@
 use std::io::{self, Read};
 use std::ops::{Deref, DerefMut};
-use std::process::{Child, Command, Output};
+use std::process::{Child, Command, ExitStatus, Output};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -60,8 +60,24 @@ const POLL: Duration = Duration::from_millis(20);
 
 #[derive(Default)]
 struct PendingQueue {
-    children: Mutex<Vec<Child>>,
+    children: Mutex<Vec<PendingChild>>,
     ready: Condvar,
+}
+
+struct PendingChild {
+    child: Child,
+    reap_wait: Option<ReapWait>,
+}
+
+type ReapWait = Box<dyn Fn(&mut Child) -> io::Result<Option<ExitStatus>> + Send + Sync>;
+
+impl PendingChild {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        if let Some(wait) = &self.reap_wait {
+            return wait(&mut self.child);
+        }
+        self.child.try_wait()
+    }
 }
 
 fn pending() -> io::Result<Pending> {
@@ -95,7 +111,7 @@ fn pending() -> io::Result<Pending> {
                     Ok(Some(_)) => false,
                     Ok(None) => true,
                     Err(error) => {
-                        tracing::debug!(pid = child.id(), %error, "child reaper will retry wait");
+                        tracing::debug!(pid = child.child.id(), %error, "child reaper will retry wait");
                         true
                     }
                 });
@@ -120,6 +136,7 @@ fn pending() -> io::Result<Pending> {
 pub struct ReapingChild {
     child: Option<Child>,
     pending: Pending,
+    reap_wait: Option<ReapWait>,
 }
 
 pub trait CommandReapExt {
@@ -132,6 +149,7 @@ impl CommandReapExt for Command {
         Ok(ReapingChild {
             child: Some(self.spawn()?),
             pending,
+            reap_wait: None,
         })
     }
 }
@@ -156,6 +174,15 @@ impl DerefMut for ReapingChild {
     }
 }
 
+impl ReapingChild {
+    pub(crate) fn track_reap(
+        &mut self,
+        wait: Option<impl Fn(&mut Child) -> io::Result<Option<ExitStatus>> + Send + Sync + 'static>,
+    ) {
+        self.reap_wait = wait.map(|wait| Box::new(wait) as ReapWait);
+    }
+}
+
 fn read_pipe(mut pipe: impl Read) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     pipe.read_to_end(&mut bytes)?;
@@ -165,7 +192,7 @@ fn read_pipe(mut pipe: impl Read) -> io::Result<Vec<u8>> {
 impl Drop for ReapingChild {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            if matches!(child.try_wait(), Ok(Some(_))) {
+            if self.reap_wait.is_none() && matches!(child.try_wait(), Ok(Some(_))) {
                 return;
             }
             drop(child.stdin.take());
@@ -175,7 +202,10 @@ impl Drop for ReapingChild {
                 .children
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .push(child);
+                .push(PendingChild {
+                    child,
+                    reap_wait: self.reap_wait.take(),
+                });
             self.pending.ready.notify_one();
         }
     }

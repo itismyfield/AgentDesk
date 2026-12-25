@@ -456,6 +456,7 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
     let take = || discord::mailbox_take_next_soft_intervention(&fx.shared, &fx.provider, channel);
     let taken = take().await;
     let head = taken.intervention.expect("the blocked input was kept");
+    let lease = taken.dispatch_lease.unwrap();
     assert_eq!(head.message_id, input.id);
     let disposition = router::admit_queued_intake(
         &deps,
@@ -466,8 +467,7 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
         "requester".into(),
         false,
         false,
-        "blocked_input_test",
-        taken.dispatch_lease,
+        Some(lease.clone()),
     )
     .await;
     let router::QueuedAdmissionDisposition::Admitted(admitted) = disposition else {
@@ -476,6 +476,8 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
     router::finish_admitted_queued_intake(&deps, admitted)
         .await
         .unwrap();
+    let settle = discord::mailbox_abandon_unclaimed_dispatch_after_success;
+    assert!(settle(&fx.shared, &fx.provider, channel, input.id, lease).await);
     server.abort();
     assert_eq!(runs.load(Ordering::SeqCst), 1);
     assert!(
