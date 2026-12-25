@@ -2119,11 +2119,12 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
                 ),
                 (open("c"), Some(at(3500))),
                 (completed.clone(), Some(at(4000))),
-                (completed, Some(at(5000))),
+                (completed.clone(), Some(at(5000))),
                 (
                     json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"in_progress"}),
                     Some(at(6000)),
                 ),
+                (completed, Some(at(7000))),
             ],
             (
                 Some(start + chrono::Duration::seconds(8)),
@@ -2250,12 +2251,14 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
             (detail.input_tokens, listed.output_tokens),
             (Some(15), Some(7))
         );
-        let [a, a_result, b, b_result, c, result] = events.as_slice() else {
+        let offsets: Vec<_> = events.iter().filter_map(|event| event.offset_ms).collect();
+        assert_eq!(offsets, [1000, 3500, 4000]);
+        let [a, b, b_result, c, a_result, result] = events.as_slice() else {
             unreachable!()
         };
         assert_eq!(
-            [a, a_result, b, b_result, c, result].map(|event| event.kind),
-            [ToolUse, ToolResult, ToolUse, ToolResult, ToolUse, Result]
+            [a, b, b_result, c, a_result, result].map(|event| event.kind),
+            [ToolUse, ToolUse, ToolResult, ToolUse, ToolResult, Result]
         );
         assert_eq!(a_result.span_id.as_deref(), Some("a"));
         assert_eq!(a_result.status.as_deref(), Some("completed"));
@@ -2410,6 +2413,7 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
         assert!(!events[2].is_error);
         assert_eq!(events[4].span_id.as_deref(), Some("run"));
         assert_eq!(events[4].status.as_deref(), Some("failed"));
+        assert_eq!(events[4].content, "exit code 7");
         assert!(events[4].is_error);
         assert_eq!(events.iter().filter(|event| event.is_error).count(), 1);
         let stored = serde_json::to_string(&*events).unwrap();
