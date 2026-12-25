@@ -124,6 +124,7 @@ pub struct InputFacts {
     assistant_only_from: Option<u64>,
     restart_ends: Vec<VerifiedEnd>,
     failed_openers: Vec<u64>,
+    latest_prompt: Option<(u64, u64)>,
     failure: Option<(u64, u64)>,
     prefix: Option<Sha256>,
     prefix_through: u64,
@@ -200,6 +201,7 @@ impl InputFacts {
             assistant_only_from: None,
             restart_ends: Vec::new(),
             failed_openers: Vec::new(),
+            latest_prompt: None,
             failure: None,
             prefix: (offset == 0).then(Sha256::new),
             prefix_through: offset,
@@ -241,6 +243,7 @@ impl InputFacts {
         let mut next = Self::resume_observation(self.binding.clone(), resume)?;
         next.set_restart_ends(self.restart_ends.clone());
         next.failed_openers.clone_from(&self.failed_openers);
+        next.latest_prompt = self.latest_prompt;
         old.validate_handoff().map_err(|e| e.to_string())?;
         Ok(next)
     }
@@ -311,7 +314,7 @@ impl InputFacts {
     pub fn set_restart_ends(&mut self, ends: Vec<VerifiedEnd>) {
         let (failed, mut ends): (Vec<_>, Vec<_>) =
             ends.into_iter().partition(|end| end.failure.is_some());
-        self.failed_openers = failed.iter().map(|end| end.open_after).collect();
+        self.failed_openers = failed.iter().map(|end| end.cutoff).collect();
         ends.sort_by(|a, b| {
             (a.cutoff, a.open_after, &a.end_id).cmp(&(b.cutoff, b.open_after, &b.end_id))
         });
@@ -537,8 +540,7 @@ impl InputFacts {
     }
 
     pub(super) fn last_opener(&self) -> Option<(u64, u64)> {
-        self.open_range
-            .or(self.last_closed_range.map(|(open, _)| open))
+        self.latest_prompt
     }
 
     pub(super) fn failure_recorded(&self, open_after: u64) -> bool {
@@ -549,10 +551,12 @@ impl InputFacts {
         let Some(range) = self.failure else {
             return;
         };
-        let Some((_, native_turn_id)) = self
-            .open_window()
-            .filter(|(open_after, _)| superseded || self.failure_recorded(*open_after))
-        else {
+        let Some((_, native_turn_id)) = self.open_window().filter(|(open_after, _)| {
+            superseded
+                || self
+                    .latest_prompt
+                    .is_some_and(|(_, end)| end >= *open_after && self.failure_recorded(end))
+        }) else {
             return;
         };
         self.mark(TurnState::Idle, range, native_turn_id, false);
@@ -660,6 +664,7 @@ impl InputFacts {
             }
             if ClaudeRecord::new(&value).root_prompt() {
                 self.close_failed(true);
+                self.latest_prompt = Some((record.start, record.end));
             }
             let row = row_key(&value);
             let was_open = matches!(self.state, TurnState::Open { .. });
