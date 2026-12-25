@@ -1,20 +1,12 @@
-//! Replay receipt transitions; every acknowledgement is returned only after its commit succeeded.
-
 mod start;
 pub use start::{CanonicalInput, register_or_reuse, register_or_reuse_on_tx};
 
-/// Why a transition produced no acknowledgement.
 #[derive(Debug)]
 pub enum WriteError {
-    /// The receipt is not in the state this exact attempt expects; nothing changed.
     CasMiss,
-    /// A replay fence refused the change; nothing changed.
     Fenced(String),
-    /// The write failed before commit; nothing changed.
     Storage(sqlx::Error),
-    /// Commit was sent but not acknowledged; the change may be durable.
     AckUnknown(sqlx::Error),
-    /// The receipt stored under this request key names a different request.
     IdentityConflict(i64),
 }
 
@@ -41,7 +33,6 @@ async fn commit(tx: sqlx::Transaction<'_, sqlx::Postgres>) -> Result<(), WriteEr
     tx.commit().await.map_err(WriteError::AckUnknown)
 }
 
-/// Preserves one receipt while its delivery loses ownership; the caller holds the channel lock.
 pub async fn withhold_owner_loss_on_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     receipt_id: i64,
@@ -54,7 +45,6 @@ pub async fn withhold_owner_loss_on_tx(
     Ok(())
 }
 
-/// An unreceipted delivery with an uncertain old start is preserved in place, never retried as new.
 pub(crate) async fn withhold_legacy_owner_loss_on_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     delivery_id: i64,
