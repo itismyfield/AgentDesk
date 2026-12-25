@@ -32,6 +32,8 @@ pub use hook::{HookClaim, RunPlacement, hook_token_hash};
 mod observation_values;
 mod observations;
 mod once;
+pub use once::INPUT_LOCK;
+use once::routine_input_origin;
 mod pause_resume;
 mod records;
 mod recovery;
@@ -39,6 +41,8 @@ mod retirement;
 mod run_discord_log;
 
 mod run_history;
+mod stop;
+pub use stop::{AutomationRow, RoutineStop};
 
 use chrono::{DateTime, Utc};
 use observation_values::{
@@ -46,8 +50,8 @@ use observation_values::{
 };
 pub(super) use records::CloseOutcome;
 pub use records::{
-    RoutineLifecycle, RoutineMetrics, RoutineRecord, RoutineRunDayCounts, RoutineRunRecord,
-    RoutineRunSearchRecord,
+    RoutineLifecycle, RoutineMetrics, RoutineRecord, RoutineRequester, RoutineRunDayCounts,
+    RoutineRunRecord, RoutineRunSearchRecord,
 };
 pub use run_history::RUNS_STARTED_BETWEEN_SQL;
 use serde::Deserialize;

@@ -33,11 +33,18 @@ pub(in crate::services::discord) fn render_turn(input: TurnContext<'_>) -> Strin
     });
     let context = render_input_chunks(input.uploads, chunks, String::new());
     let context = crate::utils::format::normalize_line_separators(&context);
-    crate::services::provider::compact_resumed_provider_turn_prompt(
-        input.provider,
-        input.session_id,
-        render_input_chunks(&[], (!context.is_empty()).then_some(context), user_input),
-    )
+    render_input_chunks(&[], (!context.is_empty()).then_some(context), user_input)
+}
+
+pub(in crate::services::discord) fn steering_frame(
+    source: &str,
+    author: u64,
+    name: &str,
+    body: &str,
+) -> String {
+    use crate::services::claude_tui::busy_inject::fresh_nonce;
+    use crate::services::tui_input::human_frame::plain_inject;
+    plain_inject(source, &author.to_string(), name, &fresh_nonce(), body)
 }
 
 /// Input chunks have one ordering regardless of the transport's outer author frame.
