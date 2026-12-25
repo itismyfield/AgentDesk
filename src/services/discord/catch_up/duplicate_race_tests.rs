@@ -48,3 +48,26 @@ async fn t14_phase2_queued_race_refusal_keeps_the_retry_at_b() {
     let retry = fx.pending(channel_id).expect("the deferred N arms a retry");
     assert_eq!(retry.checkpoint, b.get(), "retry must stay at B (M = {m})");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_unanswered_input_both_scans_can_read_is_enqueued_once() {
+    let fx = Fixture::new().await;
+    let channel_id = ChannelId::new(4_605_115);
+    let (b, m) = (id(1, 400), id(2, 150));
+    fx.seed_checkpoint(channel_id, b);
+    let missed_by_phase1 = phase2_only(&fx, channel_id, &[m]);
+    fx.sweep(&missed_by_phase1).await;
+    let seen_by_both = StrictApi::new(&fx.shared).with_history(
+        channel_id,
+        vec![own_reply(channel_id, b), human(channel_id, m)],
+    );
+    fx.sweep(&seen_by_both).await;
+
+    assert_eq!(accepted(&missed_by_phase1), [m.get()]);
+    assert!(accepted(&seen_by_both).is_empty());
+    let snapshot = discord::mailbox_snapshot(&fx.shared, channel_id).await;
+    let queued: Vec<_> = (snapshot.intervention_queue.iter())
+        .map(|item| item.message_id)
+        .collect();
+    assert_eq!(queued, [m]);
+}

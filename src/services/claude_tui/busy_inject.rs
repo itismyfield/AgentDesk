@@ -68,7 +68,9 @@ pub(super) fn transcript_submission(
 ) -> Option<bool> {
     let handle = same_file::Handle::from_path(path).ok()?;
     let mut file = handle.as_file();
-    if file.metadata().ok()?.len() < offset || !history::registered(nonce, path, expected) {
+    if file.metadata().ok()?.len() < offset
+        || !history::matches_prepared_frame(nonce, path, expected)
+    {
         return None;
     }
     file.seek(SeekFrom::Start(offset)).ok()?;
@@ -90,7 +92,7 @@ pub(super) fn transcript_submission(
                 return None;
             }
             if !has_nontext && receipt::exact(&text, expected) {
-                if history::receipt(nonce, path, start, expected) {
+                if history::matches_prepared_frame_at(nonce, path, start, expected) {
                     return Some(true);
                 }
             } else if (receipt::exact(text.trim(), expected.trim()) || !history::known(&text))

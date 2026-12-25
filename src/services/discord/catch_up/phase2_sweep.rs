@@ -136,19 +136,20 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         return 0;
     };
     let barrier = open_barriers.get(&channel_id).map(|r| r.barrier);
-    let frontier = Phase2Frontier::new(barrier, last_bot_response_id);
-    let phase2_checkpoint = frontier.scan_checkpoint(live_checkpoint);
-    let mut progress = recovery::Unanswered {
-        frontier,
-        checkpoint: phase2_checkpoint,
-        read_through: phase1_read_through.get(&channel_id).copied(),
-        checkpoint_start: phase2_checkpoint,
-        retry_after: None,
-        stats: Phase2RecoveryStats {
+    let checkpoint =
+        live_checkpoint.map(|checkpoint| settled_frontier::clamp_retry_cursor(checkpoint, barrier));
+    let mut progress = recovery::Scan {
+        scan_checkpoint: checkpoint.or(Some(last_bot_response_id)),
+        unanswered: Some(recovery::Unanswered {
+            checkpoint,
+            read_through: phase1_read_through.get(&channel_id).copied(),
+        }),
+        frontier: SettledFrontier::behind(barrier),
+        stats: CatchUpScanStats {
             returned: recent.len(),
-            discovered: unanswered_slice.len(),
             ..Default::default()
         },
+        ..Default::default()
     };
     let phase2_prior = recovery::recover_messages(
         context,
@@ -161,61 +162,59 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
             consumed_retry: consumed_retry_states_this_cycle.get(&channel_id).copied(),
         },
         unanswered_slice.iter().rev(),
-        recovery::Phase::Unanswered(&mut progress),
+        &mut progress,
     )
     .await;
-    let recovery::Unanswered {
+    let recovery::Scan {
+        scan_checkpoint,
         frontier,
-        checkpoint: phase2_checkpoint,
-        checkpoint_start: phase2_checkpoint_start,
-        retry_after: phase2_retry_after,
+        retry_exhausted,
         stats,
         ..
     } = progress;
-
-    if let Some(newest) = frontier.durable() {
+    let durable = frontier.newest();
+    if let Some(newest) = durable {
         advance_last_message_checkpoint(shared, provider, channel_id, MessageId::new(newest));
     }
-    channel_scan.settled(frontier.durable());
-    frontier.retain_into(open_barriers, channel_id, phase2_checkpoint);
+    channel_scan.settled(durable);
+    if let Some(retained) = frontier.retained_barrier(scan_checkpoint, retry_exhausted) {
+        open_barriers
+            .entry(channel_id)
+            .and_modify(|open| {
+                if retained.barrier < open.barrier {
+                    open.barrier = retained.barrier;
+                    open.retry_after = open.retry_after.min(retained.retry_after);
+                }
+                open.exhausted |= retained.exhausted;
+            })
+            .or_insert(retained);
+    }
     finish_hold_scan(
         shared,
         channel_id,
         phase2_prior,
-        frontier.durable(),
+        durable,
         open_barriers.get(&channel_id).copied(),
     );
-    if stats.deferred > 0 && phase2_retry_after.is_none() {
-        open_barriers
-            .entry(channel_id)
-            .and_modify(|r| r.exhausted = true);
-    }
 
-    if stats.enqueued > 0 {
-        let ts = chrono::Local::now().format("%H:%M:%S");
+    let ts = chrono::Local::now().format("%H:%M:%S");
+    if stats.recovered > 0 {
         tracing::info!(target: "agentdesk::services::discord::catch_up",
             "  [{ts}] 🔍 CATCH-UP phase2: recovered {} unanswered message(s) for channel {}",
-            stats.enqueued,
+            stats.recovered,
             channel_id
         );
     }
-
-    let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!(target: "agentdesk::services::discord::catch_up",
-        "  [{ts}] 🔍 catch-up phase2 scan: channel={} returned={} discovered={} eligible={} duplicate={} skipped={} enqueued={} deferred={} checkpoint_start={:?} checkpoint_final={:?} retry_after={:?}",
+        "  [{ts}] 🔍 catch-up phase2 scan: channel={} unanswered={} stats={:?} checkpoint_start={:?} durable={:?} retry_exhausted={}",
         channel_id,
-        stats.returned,
-        stats.discovered,
-        stats.eligible,
-        stats.duplicate,
-        stats.skipped,
-        stats.enqueued,
-        stats.deferred,
-        phase2_checkpoint_start,
-        phase2_checkpoint,
-        phase2_retry_after,
+        unanswered_slice.len(),
+        stats,
+        checkpoint,
+        durable,
+        retry_exhausted,
     );
-    stats.enqueued
+    stats.recovered
 }
 
 #[cfg(test)]

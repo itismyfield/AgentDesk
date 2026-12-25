@@ -1,4 +1,4 @@
-use std::io::{BufRead, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use serde_json::Value;
@@ -458,77 +458,6 @@ fn apply(record: &Value, open: &mut Option<Open>, review: &mut Review) {
 
 fn ends(review: &Review, turn_id: Option<&str>) -> bool {
     matches!(review, Review::Active(open) if turn_id == Some(open.as_str()))
-}
-
-pub fn submitted(path: &Path, offset: u64, nonce: &str) -> Option<Option<String>> {
-    #[cfg(test)]
-    if let Some(source) = crate::services::tui_input::human_frame::history::v2::scoped_source() {
-        let source = source.ok()?;
-        if source.provider != "codex"
-            || crate::services::codex_tui::rollout_index::read_rollout_session_meta(path)?
-                .id
-                .as_deref()
-                != Some(&source.session_id)
-        {
-            return None;
-        }
-    }
-
-    let mut file = std::fs::File::open(path).ok()?;
-    if file.metadata().ok()?.len() < offset {
-        return None;
-    }
-    file.seek(SeekFrom::Start(offset)).ok()?;
-    let mut reader = std::io::BufReader::new(file);
-    let mut line = Vec::new();
-    let mut position = offset;
-    while reader
-        .read_until(b'\n', &mut line)
-        .is_ok_and(|read| read > 0)
-    {
-        let start = position;
-        position += line.len() as u64;
-        if line.ends_with(b"\n")
-            && let Ok(record) = serde_json::from_slice::<Value>(&line)
-            && let Some((input, turn)) = user_input(&record)
-        {
-            if text(&record, "type") != Some("event_msg") {
-                line.clear();
-                continue;
-            }
-            let exact_text = record
-                .pointer("/payload/item/content")
-                .and_then(Value::as_array)
-                .is_some_and(|blocks| {
-                    blocks.iter().all(|block| {
-                        matches!(text(block, "type"), Some("input_text" | "text"))
-                            && text(block, "text").is_some()
-                    })
-                });
-            if !exact_text {
-                line.clear();
-                continue;
-            }
-            if record
-                .pointer("/payload/item/id")
-                .and_then(Value::as_str)
-                .is_none_or(|id| id.trim().is_empty())
-            {
-                line.clear();
-                continue;
-            }
-            let ledger = crate::services::tui_input::human_frame::history::registered;
-            if ledger(nonce, path, &input)
-                && crate::services::tui_input::human_frame::history::receipt(
-                    nonce, path, start, &input,
-                )
-            {
-                return Some(turn);
-            }
-        }
-        line.clear();
-    }
-    None
 }
 
 pub(crate) fn user_input(record: &Value) -> Option<(String, Option<String>)> {

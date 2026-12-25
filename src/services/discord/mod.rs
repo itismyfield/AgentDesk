@@ -254,8 +254,7 @@ pub use settings::{
     load_discord_bot_launch_configs, resolve_discord_bot_provider, resolve_discord_token_by_hash,
 };
 pub(in crate::services::discord) use turn_admission::{
-    is_allowed_turn_sender, resolve_command_bot_user_id, should_phase2_recover_message,
-    strip_monitor_auto_turn_origin,
+    is_allowed_turn_sender, resolve_command_bot_user_id, strip_monitor_auto_turn_origin,
 };
 // #2047 Finding 5 — expose the role-map resolver so HTTP channel lookups can deny channels that are
 // not registered with this AgentDesk instance.
