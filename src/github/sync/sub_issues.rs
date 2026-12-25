@@ -216,11 +216,12 @@ impl Child {
         lines.find(|line| line.starts_with("## DoD"))?;
         let listed = lines.take_while(|line| !line.starts_with("## "));
         let texts = listed.filter_map(|line| line.strip_prefix("- [")?.split_once("] "));
-        let rules = texts.enumerate().filter_map(|(index, (mark, text))| {
-            (mark == " " && !text.trim().is_empty()).then(|| Criterion {
-                id: format!("dod-{}", index + 1),
-                text: text.to_owned(),
-            })
+        let left =
+            |(_, (mark, text)): &(usize, (&str, &str))| *mark == " " && !text.trim().is_empty();
+        let rules = texts.enumerate().filter(left);
+        let rules = rules.map(|(index, (_, text))| Criterion {
+            id: format!("dod-{}", index + 1),
+            text: text.to_owned(),
         });
         Some(rules.collect())
     }

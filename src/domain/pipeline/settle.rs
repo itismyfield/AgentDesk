@@ -275,7 +275,7 @@ impl Case {
         let board = self.apply();
         let waiting = self.definition.stages.iter().find_map(|stage| {
             let mut slots = board.slots(&stage.id)?.iter();
-            let (key, slot) = slots.find(|(key, slot)| {
+            let (key, _) = slots.find(|(key, slot)| {
                 let open = |run: &Run| run.at(&stage.id, key) && run.open();
                 slot.input.is_some() && slot.made.is_none() && !self.runs.iter().any(open)
             })?;
