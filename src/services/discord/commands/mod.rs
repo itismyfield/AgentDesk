@@ -34,7 +34,6 @@ mod help;
 mod model_picker;
 mod model_ui;
 mod node;
-mod pwd;
 mod receipt;
 mod restart;
 mod session;
@@ -92,9 +91,9 @@ pub(in crate::services::discord) use node::{
 };
 pub(super) use receipt::cmd_usage;
 pub(super) use restart::{cmd_restart, cmd_terminal};
+pub(super) use session::cmd_resume;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use session::session_choices;
-pub(super) use session::{cmd_pwd, cmd_resume};
 pub(super) use sidecar::cmd_sidecar;
 pub(super) use skill::cmd_skill;
 pub(super) use system_prompt::cmd_system_prompt;
