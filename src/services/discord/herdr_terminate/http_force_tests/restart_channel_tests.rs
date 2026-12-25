@@ -2360,6 +2360,10 @@ fn a_refused_terminal_says_the_engine_stays_and_moves_when_asked_again_pg() {
 
 #[test]
 fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedCasOutcome, HostedLookup, HostedLookupKey, external, load_hosted_execution_pg,
+        test_support,
+    };
     use crate::services::discord::internal_api;
     use adk_discord::services::discord::global_stop;
     use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::{
@@ -2395,6 +2399,39 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
             .collect()
     }
 
+    async fn adopt(node: &Node, root: &std::path::Path) {
+        let managed = serde_json::from_value(raw(node).await).unwrap();
+        let transcript = root.join("adopted.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let external = test_support::externally_owned(&managed, &transcript, SELECTOR);
+        sqlx::query("UPDATE sessions SET hosted_execution=$2 WHERE session_key=$1")
+            .bind(&node.key)
+            .bind(serde_json::to_value(&external).unwrap())
+            .execute(&node.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO intake_session_owners (provider,raw_channel_id,owner_instance_id,generation,status) VALUES ($1,$2,$3,1,'active')")
+            .bind(&external.owner.provider)
+            .bind(&external.owner.channel_id)
+            .bind(&external.location.unwrap().execution_node)
+            .execute(&node.pool)
+            .await
+            .unwrap();
+    }
+
+    async fn unbind(node: &Node) {
+        let key = HostedLookupKey::SessionKey(&node.key);
+        let HostedLookup::Found(row) = load_hosted_execution_pg(&node.pool, key).await else {
+            panic!("the adopted row is unreadable");
+        };
+        let mut tx = node.pool.begin().await.unwrap();
+        let outcome = external::retire_external_on_tx(&mut tx, &row, herdr::EXECUTION)
+            .await
+            .unwrap();
+        assert_eq!(outcome, HostedCasOutcome::Written);
+        tx.commit().await.unwrap();
+    }
+
     const CASE: &str = "ADK_GLOBAL_STOP_RETURN_TEST_CASE";
     let Ok(case) = std::env::var(CASE) else {
         for case in [
@@ -2402,6 +2439,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
             "codex",
             "thread",
             "no-paste",
+            "external",
             "idle",
             "return-fault",
         ] {
@@ -2531,6 +2569,50 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
             assert!(node.shared.restart.input_grants.stopped());
             assert!(items(&node).await.is_empty());
             drop(_turn);
+            api.abort();
+            server.abort();
+            node.finish().await;
+            return;
+        }
+
+        if case == "external" {
+            let turn = RunningTurn::start(&node.shared, &root, CHANNEL, target).await;
+            adopt(&node, &root).await;
+            crate::db::global_stop::stop(&node.pool, None)
+                .await
+                .unwrap();
+            reconcile(&node, port).await;
+            let stopped = cancels.load(Ordering::SeqCst);
+            turn.end(&node.shared).await;
+            until("the external turn ends", async || {
+                test_turn::active(&node.shared, channel()).await.is_none()
+            })
+            .await;
+            unbind(&node).await;
+            let left = raw(&node).await;
+            let logs = tempfile::NamedTempFile::new().unwrap();
+            let sink = logs.reopen().unwrap();
+            crate::logging::test_capture::pin_callsite_interest();
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || sink.try_clone().unwrap())
+                .finish();
+            let capture = tracing::subscriber::set_default(subscriber);
+            reconcile(&node, port).await;
+            drop(capture);
+            let logs = std::fs::read_to_string(logs.path()).unwrap();
+            assert_eq!(probes.load(Ordering::SeqCst), 2);
+            assert_eq!(raw(&node).await, left);
+            assert!(!rig.pane_gone());
+            assert_eq!(
+                (
+                    stopped,
+                    cancels.load(Ordering::SeqCst),
+                    logs.contains("global stop left a running turn"),
+                ),
+                (1, 1, false),
+                "{logs}"
+            );
             api.abort();
             server.abort();
             node.finish().await;
