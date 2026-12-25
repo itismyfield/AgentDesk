@@ -67,12 +67,17 @@ ValidReport ==
 
 InvalidReport ==
     /\ lane.phase = "Review"
-    /\ IF lane.asks = 0 THEN lane' = [lane EXCEPT !.phase = "Ready", !.asks = 1]
+    /\ IF lane.asks = 0 /\ ~lane.finish THEN lane' = [lane EXCEPT !.phase = "Ready", !.asks = 1]
        ELSE lane' = [lane EXCEPT !.phase = "Errored", !.seat = FALSE]
 
 FinishAssigned ==
     /\ lane.phase \notin Terminal /\ ~lane.cancel /\ ~lane.finish
     /\ lane' = [lane EXCEPT !.finish = TRUE, !.turnsAtFinish = lane.turns]
+
+FinishSettled ==
+    /\ lane.finish /\ ~lane.cancel /\ lane.live = 0
+    /\ lane.phase \in {"Reserved", "Ready", "Deferred"}
+    /\ lane' = [lane EXCEPT !.phase = "Cancelled", !.seat = FALSE, !.cancelProof = TRUE]
 
 Cancel ==
     /\ lane.phase \notin Terminal \cup {"Stopping"} /\ ~lane.cancel
@@ -97,7 +102,7 @@ Done == lane.phase \in Terminal /\ UNCHANGED vars
 
 Next == Acquire \/ NoAccount \/ (\E account \in Accounts : Launch(account))
     \/ RepeatPoll \/ LostContact \/ RecoverContact \/ QuotaExit \/ QuotaReset
-    \/ ProcessExit \/ Orphan \/ ValidReport \/ InvalidReport \/ FinishAssigned \/ Cancel \/ StopExit \/ Wait \/ Done
+    \/ ProcessExit \/ Orphan \/ ValidReport \/ InvalidReport \/ FinishAssigned \/ FinishSettled \/ Cancel \/ StopExit \/ Wait \/ Done
 
 OneLiveProcess == lane.live <= 1
 LiveOwnerHasSeat == lane.live > 0 => lane.seat /\ lane.session = 1 /\ lane.node = 1

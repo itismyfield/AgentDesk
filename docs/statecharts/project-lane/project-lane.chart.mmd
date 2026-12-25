@@ -26,15 +26,15 @@ stateDiagram-v2
     Running --> Review: process exits
     Review --> Passed: valid result
     Review --> Ready: first invalid result, ask once
-    Review --> Errored: second invalid result
+    Review --> Errored: second invalid result, or any while finishing
     Running --> Errored: lock released without exit proof
     Running --> Stopping: cancel requested
     Stopping --> Unknown: host stops answering
     Unknown --> Stopping: observe owner after cancel
     Stopping --> Cancelled: lock proves process stopped
-    Reserved --> Cancelled: cancel without live process
-    Ready --> Cancelled: cancel without live process
-    Deferred --> Cancelled: cancel without live process
+    Reserved --> Cancelled: cancel or finish without live process
+    Ready --> Cancelled: cancel or finish without live process
+    Deferred --> Cancelled: cancel or finish without live process
     Review --> Cancelled: cancel without live process
     class Reserved,Ready,Deferred blue
     class Running,Unknown,Review,Stopping tan

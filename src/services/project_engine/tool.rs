@@ -10,7 +10,7 @@ use anyhow::{Result, bail};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Mutex, Notify, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -33,12 +33,13 @@ pub struct Runner {
     pub api: String,
     pub cancelled: watch::Sender<BTreeSet<Uuid>>,
     pub called: Notify,
+    pub launching: Mutex<()>,
 }
 
 type Answer = Result<Value, (Outcome, String)>;
 
 fn halted(run: &Run) -> bool {
-    excused(run) && (run.evidence["cancel"] != true || unknown_effect(run))
+    excused(run) && run.evidence["cancel"] != true
 }
 
 fn dispatched(run: &Run) -> bool {
@@ -50,6 +51,18 @@ fn unknown_effect(run: &Run) -> bool {
         && run.evidence[INTENT] == true
         && run.started_at.is_none()
         && run.handle.is_none()
+}
+
+fn lost() -> Value {
+    json!({
+        "status": "needs_decision", "started": false,
+        "question": "외부 도구에 실행을 요청한 뒤 결과를 받지 못했습니다. \
+            실제로 실행됐는지 확인한 뒤 고르세요.",
+        "options": [
+            {"key": "retry", "label": "다시 실행", "detail": "외부에 남은 효과가 없음을 확인했습니다."},
+            {"key": "stop", "label": "중단", "detail": "이 일감을 여기서 멈춥니다."},
+        ],
+    })
 }
 
 fn run_tool(child: Child, stopped: impl Fn() -> bool) -> Answer {
@@ -206,105 +219,95 @@ impl Runner {
             .collect();
         let items: Vec<_> = opened.iter().map(|(_, run)| run.item_uid).collect();
         let ids: Vec<_> = opened.iter().map(|(_, run)| run.id).collect();
-        for prepared in [false, true] {
-            let mut tx = self.pool.begin().await?;
-            sqlx::query("LOCK TABLE global_stop IN SHARE MODE")
-                .execute(&mut *tx)
-                .await?;
-            let stopped: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM global_stop)")
-                .fetch_one(&mut *tx)
-                .await?;
-            if stopped {
-                return Ok(None);
-            }
-            sqlx::query("SELECT id FROM projects WHERE id = ANY($1) ORDER BY id FOR SHARE")
-                .bind(&projects)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query(
-                "SELECT uid FROM project_items WHERE uid = ANY($1) ORDER BY uid FOR UPDATE",
-            )
+        let turn = self.launching.lock().await;
+        let mut intent = self.pool.acquire().await?;
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("LOCK TABLE global_stop IN SHARE MODE")
+            .execute(&mut *tx)
+            .await?;
+        let stopped: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM global_stop)")
+            .fetch_one(&mut *tx)
+            .await?;
+        if stopped {
+            return Ok(None);
+        }
+        sqlx::query("SELECT id FROM projects WHERE id = ANY($1) ORDER BY id FOR SHARE")
+            .bind(&projects)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SELECT uid FROM project_items WHERE uid = ANY($1) ORDER BY uid FOR UPDATE")
             .bind(&items)
             .execute(&mut *tx)
             .await?;
-            let rows: Vec<(Uuid, String, bool, bool, Value)> = sqlx::query_as(
+        let rows: Vec<(Uuid, String, bool, bool, Value)> = sqlx::query_as(
             "SELECT r.id, p.id, p.control = 'running' AND p.control_epoch = r.control_epoch
                 AND i.status <> 'cancelled', COALESCE(p.stop_mode = 'immediate', false), r.evidence
-             FROM stage_runs r JOIN project_items i ON r.item_uid = i.uid JOIN projects p ON i.project_id = p.id
-             WHERE r.id = ANY($1) AND r.node_id = $2 AND r.state <> 'settled' AND r.check_after IS NULL
-             ORDER BY r.id",
-        ).bind(&ids).bind(&self.node).fetch_all(&mut *tx).await?;
-            if rows.len() != opened.len() {
+             FROM stage_runs r JOIN project_items i ON r.item_uid = i.uid
+             JOIN projects p ON i.project_id = p.id
+             WHERE r.id = ANY($1) AND r.node_id = $2 AND r.state <> 'settled'
+               AND r.check_after IS NULL ORDER BY r.id",
+        )
+        .bind(&ids)
+        .bind(&self.node)
+        .fetch_all(&mut *tx)
+        .await?;
+        if rows.len() != opened.len() {
+            return Ok(None);
+        }
+        let mut unstarted = Vec::new();
+        let mut uncertain = Vec::new();
+        let mut changed = false;
+        for ((open, run), (id, project, live, immediate, evidence)) in opened.iter().zip(rows) {
+            if run.id != id || open.project.id != project {
                 return Ok(None);
             }
-            let mut unstarted = Vec::new();
-            let mut uncertain = Vec::new();
-            let mut cancelling = false;
-            for ((open, run), (id, project, live, immediate, evidence)) in opened.iter().zip(rows) {
-                let mut expected = run.evidence.clone();
-                if prepared {
-                    expected[INTENT] = json!(true);
-                }
-                if run.id != id || open.project.id != project || expected != evidence {
-                    return Ok(None);
-                }
-                if !live && !dispatched(run) {
-                    unstarted.push(run);
-                } else if !live && unknown_effect(run) {
-                    uncertain.push(run);
-                } else if immediate && evidence["cancel"] != true {
-                    cancelling = true;
+            if !live && !dispatched(run) {
+                unstarted.push(run);
+            } else if !live && unknown_effect(run) {
+                uncertain.push(run);
+            } else {
+                changed |= run.evidence != evidence
+                    || live != open.admits(run)
+                    || immediate && evidence["cancel"] != true;
+            }
+        }
+        if !unstarted.is_empty() || !uncertain.is_empty() {
+            tx.rollback().await?;
+            drop(intent);
+            for run in unstarted {
+                let why = "도구 시작 전에 중단했습니다.";
+                end(&self.pool, config, run, Outcome::Cancelled, why).await?;
+            }
+            for run in uncertain {
+                if let Some(refused) = submit(&self.pool, config, run, &lost()).await? {
+                    bail!("{refused}");
                 }
             }
-            if !unstarted.is_empty() || !uncertain.is_empty() {
-                tx.rollback().await?;
-                for run in unstarted {
-                    end(
-                        &self.pool,
-                        config,
-                        run,
-                        Outcome::Cancelled,
-                        "도구 시작 전에 중단했습니다.",
-                    )
-                    .await?;
-                }
-                for run in uncertain {
-                    let report = json!({"status":"exception","started":false,"reason":"외부 도구의 실행 요청은 남았지만 결과를 확인할 식별자가 없습니다. 다시 시작하지 않고 확인을 기다립니다."});
-                    if let Some(refused) = submit(&self.pool, config, run, &report).await? {
-                        bail!("{refused}");
-                    }
-                }
-                self.called.notify_one();
-                return Ok(None);
-            }
-            if cancelling {
-                return Ok(None);
-            }
-            if !prepared {
-                sqlx::query(
+            self.called.notify_one();
+            return Ok(None);
+        }
+        if changed {
+            return Ok(None);
+        }
+        sqlx::query(
             "UPDATE stage_runs SET evidence = evidence || jsonb_build_object($2::text, true)
-                     WHERE id = ANY($1) AND NOT evidence ? $2",
+             WHERE id = ANY($1) AND NOT evidence ? $2",
         )
         .bind(&ids)
         .bind(INTENT)
-        .execute(&mut *tx)
+        .execute(&mut *intent)
         .await?;
-                tx.commit().await?;
-                continue;
-            }
-            let child = match command.spawn() {
-                Ok(child) => child,
-                Err(error) => return Ok(Some(Err((Outcome::Errored, error.to_string())))),
-            };
-            let cancelled = self.cancelled.subscribe();
-            let task = tokio::task::spawn_blocking(move || {
-                let stopped = || !whole && ids.iter().all(|id| cancelled.borrow().contains(id));
-                run_tool(child, stopped)
-            });
-            drop(tx);
-            return Ok(Some(task.await?));
-        }
-        Ok(None)
+        let child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => return Ok(Some(Err((Outcome::Errored, error.to_string())))),
+        };
+        drop((tx, intent, turn));
+        let cancelled = self.cancelled.subscribe();
+        let task = tokio::task::spawn_blocking(move || {
+            let stopped = || !whole && ids.iter().all(|id| cancelled.borrow().contains(id));
+            run_tool(child, stopped)
+        });
+        Ok(Some(task.await?))
     }
 
     async fn input(&self, opened: &[(Open, Run)]) -> Result<Value> {

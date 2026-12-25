@@ -203,6 +203,12 @@ impl Open {
         }
     }
 
+    pub fn admits(&self, run: &Run) -> bool {
+        self.project.control == Control::Running
+            && self.project.control_epoch == run.control_epoch
+            && self.item.status != ItemStatus::Cancelled
+    }
+
     fn startable(&self) -> bool {
         use ItemStatus::{Cancelled, Draft, Waiting};
         self.project.live() && !matches!(self.item.status, Cancelled | Draft | Waiting)
@@ -734,6 +740,7 @@ async fn mates(conn: &mut PgConnection, lead: Uuid, most: u32) -> Result<Vec<Mat
          JOIN projects lw ON lw.id = lv.project_id
          WHERE r.id = $1 OR (CASE WHEN l.resource_held THEN r.batch_id = l.batch_id
              ELSE NOT r.resource_held AND r.owner = l.owner AND r.kind = l.kind
+                  AND l.started_at IS NULL AND r.started_at IS NULL
                   AND r.executor = l.executor
                   AND r.evidence->'tool_hash' = l.evidence->'tool_hash'
                   AND w.workspace_id = lw.workspace_id AND i.repo IS NOT DISTINCT FROM li.repo END
@@ -830,7 +837,8 @@ pub async fn consume(
     if !lead.resource_held && !cancelling_lane {
         let wait = tool.map_or(0, |tool| tool.batch_wait_s);
         let first = runs.iter().map(|run| run.reserved_at).min();
-        let early = first.is_some_and(|first| now < first + Duration::seconds(wait.into()));
+        let early = lead.started_at.is_none()
+            && first.is_some_and(|first| now < first + Duration::seconds(wait.into()));
         if early && runs.len() < most as usize {
             return Ok(Vec::new());
         }
