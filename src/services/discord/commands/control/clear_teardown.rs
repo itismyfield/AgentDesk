@@ -405,8 +405,8 @@ pub(super) async fn end_herdr(
             }
             let channel = exclusion.channel().get();
             let end = record_herdr_end(channel, record);
-            let cleared = clear_retired_selector_pg(&selector_pool, session_id, record).await;
             let delivery = close_agy_journal(&clear_shared, &clear_provider, channel, Some(&record.execution_nonce)).await;
+            let cleared = clear_retired_selector_pg(&selector_pool, session_id, record).await;
             let _ = answer.send((cleared, end, delivery));
         }
         drop(exclusion);

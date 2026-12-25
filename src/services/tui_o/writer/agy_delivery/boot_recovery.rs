@@ -504,7 +504,10 @@ where
             tx.rollback().await.map_err(|error| error.to_string())?;
             match closed? {
                 Some(Err(error)) => {
-                    if !retry.wait(&error).await {
+                    if !retry
+                        .wait(&error, explicit_clear.then_some((scope.root, turn)))
+                        .await
+                    {
                         return Err(format!("{error:?}"));
                     }
                 }

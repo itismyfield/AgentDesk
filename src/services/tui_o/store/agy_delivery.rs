@@ -421,27 +421,40 @@ enum Backing<'a> {
 }
 
 #[cfg(unix)]
-static JOURNAL_RELEASE: std::sync::OnceLock<tokio::sync::watch::Sender<()>> =
-    std::sync::OnceLock::new();
+pub(crate) type SettlingTurn = (PathBuf, TurnLease, Uuid);
 
 #[cfg(unix)]
-pub(crate) fn journal_release() -> tokio::sync::watch::Receiver<()> {
-    JOURNAL_RELEASE
-        .get_or_init(|| tokio::sync::watch::channel(()).0)
-        .subscribe()
+fn journal_owners() -> &'static tokio::sync::watch::Sender<Vec<SettlingTurn>> {
+    static OWNERS: std::sync::OnceLock<tokio::sync::watch::Sender<Vec<SettlingTurn>>> =
+        std::sync::OnceLock::new();
+    OWNERS.get_or_init(|| tokio::sync::watch::channel(Vec::new()).0)
 }
 
-struct JournalLock(Option<durable::LockedFile>);
+#[cfg(unix)]
+pub(crate) fn journal_release() -> tokio::sync::watch::Receiver<Vec<SettlingTurn>> {
+    journal_owners().subscribe()
+}
+
+struct JournalLock {
+    file: Option<durable::LockedFile>,
+    #[cfg(unix)]
+    settling: Option<SettlingTurn>,
+}
 
 impl Drop for JournalLock {
     fn drop(&mut self) {
-        drop(self.0.take());
         #[cfg(unix)]
-        if let Some(release) = JOURNAL_RELEASE
-            .get()
-            .filter(|release| release.receiver_count() > 0)
-        {
-            release.send_modify(|_| {});
+        if let Some(owner) = self.settling.take() {
+            journal_owners().send_modify(|active| {
+                drop(self.file.take());
+                active.retain(|turn| *turn != owner);
+            });
+            return;
+        }
+        drop(self.file.take());
+        #[cfg(unix)]
+        if journal_owners().receiver_count() > 0 {
+            journal_owners().send_modify(|_| {});
         }
     }
 }
@@ -709,9 +722,26 @@ impl<'a> Journal<'a> {
         std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
         let lock =
             durable::LockedFile::try_lock(options.open(dir.join(format!("{}.lock", key.id)))?)?;
-        let lock = JournalLock(Some(lock));
+        let lock = JournalLock {
+            file: Some(lock),
+            #[cfg(unix)]
+            settling: None,
+        };
         let state = read_state(&path)?;
         Ok((path, lock, state))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn note_finishing(&mut self, root: &Path) {
+        if self._lock.settling.is_none()
+            && let Some(Stage::Footer | Stage::Settle | Stage::Release | Stage::Queue) =
+                self.state.ended
+            && let Some(live) = &self.state.live
+        {
+            let owner = (root.to_owned(), self.lease(), live.execution_nonce);
+            journal_owners().send_modify(|active| active.push(owner.clone()));
+            self._lock.settling = Some(owner);
+        }
     }
 
     pub(crate) fn state(&self) -> &State {
