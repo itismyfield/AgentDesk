@@ -156,11 +156,25 @@ fn code_sends_conflicts_and_new_failures_back_to_the_implementer() {
     }
 }
 
+fn common_ci_report(flow: &mut Flow, id: Uuid) -> Value {
+    let mut report = flow.good(id);
+    report["measures"]["required_failed"] = json!(1);
+    report["failures"] = json!([{"class": "common", "reasons": ["known failure"], "tests": ["suite::one", "suite::two"]}]);
+    report["measures"]["ci_failure_evidence"] = json!({
+        "complete": true, "repo": "lab/repo",
+        "observations": [
+            {"test": "suite::one", "repo": "lab/repo", "source": "main", "run_id": "main-ci", "failed_at": flow.case.now - Duration::hours(24)},
+            {"test": "suite::two", "repo": "lab/repo", "source": "item", "item_uid": Uuid::from_u128(42), "run_id": "other-ci", "failed_at": flow.case.now - Duration::minutes(1)}
+        ]
+    });
+    report
+}
+
 #[test]
 fn code_reruns_only_ci_for_known_causes_then_blames_the_change() {
     every_order(
         "code",
-        |flow, id| nth(flow, id, "ci", 1).then(|| flow.bad(id, "common", &[])),
+        |flow, id| nth(flow, id, "ci", 1).then(|| common_ci_report(flow, id)),
         "ci 2, implement 1, land 1, devverify 1",
     );
     every_order(
@@ -171,8 +185,8 @@ fn code_reruns_only_ci_for_known_causes_then_blames_the_change() {
     every_order(
         "code",
         |flow, id| match flow.case.round(flow.run(id)) {
-            1 if nth(flow, id, "ci", 1) => Some(flow.bad(id, "common", &[])),
-            2 if nth(flow, id, "ci", 2) => Some(flow.bad(id, "default", &[])),
+            1 if nth(flow, id, "ci", 1) => Some(common_ci_report(flow, id)),
+            2 if nth(flow, id, "ci", 2) => Some(common_ci_report(flow, id)),
             _ => None,
         },
         "ci 3, implement 2, review 1",
@@ -182,6 +196,101 @@ fn code_reruns_only_ci_for_known_causes_then_blames_the_change() {
         |flow, id| nth(flow, id, "ci", 1).then(|| flow.bad(id, "rebuild", &[])),
         "ci 2, land 2, devverify 1-2, implement 1, review 1",
     );
+}
+
+#[test]
+fn a_ci_retry_requires_complete_recent_evidence_for_every_test() {
+    for fault in [
+        "missing",
+        "incomplete",
+        "mixed",
+        "old",
+        "future",
+        "same_item",
+        "other_repo",
+        "missing_checks",
+    ] {
+        let mut flow = Flow::new("code", 0);
+        let status = flow.drive(|flow, id| {
+            if !nth(flow, id, "ci", 1) {
+                return None;
+            }
+            let mut report = common_ci_report(flow, id);
+            let evidence = &mut report["measures"]["ci_failure_evidence"];
+            match fault {
+                "missing" => *evidence = Value::Null,
+                "incomplete" => evidence["complete"] = json!(false),
+                "mixed" => evidence["observations"][1]["test"] = json!("suite::other"),
+                "old" => {
+                    evidence["observations"][1]["failed_at"] =
+                        json!(flow.case.now - Duration::hours(24) - Duration::seconds(1))
+                }
+                "future" => {
+                    evidence["observations"][1]["failed_at"] =
+                        json!(flow.case.now + Duration::seconds(1))
+                }
+                "same_item" => evidence["observations"][1]["item_uid"] = json!(flow.case.item_uid),
+                "other_repo" => evidence["observations"][1]["repo"] = json!("different/repo"),
+                "missing_checks" => report["measures"]["required_missing"] = json!(1),
+                _ => unreachable!(),
+            }
+            Some(report)
+        });
+        assert_eq!(status, ItemStatus::Done, "{fault} {:?}", flow.trace());
+        assert_eq!(
+            (flow.works("ci"), flow.works("implement")),
+            (2, 2),
+            "{fault}"
+        );
+    }
+}
+
+fn verified_by(provider: &str, stage: &Stage, by: &Candidate) -> Result<usize, &'static str> {
+    let free = match &*stage.id {
+        "implement" => by.provider != provider,
+        "verify" => by.provider == provider,
+        _ => true,
+    };
+    free.then_some(0).ok_or("lane_full")
+}
+
+#[test]
+fn deploy_verification_is_reserved_as_a_lane_with_the_merge_and_rollout_receipts() {
+    let desks: [(&str, Load); 3] = [
+        ("claude", |stage, _, by| verified_by("claude", stage, by)),
+        ("codex", |stage, _, by| verified_by("codex", stage, by)),
+        ("antigravity", |stage, _, by| {
+            verified_by("antigravity", stage, by)
+        }),
+    ];
+    for (provider, load) in desks {
+        let mut flow = Flow::new("code", 0);
+        flow.load = load;
+        let status = flow.drive(|flow, id| {
+            if flow.run(id).stage_id == "verify" {
+                let run = flow.run(id);
+                let candidate = run.agent().unwrap();
+                assert_eq!(candidate.provider, provider);
+                assert!(candidate.agent.is_none() && candidate.lane.is_some());
+                let refs = &run.input.refs;
+                assert!(
+                    refs.iter()
+                        .any(|by| by.stage == "merge" && by.output == "main_commit")
+                );
+                assert!(
+                    refs.iter()
+                        .any(|by| by.stage == "deploy" && by.output == "rollout")
+                );
+                assert!(
+                    refs.iter()
+                        .all(|by| flow.run(by.run_id).ended(Outcome::Passed))
+                );
+            }
+            None
+        });
+        assert_eq!(status, ItemStatus::Done);
+        assert_eq!(flow.works("verify"), 1);
+    }
 }
 
 #[test]
@@ -320,6 +429,31 @@ fn video_redoes_only_the_failed_scene() {
         |flow, id| nth(flow, id, "clip_review[s02]", 1).then(|| flow.bad(id, "frame", &[])),
         "frame[s02] 2, clip[s02] 2, clip[s01] 1, compose 1",
     );
+}
+
+#[test]
+fn a_failed_frame_cannot_authorize_paid_video_even_at_its_retry_limit() {
+    let mut source = yaml(FLOWS[2].2);
+    let mut stages = source["stages"].as_array_mut().unwrap().iter_mut();
+    stages.find(|by| by["id"] == "frame").unwrap()["on_limit"] = json!(["retry", "stop"]);
+    let mut flow = Flow::of(source, FLOWS[2].1, 0);
+    let mut stopped = false;
+    let status = flow.drive(|flow, id| {
+        let run = flow.run(id);
+        if run.at("frame", "s02") && run.kind == Kind::Limit {
+            let choices = &run.input.ask.as_ref().unwrap().options;
+            assert!(choices.iter().all(|by| by.key.as_deref() != Some("accept")));
+            assert_eq!(flow.works("clip[s02]"), 0);
+            flow.case.choose(id, "stop", None).unwrap();
+            stopped = true;
+        } else if run.at("frame_check", "s02") {
+            return Some(flow.bad(id, "default", &[]));
+        }
+        None
+    });
+    assert!(stopped);
+    assert_eq!(status, ItemStatus::Failed);
+    assert_eq!((flow.works("frame[s02]"), flow.works("clip[s02]")), (3, 0));
 }
 
 #[test]
