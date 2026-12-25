@@ -36,18 +36,6 @@ pub(super) async fn upsert_rate_limit_cache_entry(
     }
 }
 
-pub(super) async fn publish_shared_codex_quotas(pg_pool: &PgPool) -> Result<(), sqlx::Error> {
-    let rows: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT profile_id, data, fetched_at FROM rate_limit_cache WHERE provider = 'codex'",
-    )
-    .fetch_all(pg_pool)
-    .await?;
-    for (profile_id, data, fetched_at) in rows {
-        crate::services::turn_summary_line::quota::publish("codex", &profile_id, &data, fetched_at);
-    }
-    Ok(())
-}
-
 pub(super) async fn sync_named_profile_rate_limits(pg_pool: &PgPool) {
     let catalog = crate::services::provider_auth_profile::queries::provider_auth_catalog();
     let now = chrono::Utc::now().timestamp();
@@ -97,18 +85,26 @@ pub(super) async fn sync_named_profile_rate_limits(pg_pool: &PgPool) {
             }
             _ => continue,
         };
-        match buckets {
-            Ok(buckets) => {
-                let data = serde_json::json!({ "buckets": buckets }).to_string();
-                upsert_rate_limit_cache_entry(pg_pool, provider.as_str(), &profile_id, &data, now)
-                    .await;
-            }
-            Err(error) => {
-                tracing::warn!(
-                    "[rate-limit-sync] {provider} profile {profile_id} fetch failed: {error}",
-                    provider = provider.as_str()
-                );
-            }
+        cache_named_profile_result(pg_pool, provider.as_str(), &profile_id, buckets, now).await;
+    }
+}
+
+pub(super) async fn cache_named_profile_result(
+    pg_pool: &PgPool,
+    provider: &str,
+    profile_id: &str,
+    buckets: anyhow::Result<Vec<serde_json::Value>>,
+    now: i64,
+) {
+    match buckets {
+        Ok(buckets) => {
+            let data = serde_json::json!({ "buckets": buckets }).to_string();
+            upsert_rate_limit_cache_entry(pg_pool, provider, profile_id, &data, now).await;
+        }
+        Err(error) => {
+            tracing::warn!(
+                "[rate-limit-sync] {provider} profile {profile_id} fetch failed: {error}"
+            );
         }
     }
 }
