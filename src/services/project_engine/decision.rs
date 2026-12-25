@@ -88,19 +88,14 @@ impl Engine {
         let agent_id = asker(config, &open.project).to_owned();
         let (_, channel_id) = agent::parent_of(&self.pool, &agent_id, None).await?;
         let title = work::title(open, run);
-        let mut reasons = work::reasons(&open.case, run);
-        let mut question = ask.question;
-        let context = loop {
-            let listed: String = reasons.iter().map(|by| format!("- {by}\n")).collect();
-            let context = format!("{question}\n\n{listed}{}", work::link(open));
-            let reference = run.id.to_string();
-            if decision_options::fits([&title, &context, &agent_id, &reference], &ask.options) {
-                break context;
-            }
-            if reasons.pop().is_none() && question.pop().is_none() {
-                let long = "선택지가 길어 결정 글에 들어가지 않습니다.";
-                return end(&self.pool, config, run, Outcome::Errored, long).await;
-            }
+        let (reasons, reference) = (work::reasons(&open.case, run), run.id.to_string());
+        let fits = |context: &str| {
+            decision_options::fits([&title, context, &agent_id, &reference], &ask.options)
+        };
+        let posted = open.case.posted(run, reasons, &work::link(open), fits);
+        let Some(context) = posted else {
+            let long = "선택지가 길어 결정 글에 들어가지 않습니다.";
+            return end(&self.pool, config, run, Outcome::Errored, long).await;
         };
         let mut images = Vec::new();
         for key in ask.options.iter().filter_map(|option| option.key.as_ref()) {

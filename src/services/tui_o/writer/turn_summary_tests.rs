@@ -159,6 +159,40 @@ fn settled_replay_preserves_codex_context_and_bodyless_turn_until_terminal_error
 }
 
 #[test]
+fn codex_model_and_login_terminal_errors_name_the_cause_and_action() {
+    let model = "⚠️ 잠시 모델을 부르지 못했어요. 같은 글을 다시 보내 주세요. 계속되면 `/model`에서 모델을 확인해 주세요.";
+    let login = "⚠️ 계정 인증에 실패했어요. 계정에 다시 로그인한 뒤 같은 요청을 보내 주세요.";
+    let other = "⚠️ provider가 응답을 완료하지 못했어요.";
+    let source = crate::services::tui_o::shadow::SourceId {
+        session_id: "codex-cause-test".into(),
+        path: "/fixture/rollout.jsonl".into(),
+        dev: 1,
+        ino: 2,
+    };
+    for (info, expected) in [
+        (json!("model_not_found"), model),
+        (json!("unauthorized"), login),
+        (
+            json!({"http_connection_failed":{"http_status_code":401}}),
+            login,
+        ),
+        (
+            json!({"http_connection_failed":{"http_status_code":503}}),
+            other,
+        ),
+    ] {
+        let mut derive = enabled(ShadowProvider::Codex, inputs(None));
+        derive.enter_source(&source);
+        derive.derive(&event("task_started", Some("ours"), None));
+        let work = derive.derive(&record(json!({"type":"event_msg","payload":{
+            "type":"task_complete","turn_id":"ours",
+            "error":{"message":"request failed"},"codex_error_info":info
+        }})));
+        assert_eq!(pieces(&work)[0].payload, expected, "{info}");
+    }
+}
+
+#[test]
 fn bodyless_codex_quota_terminal_yields_only_its_own_guidance() {
     let fixture =
         include_str!("../../../../tests/fixtures/tui_input/codex-task-complete-error.jsonl");
@@ -302,7 +336,6 @@ mod public_translations {
                     "content":[{"type":"output_text","text":body}]
                 }})
             }
-            ShadowProvider::Antigravity => unreachable!(),
         })
     }
 

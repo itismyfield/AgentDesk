@@ -131,7 +131,6 @@ pub trait HostIo: Send + Sync + 'static {
         let pane = match provider {
             ShadowProvider::Claude => PaneAdoptionProvider::Claude,
             ShadowProvider::Codex => PaneAdoptionProvider::Codex,
-            ShadowProvider::Antigravity => return,
         };
         self.pane_adopted(channel, pane);
     }
