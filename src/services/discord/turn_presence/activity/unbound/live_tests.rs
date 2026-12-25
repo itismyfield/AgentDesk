@@ -472,12 +472,8 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
     ] {
         std::fs::write(&ledger, &dirty).unwrap();
         let (answer, stamp) = read(&rig.shared, &provider, channel, rig.watch()).await;
-        assert_eq!(
-            answer,
-            observed(Activity::Unknown, "session_identity_unresolved"),
-            "{case}"
-        );
-        assert_eq!(stamp.notice.hold_leaf, Some("current_unresolved"), "{case}");
+        assert_eq!(answer, observed(Activity::Idle, "no_session"), "{case}");
+        assert_eq!(stamp.notice.hold_leaf, None, "{case}");
         assert_eq!(std::fs::read(&ledger).unwrap(), dirty.as_bytes(), "{case}");
     }
     assert_eq!(std::fs::read(dir.join("init")).unwrap(), original);
