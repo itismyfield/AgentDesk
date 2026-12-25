@@ -536,6 +536,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 self.owed.rotate_left(1);
             }
             progress.publish(self.progress());
+            self.exclude_released_backlog();
             if self.writer.has_local_retry() {
                 return;
             }

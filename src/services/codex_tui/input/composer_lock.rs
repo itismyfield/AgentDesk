@@ -7,7 +7,6 @@ pub(crate) fn with_composer_mutation_lock<R>(
 ) -> R {
     CODEX_COMPOSER_MUTATION_LOCKS.with_lock(session_name, operation)
 }
-/// Try the existing composer fence; contention or poison leaves the callback unrun.
 pub fn try_with_composer_mutation_lock<R>(
     session_name: &str,
     operation: impl FnOnce() -> R,

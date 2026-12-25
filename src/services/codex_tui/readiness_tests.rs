@@ -1,6 +1,3 @@
-//! The Codex readiness judgment against the captured 0.169.0 timeline, and the signals that must
-//! never read as ready.
-
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -11,7 +8,6 @@ use serde_json::{Value, json};
 use super::*;
 use crate::services::tui_prompt_dedupe::binding_context::{PreparedIncarnation, tests as support};
 
-/// One Codex execution: its canonical launch context and a folder for its rollouts.
 struct World {
     ctx: BindingContext,
     dir: tempfile::TempDir,
@@ -21,7 +17,6 @@ struct World {
 }
 
 impl World {
-    /// An execution whose launch context was created at `floor`.
     fn launched(floor: DateTime<Utc>) -> Self {
         let (root, env) = support::fixture();
         let tmux = support::fake_tmux(root.path());
@@ -35,7 +30,6 @@ impl World {
         }
     }
 
-    /// Another execution's canonical context under the same runtime root.
     fn context(floor: DateTime<Utc>) -> BindingContext {
         let mut ctx = support::prepared().context;
         ctx.provider = "codex".into();
@@ -84,13 +78,11 @@ fn event(at: DateTime<Utc>, kind: &str, turn: Option<&str>) -> Value {
         "payload": {"type": kind, "turn_id": turn, "root_turn_id": turn}})
 }
 
-/// A record a running turn writes.
 fn item(at: DateTime<Utc>) -> Value {
     json!({"timestamp": stamp(at), "type": "response_item", "payload": {"type": "message",
         "role": "assistant", "content": [{"type": "output_text", "text": "x"}]}})
 }
 
-/// A launch an hour ago, and the seconds after it.
 fn clock() -> (DateTime<Utc>, impl Fn(i64) -> DateTime<Utc>) {
     let floor = Utc::now() - Duration::hours(1);
     (floor, move |seconds| floor + Duration::seconds(seconds))
@@ -100,7 +92,6 @@ fn time(value: &Value) -> DateTime<Utc> {
     value.as_str().unwrap().parse().unwrap()
 }
 
-/// Replays each captured run in the order its records and hooks arrived, judging after each.
 #[test]
 fn the_captured_0_169_timeline_is_judged_step_by_step() {
     let fixture: Value = serde_json::from_str(include_str!(
@@ -111,20 +102,16 @@ fn the_captured_0_169_timeline_is_judged_step_by_step() {
     let expected = [
         (
             "tui_bypass_startup_clear_abort",
-            // Turn 1: start record, SessionStart, UserPromptSubmit, Stop, end record.
-            // After /clear, turn 2 the same; turn 3 is interrupted and fires no Stop.
             vec![
                 open, open, open, "idle", "idle", open, open, open, "idle", "idle", open, open,
                 "idle",
             ],
         ),
-        // A turn the model failed: its end record alone, no Stop.
         ("tui_bypass_model_error", vec![open, open, open, "idle"]),
     ];
     for (name, labels) in expected {
         let runs = fixture["runs"].as_array().unwrap();
         let run = runs.iter().find(|run| run["name"] == name).unwrap();
-        // The capture is moved to an hour ago so its hooks lie inside a live execution.
         let shift = Utc::now() - Duration::hours(1) - time(&run["launched_at"]);
         let world = World::launched(time(&run["launched_at"]) + shift);
         let events = run["events"].as_array().unwrap();
@@ -205,11 +192,9 @@ fn what_proves_no_end_is_never_ready() {
 
     let unstarted = write("unstarted.jsonl", &[item(at(1))]);
     assert_eq!(live(&unstarted), Verdict::Unknown(Why::NoTurn));
-    // The turn's own end, then an end that names no turn.
     let unnamed = write("unnamed.jsonl", &ended);
     append(&unnamed, &event(at(3), "task_complete", None));
     assert_eq!(live(&unnamed), Verdict::Unknown(Why::Unreadable));
-    // A start line Codex has not finished writing.
     let torn = write("torn.jsonl", &ended);
     let mut file = fs::OpenOptions::new().append(true).open(&torn).unwrap();
     file.write_all(b"{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_sta")

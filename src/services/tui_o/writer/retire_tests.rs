@@ -1348,7 +1348,9 @@ fn recorded(source: &SourceId, id: &str, text: &str, unit_key: Option<UnitKey>) 
 
 fn answers(harness: &Harness) -> Vec<String> {
     let mut posts = harness.port.posts();
-    posts.retain(|post| !post.starts_with("응답 복구 중 이미 끝난 턴의 진행 표시"));
+    posts.retain(|post| {
+        !post.starts_with("-# ") && !post.starts_with("응답 복구 중 이미 끝난 턴의 진행 표시")
+    });
     posts
 }
 
@@ -1454,18 +1456,20 @@ async fn an_answer_an_ended_session_left_unposted_is_not_posted_after_seven_days
         let [retained, _] =
             reopened_with(&harness, ShadowProvider::Claude, &bindings, sources).await;
         let mut posts = harness.port.posts();
-        posts.retain(|post| post != "tail answer");
+        let footers = posts.iter().filter(|post| post.starts_with("-# ")).count();
+        assert_eq!(footers, 1, "{case}: {posts:?}");
+        posts.retain(|post| post != "tail answer" && !post.starts_with("-# "));
         let omitted = |n| format!("응답 복구 중 이미 끝난 턴의 진행 표시 {n}건을 생략했습니다.");
         let closed = closed_as(&harness, &unit("old:0"));
         if days == 6 {
             assert_eq!(
                 posts,
-                ["old answer", "latest answer", &omitted(2)],
+                ["old answer", "latest answer", &omitted(1)],
                 "{case}"
             );
             assert_eq!(closed, None, "{case}");
         } else {
-            assert_eq!(posts, ["latest answer", &omitted(1)], "{case}");
+            assert_eq!(posts, ["latest answer"], "{case}");
             assert_eq!(closed.as_deref(), Some(EXPIRED), "{case}");
         }
         if days == 8 && !grown {
