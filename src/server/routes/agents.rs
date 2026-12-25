@@ -670,6 +670,10 @@ pub async fn agent_message(
         Err(error) => return bad_request(error),
     };
 
+    let (strength, claimed) = principal.map_or((AuthStrength::None, None), |p| {
+        (p.0.auth_strength, p.0.claimed_caller())
+    });
+    let claimed = claimed.or_else(|| Some(body.from_agent_id.trim().to_owned()));
     match send_agent_handoff(
         registry,
         pool,
@@ -682,7 +686,7 @@ pub async fn agent_message(
             expect_reply: body.expect_reply,
             delivery_id,
         },
-        CommandActor::from(principal.map_or(AuthStrength::None, |p| p.0.auth_strength)),
+        CommandActor::new(strength, claimed),
     )
     .await
     {

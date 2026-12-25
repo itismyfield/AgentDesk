@@ -20,6 +20,7 @@ use crate::services::discord::health::{
     preflight_human_input,
 };
 use crate::services::imsg_reply;
+use crate::services::session_forwarding::AuditCaller;
 
 pub(super) mod agy_input;
 mod audit;
@@ -281,7 +282,8 @@ pub async fn deliver_turn_input(
         channel_name_hint,
     };
     imsg_reply::audit_receipts::flush_originless(pool).await;
-    let audit = audit::DeliveryAudit::new(pool, registry, &target, caller.auth_strength());
+    let caller = AuditCaller::direct(caller == HumanInputCaller::ServerToken, &headers);
+    let audit = audit::DeliveryAudit::new(pool, registry, &target, caller);
     if let Some((gate, origin)) = agy {
         return agy_input::deliver(
             &audit,

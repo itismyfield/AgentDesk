@@ -31,6 +31,10 @@ impl RequestPrincipal {
         )
     }
 
+    pub fn claimed_caller(self) -> Option<String> {
+        self.claimed_agent_id.or(self.claimed_channel_id)
+    }
+
     pub fn from_headers(headers: &HeaderMap, auth_strength: AuthStrength) -> Self {
         Self {
             auth_strength,
@@ -38,6 +42,13 @@ impl RequestPrincipal {
             claimed_channel_id: trimmed_header_value(headers, "x-channel-id"),
         }
     }
+}
+
+pub fn unverified_actor(claimed: Option<&str>) -> String {
+    claimed.map_or_else(
+        || "api:unauthenticated".into(),
+        |name| format!("api:unverified:{}", name.escape_debug()),
+    )
 }
 
 fn trimmed_header_value(headers: &HeaderMap, name: &str) -> Option<String> {
