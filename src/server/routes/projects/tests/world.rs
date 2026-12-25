@@ -397,14 +397,18 @@ pub(super) async fn registered_lanes(edit: impl FnOnce(&mut Value)) -> World {
         ("account-contract", "12\n"),
         ("quota-contract", "15\n"),
     ] {
-        let contract = std::process::Command::new(world.tools.path().join("worker.py"))
-            .arg(mode)
-            .output()
-            .unwrap();
-        assert!(contract.status.success(), "{contract:?}");
-        assert_eq!(contract.stdout, expected.as_bytes());
+        lane_contract(&world, mode, expected);
     }
     world
+}
+
+pub(super) fn lane_contract(world: &World, mode: &str, expected: &str) {
+    let contract = std::process::Command::new(world.tools.path().join("worker.py"))
+        .arg(mode)
+        .output()
+        .unwrap();
+    assert!(contract.status.success(), "{contract:?}");
+    assert_eq!(contract.stdout, expected.as_bytes());
 }
 
 pub(super) fn headless() -> Value {

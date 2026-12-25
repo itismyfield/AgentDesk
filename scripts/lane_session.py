@@ -21,6 +21,7 @@ LIMIT = 4 * 1024 * 1024
 WAIT_S = 600
 GRACE_S = 2
 ADOPT_ORPHANS = 36
+TARGET_CHANGED = 73
 REASON = "lane adapter: "
 
 
@@ -385,7 +386,7 @@ class Lane:
             active = self.folder / f"turn-{self.state['turn']}"
             env = {**os.environ, "ADK_LANE_SESSION_DIR": str(self.root / ".sessions" / sid)}
             observed = observation(args, {}, cwd=active, env=env).get("code")
-            if type(observed) is not int or observed not in (0, 1, 65, 75):
+            if type(observed) is not int or observed not in (0, 1, 65, TARGET_CHANGED, 75):
                 raise Unobserved()
             code = observed
             save(self.folder / "exit.json", {**end, "code": code})
@@ -461,6 +462,8 @@ class Lane:
                         blocked = {**self.state["blocked"], self.state["account"]: timestamp(until)}
                         self.save(quota_turn=turn, blocked=blocked)
                     return self.launch("ask" if self.ask and self.ask not in self.state["asks"] else "resume", fd)
+                if code == TARGET_CHANGED:
+                    return self.report("errored", reason="심사하는 동안 대상 파일이 바뀌어 결과를 받지 않았습니다. 새로 심사합니다.")
                 if code not in (0, 65):
                     return self.report("errored", reason=f"레인 실행이 종료 코드 {code}로 끝났습니다.")
                 if self.ask and self.ask not in self.state["asks"]:

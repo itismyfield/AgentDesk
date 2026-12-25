@@ -18,6 +18,8 @@ const actions = {
   NoAccount: "no eligible account",
   NoSeat: "no host space",
   Launch: "launch or resume on same session",
+  ChangeTarget: "a file of the target changes",
+  RefuseChanged: "review target changed, no result",
   RepeatPoll: "poll existing lock",
   LostContact: "host stops answering",
   RecoverContact: "observe owner again",

@@ -6,10 +6,21 @@ vars == <<lane>>
 Accounts == {1, 2}
 Terminal == {"Fallback", "Passed", "Failed", "Errored", "Cancelled"}
 
-Init == lane = [phase |-> "Reserved", seat |-> FALSE, live |-> 0,
+Init == \E review \in BOOLEAN :
+        lane = [review |-> review, changed |-> FALSE, phase |-> "Reserved", seat |-> FALSE, live |-> 0,
                 session |-> 0, node |-> 0, account |-> 0, blocked |-> {},
                 turns |-> 0, asks |-> 0, quotaFailures |-> 0,
                 cancel |-> FALSE, cancelProof |-> FALSE]
+
+Refused == lane.review /\ lane.changed /\ Mutation # "accept-changed"
+
+ChangeTarget ==
+    /\ lane.phase = "Running" /\ ~lane.changed
+    /\ lane' = [lane EXCEPT !.changed = TRUE]
+
+RefuseChanged ==
+    /\ lane.phase \in {"Ready", "Review"} /\ Refused
+    /\ lane' = [lane EXCEPT !.phase = "Errored", !.seat = FALSE]
 
 Acquire ==
     /\ lane.phase \in {"Reserved", "Deferred"}
@@ -25,7 +36,7 @@ NoSeat ==
                  !.seat = FALSE]
 
 Launch(account) ==
-    /\ lane.phase = "Ready" /\ lane.live = 0 /\ lane.turns < 3
+    /\ lane.phase = "Ready" /\ lane.live = 0 /\ lane.turns < 3 /\ ~Refused
     /\ account \in Accounts \ lane.blocked
     /\ lane' = [lane EXCEPT !.phase = "Running", !.live = 1, !.session = 1,
                  !.account = account, !.turns = @ + 1]
@@ -67,11 +78,11 @@ Orphan ==
           /\ lane' = [lane EXCEPT !.phase = "Ready", !.live = 0, !.asks = 1]
 
 ValidReport ==
-    /\ lane.phase = "Review"
+    /\ lane.phase = "Review" /\ ~Refused
     /\ lane' = [lane EXCEPT !.phase = "Passed", !.seat = FALSE]
 
 InvalidReport ==
-    /\ lane.phase = "Review"
+    /\ lane.phase = "Review" /\ ~Refused
     /\ IF lane.asks = 0 THEN lane' = [lane EXCEPT !.phase = "Ready", !.asks = 1]
        ELSE lane' = [lane EXCEPT !.phase = "Errored", !.seat = FALSE]
 
@@ -96,7 +107,7 @@ Wait ==
 
 Done == lane.phase \in Terminal /\ UNCHANGED vars
 
-Next == Acquire \/ NoAccount \/ NoSeat \/ (\E account \in Accounts : Launch(account))
+Next == ChangeTarget \/ RefuseChanged \/ Acquire \/ NoAccount \/ NoSeat \/ (\E account \in Accounts : Launch(account))
     \/ RepeatPoll \/ LostContact \/ RecoverContact \/ QuotaExit \/ QuotaReset
     \/ ProcessExit \/ Orphan \/ ValidReport \/ InvalidReport \/ Cancel \/ StopExit \/ Wait \/ Done
 
@@ -105,6 +116,7 @@ LiveOwnerHasSeat == lane.live > 0 => lane.seat /\ lane.session = 1 /\ lane.node 
 UnknownKeepsOwner == lane.phase = "Unknown" => lane.live = 1 /\ lane.seat /\ lane.node = 1 /\ lane.session = 1
 FallbackNotLive == lane.phase = "Fallback" => ~lane.seat /\ lane.live = 0
 DeferredSameSession == lane.phase = "Deferred" => lane.session = 1 /\ lane.turns > 0 /\ ~lane.seat /\ lane.live = 0
+PassedReviewSawOneTarget == lane.phase = "Passed" /\ lane.review => ~lane.changed
 QuotaDoesNotCountFailure == lane.quotaFailures = 0
 AskAtMostOnce == lane.asks <= 1
 NoLaunchAfterCancel == lane.cancel => lane.phase \in {"Stopping", "Unknown", "Cancelled"}

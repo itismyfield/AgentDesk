@@ -27,6 +27,7 @@ FIELDS = (
 )
 SEAT_S = 8
 LINGER_S = 60
+TARGET_CHANGED = 73
 
 
 def absolute(value):
@@ -244,7 +245,7 @@ def resume_snapshot(args, call, view):
         raise ValueError("previous session registration mismatch")
     actual = identity(Path(prior["generation"]), call["provider"], args)
     native = prior.get("native") or actual
-    if native is None:
+    if native is None or prior.get("refused"):
         view["resumable"] = False
         return view
     if not native_uuid(native) or (actual and actual != native):
@@ -398,15 +399,11 @@ def verify_outputs(args, cwd, tree, call, required, made):
             outputs = cwd / "outputs"
             if outputs.resolve() != outputs or outputs not in physical.parents or not physical.is_file() or file.absolute() != physical:
                 raise ValueError("file artifact escaped this turn")
-            digest = hashlib.sha256()
-            with physical.open("rb") as source:
-                for chunk in iter(lambda: source.read(65536), b""):
-                    digest.update(chunk)
             put = subprocess.run([args.artifact_cli, "project", "artifact", "put",
                                   "--agent", args.artifact_agent, physical], capture_output=True,
                                  text=True, timeout=120, check=True)
             hash_value = json.loads(put.stdout)["artifact"]["hash"]
-            if hash_value != "sha256:" + digest.hexdigest():
+            if hash_value != "sha256:" + file_hash(physical):
                 raise ValueError("stored artifact did not match submitted file")
             made[name] = hash_value
 
@@ -445,11 +442,54 @@ def attend(child, cwd, call):
                 return 0
 
 
+def file_hash(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def tree_state(tree):
+    listed = subprocess.run(["git", "-C", tree, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                            check=True, capture_output=True, timeout=30).stdout
+    state = hashlib.sha256(git(tree, "rev-parse", "HEAD").encode())
+    for name in sorted(set(listed.split(b"\0")) - {b""}):
+        path = tree / os.fsdecode(name)
+        inside = path.rglob("*") if path.is_dir() and not path.is_symlink() else ()
+        for file in (path, *sorted(each for each in inside if ".git" not in each.relative_to(path).parts)):
+            try:
+                mode = file.lstat().st_mode
+                held = os.readlink(file) if stat.S_ISLNK(mode) else file_hash(file) if stat.S_ISREG(mode) else ""
+            except (FileNotFoundError, NotADirectoryError):
+                mode, held = 0, ""
+            state.update(ascii((str(file), mode, held)).encode())
+    return state.hexdigest()
+
+
+def target_changed(args, note):
+    if not note.exists():
+        return False
+    try:
+        return load(note)["state"] != tree_state(args.workspace_root / args.session)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return True
+
+
+def refuse(binding):
+    save(binding, {**load(binding), "refused": True})
+    return TARGET_CHANGED
+
+
 def inspect(args):
     cwd = Path.cwd()
     if args.host != args.machine or not native_uuid(args.session):
         return 71
-    prior = load(absolute(os.environ["ADK_LANE_SESSION_DIR"]) / "native.json")
+    binding = absolute(os.environ["ADK_LANE_SESSION_DIR"]) / "native.json"
+    if target_changed(args, cwd.parent / "reviewed.json"):
+        print(json.dumps({"code": refuse(binding)}))
+        return 0
+    prior = load(binding)
     receipt = load(cwd / "native-completion.json")
     if (prior["host"], prior["provider"], prior["generation"], prior["account"]) != (
             args.machine, args.provider, str(cwd), args.account):
@@ -526,7 +566,14 @@ def run(args):
     role = args.role or get_role(call)
     if role not in ("implementation", "design", "review"):
         raise ValueError("unregistered lane role")
+    reviewed = cwd.parent / "reviewed.json"
+    if target_changed(args, reviewed):
+        return refuse(binding)
+    if reviewed.exists():
+        call["assignment"]["base"] = load(reviewed)["head"]
     tree, lease = worktree(args, call, role)
+    if role == "review" and not reviewed.exists():
+        save(reviewed, {"head": git(tree, "rev-parse", "HEAD"), "state": tree_state(tree)})
     env = dict(os.environ)
     for key in ("LEG_RESUME", "LEG_RESUME_ACCT", "DRY", "LEG_DRY_RUN", "TMUX", "TMUX_PANE"):
         env.pop(key, None)
@@ -564,6 +611,8 @@ def run(args):
         return 71
     if code == 255:
         return 71
+    if target_changed(args, reviewed):
+        return refuse(binding)
     if code and quota_verified(args, registered, actual, cursor, start_at):
         return 75
     if code:

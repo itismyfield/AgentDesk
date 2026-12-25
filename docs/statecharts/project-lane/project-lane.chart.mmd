@@ -27,6 +27,8 @@ stateDiagram-v2
     Review --> Passed: valid result
     Review --> Ready: first invalid result, ask once
     Review --> Errored: second invalid result
+    Review --> Errored: review target changed, no result
+    Ready --> Errored: review target changed, no result
     Running --> Ready: session vanished without a signal, ask once
     Running --> Errored: session vanished again or cannot be asked
     Running --> Stopping: cancel requested

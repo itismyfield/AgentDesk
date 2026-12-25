@@ -6,7 +6,7 @@ use tokio::sync::watch;
 
 use super::world::{
     CommentFault, PASSED, SOON, World, actual_lane_finished, actual_lane_kill, actual_lane_maker,
-    headless, pending, reasons, registered_lanes, thread,
+    headless, lane_contract, pending, reasons, registered_lanes, thread,
 };
 use super::*;
 use crate::config_live_reload::install;
@@ -892,6 +892,13 @@ fn also_codex(source: &mut Value) {
 
 fn codex() -> Value {
     json!({"lane": "lane", "provider": "codex", "model": "gpt-6.3-astra", "effort": "high"})
+}
+
+#[tokio::test]
+async fn a_review_whose_target_changed_meanwhile_is_done_again_by_any_model_pg() {
+    let world = registered_lanes(|_| ()).await;
+    lane_contract(&world, "review-target-contract", "10\n");
+    world.site.close().await;
 }
 
 #[tokio::test]
