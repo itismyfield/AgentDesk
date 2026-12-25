@@ -18,7 +18,6 @@ use tokio::time::Instant;
 pub struct LocalTrace {
     pub marker: HostKindMarker,
     pub runtime: Result<Option<RuntimeHandoffKind>, String>,
-    pub process: Option<u32>,
 }
 pub fn marker_path(name: &str, extension: &str) -> std::path::PathBuf {
     let legacy = std::path::PathBuf::from(session_host::legacy_tmp_session_path(name, extension));
@@ -52,11 +51,7 @@ pub fn local_trace(name: &str) -> LocalTrace {
         HostKindMarker::Unrecognized(raw) if raw.trim() == "tmux" => HostKindMarker::Absent,
         stored => stored,
     };
-    LocalTrace {
-        marker,
-        runtime,
-        process: crate::services::session_backend::process_session_pid(name),
-    }
+    LocalTrace { marker, runtime }
 }
 pub fn registrations() -> Result<Arc<[RegisteredChannelBinding]>, String> {
     let org_path = runtime_store::org_schema_path().ok_or("runtime path unavailable")?;

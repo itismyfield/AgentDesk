@@ -174,19 +174,30 @@ async fn u_local_row_identity_pg() {
         ),
         Scope::Hold("host_unconfigured")
     );
-    let mut traced = no_row;
-    traced.process_registry_hit = true;
-    assert!(matches!(
-        scope(
-            &config,
-            &owner,
-            &key,
-            (&missing, &missing),
-            Ok(traced),
-            HostKindMarker::Absent,
+    for (marker, reason) in [
+        (
+            HostKindMarker::Unrecognized("process".into()),
+            "witness_unrecognized",
         ),
-        Scope::Hold(_)
-    ));
+        (
+            HostKindMarker::ReadFailed("permission denied".into()),
+            "probe_failed",
+        ),
+    ] {
+        let mut traced = no_row.clone();
+        traced.host_marker = observed_marker(marker.clone());
+        assert_eq!(
+            scope(
+                &config,
+                &owner,
+                &key,
+                (&missing, &missing),
+                Ok(traced),
+                marker,
+            ),
+            Scope::Hold(reason)
+        );
+    }
     let mut tmux_trace = evidence(&missing, &key, &owner.logical_key);
     tmux_trace.runtime_kind_marker =
         Some(crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper);
