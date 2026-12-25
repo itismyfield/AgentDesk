@@ -1924,9 +1924,15 @@ adk-runtime services::tui_o::store::delivery_evidence::tests::corrupt_large_noti
 adk-runtime services::tui_o::store::delivery_evidence::tests::growing_ledger_is_read_past_the_last_observation_with_the_full_answer | removed | #7651: 보류 전달 투영만 쓰던 전달 증명 판독기와 함께 지웠다.
 adk-runtime services::tui_o::store::delivery_evidence::tests::large_notice_before_body_keeps_the_body_receipt_available | removed | #7651: 보류 전달 투영만 쓰던 전달 증명 판독기와 함께 지웠다.
 adk-runtime services::tui_o::store::ledger::operator_resume_tests::operator_resume_invalid_and_duplicate_records_neither_grant_nor_violate | removed | keep-essential-tests-1202: 6범주 밖
+adk-runtime services::tui_o::store::ledger::tool_images_tests::a_turn_opening_inside_an_open_span_is_a_violation | removed | #9307: 제품 호출 0인 tool image 의무 장부와 함께 지운 판정만 보던 전용 시험
+adk-runtime services::tui_o::store::ledger::tool_images_tests::call_attribution_is_durable_and_one_turn_per_call | removed | #9307: 제품 호출 0인 tool image 의무 장부와 함께 지운 판정만 보던 전용 시험
+adk-runtime services::tui_o::store::ledger::tool_images_tests::omission_after_rejected_upload_follows_the_status | removed | #9307: 제품 호출 0인 tool image 의무 장부와 함께 지운 판정만 보던 전용 시험
+adk-runtime services::tui_o::store::ledger::tool_images_tests::omission_while_prepared_or_unresolved_is_rejected | removed | #9307: 제품 호출 0인 tool image 의무 장부와 함께 지운 판정만 보던 전용 시험
 adk-runtime services::tui_o::store::ledger::tool_images_tests::open_obligations_follow_image_and_notice_attempts | removed | #10161: 제품 호출 0인 tool image 의무·늦은 확인 함수 삭제에 따른 전용 시험
 adk-runtime services::tui_o::store::ledger::tool_images_tests::protected_ranges_keep_notice_members_until_the_notice_posts | removed | #10161: 제품 호출 0인 tool image 의무·늦은 확인 함수 삭제에 따른 전용 시험
 adk-runtime services::tui_o::store::ledger::tool_images_tests::reconfirm_id_owned_by_other_serial_rejected | removed | #10161: 제품 호출 0인 tool image 의무·늦은 확인 함수 삭제에 따른 전용 시험
+adk-runtime services::tui_o::store::ledger::tool_images_tests::replayed_closed_is_idempotent_and_a_moved_end_is_a_violation | removed | #9307: 제품 호출 0인 tool image 의무 장부와 함께 지운 판정만 보던 전용 시험
+adk-runtime services::tui_o::store::ledger::tool_images_tests::retry_count_ignores_not_sent | removed | #9307: 제품 호출 0인 tool image 의무 장부와 함께 지운 판정만 보던 전용 시험
 adk-runtime services::tui_o::store::ledger::tool_images_tests::unresolved_reconfirm_behind_newer_anchor_accepted | removed | #10161: 제품 호출 0인 tool image 의무·늦은 확인 함수 삭제에 따른 전용 시험
 adk-runtime services::tui_o::store::restart_end::tests::ended_body_replay_applies_the_previous_unterminated_cut_at_turn_start | removed | #10161: 제품 호출 0인 recovery hold·snapshot 봉인 함수 삭제에 따른 전용 시험
 adk-runtime services::tui_o::store::restart_end::tests::failed_first_write_can_be_retried_without_an_end_or_duplicate | removed | keep-essential-tests-1202: 6범주 밖
