@@ -1220,18 +1220,21 @@ async fn apply(
         Some(record) => restart_ended(shared, held.channel(), &record.execution_nonce).await,
         None => Ok(()),
     };
-    if let Err(error) = held.disconnect_session_keeping_provider(pool).await {
-        tracing::warn!(%error, "restart disconnect failed");
-        return Applied::Failed;
-    }
-    if !epoch.unchanged() {
+    let disconnected = held.disconnect_session_keeping_provider(pool).await;
+    let disconnected = disconnected
+        .inspect_err(|error| tracing::warn!(%error, "restart disconnect failed"))
+        .is_ok();
+    if disconnected && !epoch.unchanged() {
         return clear_selector(held, pool, id).await;
     }
-    if let Err(error) = settled {
-        tracing::warn!(%error, "restart input settlement pending");
-        return Applied::Pending;
+    match settled {
+        Err(error) => {
+            tracing::warn!(%error, "restart input settlement pending");
+            Applied::Pending
+        }
+        Ok(()) if disconnected => Applied::Ended,
+        Ok(()) => Applied::Failed,
     }
-    Applied::Ended
 }
 async fn clear_selector(held: &RetiredExclusion, pool: &PgPool, id: i64) -> Applied {
     let Some(record) = held.execution() else {
