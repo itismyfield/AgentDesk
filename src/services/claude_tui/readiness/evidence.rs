@@ -51,6 +51,7 @@ pub(super) struct Tail {
     completed_reply: bool,
     confirmed: bool,
     pub terminal: u64,
+    pub control_end: u64,
     pub activity: u64,
     pub activity_start: u64,
     pub assistant: Option<String>,
@@ -110,6 +111,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
         completed_reply: false,
         confirmed: false,
         terminal: 0,
+        control_end: 0,
         activity: 0,
         activity_start: 0,
         assistant: None,
@@ -123,6 +125,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
     };
     let mut local_command = LocalCommand::default();
     let mut after_mode = false;
+    let mut control_end = 0;
     let (mut compaction, mut before) = (IdleCompaction::default(), None);
     while reader.read_until(b'\n', &mut line).ok()? > 0 {
         let record_start = offset;
@@ -140,6 +143,9 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
         let local_end = local_command.observe(&record, record_start == 0);
         if local_command.pending() && tail.end == End::None && (tail.activity > 0 || start > 0) {
             local_command = LocalCommand::default();
+        }
+        if local_end || local_output(row) {
+            control_end = offset;
         }
         let step = compaction.step(row);
         if start > 0
@@ -259,7 +265,18 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
     if Stamp::read(path).as_ref() != Some(&tail.stamp) {
         return None;
     }
+    tail.control_end = control_end;
     Some(tail)
+}
+
+fn local_output(row: ClaudeRecord<'_>) -> bool {
+    row.kind == Kind::User
+        && row.content.as_str().is_some_and(|text| {
+            let text = text.trim_start();
+            ["<local-command-stdout>", "<local-command-stderr>"]
+                .iter()
+                .any(|tag| text.starts_with(tag))
+        })
 }
 
 pub(super) fn turn_failed(path: &Path, opener: u64, terminal: u64, native: &str) -> Option<bool> {
