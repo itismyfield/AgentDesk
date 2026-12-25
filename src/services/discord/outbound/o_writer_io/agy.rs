@@ -121,7 +121,7 @@ impl Transport for GatewayPort {
                         .unwrap_or(channel),
                 )
             }),
-            reply_to: None,
+            reply_to: piece.reply_to,
             ..self.clone()
         };
         let result = port
@@ -726,6 +726,7 @@ mod tests {
             attachment: None,
             nonce: "agy:echo".into(),
             output_origin: None,
+            reply_to: None,
         };
         let expected = Correlation::from(&piece);
         let mut message = serenity::Message::default();

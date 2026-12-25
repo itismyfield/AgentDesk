@@ -8,7 +8,7 @@ use super::{ChannelStore, StoreError, damage, durable};
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::domain::token_usage::TurnTokenUsage;
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
-use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+use crate::services::tui_input::input_key::{SYNTHETIC_KEY_BASE, is_discord_key};
 use uuid::Uuid;
 
 pub(crate) type Hash = [u8; 32];
@@ -35,6 +35,10 @@ impl TurnKey {
 
     pub(crate) fn is_autonomous(&self, execution: Uuid) -> bool {
         *self == Self::autonomous(self.destination, execution, self.nonce.as_u64_pair().1)
+    }
+
+    pub(crate) fn discord_message(&self) -> Option<u64> {
+        Some(self.id.get()).filter(|id| is_discord_key(*id))
     }
 }
 

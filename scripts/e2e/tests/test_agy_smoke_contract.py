@@ -63,9 +63,12 @@ class AgySmokeContract(fx.CellFixture):
         ensure, commands, prepared, removed = self.cell()
         previous = ensure()
         (prepared[0] / "postgres/data/PG_VERSION").touch()
-        (prepared[0].parent / keeper.MARKER_NAME).touch()
+        (prepared[0].parent / lease.seat_file(keeper.MARKER_NAME, [fx.CHANNEL])).touch()
         commands.clear()
-        with lease.acquire(prepared[0], previous), self.assertRaises(instance.Busy):
+        selected = instance.load_config(self.config)["profile"]
+        selected.write_text(selected.read_text().replace(fx.CHANNEL, "900015"))
+        with (mock.patch.object(lease.sys, "platform", "linux"), lease.acquire(prepared[0], previous, [fx.CHANNEL]),
+              self.assertRaises(instance.Busy)):
             ensure()
         self.assertEqual((commands, removed), ([], []))
         self.assertNotEqual(ensure(), previous)
