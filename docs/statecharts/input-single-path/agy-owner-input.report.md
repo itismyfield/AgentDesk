@@ -2,7 +2,7 @@
 
 Model: `AgyOwnerInput.tla`, written against `2096517a24` (V1 mailbox queue plus live steering) and this branch (live steering, then one V2 owner).
 
-An agy turn is an ACP child kept in the delivery journal. An arrival is first offered to the running turn, as before. One that joins never enters the V2 queue. One the turn does not take is stored in V2, waits for the turn to end and runs in order. The owner's front is settled as delivered only after the journal holds the message.
+An agy turn is an ACP child kept in the delivery journal. An arrival is first offered to the running turn, as before. One that joins does not enter the V2 queue then. If a retry or a restart brings it to V2 later, it is settled there without a second turn. One the turn does not take is stored in V2, waits for the turn to end and runs in order. The owner's front is settled as delivered only after the journal holds the message or the message is recorded as joined.
 
 | Config | Mode | Broken rules |
 |---|---|---|
@@ -12,7 +12,7 @@ An agy turn is an ACP child kept in the delivery journal. An arrival is first of
 | `AgyOwnerInputMutSettleFirst.cfg` | front removed before the prompt is recorded | `NothingLost` |
 | `AgyOwnerInputMutIgnoreJournal.cfg` | front sent again without reading the journal | `AcceptedOnce` |
 | `AgyOwnerInputMutChargeWait.cfg` | waiting for the previous turn spends the setup budget | `OnlyFailuresSpendBudget` |
-| `AgyOwnerInputMutQueueJoined.cfg` | an input that joined is also left in V2 | `AcceptedOnce` |
+| `AgyOwnerInputMutIgnoreJoined.cfg` | an input that joined comes back to V2 and is sent without asking whether it joined | `AcceptedOnce` |
 
 `AcceptedInOrder` lets an input that joins the running turn pass the inputs waiting in V2, and nothing else.
 
@@ -23,6 +23,7 @@ An agy turn is an ACP child kept in the delivery journal. An arrival is first of
 | `Arrive` | `queue_io/input_owner/ingress.rs` `adopt_on` picks V1 or V2, `admit_raw` and `start.rs` `admit_synthetic` store it |
 | `DrainV1` | the V1 kickoff, unchanged; `queued_head/v2/actor.rs` `v2_ensure_drained` refuses to adopt until it is empty |
 | `ArriveJoin` | `intake_gate/busy_inject.rs` `offered`, `headless_turn/replay_start.rs` `steer`, `turn_deliver/prepared.rs` `offer_recorded_human_steering`, each before V2 admission |
+| `JoinedReenters` | a resend, catch-up or restored V2 file admits a joined message again; `intake_turn/agy_recorded.rs` `Candidate::prepare` reads `steering::owns_message` and ends it as already settled |
 | `Send` | `intake_turn/agy_recorded.rs` `Handoff::run`, prompt accepted by the relay; `input_owner/drive.rs` `grant` and `owner_input/acp_input.rs` `wait_for_turn` hold the front while a turn runs |
 | `Settle` | `queued_head/v2/control.rs` `hand_off_claimed`: the ticket and message id stay as delivered, so the same input asked again is a duplicate |
 | `PrepareFails` | `intake_turn/replay_start.rs` `settle_owner_setup`, `queued_head/v2/retry_wait.rs` `enter_retry_wait_claimed`; a wake before the retry is due may try again without a charge; the sixth charged failure goes to `retain_host_retry_front` |

@@ -2,7 +2,7 @@
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Messages, Legacy, Budget, Crashes,
-          AdoptOverBacklog, SettleBeforeSend, IgnoreJournal, ChargeWait, QueueJoined
+          AdoptOverBacklog, SettleBeforeSend, IgnoreJournal, ChargeWait, IgnoreJoined
 
 VARIABLES arrived, v1, v2, owner, inflight, journal, joined, accepted, turn, charged, failed, parked, crashes
 
@@ -50,8 +50,18 @@ ArriveJoin ==
   /\ arrived' = Next1
   /\ joined' = joined \cup {Next1}
   /\ accepted' = Append(accepted, Next1)
-  /\ v2' = IF QueueJoined THEN Append(v2, Next1) ELSE v2
-  /\ UNCHANGED <<v1, owner, inflight, journal, turn, charged, failed, parked, crashes>>
+  /\ UNCHANGED <<v1, v2, owner, inflight, journal, turn, charged, failed, parked, crashes>>
+
+JoinedReenters ==
+  /\ owner \/ v1 = <<>>
+  /\ \E m \in joined \ (Items(v2) \cup parked) :
+       /\ owner' = TRUE
+       /\ v2' = Append(v2, m)
+  /\ UNCHANGED <<arrived, v1, inflight, journal, joined, accepted, turn, charged, failed, parked, crashes>>
+
+Done(m) ==
+  \/ m \in journal /\ ~IgnoreJournal
+  \/ m \in joined /\ ~IgnoreJoined
 
 DrainV1 ==
   /\ v1 # <<>>
@@ -63,7 +73,7 @@ DrainV1 ==
 Send ==
   /\ ~SettleBeforeSend
   /\ v2 # <<>>
-  /\ Head(v2) \notin journal \/ IgnoreJournal
+  /\ ~Done(Head(v2))
   /\ turn = 0
   /\ Accept(Head(v2))
   /\ charged' = 0
@@ -71,7 +81,7 @@ Send ==
 
 Settle ==
   /\ v2 # <<>>
-  /\ Head(v2) \in journal
+  /\ Head(v2) \in journal \/ Done(Head(v2))
   /\ v2' = Tail(v2)
   /\ charged' = 0
   /\ UNCHANGED <<arrived, v1, owner, inflight, journal, joined, accepted, turn, failed, parked, crashes>>
@@ -80,6 +90,7 @@ TakeFirst ==
   /\ SettleBeforeSend
   /\ inflight = 0
   /\ v2 # <<>>
+  /\ ~Done(Head(v2))
   /\ inflight' = Head(v2)
   /\ v2' = Tail(v2)
   /\ charged' = 0
@@ -102,7 +113,7 @@ Charge(m) ==
 PrepareFails ==
   /\ v2 # <<>>
   /\ turn = 0
-  /\ Head(v2) \notin journal
+  /\ ~Done(Head(v2))
   /\ failed' = [failed EXCEPT ![Head(v2)] = @ + 1]
   /\ Charge(Head(v2))
   /\ UNCHANGED <<arrived, v1, owner, inflight, journal, joined, accepted, turn, crashes>>
@@ -111,7 +122,7 @@ WaitForPrevious ==
   /\ ChargeWait
   /\ v2 # <<>>
   /\ turn # 0
-  /\ Head(v2) \notin journal
+  /\ ~Done(Head(v2))
   /\ Charge(Head(v2))
   /\ UNCHANGED <<arrived, v1, owner, inflight, journal, joined, accepted, turn, failed, crashes>>
 
@@ -129,7 +140,7 @@ Crash ==
   /\ UNCHANGED <<arrived, v1, v2, journal, joined, accepted, charged, failed, parked>>
 
 Next ==
-  \/ Arrive \/ ArriveJoin \/ DrainV1 \/ Send \/ Settle \/ TakeFirst \/ SendTaken
+  \/ Arrive \/ ArriveJoin \/ JoinedReenters \/ DrainV1 \/ Send \/ Settle \/ TakeFirst \/ SendTaken
   \/ PrepareFails \/ WaitForPrevious \/ EndTurn \/ Crash
 
 Bounded == Len(accepted) <= Messages + 1

@@ -16,7 +16,7 @@ use super::{
     },
     serenity,
 };
-use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
+use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy, steering::owns_message};
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
 use crate::services::discord::outbound::o_writer_io::{
     ChannelLeases, GatewayPort, agy::AgyProjection,
@@ -28,7 +28,7 @@ use crate::services::tui_o::{
     ownership::{self, OwnershipGate},
     store::{agy_delivery::TurnKey, agy_spool::AgyTarget},
     writer::agy_delivery::{
-        ApprovedTurn, Effect, Placement, ProduceFailure, Projection, PromptHandedOff,
+        ApprovedTurn, Effect, Placement, ProduceFailure, Projection, PromptHandedOff, SettledInput,
         TranscriptSource, TurnLease, finish_recorded, idle_scan_complete, prepare_recorded,
         produce_recorded, settled_input, unfinished,
     },
@@ -262,7 +262,7 @@ impl Candidate {
         }
         let root = self.channel.root.clone();
         let target = self.channel.target;
-        let message = self.message.into();
+        let message = NonZeroU64::from(self.message);
         let (admitted, input_settled) = tokio::task::spawn_blocking(move || {
             let unreadable = |error| {
                 tracing::warn!(channel, ?error, "agy delivery journal read failed");
@@ -284,6 +284,16 @@ impl Candidate {
         if let Some(settled) = input_settled {
             return Err(SetupError::AlreadySettled(settled));
         }
+        let pool = shared
+            .pg_pool
+            .as_ref()
+            .ok_or("agy recorded PG is unavailable")?;
+        if owns_message(pool, channel, message.get())
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            return Err(SetupError::AlreadySettled(SettledInput::Reported));
+        }
         let nonce = input
             .cancel
             .turn_nonce()
@@ -295,10 +305,6 @@ impl Candidate {
             id: NonZeroU64::new(state.user_msg_id).ok_or("agy original id is missing")?,
             nonce,
         };
-        let pool = shared
-            .pg_pool
-            .as_ref()
-            .ok_or("agy recorded PG is unavailable")?;
         let context = input.context.clone();
         let launch_context = context.clone();
         let compact_percent = crate::services::discord::adk_session::compact_percent(Some(pool))
