@@ -53,6 +53,9 @@ pub struct Item {
     pub eval: Option<Value>,
     pub released_at: Option<DateTime<Utc>>,
     pub board_stage: String,
+    #[serde(skip_serializing)]
+    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
+    pub hold_condition: Option<super::waiting::Condition>,
     pub revision: i64,
 }
 
@@ -329,12 +332,53 @@ pub(super) async fn followers(conn: &mut PgConnection, uid: Uuid) -> Result<Vec<
     Ok(rows.bind(uid).fetch_all(conn).await?)
 }
 
+pub(super) fn target_files(input: &Value) -> Result<Option<Vec<String>>> {
+    let Some(value) = input.get("target_files") else {
+        return Ok(None);
+    };
+    let bad = || {
+        invalid(
+            "item_target_files_invalid",
+            "target_files에는 저장소 상대 파일 경로를 적으세요.",
+        )
+    };
+    let list = value
+        .as_array()
+        .filter(|list| !list.is_empty())
+        .ok_or_else(bad)?;
+    let mut paths = Vec::new();
+    for value in list {
+        let path = value.as_str().ok_or_else(bad)?;
+        if path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+            || path
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\\' | ':' | '*' | '?' | '[' | ']'))
+        {
+            return Err(bad());
+        }
+        paths.push(path.to_lowercase());
+    }
+    paths.sort();
+    paths.dedup();
+    Ok(Some(paths))
+}
+
 pub(super) async fn valid(
     conn: &mut PgConnection,
     project: &Project,
     input: &ItemInput,
 ) -> Result<()> {
     named(&input.id)?;
+    if target_files(&Value::Object(input.input.clone()))?.is_some()
+        && input.repo.as_ref().or(project.repo.as_ref()).is_none()
+    {
+        return Err(invalid(
+            "item_repo_required",
+            "파일 범위에는 저장소도 필요합니다.",
+        ));
+    }
     if input.title.trim().is_empty() {
         return Err(invalid("item_invalid", "제목이 있어야 합니다."));
     }

@@ -42,3 +42,17 @@ done
 The normal config must exit 0 and each expected mutant must exit 12 naming its designated invariant. `expected/project-lane/ProjectLane.tsv` registers these outcomes for CI. The repository checker was also run with `--root` set to a temporary tree containing only these five configs, their shared model, and their expected TSV: **PASS 5/5, 0 incomplete, 6.0s, STEP_RC=0**.
 
 This finite safety model deliberately does not prove liveness when quota or host access never returns. Lost contact is modeled for an already-known live turn; startup ambiguity, dead host/process details, stale transport responses, concurrent separate runs competing for DB resource locks, account-selection ordering and quota freshness, cancellation process-group mechanics, artifact/commit validation, and actual launcher model/effort semantics require fixture or host tests. No account access, credentials, actual quota values or provider execution is modeled.
+
+## Planner admission (#7438)
+
+The separate `GateInit`/`GateNext` configuration uses the same module without altering the lane lifecycle. A blocked item can register a typed hold only when it has no open execution. Time, prerequisite release, accepted deployment-tool settlement, or a specific selected decision can supply release proof; an explicit human hold needs an authorized clear. Invalid or absent conditions are rejected. The reserve transition checks both the hold and a same-repository file claim before committing a new maker run. Review, decision and existing cancellation paths keep their own gates. An unknown scope is conservatively incompatible with a known scope; two unscoped items are not modeled as proven overlap.
+
+| Transition | Entry and evidence |
+|---|---|
+| GateHold | `src/db/projects/waiting.rs` `hold` (142), `validate` (40); authenticated item waiting route |
+| GateProof / GateRelease | `src/db/projects/waiting.rs` `release` (86); `runs::plan` (533), `runs::claim` (582) call `release_hold` (486) under the item lock |
+| GateManualClear | Existing authorized waiting route writes null; ordinary stage moves do not erase a pending condition |
+| GateReserve | `src/db/projects/runs.rs` `files_available` (498) and `replan_with_files` (213); `src/domain/pipeline/plan.rs` `begin` (454); planner and coordinator reservation transactions share the repository lock |
+| GateSettle | Existing stage-run settlement via `runs::change_open` / run result handler; only non-settled maker work retains a conflicting claim |
+
+Normal planner model: 1,074 generated / 241 distinct states, 0 queued, TLC exit 0. The no-exclusion mutation violates `GateOneWriter` (exit 12), and the no-hold mutation violates `GateNoWorkDuringHold` (exit 12). Targeted three configurations only, STEP_RC=0. This model covers admission, not provider process liveness, actual deployment, review or human communication.

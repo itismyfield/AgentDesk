@@ -21,6 +21,7 @@ pub struct Desk<'a> {
     pub owners: &'a BTreeMap<String, Owner>,
     pub only: Option<(&'a str, &'a str)>,
     pub seat: bool,
+    pub files_available: bool,
     pub load: &'a dyn Fn(&Stage, &str, &Candidate) -> Result<usize, &'static str>,
 }
 
@@ -450,6 +451,9 @@ impl Case {
         let executor = match (step.kind, &stage.run, skip_if) {
             _ if step.ask.is_some() || step.people => Executor::Decision,
             _ if !desk.seat => return Err("seat"),
+            (Kind::Work, _, _) if stage.maker().is_some() && !desk.files_available => {
+                return Err("file_conflict");
+            }
             (Kind::Skip, _, Some(call)) => Executor::Tool(call.clone()),
             (Kind::Work, Work::Tool(call), _) => Executor::Tool(call.clone()),
             (Kind::Work, Work::Agent { agent, .. }, _) => {
