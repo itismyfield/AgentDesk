@@ -573,7 +573,8 @@ impl UnitDeriver {
                             .or_else(|| value.pointer("/payload/isError"))
                             .and_then(serde_json::Value::as_bool)
                             .filter(|failed| *failed)
-                            .or_else(|| code_mode_exec_failed(&value)),
+                            .or_else(|| code_mode_exec_failed(&value))
+                            .or_else(|| self.cards.as_ref()?.script_failed(&value)),
                     };
                     let bodies = (kind == UnitKind::ToolResult)
                         .then(|| images.remove(&unit_key.native_key))
@@ -1034,8 +1035,6 @@ fn image_work(
     ))
 }
 
-// Code-mode `exec` reports only the script's outcome; a completed script may still hold a
-// failed command, so only a script failure decides the card result.
 fn code_mode_exec_failed(value: &serde_json::Value) -> Option<bool> {
     let output = value.pointer("/payload/output/0/text")?.as_str()?;
     (value.pointer("/payload/type")?.as_str()? == "custom_tool_call_output"
