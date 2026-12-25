@@ -556,3 +556,132 @@ async fn i9101_revoked_local_and_writer_claims_stay_unsent() {
     );
     assert_eq!(items(&shared).await, [MESSAGE]);
 }
+
+#[test]
+fn setting_wait_keeps_input_through_transition_and_restart_pg() {
+    use super::super::{install_root_recovery_launch, recover, start_idle};
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support as rows};
+    use crate::services::discord::queue_io::input_owner::admission::{
+        Admission, AdmissionTicket, admit,
+    };
+    use crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach;
+    use crate::services::turn_orchestrator::{PendingQueueItem, v2_queue};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    let _env = env();
+    let hosts = || {
+        crate::config::session_hosts::force_at_for_test(
+            Some("test-node"),
+            &[(CHANNEL, "test-node")],
+            "/adk/herdr.sock",
+            Some("herdr.default"),
+        )
+    };
+    let _hosts = hosts();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(move || std::mem::forget(hosts()))
+        .build()
+        .unwrap()
+        .block_on(async {
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            let channel = ChannelId::new(CHANNEL);
+            let (posts, _rest) = rest().await;
+            for (provider, restart) in [
+                (ProviderKind::Claude, false),
+                (ProviderKind::Codex, false),
+                (ProviderKind::Antigravity, false),
+                (ProviderKind::Claude, true),
+            ] {
+                let runtime = || {
+                    let mut shared =
+                        crate::services::discord::make_shared_data_for_tests_with_storage(Some(
+                            pool.clone(),
+                        ));
+                    let data = Arc::get_mut(&mut shared).unwrap();
+                    data.provider = provider.clone();
+                    data.token_hash = format!("setting-{}-{restart}", provider.as_str());
+                    data.router_ports.attach_restarted_herdr_source =
+                        |_, _, _, _| Box::pin(async { HerdrSourceAttach::NoBaseline });
+                    data.http
+                        .cached_bot_token
+                        .set("setting-wait".into())
+                        .unwrap();
+                    shared
+                };
+                let shared = runtime();
+                let mut owner = rows::owner(&CHANNEL.to_string());
+                owner.provider = provider.as_str().into();
+                owner.logical_key = provider.build_tmux_session_name("setting-wait");
+                owner.discord_token_hash.clone_from(&shared.token_hash);
+                owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
+                let mut row = rows::record(
+                    &owner,
+                    &uuid::Uuid::new_v4().simple().to_string(),
+                    HostedState::Bound,
+                );
+                row.expected.as_mut().unwrap().binding_provider = provider.as_str().into();
+                rows::insert_session(&pool, &row).await;
+                let context = crate::services::discord::queue_dispatch::persistence_context(
+                    &shared, &provider, channel,
+                );
+                let (path, namespace) = v2_queue(&context, channel).unwrap();
+                let mailbox = shared.mailbox(channel);
+                mailbox.v2_ensure(path, namespace).await.unwrap();
+                let held = shared
+                    .session_transition_locks
+                    .acquire(channel)
+                    .await
+                    .unwrap();
+                let item: PendingQueueItem = serde_json::from_value(json!({
+                    "author_id":7,"message_id":MESSAGE,"channel_id":CHANNEL,
+                    "source_message_ids":[MESSAGE],"queued_generation":977,"text":"during settings"
+                }))
+                .unwrap();
+                assert!(matches!(
+                    admit(&mailbox, &item, AdmissionTicket::new()).await,
+                    Admission::Accepted(_)
+                ));
+                let front = grant_front(&shared).await;
+                let start = start_idle(shared.clone(), channel, front);
+                assert!(await_within(start, WAIT_CAP).await.is_err());
+                assert_eq!(items(&shared).await, [MESSAGE], "{provider:?}");
+                let (sent, delivered) = tokio::sync::oneshot::channel();
+                let _launch = install_root_recovery_launch(
+                    channel,
+                    Box::new(move |owner, text| {
+                        let input = (owner.front().1.message_id, text.to_owned());
+                        tokio::spawn(async move {
+                            owner.complete_locally().await;
+                            sent.send(input).unwrap();
+                        });
+                        Ok(())
+                    }),
+                );
+                let active = if restart {
+                    shared.restart.legacy_sigterm();
+                    let next = runtime();
+                    drop(held);
+                    assert!(recover(&next, channel).await);
+                    next
+                } else {
+                    drop(held);
+                    shared
+                };
+                assert_eq!(
+                    await_within(delivered, WAIT_CAP).await.unwrap(),
+                    (MESSAGE, item.text)
+                );
+                assert!(items(&active).await.is_empty());
+                assert!(
+                    !posts
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|post| post.to_string().contains("이 입력을 폐기했습니다"))
+                );
+            }
+            pool.close().await;
+            db.drop().await;
+        });
+}

@@ -121,7 +121,7 @@ row_fresh := 0 <= age_upper < HOLD_FOR
 | slash command | `src/services/discord/runtime_bootstrap/gateway_runtime.rs:57–84` | Poise `command_check`와 event handler가 별개 |
 | live 메시지 | `src/services/discord/router/intake_gate.rs:356–650` | 로컬 message-ID dedup, thread 문맥, raw/effective 채널 |
 | DM·첨부 | [당시 intake gate L650–L930](https://github.com/itismyfield/AgentDesk/blob/2bfccd43fc3534e3db19f7a3d76fa95466be58fa/src/services/discord/router/intake_gate.rs#L650-L930) | pending DM 회신 소비, checkpoint, 첨부 admission |
-| REST 복구 | `src/services/discord/catch_up.rs:61–188`, `src/services/discord/catch_up/phase2.rs:23–180` | retry checkpoint, 미해결 frontier |
+| REST 복구 | `src/services/discord/catch_up.rs` `collect_catch_up_channel_candidates`, `src/services/discord/catch_up/phase1_sweep.rs`·`src/services/discord/catch_up/phase2_sweep.rs` `scan_channel`, `src/services/discord/catch_up/settled_frontier.rs` `SettledFrontier` | retry checkpoint, 미해결 frontier |
 | singleton gateway | `src/services/discord/runtime_bootstrap/gateway_lease.rs:267–443` | lease 뒤 framework·client 시작 |
 
 ### 4.4 home 권위 직접 소비 전수표

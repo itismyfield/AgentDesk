@@ -142,19 +142,6 @@ pub(in crate::services::discord) async fn owner_start_session_key(
     .await
 }
 
-/// A kept start's channel key, and whether its verified thread determines the physical pane.
-#[cfg(unix)]
-pub(in crate::services::discord) async fn owner_channel_start_key(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-    _: &serde_json::Value,
-) -> Option<(Option<String>, bool)> {
-    let key =
-        crate::services::discord::adk_session::turn_session_key(shared, channel, &shared.provider)
-            .await;
-    Some((key, false))
-}
-
 /// A start whose pane its channel's name gives, while the lookup of that name failed.
 #[derive(Debug)]
 pub(in crate::services::discord) struct Unnamed;

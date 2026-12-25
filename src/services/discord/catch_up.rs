@@ -68,8 +68,7 @@ use handled_command::{TextCommandEvidence, defer_unrecognized_command};
 #[cfg(test)]
 use phase2::catch_up_enqueue_accepted;
 use phase2::{
-    Phase2EnqueueCommit, Phase2Frontier, Phase2PreGate, Phase2RecoveryStats,
-    advance_phase2_checkpoint, catch_up_last_item_dedup_is_checkpoint_safe,
+    Phase2EnqueueCommit, Phase2PreGate, catch_up_last_item_dedup_is_checkpoint_safe,
     classify_phase2_enqueue_commit, log_catch_up_enqueue_not_accepted, log_catch_up_phase2_age_out,
     phase2_pre_gate,
 };
@@ -931,14 +930,13 @@ mod catch_up_recovery_tests {
         CATCH_UP_SCAN_PACE_DEFAULT_MS, CatchUpClassification, CatchUpDeps, CatchUpDiscordApi,
         CatchUpFetchMode, CatchUpMessageView, CatchUpRetryScanDecision, CatchUpRetryState,
         ChannelId, MessageId, ProviderKind, RecentPageDecision, RuntimeChannelBindingStatus,
-        SystemClock, advance_phase2_checkpoint, catch_up_enqueue_accepted,
-        catch_up_fetch_mode_for_scan, catch_up_intervention_created_at,
-        catch_up_last_item_dedup_is_checkpoint_safe, classify_catch_up_message,
-        collect_catch_up_retry_pending_channels, consume_catch_up_retry_state_for_scan,
-        insert_configured_catch_up_candidate, is_restart_gap_notice, parse_catch_up_scan_pace,
-        prune_stale_checkpoint_files, rearm_catch_up_retry_after_defer, recent_page_decision,
-        run_catch_up_sweep, should_pace_before_scan,
-        take_catch_up_retry_checkpoint_after_queue_drain,
+        SystemClock, catch_up_enqueue_accepted, catch_up_fetch_mode_for_scan,
+        catch_up_intervention_created_at, catch_up_last_item_dedup_is_checkpoint_safe,
+        classify_catch_up_message, collect_catch_up_retry_pending_channels,
+        consume_catch_up_retry_state_for_scan, insert_configured_catch_up_candidate,
+        is_restart_gap_notice, parse_catch_up_scan_pace, prune_stale_checkpoint_files,
+        rearm_catch_up_retry_after_defer, recent_page_decision, run_catch_up_sweep,
+        should_pace_before_scan, take_catch_up_retry_checkpoint_after_queue_drain,
     };
     use crate::config::snapshot_reader_support::{Fixture, isolated};
     use crate::services::channel_roles::RegisteredChannelBinding;
@@ -1829,19 +1827,19 @@ mod catch_up_recovery_tests {
                 .map(|entry| *entry),
             Some(hold)
         );
-        let mut frontier = super::phase2::Phase2Frontier::new(None, 100);
-        frontier.recovered(150);
+        let mut frontier = super::SettledFrontier::default();
+        frontier.settle(150);
         frontier.seal(200);
-        assert_eq!(frontier.durable(), Some(150));
-        let mut remaining = HashMap::new();
-        frontier.retain_into(&mut remaining, channel_id, Some(150));
-        let barrier = remaining[&channel_id];
+        assert_eq!(frontier.newest(), Some(150));
+        let barrier = frontier.retained_barrier(Some(100), false).unwrap();
         assert_eq!((barrier.barrier, barrier.retry_after), (200, 150));
+        let behind_scan = frontier.retained_barrier(Some(180), false).unwrap();
+        assert_eq!(behind_scan.retry_after, 180);
         finish(
             &shared,
             channel_id,
             Some(hold),
-            frontier.durable(),
+            frontier.newest(),
             Some(barrier),
         );
         let advanced = CatchUpRetryState {
@@ -1866,12 +1864,5 @@ mod catch_up_recovery_tests {
         );
         finish(&shared, channel_id, Some(advanced), Some(200), None);
         assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
-    }
-
-    #[test]
-    fn phase2_checkpoint_advances_only_to_known_recovered_or_duplicate_ids() {
-        assert_eq!(advance_phase2_checkpoint(None, 100), Some(100));
-        assert_eq!(advance_phase2_checkpoint(Some(100), 99), Some(100));
-        assert_eq!(advance_phase2_checkpoint(Some(100), 101), Some(101));
     }
 }
