@@ -1,3 +1,4 @@
+use crate::services::discord::host_defer_gate::host_decision_of;
 use std::sync::Arc;
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
@@ -22,12 +23,20 @@ pub(in super::super) trait Checkpoint: Send {
     fn checkpoint<'a>(&'a mut self, target: Option<(i64, Option<&'a str>)>) -> PortFuture<'a, ()>;
 }
 
+pub(in super::super) type ApplyMemory = for<'a> fn(
+    &'a Arc<SharedData>,
+    ChannelId,
+    std::collections::BTreeSet<u64>,
+    bool,
+) -> PortFuture<'a, Result<(), String>>;
+
 pub(in super::super) async fn route_clear(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     existing_only: bool,
     audit: Option<&mut dyn Checkpoint>,
+    apply_memory: ApplyMemory,
 ) -> Option<Result<ClearProgress, String>> {
     if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         return None;
@@ -35,7 +44,7 @@ pub(in super::super) async fn route_clear(
     let hosted = !existing_only
         && *provider == ProviderKind::Claude
         && crate::services::tui_o::writer::host::process_readiness().is_hosted(channel.get())
-        && super::super::host_decision_of(shared, provider, channel.get())
+        && host_decision_of(shared, provider, channel.get())
             .await
             .endpoint()
             .is_some();
@@ -88,7 +97,7 @@ pub(in super::super) async fn route_clear(
     if *provider != shared.provider {
         return Some(Err("native clear provider mismatch".into()));
     }
-    let settlement = settle(shared, channel, &owner, existing_only, audit);
+    let settlement = settle(shared, channel, &owner, existing_only, audit, apply_memory);
     Some(Box::pin(settlement).await)
 }
 
@@ -146,6 +155,7 @@ pub(super) async fn commit_verified_clear_host(
     owner: &ChannelOwner,
     request: uuid::Uuid,
     result: ClearHostResult,
+    apply_memory: ApplyMemory,
 ) -> Result<(), String> {
     let (discarded, superseded, deferred) = {
         let mut state = owner.lock().await;
@@ -176,10 +186,7 @@ pub(super) async fn commit_verified_clear_host(
         settle_episode(owner, &fence, true).await?;
     }
 
-    if !superseded {
-        super::clear_session_memory(shared, channel).await?;
-    }
-    super::super::discard_native_cleared(shared, channel, discarded);
+    apply_memory(shared, channel, discarded, superseded).await?;
 
     let mut state = owner.lock().await;
     progress(&state, request)?;
@@ -212,6 +219,7 @@ async fn settle(
     owner: &ChannelOwner,
     existing_only: bool,
     mut audit: Option<&mut dyn Checkpoint>,
+    apply_memory: ApplyMemory,
 ) -> Result<ClearProgress, String> {
     let provider = &shared.provider;
     let boot = crate::services::herdr_launch::clear_epoch::begin_clear(
@@ -541,7 +549,8 @@ async fn settle(
         });
     drop(state);
     if let Some(result) = finished_host {
-        commit_verified_clear_host(shared, channel, owner, fence.request, result).await?;
+        commit_verified_clear_host(shared, channel, owner, fence.request, result, apply_memory)
+            .await?;
         drop(transition);
     } else if let Some(host) = fence.host {
         drop(transition);

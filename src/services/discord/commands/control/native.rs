@@ -41,17 +41,28 @@ pub(super) mod settlement;
 #[cfg(unix)]
 pub(crate) fn clear_ports() -> adk_discord::services::discord::shared_state::NativeClearPorts {
     use adk_discord::services::discord::shared_state::NativeClearPorts;
+    use settlement::{commit_verified_clear_host, route_clear};
     NativeClearPorts {
         resume: |shared, channel| {
             Box::pin(async move {
-                let _ =
-                    settlement::route_clear(shared, &shared.provider, channel, true, None).await;
+                let _ = route_clear(shared, &shared.provider, channel, true, None, APPLY).await;
             })
         },
         commit_host: |shared, channel, owner, request, result| {
-            Box::pin(settlement::commit_verified_clear_host(
-                shared, channel, owner, request, result,
+            Box::pin(commit_verified_clear_host(
+                shared, channel, owner, request, result, APPLY,
             ))
         },
     }
 }
+
+#[cfg(unix)]
+pub(super) const APPLY: settlement::ApplyMemory = |shared, channel, discarded, superseded| {
+    Box::pin(async move {
+        if !superseded {
+            clear_session_memory(shared, channel).await?;
+        }
+        super::discard_native_cleared(shared, channel, discarded);
+        Ok(())
+    })
+};

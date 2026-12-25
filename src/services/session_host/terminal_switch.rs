@@ -2,14 +2,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crate::services::discord::session_transition::SessionTransitionLocks;
 use sqlx::PgPool;
 use tokio::task::spawn_blocking;
 use tokio::time::{Instant, sleep};
 
 use super::registry::{CoreExecution, core_host, hosted_kinds};
 use super::thread_host::{
-    PolicyHost, begin_switch, install_choices, note_live, parent_policy, switch_resume, switching,
+    PolicyHost, begin_switch, install_choices, note_live, order, parent_policy, switch_resume,
+    switching,
 };
 use super::thread_launch::host_of;
 use super::{HostKind, HostResumeObservation};
@@ -81,15 +81,6 @@ pub async fn forget_conversation(pool: &PgPool, channel: u64) -> Result<(), Stri
     }
     begin_switch(channel, host, None);
     Ok(())
-}
-
-pub async fn order(channel: u64) -> tokio::sync::OwnedMutexGuard<()> {
-    static LOCKS: std::sync::LazyLock<SessionTransitionLocks> =
-        std::sync::LazyLock::new(Default::default);
-    LOCKS
-        .lock(poise::serenity_prelude::ChannelId::new(channel))
-        .lock_owned()
-        .await
 }
 
 pub struct Switch {

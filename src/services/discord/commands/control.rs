@@ -282,7 +282,7 @@ async fn clear_channel_session_state_with_audit(
         anyhow::bail!(refusal);
     }
     #[cfg(unix)]
-    let _order = crate::services::session_host::terminal_switch::order(channel_id.get()).await;
+    let _order = crate::services::session_host::thread_host::order(channel_id.get()).await;
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
     #[cfg(unix)]
     if let Some(result) = native::settlement::route_clear(
@@ -293,6 +293,7 @@ async fn clear_channel_session_state_with_audit(
         audit
             .as_deref_mut()
             .map(|audit| audit as &mut dyn native::settlement::Checkpoint),
+        native::APPLY,
     )
     .await
     {
