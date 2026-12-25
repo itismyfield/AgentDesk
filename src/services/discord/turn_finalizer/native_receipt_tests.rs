@@ -5,6 +5,7 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::turn_finalizer::native_effects::port_for_tests;
 use crate::services::discord::turn_stop::codex_stop_delivery_test_support::Switch;
 use crate::services::discord::turn_stop::{CommandStop, begin_user_stop};
+use crate::services::tui_o::writer::actor::Owing;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, Disposition as ResultKind, EffectStep,
 };
@@ -127,6 +128,21 @@ async fn active_owner(shared: &SharedData, channel: u64) -> EffectOwner {
         .await
         .unwrap()
         .unwrap()
+}
+
+async fn reactions_drained(owner: &EffectOwner) {
+    poll_within(
+        async || {
+            let owed = owner.lock().await.pending_reactions();
+            owed.is_empty()
+                .then_some(())
+                .ok_or_else(|| format!("owed reactions: {owed:?}"))
+        },
+        WAIT_CAP,
+        "the finished turn drains its own reactions",
+    )
+    .await
+    .unwrap();
 }
 
 async fn retired(owner: &EffectOwner, id: &AttemptId, expected: ResultKind) {
@@ -367,7 +383,6 @@ async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
         )
         .await
         .unwrap();
-        crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
         assert_eq!(observed(), settled);
     }
 
@@ -635,7 +650,7 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
     ];
     expected.sort();
     assert_eq!(saved, vec![(expected, Some("completed".into()))]);
-    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
+    reactions_drained(&owner).await;
     let joined = shared
         .turn_view_reconciler
         .ops()
@@ -803,6 +818,332 @@ async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
         stop_shared(shared).await;
     }
     assert_eq!(receipts(&pool, turn).await, completed(turn, origin));
+    pool.close().await;
+    db.drop().await;
+}
+
+fn tracked_writer(channel: u64) -> Owing {
+    use crate::services::tui_o::writer::host::{OwedView, process_readiness};
+    let owing = Owing::default();
+    process_readiness().track_owed_for_test(
+        channel,
+        OwedView {
+            published: owing.published.subscribe(),
+            demand: owing.demand.clone(),
+        },
+    );
+    owing
+}
+
+fn owes_nothing(owing: Owing) -> tokio::task::JoinHandle<()> {
+    use crate::services::tui_o::writer::actor::Undelivered;
+    tokio::spawn(async move {
+        loop {
+            if owing.demand.wanted() {
+                owing.published.send_replace(Some(Undelivered {
+                    asked: owing.demand.asked(),
+                    ..Undelivered::default()
+                }));
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+}
+
+#[tokio::test]
+async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_pg() {
+    use crate::server::routes::stats::memento_feedback_stats_pg_tests::count_statements;
+    use crate::services::session_host::herdr_socket_rig_tests::PROVIDER;
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    let channel = 940_000_000_009_054;
+    super::terminal::ended_fixture(&pool, &shared, &rig, channel, "incarnation-1").await;
+    rig.exists(PROVIDER, true);
+    let (f, id, owner) = effect_fixture_with_context(
+        &shared,
+        &root.join("runtime/lookups.json"),
+        channel,
+        channel + 1,
+        true,
+        target(rig.socket(), "fixture-pane", "incarnation-1"),
+        Some(b2b_context(channel, channel + 1).stored()),
+    )
+    .await;
+    let (_turn, _actor) = b2b_active(&f, &shared).await;
+    let mut transcript = primary_rows(&f, false);
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &shared).await;
+    assert!(!owned_receipts(&owner, &id).await.is_empty());
+
+    let port = port_for_tests(channel, shared.clone(), capture.bindings.clone());
+    let checked = async || {
+        let before = rig.exists_reads();
+        let ((), statements) = count_statements(port.inner.retry()).await;
+        (statements, rig.exists_reads() - before)
+    };
+    let sessions = async |from: &str, to: &str| {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {from} RENAME TO {to}"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    assert!(port.inner.retry_pending());
+    sessions("sessions", "sessions_away").await;
+    let (failed, _) = checked().await;
+    assert!(failed > 0, "a new execution's row is asked for");
+    for tick in 1..=2 {
+        assert_eq!(checked().await, (0, 0), "unread row tick {tick}");
+    }
+    sessions("sessions_away", "sessions").await;
+    poll_within(
+        async || match checked().await {
+            (0, _) => Err("the row is not asked for again yet".to_owned()),
+            _ => Ok(()),
+        },
+        WAIT_CAP,
+        "a failed row read is retried",
+    )
+    .await
+    .unwrap();
+    for tick in 1..=2 {
+        assert_eq!(checked().await, (0, 1), "running tick {tick}");
+    }
+
+    let writer = owes_nothing(tracked_writer(channel));
+    let snapshots = || {
+        let requests = rig.requests();
+        let snapshots = requests
+            .iter()
+            .filter(|request| request["method"] == "session.snapshot");
+        snapshots.count()
+    };
+    rig.answer("session.snapshot", json!({"type":"unavailable"}));
+    rig.exists(PROVIDER, false);
+    sessions("sessions", "sessions_away").await;
+    for attempt in 1..=2 {
+        let asked = snapshots();
+        poll_within(
+            async || match checked().await {
+                (0, 1) => Ok(()),
+                (0, 0) => Err("the exit is not checked again yet".to_owned()),
+                read => panic!("exit attempt {attempt} read {read:?}"),
+            },
+            WAIT_CAP,
+            "an unproven exit is checked again",
+        )
+        .await
+        .unwrap();
+        for tick in 1..=2 {
+            assert_eq!(checked().await, (0, 0), "attempt {attempt} tick {tick}");
+        }
+        poll_within(
+            async || {
+                (snapshots() > asked)
+                    .then_some(())
+                    .ok_or_else(|| "Herdr is not asked".to_owned())
+            },
+            WAIT_CAP,
+            "an unproven exit asks Herdr without its row being read again",
+        )
+        .await
+        .unwrap();
+    }
+    sessions("sessions_away", "sessions").await;
+    rig.exists(PROVIDER, true);
+    writer.abort();
+
+    writeln!(transcript, "{CLOSE}").unwrap();
+    native_poll(&mut capture, &shared).await;
+    retired(&owner, &id, ResultKind::Executed).await;
+    reactions_drained(&owner).await;
+    assert!(!port.inner.retry_pending(), "an idle channel is not timed");
+    assert_eq!(checked().await, (0, 0), "an idle channel");
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn an_input_that_arrives_while_an_exit_waits_for_output_is_not_ended_with_it_pg() {
+    use super::native_redesign_red::{r3_context, r3_reserve_at};
+    use super::terminal::{hosted_row, install_next_execution};
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedCasOutcome, HostedRecord, retire_pg,
+    };
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    let channel = 940_000_000_009_055;
+    super::terminal::ended_fixture(&pool, &shared, &rig, channel, "running").await;
+    let (f, ended, owner) = effect_fixture_with_context(
+        &shared,
+        &root.join("runtime/arrival.json"),
+        channel,
+        channel + 1,
+        true,
+        target(rig.socket(), "fixture-pane", "running"),
+        Some(b2b_context(channel, channel + 1).stored()),
+    )
+    .await;
+    let capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    let port = port_for_tests(channel, shared.clone(), capture.bindings.clone());
+    let owing = tracked_writer(channel);
+    port.inner.retry().await;
+
+    let row = hosted_row(&shared, &pool, channel).await;
+    let HostedRecord::Known(record) = &row.record else {
+        panic!("{row:?}")
+    };
+    assert_eq!(
+        retire_pg(&pool, &row, &record.owner, &record.execution_nonce).await,
+        Ok(HostedCasOutcome::Written)
+    );
+    install_next_execution(&shared, &pool, channel).await;
+    let mut source = f.ticket.source.clone().unwrap();
+    source.target["execution_nonce"] = "next-execution".into();
+    let context = r3_context(channel, channel + 2, "next input", &source);
+    let input = (channel + 2, "next input", context);
+    let (next, key) = r3_reserve_at(&shared, channel, input, "next", &source, true, true).await;
+    r3_keyed(&shared, channel, &next, &key).await;
+
+    let writer = owes_nothing(owing);
+    crate::services::tui_o::writer::host::drained(channel, WAIT_CAP)
+        .await
+        .unwrap();
+    poll_within(
+        async || {
+            port.inner.retry().await;
+            let state = owner.lock().await;
+            let settlement = state.settlement();
+            let phase = &settlement.attempt(&ended).unwrap().phase;
+            (settlement.native_control_ends(&ended) || !matches!(phase, AttemptPhase::Keyed { .. }))
+                .then_some(())
+                .ok_or_else(|| format!("{phase:?}"))
+        },
+        WAIT_CAP,
+        "the exited execution's own input ends",
+    )
+    .await
+    .unwrap();
+    let state = owner.lock().await;
+    let settlement = state.settlement();
+    let phase = &settlement.attempt(&next).unwrap().phase;
+    assert!(
+        matches!(phase, AttemptPhase::Keyed { .. }) && !settlement.native_control_ends(&next),
+        "the input that arrived meanwhile keeps running: {phase:?}"
+    );
+    drop(state);
+    writer.abort();
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_failed_agy_reaction_is_retried_and_a_deleted_message_is_not_pg() {
+    use crate::services::discord::turn_finalizer::active_supply::drain_agy_at_boot;
+    use crate::services::discord::turn_view_reconciler::TurnViewDelivery::{
+        self, Failed, FailedPermanent,
+    };
+    use crate::services::turn_orchestrator::native_settlement::{Delivery, DeliveryEvent};
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = crate::test_support::synthetic_channel_id();
+    let boot = |generation| {
+        let mut shared = r3_boot(&root, &authority, &pool, generation);
+        Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+        shared
+    };
+    let requests = |shared: &SharedData, message: u64| {
+        let ops = shared.turn_view_reconciler.ops();
+        ops.iter()
+            .filter(|op| op.target.message_id.get() == message)
+            .count()
+    };
+    let answered =
+        async |shared: &Arc<SharedData>, message: u64, first: Option<TurnViewDelivery>| {
+            shared
+                .turn_view_reconciler
+                .queue_test_deliveries(first.into_iter().collect());
+            let owners = shared.restart.native_channel_owners.get().unwrap();
+            let owner = owners.channel(channel).await.unwrap();
+            let delivery = Delivery {
+                channel,
+                primary: message,
+                execution: "agy".into(),
+                evidence: format!("answer-{message}"),
+                messages: [message].into(),
+                stopped: false,
+            };
+            let import = DeliveryEvent::Import(delivery.clone());
+            owner.lock().await.delivery_event(import).await.unwrap();
+            let committed = owner.clone().receipt_committed(shared, Some(delivery));
+            committed.await.unwrap();
+            poll_within(
+                async || {
+                    (requests(shared, message) > 0)
+                        .then_some(())
+                        .ok_or_else(|| "no request yet".to_owned())
+                },
+                WAIT_CAP,
+                "the answer marks its input",
+            )
+            .await
+            .unwrap();
+            owner
+        };
+    let shared = boot(1);
+    let owner = answered(&shared, channel + 1, Some(Failed)).await;
+    assert_eq!(owner.lock().await.pending_reactions().len(), 1);
+    let failed = requests(&shared, channel + 1);
+    answered(&shared, channel + 2, None).await;
+    reactions_drained(&owner).await;
+    assert!(
+        requests(&shared, channel + 1) > failed,
+        "the next answer retries the failed mark"
+    );
+    answered(&shared, channel + 3, Some(FailedPermanent)).await;
+    reactions_drained(&owner).await;
+    let deleted = requests(&shared, channel + 3);
+    answered(&shared, channel + 4, Some(Failed)).await;
+    assert_eq!(requests(&shared, channel + 3), deleted, "asked once");
+    let owed = owner.lock().await.pending_reactions();
+    assert_eq!(owed.len(), 1, "{owed:?}");
+    assert_eq!(owed[0].1, channel + 4);
+    drop(owner);
+    stop_shared(shared).await;
+
+    let shared = boot(2);
+    drain_agy_at_boot(&shared);
+    let owners = shared.restart.native_channel_owners.get().unwrap();
+    reactions_drained(&owners.channel(channel).await.unwrap()).await;
+    assert!(
+        requests(&shared, channel + 4) > 0,
+        "boot retries the failed mark"
+    );
     pool.close().await;
     db.drop().await;
 }
@@ -1884,7 +2225,7 @@ async fn codex_rollout_completes_and_marks_the_original_input_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 940_000_000_008_705;
-    let (shared, f, _id, _owner) = codex_primary(&pool, &root, channel).await;
+    let (shared, f, _id, owner) = codex_primary(&pool, &root, channel).await;
     shared
         .turn_view_reconciler
         .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
@@ -1892,7 +2233,7 @@ async fn codex_rollout_completes_and_marks_the_original_input_pg() {
     codex_rollout(&f);
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     native_poll(&mut capture, &shared).await;
-    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
+    reactions_drained(&owner).await;
     let saved = receipts(&pool, turn).await;
     let completed = shared
         .turn_view_reconciler
@@ -1926,7 +2267,6 @@ async fn a_codex_exit_whose_row_the_next_input_replaced_posts_one_notice_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedCasOutcome, HostedRecord, retire_pg,
     };
-    use crate::services::discord::turn_finalizer::active_supply::retry_channels;
 
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
@@ -1960,7 +2300,6 @@ async fn a_codex_exit_whose_row_the_next_input_replaced_posts_one_notice_pg() {
     crate::services::tui_o::writer::host::drained(channel, WAIT_CAP)
         .await
         .unwrap();
-    retry_channels(&shared).await;
     assert!(notices().await.is_empty(), "a live provider ends no turn");
 
     let row = hosted_row(&shared, &pool, channel).await;
@@ -1972,8 +2311,19 @@ async fn a_codex_exit_whose_row_the_next_input_replaced_posts_one_notice_pg() {
         Ok(HostedCasOutcome::Written)
     );
     install_next_execution(&shared, &pool, channel).await;
-    retry_channels(&shared).await;
-    retry_channels(&shared).await;
+    let mut next = f.ticket.source.clone().unwrap();
+    next.target["execution_nonce"] = "next-execution".into();
+    super::native_redesign_red::r3_reserve_at(
+        &shared,
+        channel,
+        (channel + 2, "next input", None),
+        "next",
+        &next,
+        false,
+        true,
+    )
+    .await;
+    super::terminal::settled_by_its_writer(&owner, &id).await;
     finish_writer().await;
     let notices = notices().await;
     assert_eq!(notices.len(), 1, "{notices:?}");
@@ -2105,7 +2455,6 @@ async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
             matches!(refused, Some(HerdrStop::Refused(_))),
             "{refused:?}"
         );
-        crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
         for message in originals {
             assert_eq!(
                 hourglass_and_stop(&shared, channel, message),
@@ -2159,14 +2508,21 @@ async fn an_interrupted_codex_turn_marks_its_original_stopped_pg() {
         complete.replace(r#""type":"task_complete""#, r#""type":"turn_aborted""#),
     )
     .unwrap();
-    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    let capture = SupplyCapture::new(&f, &root.join("writer"), true);
     shared
         .turn_view_reconciler
         .queue_test_deliveries(vec![TurnViewDelivery::Delivered, TurnViewDelivery::Failed]);
-    native_poll(&mut capture, &shared).await;
-    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
+    let finish_writer = super::terminal::serve_writer(
+        channel,
+        &shared,
+        ShadowProvider::Codex,
+        capture.writer,
+        capture.bindings,
+    );
     shows_stopped(&shared, channel, channel + 1).await;
+    reactions_drained(&owner).await;
     retired(&owner, &id, ResultKind::Cancelled).await;
+    finish_writer().await;
     pool.close().await;
     db.drop().await;
 }

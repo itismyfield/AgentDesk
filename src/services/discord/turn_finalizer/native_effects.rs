@@ -772,7 +772,6 @@ pub(super) async fn drain_reactions(shared: &Arc<SharedData>, owner: &ChannelOwn
                     message = id,
                     "native reaction unavailable"
                 );
-                continue;
             }
             TurnViewDelivery::Delivered => {}
         }

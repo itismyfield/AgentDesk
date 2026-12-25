@@ -10,7 +10,6 @@ use crate::services::discord::herdr_terminate::{ended_as, retire_confirmed};
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::queue_io::{resume_intent, retained_notice};
 use crate::services::discord::session_transition::SessionTransitionLease;
-use crate::services::tui_o::writer::host::no_debt;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, OriginalGroup,
 };
@@ -20,7 +19,6 @@ pub(super) struct Exited<'a> {
     pub nonce: &'a str,
     pub current: Option<(&'a HostedObservation, &'a HostedExecution)>,
     pub attempts: Vec<(AttemptId, Ticket)>,
-    pub drain: bool,
 }
 
 impl Exited<'_> {
@@ -49,13 +47,6 @@ impl Exited<'_> {
             (None, Some(_)) => ("row_retired", None),
             (None, None) => ("row_replaced", None),
         };
-        if self.drain {
-            let source = self
-                .attempts
-                .iter()
-                .find_map(|(_, ticket)| ticket.source.as_ref());
-            no_debt(channel.get(), source).await?;
-        }
         if shared.provider == ProviderKind::Codex
             && let Some((_, record)) = live
         {
@@ -132,7 +123,7 @@ impl Exited<'_> {
     }
 }
 
-pub(super) fn shell_status(provider: &str, nonce: &str) -> Option<u8> {
+fn shell_status(provider: &str, nonce: &str) -> Option<u8> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     let context =
