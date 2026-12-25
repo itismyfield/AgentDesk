@@ -294,6 +294,24 @@ impl Run {
         self.kind == Kind::Work && !self.voided()
     }
 
+    pub fn excused(&self) -> bool {
+        self.flagged()
+            && self
+                .verdict
+                .as_ref()
+                .is_some_and(|verdict| verdict.report["status"] == "exception")
+    }
+
+    pub fn occupies_item_seat(&self) -> bool {
+        let called = self.check_after.is_none() || self.resource_held && self.agent().is_some();
+        self.owner == Owner::Server
+            && self.executor != Executor::Decision
+            && self.open()
+            && self.state != State::Unknown
+            && called
+            && !self.excused()
+    }
+
     pub fn flagged(&self) -> bool {
         self.open() && !self.evidence["exception"].is_null()
     }

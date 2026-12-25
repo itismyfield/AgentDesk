@@ -35,7 +35,7 @@ export function resolveActiveAgentProvider(
 import { buildAttention, type AttentionReason } from "./agentsAttention";
 import { AgentNowSection, AgentRunSettingsSection } from "./AgentInfoProfileSections";
 import { AgentConnectionSection, AgentSourceSection } from "./AgentInfoRoutingSections";
-import { AgentActivitySection, AgentSkillsSection } from "./AgentInfoOperationsSections";
+import { AgentActivitySection, AgentSkillsSection, AgentTelemetrySection } from "./AgentInfoOperationsSections";
 import { AgentInfoTurnsSection } from "./AgentInfoTurnsSection";
 import { AgentExecutionNodeSelect } from "./AgentExecutionNodeSelect";
 import type { DetailFold } from "./AgentInfoCardSections";
@@ -44,8 +44,8 @@ import { isDiscordSnowflake } from "./discord-routing";
 import { agentSecondaryLine } from "./AgentRow";
 import { useAgentDetailData, useAgentDetailShared, useDiscordChannels, useReadWhenOpen, type AgentDetailShared } from "./useAgentDetailData";
 
-type FoldKey = "run" | "connections" | "turns" | "skills" | "activity" | "source";
-const ALWAYS_FOLDED = new Set<FoldKey>(["turns", "activity"]);
+type FoldKey = "run" | "connections" | "turns" | "telemetry" | "skills" | "activity" | "source";
+const ALWAYS_FOLDED = new Set<FoldKey>(["turns", "telemetry", "activity"]);
 
 const readTimeline = (agentId: string) => api.getAgentTimeline(agentId, 30);
 const readAudit = (agentId: string) => api.getAuditLogs(20, { agentId });
@@ -362,6 +362,7 @@ export function AgentInfoCardContent({
         onRetrySessions={retrySessions}
       />
       <AgentInfoTurnsSection agentId={agent.id} tr={tr} isKo={isKo} fold={fold("turns")} />
+      <AgentTelemetrySection agentId={agent.id} tr={tr} isKo={isKo} fold={fold("telemetry")} />
       <AgentSkillsSection
         tr={tr}
         fold={fold("skills")}
