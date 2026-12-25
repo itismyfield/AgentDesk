@@ -997,11 +997,11 @@ mod tests {
         let _env_guard = EnvGuard;
 
         const SAVE_WALL_TIME_MS: u64 = 1_700_000_000_000;
-        let save_instant = Instant::now();
+        let created_at = Instant::now();
         let save_wall_time = SystemTime::UNIX_EPOCH + Duration::from_millis(SAVE_WALL_TIME_MS);
         let original_age = Duration::from_secs(240);
         let downtime = Duration::from_secs(7);
-        let created_at = save_instant.checked_sub(original_age).unwrap();
+        let save_instant = created_at + original_age;
         let item = pending_queue_item_from_intervention(
             &intervention(10, "same text", created_at),
             ChannelId::new(20),
