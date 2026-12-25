@@ -15,6 +15,12 @@ fn install(pane: &str, epoch: u64, end_id: &str) -> bool {
     })
 }
 
+fn take(pane: &str, id: &attempt::AttemptId) -> Option<String> {
+    session_host::with_tmux_source_authority(pane, |authority| {
+        attempt::take_ticket_under(id, authority)
+    })
+}
+
 fn pane() -> String {
     format!("a1-cap-{}", uuid::Uuid::new_v4().simple())
 }
@@ -61,14 +67,14 @@ fn first_dispatch_claim_is_typed_once_and_cannot_leak_through_a_resume_or_refusa
             None,
             "begin must consume its ticket"
         );
-        assert_eq!(attempt::take_ticket(&id).as_deref(), Some("first-end"));
-        assert_eq!(attempt::take_ticket(&id), None);
+        assert_eq!(take(pane, &id).as_deref(), Some("first-end"));
+        assert_eq!(take(pane, &id), None);
     }
     {
         let _later_fresh = attempt::begin(Some(CHANNEL), Some(pane));
         let id = attempt::current(CHANNEL, pane).unwrap();
         assert_eq!(
-            attempt::take_ticket(&id),
+            take(pane, &id),
             None,
             "later fresh must not reuse first dispatch's End"
         );
@@ -78,7 +84,7 @@ fn first_dispatch_claim_is_typed_once_and_cannot_leak_through_a_resume_or_refusa
     let _later = attempt::begin(Some(CHANNEL), Some(pane));
     let id = attempt::current(CHANNEL, pane).unwrap();
     assert_eq!(
-        attempt::take_ticket(&id),
+        take(pane, &id),
         None,
         "a refusal still consumes its first attempt"
     );

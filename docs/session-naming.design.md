@@ -431,7 +431,7 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 - canonical tuple로 channel collision을 구분하고 exact·alias 증거 divergence를 막는 코드가 이미 있다: 위 SHA `canonical_identity.rs:320`, `:492`, `:825`; `session_canonical_identity.rs:42`의 sanitize/truncate collision 계약시험.
 - inflight와 binding log의 **파일명**은 이미 channel ID 기반: `inflight/store.rs:90`, `binding_events.rs:240`. 새 이름 때문에 이를 다시 migration할 이유가 없다.
 - unknown host locator 원문 보존과 fail-closed 판독은 이미 있다: `inflight/host_locator.rs:32`, `:72`; full session key를 그대로 받는 host resolver [조사 당시 `SessionTargetInput`](https://github.com/itismyfield/AgentDesk/blob/5bcbb82297f5cc3ab8897b81ddb9891459e0321b/src/services/session_host/resolve.rs#L67-L80).
-- durable owner/channel sidecar가 이미 있다: `src/services/tmux_common.rs`의 `tmux_owner_path`·`tmux_channel_path`. tmux `@agentdesk_*`는 아직 신규 **설계**이며 현재 구현됐다고 쓰면 안 된다.
+- durable owner/channel sidecar가 이미 있다: `src/services/tmux_common.rs`의 `tmux_channel_path`와 `session_temp_path(…, "owner")`. tmux `@agentdesk_*`는 아직 신규 **설계**이며 현재 구현됐다고 쓰면 안 된다.
 
 ### 권장 해법과 자동 ownership
 
