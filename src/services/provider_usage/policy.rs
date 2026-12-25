@@ -4,6 +4,17 @@ use serde_json::Value;
 
 pub const DEFAULT_DANGER_PCT: u64 = 100;
 
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct WorkLine {
+    pub pct: u64,
+    pub free_sec: i64,
+}
+
+pub const WORK_LINE: WorkLine = WorkLine {
+    pct: 95,
+    free_sec: 3 * 60 * 60,
+};
+
 pub const DEFAULT_STALE_SEC: i64 = 600;
 
 pub(super) fn live_setting<T: Copy>(
