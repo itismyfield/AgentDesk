@@ -11,6 +11,7 @@ use crate::db::dispatched_sessions::hosted_execution::http_force::clear_retired_
 use crate::domain::provider::naming::build_hosted_session_name;
 use crate::services::codex::herdr_turn::restart_intent::moved_conversation;
 use crate::services::discord::runtime_store::channel_prefs::end_terminal_move;
+use crate::services::herdr_launch::clear_epoch::begin_clear;
 
 const PROVIDERS: [ProviderKind; 2] = [ProviderKind::Claude, ProviderKind::Codex];
 
@@ -156,6 +157,11 @@ async fn a_clear_after_the_move_opens_a_new_conversation_on_the_new_core() {
                     clear_retired_selector_pg(&rig.pool, rig.row().session_id(), &rig.record())
                         .await;
                 assert_eq!(cleared, Ok(true), "{case}");
+                let owner = rig.record().owner;
+                let clearing = begin_clear(&owner.provider, &owner.discord_token_hash, channel);
+                assert!(rig.turn().is_err(), "{case}");
+                drop(clearing);
+                assert_eq!(switching(channel), Some(new), "{case}");
                 assert_eq!(rig.turn(), Ok(()), "{case}");
                 assert_ne!(rig.conversation(), conversation, "{case}");
                 let saved = terminals(&rig.pool).await.unwrap();
