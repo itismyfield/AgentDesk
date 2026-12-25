@@ -582,8 +582,14 @@ fn stop_restarted_turns(surfaces: &[&str]) {
                         .register(case.provider.as_str().into(), shared)
                         .await;
                 }
+                let find = crate::services::agents::turn::find_agent_turn_session_pg;
+                if surface == "unrecorded" {
+                    let expected = find(&pool, &agent).await.unwrap().unwrap();
+                    let expected = expected.herdr_stop.unwrap();
+                    let answer = run_herdr_agent_stop(&registry, &expected).await.unwrap();
+                    assert_eq!(answer["outcome"], "host_refused", "{answer}");
+                }
                 if surface == "stale" {
-                    let find = crate::services::agents::turn::find_agent_turn_session_pg;
                     let expected = find(&pool, &agent).await.unwrap().unwrap();
                     let expected = expected.herdr_stop.unwrap();
                     let mut other_execution = expected.clone();
