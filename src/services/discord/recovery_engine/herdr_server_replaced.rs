@@ -48,6 +48,18 @@ pub async fn canonical_row(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<HostedObservation> {
+    match canonical_lookup(pool, token_hash, provider, channel).await {
+        HostedLookup::Found(row) => Some(row),
+        _ => None,
+    }
+}
+
+pub async fn canonical_lookup(
+    pool: &sqlx::PgPool,
+    token_hash: &str,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> HostedLookup {
     let channel = channel.get().to_string();
     let key = HostedLookupKey::Canonical {
         provider: provider.as_str(),
@@ -57,10 +69,7 @@ pub async fn canonical_row(
             channel_id: &channel,
         },
     };
-    match hosted::load_hosted_execution_pg(pool, key).await {
-        HostedLookup::Found(row) => Some(row),
-        _ => None,
-    }
+    hosted::load_hosted_execution_pg(pool, key).await
 }
 
 /// The nonce of a Bound row on `launch`, or of a Pending row there or with no pane yet.
