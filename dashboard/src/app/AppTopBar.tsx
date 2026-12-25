@@ -114,8 +114,7 @@ export function AppTopBar({
 }: AppTopBarProps) {
   const tr = (ko: string, en: string) => (isKo ? ko : en);
   const routeLabel = currentRoute ? (isKo ? currentRoute.labelKo : currentRoute.labelEn) : tr("홈", "Home");
-  const workspace = useProjectScope()?.workspace;
-  const workspaceName = workspace ? workspace.label[isKo ? 0 : 1] : "AgentDesk";
+  const workspaceName = useProjectScope()?.workspace.name ?? "AgentDesk";
   const [runningOpen, setRunningOpen] = useState(false);
   const notificationRef = useRef<HTMLDivElement>(null);
   const bellButtonRef = useRef<HTMLButtonElement>(null);

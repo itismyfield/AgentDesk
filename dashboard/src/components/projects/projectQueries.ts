@@ -1,0 +1,131 @@
+import { queryOptions, useQueries, useQuery, type QueryClient } from "@tanstack/react-query";
+import {
+  getPipeline, getProject, getProjectItem, isMissing, listFinishedItems, listProjects, listStageItems, listUsers, listWaitingItems, listWorkspaces,
+  type Project, type ProjectItem,
+} from "../../api/projects";
+import { FAILED_READ_RETRY_MS } from "../../lib/liveChanges";
+import type { SourceState } from "../home/homeModel";
+
+export const TODO_STAGE = "$todo";
+export const DONE_STAGE = "$done";
+
+export const PROJECTS_KEY = ["projects"] as const;
+export const WORKSPACES_KEY = ["workspaces"] as const;
+export const USERS_KEY = ["users"] as const;
+export const projectListKey = [...PROJECTS_KEY, "list"] as const;
+export const projectKey = (id: string) => [...PROJECTS_KEY, "one", id] as const;
+export const boardKey = (id: string) => [...PROJECTS_KEY, "items", id] as const;
+export const itemKey = (id: string, item: string) => [...PROJECTS_KEY, "item", id, item] as const;
+export const waitingKey = (id: string) => [...PROJECTS_KEY, "waiting", id] as const;
+export const pipelineKey = (id: string) => [...PROJECTS_KEY, "pipeline", id] as const;
+
+const LIVE = {
+  staleTime: Number.POSITIVE_INFINITY,
+  retry: false,
+  refetchInterval: (query: { state: { status: string; error: unknown } }) => (query.state.status === "error" && !isMissing(query.state.error) ? FAILED_READ_RETRY_MS : false),
+} as const;
+
+export interface Board {
+  items: ProjectItem[];
+  finishedCursor: string | null;
+  finishedPages: number;
+}
+
+export const projectOptions = (id: string) => queryOptions({ queryKey: projectKey(id), queryFn: () => getProject(id), ...LIVE });
+
+export function mergeItems(previous: readonly ProjectItem[], next: readonly ProjectItem[]): ProjectItem[] {
+  const merged = new Map(previous.map((item) => [item.id, item]));
+  for (const item of next) {
+    const known = merged.get(item.id);
+    if (!known || known.revision <= item.revision) merged.set(item.id, item);
+  }
+  return [...merged.values()];
+}
+
+async function finishedPages(id: string, pages: number, signal: AbortSignal) {
+  let page = await listFinishedItems(id, DONE_STAGE, null, signal);
+  const items = [...page.rows];
+  let read = 1;
+  while (page.next && read < pages) {
+    page = await listFinishedItems(id, DONE_STAGE, page.next, signal);
+    items.push(...page.rows);
+    read += 1;
+  }
+  return { items, cursor: page.next, pages: read };
+}
+
+async function readBoard(client: QueryClient, id: string, signal: AbortSignal): Promise<Board> {
+  const project = await client.fetchQuery({ ...projectOptions(id), staleTime: 0 });
+  const stages = project.stage_counts.flatMap(({ board_stage, count }) => (count > 0 && board_stage !== DONE_STAGE ? [board_stage] : []));
+  const shown = client.getQueryData<Board>(boardKey(id));
+  const [finished, ...open] = await Promise.all([
+    finishedPages(id, shown?.finishedPages ?? 1, signal),
+    ...stages.map((stage) => listStageItems(id, stage, signal)),
+  ]);
+  const read = [...open.flat(), ...finished.items];
+  const ids = new Set(read.map((item) => item.id));
+  const moved = (client.getQueryData<Board>(boardKey(id))?.items ?? []).filter((item) => ids.has(item.id));
+  return { items: mergeItems(moved, read), finishedCursor: finished.cursor, finishedPages: finished.pages };
+}
+
+export const boardOptions = (client: QueryClient, id: string) => queryOptions({
+  queryKey: boardKey(id),
+  queryFn: ({ signal }) => readBoard(client, id, signal),
+  ...LIVE,
+});
+
+export async function readMoreFinished(client: QueryClient, id: string): Promise<void> {
+  const cursor = client.getQueryData<Board>(boardKey(id))?.finishedCursor;
+  if (!cursor) return;
+  const page = await listFinishedItems(id, DONE_STAGE, cursor);
+  client.setQueryData<Board>(boardKey(id), (board) => (board?.finishedCursor === cursor
+    ? { items: mergeItems(board.items, page.rows), finishedCursor: page.next, finishedPages: board.finishedPages + 1 }
+    : board));
+}
+
+const listOptions = queryOptions({ queryKey: projectListKey, queryFn: ({ signal }) => listProjects(signal), ...LIVE });
+
+export const useProjects = () => useQuery(listOptions);
+export const useWorkspaces = () => useQuery({ queryKey: WORKSPACES_KEY, queryFn: ({ signal }) => listWorkspaces(signal), ...LIVE });
+export const useUsers = () => useQuery({ queryKey: USERS_KEY, queryFn: ({ signal }) => listUsers(signal), ...LIVE });
+export const useProject = (id: string) => useQuery(projectOptions(id));
+export const useProjectItem = (id: string, item: string) => useQuery({ queryKey: itemKey(id, item), queryFn: () => getProjectItem(id, item), ...LIVE });
+export const usePipeline = (id: string) => useQuery({ queryKey: pipelineKey(id), queryFn: ({ signal }) => getPipeline(id, signal), ...LIVE });
+
+export interface WaitingItem {
+  project: Pick<Project, "id" | "name">;
+  item: ProjectItem;
+}
+
+export function useWaitingItems(): { items: WaitingItem[]; state: SourceState } {
+  const list = useProjects();
+  const projects = (list.data ?? []).filter((project) => project.counts.waiting > 0);
+  return useQueries({
+    queries: projects.map((project) => ({ queryKey: waitingKey(project.id), queryFn: ({ signal }: { signal: AbortSignal }) => listWaitingItems(project.id, signal), ...LIVE })),
+    combine: (reads) => ({
+      items: reads.flatMap((read, index) => (read.data ?? []).map((item) => ({ project: projects[index], item }))),
+      state: list.isError || reads.some((read) => read.isError) ? "failed" : list.data && reads.every((read) => read.data) ? "ok" : "loading",
+    }),
+  });
+}
+
+function patchList(client: QueryClient, id: string, project: Project | null) {
+  client.setQueryData<Project[]>(projectListKey, (list) => list?.flatMap((known) => {
+    if (known.id !== id) return [known];
+    return project && project.status !== "archived" ? [project] : [];
+  }));
+}
+
+export async function refreshProject(client: QueryClient, id: string): Promise<void> {
+  try {
+    const project = await client.fetchQuery({ ...projectOptions(id), staleTime: 0 });
+    if (project.status !== "archived" && !client.getQueryData<Project[]>(projectListKey)?.some((known) => known.id === id)) {
+      await client.invalidateQueries({ queryKey: projectListKey });
+      return;
+    }
+    patchList(client, id, project);
+  } catch (error) {
+    if (isMissing(error)) patchList(client, id, null);
+    else await client.invalidateQueries({ queryKey: projectListKey, refetchType: "none" });
+  }
+}

@@ -33,7 +33,7 @@ const CACHED_GET_TTL_MS = 60_000;
 const cachedGets = new Map<string, CachedGetEntry>();
 // Last ETag and body per GET, in memory only: authenticated requests use
 // no-store, so the browser never revalidates for us.
-const ETAG_MAX_ENTRIES = 20;
+const ETAG_MAX_ENTRIES = 200;
 const etagBodies = new Map<string, { etag: string; payload: unknown }>();
 onCredentialChange(() => {
   inflightGets.clear();
@@ -246,6 +246,7 @@ async function send<T>(
         });
         auth.signal.throwIfAborted();
         if (res.status === 304 && remembered) {
+          rememberEtagBody(url, remembered.etag, remembered.payload);
           storeCachedGet(url, remembered.payload);
           return remembered.payload as T;
         }

@@ -59,7 +59,7 @@ export class BoardMotion extends Component<BoardMotionProps> {
   }
 
   getSnapshotBeforeUpdate(previous: BoardMotionProps): Snapshot | null {
-    if (previous.placement === this.props.placement || previous.viewKey !== this.props.viewKey) return null;
+    if (previous.placement === this.props.placement || previous.viewKey !== this.props.viewKey || reducedMotion()) return null;
     const moved = new Set(movedTasks(previous.placement, this.props.placement));
     if (moved.size === 0 && sameOrder(previous.placement, this.props.placement)) return null;
     const rects = new Map<string, DOMRect>();
@@ -76,8 +76,7 @@ export class BoardMotion extends Component<BoardMotionProps> {
     if (!snapshot || typeof Element.prototype.animate !== "function") return;
     const moved = movedTasks(previous.placement, this.props.placement);
     const cards = new Map(this.cards().map((card) => [card.dataset.boardCard!, card]));
-    const settle = reducedMotion() || Date.now() - this.visibleSince < RETURN_GRACE_MS;
-    if (settle) {
+    if (Date.now() - this.visibleSince < RETURN_GRACE_MS) {
       new Set(moved.map((id) => cards.get(id) ?? this.column(this.props.placement.get(id)))).forEach((target) => this.highlight(target));
       return;
     }

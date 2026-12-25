@@ -19,8 +19,10 @@ import type { Notification } from "../components/NotificationCenter";
 import { useFocusTrap } from "../components/common/overlay";
 import { AlertDialog } from "../kit/free/dialog-clean";
 import { agentName, buildRunningNowTasks, classifyAgents } from "../components/home/homeModel";
-import { AgentTurnsProvider, loadHomeCampaigns, reconcileStaleSessionTurn, stopAgentTurn, useAgentTurns, usePolled } from "../components/home/useHomeData";
+import { AgentTurnsProvider, reconcileStaleSessionTurn, stopAgentTurn, useAgentTurns } from "../components/home/useHomeData";
+import { useProjectLive } from "../components/projects/projectLive";
 import { ProjectScopeProvider } from "../components/projects/workspaces";
+import { useOfflineRecheck } from "../lib/liveChanges";
 import { MOBILE_LAYOUT_MEDIA_QUERY, TABLET_RAIL_MEDIA_QUERY } from "./breakpoints";
 import { DEFAULT_ROUTE_PATH, PRIMARY_ROUTES, findRouteByPath, type AppRouteEntry } from "./routes";
 import { AppMobileNavigation } from "./AppMobileNavigation";
@@ -98,7 +100,8 @@ export default function AppShell({
   } = useWorkspace();
 
   const mainRef = useRef<HTMLElement>(null);
-  const projectDigest = usePolled(loadHomeCampaigns, 60_000);
+  useProjectLive();
+  useOfflineRecheck(wsConnected);
   const [agentInfoAgent, setAgentInfoAgent] = useState<Agent | null>(null);
   const [showCommandPalette, setShowCommandPaletteState] = useState(false);
   const [showShortcutHelp, setShowShortcutHelpState] = useState(false);
@@ -285,30 +288,6 @@ export default function AppShell({
     media.addEventListener("change", sync);
     return () => media.removeEventListener("change", sync);
   }, []);
-
-  // #8369: While a full-window editor holds the window, mark background siblings outside the editor inert.
-  useLayoutEffect(() => {
-    if (!focused || !mainRef.current) return;
-    const root = mainRef.current;
-    const editor = root.querySelector<HTMLElement>(".campaign-pipeline.fixed, .campaign-relations-editor");
-    if (!editor) return;
-    const marked: HTMLElement[] = [];
-    let current: HTMLElement | null = editor;
-    while (current && current !== root) {
-      const parent: HTMLElement | null = current.parentElement;
-      if (!parent) break;
-      for (const child of Array.from(parent.children)) {
-        if (child !== current && child instanceof HTMLElement && child.tagName !== "DIALOG" && !child.inert) {
-          child.inert = true;
-          marked.push(child);
-        }
-      }
-      current = parent;
-    }
-    return () => {
-      for (const node of marked) node.inert = false;
-    };
-  }, [focused, location.key]);
 
   useEffect(() => {
     setShowNotificationPanel(false);
@@ -553,7 +532,7 @@ export default function AppShell({
 
   return (
     <AgentTurnsProvider turns={runningTurns} watched={workingAgentIds}>
-    <ProjectScopeProvider digest={projectDigest}>
+    <ProjectScopeProvider>
     <div
       className="fixed inset-0 flex overflow-hidden"
       style={{

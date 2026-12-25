@@ -30,6 +30,8 @@ import {
   monitorView,
   type HomeHealth,
 } from "../src/components/home/homeModel";
+import { projectFixture, projectItemFixture } from "../src/components/projects/projectFixtures";
+import { PROJECTS_KEY } from "../src/components/projects/projectQueries";
 import { UsageMeter } from "../src/kit/pro/usage-meter";
 import type { Agent, DispatchedSession } from "../src/types";
 import { transformKitSource } from "../scripts/sync-ui-kit.mjs";
@@ -73,6 +75,7 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  client = newClient();
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const dialog = HTMLDialogElement.prototype as HTMLDialogElement & {
     showModal?: () => void;
@@ -100,8 +103,11 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+const newClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+let client = newClient();
+
 function renderWithProviders(ui: React.ReactNode) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const qc = client;
   return act(async () => {
     root.render(
       <QueryClientProvider client={qc}>
@@ -212,7 +218,7 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
         alerts={[]}
         agents={[]}
         decisions="ok"
-        campaigns="ok"
+        projects="ok"
         tr={tr}
       />,
     );
@@ -269,7 +275,7 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
           alerts={alerts}
           agents={[]}
           decisions="ok"
-          campaigns="ok"
+          projects="ok"
           tr={tr}
           onReconcileSession={onReconcile}
         />
@@ -416,15 +422,19 @@ describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats t
     expect(onStop).toHaveBeenCalledWith("agent:ada");
   });
 
-  it("indexes campaigns, #issue tasks, #adk-cc sessions, settings keys, and routine run-now in CommandPalette", async () => {
+  it("finds projects, #issue tasks, #adk-cc sessions, settings keys, and routine run-now in CommandPalette", async () => {
     const onNavigate = vi.fn();
     const onNotify = vi.fn();
     const onClose = vi.fn();
+    const issue = { repo: "o/r", number: 1234, url: "https://github.com/o/r/issues/1234", title: null, state: "open" };
+    client.setQueryData([...PROJECTS_KEY, "list"], [projectFixture({ id: "p1", name: "릴리스 1124 프로젝트" })]);
+    client.setQueryData([...PROJECTS_KEY, "items", "p1"], {
+      items: [projectItemFixture({ id: "issue-1234", project_id: "p1", title: "대시보드 v3 후속 묶음", issue })], finishedCursor: null, finishedPages: 1,
+    });
     await renderWithProviders(
       <CommandPalette
         agents={[makeAgent("ada", { name_ko: "아다" })]}
         sessions={[makeSession("adk-cc-main", { status: "turn_active", session_info: "스웜 조율" })]}
-        campaigns={[{ id: "camp-1", title: "릴리스 1124 캠페인", status: "active", updated_at: "2026-11-24T00:00:00Z", nodes: [{ id: "node-1234", title: "대시보드 v3 후속 묶음", status: "running", github_issue_number: 1234 }] } as never]}
         routines={[{ id: "rt-1", name: "야간 헬스체크", status: "enabled", ...routineDefaults, script_ref: "health.py", schedule: "0 3 * * *", agent_id: null, next_due_at: null, last_run_at: null, last_result: null, checkpoint: null, discord_thread_id: null, in_flight_run_id: null, created_at: "", updated_at: "" }]}
         configEntries={[]}
         isKo={true}
@@ -438,7 +448,7 @@ describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats t
 
     const text = container.textContent ?? "";
     expect(text).toContain("#adk-cc-main");
-    expect(text).toContain("릴리스 1124 캠페인");
+    expect(text).toContain("릴리스 1124 프로젝트");
     expect(text).toContain("#1234 대시보드 v3 후속 묶음");
     expect(text).toContain("지금 실행: 야간 헬스체크");
 
@@ -460,8 +470,8 @@ describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats t
     const runRow = Array.from(container.querySelectorAll<HTMLButtonElement>(".aui-command-menu-row")).find((r) =>
       r.textContent?.includes("지금 실행: 야간 헬스체크"),
     )!;
-    const client = await vi.importActual<typeof import("../src/api/httpClient")>("../src/api/httpClient");
-    vi.mocked(request).mockImplementationOnce(client.request);
+    const http = await vi.importActual<typeof import("../src/api/httpClient")>("../src/api/httpClient");
+    vi.mocked(request).mockImplementationOnce(http.request);
     const send = vi.fn(async () => Response.json({ outcome: { status: "running" } }));
     vi.stubGlobal("fetch", send);
     await act(async () => { runRow.click(); });

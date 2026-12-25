@@ -13,12 +13,13 @@ Cap, CardNote, CardSkeleton, Chip, HeaderLink, InspSection, KeyValue, KitCard, R
 } from "../common/KitPrimitives";
 import { formatClock } from "../dashboard/routineModel";
 import {
-AGENT_STATES, CAMPAIGNS_PATH, agentLine, agentName, agentStateLabel, buildSystemRows, describeHealthReasons, entryPromptCacheChip, monitorView,
+AGENT_STATES, agentLine, agentName, agentStateLabel, buildSystemRows, describeHealthReasons, entryPromptCacheChip, monitorView,
 systemNeedsAttention, todoHeaderLink, todoStatus, unlinkedMonitorView,
 type HomeAgent, type HomeAgentState, type HomeHealth, type HomeMementoStatus, type HomeTone, type HomeTurn, type MonitorView,
 type SourceState, type TodoItem, type Tr, type TriageAlert,
 } from "./homeModel";
-import { loadHealthDetailOnDemand, loadHomeHealth, loadHomeMemento, useAgentTurns, usePolled, type Loaded } from "./useHomeData";
+import { PROJECTS_PATH } from "../projects/projectView";
+import { loadHealthDetailOnDemand, loadHomeHealth, loadHomeMemento, NO_TOPICS, TURN_TOPICS, useAgentTurns, useLiveRead, type Loaded } from "./useHomeData";
 
 const TODO_ROWS = 5;
 const FULL_TOUCH_BUTTON_STYLE = {
@@ -63,7 +64,7 @@ export function HomeTodoCard({
   alerts = [],
   agents,
   decisions,
-  campaigns,
+  projects,
   tr,
   onReconcileSession,
   busySessionKeys,
@@ -73,7 +74,7 @@ export function HomeTodoCard({
   alerts?: TriageAlert[];
   agents: Agent[];
   decisions: SourceState;
-  campaigns: SourceState;
+  projects: SourceState;
   tr: Tr;
   onReconcileSession?: (sessionKey: string) => Promise<void> | void;
   busySessionKeys?: ReadonlySet<string>;
@@ -87,7 +88,7 @@ export function HomeTodoCard({
 
   const total = alerts.length + items.length;
   const hidden = Math.max(0, items.length - TODO_ROWS);
-  const status = todoStatus(total, [decisions, campaigns]);
+  const status = todoStatus(total, [decisions, projects]);
   const headerLink = todoHeaderLink(items, alerts, tr);
 
   const toggleHealthReasons = useCallback(async (fallbackReasons: string[]) => {
@@ -122,7 +123,7 @@ export function HomeTodoCard({
             <strong className="font-semibold text-[var(--fg)]">{tr("할 일 0", "To do 0")}</strong>
             <span className="truncate text-[var(--fg-muted)]">{tr("지금 할 일이나 긴급 경보가 없어요.", "Nothing needs you right now.")}</span>
           </span>
-          <HeaderLink to={CAMPAIGNS_PATH}>{tr("프로젝트에서 보기", "Open projects")}</HeaderLink>
+          <HeaderLink to={PROJECTS_PATH}>{tr("프로젝트에서 보기", "Open projects")}</HeaderLink>
         </div>
       </KitCard>
     );
@@ -222,7 +223,7 @@ export function HomeTodoCard({
             </div>
           ) : null}
           {decisions === "failed" ? <CardNote>{tr("결정을 읽지 못했어요. 결정 화면에서 다시 시도해 주세요.", "Decisions did not load. Try again on the Decisions page.")}</CardNote> : null}
-          {campaigns === "failed" ? <CardNote>{tr("프로젝트 요약을 읽지 못해 할 일 일부는 확인 불가예요.", "Project summaries did not load, so some to-dos are unknown.")}</CardNote> : null}
+          {projects === "failed" ? <CardNote>{tr("프로젝트 요약을 읽지 못해 할 일 일부는 확인 불가예요.", "Project summaries did not load, so some to-dos are unknown.")}</CardNote> : null}
         </>
       )}
     </SectionCard>
@@ -238,9 +239,9 @@ export function HomeSystemCard({ healthState, mementoState, agents, onlyWhenOff,
   tr: Tr;
   className?: string;
 }) {
-  const internalHealth = usePolled(loadHomeHealth, 30_000, healthState === undefined);
+  const internalHealth = useLiveRead(loadHomeHealth, TURN_TOPICS, healthState === undefined);
   const loadMemento = useCallback(() => loadHomeMemento(agents), [agents]);
-  const internalMemento = usePolled(loadMemento, 60_000, mementoState === undefined);
+  const internalMemento = useLiveRead(loadMemento, NO_TOPICS, mementoState === undefined);
   const health = healthState ?? internalHealth;
   const memento = mementoState ?? internalMemento;
   const [reasonsOpen, setReasonsOpen] = useState(false);

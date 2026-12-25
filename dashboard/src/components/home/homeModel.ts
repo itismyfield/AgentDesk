@@ -1,5 +1,5 @@
-import type { Campaign, CampaignNode, CampaignNodeStatus } from "../../api/campaigns";
 import type { Decision } from "../../api/decisions";
+import type { Project } from "../../api/projects";
 import type { RoutineRecord } from "../../api/routines";
 import type { HealthResponse, RuntimeConfigResponse } from "../../api/settingsRuntime";
 import { formatRelativeTime } from "../../app/shellFormatting";
@@ -18,35 +18,15 @@ import { aggregateDegradedReasons } from "../../lib/healthReasons";
 import { withInferredLinkedAgents } from "../../contexts/session-overlay";
 import type { Agent, DispatchedSession } from "../../types";
 import { parseChannelNameFromSessionKey } from "../agent-manager/discord-routing";
-import { cardTitle, coerceTimestampMs } from "../agent-manager/kanban-utils";
-import { isLedgerHumanApprovalPending } from "../campaigns/campaignOverviewModel";
-import { campaignLocationQuery } from "../campaigns/relationsEditorModel";
+import { coerceTimestampMs } from "../agent-manager/kanban-utils";
 import { formatRateLimitWindowLabel, transformRLProviders, type RawRLProvider } from "../dashboard/MiniRateLimitBarModel";
 import { formatClock, parseTime } from "../dashboard/routineModel";
 import { decisionPath } from "../decisions/decisionModel";
-import { progressOf } from "../projects/progress";
-import { workspaceOf, type WorkspaceId } from "../projects/workspaces";
+import type { WaitingItem } from "../projects/projectQueries";
+import { PROJECTS_PATH, countsLine, isOpenProject, itemState, progressOf, projectPath, projectStatusLabel, projectTone, waitingPath } from "../projects/projectView";
 
 export type Tr = (ko: string, en: string) => string;
 export type HomeTone = "ok" | "info" | "warn" | "err" | "neutral";
-
-export interface HomeLegacySummary extends Pick<Campaign, "id" | "title" | "status" | "updated_at"> {
-  workspace: WorkspaceId;
-  node_total: number;
-  node_counts: Record<CampaignNodeStatus, number>;
-  pending_approvals: Array<Pick<CampaignNode, "id" | "title" | "assignee" | "issue_url" | "updated_at">>;
-}
-
-export function summarizeCampaign(campaign: Campaign): HomeLegacySummary {
-  const { id, title, status, updated_at, nodes } = campaign;
-  const node_counts: HomeLegacySummary["node_counts"] = { pending: 0, running: 0, blocked: 0, completed: 0, failed: 0, skipped: 0 };
-  for (const node of nodes) node_counts[node.status] += 1;
-  const pending_approvals = status === "completed" || status === "cancelled" ? [] : nodes.filter((node) =>
-    node.status !== "completed" && node.status !== "skipped" && isLedgerHumanApprovalPending(node.stage, node.next_action, node.blocker));
-  return { id, title, status, updated_at, workspace: workspaceOf(campaign), node_total: nodes.length, node_counts, pending_approvals };
-}
-
-export const CAMPAIGNS_PATH = "/projects";
 
 const join = (...parts: Array<string | null | undefined | false>) => parts.filter(Boolean).join(" · ");
 const DISPLAY_PROVIDERS = ["claude", "codex", "copilot", "antigravity", "api"] as const;
@@ -442,7 +422,7 @@ export function buildRunningNowTasks({
 
 export interface TodoItem {
   key: string;
-  kind: "approve" | "decide";
+  kind: "attention" | "decide";
   tone: HomeTone;
   chip: string;
   title: string;
@@ -491,9 +471,9 @@ function formatTodoIssueTitle(rawTitle: string, issueNumber?: string | number | 
   return clean ? `#${issue} ${clean}` : `#${issue}`;
 }
 
-export function buildTodoItems({ decisions, legacy, tr, isKo }: {
+export function buildTodoItems({ decisions, waiting, tr, isKo }: {
   decisions?: ReadonlyArray<Pick<Decision, "request_id" | "title" | "created_at" | "agent_id">> | null;
-  legacy?: ReadonlyArray<HomeLegacySummary> | null;
+  waiting?: ReadonlyArray<WaitingItem>;
   tr: Tr;
   isKo: boolean;
 }): TodoItem[] {
@@ -514,21 +494,20 @@ export function buildTodoItems({ decisions, legacy, tr, isKo }: {
       agentId: decision.agent_id,
     });
   }
-  for (const campaign of legacy ?? []) {
-    if (campaign.status === "completed" || campaign.status === "cancelled") continue;
-    for (const node of campaign.pending_approvals) {
-      const issue = node.issue_url?.match(/\/issues\/(\d+)/)?.[1];
-      items.push({
-        key: `legacy:${campaign.id}:${node.id}`,
-        kind: "approve",
-        tone: "warn",
-        chip: tr("승인 대기", "Approval"),
-        title: formatTodoIssueTitle(cardTitle(node.title ?? node.id), issue),
-        detail: join(campaign.title, ago(node.updated_at)),
-        to: `/projects${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: node.id })}`,
-        agentId: node.assignee ?? null,
-      });
-    }
+  const listed = new Set((decisions ?? []).map((decision) => decision.request_id));
+  for (const { project, item } of waiting ?? []) {
+    if (item.waiting?.decision_request_id && listed.has(item.waiting.decision_request_id)) continue;
+    const state = itemState(item, tr);
+    items.push({
+      key: `item:${project.id}:${item.id}`,
+      kind: "attention",
+      tone: state?.tone ?? "warn",
+      chip: state?.text ?? tr("확인 필요", "Attention"),
+      title: formatTodoIssueTitle(item.title, item.issue?.number),
+      detail: join(project.name, item.waiting?.text, ago(item.updated_at)),
+      to: waitingPath(project.id, item),
+      agentId: item.agent?.id ?? null,
+    });
   }
   return items;
 }
@@ -590,6 +569,7 @@ export function todoHeaderLink(
       return { to: "/agents", label: tr("에이전트에서 보기", "Open agents") };
     }
   }
+  if (items.length > 0 && items.every((item) => item.kind === "attention")) return { to: PROJECTS_PATH, label: tr("프로젝트에서 보기", "Open projects") };
   return { to: "/decisions", label: tr("결정에서 보기", "Open decisions") };
 }
 
@@ -796,9 +776,7 @@ export function systemNeedsAttention(rows: SystemRow[], tr: Tr): boolean {
   return rows.some((row) => row.tone === "warn" || row.tone === "err" || (row.key !== "memento" && row.value === unknown));
 }
 
-// ── Campaigns ──
-
-export interface CampaignRow {
+export interface ProjectRow {
   key: string;
   live: boolean;
   title: string;
@@ -809,41 +787,21 @@ export interface CampaignRow {
   line: string;
 }
 
-const LEGACY_ORDER: HomeLegacySummary["status"][] = ["active", "paused", "planned"];
-
-function legacyCampaignRow(campaign: HomeLegacySummary, tr: Tr): CampaignRow {
-  const { node_counts: counts, node_total: total } = campaign;
-  const { scope, ratio } = progressOf({ done: counts.completed, total, skipped: counts.skipped });
-  const [label, tone]: [string, HomeTone] = campaign.status === "active"
-    ? [tr("진행 중", "Active"), "info"]
-    : campaign.status === "paused" ? [tr("멈춤", "Paused"), "warn"] : [tr("준비됨", "Planned"), "neutral"];
-  return {
-    key: `legacy:${campaign.id}`,
-    live: campaign.status === "active",
-    title: campaign.title,
-    status: join(label, tr(`작업 ${total}개`, `${total} tasks`)),
-    tone,
-    to: `/projects${campaignLocationQuery({ mode: "legacy", campaign: campaign.id, node: null })}`,
-    ratio: scope ? ratio : null,
-    line: join(
-      tr(`${scope}개 중 ${counts.completed}개 끝남`, `${counts.completed} of ${scope} done`),
-      counts.running > 0 && tr(`진행 중 ${counts.running}`, `${counts.running} running`),
-      counts.blocked > 0 && tr(`막힘 ${counts.blocked}`, `${counts.blocked} blocked`),
-    ),
-  };
-}
-
-export function buildCampaignRows({ legacy, tr, limit }: {
-  legacy: ReadonlyArray<HomeLegacySummary> | null;
-  tr: Tr;
-  limit: number;
-}): { rows: CampaignRow[]; shown: number } {
-  const ledger = (legacy ?? [])
-    .filter((campaign) => LEGACY_ORDER.includes(campaign.status))
-    .sort((left, right) => LEGACY_ORDER.indexOf(left.status) - LEGACY_ORDER.indexOf(right.status) || right.updated_at.localeCompare(left.updated_at))
-    .map((campaign) => legacyCampaignRow(campaign, tr));
-  const live = ledger.filter((row) => row.live);
-  return { rows: [...live, ...ledger.filter((row) => !row.live)], shown: Math.max(limit, live.length) };
+export function buildProjectRows({ projects, tr, limit }: { projects: ReadonlyArray<Project>; tr: Tr; limit: number }): { rows: ProjectRow[]; shown: number } {
+  const rows = projects
+    .filter(isOpenProject)
+    .map((project): ProjectRow => ({
+      key: project.id,
+      live: project.status === "active" && project.control === "running",
+      title: project.name,
+      status: join(projectStatusLabel(project, tr), tr(`작업 ${project.counts.total}개`, `${project.counts.total} tasks`)),
+      tone: projectTone(project),
+      to: projectPath(project.id),
+      ratio: project.counts.total ? progressOf(project) : null,
+      line: countsLine(project, tr),
+    }))
+    .sort((left, right) => Number(right.live) - Number(left.live));
+  return { rows, shown: Math.max(limit, rows.filter((row) => row.live).length) };
 }
 
 // ── Today's routines ──

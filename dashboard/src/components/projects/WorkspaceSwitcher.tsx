@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { matchPath, useLocation, useNavigate } from "react-router";
 import { ROW_HOVER_CLASS, cn } from "../common/KitPrimitives";
 import { focusMenuItem, handleMenuKeys } from "../common/menuKeys";
-import { WORKSPACES, useProjectScope, type WorkspaceEntry } from "./workspaces";
+import { useProjectScope, type WorkspaceEntry } from "./workspaces";
 
 export function WorkspaceMark({ workspace, className }: { workspace: WorkspaceEntry; className?: string }) {
   return (
@@ -12,7 +12,7 @@ export function WorkspaceMark({ workspace, className }: { workspace: WorkspaceEn
       className={cn("grid size-[22px] shrink-0 place-items-center rounded-[6px] text-[11px] leading-none font-semibold text-white", className)}
       style={{ background: workspace.color }}
     >
-      {workspace.mark}
+      {[...workspace.name][0]?.toUpperCase()}
     </span>
   );
 }
@@ -45,16 +45,15 @@ export function WorkspaceSwitcher({ isKo, compact = false }: { isKo: boolean; co
     };
   }, [open]);
   if (!scope) return null;
-  const { workspace, selectWorkspace } = scope;
-  const name = (entry: WorkspaceEntry) => entry.label[isKo ? 0 : 1];
-  const choose = (id: WorkspaceEntry["id"]) => {
+  const { workspace, workspaces, selectWorkspace } = scope;
+  const choose = (id: string) => {
     setOpen(false);
     trigger.current?.focus();
     if (id === workspace.id) return;
     selectWorkspace(id);
-    if (matchPath({ path: "/projects", end: false }, pathname)) void navigate("/projects", { state: { workspace: id } });
+    if (matchPath({ path: "/projects", end: false }, pathname)) void navigate("/projects");
   };
-  const label = isKo ? `워크스페이스: ${name(workspace)}` : `Workspace: ${name(workspace)}`;
+  const label = isKo ? `워크스페이스: ${workspace.name}` : `Workspace: ${workspace.name}`;
   return (
     <div
       ref={root}
@@ -79,7 +78,7 @@ export function WorkspaceSwitcher({ isKo, compact = false }: { isKo: boolean; co
         <WorkspaceMark workspace={workspace} />
         {compact ? null : (
           <>
-            <span className="min-w-0 truncate text-[13.5px] leading-5 font-semibold text-[var(--fg)]">{name(workspace)}</span>
+            <span className="min-w-0 truncate text-[13.5px] leading-5 font-semibold text-[var(--fg)]">{workspace.name}</span>
             <ChevronsUpDown size={13} aria-hidden className="shrink-0 text-[var(--fg-faint)]" />
           </>
         )}
@@ -91,7 +90,7 @@ export function WorkspaceSwitcher({ isKo, compact = false }: { isKo: boolean; co
           aria-label={isKo ? "워크스페이스 고르기" : "Choose a workspace"}
           className="absolute top-full left-0 z-40 mt-1 w-56 rounded-[var(--r-lg)] bg-[var(--bg-2)] p-1 shadow-[var(--shadow-md)]"
         >
-          {WORKSPACES.map((entry) => (
+          {workspaces.map((entry) => (
             <button
               key={entry.id}
               type="button"
@@ -101,7 +100,7 @@ export function WorkspaceSwitcher({ isKo, compact = false }: { isKo: boolean; co
               className={cn("flex h-9 w-full items-center gap-2 rounded-[var(--r-sm)] border-0 bg-transparent px-2 text-left text-[13.5px] text-[var(--fg)] pointer-coarse:h-11", ROW_HOVER_CLASS)}
             >
               <WorkspaceMark workspace={entry} className="size-5" />
-              <span className="min-w-0 flex-1 truncate">{name(entry)}</span>
+              <span className="min-w-0 flex-1 truncate">{entry.name}</span>
               {entry.id === workspace.id ? <Check size={14} aria-hidden className="text-[var(--fg-muted)]" /> : null}
             </button>
           ))}
