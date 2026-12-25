@@ -133,30 +133,31 @@
 # Python ReachabilityCanonicalEquivalence (tests/test_reachability_canonical_equivalence.py) | removed | #9307: the reachability tree the lint watched is deleted.
 # Python RuntimeSettingsContractTest.test_runtime_modes_are_public_through_config | removed | #9307: it checked only the export of the deleted RelayVerdictSource enum.
 # Python AdmissionTest.test_claim_reasons_follow_the_decision_under_the_adoption_lock | removed | #9307: 제품 호출자가 없는 옛 본문 점유와 사유 값을 삭제했다.
-# Python InstanceDeclarationTests.test_only_recorded_acp_declares_an_isolated_standby | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
-# Python InstanceDeclarationTests.test_agy_profile_declares_one_default_runtime_agent_run_from_its_login_home | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Shell test_deploy_rollback_health_4348 > #5736 relay-verdict deploy allowance | removed | #9307: no code emits relay_verdict reasons; test_deploy_verdict_health_axis_6092 keeps the mixed and unknown reason rules.
+# Python AcpCell::* | removed | #8120: 시험 서버 입력기를 삭제했다. 운영 채널 입력은 배포 스모크와 같은 하네스가 보낸다.
+# Python AgyDriverAdmissionTests::* | removed | #8120: agy 시험 서버 입력기의 허용 검사를 삭제했다.
+# Python AgyIdentityAdmissionTests::* | removed | #8120: agy 시험 서버의 봇·키 선언 검사를 삭제했다. Claude·Codex 검사는 유지한다.
+# Python AgyRecordedObservationTests::* | removed | #8120: agy 시험 서버의 observe-agy-acp 명령을 삭제했다.
+# Python AgyRotation::* | removed | #8120: 시험 서버 설정으로 돌던 주기 실행을 삭제했다. 주기·예산·유예·중단 복구·시간 한도·집계 만료는 DailyRun 시험이 확인한다.
+# Python AgySingleTurnDriverTests::* | removed | #8120: agy 시험 서버의 한 턴 입력과 비홈·홈 이동 명령을 삭제했다.
+# Python AgySmokeContract::* | removed | #8120: 시험 서버의 선언·교체·요청 큐 계약을 삭제했다. 채널 조회와 실행 거절은 Binding·Driver 시험이 확인한다.
+# Python ControlProtocolTests.test_only_an_authenticated_and_reaped_restart_consumes_the_stop_ack | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python DeployRequests::* | removed | #8120: 배포 요청 큐와 시험 서버 준비를 삭제했다. 배포 뒤 확인은 test_deploy_smoke_turn_scenarios_6561.sh의 agy 시험이 맡는다.
+# Python E65Verdict::* | removed | #8120: 별도 시험 서버용 E-65 판정기를 삭제했다. 답 0회·2회 판정은 TurnSmokeFromCollectedEvidence의 agy 시험이 확인한다.
 # Python InstanceDeclarationTests.test_agy_acp_dry_run_declares_a_separate_relay_instance | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python InstanceDeclarationTests.test_agy_declaration_refuses_foreign_app_or_login_and_an_mcp_login_home | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python InstanceDeclarationTests.test_agy_profile_declares_one_default_runtime_agent_run_from_its_login_home | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
 # Python InstanceDeclarationTests.test_down_removes_an_agy_acp_root_written_before_its_owner_declaration | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
 # Python InstanceDeclarationTests.test_down_removes_legacy_agy_model_roots_and_rejects_tampered_model | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
-# Python InstanceDeclarationTests.test_agy_declaration_refuses_foreign_app_or_login_and_an_mcp_login_home | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python InstanceDeclarationTests.test_only_recorded_acp_declares_an_isolated_standby | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python InstanceDeclarationTests.test_shared_profiles_that_still_carry_the_retired_capacity_switch_load | removed | #9307: 옛 키 허용을 폐기하고 test_profiles_reject_inline_secrets_external_overrides_and_channel_wildcards에서 불리언 값도 거절하는지 검증한다.
 # Python InstanceDownTests.test_down_unlinks_the_agy_log_alias_before_its_target | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
-# Python InstanceLiveFilesTests.test_publication_accepts_only_the_exact_relative_agy_log_link | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
 # Python InstanceLiveFilesTests.test_agy_log_link_refuses_a_lexically_valid_but_unsafe_destination | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
-# Python AgyIdentityAdmissionTests::* | removed | #8120: agy 시험 서버의 봇·키 선언 검사를 삭제했다. Claude·Codex 검사는 유지한다.
-# Python ControlProtocolTests.test_only_an_authenticated_and_reaped_restart_consumes_the_stop_ack | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
-# Python VerifiedSupervisorWiringTests.test_home_cycle_reaps_each_gateway_but_keeps_one_owned_database | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
-# Python VerifiedSupervisorWiringTests.test_home_cycle_does_not_start_standby_on_changed_database | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
-# Python VerifiedSupervisorWiringTests.test_opt_in_planned_restart_keeps_the_keeper_and_requires_exact_turn_after_old_exit | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
-# Python AgyDriverAdmissionTests::* | removed | #8120: agy 시험 서버 입력기의 허용 검사를 삭제했다.
-# Python AgyRecordedObservationTests::* | removed | #8120: agy 시험 서버의 observe-agy-acp 명령을 삭제했다.
-# Python AgySingleTurnDriverTests::* | removed | #8120: agy 시험 서버의 한 턴 입력과 비홈·홈 이동 명령을 삭제했다.
-# Python E65Verdict::* | removed | #8120: 별도 시험 서버용 E-65 판정기를 삭제했다. 답 0회·2회 판정은 TurnSmokeFromCollectedEvidence의 agy 시험이 확인한다.
-# Python DeployRequests::* | removed | #8120: 배포 요청 큐와 시험 서버 준비를 삭제했다. 배포 뒤 확인은 test_deploy_smoke_turn_scenarios_6561.sh의 agy 시험이 맡는다.
-# Python AcpCell::* | removed | #8120: 시험 서버 입력기를 삭제했다. 운영 채널 입력은 배포 스모크와 같은 하네스가 보낸다.
-# Python AgyRotation::* | removed | #8120: 시험 서버 설정으로 돌던 주기 실행을 삭제했다. 주기·예산·유예·중단 복구·시간 한도·집계 만료는 DailyRun 시험이 확인한다.
-# Python AgySmokeContract::* | removed | #8120: 시험 서버의 선언·교체·요청 큐 계약을 삭제했다. 채널 조회와 실행 거절은 Binding·Driver 시험이 확인한다.
+# Python InstanceLiveFilesTests.test_publication_accepts_only_the_exact_relative_agy_log_link | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
 # Python StopCommand::* | removed | #8120: 답하는 중 멈춤과 온 글은 test_agy_daily의 Driver 시험으로 옮겼다. 재시작 확인은 운영 서버를 재시작하지 않으므로 삭제했다.
-# Shell test_deploy_rollback_health_4348 > #5736 relay-verdict deploy allowance | removed | #9307: no code emits relay_verdict reasons; test_deploy_verdict_health_axis_6092 keeps the mixed and unknown reason rules.
+# Python VerifiedSupervisorWiringTests.test_home_cycle_does_not_start_standby_on_changed_database | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python VerifiedSupervisorWiringTests.test_home_cycle_reaps_each_gateway_but_keeps_one_owned_database | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
+# Python VerifiedSupervisorWiringTests.test_opt_in_planned_restart_keeps_the_keeper_and_requires_exact_turn_after_old_exit | removed | #8120: agy 시험 서버 프로필과 전용 재시작·home 이동을 삭제했다. Claude·Codex 시험 서버 검사는 유지한다.
 adk-base domain::lifecycle::tests::* | removed | #7651: 값을 읽던 곳이 옛 중계 본체와 행뿐이라 enum·토큰 필드를 함께 지웠다
 adk-discord services::discord::a2ui::tests::a2ui_fence_only_reply_has_one_notice | removed | Refs #8603 removes inline fence notices. Explicit publications use marked text chunks tested by oversize_surface_posts_fallback.
 adk-discord services::discord::a2ui::tests::a2ui_fence_recognizes_top_level_creates_in_order | removed | Refs #8603 removes inline fence detection in favor of explicit JSON publication.

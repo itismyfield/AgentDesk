@@ -48,7 +48,6 @@ impl Db {
             .unwrap()
     }
 
-    /// Polls a plain competitor until it wins `lock_id`, or `None` once `within` passes.
     async fn competitor_wins_within(
         &self,
         lock_id: i64,

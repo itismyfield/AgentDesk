@@ -15,7 +15,7 @@ ENV_FLAGS = {
 }
 CHANNEL_FLAGS = {"ADK_BUSY_INJECT_DISCORD_CHANNELS"}
 FEATURE_KEYS = {"env", "tui_writer", "tui_turn", "preferred_node"}
-OPTIONAL_FEATURE_KEYS = {"routines", "capacity_aware", "herdr_claude", "herdr_codex"}
+OPTIONAL_FEATURE_KEYS = {"routines", "herdr_claude", "herdr_codex"}
 
 
 class Unevaluable(InstanceError):
@@ -78,7 +78,7 @@ def validate_profile(profile):
         if any(snowflake(value) not in channels for value in selected):
             raise InstanceError("feature channel outside test allowlist")
         applied[key] = ",".join(selected)
-    for key in ("tui_writer", "tui_turn", "routines", "capacity_aware"):
+    for key in ("tui_writer", "tui_turn", "routines"):
         if key in features and type(features[key]) is not bool:
             raise InstanceError("feature switches must be explicit booleans")
     for key in ("herdr_claude", "herdr_codex"):

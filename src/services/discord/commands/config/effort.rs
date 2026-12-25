@@ -18,6 +18,7 @@ pub(super) async fn session_facts(
 }
 
 pub(super) fn model_for_write(
+    shared: &SharedData,
     provider: &ProviderKind,
     channel: serenity::ChannelId,
     channel_name: Option<&str>,
@@ -31,8 +32,13 @@ pub(super) fn model_for_write(
     let dispatch = dispatch_role
         .and_then(|id| resolve_role_binding(id, None))
         .and_then(|binding| binding.model);
-    let role = resolve_role_binding(channel, channel_name).and_then(|binding| binding.model);
-    let (model, source) = resolve_effective_model(explicit, dispatch.as_deref(), role.as_deref());
+    let role = settings_role_binding(channel, channel_name).and_then(|binding| binding.model);
+    let inherited = inherited_settings_parent(channel)
+        .map(|(parent, _)| parent)
+        .filter(|parent| !ignores_saved_settings(channel, Some(*parent)))
+        .and_then(|parent| Some(shared.overrides.model_overrides.get(&parent)?.clone()));
+    let saved = explicit.or(inherited.as_deref());
+    let (model, source) = resolve_effective_model(saved, dispatch.as_deref(), role.as_deref());
     runtime_model_for_turn(provider, &model, source)
 }
 
@@ -226,6 +232,7 @@ pub(in crate::services::discord) async fn update_channel_effort(
         .get(&channel)
         .map(|value| value.clone());
     let model = model_for_write(
+        shared,
         provider,
         channel,
         name.as_deref(),

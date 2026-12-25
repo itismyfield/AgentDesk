@@ -92,6 +92,29 @@ pub fn read_events(
     })
 }
 
+pub(super) fn recorded_launch(
+    path: &Path,
+    offset: u64,
+    launched: DateTime<Utc>,
+    agent: &str,
+    tool: &str,
+) -> std::io::Result<Option<Event>> {
+    let mut file = std::fs::File::open(path)?;
+    if offset == 0 || offset > file.metadata()?.len() {
+        return Ok(None);
+    }
+    find_last_complete_line(&mut file, offset, |end, line| {
+        let mut events = Vec::new();
+        if end == offset && let Ok(row) = serde_json::from_slice::<Value>(line)
+            && row["isSidechain"] != true
+            && row["timestamp"].as_str().and_then(|at| at.parse::<DateTime<Utc>>().ok()) == Some(launched)
+        {
+            record_events(&row, end, launched, &mut events);
+        }
+        Some(events.into_iter().find(|event| matches!(event, Event::Start { agent: a, tool: t, .. } if a == agent && t == tool)))
+    }).map(Option::flatten)
+}
+
 fn record_events(row: &Value, offset: u64, at: DateTime<Utc>, events: &mut Vec<Event>) {
     if row["type"] == "user"
         && let Some(blocks) = row["message"]["content"].as_array()
