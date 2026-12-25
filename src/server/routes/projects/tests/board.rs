@@ -828,7 +828,8 @@ async fn impossible_holds_ask_once_before_any_work_can_begin_pg() {
         "POST",
         "/projects/code/items",
         json!({
-            "id":"delayed","title":"선행 미완료","depends_on":["choice"]
+            "id":"delayed","title":"선행 미완료","priority":"1","depends_on":["choice"],
+            "acceptance":[{"id":"done","text":"된다"}]
         }),
     )
     .await;

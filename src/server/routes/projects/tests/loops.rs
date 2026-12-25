@@ -639,7 +639,7 @@ async fn reopening_one_issue_does_not_wait_for_another_live_worker_pg() {
     world.sync("CLOSED", "ClosedEvent", "").await;
     world.status("code", "issue-7", "done").await;
 
-    world.add("code", "other", "다른 일감").await;
+    world.add("code", "other", "초안").await;
     let other = world.turn().await;
     let before = world
         .until(&other.run(), "run", |run| run["state"] == "started")
