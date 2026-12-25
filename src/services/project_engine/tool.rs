@@ -175,8 +175,8 @@ impl Runner {
             let input = self.input(&opened).await?;
             match command(config, workspace, &opened[0].1, log.try_clone()?) {
                 Ok(command) => {
-                    let Some(answer) = self.launch(config, &opened, command, input, whole).await?
-                    else {
+                    let launched = self.launch(config, &opened, command, input, whole, &log);
+                    let Some(answer) = launched.await? else {
                         return Ok(());
                     };
                     answer
@@ -208,6 +208,7 @@ impl Runner {
         mut command: Command,
         input: Value,
         whole: bool,
+        log: &File,
     ) -> Result<Option<Answer>> {
         let mut request = tempfile::tempfile()?;
         serde_json::to_writer(&mut request, &input)?;
@@ -256,7 +257,8 @@ impl Runner {
         }
         let mut unstarted = Vec::new();
         let mut uncertain = Vec::new();
-        let mut changed = false;
+        let mut stale = false;
+        let mut uncancelled = false;
         for ((open, run), (id, project, live, immediate, evidence)) in opened.iter().zip(rows) {
             if run.id != id || open.project.id != project {
                 return Ok(None);
@@ -266,12 +268,11 @@ impl Runner {
             } else if !live && unknown_effect(run) {
                 uncertain.push(run);
             } else {
-                changed |= run.evidence != evidence
-                    || live != open.admits(run)
-                    || immediate && evidence["cancel"] != true;
+                stale |= run.evidence != evidence || live != open.admits(run);
+                uncancelled |= immediate && evidence["cancel"] != true;
             }
         }
-        if !unstarted.is_empty() || !uncertain.is_empty() {
+        if stale || !unstarted.is_empty() || !uncertain.is_empty() {
             tx.rollback().await?;
             drop(intent);
             for run in unstarted {
@@ -283,10 +284,11 @@ impl Runner {
                     bail!("{refused}");
                 }
             }
+            log.unlock()?;
             self.called.notify_one();
             return Ok(None);
         }
-        if changed {
+        if uncancelled {
             return Ok(None);
         }
         sqlx::query(
