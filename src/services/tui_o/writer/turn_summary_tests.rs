@@ -101,7 +101,7 @@ fn claude_api_quota_surfaces_in_the_failed_footer_not_in_quoted_answers() {
 }
 
 #[test]
-fn claude_turns_show_the_answer_model_display_name_and_effort_at_close() {
+fn short_claude_turns_use_the_answer_model_and_effort_at_close() {
     use crate::services::claude_tui::hook_bundle::statusline::{record_dir, record_path};
     use chrono::{Duration, Utc};
 
