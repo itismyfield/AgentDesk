@@ -1,14 +1,18 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
+use std::collections::BTreeMap;
+
 use sqlx::PgPool;
 
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
+    HostedLookup, HostedLookupKey, HostedObservation, HostedRecord, HostedState,
+    load_hosted_execution_pg,
 };
 use crate::services::session_host::{HostRecovery, recover};
+use crate::services::tui_prompt_dedupe::binding_events::{BindingTarget, latest_logged_read};
 use crate::services::{session_host::HerdrExecutionMatch, session_host::HerdrExecutionReader};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,4 +82,54 @@ pub(in crate::services::discord) async fn claude_row(
         channel_id: &channel.to_string(),
     };
     load_hosted_execution_pg(pool, HostedLookupKey::Canonical { provider, identity }).await
+}
+
+fn reconnect_keys(row: &HostedObservation) -> Vec<String> {
+    let HostedRecord::Known(record) = &row.record else {
+        return Vec::new();
+    };
+    let (owner, nonce) = (&record.owner, &record.execution_nonce);
+    let pane = record.location.as_ref();
+    let logical = owner.logical_key.trim();
+    let mut keys = vec![format!("logical {logical}"), format!("execution {nonce}")];
+    keys.extend(pane.map(|pane| format!("pane {} {}", pane.socket_addr, pane.pane_id)));
+    if let Ok(channel) = owner.channel_id.parse::<u64>() {
+        keys.push(format!("channel {channel}"));
+        if let Ok(Some(event)) = latest_logged_read(channel, &owner.logical_key)
+            && event.execution_nonce.as_ref() == Some(nonce)
+            && let BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } =
+                event.new
+        {
+            keys.push(format!("session {}", source.session_id.trim()));
+        }
+    }
+    keys
+}
+
+pub fn reconnect_batches(
+    rows: &[&HostedObservation],
+    run: &(impl Fn(&&HostedObservation) + Sync),
+) -> bool {
+    let keys: Vec<_> = rows.iter().map(|row| reconnect_keys(row)).collect();
+    let mut uses = BTreeMap::new();
+    for key in keys.iter().flatten() {
+        *uses.entry(key).or_insert(0) += 1;
+    }
+    let alone = |(row, keys): &(&&HostedObservation, &Vec<String>)| {
+        matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
+            && keys.len() == 5
+            && keys.iter().all(|key| uses[key] == 1)
+    };
+    let (apart, ordered): (Vec<_>, Vec<_>) = rows.iter().zip(&keys).partition(alone);
+    let batches = apart.chunks(8).chain(ordered.chunks(1));
+    batches.fold(true, |ok, batch| {
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = batch
+                .iter()
+                .map(|&(row, _)| scope.spawn(move || run(row)))
+                .collect();
+            jobs.into_iter()
+                .fold(ok, |ok, job| job.join().is_ok() && ok)
+        })
+    })
 }
