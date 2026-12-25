@@ -272,7 +272,6 @@ impl SnapshotV2 {
             self,
             super::effort_continue::Dropped::Only(std::slice::from_ref(&item)),
         );
-        self.handoff_input_left(&sources::identity(&item));
         item
     }
 }
@@ -439,9 +438,6 @@ impl Owner {
         let at = super::origin::now_ms();
         next.owe_queued(first..next.items.len(), TerminalOutcome::Cancelled, at);
         let queued: Vec<_> = next.items.drain(first..).collect();
-        if first == 0 {
-            next.handoff_fronts_left();
-        }
         if first == 0 && !queued.is_empty() {
             self.revoke_front();
         }

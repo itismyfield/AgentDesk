@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::board::Case;
 use super::definition::{ChoiceResult, Work, refused};
 use super::plan::Step;
-use super::run::{Ask, Executor, Failure, Input, Kind, Outcome, Run, State, Verdict};
+use super::run::{Ask, Executor, Failure, Input, Kind, Outcome, Run, State, TOOL_INTENT, Verdict};
 use super::verdict::{Refusal, Report, Status};
 use crate::domain::decision_options::AskOption;
 
@@ -72,6 +72,10 @@ impl Case {
             }
             _ => Some(self.read(&mut run, &report)?),
         };
+        let declined = outcome.is_none() && report.started == Some(false);
+        if declined && run.agent().is_none() && run.evidence[TOOL_INTENT] == true {
+            run.evidence[TOOL_INTENT] = json!(false);
+        }
         run.verdict.get_or_insert_default().report = written.clone();
         self.runs[index] = run;
         if let Some(outcome) = outcome {

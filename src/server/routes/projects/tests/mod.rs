@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -197,6 +198,283 @@ async fn registered_tools_receive_the_assigned_branch_and_close_policy_pg() {
         assert_eq!(&item["branch"], assigned);
         assert_eq!(item["closes_issue"].as_bool(), Some(closes_issue));
     }
+    world.close(server).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn landing_requires_measurements_from_the_registered_verifier_pg() {
+    let world = world::World::with(|source| {
+        source["workspaces"]["lab"]["landing_rules"] =
+            json!({"tools": ["land"], "verifier": "check", "input": "make.doc"});
+        source["workspaces"]["lab"]["tools"]["check"]["measures"] =
+            json!(["score", "production_scale", "workload_size", "before_after"]);
+    })
+    .await;
+    let server = world.serve(world::SOON);
+    world.project("proof", world::headless()).await;
+    let declared = json!({"landing_metrics": ["latency_ms"]});
+    for (id, input, reply, failure) in [
+        ("unclassified", json!({}), json!({"score": 1}), None),
+        (
+            "malformed",
+            json!({"landing_metrics": "latency_ms"}),
+            json!({"score": 1}),
+            Some("landing_metrics_invalid"),
+        ),
+        (
+            "missing",
+            declared.clone(),
+            json!({"score": 1, "production_scale": true, "workload_size": 50_000}),
+            Some("landing_numbers_missing"),
+        ),
+        (
+            "small",
+            declared.clone(),
+            json!({"score": 1, "production_scale": false, "workload_size": 2,
+            "before_after": {"latency_ms": {"before": 15.0, "after": 10.0}}}),
+            Some("landing_production_scale_missing"),
+        ),
+        (
+            "complete",
+            declared,
+            json!({
+                "score": 1, "production_scale": true, "workload_size": 50_000,
+                "before_after": {"latency_ms": {"before": 15.0, "after": 10.0}}
+            }),
+            None,
+        ),
+    ] {
+        world.answers(
+            &format!("check-{id}"),
+            &json!({"status": "ok", "measures": reply}),
+        );
+        let item = world
+            .site
+            .done(
+                "POST",
+                "/projects/proof/items",
+                json!({
+                    "id": id, "title": "초안", "priority": "1",
+                    "acceptance": [{"id": "done", "text": "된다"}],
+                    "input": input,
+                }),
+            )
+            .await;
+        if let Some(failure) = failure {
+            world
+                .until("/project-runs", "runs", |runs| {
+                    runs.as_array().unwrap().iter().any(|run| {
+                        run["item_uid"] == item["item"]["uid"]
+                            && run["stage_id"] == "land"
+                            && run["outcome"] == "errored"
+                            && run["evidence"]["error"]
+                                .as_str()
+                                .is_some_and(|why| why.contains(failure))
+                    })
+                })
+                .await;
+            assert!(world.calls(&format!("land-{id}")).is_empty());
+        } else {
+            assert_eq!(world.steps("proof", id).await, world::PASSED);
+            world.called(&format!("land-{id}"), 1).await;
+        }
+        let calls = world.reached(&format!("check-{id}"), 1).await;
+        let checked: Vec<_> = calls.iter().map(|by| &by["runs"][0]).collect();
+        let runs: BTreeSet<_> = checked.iter().map(|run| run["run_id"].as_str()).collect();
+        assert_eq!(runs.len(), checked.len(), "{calls:?}");
+        for run in checked {
+            assert_eq!(run["item"]["landing_metrics"], input["landing_metrics"]);
+        }
+    }
+    world.close(server).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn paused_build_node_keeps_commit_lanes_unclaimed_and_runs_other_stages_pg() {
+    let mut world = world::World::with(|source| {
+        source["projects"]["paused_build_nodes"] = json!(["here"]);
+        source["workspaces"]["lab"]["pause_safe_tools"] = json!(["check"]);
+    })
+    .await;
+    let server = world.serve(world::SOON);
+    world.answers("lane-build", &world::built());
+    world
+        .shaped("paused", world::headless(), world::commits)
+        .await;
+    world.add("paused", "build", "초안").await;
+    let waits = |runs: &Value| runs[0]["stage_id"] == "make" && runs[0]["state"] == "reserved";
+    world.until("/project-runs", "runs", waits).await;
+    for (project, writer) in [("talk", world::thread()), ("probe", world::headless())] {
+        let checked = |body: &mut Value| {
+            let stages = body["pipeline"]["stages"].as_array_mut();
+            stages.unwrap().truncate(2);
+        };
+        world.shaped(project, writer, checked).await;
+        world.add(project, project, "초안").await;
+        if project == "talk" {
+            let turn = world.turn().await;
+            world.write(&turn).await;
+        }
+        let steps = world.steps(project, project).await;
+        assert_eq!(steps, ["make passed", "check passed"]);
+    }
+    assert!(world.calls("lane-build").is_empty());
+
+    let mut config = (*world.site.config).clone();
+    config.projects.paused_build_nodes.clear();
+    crate::config_live_reload::install(config);
+    assert_eq!(world.steps("paused", "build").await, world::PASSED);
+    world.called("lane-build", 1).await;
+    world.close(server).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rules_turned_on_mid_run_still_collect_started_runs_pg() {
+    let world = world::World::open().await;
+    let server = world.serve(world::SOON);
+    let reached = |stage: &'static str, field: &'static str, value: &'static str| {
+        move |runs: &Value| {
+            let mut runs = runs.as_array().unwrap().iter();
+            runs.any(|run| {
+                let seen = run["stage_id"] == stage && run[field] == value;
+                seen && (value != "started" || !run["check_after"].is_null())
+            })
+        }
+    };
+    world
+        .shaped("code", world::headless(), world::commits)
+        .await;
+    world.answers("lane-ship", &world::built());
+    world.answers("land-ship", &world::pending(json!("merging")));
+    world.answers("lane-live", &world::pending(json!({"session": "live"})));
+    let path = "/projects/code/items";
+    world.site.done("POST", path, measured("ship")).await;
+    let landing = reached("land", "state", "started");
+    world.until("/project-runs", "runs", landing).await;
+    world.add("code", "live", "초안").await;
+    let building = reached("make", "state", "started");
+    world.until("/project-runs", "runs", building).await;
+
+    let mut config = ruled(&world);
+    config.projects.paused_build_nodes.insert("here".to_owned());
+    crate::config_live_reload::install(config);
+    world.lift("land-ship.answer");
+    world.answers("lane-live", &world::built());
+    let landed = reached("land", "outcome", "passed");
+    world.until("/project-runs", "runs", landed).await;
+    let made = |runs: &Value| {
+        let runs = runs.as_array().unwrap().iter();
+        let made = runs.filter(|run| run["stage_id"] == "make" && run["outcome"] == "passed");
+        made.count() == 2
+    };
+    world.until("/project-runs", "runs", made).await;
+    world.close(server).await;
+}
+
+#[cfg(unix)]
+fn measured(id: &str) -> Value {
+    json!({
+        "id": id, "title": "초안", "priority": "1",
+        "acceptance": [{"id": "done", "text": "된다"}],
+        "input": {"landing_metrics": ["latency_ms"]}})
+}
+
+#[cfg(unix)]
+fn ruled(world: &world::World) -> Config {
+    let mut config = (*world.site.config).clone();
+    let rules = json!({"tools": ["land"], "verifier": "check", "input": "make.doc"});
+    let lab = config.workspaces.get_mut("lab").unwrap();
+    lab.landing_rules = serde_json::from_value(rules).unwrap();
+    config
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn landings_begun_before_the_rules_survive_a_lost_node_and_a_restart_pg() {
+    let mut world = world::World::open().await;
+    let seen = "INSERT INTO worker_nodes (instance_id, last_heartbeat_at) VALUES ('there', NOW())
+                ON CONFLICT (instance_id) DO UPDATE SET last_heartbeat_at = NOW()";
+    let gone = "UPDATE worker_nodes SET last_heartbeat_at = NOW() - INTERVAL '1 hour'";
+    let pool = world.site.pool.clone();
+    sqlx::query(seen).execute(&pool).await.unwrap();
+    world.answers("land-polled", &world::pending(json!("merging")));
+    world.flag("land-called.hold");
+    world.project("code", world::headless()).await;
+    for id in ["polled", "called"] {
+        let path = "/projects/code/items";
+        world.site.done("POST", path, measured(id)).await;
+    }
+    world.node = "there";
+    let lost = world.serve(world::SOON);
+    world.called("land-called", 1).await;
+    let polled = |runs: &Value| {
+        let mut runs = runs.as_array().unwrap().iter();
+        runs.any(|run| run["stage_id"] == "land" && run["state"] == "started")
+    };
+    world.until("/project-runs", "runs", polled).await;
+    drop(lost);
+    sqlx::query(gone).execute(&pool).await.unwrap();
+
+    crate::config_live_reload::install(ruled(&world));
+    world.node = "here";
+    let other = world.serve(world::SOON);
+    let doubted = |runs: &Value| {
+        let runs = runs.as_array().unwrap().iter();
+        runs.filter(|run| run["state"] == "unknown").count() == 2
+    };
+    world.until("/project-runs", "runs", doubted).await;
+    drop(other);
+
+    world.lift("land-polled.answer");
+    world.lift("land-called.hold");
+    sqlx::query(seen).execute(&pool).await.unwrap();
+    world.node = "there";
+    let back = world.serve(world::SOON);
+    for id in ["polled", "called"] {
+        assert_eq!(world.steps("code", id).await, world::PASSED);
+    }
+    world.close(back).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_landing_that_never_started_still_obeys_the_pause_and_the_rules_pg() {
+    let world = world::World::open().await;
+    let server = world.serve(world::SOON);
+    let deferred = json!({"status": "pending", "started": false, "check_after_s": 3_600});
+    world.answers("land-wait", &deferred);
+    world.project("code", world::headless()).await;
+    let path = "/projects/code/items";
+    world.site.done("POST", path, measured("wait")).await;
+    let landing = "/project-runs?stage=land";
+    let waits = |runs: &Value| !runs[0]["check_after"].is_null();
+    let runs = world.until(landing, "runs", waits).await;
+
+    let mut config = (*world.site.config).clone();
+    config.projects.paused_build_nodes.insert("here".to_owned());
+    let lab = config.workspaces.get_mut("lab").unwrap();
+    lab.pause_safe_tools.insert("check".to_owned());
+    crate::config_live_reload::install(config);
+    world.lift("land-wait.answer");
+    let due = "UPDATE stage_runs SET check_after = NOW() WHERE id = $1";
+    world.sql(due, &runs[0]).await;
+    let checked = |body: &mut Value| {
+        let stages = body["pipeline"]["stages"].as_array_mut();
+        stages.unwrap().truncate(2);
+    };
+    world.shaped("probe", world::headless(), checked).await;
+    world.add("probe", "probe", "초안").await;
+    let steps = world.steps("probe", "probe").await;
+    assert_eq!(steps, ["make passed", "check passed"]);
+    world.called("land-wait", 1).await;
+
+    crate::config_live_reload::install(ruled(&world));
+    let refused = |runs: &Value| runs[0]["outcome"] == "errored";
+    world.until(landing, "runs", refused).await;
+    world.called("land-wait", 1).await;
     world.close(server).await;
 }
 
