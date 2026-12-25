@@ -153,3 +153,107 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
     BackgroundCards::new().relay(&shared).await;
     assert_eq!(posts(), Vec::<String>::new());
 }
+
+async fn reserve_busy_input(shared: &Arc<SharedData>, channel: ChannelId, pane: &str, frame: &str) {
+    use crate::services::tui_input::human_frame::history::v2::native::Intent;
+    use crate::services::turn_orchestrator::{
+        PendingQueueItem, queued_head::v2_types::PreparedPayload,
+    };
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::MetadataExt;
+
+    let rollout = crate::config::runtime_root().unwrap().join("rollout.jsonl");
+    std::fs::write(&rollout, "").unwrap();
+    let file = std::fs::metadata(&rollout).unwrap();
+    let message = channel.get() + 1;
+    let item: PendingQueueItem = serde_json::from_value(json!({
+        "author_id": 7, "message_id": message, "channel_id": channel.get(),
+        "source_message_ids": [message], "text": "continue", "queued_generation": 1
+    }))
+    .unwrap();
+    let attempt = serde_json::from_value(json!({
+        "nonce": "abcdef12", "provider": "codex",
+        "target": {"host": "herdr", "owner": pane, "root": "/fixture",
+            "execution_nonce": "execution-7651"},
+        "source": {"kind": "existing", "session_id": "native-7651", "transcript": rollout,
+            "file": [file.dev(), file.ino()], "offset": 0}
+    }))
+    .unwrap();
+    let mailbox = shared.mailbox(channel);
+    let persistence = crate::services::discord::queue_dispatch::persistence_context(
+        shared,
+        &shared.provider,
+        channel,
+    );
+    mailbox
+        .v2_ensure_channel(&persistence, channel)
+        .await
+        .unwrap();
+    let (original, frame) = (item.clone(), frame.to_owned());
+    let key = mailbox
+        .v2_request(move |slot| {
+            let owner = slot.as_mut().unwrap();
+            assert!(owner.enqueue(&item)?);
+            let payload = PreparedPayload {
+                digest: hex::encode(Sha256::digest(frame.as_bytes())),
+                frame,
+                attribution: Intent::Follower.attribution(&[]),
+                followers: Vec::new(),
+            };
+            owner.reserve(attempt, payload)
+        })
+        .await
+        .unwrap();
+    let owners = shared.restart.native_channel_owners.get().unwrap();
+    let owner = owners.channel(channel.get()).await.unwrap();
+    let mut store = owner.lock().await;
+    let (_, permit) = store
+        .prepare_first_key(&mailbox, &key, &original, 10_000)
+        .await
+        .unwrap();
+    drop(permit.consume(&key).unwrap());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_restarted_codex_channel_announces_typed_input_but_not_its_recorded_discord_input() {
+    use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
+    use crate::services::tui_input::human_frame::plain_inject;
+    use crate::services::tui_prompt_dedupe as dedupe;
+
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _writer = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let api = Recorder::start().await;
+    let _rest = crate::services::discord::shared_state::test_rest::install(api.http.clone());
+    let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+    let channel = ChannelId::new(7_651_000_100);
+    let pane = "codex-7651-restarted";
+    let sent = plain_inject("discord", "7", "ann", "abcdef12", "continue");
+    let stored = StoredRuntime::at(root.path());
+    let mut before = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+    Arc::get_mut(&mut before).unwrap().provider = ProviderKind::Codex;
+    stored.attach(&before);
+    reserve_busy_input(&before, channel, pane, &sent).await;
+
+    let mut shared = stored.restart(before);
+    Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
+    shared.settings.write().await.allowed_channel_ids = vec![channel.get()];
+    registry.register("codex".into(), shared.clone()).await;
+    let mut observed = dedupe::subscribe_observed_prompts();
+    for (turn, text, notices) in [("t1", sent.as_str(), 0), ("t2", "typed by a person", 1)] {
+        dedupe::observe_codex_prompt_in_turn_at(pane, text, None, Some(turn), chrono::Utc::now());
+        while let Ok(prompt) = observed.try_recv() {
+            if prompt.tmux_session_name != pane {
+                continue;
+            }
+            let decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
+            synthetic_start_wiring::post_passive_prompt_notice(
+                &shared, &prompt, channel, &decision, None,
+            )
+            .await;
+        }
+        let posts = api.take();
+        let posts = posts.iter().filter(|call| call.starts_with("POST "));
+        assert_eq!(posts.count(), notices, "{text}");
+    }
+}

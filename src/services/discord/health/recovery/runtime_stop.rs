@@ -68,8 +68,6 @@ pub(super) async fn stop_judged_channel_runtime(
         }
     }
 
-    let owned_role_override =
-        discord::turn_finalizer::cleanup::snapshot_role_override(&shared, channel_id);
     let judged = (stop.as_ref(), judged_termination);
     let finish = stop_judgement::finish_judged_turn(&shared, &provider, channel_id, judged);
     let finish = match finish.await {
@@ -87,7 +85,6 @@ pub(super) async fn stop_judged_channel_runtime(
         &provider,
         channel_id,
         &finish,
-        owned_role_override,
         "runtime_stop_fallback",
         false,
     )

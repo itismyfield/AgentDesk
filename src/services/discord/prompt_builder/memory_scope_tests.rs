@@ -333,38 +333,28 @@ fn channel_templates_preserve_context_and_echo() {
         );
         built
     };
-    for (provider, name, thread, profiles, expected) in [
+    for (provider, name, profiles, expected) in [
         (
             ProviderKind::Claude,
             Some("general"),
-            false,
             full,
             "channel #general",
         ),
         (
             ProviderKind::Codex,
             Some("{{channel_id}}"),
-            false,
             full,
             "channel #{{channel_id}}",
         ),
-        (ProviderKind::Codex, None, false, full, "channel 7378904"),
+        (ProviderKind::Codex, None, full, "channel 7378904"),
         (
             ProviderKind::Antigravity,
             Some("general"),
-            false,
             full,
             "channel #general",
         ),
-        (
-            ProviderKind::Codex,
-            Some("topic"),
-            true,
-            full,
-            "channel #topic",
-        ),
     ] {
-        let ctx = ChannelContext::new(name, Some("team"), &provider, false, thread);
+        let ctx = ChannelContext::new(name, Some("team"), &provider, false);
         let built = build(ctx, &[], profiles, provider == ProviderKind::Claude);
         let prompt = &built.system_prompt;
         assert!(prompt.contains(&format!("Discord context: {expected}")));
@@ -387,7 +377,7 @@ fn channel_templates_preserve_context_and_echo() {
         }
     }
     fs::write(docs.join("memory-scope.md"), "").unwrap();
-    let dm = || ChannelContext::new(None, None, &ProviderKind::Claude, true, false);
+    let dm = || ChannelContext::new(None, None, &ProviderKind::Claude, true);
     let normal = build(dm(), one, full, true);
     assert!(normal.system_prompt.contains("Discord context: DM"));
     assert!(
@@ -416,7 +406,7 @@ fn channel_templates_preserve_context_and_echo() {
     )
     .unwrap();
     let literal = UserRecord::new(UserId::new(21), r#"<a&b> {"k":"{{channel_id}}"}"#);
-    let empty = ChannelContext::new(Some(""), None, &ProviderKind::Claude, false, false);
+    let empty = ChannelContext::new(Some(""), None, &ProviderKind::Claude, false);
     let snapshot = build(empty, &[literal], full, true).system_prompt;
     assert!(
         snapshot.contains("한글\n\npresent\n\n[7378904:<a&b> {\"k\":\"{{channel_id}}\"} (ID: 21)]")
@@ -473,46 +463,25 @@ fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
     fs::write(shared, "<!-- profile: full -->\nSynthetic shared for full.\n<!-- /profile -->\n<!-- profile: review-lite -->\nSynthetic shared for review.\n<!-- /profile -->").unwrap();
     let full = PromptProfiles::foreground(DispatchProfile::Full);
     let foreground = "shared_agent_rules role_binding_contract longterm_memory_contract";
-    for (provider, name, thread, profile, snapshot) in [
-        (
-            ProviderKind::Claude,
-            Some("general"),
-            false,
-            full,
-            foreground,
-        ),
-        (
-            ProviderKind::Codex,
-            Some("general"),
-            false,
-            full,
-            foreground,
-        ),
+    for (provider, name, profile, snapshot) in [
+        (ProviderKind::Claude, Some("general"), full, foreground),
+        (ProviderKind::Codex, Some("general"), full, foreground),
         (
             ProviderKind::Codex,
             None,
-            false,
             PromptProfiles::foreground(DispatchProfile::ReviewLite),
             "review_rules shared_agent_rules role_binding_contract",
         ),
-        (ProviderKind::Codex, Some("topic"), true, full, foreground),
-        (
-            ProviderKind::Antigravity,
-            Some("general"),
-            false,
-            full,
-            foreground,
-        ),
+        (ProviderKind::Antigravity, Some("general"), full, foreground),
         (
             ProviderKind::Claude,
             Some("general"),
-            false,
             PromptProfiles::foreground(DispatchProfile::Lite),
             "lite_channel_rules",
         ),
     ] {
         let built = build_system_prompt_with_manifest(
-            ChannelContext::new(name, Some("team"), &provider, false, thread),
+            ChannelContext::new(name, Some("team"), &provider, false),
             &[],
             "/fixture/i8690",
             channel,
@@ -565,7 +534,7 @@ fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
             name.is_none()
         );
         println!(
-            "{provider:?} name={name:?} profile={profile:?} thread={thread} prompt_manifest.total_input_bytes={}",
+            "{provider:?} name={name:?} profile={profile:?} prompt_manifest.total_input_bytes={}",
             manifest.total_input_bytes
         );
     }
@@ -701,7 +670,7 @@ fn moved_base_template_matches_pre_move_body() {
              Reply context: [Reply context — earlier messages] is history; prioritize [Reply context — replied-to message] (legacy: [Reply context]). [End of reply context — the user's reply follows] ends quoted context."
         );
         let rendered = ChannelVm {
-            context: ChannelContext::new(name, Some("team"), &ProviderKind::Claude, direct, false),
+            context: ChannelContext::new(name, Some("team"), &ProviderKind::Claude, direct),
             participants,
             current_path: "/fixture",
             id: ChannelId::new(7),

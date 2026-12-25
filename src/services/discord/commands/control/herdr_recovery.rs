@@ -265,7 +265,6 @@ async fn discard_waiting(
         session.history.clear();
         session.pending_uploads.clear();
     }
-    shared.dispatch.role_overrides.remove(&channel);
 }
 
 #[cfg(all(test, unix))]

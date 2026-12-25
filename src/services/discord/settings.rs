@@ -73,7 +73,7 @@ fn last_session_path_key(token_hash: &str, channel_id: u64) -> String {
     format!("discord:last_session:{token_hash}:{channel_id}")
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RoleBinding {
     pub role_id: String,
     pub prompt_file: String,

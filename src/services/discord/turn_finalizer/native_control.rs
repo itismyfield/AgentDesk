@@ -54,7 +54,7 @@ pub(super) async fn release_lease(
     use EffectConfirmation::{LeaseReleased, LeaseSuperseded};
     let channel = ChannelId::new(claim.channel());
     let previous = episode.generation < shared.restart.current_generation;
-    let persistence = shared.queue_persistence_context(&shared.provider, channel);
+    let persistence = shared.queue_persistence_context(&shared.provider);
     let mailbox = shared.mailbox_peek(channel);
     let current = match mailbox.as_ref() {
         Some(mailbox) => mailbox

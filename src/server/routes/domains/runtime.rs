@@ -3,7 +3,7 @@
 use super::super::{
     ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver, calendar,
     channel_clear_api, cluster, decision_api, decision_inbox, decisions, dispatched_sessions,
-    health_api, monitoring, my_tasks, personal_site, projects, prompt_audit, protected_api_domain,
+    health_api, my_tasks, personal_site, projects, prompt_audit, protected_api_domain,
     provider_cli_api, queue_api, queued_inputs_api, request_actor::DashboardState,
     transcript_rotation, user_session, users,
 };
@@ -113,14 +113,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route(
                 "/channels/{id}/watcher-state",
                 get(queue_api::get_watcher_state),
-            )
-            .route(
-                "/channels/{channel_id}/monitoring",
-                post(monitoring::upsert_monitoring),
-            )
-            .route(
-                "/channels/{channel_id}/monitoring/{key}",
-                delete(monitoring::remove_monitoring),
             )
             .route("/turns/{channel_id}/cancel", post(queue_api::cancel_turn))
             .route(
