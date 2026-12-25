@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -278,10 +279,13 @@ async fn landing_requires_measurements_from_the_registered_verifier_pg() {
             assert_eq!(world.steps("proof", id).await, world::PASSED);
             world.called(&format!("land-{id}"), 1).await;
         }
-        assert_eq!(
-            world.called(&format!("check-{id}"), 1).await[0]["runs"][0]["item"]["landing_metrics"],
-            input["landing_metrics"]
-        );
+        let calls = world.reached(&format!("check-{id}"), 1).await;
+        let checked: Vec<_> = calls.iter().map(|by| &by["runs"][0]).collect();
+        let runs: BTreeSet<_> = checked.iter().map(|run| run["run_id"].as_str()).collect();
+        assert_eq!(runs.len(), checked.len(), "{calls:?}");
+        for run in checked {
+            assert_eq!(run["item"]["landing_metrics"], input["landing_metrics"]);
+        }
     }
     world.close(server).await;
 }
@@ -302,7 +306,7 @@ async fn paused_build_node_keeps_commit_lanes_unclaimed_and_runs_other_stages_pg
     world.add("paused", "build", "초안").await;
     let waits = |runs: &Value| runs[0]["stage_id"] == "make" && runs[0]["state"] == "reserved";
     world.until("/project-runs", "runs", waits).await;
-    for (project, writer) in [("talk", world::thread()), ("read", world::headless())] {
+    for (project, writer) in [("talk", world::thread()), ("probe", world::headless())] {
         let checked = |body: &mut Value| {
             let stages = body["pipeline"]["stages"].as_array_mut();
             stages.unwrap().truncate(2);
