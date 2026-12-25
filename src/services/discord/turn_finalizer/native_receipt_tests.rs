@@ -1653,6 +1653,173 @@ fn codex_rollout(f: &Fixture) -> (u64, u64) {
     (start, end)
 }
 
+fn codex_event(kind: &str, turn: &str) -> Value {
+    json!({"type":"event_msg","payload":{"type":kind,"turn_id":turn}})
+}
+
+fn codex_input(turn: &str, text: &str) -> [Value; 2] {
+    [
+        json!({"type":"response_item","payload":{"type":"message","role":"user",
+            "content":[{"type":"input_text","text":text}],
+            "internal_chat_message_metadata_passthrough":{"turn_id":turn}}}),
+        json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":turn,
+            "item":{"type":"UserMessage","id":format!("item-{turn}"),"client_id":"client",
+                "content":[{"type":"text","text":text}]}}}),
+    ]
+}
+
+fn codex_reply(turn: &str, text: &str, phase: &str) -> [Value; 2] {
+    let id = format!("msg-{text}");
+    [
+        json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":turn,
+            "item":{"type":"AgentMessage","id":id,"phase":phase,
+                "content":[{"type":"Text","text":text}]}}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"assistant","id":id,
+            "phase":phase,"content":[{"type":"output_text","text":text}],
+            "internal_chat_message_metadata_passthrough":{"turn_id":turn}}}),
+    ]
+}
+
+#[tokio::test]
+async fn codex_answers_reply_to_their_inputs_through_the_running_writer_pg() {
+    use super::terminal::serve_writer;
+
+    fn append(path: &Path, rows: impl IntoIterator<Item = Value>) {
+        let mut file = File::options().append(true).open(path).unwrap();
+        let rows: String = rows.into_iter().map(|row| format!("{row}\n")).collect();
+        file.write_all(rows.as_bytes()).unwrap();
+    }
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let base = 940_000_000_010_907;
+    let (shared, ..) = codex_primary(&pool, &root, base).await;
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (step, case) in ["continued", "fresh", "thread"].into_iter().enumerate() {
+        let channel = base + 100 * (step as u64 + 1);
+        crate::services::discord::host_defer_gate::tests::map_channel(
+            &shared,
+            ChannelId::new(channel),
+            "codex",
+        )
+        .await;
+        if case == "thread" {
+            crate::services::channel_roles::config_projection::remember_thread_parent(
+                ChannelId::new(channel),
+                ChannelId::new(base),
+            );
+        }
+        let path = root.join(format!("runtime/reply-{channel}.jsonl"));
+        File::create(&path).unwrap();
+        let mut opener = format!("[User: tester (ID: 7)] {case} input");
+        if case == "continued" {
+            append(
+                &path,
+                [json!({"type":"session_meta","payload":{"id":"native","source":"cli"}})],
+            );
+            append(&path, [codex_event("task_started", "prior")]);
+            append(&path, codex_input("prior", "earlier input"));
+            append(
+                &path,
+                codex_reply("prior", "earlier answer", "final_answer"),
+            );
+            append(&path, [codex_event("task_complete", "prior")]);
+        } else {
+            opener = format!("[직전 세션 provider=codex session_id=old path=\"/old\"]\n\n{opener}");
+        }
+        let metadata = path.metadata().unwrap();
+        let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(&metadata);
+        let mut source = crate::domain::human_input::native_source::Source {
+            target: receipt_target(&shared, &root, channel).await,
+            provider: "codex".into(),
+            session_id: "native".into(),
+            transcript: path.clone(),
+            file: [dev, ino],
+            offset: metadata.len(),
+            binding_watermark: None,
+        };
+        let (id, key) =
+            reserve_receipt(&shared, channel, channel + 1, &source, &opener, true).await;
+        r3_keyed(&shared, channel, &id, &key).await;
+        let owner = active_owner(&shared, channel).await;
+        let f = receipt_fixture(&owner, &id, &path.with_extension("json")).await;
+        b2b_active(&f, &shared).await;
+        let capture = SupplyCapture::new(&f, &root.join(format!("writer-{channel}")), true);
+        let posts = capture.posts.clone();
+        let finish_writer = serve_writer(
+            channel,
+            &shared,
+            ShadowProvider::Codex,
+            capture.writer,
+            capture.bindings,
+        );
+        let posted = async |text: &str| {
+            poll_within(
+                async || {
+                    let sent = posts.replies(channel);
+                    (sent.iter().any(|(body, _)| body.contains(text)))
+                        .then_some(())
+                        .ok_or_else(|| format!("{case}: {sent:?}"))
+                },
+                WAIT_CAP,
+                "the Codex answer is posted",
+            )
+            .await
+            .unwrap();
+        };
+        if case == "continued" {
+            posted("earlier answer").await;
+            expected.push((case, "earlier answer", None));
+        } else {
+            append(
+                &path,
+                [json!({"type":"session_meta","payload":{"id":"native","source":"cli"}})],
+            );
+        }
+        append(
+            &path,
+            [
+                codex_event("task_started", "one"),
+                json!({"type":"turn_context","payload":{"turn_id":"one","model":"gpt-native"}}),
+            ],
+        );
+        if case != "continued" {
+            let [context, _] = codex_input(
+                "one",
+                "# AGENTS.md instructions for /work\n\n<INSTRUCTIONS>\nrules\n</INSTRUCTIONS>",
+            );
+            append(&path, [context]);
+        }
+        append(&path, codex_input("one", &opener));
+        append(&path, codex_reply("one", "first answer", "commentary"));
+        posted("first answer").await;
+        expected.push((case, "first answer", Some(channel + 1)));
+        source.offset = path.metadata().unwrap().len();
+        let steer = "[User: tester (ID: 7)] steered input";
+        let (id, key) = reserve_receipt(&shared, channel, channel + 2, &source, steer, false).await;
+        r3_keyed(&shared, channel, &id, &key).await;
+        append(&path, codex_input("one", steer));
+        append(&path, codex_reply("one", "steered answer", "final_answer"));
+        append(&path, [codex_event("task_complete", "one")]);
+        posted("steered answer").await;
+        expected.push((case, "steered answer", Some(channel + 2)));
+        finish_writer().await;
+        for (_, text, _) in expected.iter().filter(|(of, ..)| *of == case) {
+            for (body, reply) in posts.replies(channel) {
+                if body.contains(text) {
+                    seen.push((case, *text, reply));
+                }
+            }
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(seen, expected);
+}
+
 #[tokio::test]
 async fn a_growing_codex_turn_is_announced_at_most_once_a_second_pg() {
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
