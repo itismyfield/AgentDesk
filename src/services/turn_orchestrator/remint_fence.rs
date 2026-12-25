@@ -192,10 +192,11 @@ mod remint_fence_tests {
                 .await
         );
         let exact = handle
-            .finish_turn_if_matches_episode_started_before(
+            .finish_turn_if_matches_episode_and_actor_started_before(
                 MessageId::new(message),
                 Some(nonce.to_string()),
                 std::time::Instant::now(),
+                None,
                 persistence(),
             )
             .await;

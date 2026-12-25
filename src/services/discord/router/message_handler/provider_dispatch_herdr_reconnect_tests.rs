@@ -280,6 +280,7 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
         record_discord_channel_read, record_thread_child, test_override::force_channels,
     };
     use crate::services::tui_prompt_dedupe::herdr_listing;
+    use crate::services::turn_orchestrator::queued_head::v2::actor::InputLocation;
 
     for unresolved in [false, true] {
         let tag = if unresolved {
@@ -383,7 +384,10 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
         );
         assert_eq!(herdr_listing(fx.logical()), Some((nonce, true)));
         assert_eq!(wakes::owner_wakes(channel), woke + 1);
-        assert!(fx.rt.block_on(mailbox.v2_holds_source(input)).unwrap());
+        assert!(matches!(
+            fx.rt.block_on(mailbox.v2_input_location(input)),
+            Ok(InputLocation::Queued | InputLocation::Held)
+        ));
         reconnect_restarted_herdr_with_shared(&shared, &provider);
         assert_eq!(wakes::owner_wakes(channel), woke + 1);
         fx.rt.block_on(crate::services::turn_host::for_turn(
@@ -403,7 +407,10 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
                 .is_some()
         );
         assert_eq!(wakes::owner_wakes(channel), woke + 2);
-        assert!(fx.rt.block_on(mailbox.v2_holds_source(input)).unwrap());
+        assert!(matches!(
+            fx.rt.block_on(mailbox.v2_input_location(input)),
+            Ok(InputLocation::Queued | InputLocation::Held)
+        ));
         thread_host::record_judged(CHANNEL, &provider, None);
         assert_eq!(fx.rig.sends(), prompt_sends());
     }
