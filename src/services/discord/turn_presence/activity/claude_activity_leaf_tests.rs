@@ -126,6 +126,42 @@ async fn post_first_and_child_completion_cannot_reopen_or_close_root_tool() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn tool_durations_survive_joined_prompts_child_agents_and_failures() {
+    use std::os::unix::fs::MetadataExt;
+
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let r = Rig::new();
+    r.append(json!({"type":"user","uuid":"turn-b","promptId":"prompt-b",
+        "message":{"content":"while busy"}}));
+    let native = r.ctx.expected_native_session_id.as_deref().unwrap();
+    for (event, id, tool, child, ms) in [
+        ("PostToolUse", "joined", "Bash", None, 2000),
+        ("PostToolUse", "in-child", "Read", Some("child-a"), 30),
+        ("PostToolUseFailure", "failed", "Bash", None, 9000),
+    ] {
+        let mut payload = json!({"session_id":native,"transcript_path":r.path,
+            "hook_event_name":event,"prompt_id":"prompt-b","tool_name":tool,
+            "tool_use_id":id,"tool_input":{},"duration_ms":ms});
+        if let Some(child) = child {
+            payload["agent_id"] = json!(child);
+        }
+        collector::deliver_hook_with_context_for_tests(
+            r.ctx.clone(),
+            hook_server::HookEventKind::from_path(event),
+            &payload,
+            false,
+        );
+    }
+    let file = fs::metadata(&r.path).unwrap();
+    let measured = collector::BashDurations::for_run(native, &r.path, [file.dev(), file.ino()], 0);
+    assert_eq!(
+        ["joined", "in-child", "failed"].map(|id| measured.get(id)),
+        [Some(Some(2000)), Some(Some(30)), Some(Some(9000))]
+    );
+}
+
 #[tokio::test]
 async fn same_id_other_epoch_cannot_lend_a_pre_to_current_source() {
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();

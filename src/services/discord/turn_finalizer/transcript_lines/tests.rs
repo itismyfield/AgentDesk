@@ -272,6 +272,62 @@ fn native_claude_request_blobs_keep_tool_times_and_agent_usage() {
 }
 
 #[test]
+fn native_claude_unmeasured_calls_keep_proven_times_and_hide_only_waits() {
+    use serde_json::json;
+
+    let call = |id: &str, name: &str| json!({"type":"tool_use","id":id,"name":name,"input":{}});
+    let done = |id: &str| json!({"type":"tool_result","tool_use_id":id,"content":"done"});
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("native/subagents");
+    std::fs::create_dir_all(&dir).unwrap();
+    let child: String = [
+        native_claude_row("assistant", 110, call("first", "Bash")),
+        native_claude_row("assistant", 111, call("second", "Bash")),
+        native_claude_row("user", 310, done("first")),
+        native_claude_row("user", 330, done("second")),
+        native_claude_row("assistant", 400, call("fetch", "WebFetch")),
+        native_claude_row("assistant", 401, call("behind", "Bash")),
+        native_claude_row("user", 700, done("fetch")),
+        native_claude_row("user", 710, done("behind")),
+        native_claude_row("assistant", 720, call("repeated", "Bash")),
+        native_claude_row("assistant", 721, call("repeated", "Bash")),
+        native_claude_row("user", 730, done("repeated")),
+        native_claude_row("assistant", 740, call("later", "Bash")),
+        native_claude_row("user", 800, done("later")),
+    ]
+    .iter()
+    .map(|row| format!("{row}\n"))
+    .collect();
+    std::fs::write(dir.join("agent-child.jsonl"), child).unwrap();
+    let mut agent_done = native_claude_row("user", 900, done("agent"));
+    agent_done["toolUseResult"] = json!({"agentId":"child"});
+    let mut buffer = format!(
+        "{}\n{agent_done}\n",
+        native_claude_row("assistant", 100, call("agent", "Agent"))
+    );
+    let mut tools = WatcherToolState::for_native_claude_run(
+        Some("2026-12-05T03:00:00Z".parse().unwrap()),
+        "native",
+    );
+    process_watcher_lines(
+        &mut buffer,
+        &mut StreamLineState::new(),
+        &mut String::new(),
+        &mut tools,
+    );
+    tools.attach_native_claude_tools(&temp.path().join("native.jsonl"));
+    let exec = |id: &str| {
+        let mut events = tools.transcript_events.iter();
+        let event = events.find(|event| event.span_id.as_deref() == Some(id));
+        event.unwrap().exec_ms
+    };
+    assert_eq!(
+        ["first", "second", "fetch", "behind", "repeated", "later"].map(exec),
+        [Some(200), None, Some(300), None, None, Some(60)]
+    );
+}
+
+#[test]
 fn native_claude_bash_exec_excludes_queued_siblings_without_serializing_parallel_calls() {
     use chrono::{DateTime, TimeDelta, Utc};
     use serde_json::{Value, json};
