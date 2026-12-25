@@ -931,7 +931,7 @@ impl HerdrTurnPorts for Relaunch {
         &self,
         _: &HostedOwner,
         _: &HostedExecution,
-        _: &crate::services::session_host::HerdrTarget,
+        _: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<(), String> {
         Err("no SessionStart arrives".into())
     }
@@ -995,13 +995,14 @@ impl Herdr {
 fn a_message_after_a_first_turn_exit_resumes_only_a_written_transcript_pg() {
     let unfinished = r#"{"type":"user","message":{"role":"user","content":"first message"}}"#;
     let mut answered = Vec::new();
-    for (case, unusable) in [
-        ("written", None),
-        ("missing", Some(None)),
-        ("empty", Some(Some(""))),
-        ("unfinished first line", Some(Some(unfinished))),
+    for (case, at_attach, at_exit) in [
+        ("written", None, None),
+        ("missing", None, None),
+        ("empty", None, Some("")),
+        ("unfinished first line", None, Some(unfinished)),
+        ("empty at attach", Some(""), None),
     ] {
-        let written = unusable.is_none();
+        let written = case == "written";
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -1050,7 +1051,7 @@ fn a_message_after_a_first_turn_exit_resumes_only_a_written_transcript_pg() {
             )
             .unwrap();
         }
-        if let Some(Some(body)) = unusable {
+        if let Some(body) = at_attach {
             std::fs::write(&transcript, body).unwrap();
         }
         let reader = herdr.pane(&nonce, |_| {});
@@ -1064,9 +1065,12 @@ fn a_message_after_a_first_turn_exit_resumes_only_a_written_transcript_pg() {
             &reader,
         ));
         assert!(
-            matches!(attached, HerdrSourceAttach::Published { bound, .. } if bound == written),
-            "{attached:?}"
+            matches!(attached, HerdrSourceAttach::Published { bound, .. } if bound == (written || at_attach.is_some())),
+            "{case}: {attached:?}"
         );
+        if let Some(body) = at_exit {
+            std::fs::write(&transcript, body).unwrap();
+        }
         let retired = herdr.exit_first_turn(&nonce);
         let saved = herdr.saved_session();
 
@@ -1134,7 +1138,8 @@ fn a_message_after_a_first_turn_exit_resumes_only_a_written_transcript_pg() {
             ("written", Ok((true, true)), 0),
             ("missing", fresh.clone(), 0),
             ("empty", fresh.clone(), 0),
-            ("unfinished first line", fresh, 0),
+            ("unfinished first line", fresh.clone(), 0),
+            ("empty at attach", fresh, 0),
         ]
     );
 }

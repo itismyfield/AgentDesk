@@ -668,6 +668,13 @@ fn select_session(
     let (pin, history) =
         events::claude_history_at(channel, logical, nonce).map_err(|e| e.to_string())?;
     let ended = nonce.filter(|nonce| prior.retired(nonce));
+    let start_over = |unverified: Option<&events::SourceId>| Selection {
+        binding: Some(latest.clone()),
+        replaced: unverified
+            .filter(|source| conversed(&source.path))
+            .map(|source| source.session_id.clone()),
+        ..Selection::default()
+    };
     if let Some(awaiting) = &history.awaiting {
         let nonce = ended.ok_or("handoff native session is still Pending")?;
         let missing = pin
@@ -697,13 +704,10 @@ fn select_session(
     });
     let Some((source, pinned_at)) = found else {
         ended.ok_or("handoff native session has no verified durable binding")?;
-        let spoke = matches!(prior.row, Some(HostedRecord::Known(row)) if !never_spoke(row));
-        let unverified = history.current.filter(|_| spoke);
-        return Ok(Selection {
-            binding: Some(latest.clone()),
-            replaced: unverified.map(|visit| visit.session),
-            ..Selection::default()
-        });
+        return Ok(start_over(match &latest.new {
+            BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => Some(source),
+            _ => None,
+        }));
     };
     if legacy {
         use crate::services::tui_prompt_dedupe::binding_context::{
@@ -739,6 +743,9 @@ fn select_session(
         }
         Err(error) => return Err(error.to_string()),
     };
+    if legacy && ended.is_some() && verified_file(&source, pinned_at)?.is_none() {
+        return Ok(start_over(Some(&source)));
+    }
     let observed = file_identity(&metadata);
     let renumbered = match file_match(&source, observed) {
         FileMatch::Exact => None,
@@ -796,6 +803,21 @@ fn select_session(
     })
 }
 
+fn conversed(transcript: &Path) -> bool {
+    use crate::services::claude_tui::source_verify::{
+        FirstRecord, OpenedTranscript, observe_transcript,
+    };
+    let unwritten = matches!(
+        observe_transcript(transcript),
+        Ok(OpenedTranscript::Missing
+            | OpenedTranscript::Opened {
+                first: FirstRecord::NotWritten,
+                ..
+            })
+    );
+    !unwritten && !matches!(prompt_recorded(transcript, 0), Ok(false))
+}
+
 fn awaited_transcript(
     records: &[BindingEvent],
     logical: &str,
@@ -815,9 +837,7 @@ fn awaited_transcript(
     let opened = observe_transcript(path);
     let seen = Observation::Opened(opened.as_ref());
     match judge_pin(None, None, session, path, seen) {
-        PinJudgment::Verified(source) if matches!(prompt_recorded(path, 0), Ok(true)) => {
-            Some(source)
-        }
+        PinJudgment::Verified(source) if conversed(path) => Some(source),
         _ => None,
     }
 }
