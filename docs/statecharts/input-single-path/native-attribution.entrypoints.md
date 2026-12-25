@@ -982,3 +982,5 @@ RouteBefore는 삭제 전 반례이며 RouteFixed가 mac-0659에서 승인한 pr
 | 대상이 아닌 종류 | agy recorded producer와 기존 owner turn 프로토콜을 바꾸지 않는다. capped 입력은 parked다 | agy 기존 capped preservation, V2 owner 재확인 |
 
 `WAKE_EVERY`와 `placeholder_cleanup.rs`는 기준 main에 이미 없다. 되살리지 않았다. K04·K14·K13, Herdr 서버 교체와 transition lock 본체는 이 조각에서 재구현하지 않는다.
+
+<!-- doc-path-refs: removed placeholder_cleanup.rs -->
