@@ -42,19 +42,6 @@ pub(super) fn head_withheld(state: &ChannelMailboxState) -> TakeNextSoftResult {
     }
 }
 
-/// Whether the mailbox already holds `message`: queued, handed out to a live dispatch, or in the
-/// turn. A dispatch whose lease was dropped no longer holds it.
-fn mailbox_holds(state: &ChannelMailboxState, message: MessageId) -> bool {
-    let queued = (state.intervention_queue.iter())
-        .any(|item| item.message_id == message || item.source_message_ids.contains(&message));
-    let dispatching =
-        state.pending_user_dispatch == Some(message) && !pending_dispatch_lease_is_orphaned(state);
-    queued
-        || dispatching
-        || state.active_user_message_id == Some(message)
-        || state.active_absorbed_source_ids.contains(&message)
-}
-
 /// The provider this actor last persisted for; `None` on an actor that has not persisted yet.
 pub(super) fn actor_provider(state: &ChannelMailboxState) -> Option<&ProviderKind> {
     state
@@ -63,47 +50,25 @@ pub(super) fn actor_provider(state: &ChannelMailboxState) -> Option<&ProviderKin
         .map(|persistence| &persistence.provider)
 }
 
-/// Whether an injection owns `message` under `provider` (`None`: any provider), live or ended; a
-/// claim of it yields. Another channel's injection does not own a message this mailbox holds.
-pub(super) fn owns(
-    state: &ChannelMailboxState,
-    provider: Option<&ProviderKind>,
-    message: MessageId,
-) -> bool {
-    let now = std::time::Instant::now();
-    let elsewhere =
-        || disposition::in_progress(provider, message, now) && !mailbox_holds(state, message);
-    disposition::terminal(provider, message, now).is_some() || elsewhere()
+pub(super) fn owns(provider: Option<&ProviderKind>, message: MessageId) -> bool {
+    disposition::terminal(provider, message, std::time::Instant::now()).is_some()
 }
 
-/// Refuses an enqueue of injected input: every source ended in a pane, or one is mid-injection.
 pub(super) fn enqueue_refusal(
     state: &ChannelMailboxState,
     intervention: &Intervention,
 ) -> Option<EnqueueRefusalReason> {
     let sources = &intervention.source_message_ids;
-    let now = std::time::Instant::now();
     let provider = actor_provider(state);
-    let ended = |source: &MessageId| disposition::terminal(provider, *source, now).is_some();
-    let (reason, label) = if !sources.is_empty() && sources.iter().all(ended) {
-        (EnqueueRefusalReason::AlreadyActiveTurn, "injected_terminal")
-    } else if sources
-        .iter()
-        .any(|source| disposition::in_progress(provider, *source, now))
-    {
-        (
-            EnqueueRefusalReason::ClaimedSinceObservation,
-            "injection_in_progress",
-        )
-    } else {
+    if sources.is_empty() || !sources.iter().all(|source| owns(provider, *source)) {
         return None;
-    };
+    }
     tracing::info!(
         message_id = intervention.message_id.get(),
-        label,
+        label = "injected_terminal",
         "injected input refused"
     );
-    Some(reason)
+    Some(EnqueueRefusalReason::AlreadyActiveTurn)
 }
 
 #[cfg(test)]

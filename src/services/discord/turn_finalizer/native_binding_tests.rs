@@ -890,7 +890,7 @@ async fn native_8148_coldsource_actual_o_empty_owner_boot_receipt_cleans_row_pg(
     )
     .unwrap();
     let active = ActivationRoot::activate_with(&root, &base, &scope, adopt_legacy).unwrap();
-    assert!(active.protected_channels().unwrap().is_empty());
+    assert!(active.channels().unwrap().is_empty());
     let restored = Owner::adopt(queue_path, scope).unwrap();
     assert!(restored.front().is_none());
     assert!(
@@ -1129,7 +1129,16 @@ async fn native_9737_busy_modal_not_sent_bind_before_cold_presource_still_receip
         .await
         .unwrap();
     f.owner.lock().await.ack_no_first_key(&busy).await.unwrap();
-    assert!(f.owner.lock().await.settlement().input_not_sent(message));
+    assert!(matches!(
+        f.owner
+            .lock()
+            .await
+            .settlement()
+            .attempt(&busy)
+            .unwrap()
+            .phase,
+        AttemptPhase::NotSent { .. }
+    ));
     assert!(f.saved().await.source.is_none());
 
     finish_with_o(&f).await;
@@ -1139,7 +1148,6 @@ async fn native_9737_busy_modal_not_sent_bind_before_cold_presource_still_receip
         let route = owner.source_route(&physical).unwrap();
         assert_eq!(route.floor, 0);
         assert_eq!(route.binding, binding);
-        assert!(owner.settlement().input_not_sent(message));
         assert!(matches!(
             owner.settlement().attempt(&busy).unwrap().phase,
             AttemptPhase::NotSent { .. }
@@ -1240,7 +1248,7 @@ mod activation {
             active.adopt_legacy_queues(|_| false)
         })
         .unwrap();
-        assert!(active.protected_channels().unwrap().is_empty());
+        assert!(active.channels().unwrap().is_empty());
         let restored = Owner::adopt(queue.clone(), namespace).unwrap();
         let ticket = &record.settlement.ticket;
         let message = ticket.owning_episode.as_ref().unwrap().user_message_id;
@@ -1285,7 +1293,7 @@ mod activation {
             Err(StoreError::Reservation(reason)) if reason.contains("digest mismatch")
         ));
         let active = activate(hex::encode(Sha256::digest(&bytes))).unwrap();
-        assert!(active.protected_channels().unwrap().is_empty());
+        assert!(active.channels().unwrap().is_empty());
         let restored = Owner::adopt(queue, record.namespace.clone()).unwrap();
         assert_eq!(
             restored.decision_held(message, ""),
