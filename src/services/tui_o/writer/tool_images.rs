@@ -8,20 +8,6 @@ use crate::domain::tool_summary::code_mode::{ShownUploads, shown_uploads};
 use crate::services::discord::outbound::image_format::{self, Rejected};
 use crate::services::tui_o::shadow::ShadowProvider;
 
-/// A settled native turn: its opener id, or `edge:{source}:{start}` when capture began mid-turn.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct NativeTurn(String);
-
-impl NativeTurn {
-    pub(crate) fn new(id: impl Into<String>) -> Self {
-        Self(id.into())
-    }
-
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
 enum_labels!(
     /// Why an image is not attached; `NotConfirmed` comes from settlement, never from extraction.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

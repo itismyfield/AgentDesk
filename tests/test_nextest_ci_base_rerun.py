@@ -55,15 +55,17 @@ import json, os, shutil, sys
 from pathlib import Path
 root = Path(os.environ['RUNNER_TEMP'])
 assert os.environ['GH_TOKEN'] == 'fixture'
-run = {'id': 42, 'event': 'push', 'path': '.github/workflows/ci-main.yml', 'head_branch': 'main',
+source = 'ci-main.yml' if (root/'dispatched').exists() else 'ci-main-build.yml'
+run = {'id': 42, 'event': 'push', 'path': '.github/workflows/' + source, 'head_branch': 'main',
        'conclusion': 'failure', 'head_sha': os.environ['BASE_SHA'],
        'head_repository': {'full_name':'owner/repo'}, 'repository': {'full_name':'owner/repo'}}
 if sys.argv[1] == 'api':
     (root/'queried').touch()
-    assert 'repos/owner/repo/actions/workflows/ci-main.yml/runs?' in sys.argv[2]
+    workflow = sys.argv[2].removeprefix('repos/owner/repo/actions/workflows/').split('/runs?')[0]
+    assert workflow in ('ci-main-build.yml', 'ci-main.yml')
     if (root/'api-failure').exists(): sys.exit(1)
     if (root/'foreign').exists(): run['head_repository'] = {'full_name':'other/repo'}
-    print(json.dumps({'workflow_runs': [run]}))
+    print(json.dumps({'workflow_runs': [run] if workflow == source else []}))
 else:
     args = sys.argv[1:]
     assert args[:3] == ['run','download','42'] and args[args.index('--name')+1] == 'nextest-plan'
@@ -164,6 +166,12 @@ sys.exit(100 if bad else 0)
         base_plan.write_bytes(raw)
         (results/"worker-0/base-junit.xml").unlink()
         self.assertEqual(nci.audit(self.plan_doc, results, base_sha=self.base)["verdict"], "fail")
+
+    def test_dispatched_full_sweep_build_also_replays_the_base(self):
+        self.write("dispatched", "")
+        proc, failed = self.worker(1, 2)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertEqual(json.loads((self.dir/"calls").read_text().splitlines()[-1]), ["base", failed])
 
     def test_mixed_base_result_keeps_worker_and_evidence_red(self):
         proc, failed = self.worker(0, 1)

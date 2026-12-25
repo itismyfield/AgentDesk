@@ -628,6 +628,17 @@ pub async fn checked_thread_parent(
     Ok(parent)
 }
 
+pub fn interaction_binding(
+    channel_id: serenity::ChannelId,
+    payload: Option<&serenity::PartialChannel>,
+) -> Option<serenity::ChannelId> {
+    match payload.filter(|channel| channel.id == channel_id) {
+        Some(channel) if !is_actual_thread_kind(channel.kind) => Some(channel_id),
+        Some(channel) if channel.parent_id.is_some() => channel.parent_id,
+        _ => known_thread_parent(channel_id).map(serenity::ChannelId::new),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_actual_thread_kind;

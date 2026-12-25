@@ -15,9 +15,10 @@ use super::herdr::BootPorts;
 use super::*;
 use crate::config::{TestEnvVarGuard as Guard, TestRuntimeRootGuard};
 use crate::db::dispatched_sessions::hosted_execution::{
-    ExpectedExecution, HostedExecution, HostedLocation, HostedOwner, HostedRecord, HostedState,
-    SourceRef,
+    ExpectedExecution, HostedExecution, HostedLocation, HostedLookup, HostedOwner, HostedRecord,
+    HostedState, SourceRef,
 };
+use crate::services::agent_protocol::RuntimeHandoffKind::{self, ClaudeTui};
 use crate::services::claude::herdr_turn::{self, AttachRequest, HerdrTurn, HerdrTurnPorts};
 use crate::services::claude_tui::hook_server::HookEvent;
 use crate::services::claude_tui::hook_server::observation_ingress::tests::{Ingress, claude, uuid};
@@ -202,7 +203,7 @@ impl HerdrTurnPorts for Ports<'_> {
         &self,
         owner: &HostedOwner,
         record: &HostedExecution,
-        target: &session_host::HerdrTarget,
+        target: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<(), String> {
         self.boot.confirm_bound(owner, record, target)
     }
@@ -235,6 +236,7 @@ struct Fixture {
     cancel: Mutex<Arc<CancelToken>>,
     /// Each turn runs under the provider context dispatch installs, naming the row's session key.
     dispatched: AtomicBool,
+    parent: Option<u64>,
     /// The provider session the channel's turns carry, as dispatch passes it.
     session: Mutex<Option<String>>,
     /// The account the channel's launches run under; the configured one when `None`.
@@ -302,6 +304,7 @@ impl Fixture {
             finished: AtomicBool::new(false),
             cancel: Mutex::new(Arc::new(CancelToken::new())),
             dispatched: AtomicBool::new(false),
+            parent: None,
             session: Mutex::default(),
             overlay: Mutex::default(),
             successor: Mutex::default(),
@@ -500,7 +503,7 @@ impl Fixture {
         claude: impl FnOnce(),
     ) -> (Result<(), String>, Vec<StreamMessage>) {
         // The receiver stays on this thread; the executor takes only what it shares.
-        let (rt, rig, pool) = (&self.rt, &self.rig, &self.pool);
+        let (rt, rig, pool, parent) = (&self.rt, &self.rig, &self.pool, self.parent);
         let (owner, endpoint, cwd) = (self.owner.clone(), self.endpoint(), self.cwd.path());
         let finished = &self.finished;
         finished.store(false, Ordering::SeqCst);
@@ -527,6 +530,8 @@ impl Fixture {
                 );
                 let _registry = rig.registry_on_this_thread();
                 let _admission = open_admission();
+                let _thread =
+                    parent.map(|parent| child_scope((CHANNEL, parent), rig.socket(), ClaudeTui));
                 crate::services::herdr_launch::unplaced::QUIET
                     .with(|quiet| quiet.set(Some(Duration::ZERO)));
                 let (sender, receiver) = std::sync::mpsc::channel();
@@ -547,7 +552,22 @@ impl Fixture {
                     hook_endpoint: Some("http://127.0.0.1:1".into()),
                     cancel: Some(token),
                 };
-                let run = || herdr_turn::dispatch::execute(turn, ports, sender);
+                let run = || {
+                    if parent.is_none() {
+                        return herdr_turn::dispatch::execute(turn, ports, sender);
+                    }
+                    let HostedLookup::Found(row) = rt.block_on(herdr_turn::load(pool, &turn.owner))
+                    else {
+                        panic!("no thread row");
+                    };
+                    let plan = crate::services::turn_host::HerdrTurnPlan {
+                        host: session_host::HostKind::Herdr,
+                        endpoint: turn.endpoint.clone(),
+                        row: Some(row),
+                        bootstrap: false,
+                    };
+                    super::herdr::execute_claude(turn, &plan, ports, sender)
+                };
                 let result = match dispatched {
                     Some(context) => {
                         crate::services::platform::with_provider_execution_context(context, run)
@@ -661,6 +681,7 @@ fn pending_on(
 ) -> HostedExecution {
     HostedExecution {
         ownership: Default::default(),
+        launch: None,
         schema: 1,
         state: HostedState::Pending,
         execution_nonce: nonce.into(),
@@ -841,7 +862,8 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
     use crate::services::turn_host::{HerdrTurnPlan, TurnHost};
 
     let pool = PgPool::connect_lazy("postgres://fixture@localhost/unused").unwrap();
-    let host = TurnHost::Herdr(Box::new(HerdrTurnPlan {
+    let host = TurnHost::Hosted(Box::new(HerdrTurnPlan {
+        host: crate::services::session_host::HostKind::Herdr,
         endpoint: HerdrLaunchEndpoint {
             execution_node: NODE.into(),
             config_key: KEY.into(),
@@ -851,7 +873,7 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
         row: None,
         bootstrap: false,
     }));
-    let TurnHost::Herdr(plan) = &host else {
+    let TurnHost::Hosted(plan) = &host else {
         unreachable!()
     };
     let owner = HostedOwner {
@@ -970,4 +992,80 @@ fn a_herdr_execution_retired_by_each_host_reboot_resumes_its_renumbered_transcri
     assert_eq!(fx.rig.sends().len(), sends);
     assert_eq!(fx.record(), stored);
     assert_eq!(std::fs::read_to_string(&log).unwrap(), logged);
+}
+
+pub(super) fn child_scope(
+    (thread, parent): (u64, u64),
+    socket: &Path,
+    kind: RuntimeHandoffKind,
+) -> impl Sized + 'static {
+    use session_host::surface_policy::{Relation, force_relation_for_test};
+    let provider = if kind == ClaudeTui { "claude" } else { "codex" };
+    let config = serde_json::from_value(json!({
+        "server": {}, "cluster": {"instance_id": NODE},
+        "agents": [{"id":"strategy", "name":"Strategy", "channels": {
+            (provider): {"id": parent.to_string(), "runtime":"tui"}}}],
+        "session_hosts": {"herdr": {
+            "endpoints": {(KEY): {"mode": "user_default", "execution_node": NODE, "socket_path": socket,
+                "herdr_home":"/adk/herdr", "herdr_session": SESSION}},
+            "channels": {(parent.to_string()): KEY}}}
+    }))
+    .unwrap();
+    (
+        crate::config::session_hosts::force_config_for_test(&config),
+        force_relation_for_test(thread, Relation::Child { parent }),
+        crate::services::tui_o::cutover::test_override::force_channels(&[(thread, kind)]),
+        crate::services::herdr_launch::force_writer_accepts(Some(true)),
+    )
+}
+
+#[test]
+fn a_reply_to_a_retired_thread_continues_its_conversation_with_one_input_pg() {
+    thread_local! {
+        static SCOPE: std::cell::RefCell<Option<Box<dyn std::any::Any>>> = const { std::cell::RefCell::new(None) };
+    }
+    let _database;
+    let mut fx = Fixture::new("thread-reply", None);
+    let (session, path) = fx.seed_resumable(true);
+    let reply = |fx: &Fixture, earlier: usize| {
+        let launcher = Arc::new(Launcher::default());
+        let ports = fx.ports(&launcher);
+        let (result, _) = fx.turn(&fx.record(), &ports, || {
+            if let Some(started) = fx.start_provider_as(&launcher, true, "resume") {
+                assert_eq!((&started.session, &started.path), (&session, &path));
+                fx.answer_after(&started, earlier);
+            }
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
+        assert_eq!(fx.row(), Some(HostedState::Bound));
+        assert_eq!(fx.rig.sends().len(), earlier + 2);
+    };
+    reply(&fx, 0);
+    let HostedRecord::Known(mut record) = fx.record() else {
+        panic!("no hosted record");
+    };
+    record.state = HostedState::Retired;
+    fx.store(&record);
+    let store = crate::config::runtime_root().unwrap().join("o_store");
+    std::fs::write(
+        store.join(CHANNEL.to_string()).join("binding_checkpoint"),
+        json!({"channel": CHANNEL, "seq": 1}).to_string(),
+    )
+    .unwrap();
+    let (parent, socket) = (CHANNEL - 1, fx.rig.socket().to_path_buf());
+    let threaded = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .on_thread_start(move || {
+            let scope = child_scope((CHANNEL, parent), &socket, ClaudeTui);
+            SCOPE.set(Some(Box::new(scope)));
+        })
+        .on_thread_stop(|| SCOPE.set(None))
+        .build()
+        .unwrap();
+    _database = std::mem::replace(&mut fx.rt, threaded);
+    fx.parent = Some(parent);
+    fx.dispatched.store(true, Ordering::SeqCst);
+    reply(&fx, 2);
 }

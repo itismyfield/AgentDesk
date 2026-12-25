@@ -125,12 +125,11 @@ pub fn can_reattach(
 
 fn resident(execution: &HostedExecution) -> Resident {
     use crate::services::session_host::{
-        HostKind, HostRecover, HostRecovery, SocketHerdrReader, agy_process_ended, host_for,
+        HostRecovery, SocketHerdrReader, agy_process_ended, recover,
     };
-    if SocketHerdrReader::of(execution).is_some_and(|reader| {
-        host_for(HostKind::Herdr).recover(HostRecover::herdr(execution, &reader))
-            == HostRecovery::SameExecution
-    }) {
+    if SocketHerdrReader::of(execution)
+        .is_some_and(|reader| recover(execution, &reader) == HostRecovery::SameExecution)
+    {
         Resident::Same
     } else if agy_process_ended(execution) {
         Resident::Ended
@@ -517,7 +516,7 @@ pub async fn prepare_recorded(
         Some(session_key),
     )
     .await;
-    if !matches!(&approved, TurnHost::Herdr(plan) if plan.row.as_ref() == Some(&current)) {
+    if !matches!(&approved, TurnHost::Hosted(plan) if plan.row.as_ref() == Some(&current)) {
         return Err("agy recorded placement changed before approval".into());
     }
     let reattach = resident_launch.is_some();
@@ -550,7 +549,7 @@ impl ProviderTurnRequest {
         prompt: String,
         system_prompt: Option<String>,
         tool_policy: agy_acp::ToolPolicy,
-        model: Option<String>,
+        (model, effort, compact_percent): (Option<String>, Option<String>, Option<u64>),
         working_directory: std::path::PathBuf,
         timeout: std::time::Duration,
         channel_id: Option<u64>,
@@ -565,6 +564,8 @@ impl ProviderTurnRequest {
             system_prompt,
             tool_policy,
             model,
+            effort,
+            compact_percent,
             working_directory,
             timeout,
             auth_overlay,
@@ -773,6 +774,7 @@ async fn launch_and_prompt(
         prompt: &request.prompt,
         system: request.system_prompt.as_deref(),
         model: request.model.as_deref(),
+        effort: request.effort.as_deref(),
         resume: turn.placement.selector.as_deref(),
         cancel: turn.cancel.as_deref(),
         budget: request.timeout,

@@ -1,6 +1,9 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::config::session_hosts::ChannelEndpoint;
+use crate::domain::host_observation::hosts_sessions;
+
 pub const HOSTED_EXECUTION_SCHEMA: u32 = 1;
 pub const HERDR_HOST: &str = "herdr";
 
@@ -32,6 +35,32 @@ pub struct HostedLocation {
     pub socket_addr: String,
     pub named_session: String,
     pub pane_id: String,
+}
+
+impl HostedLocation {
+    pub fn is_at(&self, endpoint: &ChannelEndpoint) -> bool {
+        self.host == endpoint.host.as_str()
+            && self.execution_node == endpoint.execution_node
+            && self.endpoint_config_key == endpoint.key
+            && self.socket_addr == endpoint.socket_path.to_string_lossy()
+            && self.named_session == endpoint.herdr_session
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostedLaunch {
+    pub host: String,
+    pub endpoint_config_key: String,
+    pub socket_addr: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+impl HostedLaunch {
+    pub fn starts_ultra(&self) -> bool {
+        self.effort.as_deref() == Some("ultra")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +174,8 @@ impl HostedOwnership {
 pub struct HostedExecution {
     #[serde(default, skip_serializing_if = "HostedOwnership::is_managed")]
     pub ownership: HostedOwnership,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<HostedLaunch>,
     pub schema: u32,
     pub state: HostedState,
     pub execution_nonce: String,
@@ -174,9 +205,19 @@ impl HostedExecution {
         bound == *current
     }
 
+    pub fn holds_target(&self, target: &Value) -> bool {
+        self.location.as_ref().is_some_and(|at| {
+            target["host"] == at.host
+                && target["owner"] == self.owner.logical_key
+                && target["root"] == at.socket_addr
+                && target["execution_nonce"] == self.execution_nonce
+        })
+    }
+
     pub fn pending(owner: HostedOwner, execution_nonce: String, source_ref: SourceRef) -> Self {
         Self {
             ownership: HostedOwnership::Managed,
+            launch: None,
             schema: HOSTED_EXECUTION_SCHEMA,
             state: HostedState::Pending,
             execution_nonce,
@@ -185,6 +226,11 @@ impl HostedExecution {
             expected: None,
             source_ref,
         }
+    }
+
+    pub fn ended_on_another_host(&self, host: &str) -> bool {
+        self.state == HostedState::Retired
+            && self.location.as_ref().is_some_and(|at| at.host != host)
     }
 
     pub fn external(&self) -> Option<&ExternalAdoption> {
@@ -198,9 +244,13 @@ impl HostedExecution {
         let owner = &self.owner;
         let source = &self.source_ref;
         let location_ok = self.location.as_ref().is_none_or(|l| {
-            l.host == HERDR_HOST
+            hosts_sessions(&l.host)
                 && filled(&[&l.execution_node, &l.endpoint_config_key, &l.socket_addr])
                 && filled(&[&l.named_session, &l.pane_id])
+        });
+        let launch_ok = self.launch.as_ref().is_none_or(|launch| {
+            hosts_sessions(&launch.host)
+                && filled(&[&launch.endpoint_config_key, &launch.socket_addr])
         });
         let expected_ok = self.expected.as_ref().is_none_or(|e| {
             e.binding_provider == owner.provider
@@ -229,6 +279,7 @@ impl HostedExecution {
                 .as_deref()
                 .is_none_or(|s| filled(&[s]))
             && location_ok
+            && launch_ok
             && expected_ok
             && bound_ok
             && self

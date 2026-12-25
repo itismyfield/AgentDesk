@@ -16,6 +16,7 @@ pub(super) fn pending_source(
     let adopted = record.location.is_none() && record.expected.is_none();
     let context = execution_context("claude", nonce)?;
     let parent = context.claude_thread_writer_parent();
+    let resumed = parent.is_some() && context.launch_mode == "resume";
     if let Some(parent) = parent {
         if record.owner != turn.owner
             || context.channel_id != Some(turn.channel_id)
@@ -31,7 +32,7 @@ pub(super) fn pending_source(
     }
     if adopted && unplaced_resolved(turn, runtime, ports, nonce)? == Resolution::Retired {
         if parent.is_some() {
-            let plan = successor(turn, runtime, nonce)?;
+            let plan = successor(turn, runtime, nonce, !resumed)?;
             let child = Some((plan, turn.child_original()?));
             return handoff::launch_planned(turn, runtime, ports, child);
         }
@@ -94,7 +95,7 @@ pub(super) fn pending_source(
         };
         return Err(refused(cause, detail));
     }
-    attach(turn, runtime, ports, nonce, (&session_id, false))
+    attach(turn, runtime, ports, nonce, (&session_id, resumed))
 }
 
 /// Pending execution `nonce` read again once its probe recorded the evidence it lacked.
@@ -168,37 +169,37 @@ impl HerdrTurn<'_> {
 
     pub fn plan_child(
         &self,
-        plan: &crate::services::turn_host::HerdrTurnPlan,
+        row: Option<&HostedObservation>,
         session_key: Option<&str>,
     ) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
-        self.checked_child_plan(plan, session_key, false)
+        self.checked_child_plan(row, session_key, false)
     }
 
     fn checked_child_plan(
         &self,
-        plan: &crate::services::turn_host::HerdrTurnPlan,
+        row: Option<&HostedObservation>,
         session_key: Option<&str>,
         require_unsent: bool,
     ) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
         use crate::services::herdr_launch::{self, ChildLaunchPlan};
-        plan.child_for_execution(
-            &crate::services::provider::ProviderKind::Claude,
-            self.channel_id,
-            session_key,
+        let claude = &crate::services::provider::ProviderKind::Claude;
+        self.endpoint.child_for_execution(
             &self.owner,
+            (claude, self.channel_id, session_key),
+            row,
             |parent, read| {
                 let unsent = match read {
                     Ok(Some(row))
                         if matches!(&row.record, HostedRecord::Known(record)
                         if record.state == HostedState::Retired
-                            && record.location.is_none() && record.expected.is_none())
+                            && took_no_input(record))
                             && (require_unsent
                                 || !herdr_launch::o_writer_ready(
                                     self.channel_id,
                                     RuntimeHandoffKind::ClaudeTui,
                                 )) =>
                     {
-                        Some(unsent_child(self, parent, row)?)
+                        Some(unsent_predecessor(self, parent, row)?)
                     }
                     _ if require_unsent => return Err("child retirement changed".into()),
                     _ => None,
@@ -217,13 +218,12 @@ impl HerdrTurn<'_> {
     }
 }
 
-fn unsent_child(
+fn unsent_predecessor(
     turn: &HerdrTurn<'_>,
     parent: u64,
     row: &HostedObservation,
 ) -> Result<crate::services::herdr_launch::UnsentChild, String> {
     use crate::db::dispatched_sessions::hosted_execution::resume_plan;
-    use crate::services::herdr_launch::UnsentChild;
 
     let original = turn.child_original()?.ok_or("no child attempt identity")?;
     let HostedRecord::Known(record) = &row.record else {
@@ -233,14 +233,14 @@ fn unsent_child(
         return Err("child retirement changed".into());
     }
     not_held(&record.execution_nonce)?;
-    let proof = UnsentChild::from_unplaced(record, parent)?;
+    let proof = unsent_child(record, parent)?;
     let runtime = Handle::try_current().map_err(|error| error.to_string())?;
     let still_fresh = runtime.block_on(async {
         let Some(plan) = resume_plan::load_plan_pg(turn.pool, row.session_id(), original)
             .await
             .map_err(|error| error.to_string())?
         else {
-            return Ok::<_, String>(false);
+            return Ok::<_, String>(true);
         };
         let generation = resume_plan::clear_generation_pg(turn.pool, &turn.owner)
             .await
@@ -257,6 +257,7 @@ fn successor(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
     nonce: &str,
+    require_unsent: bool,
 ) -> Result<crate::services::herdr_launch::ChildLaunchPlan, String> {
     let HostedLookup::Found(row) = runtime.block_on(load(turn.pool, &turn.owner)) else {
         return Err("child retirement unreadable".into());
@@ -268,12 +269,6 @@ fn successor(
     {
         return Err("child retirement changed".into());
     }
-    let key = row.session_key().map(str::to_owned);
-    let plan = crate::services::turn_host::HerdrTurnPlan {
-        endpoint: turn.endpoint.clone(),
-        row: Some(row),
-        bootstrap: false,
-    };
-    turn.checked_child_plan(&plan, key.as_deref(), true)?
+    turn.checked_child_plan(Some(&row), row.session_key(), require_unsent)?
         .ok_or_else(|| "child successor route changed".into())
 }

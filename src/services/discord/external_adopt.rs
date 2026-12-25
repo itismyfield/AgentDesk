@@ -279,7 +279,7 @@ impl Place {
     fn unused_here(&self) -> bool {
         let thread = self.thread.id;
         let id = thread.get();
-        super::settings::resolve_role_binding(thread, None).is_none()
+        super::settings::direct_role_binding(thread, None).is_none()
             && crate::config::runtime_root().is_some_and(|root| store::no_channel_store(&root, id))
             && binding_events::binding_events_since(id, 0).is_ok_and(|events| events.is_empty())
             && !process_readiness().is_hosted(id)
@@ -367,6 +367,7 @@ fn adoption_record(
             channel_name: basis,
             cwd: session.cwd.to_string_lossy().into_owned(),
         })),
+        launch: None,
         schema: HOSTED_EXECUTION_SCHEMA,
         state: HostedState::Bound,
         execution_nonce: nonce.to_owned(),

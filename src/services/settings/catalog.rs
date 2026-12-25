@@ -58,7 +58,7 @@ pub(super) const CONFIG_KEYS: &[ConfigKey] = &[
         category: "context",
         label_ko: "Codex 컨텍스트 compact 임계값 (%)",
         label_en: "Codex Context Compact Threshold (%)",
-        description_ko: "Codex 컨텍스트 압축을 시작하는 사용률입니다.",
+        description_ko: "Codex와 Antigravity 컨텍스트 압축을 시작하는 사용률입니다. Antigravity에는 새로 띄울 때 적용됩니다.",
         default_value: None,
         yaml: |config| config.runtime.context_compact_percent_codex,
     },

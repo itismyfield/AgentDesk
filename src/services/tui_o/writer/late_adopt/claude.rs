@@ -88,7 +88,8 @@ pub mod thread {
             let Some(source) = bound_source(event) else {
                 continue;
             };
-            let fresh = scope.is_some() && started.insert(event.execution_nonce.as_str());
+            let fresh = (scope.as_ref()).is_some_and(|scope| scope.launch_mode == "fresh")
+                && started.insert(event.execution_nonce.as_str());
             let successor = sources.last().is_some_and(|previous| {
                 hops.get(&source_key(&previous.source_id))
                     .is_some_and(|(_, hop)| {

@@ -139,6 +139,8 @@ mod recorded_relay {
             system_prompt: None,
             tool_policy: Default::default(),
             model: None,
+            effort: None,
+            compact_percent: None,
             working_directory: root.join("tmp"),
             timeout: std::time::Duration::from_secs(10),
             auth_overlay,
@@ -438,6 +440,16 @@ mod recorded_relay {
             assert_eq!(launch.cwd, request.working_directory);
             assert_eq!(launch.unset_env, ["NVIDIA_API_KEY"]);
         }
+        let configured = crate::services::agy_acp::ProviderTurnRequest {
+            compact_percent: Some(75),
+            ..request
+        };
+        assert!(
+            installed(&configured, 41)
+                .unwrap()
+                .env
+                .contains(&("AGY_CLI_AUTO_COMPACT_OVERRIDE".into(), "75%".into()))
+        );
     }
 
     #[test]

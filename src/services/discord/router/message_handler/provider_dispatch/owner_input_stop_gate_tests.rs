@@ -49,7 +49,7 @@ async fn busy_upload_failure_reaches_the_drive_as_a_held_unsent_original() {
                     attempt: Value::Null,
                     sources: vec![message.to_string()],
                     transcript: PathBuf::new(),
-                    herdr: None,
+                    pane: None,
                     author: AUTHOR.into(),
                     name: NAME.into(),
                     clock: Arc::new(|| 10_000),
