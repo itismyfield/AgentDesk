@@ -4,6 +4,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::domain::tool_summary::code_mode::{ShownUploads, shown_uploads};
 use crate::services::discord::outbound::image_format::{self, Rejected};
 use crate::services::tui_o::shadow::ShadowProvider;
 
@@ -90,6 +91,46 @@ fn numbered<'a>(results: impl IntoIterator<Item = (&'a str, Vec<ImageBody>)>) ->
             })
     });
     images.collect()
+}
+
+pub(crate) fn opened_uploads(
+    provider: ShadowProvider,
+    record: &Value,
+    is_upload: impl Fn(&str) -> bool,
+) -> Vec<(&str, ShownUploads)> {
+    let opened = |input: &Value, field| {
+        str_at(input, field)
+            .is_some_and(&is_upload)
+            .then_some(ShownUploads::All)
+    };
+    match provider {
+        ShadowProvider::Claude => {
+            let items = record.pointer("/message/content").and_then(Value::as_array);
+            let calls = items.into_iter().flatten().filter(|item| {
+                str_at(item, "type") == Some("tool_use") && str_at(item, "name") == Some("Read")
+            });
+            calls
+                .filter_map(|call| {
+                    Some((
+                        str_at(call, "id")?,
+                        opened(call.get("input")?, "file_path")?,
+                    ))
+                })
+                .collect()
+        }
+        ShadowProvider::Codex => {
+            let call = record.get("payload").unwrap_or(&Value::Null);
+            let uploads = match (str_at(call, "type"), str_at(call, "name")) {
+                (Some("function_call"), Some("view_image")) => str_at(call, "arguments")
+                    .and_then(|input| opened(&serde_json::from_str(input).ok()?, "path")),
+                (Some("custom_tool_call"), Some("exec")) => {
+                    str_at(call, "input").and_then(|source| shown_uploads(source, &is_upload))
+                }
+                _ => None,
+            };
+            str_at(call, "call_id").zip(uploads).into_iter().collect()
+        }
+    }
 }
 
 fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {

@@ -4,7 +4,9 @@
 //! terminal sink remains the promotion authority whenever a footer-only event
 //! later produces user-visible assistant text.
 
-use super::super::task_notification_delivery::TaskCardEvent;
+use super::super::task_notification_delivery::{
+    CardDeliveryClients, CardEnsureError, CardEnsureOutcome, TaskCardEvent,
+};
 use super::*;
 
 /// Capture and bridge task semantics before any Discord bot lookup. A bot
@@ -76,50 +78,8 @@ pub(super) async fn resolve_gate(
         return None;
     }
 
-    let registry = shared.health_registry();
-    let notify_role = crate::domain::bot_role::UtilityBotRole::Notify;
-    let notify_http = if let Some(registry) = registry.as_ref() {
-        match super::super::health::resolve_utility_bot_http(registry.as_ref(), notify_role).await {
-            Ok(http) => Some(http),
-            Err((status, body)) => {
-                tracing::warn!(
-                    provider = %prompt.provider,
-                    channel_id = channel_id.get(),
-                    status = %status,
-                    body = %body,
-                    "notify bot unavailable while resolving TUI task card"
-                );
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let provider_http = shared.serenity_http_or_token_fallback();
-    let clients = super::super::task_notification_delivery::CardDeliveryClients::new(
-        notify_http
-            .map(|http| {
-                super::super::task_notification_delivery::CardBot::new(notify_role.alias(), http)
-            })
-            .into_iter()
-            .chain(provider_http.map(|http| {
-                super::super::task_notification_delivery::CardBot::new(
-                    super::super::task_notification_delivery::provider_bot_key(&prompt.provider),
-                    http,
-                )
-            })),
-    );
-    let transport =
-        super::super::task_notification_delivery::DiscordTaskCardTransport::new(shared.clone());
-    let outcome = match super::super::task_notification_delivery::ensure_card_with_shared(
-        shared.as_ref(),
-        &clients,
-        &transport,
-        event,
-    )
-    .await
-    {
-        Ok(outcome) => outcome,
+    let (clients, outcome) = match deliver_card(shared, &prompt.provider, channel_id, event).await {
+        Ok(delivered) => delivered,
         Err(error) => {
             tracing::warn!(
                 provider = %prompt.provider,
@@ -145,6 +105,57 @@ pub(super) async fn resolve_gate(
         return None;
     };
     Some(http)
+}
+
+pub(super) async fn deliver_card(
+    shared: &Arc<SharedData>,
+    provider: &str,
+    channel_id: ChannelId,
+    event: &TaskCardEvent,
+) -> Result<(CardDeliveryClients, CardEnsureOutcome), CardEnsureError> {
+    let registry = shared.health_registry();
+    let notify_role = crate::domain::bot_role::UtilityBotRole::Notify;
+    let notify_http = if let Some(registry) = registry.as_ref() {
+        match super::super::health::resolve_utility_bot_http(registry.as_ref(), notify_role).await {
+            Ok(http) => Some(http),
+            Err((status, body)) => {
+                tracing::warn!(
+                    %provider,
+                    channel_id = channel_id.get(),
+                    status = %status,
+                    body = %body,
+                    "notify bot unavailable while resolving TUI task card"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let provider_http = shared.serenity_http_or_token_fallback();
+    let clients = CardDeliveryClients::new(
+        notify_http
+            .map(|http| {
+                super::super::task_notification_delivery::CardBot::new(notify_role.alias(), http)
+            })
+            .into_iter()
+            .chain(provider_http.map(|http| {
+                super::super::task_notification_delivery::CardBot::new(
+                    super::super::task_notification_delivery::provider_bot_key(provider),
+                    http,
+                )
+            })),
+    );
+    let transport =
+        super::super::task_notification_delivery::DiscordTaskCardTransport::new(shared.clone());
+    let outcome = super::super::task_notification_delivery::ensure_card_with_shared(
+        shared.as_ref(),
+        &clients,
+        &transport,
+        event,
+    )
+    .await?;
+    Ok((clients, outcome))
 }
 
 async fn legacy_notify_gate(
