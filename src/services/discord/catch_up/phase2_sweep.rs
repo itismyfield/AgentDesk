@@ -100,7 +100,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     if slice_end == 0 {
         return 0;
     }
-    let last_bot_response_id = recent[last_bot_idx].id.get();
+    let before_slice = (recent[slice_end - 1].id.get() - 1).min(recent[last_bot_idx].id.get());
     let unanswered_slice = &recent[..slice_end];
     let scan_after = scan_progress::read(provider, channel_id);
     let receipt_end =
@@ -139,7 +139,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     let checkpoint =
         live_checkpoint.map(|checkpoint| settled_frontier::clamp_retry_cursor(checkpoint, barrier));
     let mut progress = recovery::Scan {
-        scan_checkpoint: checkpoint.or(Some(last_bot_response_id)),
+        scan_checkpoint: checkpoint.or(Some(before_slice)),
         unanswered: Some(recovery::Unanswered {
             checkpoint,
             read_through: phase1_read_through.get(&channel_id).copied(),

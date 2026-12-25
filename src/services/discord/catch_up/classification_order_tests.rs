@@ -767,7 +767,7 @@ fn queued_intervention(message_id: MessageId, index: usize) -> Intervention {
 /// #5996 / contract I20: phase 2 finds this message only in
 /// `intervention_queue`. That membership says the message was accepted for a
 /// turn, never that a turn took it, so the skip is right and the checkpoint
-/// advance is not: the advance rides `phase2_retry_after_checkpoint` into the
+/// advance is not: the advance rides the retry cursor into the
 /// retry state and the retry scan then fetches only past it, so a queue entry
 /// that is dropped before it drains is never seen again.
 #[tokio::test(flavor = "current_thread")]

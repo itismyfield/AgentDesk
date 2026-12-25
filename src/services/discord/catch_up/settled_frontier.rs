@@ -46,7 +46,7 @@ impl SettledFrontier {
         self.record(message_id, FrontierEvidence::of_known(outcome, arm));
     }
 
-    pub(super) fn record_duplicate_commit(&mut self, message_id: u64, commit: Phase2EnqueueCommit) {
+    pub(super) fn record_commit(&mut self, message_id: u64, commit: Phase2EnqueueCommit) {
         self.record(message_id, FrontierEvidence::of_commit(commit));
     }
 
@@ -78,7 +78,7 @@ impl SettledFrontier {
     pub(super) fn retry_after(&self, scan_checkpoint: Option<u64>, current_mid: u64) -> u64 {
         let candidate = self
             .newest_settled
-            .or(scan_checkpoint)
+            .max(scan_checkpoint)
             .unwrap_or_else(|| current_mid.saturating_sub(1));
         clamp_retry_cursor(candidate, self.first_blocked_id)
     }

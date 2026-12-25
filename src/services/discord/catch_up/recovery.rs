@@ -457,7 +457,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
         if commit == Phase2EnqueueCommit::LastItemDedup {
             pass.frontier.settle(mid);
         } else {
-            pass.frontier.record_duplicate_commit(mid, commit);
+            pass.frontier.record_commit(mid, commit);
         }
     }
     retry
