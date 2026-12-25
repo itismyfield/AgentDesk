@@ -58,6 +58,7 @@ struct Selection {
     replaced: Option<String>,
     missing: Option<events::SourceId>,
     unbound: Option<events::SourceId>,
+    unresumed: Option<events::SourceId>,
 }
 
 struct Approval {
@@ -167,7 +168,10 @@ fn resumed_session(
     if let Some(source) = &selected.missing {
         return Ok(lost(&source.session_id, Lost::Missing(&source.path)));
     }
-    if let Some(source) = &selected.unbound {
+    if let Some(source) = &selected.unresumed {
+        announce_herdr(runtime, target, &source.session_id, Lost::Unresumable);
+    }
+    if let Some(source) = selected.unbound.as_ref().or(selected.unresumed.as_ref()) {
         let path = previous_transcript_path(source, || operator_claude_root(overlay), None);
         return Ok(Decision::lost(&source.session_id, path));
     }
@@ -668,18 +672,28 @@ fn select_session(
     let (pin, history) =
         events::claude_history_at(channel, logical, nonce).map_err(|e| e.to_string())?;
     let ended = nonce.filter(|nonce| prior.retired(nonce));
+    let mut selected = Selection {
+        binding: Some(latest.clone()),
+        ..Selection::default()
+    };
     if let Some(awaiting) = &history.awaiting {
         let nonce = ended.ok_or("handoff native session is still Pending")?;
-        let missing = pin
-            .map(|(source, _)| source)
-            .filter(|_| missing_writer_admits(channel, logical, nonce));
-        let awaited = || awaited_transcript(&records, logical, &awaiting.session);
-        return Ok(Selection {
-            binding: Some(latest.clone()),
-            unbound: missing.is_none().then(awaited).flatten(),
-            missing,
-            ..Selection::default()
+        if pin.is_some() && missing_writer_admits(channel, logical, nonce) {
+            selected.missing = pin.map(|(source, _)| source);
+            return Ok(selected);
+        }
+        let pending = records.iter().rfind(|event| {
+            event.tmux_session == logical
+                && matches!(&event.new, BindingTarget::Pending { payload_session_id, .. }
+                    if *payload_session_id == awaiting.session)
         });
+        selected.unbound = pending.and_then(awaited_transcript);
+        if selected.unbound.is_none() {
+            let cleared = pending.is_some_and(|event| event.cause == events::BindingCause::Clear);
+            let current = history.current.filter(|_| !cleared);
+            selected.unresumed = current.and_then(|visit| visit.pin);
+        }
+        return Ok(selected);
     }
     let needs_pin = pin.is_none();
     let pin = match pin {
@@ -698,12 +712,31 @@ fn select_session(
     let Some((source, pinned_at)) = found else {
         ended.ok_or("handoff native session has no verified durable binding")?;
         let spoke = matches!(prior.row, Some(HostedRecord::Known(row)) if !never_spoke(row));
-        let unverified = history.current.filter(|_| spoke);
-        return Ok(Selection {
-            binding: Some(latest.clone()),
-            replaced: unverified.map(|visit| visit.session),
-            ..Selection::default()
+        let current = history.current.map(|visit| visit.session);
+        let unverified = records.iter().rev().find_map(|event| match &event.new {
+            BindingTarget::Source(source) | BindingTarget::Resolved { source, .. }
+                if event.tmux_session == logical
+                    && current.as_ref() == Some(&source.session_id) =>
+            {
+                Some(source.clone())
+            }
+            _ => None,
         });
+        if let Some(source) = unverified
+            .filter(|source| spoke || prior.resumed_by_retired(logical, &source.session_id))
+        {
+            match std::fs::metadata(&source.path) {
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    selected.missing = Some(source);
+                }
+                Err(error) => return Err(error.to_string()),
+                Ok(meta) if file_match(&source, file_identity(&meta)) == FileMatch::Exact => {
+                    selected.unresumed = Some(source);
+                }
+                Ok(_) => selected.replaced = Some(source.session_id),
+            }
+        }
+        return Ok(selected);
     };
     if legacy {
         use crate::services::tui_prompt_dedupe::binding_context::{
@@ -796,21 +829,17 @@ fn select_session(
     })
 }
 
-fn awaited_transcript(
-    records: &[BindingEvent],
-    logical: &str,
-    session: &str,
-) -> Option<events::SourceId> {
+fn awaited_transcript(pending: &BindingEvent) -> Option<events::SourceId> {
     use crate::services::claude_tui::source_verify::{
         Observation, PinJudgment, judge_pin, observe_transcript,
     };
-    let path = records.iter().rev().find_map(|event| match &event.new {
-        BindingTarget::Pending {
-            payload_session_id,
-            payload_transcript_path: Some(path),
-        } if event.tmux_session == logical && payload_session_id == session => Some(path),
-        _ => None,
-    })?;
+    let BindingTarget::Pending {
+        payload_session_id: session,
+        payload_transcript_path: Some(path),
+    } = &pending.new
+    else {
+        return None;
+    };
     let path = Path::new(path);
     let opened = observe_transcript(path);
     let seen = Observation::Opened(opened.as_ref());
