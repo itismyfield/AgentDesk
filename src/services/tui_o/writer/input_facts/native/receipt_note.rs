@@ -3,15 +3,16 @@ use super::{Registration, SourceBinding, Ticket};
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-/// Warns once per channel, turn, binding and step; the writer repeats the same hold every poll.
-pub(crate) fn held(
+pub fn held(
     channel: u64,
     (ticket, binding_seq): (Option<&Ticket>, u64),
     step: &'static str,
     error: &dyn std::fmt::Display,
 ) {
     static NOTED: OnceLock<Mutex<HashSet<(u64, Option<u64>, u64, &'static str)>>> = OnceLock::new();
-    let user_msg_id = ticket.and_then(crate::services::tui_o::writer::reply_anchor::anchor_of);
+    let user_msg_id = ticket
+        .and_then(|ticket| ticket.key.primary())
+        .filter(|id| *id != 0);
     let mut noted = NOTED
         .get_or_init(Default::default)
         .lock()
@@ -20,7 +21,11 @@ pub(crate) fn held(
         noted.clear();
     }
     if noted.insert((channel, user_msg_id, binding_seq, step)) {
-        tracing::warn!(channel_id = channel, ?user_msg_id, binding_seq, step, %error, "native membership receipt held");
+        if user_msg_id.is_some() {
+            tracing::debug!(channel_id = channel, ?user_msg_id, binding_seq, step, %error, "native membership receipt held");
+        } else {
+            tracing::warn!(channel_id = channel, ?user_msg_id, binding_seq, step, %error, "native membership receipt held");
+        }
     }
 }
 
