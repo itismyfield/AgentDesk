@@ -199,8 +199,9 @@ async fn commit_conversation_reset(
     report: &mut ClearReport,
 ) {
     super::clear_teardown::write_boundary(shared, channel, previous, report).await;
-    native::clear_session_memory(shared, channel).await;
-    native::clear_process_reset_pending(shared, channel).await;
+    if let Err(error) = native::clear_session_memory(shared, channel).await {
+        report.fail("terminal_move", &error);
+    }
 }
 
 async fn original_execution(shared: &Arc<SharedData>, channel: ChannelId) -> Result<(), String> {
