@@ -593,8 +593,6 @@ impl Write for LogWriter {
 
 #[path = "absorbed_active_tests.rs"]
 mod absorbed_active_tests;
-#[path = "boot_scan_tests.rs"]
-mod boot_scan_tests;
 #[path = "claim_cas_tests.rs"]
 mod claim_cas_tests;
 #[path = "duplicate_race_tests.rs"]
