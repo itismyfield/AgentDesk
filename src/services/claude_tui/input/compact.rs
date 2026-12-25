@@ -5,15 +5,10 @@ use crate::services::claude_tui::{
     host_input::{CurrentPane, InputRefusal, InputRun, InputTarget, run_plan},
     readiness,
 };
-use crate::services::session_host::HerdrTarget;
+use crate::services::session_host::{HerdrTarget, HostStatusObservation};
 use std::time::{Duration, Instant};
 
 const COMMAND: &str = "/compact";
-
-#[derive(PartialEq, Eq)]
-pub enum Target {
-    Herdr(HerdrTarget),
-}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -24,14 +19,38 @@ pub enum Outcome {
     Indeterminate(String),
 }
 
-impl Target {
-    /// The channel owner supplies a new observation of the original execution before each key.
-    pub fn send(&self, logical: &str, current: &dyn Fn() -> bool) -> Outcome {
+pub fn submit(
+    observe: impl Fn() -> HostStatusObservation,
+    ready: impl Fn() -> bool,
+    send: impl FnOnce(&str) -> InputRun,
+    current: &dyn Fn() -> bool,
+) -> Outcome {
+    let refused = |what: &str| Outcome::Refused(format!("채널의 현재 {what} 확인하지 못했습니다"));
+    let deadline = Instant::now() + PromptReadinessKind::LocalControl.timeout();
+    loop {
         if !current() {
-            return replaced();
+            return refused("실행을");
         }
-        match self {
-            Self::Herdr(pane) => send_herdr(pane, logical, current),
+        let at_rest = match observe() {
+            HostStatusObservation::Exited => return refused("실행을"),
+            HostStatusObservation::Silent => true,
+            HostStatusObservation::Reported(now) => now.rests(),
+            HostStatusObservation::Unsupported | HostStatusObservation::Unavailable(_) => false,
+        };
+        if at_rest && ready() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Outcome::TimedOut;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    match send(COMMAND) {
+        InputRun::Applied => Outcome::Sent,
+        InputRun::Indeterminate { cause, .. } => Outcome::Indeterminate(format!("{cause:?}")),
+        not_sent => {
+            tracing::warn!(?not_sent, "compact input refused");
+            refused("세션이 입력을 받는지")
         }
     }
 }
@@ -55,7 +74,10 @@ fn outcome(run: InputRun) -> Outcome {
     }
 }
 
-fn send_herdr(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Outcome {
+pub fn send(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Outcome {
+    if !current() {
+        return replaced();
+    }
     let deadline = Instant::now() + PromptReadinessKind::LocalControl.timeout();
     let ready = || readiness::control_ready(logical, Some(pane.execution_nonce()));
     loop {

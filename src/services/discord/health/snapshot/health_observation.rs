@@ -20,6 +20,7 @@ use super::super::{HealthRegistry, ProviderEntry};
 use super::{
     DiscordHealthSnapshot, HealthStatus, relay_active_turn, trace_relay_health_classification,
 };
+use crate::services::discord::mailbox_probe::RunningTurns;
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::hold_once;
 use crate::services::discord::relay_health::FrontierProvenanceReport;
@@ -88,17 +89,16 @@ impl HealthRegistry {
     }
 }
 
-/// Every provider's first mailbox reads, all started together and ending by `deadline`: a slow
-/// actor may use all of it, and the later reads then end unanswered rather than past it.
 pub(super) async fn first_reads(
     providers: &[ProviderEntry],
     deadline: Instant,
-) -> Vec<Observations> {
-    join_all(providers.iter().map(|entry| {
-        let shared = entry.shared.as_ref();
-        shared
-            .mailboxes
-            .try_snapshot_all_for_health(Vec::new(), deadline)
+) -> Vec<(Observations, RunningTurns)> {
+    join_all(providers.iter().map(|entry| async move {
+        let mailboxes = &entry.shared.mailboxes;
+        tokio::join!(
+            mailboxes.try_snapshot_all_for_health(Vec::new(), deadline),
+            discord::settled_turn_channels_by(&entry.shared, deadline),
+        )
     }))
     .await
 }
@@ -340,7 +340,7 @@ pub(super) async fn relay_thread_proof_for_channel(
                     thread_mailbox.cancel_token.is_some()
                         || matches!(
                             current_execution_cached(thread_channel.get()),
-                            Execution::Herdr(_)
+                            Execution::Hosted(_)
                         )
                 }
                 // An unanswered read proves nothing either way, so it cannot make the proof stale.

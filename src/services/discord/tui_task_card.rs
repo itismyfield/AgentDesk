@@ -204,7 +204,7 @@ fn extract_one_tag(haystack: &str, name: &str) -> Option<String> {
 }
 
 mod completion_card;
-pub use completion_card::{format_legacy, format_task_notification_card, notice_title};
+pub use completion_card::{format_task_notification_card, notice_title};
 
 /// Quoted reports retain a completion card; Monitor events keep their legacy card bytes.
 pub(super) fn has_completion_body(note: &TaskNotification) -> bool {

@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::herdr_admission::{Admission, force_for_test};
-use crate::services::session_host;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, IdleCodex};
+use crate::services::session_host::{self, HerdrTarget};
 use serde_json::json;
 use std::path::Path;
 use std::sync::{Arc, Mutex};

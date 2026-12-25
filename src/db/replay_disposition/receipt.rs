@@ -1,8 +1,5 @@
-//! Typed reads of replay receipts for admission, retry and restore decisions.
-
 use sqlx::PgPool;
 
-/// A receipt's lifecycle; a spelling this build does not know is kept and blocks a rerun.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Disposition {
     RegisteredNotStarted,
@@ -32,7 +29,6 @@ impl Disposition {
     }
 }
 
-/// One receipt as stored: its full source set, current attempt and preserved request.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ReceiptSnapshot {
     pub id: i64,
@@ -46,7 +42,6 @@ pub struct ReceiptSnapshot {
     pub(crate) preserved: Option<serde_json::Value>,
 }
 
-/// Every receipt of `provider` in `channel` that names any of `sources`, or that `key` names.
 pub async fn receipts_for_request(
     pool: &PgPool,
     provider: &str,

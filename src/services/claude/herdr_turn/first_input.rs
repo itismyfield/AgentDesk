@@ -5,10 +5,10 @@ use crate::services::claude_tui::guarded_outcome::{self, SubmissionError};
 use crate::services::{session_host, tui_o::shadow::capture::file_identity};
 
 mod submitted {
-    use super::Attached;
+    use super::{Attached, HerdrTarget};
 
-    pub struct Submitted {
-        pub(super) attached: Attached,
+    pub struct Submitted<T = HerdrTarget> {
+        pub(crate) attached: Attached<T>,
         pub(super) transcript: String,
         pub(super) before: u64,
         pub(super) started_at: chrono::DateTime<chrono::Utc>,
@@ -19,6 +19,8 @@ mod submitted {
 pub(crate) use submitted::Submitted;
 #[cfg(any(test, feature = "test-support"))]
 pub use submitted::Submitted;
+
+pub(crate) type Written<T> = Result<Option<Submitted<T>>, SubmissionError>;
 
 #[cfg(any(test, feature = "test-support"))]
 impl Submitted {
@@ -66,7 +68,7 @@ impl Attached {
     }
 }
 
-impl Attached {
+impl<T> Attached<T> {
     fn fresh_child(&self) -> Option<&dyn ChildExecution> {
         self.child
             .as_deref()
@@ -80,7 +82,13 @@ impl Attached {
         let _permit = clear_epoch::current()
             .map(|scope| scope.check_epoch()?.begin_effect())
             .transpose()?;
-        child.check_pending(self, true)
+        self.check_child(child, true)
+    }
+
+    fn check_child(&self, child: &dyn ChildExecution, publish: bool) -> Result<(), String> {
+        let execution = (self.nonce.as_str(), self.physical.as_ref());
+        let source = (self.session_id.as_str(), self.transcript.as_path());
+        child.check_pending(execution, source, publish)
     }
 }
 
@@ -102,15 +110,14 @@ pub(crate) use notice::Notice;
 #[cfg(any(test, feature = "test-support"))]
 pub use notice::Notice;
 
-pub(super) fn submit(
+pub(super) fn submit<T: Seat>(
     turn: &HerdrTurn<'_>,
-    attached: Attached,
+    to: (Attached<T>, bool),
     sender: &Sender<StreamMessage>,
-) -> Result<Option<Submitted>, String> {
-    let (logical, cancel) = (turn.owner.logical_key.as_str(), turn.cancel.as_deref());
-    attached.admit_child()?;
-    write(logical, cancel, attached, turn.prompt, sender, None)
-        .map_err(SubmissionError::into_legacy)
+) -> Result<Option<Submitted<T>>, String> {
+    let input = (turn.owner.logical_key.as_str(), turn.cancel.as_deref());
+    to.0.admit_child()?;
+    T::write(input, to, turn.prompt, sender, None).map_err(SubmissionError::into_legacy)
 }
 
 /// What a Pending row's turn hands the owner: the source its attach returned, and the lineage
@@ -149,29 +156,30 @@ pub fn owned_pending_prompt_for_tests(
     };
     let (_, lineage) = pending_handover(record, |_| source(attached))?;
     let (sender, _receiver) = std::sync::mpsc::channel();
-    submit_owned(turn, hook, (lineage, None), source(target)?, &sender).map(drop)
+    let to = (source(target)?, false);
+    submit_owned(turn, hook, (lineage, None), to, &sender).map(drop)
 }
 
 /// The prompt through the owner waiting on this thread: it reserves the frame on the execution
 /// the driver observed, binds its pane, and runs this write as its effect; its settlement is final.
-pub(super) fn submit_owned(
+pub(super) fn submit_owned<T: Seat>(
     turn: &HerdrTurn<'_>,
     hook: crate::services::claude_tui::owner_input::LaunchHook,
     (lineage, post): (
         crate::services::claude_tui::owner_input::Lineage,
         Option<Arc<HoldNotice>>,
     ),
-    attached: Attached,
+    (attached, first): (Attached<T>, bool),
     sender: &Sender<StreamMessage>,
-) -> Result<Submitted, String> {
+) -> Result<Submitted<T>, String> {
     attached.admit_child()?;
     let (socket, pane) = attached
         .physical
         .clone()
         .ok_or("herdr turn: the execution has no pane")?;
     let logical = turn.owner.logical_key.clone();
-    let target = serde_json::json!({"host":"herdr","owner":logical,"root":socket,
-        "execution_nonce":attached.nonce});
+    let target = serde_json::json!({"host":attached.target.host(),"owner":logical,
+        "root":socket,"execution_nonce":attached.nonce});
     let transcript = attached.transcript.display().to_string();
     let source = match std::fs::metadata(&attached.transcript) {
         Ok(meta) if lineage == crate::services::claude_tui::owner_input::Lineage::Existing => {
@@ -193,14 +201,8 @@ pub(super) fn submit_owned(
         clear_epoch::scoped_effect(move |frame: String| {
             guarded_outcome::capture_preparation_value(|| {
                 let notice = notice.as_deref();
-                let written = write(
-                    &logical,
-                    cancel.as_deref(),
-                    attached,
-                    &frame,
-                    &sender,
-                    notice,
-                )?;
+                let input = (logical.as_str(), cancel.as_deref());
+                let written = T::write(input, (attached, first), &frame, &sender, notice)?;
                 let submitted = written.ok_or_else(|| {
                     before_payload(&logical, "input cancelled before first key", None)
                 })?;
@@ -217,7 +219,7 @@ pub fn submit_for_test(
     attached: Attached,
     sender: &Sender<StreamMessage>,
 ) -> Result<Option<Submitted>, String> {
-    submit(turn, attached, sender)
+    submit(turn, (attached, false), sender)
 }
 
 /// The owned submit, for tests outside this module.
@@ -232,7 +234,7 @@ pub fn submit_owned_for_test(
     attached: Attached,
     sender: &Sender<StreamMessage>,
 ) -> Result<Submitted, String> {
-    submit_owned(turn, hook, lineage, attached, sender)
+    submit_owned(turn, hook, lineage, (attached, false), sender)
 }
 
 /// The gated content write, for tests outside this module.
@@ -266,14 +268,12 @@ pub fn record_outcome_for_test(record: hold_record::HoldRecord, run: &InputRun) 
     record_outcome(record, run)
 }
 
-fn write(
-    logical: &str,
-    cancel: Option<&CancelToken>,
-    attached: Attached,
-    prompt: &str,
+pub(crate) fn run_input<T>(
+    (logical, cancel): (&str, Option<&CancelToken>),
+    attached: Attached<T>,
     sender: &Sender<StreamMessage>,
-    notice: Option<&Notice>,
-) -> Result<Option<Submitted>, SubmissionError> {
+    type_in: impl FnOnce(&Attached<T>, u64, chrono::DateTime<chrono::Utc>) -> InputRun,
+) -> Result<Option<(InputRun, Submitted<T>)>, SubmissionError> {
     let epoch_scope = clear_epoch::current();
     let checked = epoch_scope
         .as_ref()
@@ -292,17 +292,6 @@ fn write(
         raw_session_id: Some(session_id),
     });
     let (before, started_at) = (length(), chrono::Utc::now());
-    let plan = [
-        TuiInputAction::PasteBuffer(prompt.to_owned()),
-        TuiInputAction::Enter,
-    ];
-    let record = held_record(logical, &attached, prompt, before, started_at);
-    let ports = hold_resolve::LivePorts {
-        target: &attached.target,
-        notice,
-    };
-    let (kept, failed) = (std::cell::Cell::new(false), std::cell::RefCell::new(None));
-    let seen = std::cell::RefCell::new(None);
     #[cfg(any(test, feature = "test-support"))]
     before_start::test_input_boundary(cancel);
     let start = || {
@@ -327,49 +316,14 @@ fn write(
                 }
             };
             if let Some(child) = attached.fresh_child()
-                && let Err(error) = child.check_pending(&attached, false)
+                && let Err(error) = attached.check_child(child, false)
             {
                 denied = Some(error);
                 return InputRun::Refused(
                     crate::services::claude_tui::host_input::InputRefusal::Conflict,
                 );
             }
-            // The earlier hold is judged, this hold recorded, keys sent and the outcome recorded
-            // under one lock, so no pass ever reads a hold whose write still runs.
-            let pending = match crate::services::claude_tui::owner_input::active() {
-                true => !matches!(
-                    hold_resolve::judge(logical, &attached.nonce, &ports, &mut seen.borrow_mut()),
-                    Ok(hold_resolve::Verdict::Clear(_))
-                ),
-                false => input_held(&attached.nonce).unwrap_or(true),
-            };
-            if pending {
-                kept.set(true);
-                return InputRun::Refused(
-                    crate::services::claude_tui::host_input::InputRefusal::Unknown,
-                );
-            }
-            if let Err(error) = hold_record::write(&record) {
-                *failed.borrow_mut() = Some(error);
-                return InputRun::Refused(
-                    crate::services::claude_tui::host_input::InputRefusal::Unknown,
-                );
-            }
-            let clear = attached
-                .awaiting_clear
-                .then(|| composer::wait_for_clear(logical, &attached.nonce, path, cancel))
-                .transpose();
-            let run = clear.map_or_else(std::convert::identity, |_| {
-                let _ = composer::take_touched();
-                let submit = if attached.bound && !attached.awaiting_clear {
-                    composer::run_followup
-                } else {
-                    composer::run_ready
-                };
-                submit(logical, path, &attached.target, &plan, cancel)
-            });
-            record_outcome(record.clone(), &run);
-            run
+            type_in(&attached, before, started_at)
         })
     });
     if let Some(scope) = epoch_scope {
@@ -381,6 +335,76 @@ fn write(
     let HerdrInputRun::Ran(run) = result? else {
         return Ok(None);
     };
+    let submitted = Submitted {
+        attached,
+        transcript,
+        before,
+        started_at,
+    };
+    Ok(Some((run, submitted)))
+}
+
+pub(super) fn write(
+    logical: &str,
+    cancel: Option<&CancelToken>,
+    attached: Attached,
+    prompt: &str,
+    sender: &Sender<StreamMessage>,
+    notice: Option<&Notice>,
+) -> Result<Option<Submitted>, SubmissionError> {
+    let plan = [
+        TuiInputAction::PasteBuffer(prompt.to_owned()),
+        TuiInputAction::Enter,
+    ];
+    let (kept, failed) = (std::cell::Cell::new(false), std::cell::RefCell::new(None));
+    let seen = std::cell::RefCell::new(None);
+    let input = (logical, cancel);
+    let ran = run_input(input, attached, sender, |attached, before, started_at| {
+        let path = attached.transcript.as_path();
+        let record = held_record(logical, attached, prompt, before, started_at);
+        let ports = hold_resolve::LivePorts {
+            target: &attached.target,
+            notice,
+        };
+        let pending = match crate::services::claude_tui::owner_input::active() {
+            true => !matches!(
+                hold_resolve::judge(logical, &attached.nonce, &ports, &mut seen.borrow_mut()),
+                Ok(hold_resolve::Verdict::Clear(_))
+            ),
+            false => input_held(&attached.nonce).unwrap_or(true),
+        };
+        if pending {
+            kept.set(true);
+            return InputRun::Refused(
+                crate::services::claude_tui::host_input::InputRefusal::Unknown,
+            );
+        }
+        if let Err(error) = hold_record::write(&record) {
+            *failed.borrow_mut() = Some(error);
+            return InputRun::Refused(
+                crate::services::claude_tui::host_input::InputRefusal::Unknown,
+            );
+        }
+        let clear = attached
+            .awaiting_clear
+            .then(|| composer::wait_for_clear(logical, &attached.nonce, path, cancel))
+            .transpose();
+        let run = clear.map_or_else(std::convert::identity, |_| {
+            let _ = composer::take_touched();
+            let submit = if attached.bound && !attached.awaiting_clear {
+                composer::run_followup
+            } else {
+                composer::run_ready
+            };
+            submit(logical, path, &attached.target, &plan, cancel)
+        });
+        record_outcome(record.clone(), &run);
+        run
+    })?;
+    let Some((run, submitted)) = ran else {
+        return Ok(None);
+    };
+    let attached = &submitted.attached;
     if kept.get() {
         let (nonce, seen) = (attached.nonce.clone(), seen.into_inner());
         let probe = hold_resolve::watch(nonce, seen);
@@ -399,7 +423,7 @@ fn write(
             let session = logical.to_owned();
             let (clearing, bound) = (attached.awaiting_clear, attached.bound);
             let epoch = attached.nonce.clone();
-            let path = path.to_path_buf();
+            let path = attached.transcript.clone();
             crate::services::claude_tui::owner_input::record_preparation_watch(Box::new(
                 move || {
                     let clearing = clearing.then_some(epoch.as_str());
@@ -415,12 +439,7 @@ fn write(
         }
         stopped => return Err(SubmissionError::Guarded(stopped)),
     }
-    Ok(Some(Submitted {
-        attached,
-        transcript,
-        before,
-        started_at,
-    }))
+    Ok(Some(submitted))
 }
 
 /// The v2 hold this write records before its first key: `in_flight`, no proof, no text.
@@ -502,7 +521,7 @@ fn record_outcome(mut record: hold_record::HoldRecord, run: &InputRun) {
     }
 }
 
-fn before_payload(
+pub(crate) fn before_payload(
     logical: &str,
     detail: &str,
     unproven: Option<crate::services::claude_tui::readiness::Unproven>,
@@ -570,10 +589,10 @@ fn first_model_answer(
         })
 }
 
-pub(super) fn observe(
+pub(super) fn observe<T: Seat>(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
-    submitted: Submitted,
+    submitted: Submitted<T>,
     sender: Sender<StreamMessage>,
     model_seen: Option<impl FnOnce(&str, &serde_json::Value)>,
 ) -> Result<(), String> {
@@ -677,8 +696,9 @@ pub(super) fn observe(
     if let Some(token) = cancel.as_ref()
         && herdr_provider_terminal_only(Some(token)).is_some()
     {
+        let gone = || attached.target.gone();
         let ended = |at: (u64, SourceFileIdentity)| {
-            terminal_replay::ended_tail(&transcript, at, started_at, &attached.target)
+            terminal_replay::ended_tail(&transcript, at, started_at, gone)
                 .or_else(|| (token.is_completion_cleanup() && length() == at.0).then(String::new))
         };
         let read = read_to_provider_terminal(&transcript, start, &sender, token, ended);
@@ -894,6 +914,7 @@ pub mod regression_tests {
         };
         let record = HostedExecution {
             ownership: Default::default(),
+            launch: None,
             schema: 1,
             state: HostedState::Bound,
             execution_nonce: nonce.into(),

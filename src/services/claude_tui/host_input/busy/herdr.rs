@@ -1,15 +1,14 @@
-//! The existing bound Herdr transaction, with no fallback to another host.
 mod observation;
 
 use super::{BusyObservation, BusyOutcome, BusyRefusal, BusyReport, BusyState, HeldReason};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::busy_inject::{self, Request, Veto};
-use crate::services::claude_tui::host_input::{InputRun, run_herdr};
-use crate::services::claude_tui::input::TuiInputAction;
+use crate::services::claude_tui::host_input::{HostedPane, InputRun};
 use crate::services::claude_tui::owner_input;
 use crate::services::claude_tui::source_verify::{
     self, Observation as SourceObservation, PinJudgment,
 };
+use crate::services::provider::ProviderKind;
 use crate::services::session_host::{self, HerdrTarget};
 use crate::services::tui_input::human_frame::history;
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
@@ -17,7 +16,7 @@ use crate::services::tui_prompt_dedupe::{self, binding_events};
 use std::sync::Arc;
 
 pub(super) struct Adapter {
-    pub(super) target: HerdrTarget,
+    pub(super) target: Arc<dyn HostedPane>,
     pub(super) writer: Option<String>,
     pub(super) observation: Option<BusyObservation>,
 }
@@ -49,7 +48,7 @@ impl Adapter {
         if let Err(reason) = owner_input::bind_writer(writer) {
             return Err(BusyReport::refused(BusyRefusal::Other(reason)));
         }
-        if !self.target.present() || !self.target.execution_alive() {
+        if !self.target.present() || !self.target.alive() {
             return Err(BusyReport::not_sent(
                 Veto::PaneUnavailable,
                 self.observation.as_ref().map(BusyObservation::probe),
@@ -98,15 +97,11 @@ impl Adapter {
             return observation.target_changed();
         }
         owner_input::keyed();
-        let plan = [
-            TuiInputAction::PasteBuffer(frame.clone()),
-            TuiInputAction::Enter,
-        ];
-        BusyReport::outcome(match run_herdr(&self.target, &plan, None) {
+        BusyReport::outcome(match self.target.paste(&ProviderKind::Claude, &frame) {
             InputRun::Applied => {
                 let receipt =
                     busy_inject::confirm_sent(request, offset, &frame, &busy_inject::TIMING);
-                resolve_prior_hold(request.session.to_owned(), self.target.clone());
+                self.target.after_busy(request.session);
                 match receipt {
                     Ok(()) => BusyOutcome::Submitted,
                     Err(error) => BusyOutcome::Uncertain(error.reason()),
@@ -128,7 +123,7 @@ impl Adapter {
     }
 }
 
-fn resolve_prior_hold(session: String, target: HerdrTarget) {
+pub fn resolve_prior_hold(session: String, target: HerdrTarget) {
     let _ = std::thread::Builder::new()
         .name("claude-prior-hold".into())
         .spawn(move || {
@@ -144,46 +139,28 @@ fn resolve_prior_hold(session: String, target: HerdrTarget) {
         });
 }
 
-mod context {
-    use super::{HerdrTarget, SourceId};
-
-    #[derive(Clone)]
-    pub struct Source {
-        pub(in crate::services::claude_tui::host_input::busy) id: SourceId,
-        pub(in crate::services::claude_tui::host_input::busy) offset: u64,
-    }
-
-    pub struct Context {
-        pub(super) channel: u64,
-        pub(in crate::services::claude_tui::host_input::busy) logical: String,
-        pub(super) nonce: String,
-        pub(super) output_ready: fn(u64) -> bool,
-        pub(in crate::services::claude_tui::host_input::busy) target: HerdrTarget,
-        pub(in crate::services::claude_tui::host_input::busy) writer: String,
-        pub(in crate::services::claude_tui::host_input::busy) attempt_target: serde_json::Value,
-    }
+#[derive(Clone)]
+pub struct Source {
+    pub(super) id: SourceId,
+    pub(super) offset: u64,
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use context::{Context, Source};
-#[cfg(any(test, feature = "test-support"))]
-pub use context::{Context, Source};
-
-mod reading {
-    use super::{BusyState, HeldReason, Source};
-
-    pub struct Reading {
-        pub(in super::super) state: BusyState,
-        pub(in super::super) held_reason: Option<HeldReason>,
-        pub(in super::super) source: Option<Source>,
-        pub(in super::super) idle_verified: bool,
-    }
+pub struct Context {
+    channel: u64,
+    pub(super) logical: String,
+    nonce: String,
+    output_ready: fn(u64) -> bool,
+    pub(super) target: Arc<dyn HostedPane>,
+    pub(super) writer: String,
+    pub(super) attempt_target: serde_json::Value,
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use reading::Reading;
-#[cfg(any(test, feature = "test-support"))]
-pub use reading::Reading;
+pub struct Reading {
+    pub(super) state: BusyState,
+    pub(super) held_reason: Option<HeldReason>,
+    pub(super) source: Option<Source>,
+    pub(super) idle_verified: bool,
+}
 
 #[cfg(any(test, feature = "test-support"))]
 impl Source {
@@ -201,7 +178,7 @@ impl Context {
         logical: String,
         nonce: String,
         output_ready: fn(u64) -> bool,
-        target: HerdrTarget,
+        target: Arc<dyn HostedPane>,
         writer: String,
         attempt_target: serde_json::Value,
     ) -> Self {
@@ -220,7 +197,7 @@ impl Context {
         self.output_ready
     }
 
-    pub fn target_for_test(&self) -> &HerdrTarget {
+    pub fn target_for_test(&self) -> &Arc<dyn HostedPane> {
         &self.target
     }
 
@@ -277,7 +254,7 @@ impl Reading {
 
 pub fn observe(
     (channel, logical, nonce): (u64, &str, &str),
-    (target, writer, attempt_target): (HerdrTarget, String, serde_json::Value),
+    (target, writer, attempt_target): (Arc<dyn HostedPane>, String, serde_json::Value),
     output_ready: fn(u64) -> bool,
 ) -> BusyObservation {
     let context = Arc::new(Context::new(
@@ -301,7 +278,7 @@ impl Context {
     }
 
     pub(super) fn bound_source(&self) -> Option<Source> {
-        if !self.target.execution_alive() {
+        if !self.target.alive() {
             return None;
         }
         session_host::try_with_tmux_source_authority(&self.logical, |authority| {
@@ -312,7 +289,7 @@ impl Context {
 
     pub(super) fn source_matches_before_key(&self, expected: &Source) -> bool {
         // A source refresh in progress is not evidence that the target changed.
-        self.target.execution_alive()
+        self.target.alive()
             && session_host::with_tmux_source_authority(&self.logical, |authority| {
                 self.current_source(authority)
                     .is_some_and(|source| source.id == expected.id)
@@ -322,7 +299,7 @@ impl Context {
 
     fn new(
         (channel, logical, nonce): (u64, &str, &str),
-        (target, writer, attempt_target): (HerdrTarget, String, serde_json::Value),
+        (target, writer, attempt_target): (Arc<dyn HostedPane>, String, serde_json::Value),
         output_ready: fn(u64) -> bool,
     ) -> Self {
         Self {

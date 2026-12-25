@@ -83,7 +83,7 @@ pub fn validate_bot_channel_routing_with_provider_channel(
     // Always resolve role binding against the same channel identity used for
     // allowlist checks (parent for threads). Do not allow live thread names to
     // influence agent binding resolution.
-    let role_binding = resolve_role_binding(allowlist_channel_id, provider_channel_name);
+    let role_binding = direct_role_binding(allowlist_channel_id, provider_channel_name);
 
     if let Some(agent) = settings
         .agent
@@ -126,26 +126,27 @@ fn lookup_suffix_provider(channel_name: &str) -> Option<ProviderKind> {
     None
 }
 
-pub fn resolve_role_binding(
+pub fn resolve_role_binding(settings: &SettingsChannel) -> Option<RoleBinding> {
+    crate::services::channel_roles::resolve_role_binding(settings).map(Into::into)
+}
+
+pub fn direct_role_binding(
     channel_id: ChannelId,
     channel_name: Option<&str>,
 ) -> Option<RoleBinding> {
-    crate::services::channel_roles::resolve_role_binding(channel_id, channel_name)
-        .map(|projection| projection.into())
+    crate::services::channel_roles::direct_role_binding(channel_id, channel_name).map(Into::into)
 }
 
 pub fn resolve_dispatch_profile(
-    channel_id: ChannelId,
-    channel_name: Option<&str>,
+    settings: &SettingsChannel,
 ) -> Option<super::super::DispatchProfile> {
-    agentdesk_config::resolve_dispatch_profile(channel_id, channel_name)
+    agentdesk_config::resolve_dispatch_profile(settings)
 }
 
-use crate::services::channel_roles::resolve_workspace;
+use crate::services::channel_roles::{SettingsChannel, resolve_workspace};
 
 pub fn has_configured_channel_binding(channel_id: ChannelId, _channel_name: Option<&str>) -> bool {
-    resolve_role_binding(channel_id, None).is_some()
-        || resolve_workspace(channel_id, None).is_some()
+    direct_role_binding(channel_id, None).is_some() || resolve_workspace(channel_id, None).is_some()
 }
 
 #[cfg(test)]
@@ -362,7 +363,7 @@ mod retirement_tests {
             .to_string(),
         )
         .unwrap();
-        assert!(resolve_role_binding(channel, None).is_none());
+        assert!(direct_role_binding(channel, None).is_none());
         assert!(resolve_workspace(channel, None).is_none());
         assert!(list_registered_channel_bindings().is_empty());
         assert!(!crate::services::message_outbox::source_registry::is_known_agent("legacy-agent"));
@@ -382,7 +383,7 @@ mod retirement_tests {
         )
         .unwrap();
         assert_eq!(
-            resolve_role_binding(channel, None).unwrap().role_id,
+            direct_role_binding(channel, None).unwrap().role_id,
             "org-agent"
         );
         assert_eq!(
@@ -399,7 +400,7 @@ mod retirement_tests {
         .unwrap();
         crate::config_live_reload::install(config);
         assert_eq!(
-            resolve_role_binding(channel, None).unwrap().role_id,
+            direct_role_binding(channel, None).unwrap().role_id,
             "yaml-agent"
         );
         assert_eq!(

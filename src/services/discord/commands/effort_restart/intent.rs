@@ -3,7 +3,7 @@ use std::sync::Arc;
 use poise::serenity_prelude::ChannelId;
 
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
-use crate::services::codex::herdr_turn::restart_intent::EffortResume;
+use crate::domain::host_observation::EffortResume;
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::effort_intent::{Cut, EffortRestart, Request};

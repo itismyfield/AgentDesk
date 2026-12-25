@@ -10,6 +10,7 @@ use crate::db::dispatched_sessions::hosted_execution::external::hold_bound_pg;
 use crate::db::dispatched_sessions::hosted_execution::record::{
     AdoptedSource, HostedExecution, HostedState,
 };
+use crate::domain::host_observation::HostKind;
 use crate::services::codex_tui::rollout_index;
 use crate::services::tui_o::shadow::{
     SourceId,
@@ -176,6 +177,7 @@ pub fn of_bot(provider: &str, token_hash: &str) -> Vec<Arc<HostedExecution>> {
 pub fn endpoint(record: &HostedExecution) -> Option<ChannelEndpoint> {
     let at = record.location.as_ref()?;
     Some(ChannelEndpoint {
+        host: HostKind::from_persisted(&at.host)?,
         key: at.endpoint_config_key.clone(),
         execution_node: at.execution_node.clone(),
         socket_path: at.socket_addr.clone().into(),

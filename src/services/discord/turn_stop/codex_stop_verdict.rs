@@ -2,8 +2,8 @@ use std::io::{BufRead, Seek};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use crate::services::codex_tui::signal::{CodexPane, awaits_answer};
 use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
-use crate::services::session_host::HerdrTarget;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HerdrNotSent {
@@ -146,15 +146,15 @@ impl CodexStopTurnIdentity {
         )
     }
 
-    pub(super) fn recheck(&self, target: &HerdrTarget) -> Result<(), HerdrNotSent> {
-        if self.current()?.stopped(target.execution_nonce()) {
+    pub(super) fn recheck(&self, nonce: &str, pane: &dyn CodexPane) -> Result<(), HerdrNotSent> {
+        if self.current()?.stopped(nonce) {
             return Err(HerdrNotSent::Unobserved);
         }
-        self.unasked(target)
+        self.unasked(nonce, pane)
     }
 
-    pub(super) fn unasked(&self, target: &HerdrTarget) -> Result<(), HerdrNotSent> {
-        match crate::services::codex_tui::signal::awaits_answer(target, &self.path) {
+    pub(super) fn unasked(&self, nonce: &str, pane: &dyn CodexPane) -> Result<(), HerdrNotSent> {
+        match awaits_answer(pane, nonce, &self.path) {
             Ok(false) => Ok(()),
             Ok(true) | Err(_) => Err(HerdrNotSent::Unobserved),
         }
@@ -181,5 +181,89 @@ impl CodexStopTurnIdentity {
             return Err(HerdrNotSent::Identity);
         }
         Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HerdrDelivery {
+    Sent,
+    NotSent(HerdrNotSent),
+    Indeterminate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HerdrStop {
+    Requested(HerdrDelivery),
+    AlreadyRequested,
+    Refused(HerdrNotSent),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StopObservation {
+    pub intent: &'static str,
+    pub delivery: &'static str,
+    pub reason: Option<&'static str>,
+    pub settlement: Option<&'static str>,
+}
+
+impl HerdrStop {
+    pub fn observation(self) -> StopObservation {
+        let (intent, delivery, reason, settlement) = match self {
+            Self::Requested(HerdrDelivery::Sent) => ("recorded", "sent", None, Some("host_owned")),
+            Self::Requested(HerdrDelivery::Indeterminate) => {
+                ("recorded", "indeterminate", None, Some("host_owned"))
+            }
+            Self::Requested(HerdrDelivery::NotSent(reason)) => (
+                "recorded",
+                "not_sent",
+                Some(reason.reason()),
+                Some("host_owned"),
+            ),
+            Self::AlreadyRequested => ("already_recorded", "not_sent", Some("duplicate"), None),
+            Self::Refused(reason) => ("refused", "not_sent", Some(reason.reason()), None),
+        };
+        StopObservation {
+            intent,
+            delivery,
+            reason,
+            settlement,
+        }
+    }
+
+    pub fn reply(self) -> &'static str {
+        use HerdrNotSent::*;
+        let reason = match self {
+            Self::Requested(HerdrDelivery::Sent) => {
+                return "중지 키를 보냈어요. 작업 종료 기록을 기다려요. 턴은 provider가 유지해요.";
+            }
+            Self::Requested(HerdrDelivery::Indeterminate) => {
+                return "중지 키 전달을 확인하지 못했어요. 재전송하지 않고 종료 기록을 기다려요. 턴은 provider가 유지해요.";
+            }
+            Self::AlreadyRequested => {
+                return "이미 중지 요청을 받았어요. 키를 추가로 보내지 않아요.";
+            }
+            Self::Requested(HerdrDelivery::NotSent(reason)) | Self::Refused(reason) => reason,
+        };
+        match reason {
+            Pending => {
+                if matches!(self, Self::Requested(_)) {
+                    "작업 연결·시작 확인을 기다리는 중이라 아직 중지 키를 보내지 않았어요. 요청은 유지하고 종료 기록을 기다려요."
+                } else {
+                    "작업 연결·시작 확인을 기다리는 중이라 아직 중지 키를 보내지 않았어요."
+                }
+            }
+            Idle => "실행 중임을 확인하지 못해 키를 보내지 않았어요. 종료 여부는 계속 확인해요.",
+            Unobserved => "작업 상태를 읽지 못해 중지 키를 보내지 않았어요.",
+            Generation => "요청한 턴의 세대가 바뀌어 중지 키를 보내지 않았어요.",
+            Identity => "요청한 턴·출력 파일의 식별이 맞지 않아 중지 키를 보내지 않았어요.",
+            Holder => "이 노드가 현재 채널 holder가 아니어서 중지 키를 보내지 않았어요.",
+            Gate => "입력 gate가 요청을 거절해 중지 키를 보내지 않았어요.",
+            SwitchOff => "Herdr 중지 키 설정이 꺼져 있어 키를 보내지 않았어요.",
+            NotAdmitted => "이 종류의 요청으로는 Herdr 중지 키를 보낼 수 없어요.",
+            SettlementUnavailable => {
+                "Herdr 종료 기록 정산이 아직 활성화되지 않아 키를 보내지 않았어요."
+            }
+            Duplicate => "이미 중지 요청을 받았어요. 키를 추가로 보내지 않아요.",
+        }
     }
 }

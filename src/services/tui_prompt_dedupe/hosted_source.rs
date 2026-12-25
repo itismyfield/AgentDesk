@@ -4,9 +4,8 @@ use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLookup, HostedLookupKey, load_hosted_execution_pg,
+    HostedExecution, HostedLookup, HostedLookupKey, load_hosted_execution_pg,
 };
-use crate::services::session_host::herdr_endpoints;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
@@ -17,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use super::binding_context::{self, BindingContext};
 use super::binding_events::{self, BindingTarget, SourceId};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
-use crate::services::session_host::HostKind;
 use crate::services::session_host::{self, HostKindMarker, read_host_kind_marker};
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 
@@ -55,9 +53,10 @@ pub fn herdr_evidence(
     if matches!(record, Some(HostedRecord::Unknown(_))) {
         return Err("synthetic hosted execution is unreadable");
     }
-    Ok(session_host::thread_host::runs_herdr(channel)
+    let hosted = session_host::thread_host::current_execution_cached(channel).endpoint();
+    Ok(hosted.is_some()
         || super::herdr_execution_listed(logical)
-        || marker == HostKindMarker::Known(HostKind::Herdr)
+        || matches!(marker, HostKindMarker::Known(_))
         || matches!(record, Some(HostedRecord::Known(row)) if row.state != HostedState::Retired))
 }
 
@@ -206,6 +205,7 @@ pub mod tests;
 pub trait AdoptionRuntime {
     fn pg_pool(&self) -> Option<&sqlx::PgPool>;
     fn token_hash(&self) -> &str;
+    fn execution_alive(&self, record: &HostedExecution) -> impl Future<Output = bool> + Send;
 }
 
 pub async fn adoption_channel<S: AdoptionRuntime>(
@@ -267,16 +267,5 @@ pub async fn current_execution_for_adoption<S: AdoptionRuntime>(
     if record.state != HostedState::Bound || record.owner.logical_key != logical {
         return false;
     }
-    execution_current(record).await
-}
-
-pub async fn execution_current(
-    record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-) -> bool {
-    let Some(target) = herdr_endpoints().target(record) else {
-        return false;
-    };
-    tokio::task::spawn_blocking(move || target.execution_alive())
-        .await
-        .unwrap_or(false)
+    shared.execution_alive(record).await
 }

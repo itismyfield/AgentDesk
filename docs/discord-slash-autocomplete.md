@@ -2,7 +2,7 @@
 
 초기 조사 기준 main: `832254536a342caf0d94bf91abf281a93f43e2ce`. 실제 등록 진입점은
 `src/services/discord/runtime_bootstrap/framework_setup.rs:117`의
-`run_bot_build_slash_commands`다. 현행 최상위 명령은 23개이며 하위 명령은 없다.
+`run_bot_build_slash_commands`다. 현행 최상위 명령은 24개이며 하위 명령은 없다.
 파일 좌표는 이번 조각의 소스 기준이며 아래 경로는 `src/services/discord/` 기준이다. 인자가 없는 명령도 누락 판단을 위해 적었다.
 
 | 명령 | 인자 | 처리 | 코드 좌표 | 소유 레인 |
@@ -22,7 +22,7 @@
 | `/fast` | 없음 | 토글, 대상 인자 없음 | `commands/fast_mode.rs:40` | #7678-1 |
 | `/tool-call` | `action` | Claude·Codex TUI 및 Antigravity ACP 도구 카드: on / off / status | `commands/tool_call.rs` (`cmd_tool_call`) | #7678-1, #9630 |
 | `/thinking` | `action` | 생각 줄(Claude·Codex·agy): on / off / status. 켜면 완성된 줄만 표시 | `commands/tool_call.rs` (`cmd_thinking`) | #9630 |
-| `/effort` | `level` | autocomplete: 채널의 provider·모델이 지금 지원하는 effort 값 중 입력 prefix로 시작하는 값(Codex는 모델별, Claude ultra는 capability 확인 시). 직접 입력도 같은 검증을 지나며 미지원 값은 설정 변화 없이 거절 | `commands/tui_passthrough.rs:285` | #8109 |
+| `/effort` | `level` | autocomplete: 채널의 provider·모델이 지금 지원하는 effort 값 중 입력 prefix로 시작하는 값(Codex는 모델별, Claude ultra는 capability 확인 시, Antigravity는 agy가 세션을 열 때 알려 온 모델별 단계). 직접 입력도 같은 검증을 지나며 미지원 값은 설정 변화 없이 거절 | `commands/tui_passthrough.rs` (`cmd_effort`) | #8109, #10907 |
 | `/compact` | 없음 | 대상 인자 없음 | `commands/tui_passthrough.rs:317` | #7678-1 |
 | `/queue` | `all` | Discord 기본 boolean UI, ID·이름 인자 아님 | `commands/diagnostics/mod.rs:66` | #7678-1 |
 | `/health` | 없음 | 대상 인자 없음 | `commands/diagnostics/mod.rs:13` | #7678-1 |
@@ -31,7 +31,8 @@
 | `/usage-footer` | `action` | 선택 choices: on / off, 생략하면 현재 채널의 쿼터 표시를 토글 | `commands/usage_footer.rs:13` | #8141 |
 | `/help` | 없음 | 대상 인자 없음 | `commands/help.rs:83` | #7678-1 |
 | `/system-prompt` | 없음 | 대상 인자 없음 | `commands/system_prompt.rs:97` | #7678-1 |
-| `/restart` | 없음 | 대상 인자 없음 | `commands/restart.rs:353` | #7678-1 |
+| `/restart` | 없음 | 대상 인자 없음 | `commands/restart.rs` (`cmd_restart`) | #7678-1 |
+| `/terminal` | `engine` | 필수 choices: hc / rex. 세션을 끝내고 고른 엔진에서 같은 대화를 다시 연다 | `commands/restart.rs` (`cmd_terminal`) | #7583 |
 
 등록 계약 시험은 `run_bot_build_slash_commands`가 만든 Discord 등록 JSON의 모든 명령·하위 명령·인자를 이 표와 대조한다.
 문자열 인자는 autocomplete나 choices가 필요하며, 명시적 예외는 임의 프롬프트인 `skill.args`다.

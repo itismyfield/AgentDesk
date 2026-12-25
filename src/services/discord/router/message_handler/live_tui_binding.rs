@@ -2,25 +2,25 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
     load_hosted_execution_pg,
 };
-use crate::services::session_host::{PaneProvider, PaneReading, herdr_endpoints};
+use crate::services::session_host::{PaneProvider, PaneReading, registry};
 use crate::services::{agent_protocol::RuntimeHandoffKind, provider::ProviderKind};
 
 pub(super) fn bound_execution_probe(
     record: &HostedExecution,
-) -> Option<impl Fn() -> bool + Send + use<>> {
+) -> Option<Box<dyn Fn() -> bool + Send>> {
     if record.state != HostedState::Bound {
         return None;
     }
-    let evidence = herdr_endpoints().view(record).zip(record.expected.clone());
-    Some(move || {
-        evidence.as_ref().is_some_and(|(view, expected)| {
+    let evidence = registry::end_reader(record).zip(record.expected.clone());
+    Some(Box::new(move || {
+        evidence.as_ref().is_some_and(|(read, expected)| {
             matches!(
-                view.read_execution(),
+                read().reading,
                 PaneReading::Present { root, provider: PaneProvider::Execution(provider) }
                     if root == expected.root && provider == expected.provider_process
             )
         })
-    })
+    }))
 }
 
 pub(super) async fn verified_session(
@@ -51,7 +51,7 @@ pub(super) async fn verified_session(
         || record.owner.channel_id != channel.to_string()
         || record.owner.provider != provider.as_str()
         || record.owner.discord_token_hash != token_hash
-        || !herdr_endpoints().stale_turn_target_matches(&record, None)
+        || !registry::keeps_turn_target(&record)
         || !tokio::task::spawn_blocking(bound_execution_probe(&record)?)
             .await
             .ok()?

@@ -226,33 +226,12 @@ pub async fn agent_diag(
             "recorded_active_children": session.active_children,
             "oldest_child_spawned_at": oldest_child_spawned_at,
             "children": child_inventory,
-            "hook_registry": serde_json::to_value(
-                crate::services::claude_tui::hook_registry::global_snapshot()
-            ).ok(),
-            // #tui-hook-ttl-buffer (REQ-004): per-session unclaimed-Stop
-            // diagnostic for THIS key. `null` when no Stop is retained unclaimed
-            // for the session, when no key can be formed, or when the registry is
-            // disabled. Diagnostic only — nothing finalizes/syncs on it in P0.
-            "hook_unclaimed_stop": hook_unclaimed_stop_json(
-                session.provider.as_deref(),
-                session.provider_session_id.as_deref(),
-            ),
             // #1671 — observability fields lifted from the watcher-state
             // endpoint. `null` when the registry/channel is unavailable.
             "relay_stall_state": relay_stall_state,
             "pending_queue_depth": pending_queue_depth,
         })),
     ))
-}
-
-fn hook_unclaimed_stop_json(
-    provider: Option<&str>,
-    provider_session_id: Option<&str>,
-) -> Option<Value> {
-    use crate::services::claude_tui::hook_registry;
-    let key = hook_registry::RegistryKey::new(provider?, provider_session_id, None)?;
-    let diagnostic = hook_registry::global().unclaimed_stop_diagnostic(&key)?;
-    serde_json::to_value(diagnostic).ok()
 }
 
 /// GET /api/agents/:id/skills

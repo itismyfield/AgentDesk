@@ -842,12 +842,13 @@ fn restricted_bot_is_silent_for_components_and_modals_outside_its_channels() {
 #[test]
 fn registered_choices_cover_every_fixed_slash_parameter() {
     let commands = run_bot_build_slash_commands();
-    assert_eq!(commands.len(), 23);
+    assert_eq!(commands.len(), 24);
     for (command, parameter, expected) in [
         ("tool-call", "action", vec!["on", "off", "status"]),
         ("thinking", "action", vec!["on", "off", "status"]),
         ("allowall", "action", vec!["on", "off", "status"]),
         ("usage", "period", vec!["ratelimit", "month"]),
+        ("terminal", "engine", vec!["hc", "rex"]),
     ] {
         let registered = commands.iter().find(|c| c.name == command).unwrap();
         let parameter = registered
@@ -1135,6 +1136,141 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
         let said = rig.effort(&data, "ultra").await;
         assert!(said.contains("ultra를 지원하지 않아"), "{said}");
         assert_eq!(effort_state(&data).await, (ultra.clone(), ultra));
+    });
+}
+
+#[cfg(unix)]
+fn record_agy_models(channel: u64, opening: &str, families: &[&str], ids: &[&str]) {
+    use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+    use crate::db::dispatched_sessions::hosted_execution::test_support;
+    use crate::services::agy_acp::relay::launch::RelayLaunch;
+    use crate::services::agy_acp::relay::{Action, Direction, Record, steering_tests};
+    let root = crate::config::runtime_root().unwrap();
+    let mut owner = test_support::owner(&channel.to_string());
+    owner.provider = "antigravity".into();
+    let plan = crate::services::agy_acp::plan::RecordedStdio {
+        logical_channel: channel,
+        endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
+            execution_node: owner.owner_node.clone(),
+            config_key: "test".into(),
+            socket_addr: "/tmp/herdr-test.sock".into(),
+            herdr_session: "test".into(),
+        },
+        owner,
+        identity: SessionIdentityKind::DiscordChannel,
+        execution_nonce: uuid::Uuid::new_v4(),
+        witness: crate::services::session_host::ServerWitness::for_test(1),
+    };
+    let provider = crate::services::agy_acp::lifecycle_tests::fake_launch(&root, "pending");
+    let entry = std::path::Path::new("/bin/false");
+    let launch =
+        RelayLaunch::prepare(&root.join("ar"), plan, &provider, "test".into(), entry).unwrap();
+    let session = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    let named = |key: &str, ids: &[&str]| -> Vec<_> {
+        let entries = ids.iter();
+        entries
+            .map(|id| json!({key: id, "name": format!("Name {id}")}))
+            .collect()
+    };
+    let exchanges = [
+        (
+            "initialize",
+            json!({"protocolVersion": 1, "agentCapabilities": {}}),
+        ),
+        (
+            "session/new",
+            json!({
+                "sessionId": session,
+                "configOptions": [{"id": "model", "type": "select", "currentValue": opening, "options": named("value", families)}],
+                "models": {"availableModels": named("modelId", ids)},
+            }),
+        ),
+    ];
+    steering_tests::fixture_log_observed(launch.dir(), launch.header(), |append| {
+        for (index, (method, result)) in exchanges.into_iter().enumerate() {
+            let id = index as u64 + 1;
+            let body = json!({"kind": "recorded_setup", "id": id, "method": method});
+            let cause = append(Record::Intent { epoch: 1, body }, None).start;
+            let raw = |frame: Value| format!("{frame}\n").into_bytes();
+            let action = Action {
+                key: format!("setup:{id}"),
+                cause,
+                members: Vec::new(),
+                direction: Direction::Request,
+                rpc_id: Some(id.into()),
+                raw: raw(
+                    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {"sessionId": session}}),
+                ),
+            };
+            append(Record::Accepted { epoch: 1, action }, None);
+            let reply = raw(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            append(
+                Record::Inbound {
+                    tool_images: Value::Null,
+                    terminal_at: None,
+                    raw: reply,
+                },
+                None,
+            );
+        }
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn agy_model_and_effort_choices_come_from_the_recorded_opening() {
+    effort_fixture(async {
+        let rig = Rig::new_for_channel("example-ag").await;
+        let data = data(ProviderKind::Antigravity);
+        data.shared.settings.write().await.owner_user_id = Some(42);
+        assert_eq!(rig.effort_choices(&data, "").await, Vec::<String>::new());
+        rig.forget();
+        let families = [
+            "gemini-4-neon",
+            "gemini-pro-orchestrator",
+            "claude-opus-5-5",
+        ];
+        let ids = [
+            "gemini-4-neon-high",
+            "gemini-4-neon-xhigh",
+            "gemini-4-neon-low",
+            "gemini-pro-orchestrator",
+            "claude-opus-5-5-low",
+            "claude-opus-5-5-high",
+        ];
+        record_agy_models(discord_mock::CHANNEL_ID, families[0], &families, &ids);
+        record_agy_models(41, families[2], &families, &ids);
+
+        let picker = rig.invoke(&data, "model", None).await;
+        let card = &picker["replies"][0]["data"];
+        let options = card["components"][0]["components"][0]["options"].as_array();
+        let values = options.unwrap().iter().map(|option| &option["value"]);
+        assert_eq!(values.collect::<Vec<_>>(), ids);
+
+        let neon = vec!["low", "high", "xhigh"];
+        assert_eq!(rig.effort_choices(&data, "").await, neon, "opening model");
+        for (model, offered) in [
+            ("claude-opus-5-5-low", vec!["low", "high"]),
+            ("gemini-pro-orchestrator", vec![]),
+            ("gemini-4-neon", neon),
+        ] {
+            effort_model(&data, model);
+            assert_eq!(rig.effort_choices(&data, "").await, offered, "{model}");
+        }
+        let said = rig.effort(&data, "xhigh").await;
+        assert!(said.contains("다음 턴부터 적용"), "{said}");
+        let read = crate::services::discord::commands::channel_model_and_effort;
+        let channel = ChannelId::new(discord_mock::CHANNEL_ID);
+        let provider = ProviderKind::Antigravity;
+        let (_, launched) = read(&data.shared, &provider, channel).await;
+        assert_eq!(launched.as_deref(), Some("xhigh"));
+        effort_model(&data, "claude-opus-5-5");
+        let before = effort_state(&data).await;
+        let said = rig.effort(&data, "xhigh").await;
+        assert!(said.starts_with("effort를 바꾸지 않았습니다"), "{said}");
+        assert_eq!(effort_state(&data).await, before);
+        let (_, launched) = read(&data.shared, &provider, channel).await;
+        assert_eq!(launched, None);
     });
 }
 
