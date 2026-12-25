@@ -1,4 +1,6 @@
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
@@ -40,6 +42,7 @@ struct Registered {
     kind: HostKind,
     open: fn(&Path) -> Opened,
     takes_turns: fn(&ProviderKind) -> bool,
+    input_waits_for_still_screen: bool,
 }
 
 const HOSTS: [Registered; 3] = [
@@ -47,16 +50,19 @@ const HOSTS: [Registered; 3] = [
         kind: HostKind::Herdr,
         open: |_| Ok(None),
         takes_turns: herdr_turn_switched_on_for,
+        input_waits_for_still_screen: false,
     },
     Registered {
         kind: HostKind::HerdrCore,
         open: herdr_core,
         takes_turns: |_| true,
+        input_waits_for_still_screen: true,
     },
     Registered {
         kind: HostKind::Rex,
         open: rex,
         takes_turns: |_| true,
+        input_waits_for_still_screen: false,
     },
 ];
 
@@ -72,19 +78,30 @@ pub fn takes_turns(kind: HostKind, provider: &ProviderKind) -> bool {
     registered(kind).is_some_and(|host| (host.takes_turns)(provider))
 }
 
+pub fn input_waits_for_still_screen(kind: HostKind) -> bool {
+    registered(kind).is_some_and(|host| host.input_waits_for_still_screen)
+}
+
 pub fn core_host(kind: HostKind, socket: &Path) -> Opened {
     registered(kind).map_or(Ok(None), |host| (host.open)(socket))
 }
 
 #[cfg(unix)]
 fn herdr_core(socket: &Path) -> Opened {
-    let host = super::herdr_core::HerdrCoreHost::new(socket.to_owned());
+    let host = super::herdr_core::HerdrCoreHost::new(socket.to_owned(), hc_binary);
     Ok(Some(Box::new(host)))
 }
 
 #[cfg(unix)]
+fn hc_binary(socket: &Path) -> Option<PathBuf> {
+    static HC: OnceLock<PathBuf> = OnceLock::new();
+    core_binary("hc", &HC, socket)
+}
+
+#[cfg(unix)]
 fn rex(socket: &Path) -> Opened {
-    let binary = rex_binary(socket).ok_or("rex is not installed on this node")?;
+    static REX: OnceLock<PathBuf> = OnceLock::new();
+    let binary = core_binary("rex", &REX, socket).ok_or("rex is not installed on this node")?;
     let host = super::rex::RexHost::new(binary, socket.to_owned());
     Ok(Some(Box::new(host)))
 }
@@ -100,31 +117,31 @@ fn rex(_: &Path) -> Opened {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-static REX_FOR_TEST: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+static BINARIES_FOR_TEST: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> =
+    std::sync::Mutex::new(Vec::new());
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn use_rex_for_test(socket: PathBuf, binary: PathBuf) {
-    let mut fakes = REX_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner());
+pub fn use_core_binary_for_test(socket: PathBuf, binary: PathBuf) {
+    let mut fakes = BINARIES_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner());
     fakes.push((socket, binary));
 }
 
-#[cfg(unix)]
-fn rex_binary(_socket: &Path) -> Option<PathBuf> {
-    static REX: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some((_, fake)) = (REX_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner()))
-        .iter()
-        .find(|(socket, _)| socket == _socket)
-    {
-        return Some(fake.clone());
-    }
-    if REX.get().is_none()
+#[cfg(all(unix, any(test, feature = "test-support")))]
+fn core_binary(_: &str, _: &OnceLock<PathBuf>, socket: &Path) -> Option<PathBuf> {
+    let fakes = BINARIES_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let fake = fakes.iter().find(|(at, _)| at == socket);
+    fake.map(|(_, binary)| binary.clone())
+}
+
+#[cfg(all(unix, not(any(test, feature = "test-support"))))]
+fn core_binary(name: &str, known: &OnceLock<PathBuf>, _: &Path) -> Option<PathBuf> {
+    if known.get().is_none()
         && let Some(found) =
-            crate::services::platform::binary_resolver::resolve_binary_with_login_shell("rex")
+            crate::services::platform::binary_resolver::resolve_binary_with_login_shell(name)
     {
-        let _ = REX.set(found.into());
+        let _ = known.set(found.into());
     }
-    REX.get().cloned()
+    known.get().cloned()
 }
 
 pub fn live_process(

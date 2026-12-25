@@ -1,17 +1,25 @@
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::services::platform::binary_resolver::apply_runtime_path;
+use crate::services::process::{configure_child_process_group, output_within};
+use crate::services::session_host::autostart::spawn::server_env;
 use crate::services::session_host::call_failure::CallFailure;
 use crate::services::session_host::model::{HostError, HostRefusal};
 
 pub(super) const READ_WAIT: Duration = Duration::from_secs(2);
+const WAKE_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
-pub(super) struct CoreSocket(pub PathBuf);
+pub(super) struct CoreSocket {
+    pub(super) at: PathBuf,
+    pub(super) hc: fn(&Path) -> Option<PathBuf>,
+}
 
 pub(super) struct Lines {
     reader: BufReader<UnixStream>,
@@ -38,6 +46,38 @@ fn refused(error: &Value) -> CallFailure {
 }
 
 impl CoreSocket {
+    fn connect(&self, deadline: Instant) -> std::io::Result<UnixStream> {
+        let first = UnixStream::connect(&self.at);
+        let asleep = first.as_ref().is_err_and(|error| {
+            matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::ConnectionRefused
+            )
+        });
+        if asleep && self.wake(deadline).is_some() {
+            return UnixStream::connect(&self.at);
+        }
+        first
+    }
+
+    fn wake(&self, deadline: Instant) -> Option<()> {
+        let hc = (self.hc)(&self.at)?;
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        let mut command = Command::new(hc);
+        command.arg("ls").env_clear().envs(server_env(&home));
+        command.env("HC_SOCKET", &self.at);
+        command.stdin(Stdio::null());
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        apply_runtime_path(&mut command);
+        configure_child_process_group(&mut command);
+        let left = deadline.saturating_duration_since(Instant::now());
+        let ran = command
+            .spawn()
+            .and_then(|child| output_within(child, left.min(WAKE_WAIT), "hc ls"));
+        tracing::info!(socket = %self.at.display(), ?ran, "hc ls ran for a core that took no connection");
+        ran.ok().map(drop)
+    }
+
     pub(super) fn call(
         &self,
         method: &str,
@@ -56,7 +96,7 @@ impl CoreSocket {
         deadline: Instant,
     ) -> Result<Lines, CallFailure> {
         let not_sent = |error: std::io::Error| CallFailure::NotSent(error.to_string());
-        let stream = UnixStream::connect(&self.0).map_err(not_sent)?;
+        let stream = self.connect(deadline).map_err(not_sent)?;
         let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
         let request = format!("{request}\n");
         let mut unsent = request.as_bytes();

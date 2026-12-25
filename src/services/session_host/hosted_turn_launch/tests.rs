@@ -739,6 +739,13 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
                 assert!(session.argv[2].as_str().unwrap().starts_with("exec "));
                 assert_eq!(session.cwd, rig.home.to_str().unwrap());
                 assert!(session.env["PATH"].is_string());
+                if provider == ProviderKind::Codex {
+                    let script = session_temp_path(&rig.owner.logical_key, "sh");
+                    let still = std::fs::read_to_string(script)
+                        .unwrap()
+                        .contains("tui.animations=false");
+                    assert_eq!(still, kind == HostKind::HerdrCore, "{case}");
+                }
                 if kind == HostKind::HerdrCore {
                     let mut labels = json!({"adk_op": record.execution_nonce,
                         "adk_provider": provider.as_str(), "adk_channel": channel.to_string(),
