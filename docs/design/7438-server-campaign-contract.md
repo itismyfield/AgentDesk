@@ -60,8 +60,8 @@ F4는 #7272 S4 착지 뒤 진행한다. `auto_queue/**`, `phase_gate.rs`, review
 | 기존 멱등 저장 | `src/db/idempotency.rs:83,110,248,258` | 별도 claim commit/TTL 삭제를 재사용하지 않고 같은 명령 transaction에 receipt 저장 |
 | 기존 outbox claim | `src/db/dispatches/outbox/claim.rs:15,69` | claim/TTL 재회수는 실행 개시 증거가 아님 |
 | 실제 local TUI 생성 | `src/services/claude/tui_session_launch.rs:57`, `src/services/platform/tmux.rs:151` | campaign 제어 입력 없음; F4 최종 실행기 통합 필요 |
-| legacy 화면의 상태 합성 | `dashboard/src/components/campaigns/campaignModel.ts:70,102` (#11241에서 삭제) | server DTO는 stage 문자열/heartbeat를 파싱하지 않음 |
-| legacy 전체 문서 PUT | `dashboard/src/api/campaigns.ts:180` (#11241에서 삭제) | server 정의 편집과 공유하지 않음 |
+| legacy 화면의 상태 합성 | `dashboard/src/components/campaigns/campaignModel.ts` (삭제됨) | server DTO는 stage 문자열/heartbeat를 파싱하지 않음 |
+| legacy 전체 문서 PUT | `dashboard/src/api/campaigns.ts` (삭제됨) | server 정의 편집과 공유하지 않음 |
 
 현재 `/api/campaigns`와 `campaigns`/`campaign_revisions`는 legacy 정본으로 유지한다.
 새 `/api/server-campaigns`와 `server_campaign_*` 테이블은 같은 canonical PG에 둔다.
