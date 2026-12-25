@@ -182,6 +182,7 @@ impl<H> Drop for LeaseReturn<H> {
     }
 }
 
+#[derive(Default)]
 pub(super) struct StaleProgress {
     pub(super) suspension: super::suspension::Suspension,
     pub(super) closed_through: HashMap<SourceId, u64>,
@@ -197,6 +198,7 @@ pub struct ChannelWriter<P, L, A> {
     pub(super) notice_missing: std::collections::HashSet<UnitKey>,
     pub(super) boot: super::boot::Trace,
     pub(super) stale_backlog: Option<StaleProgress>,
+    pub(super) confirmation_released: bool,
     pub(super) undecided: std::collections::HashSet<UnitKey>,
     pub(super) suspension: super::suspension::Suspension,
     channel: u64,
@@ -262,6 +264,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             notice_missing: Default::default(),
             boot: super::boot::Trace::new(channel, None, 0, 0),
             stale_backlog: None,
+            confirmation_released: false,
             undecided: Default::default(),
             suspension: super::suspension::Suspension::default(),
             channel,
@@ -789,8 +792,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         let managed = self.repost.is_some()
             && open.local_retry.is_none()
             && PieceKey::new(open.unit_key.clone(), open.piece_index).is_some();
-        let verdict = if recovered && managed {
-            if let Some(verdict) = confirm::scan_once(
+        let (verdict, blocked) = if recovered && managed {
+            let verdict = if let Some(verdict) = confirm::scan_once(
                 &*self.port,
                 self.channel,
                 anchor,
@@ -855,7 +858,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 Verdict::Unresolved("recovered POST unconfirmed".into())
             } else {
                 Verdict::Unresolved("recovered POST requires repost evidence".into())
-            }
+            };
+            let blocked = matches!(verdict, Verdict::Unresolved(_));
+            (verdict, blocked)
         } else if open.unit_key.kind == crate::services::tui_o::shadow::UnitKind::InputNotice {
             confirm::settle_notice(
                 &*self.port,
@@ -908,6 +913,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             }
         };
         self.record(entry)?;
+        self.confirmation_released |= blocked;
         if let Some(alarm) = alarm {
             self.alarms.raise(self.channel, alarm);
         }
@@ -1051,6 +1057,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> TurnWriter for ChannelWrite
 
     fn ledger(&mut self) -> &LedgerState {
         self.store.ledger()
+    }
+
+    fn withholds(&mut self, unit: &UnitKey) -> bool {
+        self.store.ledger().excluded(unit).is_some() || self.exclude_ended_thought(unit)
     }
 
     fn set_live(&self, live: bool) {

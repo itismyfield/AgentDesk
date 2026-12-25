@@ -603,3 +603,66 @@ async fn boot_hold_keeps_a_posted_thinking_blocks_retried_piece_after_restart() 
     );
     assert_eq!(harness.port.posts(), [head.as_str(), "thinking tail"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn released_confirmation_excludes_ended_turn_progress_without_a_restart() {
+    use crate::services::tui_o::writer::test_support::Reply;
+    use std::sync::atomic::Ordering;
+
+    let channel = 8_801_107;
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let (harness, path, bindings) = live_card_fixture(channel);
+    let _hosts =
+        crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(channel, "mac-mini")]);
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        harness._runtime.path(),
+    );
+    crate::config_live_reload::install(crate::config::Config {
+        tui_o: Some(TuiOConfig::default()),
+        ..crate::config::Config::default()
+    });
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+    drain_backlog_actor().await;
+    assert!(harness.port.posts().is_empty());
+
+    harness.port.unreadable.store(true, Ordering::SeqCst);
+    harness
+        .port
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::Unsent);
+    append(&path, &row("blocked", "blocked answer"));
+    wait_posts(&harness, &task, 1).await;
+    append_backlog_stop(&path, 3, None);
+    for (turn, answer) in [(1, "first final answer"), (2, "second final answer")] {
+        append_backlog_turn(&path, turn, answer, None);
+        append_backlog_stop(&path, turn, None);
+    }
+    for _ in 0..3 {
+        drain_backlog_actor().await;
+    }
+    assert_eq!(harness.port.posts(), ["blocked answer"]);
+    harness.port.unreadable.store(false, Ordering::SeqCst);
+    for _ in 0..5 {
+        drain_backlog_actor().await;
+    }
+
+    let posts = harness.port.posts();
+    let (notice, answers) = posts.split_last().unwrap();
+    assert_eq!(
+        answers,
+        [
+            "blocked answer",
+            "first final answer",
+            "second final answer"
+        ]
+    );
+    assert!(notice.contains("진행 표시 7건을 생략"), "{posts:?}");
+    assert_stale_backlog_ledger(&harness);
+    assert!(!task.is_finished());
+    halt(stop, task).await;
+}

@@ -27,6 +27,7 @@ use super::projection::ReceiptOverlay;
 use super::provenance::{ProvenanceEntry, ProvenanceLog};
 use super::send::BoundedTransport;
 use crate::services::tui_o::payload::echo_text;
+use crate::services::tui_o::shadow::UnitKey;
 use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome, PieceRecord};
 
 /// How long a granted slot stays open before another holder may settle it as abandoned.
@@ -366,6 +367,9 @@ impl Runner {
 pub trait TurnWriter: RepostWriter + Send {
     fn channel(&self) -> u64;
     fn ledger(&mut self) -> &LedgerState;
+    fn withholds(&mut self, unit: &UnitKey) -> bool {
+        self.ledger().excluded(unit).is_some()
+    }
     /// Whether a re-post request may still leave; read by every dispatch's wire guard.
     fn set_live(&self, live: bool);
 }
@@ -597,11 +601,7 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         let quiet = self.quiet_until(&report);
         for evidence in report.ready {
             // An excluded unit is never sent again, by the writer or by a re-post.
-            if writer
-                .ledger()
-                .excluded(evidence.scope().key.unit())
-                .is_some()
-            {
+            if writer.withholds(evidence.scope().key.unit()) {
                 continue;
             }
             let intent = DispatchIntent::Auto(Box::new(evidence));

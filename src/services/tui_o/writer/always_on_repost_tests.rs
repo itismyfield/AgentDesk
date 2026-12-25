@@ -469,3 +469,81 @@ async fn idle_repost_shares_30s_refresh_discovers_remote_admission_and_wakes_on_
     migrated.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn restart_excludes_an_ended_turns_unconfirmed_thought_instead_of_reposting_it_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (harness, path, _, bindings) = started(b"");
+    harness.port.use_fast_settlement();
+    let io = Io::over(&harness.port);
+    let hooked = || {
+        let hook = default_hook(&harness, pool.clone(), &io);
+        harness.writer().with_repost(Some(Box::new(hook)))
+    };
+    let mut writer = hooked();
+    let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone());
+    let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+    let mut owed = VecDeque::new();
+    sources
+        .resume(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    sources.follow(&mut writer).unwrap();
+    let mut thought = serde_json::to_vec(&serde_json::json!({
+        "type": "assistant", "uuid": "u-thought", "apiBlockIndex": 0,
+        "message": {"id": "thought", "content": [{"type": "thinking", "thinking": "생각"}]},
+    }))
+    .unwrap();
+    thought.push(b'\n');
+    append(
+        &path,
+        &[
+            row("proof", "read permission"),
+            thought,
+            row("answer", "one answer"),
+            TURN_END.to_vec(),
+        ]
+        .concat(),
+    );
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    let [proof, thought, answer]: [_; 3] = Vec::from(owed).try_into().unwrap();
+    assert_eq!(writer.deliver(&proof).await, Step::Done);
+    harness
+        .port
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::Unsent);
+    harness.port.unreadable.store(true, Ordering::SeqCst);
+    assert_eq!(writer.deliver(&thought).await, Step::Done);
+    harness.port.unreadable.store(false, Ordering::SeqCst);
+    assert_eq!(writer.deliver(&answer).await, Step::Done);
+    drop((writer, sources, deriver));
+
+    tokio::time::pause();
+    let clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let mut writer = hooked();
+    writer.repost_turn_for_test().await;
+    for pass in [FIRST_PASS_AFTER, SECOND_PASS_AFTER] {
+        tokio::time::advance(pass).await;
+        writer.repost_turn_for_test().await;
+    }
+    assert!(load(&pool, &key("thought:0")).await.unwrap().is_some());
+    assert!(io.reads.load(Ordering::SeqCst) > 0);
+    assert_eq!(io.wire(), 0, "an ended turn's thought is not posted again");
+    assert_eq!(
+        writer.store().ledger().excluded(&unit("thought:0")),
+        Some("stale_backlog")
+    );
+    drop(writer);
+    clock.abort();
+    tokio::time::resume();
+    pool.close().await;
+    db.drop().await;
+}
