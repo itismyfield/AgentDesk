@@ -10,7 +10,9 @@ use crate::services::discord::turn_stop::stop_host::tests::{
     Fixture, Mark, SERVERS, Server, bound_token, mark, preserve_stop_cases, run,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::turn_lifecycle::{TurnLifecycleTarget, stop_turn_preserving_queue};
+use crate::services::turn_lifecycle::{
+    TurnLifecycleTarget, stop_turn_preserving_queue_without_cancel_event,
+};
 
 async fn runtime() -> (Arc<SharedData>, Arc<HealthRegistry>) {
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -49,7 +51,11 @@ async fn a_fenced_stop_leaves_every_other_execution_running() {
             channel_id: Some(channel),
             tmux_name: String::new(),
         };
-        let stop = stop_turn_preserving_queue(Some(registry.as_ref()), &target, "fenced");
+        let stop = stop_turn_preserving_queue_without_cancel_event(
+            Some(registry.as_ref()),
+            &target,
+            "fenced",
+        );
         let stopped = FENCED_EXECUTION.scope(fence, stop).await;
         assert!(stopped.host_guard_kept(), "{stopped:?}");
     }
@@ -82,8 +88,12 @@ fn a_preserve_stop_keeps_a_turn_on_another_host_before_any_write() {
                     channel_id: Some(channel),
                     tmux_name: if named { name.clone() } else { String::new() },
                 };
-                let result =
-                    stop_turn_preserving_queue(Some(registry.as_ref()), &target, "p6asb").await;
+                let result = stop_turn_preserving_queue_without_cancel_event(
+                    Some(registry.as_ref()),
+                    &target,
+                    "p6asb",
+                )
+                .await;
 
                 let case = format!("{server:?} {host:?} named={named}");
                 assert!(result.host_guard_kept(), "{case}");

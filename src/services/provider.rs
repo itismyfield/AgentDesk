@@ -6,9 +6,6 @@ pub mod cancel_token_claude_interrupt;
 pub mod cancel_token_cleanup;
 mod cancel_watchdog;
 pub(crate) mod channel_rules;
-#[cfg(all(test, target_os = "linux"))]
-#[path = "provider/reaping_tests.rs"]
-mod child_reaping_tests;
 pub mod herdr_before_start;
 pub mod native_stop;
 mod output_reader;
@@ -79,9 +76,6 @@ impl CancelSource {
         }
     }
 
-    /// Best-effort classification of a free-form label set via
-    /// [`CancelToken::set_cancel_source`]. Unknown labels fall back to
-    /// [`CancelSource::Other`] so consumers can still branch safely.
     pub fn classify(label: &str) -> Self {
         // Order matters: more specific substrings first.
         let lower = label.to_ascii_lowercase();
@@ -104,7 +98,6 @@ pub struct CancelToken {
     pub cancelled: AtomicBool,
     pub(crate) prompt_capture: std::sync::OnceLock<std::sync::Arc<session_prompt::Capture>>,
     child_pid: Mutex<Option<CapturedProcess>>,
-    child_pid_generation: AtomicU64,
     cancel_source: Mutex<Option<String>>,
     cancel_source_kind: Mutex<Option<CancelSource>>,
     /// Serializes cancellation attribution and completion publication.
@@ -166,7 +159,6 @@ impl CancelToken {
             cancelled: AtomicBool::new(false),
             prompt_capture: std::sync::OnceLock::new(),
             child_pid: Mutex::new(None),
-            child_pid_generation: AtomicU64::new(0),
             cancel_source: Mutex::new(None),
             cancel_source_kind: Mutex::new(None),
             cancellation_publication: Mutex::new(()),
@@ -199,7 +191,6 @@ impl CancelToken {
     pub fn store_child_pid(&self, pid: u32) {
         let captured = CapturedProcess::capture(pid);
         let mut child = self.child_pid.lock().unwrap_or_else(|e| e.into_inner());
-        self.child_pid_generation.fetch_add(1, Ordering::Relaxed);
         *child = Some(captured);
     }
 
@@ -214,38 +205,9 @@ impl CancelToken {
         self.child_pid.lock().ok().and_then(|guard| guard.clone())
     }
 
-    pub(crate) fn try_reap_child(
-        &self,
-        child: &mut std::process::Child,
-        generation: u64,
-    ) -> std::io::Result<Option<std::process::ExitStatus>> {
-        let mut published = match self.child_pid.try_lock() {
-            Ok(guard) => guard,
-            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
-        };
-        // PID dispatch shares this lock. Preserve a newer registration even when its PID
-        // number matches a delayed owner's already-reaped child.
-        let status = child.try_wait()?;
-        if status.is_some()
-            && self.child_pid_generation.load(Ordering::Relaxed) == generation
-            && published
-                .as_ref()
-                .is_some_and(|target| target.pid == child.id())
-        {
-            *published = None;
-        }
-        Ok(status)
-    }
-
-    pub(crate) fn child_reap_generation(&self) -> u64 {
-        self.child_pid_generation.load(Ordering::Relaxed)
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn store_child_process_for_test(&self, process: CapturedProcess) {
         let mut child = self.child_pid.lock().unwrap_or_else(|e| e.into_inner());
-        self.child_pid_generation.fetch_add(1, Ordering::Relaxed);
         *child = Some(process);
     }
 
@@ -316,14 +278,6 @@ impl CancelToken {
             *kind = Some(classified);
         }
         *current_label = Some(label);
-    }
-
-    pub fn set_cancel_source(&self, source: impl Into<String>) {
-        let _publication = self
-            .cancellation_publication
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        self.set_cancel_source_locked(source);
     }
 
     /// Explicitly set the structured cancel source. Also updates the
@@ -403,10 +357,6 @@ impl CancelToken {
             .clone()
     }
 
-    /// Issue #2335 (a): structured classification of the cancellation
-    /// trigger. Returns `None` only if neither
-    /// [`CancelToken::set_cancel_source`] nor
-    /// [`CancelToken::set_cancel_source_kind`] has been called yet.
     pub fn cancel_source_kind(&self) -> Option<CancelSource> {
         *self
             .cancel_source_kind
@@ -715,12 +665,8 @@ mod cancel_token_tests {
             Some(4242)
         );
 
-        token.set_cancel_source("watchdog_timeout");
+        token.publish_cancel("watchdog_timeout");
         assert_eq!(token.cancel_source().as_deref(), Some("watchdog_timeout"));
-
-        token
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(cancel_requested(Some(&token)));
     }
 
@@ -746,24 +692,21 @@ mod cancel_token_tests {
         );
     }
 
-    /// `set_cancel_source` must keep the structured kind in sync so that a
-    /// caller writing only the legacy free-form label still produces a
-    /// branchable enum value (#2335 a).
     #[test]
-    fn set_cancel_source_populates_kind() {
+    fn publish_cancel_populates_kind() {
         let token = CancelToken::new();
         assert_eq!(token.cancel_source_kind(), None);
-        token.set_cancel_source("explicit_stop");
+        token.publish_cancel("explicit_stop");
         assert_eq!(
             token.cancel_source_kind(),
             Some(CancelSource::ExplicitStop),
-            "set_cancel_source should auto-classify into the enum"
+            "publish_cancel should auto-classify into the enum"
         );
 
         // Explicit kind setter overrides classification when called first.
         let token = CancelToken::new();
         token.set_cancel_source_kind(CancelSource::SessionTeardown);
-        token.set_cancel_source("explicit_stop");
+        token.publish_cancel("explicit_stop");
         assert_eq!(
             token.cancel_source_kind(),
             Some(CancelSource::SessionTeardown),
@@ -775,7 +718,7 @@ mod cancel_token_tests {
     #[test]
     fn cleanup_adapter_preserves_existing_cancel_source_and_kind() {
         let token = CancelToken::new();
-        token.set_cancel_source("explicit_stop");
+        token.publish_cancel("explicit_stop");
         token.set_cancel_source_kind(CancelSource::ExplicitStop);
 
         token.cancel_with_tmux_cleanup();
@@ -797,7 +740,7 @@ mod cancel_token_tests {
     #[test]
     fn concurrent_cleanup_cannot_downgrade_primary_cancel_source() {
         let token = Arc::new(CancelToken::new());
-        token.set_cancel_source("explicit_stop");
+        token.publish_cancel("explicit_stop");
         let barrier = Arc::new(Barrier::new(3));
         let mut cleaners = Vec::new();
         for _ in 0..2 {
@@ -821,7 +764,7 @@ mod cancel_token_tests {
     fn cleanup_first_upgrades_to_specific_source() {
         let token = CancelToken::new();
         token.cancel_with_tmux_cleanup();
-        token.set_cancel_source("explicit_stop");
+        token.publish_cancel("explicit_stop");
 
         assert_eq!(token.cancel_source().as_deref(), Some("explicit_stop"));
         assert_eq!(token.cancel_source_kind(), Some(CancelSource::ExplicitStop));
@@ -850,10 +793,10 @@ mod cancel_token_tests {
             let source_token = Arc::clone(&token);
             if cleanup_first {
                 cleanup_ready.wait();
-                source_token.set_cancel_source("explicit_stop");
+                source_token.publish_cancel("explicit_stop");
                 source_ready.wait();
             } else {
-                source_token.set_cancel_source("explicit_stop");
+                source_token.publish_cancel("explicit_stop");
                 cleanup_ready.wait();
                 source_ready.wait();
             }
