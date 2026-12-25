@@ -227,6 +227,28 @@ async fn load_source_context_pg(
     Ok(source.unwrap_or_default())
 }
 
+pub async fn capture_api_friction_reports(
+    pool: Option<&PgPool>,
+    context: &ApiFrictionRecordContext<'_>,
+    reports: &[ApiFrictionReport],
+) -> Result<Vec<PendingFrictionMemory>, String> {
+    if reports.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pool = pool.ok_or(
+        "postgres pool is required for API friction capture; sqlite fallback is unavailable",
+    )?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|err| format!("begin api_friction transaction: {err}"))?;
+    let pending = store_api_friction_reports(&mut tx, context, reports).await?;
+    tx.commit()
+        .await
+        .map_err(|err| format!("commit api_friction transaction: {err}"))?;
+    Ok(pending)
+}
+
 pub async fn store_api_friction_reports(
     conn: &mut PgConnection,
     context: &ApiFrictionRecordContext<'_>,

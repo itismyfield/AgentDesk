@@ -9,8 +9,8 @@ use crate::db::{
 };
 use crate::domain::memory::{MemoryBackendKind, ResolvedMemorySettings};
 use crate::services::api_friction::{
-    ApiFrictionRecordContext, ApiFrictionReport, PendingFrictionMemory, remember_api_friction,
-    store_api_friction_reports,
+    ApiFrictionRecordContext, PendingFrictionMemory, capture_api_friction_reports,
+    remember_api_friction,
 };
 use crate::services::discord::turn_finalizer::recall_feedback::{
     analyze_recall_feedback_turn, transcript_contains_explicit_memento_tool_call,
@@ -113,15 +113,19 @@ pub(super) async fn record_metadata(
         &role,
         ended,
     ));
-    let pending = match &shared.pg_pool {
-        Some(pool) => store_friction(pool, &shared.provider, turn, &friction.reports)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "writer API friction capture failed");
-                Vec::new()
-            }),
-        None => Vec::new(),
+    let context = ApiFrictionRecordContext {
+        channel_id: turn.channel_id,
+        session_key: turn.session_key.as_deref(),
+        provider: shared.provider.as_str(),
+        turn_id: None,
     };
+    let pool = shared.pg_pool.as_ref();
+    let pending = capture_api_friction_reports(pool, &context, &friction.reports)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "writer API friction capture failed");
+            Vec::new()
+        });
     note_last_turn(shared, chrono::Utc::now());
     crate::services::observability::emit_turn_finished(
         shared.provider.as_str(),
@@ -142,27 +146,6 @@ pub(super) async fn record_metadata(
         first: true,
     };
     measure_completion(shared, turn, (usage, memory), measured);
-}
-
-async fn store_friction(
-    pool: &sqlx::PgPool,
-    provider: &ProviderKind,
-    turn: &ExecutionContext,
-    reports: &[ApiFrictionReport],
-) -> Result<Vec<PendingFrictionMemory>, String> {
-    if reports.is_empty() {
-        return Ok(Vec::new());
-    }
-    let context = ApiFrictionRecordContext {
-        channel_id: turn.channel_id,
-        session_key: turn.session_key.as_deref(),
-        provider: provider.as_str(),
-        turn_id: None,
-    };
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
-    let pending = store_api_friction_reports(&mut tx, &context, reports).await?;
-    tx.commit().await.map_err(|error| error.to_string())?;
-    Ok(pending)
 }
 
 fn completion_event(
