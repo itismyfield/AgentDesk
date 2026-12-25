@@ -93,6 +93,11 @@ pub struct BindingEvent {
     pub evidence: BindingEvidence,
     pub committed_at: DateTime<Utc>,
 }
+
+pub(crate) fn codex_supersedes_pending(later: &str, pending: &str) -> bool {
+    !later.trim().is_empty() && !pending.trim().is_empty() && later != pending
+}
+
 /// A binding change whose event could not be persisted; the binding was not published.
 #[derive(Debug)]
 pub struct BindingPersistError {

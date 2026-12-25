@@ -47,7 +47,7 @@ pub(super) const TEXT_COMMANDS: [(&str, TextCommand, &str); 3] = [
 /// Removed text command names, each with the registered slash command that replaces it.
 const RETIRED_TEXT_COMMANDS: &[(&str, Option<&str>)] = &[
     ("!help", Some("/help")),
-    ("!pwd", Some("/pwd")),
+    ("!pwd", None),
     ("!health", Some("/health")),
     ("!status", Some("/status")),
     ("!queue", Some("/queue")),
@@ -106,7 +106,6 @@ pub(super) const SLASH_COMMAND_RISKS: &[(&str, CommandRisk)] = {
     use CommandRisk::*;
     &[
         ("/help", ReadOnly),
-        ("/pwd", ReadOnly),
         ("/health", ReadOnly),
         ("/status", ReadOnly),
         ("/queue", ReadOnly),
@@ -176,7 +175,7 @@ mod command_policy_tests {
             ("!restart now", Some(Kept(TextCommand::Restart))),
             ("!stop", Some(Kept(TextCommand::Stop))),
             ("!stop\nplease", Some(Kept(TextCommand::Stop))),
-            ("!pwd", Some(Retired("!pwd", Some("/pwd")))),
+            ("!pwd", Some(Retired("!pwd", None))),
             ("!shell ls", Some(Retired("!shell", None))),
             ("!herdr consent retry", None),
             ("!herdr consent retry now", None),

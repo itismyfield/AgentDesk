@@ -34,7 +34,6 @@ pub(crate) use adk_runtime::services::herdr_launch;
 pub use adk_runtime::services::mcp_config;
 pub use adk_runtime::services::memory;
 pub use adk_runtime::services::message_outbox;
-pub use adk_runtime::services::monitoring_store;
 pub(crate) use adk_runtime::services::tui_input;
 
 pub mod observability {
