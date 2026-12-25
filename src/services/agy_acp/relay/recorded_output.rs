@@ -648,8 +648,9 @@ impl Fold {
                     }
                 }
             }
-            Record::Inbound { raw, terminal_at } => {
-                let steered_by_reply = self.session.turn.dialect.streams();
+            Record::Inbound {
+                raw, terminal_at, ..
+            } => {
                 let inbound = rpc::parse(raw);
                 self.effects |= match &inbound {
                     Some(Inbound::Request { id, method, params }) => {
@@ -671,7 +672,7 @@ impl Fold {
                     outcome,
                 }) = inbound
                     && (response_id == id || self.members.contains_key(&response_id))
-                    && (steered_by_reply && response_id != id
+                    && (self.session.turn.dialect.streams() && response_id != id
                         || serde_json::from_slice(raw)
                             .is_ok_and(|frame| rpc::exact_prompt_terminal(&frame)))
                 {
@@ -693,7 +694,7 @@ impl Fold {
                             return Err(invalid("duplicate agy prompt response"));
                         }
                     } else if let Some(member) = self.members.get_mut(&response_id) {
-                        let ok = if steered_by_reply {
+                        let ok = if self.session.turn.dialect.streams() {
                             steered(&outcome) == Steered::Joined
                         } else {
                             outcome.is_ok_and(|reply| wire::parse_stop_reason(&reply).completed())
