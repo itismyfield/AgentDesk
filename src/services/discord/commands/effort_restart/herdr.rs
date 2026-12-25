@@ -57,7 +57,7 @@ pub(in crate::services::discord) async fn notice(
         let save = super::super::config::update_channel_effort;
         return match save(shared, token, channel, provider, level).await {
             Ok(_) => format!(
-                "effort를 `{level}`로 저장했습니다. 실행 중인 TUI가 없어 다음 기동부터 적용합니다."
+                "effort 설정을 저장했습니다: `{level}`. 실행 중인 TUI가 없어 다음 기동부터 적용합니다."
             ),
             Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
         };
@@ -70,7 +70,7 @@ pub(in crate::services::discord) async fn notice(
         level,
     };
     let (restart, stored) = restart(shared, provider, channel, (*target, save)).await;
-    let said = format!("effort를 `{level}`로 저장했습니다.");
+    let said = format!("effort 설정을 저장했습니다: `{level}`.");
     match (restart, stored) {
         (Restart::Kept(reason), _) => {
             format!("effort를 바꾸지 않았습니다: 지금은 재기동하지 못했습니다({reason}).")
