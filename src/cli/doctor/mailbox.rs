@@ -39,8 +39,6 @@ pub(crate) fn frontier_provenance_evidence(snapshot: &Value) -> Value {
 mod tests {
     use super::*;
 
-    /// A mailbox entry as `MailboxHealthSnapshot` serializes it, trimmed to the
-    /// keys these predicates read plus the provenance block S1 publishes.
     fn mailbox_with_provenance(frontier_provenance: Value) -> Value {
         json!({
             "channel_id": 5_071_000_000_000_042u64,
@@ -71,8 +69,6 @@ mod tests {
         assert_eq!(provenance["counterpart_coord_observation"]["offset"], 4_096);
     }
 
-    /// An entry that predates the field reports the witnesses as unreported —
-    /// never as a reading the poll did not make.
     #[test]
     fn doctor_evidence_reports_missing_provenance_as_null() {
         let mut snapshot = mailbox_with_provenance(e2_provenance());
@@ -87,10 +83,6 @@ mod tests {
         assert!(finding.evidence["frontier_provenance"]["counterpart_coord_observation"].is_null());
     }
 
-    /// The wiring is display only: which finding fires, whether it fires at
-    /// all, and its `live_work_present` gate are identical with and without the
-    /// provenance block, and identical across two provenances that name
-    /// opposite hypotheses.
     #[test]
     fn frontier_provenance_changes_no_doctor_verdict() {
         let healthy_provenance = json!({
@@ -118,10 +110,6 @@ mod tests {
         assert_eq!(verdicts[0], verdicts[2]);
     }
 
-    /// #5996 S3a: the reported shape — the mailbox still anchors a turn and the
-    /// queue is not empty, with nothing else live. `queue_depth` alone used to
-    /// read as live work, so `classify_mailbox_snapshot` returned `None` and
-    /// `agentdesk doctor` said nothing at all about the wedged channel.
     #[test]
     fn queue_depth_alone_no_longer_suppresses_the_busy_mailbox_finding() {
         let mut snapshot = mailbox_with_provenance(e2_provenance());
@@ -131,13 +119,9 @@ mod tests {
             .expect("a queued channel whose turn may be dead is a finding, not silence");
 
         assert_eq!(finding.id, "mailbox_busy_without_active_turn");
-        // False is what carries the candidate to the route. The route decides.
         assert_eq!(finding.live_work_present, Ok(false));
     }
 
-    /// The subtraction is bounded to `queue_depth`. Each structural term still
-    /// suppresses on its own, so the CLI does not widen into the shapes the
-    /// route's own gates still own.
     #[test]
     fn live_tmux_or_process_still_suppresses_the_busy_mailbox_finding() {
         for key in ["tmux_present", "process_present"] {
@@ -182,7 +166,6 @@ mod tests {
         );
     }
 
-    // The aggregate classifier preserves per-mailbox findings and their reasons.
     #[test]
     fn classify_mailbox_findings_carries_the_per_mailbox_verdict() {
         let mut wedged = mailbox_with_provenance(e2_provenance());
@@ -197,11 +180,6 @@ mod tests {
         assert_eq!(ids, vec!["mailbox_busy_without_active_turn"]);
     }
 
-    /// The one prohibition on this slice. The CLI identifies candidates; the
-    /// route decides. `unread_bytes` is the tail term the route's liveness gate
-    /// is being rebuilt around, so no verdict here may move with it — a CLI that
-    /// judged progress for itself would be a second decider, which is the
-    /// category error #5996 reports rather than a repair of it.
     #[test]
     fn no_unread_progress_field_changes_a_doctor_verdict() {
         let verdict_with = |unread: Value| {
