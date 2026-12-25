@@ -191,6 +191,9 @@ fn resumed_session(
         return Ok(lost(session, Lost::Missing(&missing)));
     };
     let Some(offset) = session_handoff::resume_offset(turn.channel_id, &source)? else {
+        if !conversed(&source.path) {
+            return Ok(Decision::default());
+        }
         announce_herdr(runtime, target, session, Lost::Unresumable);
         let pin = selected.target.as_ref().map(|target| &target.source);
         let path = previous_transcript_path(&source, || operator_claude_root(overlay), pin);
@@ -678,15 +681,23 @@ fn select_session(
     if let Some(awaiting) = &history.awaiting {
         let nonce = ended.ok_or("handoff native session is still Pending")?;
         let missing = pin
-            .map(|(source, _)| source)
+            .as_ref()
+            .map(|(source, _)| source.clone())
             .filter(|_| missing_writer_admits(channel, logical, nonce));
-        let awaited = || awaited_transcript(&records, logical, &awaiting.session);
-        return Ok(Selection {
-            binding: Some(latest.clone()),
-            unbound: missing.is_none().then(awaited).flatten(),
-            missing,
-            ..Selection::default()
-        });
+        let candidate = awaited_candidate(&records, logical, &awaiting.session);
+        let unbound = candidate
+            .filter(|_| missing.is_none())
+            .and_then(|event| awaited_transcript(event, &awaiting.session));
+        let own_pin = (history.current.as_ref()).is_some_and(|current| current.pin.is_some());
+        let cleared = candidate.is_none_or(|event| event.cause == events::BindingCause::Clear);
+        if missing.is_some() || unbound.is_some() || cleared || !own_pin {
+            return Ok(Selection {
+                binding: Some(latest.clone()),
+                unbound,
+                missing,
+                ..Selection::default()
+            });
+        }
     }
     let needs_pin = pin.is_none();
     let pin = match pin {
@@ -804,35 +815,32 @@ fn select_session(
 }
 
 fn conversed(transcript: &Path) -> bool {
-    use crate::services::claude_tui::source_verify::{
-        FirstRecord, OpenedTranscript, observe_transcript,
-    };
-    let unwritten = matches!(
-        observe_transcript(transcript),
-        Ok(OpenedTranscript::Missing
-            | OpenedTranscript::Opened {
-                first: FirstRecord::NotWritten,
-                ..
-            })
-    );
-    !unwritten && !matches!(prompt_recorded(transcript, 0), Ok(false))
+    !matches!(prompt_recorded(transcript, 0), Ok(false))
 }
 
-fn awaited_transcript(
-    records: &[BindingEvent],
+fn awaited_candidate<'a>(
+    records: &'a [BindingEvent],
     logical: &str,
     session: &str,
-) -> Option<events::SourceId> {
+) -> Option<&'a BindingEvent> {
+    records.iter().rfind(|event| {
+        event.tmux_session == logical
+            && matches!(&event.new, BindingTarget::Pending { payload_session_id, .. }
+                if payload_session_id == session)
+    })
+}
+
+fn awaited_transcript(candidate: &BindingEvent, session: &str) -> Option<events::SourceId> {
     use crate::services::claude_tui::source_verify::{
         Observation, PinJudgment, judge_pin, observe_transcript,
     };
-    let path = records.iter().rev().find_map(|event| match &event.new {
-        BindingTarget::Pending {
-            payload_session_id,
-            payload_transcript_path: Some(path),
-        } if event.tmux_session == logical && payload_session_id == session => Some(path),
-        _ => None,
-    })?;
+    let BindingTarget::Pending {
+        payload_transcript_path: Some(path),
+        ..
+    } = &candidate.new
+    else {
+        return None;
+    };
     let path = Path::new(path);
     let opened = observe_transcript(path);
     let seen = Observation::Opened(opened.as_ref());
