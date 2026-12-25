@@ -106,7 +106,7 @@ async fn standby_probes_trusted_peer_without_registry_reads_pg() {
     let mut node = json!({"instance_id":"standby-hub","status":"online",
         "api_base_url":format!("http://{address}"),
         "capabilities":{"agentdesk_api":{"node_probe_v1":true}}});
-    let status = |node| {
+    let status = |node: &serde_json::Value| {
         super::diagnostics(&context.config.cluster, node, Some("standby"))["reachability_status"]
             .clone()
     };
