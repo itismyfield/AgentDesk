@@ -28,11 +28,11 @@ TLC checked four configurations of `WriterAdoption.tla` in 11 runs. `WriterClaud
 
 | Variable | Values | Code |
 |---|---|---|
-| `sel` | default, explicitOff, listExcl, lateOff, defaultOff | `shadow/tap.rs:61-67`, `channel_policy.rs:73-134` (implicit default off when no cluster ids or a binding is rejected) |
+| `sel` | default, explicitOff, listExcl, lateOff, defaultOff | `WriterChannelsConfig::all_tui` in `shadow/tap.rs`, the [former `late_adopt` switch](https://github.com/itismyfield/AgentDesk/blob/02a5e98bafb5f9a02677d0912cc57dd7c7635216/src/services/tui_o/shadow/tap.rs#L64-L66) for `lateOff`, `channel_policy.rs:73-134` (implicit default off when no cluster ids or a binding is rejected) |
 | `site` | home, foreign | `Site` in `channel_policy/adoption.rs`; off the home `seeded` makes no candidate (`channel_policy.rs:316-324`) |
 | `root` | runtime root present or not | `stored` in `channel_policy/adoption.rs` reads every channel as `Held` without a root |
 | `exec` | none, permit, unverifiedHeld | `channel_policy.rs:446-513`, `ownership/execution.rs:72-78`, gate `cutover/channel_gate.rs` |
-| `bound` | none, fresh, withOutput | `writer/late_adopt/codex.rs:205-207` (no new bind, Retry), `late_adopt/codex/prefix.rs:205-213` with `codex.rs:229-230` (bound rollout already has output, Skip) |
+| `bound` | none, fresh, withOutput | `attempt` in `writer/late_adopt/codex.rs` (no new bind, Retry), `judge` in `late_adopt/codex/prefix.rs` with the same `attempt` (bound rollout already has output, Skip) |
 | `store` | none, init, damaged | `stored` in `channel_policy/adoption.rs` |
 | `adopt` | None, Pending, Deferred, Committed, Held, Released, Refused | `channel_policy/adoption.rs:16-28`; `Refused` is the stage-1 refusal (plan r2 G5) |
 | custody | another turn's row, pending start or open intake; the held turn's own row | `runtime_bootstrap/o_writer_host.rs:306-339`, `writer/host/first_init.rs` (`prelaunch_once`); the kinds block alike, so the model keeps whose custody it is |
