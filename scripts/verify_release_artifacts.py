@@ -13,9 +13,17 @@ from package_release import TARGETS, sha256
 
 
 def verify_archive(archive: Path, commit: str, version: str, *, allow_dirty: bool = False, profile: str | None = None) -> str:
+    target, _ = _verify_archive(archive, commit, version, allow_dirty=allow_dirty, profile=profile)
+    return target
+
+
+def _verify_archive(
+    archive: Path, commit: str, version: str, *, allow_dirty: bool = False, profile: str | None = None
+) -> tuple[str, str]:
     sidecar = archive.with_name(archive.name + ".sha256")
     checksum = sidecar.read_text(encoding="utf-8").split()
-    if checksum != [sha256(archive), archive.name]:
+    archive_digest = sha256(archive)
+    if checksum != [archive_digest, archive.name]:
         raise ValueError(f"archive checksum mismatch: {archive.name}")
     prefix = archive.name.removesuffix(".tar.gz").removesuffix(".zip")
     with zipfile.ZipFile(archive) if archive.suffix == ".zip" else tarfile.open(archive) as bundle:
@@ -78,7 +86,7 @@ def verify_archive(archive: Path, commit: str, version: str, *, allow_dirty: boo
         if any(runtime.get(k) != manifest.get(k) for k in (
                 "repo_head", "repo_dirty", "latest_postgres_migration", "generated_at", "build_profile")):
             raise ValueError("runtime source identity differs from the release manifest")
-    return target
+    return target, archive_digest
 
 
 def main() -> None:
@@ -91,10 +99,16 @@ def main() -> None:
     args = parser.parse_args()
     archives = sorted([*args.directory.glob("agentdesk-*.tar.gz"), *args.directory.glob("agentdesk-*.zip")])
     try:
-        targets = [verify_archive(p, args.commit, args.version, profile=args.profile) for p in archives]
+        verified = [
+            _verify_archive(archive, args.commit, args.version, profile=args.profile)
+            for archive in archives
+        ]
+        targets = [target for target, _ in verified]
         if sorted(targets) != sorted(args.target):
             raise ValueError(f"release matrix incomplete or duplicated: expected {args.target}, got {targets}")
-        checksums = "".join(f"{sha256(p)}  {p.name}\n" for p in archives)
+        checksums = "".join(
+            f"{digest}  {archive.name}\n" for archive, (_, digest) in zip(archives, verified)
+        )
         (args.directory / "checksums.txt").write_text(checksums, encoding="utf-8", newline="\n")
     except (OSError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile) as error:
         parser.exit(1, f"Release verification failed: {error}\n")
