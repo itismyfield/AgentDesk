@@ -221,7 +221,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
 fn is_boot_progress_root(ledger: &LedgerState, piece: &PieceWork) -> bool {
     let key = &piece.unit_key;
     key.card_last_member().is_some()
-        || key.is_turn_summary()
         || (key.kind == UnitKind::Body
             && ledger
                 .latest_piece(key, 0)

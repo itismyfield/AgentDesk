@@ -230,7 +230,7 @@ where
                 writer::diagnostics::drain_piece(piece, "local_retry", None);
             }
         }
-        let notice_pending = sources_resumed
+        let backlog_settled = sources_resumed
             && !actor.writer.has_local_retry()
             && actor.writer.boot_capture_ready()
             && !actor.owes_boot_progress()
@@ -239,8 +239,8 @@ where
                 .cards
                 .as_ref()
                 .is_none_or(|cards| cards.post_deadline().is_none());
-        if notice_pending && actor.writer.deliver_stale_notice(provider).await {
-            actor.writer.stale_backlog = None;
+        if backlog_settled && let Some(boot) = actor.writer.stale_backlog.take() {
+            actor.writer.boot.stale_backlog(boot.excluded);
         }
         if let Some(drain) = drain {
             let prepared = actor
@@ -356,8 +356,6 @@ where
             Some("debt")
         } else if position.unsealed {
             Some("unsealed")
-        } else if notice_pending && actor.writer.stale_backlog.is_some() {
-            Some("stale_notice")
         } else if actor.replay_deferred {
             Some("replay_deferred")
         } else if !actor.sources.quiescent_for_stamp() {

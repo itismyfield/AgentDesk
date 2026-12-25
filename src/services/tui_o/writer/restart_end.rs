@@ -747,7 +747,6 @@ pub(super) struct BacklogScan {
     pub(super) open: Option<(u64, Option<String>)>,
     pub(super) closed: Vec<Range<u64>>,
     pub(super) progress: Vec<(ProgressKind, String, Range<u64>)>,
-    pub(super) first: Option<String>,
     pub(super) answers: HashSet<String>,
 }
 
@@ -756,5 +755,4 @@ pub(super) enum ProgressKind {
     Tool,
     Thinking,
     LegacyThinking,
-    Footer,
 }

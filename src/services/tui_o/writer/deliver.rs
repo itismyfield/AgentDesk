@@ -185,7 +185,8 @@ impl<H> Drop for LeaseReturn<H> {
 pub(super) struct StaleProgress {
     pub(super) suspension: super::suspension::Suspension,
     pub(super) closed_through: HashMap<SourceId, u64>,
-    pub(super) progress: [HashMap<String, Option<SettledCoord>>; 4],
+    pub(super) progress: [HashMap<String, Option<SettledCoord>>; 3],
+    pub(super) excluded: usize,
 }
 
 pub struct ChannelWriter<P, L, A> {
@@ -346,7 +347,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             reason: crate::services::tui_o::store::ledger::exclusion_reason::STALE_BACKLOG.into(),
             settled_coord: coord,
         })
-        .map_or_else(|step| step, |()| Step::Done)
+        .map_or_else(
+            |step| step,
+            |()| {
+                if let Some(boot) = &mut self.stale_backlog {
+                    boot.excluded += 1;
+                }
+                Step::Done
+            },
+        )
     }
 
     pub fn store(&mut self) -> &mut ChannelStore {

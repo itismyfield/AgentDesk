@@ -12,8 +12,7 @@ use crate::services::agent_protocol::claude_record::ClaudeRecord;
 use crate::services::tui_o::shadow::capture::{Fingerprint, observation::ObservationCapture};
 use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify, row_key};
 use crate::services::tui_o::shadow::{
-    CaptureOutcome, CapturedRecord, MAX_READ_BYTES, ShadowProvider, SourceId, TURN_SUMMARY_SUFFIX,
-    UnitKind,
+    CaptureOutcome, CapturedRecord, MAX_READ_BYTES, ShadowProvider, SourceId, UnitKind,
 };
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::SettledCoord;
@@ -50,7 +49,7 @@ impl BacklogScan {
             if let Some((_, Some(id))) = &self.open
                 && ClaudeRecord::new(value).refuses(id, expected)
             {
-                return self.close(record.end, None);
+                return self.close(record.end);
             }
         }
         for fact in facts {
@@ -58,11 +57,9 @@ impl BacklogScan {
                 RecordFact::Assistant
                     if provider == ShadowProvider::Claude && claude_resume_chrome_row(value) => {}
                 RecordFact::Prompt(true, _) | RecordFact::Assistant if self.open.is_none() => {
-                    self.first = None;
                     self.open = Some((record.start, row_key(value)));
                 }
                 RecordFact::TurnStart(id) if self.open.as_ref().map(|(_, id)| id) != Some(id) => {
-                    self.first = None;
                     self.open = Some((record.start, id.clone()));
                 }
                 RecordFact::Idle(close)
@@ -70,12 +67,9 @@ impl BacklogScan {
                         self.open.as_ref().and_then(|(_, open)| open.as_ref()) == Some(id)
                     }) =>
                 {
-                    self.close(record.end, Some(record.start));
+                    self.close(record.end);
                 }
                 RecordFact::Unit(key, kind @ (UnitKind::Body | UnitKind::Tool), content) => {
-                    if self.open.is_some() && self.first.is_none() {
-                        self.first = Some(key.clone());
-                    }
                     let kind = match (kind, content) {
                         (UnitKind::Tool, _) => ProgressKind::Tool,
                         (_, UnitContent::Thinking(_)) if legacy_thinking => {
@@ -96,19 +90,14 @@ impl BacklogScan {
         }
     }
 
-    fn close(&mut self, through: u64, terminal: Option<u64>) {
+    fn close(&mut self, through: u64) {
         if let Some((start, _)) = self.open.take() {
             self.closed.push(start..through);
-            if let Some((first, terminal)) = self.first.take().zip(terminal) {
-                self.progress
-                    .push((ProgressKind::Footer, first, terminal..through));
-            }
         }
     }
 
     fn abandon(&mut self) {
         self.open = None;
-        self.first = None;
     }
 
     fn read_tail(
@@ -220,7 +209,7 @@ impl BootBacklog {
         if let Some(scan) = self.scan.get_mut(source)
             && scan.through == Some(cutoff)
         {
-            scan.close(cutoff, None);
+            scan.close(cutoff);
         }
     }
 
@@ -229,6 +218,7 @@ impl BootBacklog {
             suspension,
             closed_through: HashMap::new(),
             progress: Default::default(),
+            excluded: 0,
         };
         let mut answers = HashSet::new();
         for (source, mut scan) in self.scan {
@@ -328,10 +318,6 @@ impl StaleProgress {
             UnitKind::Body if coord.is_some() => {
                 self.evidence(ProgressKind::LegacyThinking, &key.native_key)
             }
-            UnitKind::Tool => key
-                .native_key
-                .strip_suffix(TURN_SUMMARY_SUFFIX)
-                .and_then(|first| self.evidence(ProgressKind::Footer, first)),
             _ => None,
         };
         expected.is_some_and(|expected| {
