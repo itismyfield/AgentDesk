@@ -1,7 +1,6 @@
-use std::collections::BTreeMap;
 use std::sync::{LazyLock, RwLock};
 
-use crate::config::{Config, default_provider_tui_hosting};
+use crate::config::{AgentChannelConfig, Config, default_provider_tui_hosting};
 use crate::services::provider::ProviderKind;
 
 enum_labels!(
@@ -66,16 +65,7 @@ impl ProviderSessionSelection {
     }
 }
 
-static PROVIDER_TUI_HOSTING: LazyLock<RwLock<BTreeMap<String, bool>>> =
-    LazyLock::new(|| RwLock::new(BTreeMap::new()));
-static PROVIDER_TUI_HOSTING_BY_CHANNEL: LazyLock<RwLock<BTreeMap<(String, u64), bool>>> =
-    LazyLock::new(|| RwLock::new(BTreeMap::new()));
-
-/// Explicit supported runtime choices, taking precedence over legacy `tui_hosting`.
-static PROVIDER_RUNTIME_MODE: LazyLock<RwLock<BTreeMap<String, bool>>> =
-    LazyLock::new(|| RwLock::new(BTreeMap::new()));
-static PROVIDER_RUNTIME_MODE_BY_CHANNEL: LazyLock<RwLock<BTreeMap<(String, u64), bool>>> =
-    LazyLock::new(|| RwLock::new(BTreeMap::new()));
+static INSTALLED_CONFIG: LazyLock<RwLock<Config>> = LazyLock::new(Default::default);
 
 /// Serializes tests that install the process-wide hosting config.
 #[cfg(any(test, feature = "test-support"))]
@@ -119,141 +109,50 @@ impl Drop for ForcedHosting {
 }
 
 pub fn install_provider_hosting_config(config: &Config) {
-    let mut values = BTreeMap::new();
-    for provider_id in crate::services::provider::supported_provider_ids() {
-        values.insert(
-            provider_id.to_string(),
-            config.provider_tui_hosting_enabled(provider_id),
-        );
-    }
-    // Preserve explicit unknown-provider keys for diagnostics and future
-    // ProviderKind::Unsupported flows; registered ids are a harmless overwrite.
     for (provider_id, provider_config) in &config.providers {
-        if let Some(enabled) = provider_config.tui_hosting {
-            values.insert(provider_id.trim().to_ascii_lowercase(), enabled);
+        if let Some(runtime) = provider_config.runtime.as_deref().and_then(unknown_runtime) {
+            tracing::warn!(
+                provider = %provider_id,
+                runtime,
+                "providers.<provider>.runtime not recognised; \
+                 falling back to tui_hosting derivation"
+            );
         }
     }
-    let mut channel_values = BTreeMap::new();
-    let mut runtime_mode_values: BTreeMap<String, bool> = BTreeMap::new();
-    let mut runtime_mode_channel_values: BTreeMap<(String, u64), bool> = BTreeMap::new();
-    // Only supported choices enter the execution mirrors. Strict loading rejects retired names.
-    for (provider_id, provider_config) in &config.providers {
-        if let Some(raw) = provider_config.runtime.as_deref() {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            match RuntimeMode::parse(trimmed) {
-                Some(mode) => {
-                    if let Some(requested) = mode.tui_request() {
-                        runtime_mode_values
-                            .insert(provider_id.trim().to_ascii_lowercase(), requested);
-                    }
-                }
-                None => {
-                    tracing::warn!(
-                        provider = %provider_id,
-                        runtime = trimmed,
-                        "providers.<provider>.runtime not recognised; \
-                         falling back to tui_hosting derivation"
-                    );
-                }
-            }
+    for (provider_id, channel_id, channel) in channel_bindings(config) {
+        if let Some(runtime) = channel
+            .runtime_mode_raw()
+            .as_deref()
+            .and_then(unknown_runtime)
+        {
+            tracing::warn!(
+                provider = %provider_id,
+                channel_id,
+                runtime,
+                "channel runtime override not recognised; \
+                 falling back to tui_hosting derivation"
+            );
         }
     }
-    for agent in &config.agents {
-        for (channel_kind, channel) in agent.channels.iter() {
-            let Some(channel_id) = channel
-                .channel_id()
-                .and_then(|value| value.parse::<u64>().ok())
-            else {
-                continue;
-            };
-            let provider_id = channel
-                .provider()
-                .unwrap_or_else(|| channel_kind.to_string())
-                .trim()
-                .to_ascii_lowercase();
-            if let Some(enabled) = channel.tui_hosting() {
-                channel_values.insert((provider_id.clone(), channel_id), enabled);
-            }
-            // Channel runtime overrides provider runtime and the legacy boolean.
-            if let Some(raw) = channel.runtime_mode_raw() {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                match RuntimeMode::parse(trimmed) {
-                    Some(mode) => {
-                        if let Some(requested) = mode.tui_request() {
-                            runtime_mode_channel_values
-                                .insert((provider_id, channel_id), requested);
-                        }
-                    }
-                    None => {
-                        tracing::warn!(
-                            provider = %provider_id,
-                            channel_id,
-                            runtime = trimmed,
-                            "channel runtime override not recognised; \
-                             falling back to tui_hosting derivation"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    let summary = values
-        .iter()
-        .map(|(provider, enabled)| format!("{provider}={enabled}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    *PROVIDER_TUI_HOSTING
+    *INSTALLED_CONFIG
         .write()
-        .unwrap_or_else(|error| error.into_inner()) = values;
-    tracing::info!(summary, "provider tui_hosting config installed");
-    let channel_summary = channel_values
-        .iter()
-        .map(|((provider, channel_id), enabled)| format!("{provider}:{channel_id}={enabled}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    *PROVIDER_TUI_HOSTING_BY_CHANNEL
-        .write()
-        .unwrap_or_else(|error| error.into_inner()) = channel_values;
-    tracing::info!(
-        channel_summary,
-        "provider per-channel tui_hosting config installed"
-    );
-
-    let runtime_mode_summary = runtime_mode_values
-        .iter()
-        .map(|(provider, mode)| format!("{provider}={mode}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    *PROVIDER_RUNTIME_MODE
-        .write()
-        .unwrap_or_else(|error| error.into_inner()) = runtime_mode_values;
-    tracing::info!(
-        summary = runtime_mode_summary,
-        "provider runtime_mode config installed"
-    );
-    let runtime_mode_channel_summary = runtime_mode_channel_values
-        .iter()
-        .map(|((provider, channel_id), mode)| format!("{provider}:{channel_id}={mode}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    *PROVIDER_RUNTIME_MODE_BY_CHANNEL
-        .write()
-        .unwrap_or_else(|error| error.into_inner()) = runtime_mode_channel_values;
-    tracing::info!(
-        channel_summary = runtime_mode_channel_summary,
-        "provider per-channel runtime_mode config installed"
-    );
+        .unwrap_or_else(|error| error.into_inner()) = config.clone();
 }
 
-pub fn resolve_provider_session_selection(provider: &ProviderKind) -> ProviderSessionSelection {
-    resolve_provider_session_selection_with_capability(provider, true)
+fn unknown_runtime(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty() && RuntimeMode::parse(trimmed).is_none()).then_some(trimmed)
+}
+
+fn channel_bindings(config: &Config) -> impl Iterator<Item = (String, u64, &AgentChannelConfig)> {
+    let bindings = config.agents.iter().flat_map(|agent| agent.channels.iter());
+    bindings.filter_map(|(channel_kind, channel)| {
+        let channel_id = channel.channel_id()?.parse::<u64>().ok()?;
+        let provider_id = channel
+            .provider()
+            .unwrap_or_else(|| channel_kind.to_string());
+        Some((provider_id.trim().to_ascii_lowercase(), channel_id, channel))
+    })
 }
 
 pub fn resolve_provider_session_selection_with_capability(
@@ -270,40 +169,12 @@ pub fn resolve_provider_session_selection_with_channel(
 ) -> ProviderSessionSelection {
     let channel_id = channel_id.map(crate::services::session_host::surface_policy::policy_channel);
     let provider_id = provider.as_str().to_ascii_lowercase();
-    let provider_default = PROVIDER_TUI_HOSTING
-        .read()
-        .unwrap_or_else(|error| error.into_inner())
-        .get(&provider_id)
-        .copied()
-        .unwrap_or_else(|| default_provider_tui_hosting(&provider_id));
-    let tui_hosting_from_legacy = channel_id
-        .and_then(|channel_id| {
-            PROVIDER_TUI_HOSTING_BY_CHANNEL
-                .read()
-                .unwrap_or_else(|error| error.into_inner())
-                .get(&(provider_id.clone(), channel_id))
-                .copied()
-        })
-        .unwrap_or(provider_default);
-
-    // Explicit channel runtime wins over provider runtime, then legacy hosting applies.
-    let explicit_runtime_mode = channel_id
-        .and_then(|cid| {
-            PROVIDER_RUNTIME_MODE_BY_CHANNEL
-                .read()
-                .unwrap_or_else(|error| error.into_inner())
-                .get(&(provider_id.clone(), cid))
-                .copied()
-        })
-        .or_else(|| {
-            PROVIDER_RUNTIME_MODE
-                .read()
-                .unwrap_or_else(|error| error.into_inner())
-                .get(&provider_id)
-                .copied()
-        });
-
-    let requested_tui_hosting = explicit_runtime_mode.unwrap_or(tui_hosting_from_legacy);
+    let requested_tui_hosting = {
+        let config = INSTALLED_CONFIG
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
+        installed_tui_request(&config, &provider_id, channel_id)
+    };
     let (driver, fallback_reason) = if !requested_tui_hosting {
         (ProviderSessionDriver::LegacyPrompt, None)
     } else if !provider_tui_hosting_driver_available(provider) {
@@ -338,14 +209,14 @@ fn provider_runtime_mode_explicit(config: &Config, provider_id: &str) -> Option<
     })
 }
 
-/// A provider's `tui_hosting`, else the provider default, read as the installed resolver reads it.
+/// A provider's `tui_hosting`, else the provider default.
 fn provider_tui_hosting(config: &Config, provider_id: &str) -> bool {
     provider_setting(config, provider_id, |provider| provider.tui_hosting)
         .unwrap_or_else(|| default_provider_tui_hosting(&provider_id.trim().to_ascii_lowercase()))
 }
 
-/// `install_provider_hosting_config`'s lookup: keys match trimmed and case-folded, and the last
-/// matching entry in key order that sets the field wins.
+/// Keys match trimmed and case-folded, and the last matching entry in key order that sets the
+/// field wins.
 fn provider_setting<T>(
     config: &Config,
     provider_id: &str,
@@ -357,7 +228,7 @@ fn provider_setting<T>(
     matching.filter_map(|(_, provider)| field(provider)).last()
 }
 
-fn channel_runtime_mode_explicit(channel: &crate::config::AgentChannelConfig) -> Option<bool> {
+fn channel_runtime_mode_explicit(channel: &AgentChannelConfig) -> Option<bool> {
     channel
         .runtime_mode_raw()
         .as_deref()
@@ -365,22 +236,30 @@ fn channel_runtime_mode_explicit(channel: &crate::config::AgentChannelConfig) ->
         .and_then(RuntimeMode::tui_request)
 }
 
-/// Match the installed resolver precedence so hook publication agrees with driver selection.
 pub fn channel_effective_tui_request(
     config: &Config,
-    channel: &crate::config::AgentChannelConfig,
+    channel: &AgentChannelConfig,
     provider_id: &str,
 ) -> bool {
-    if let Some(mode) = channel_runtime_mode_explicit(channel) {
-        return mode;
-    }
-    if let Some(mode) = provider_runtime_mode_explicit(config, provider_id) {
-        return mode;
-    }
-    if let Some(legacy) = channel.tui_hosting() {
-        return legacy;
-    }
-    provider_tui_hosting(config, provider_id)
+    effective_tui_request(
+        config,
+        provider_id,
+        channel_runtime_mode_explicit(channel),
+        channel.tui_hosting(),
+    )
+}
+
+/// Explicit channel runtime wins over provider runtime, then legacy hosting applies.
+fn effective_tui_request(
+    config: &Config,
+    provider_id: &str,
+    channel_runtime: Option<bool>,
+    channel_hosting: Option<bool>,
+) -> bool {
+    channel_runtime
+        .or_else(|| provider_runtime_mode_explicit(config, provider_id))
+        .or(channel_hosting)
+        .unwrap_or_else(|| provider_tui_hosting(config, provider_id))
 }
 
 /// Each agent binding whose Claude or Codex runtime resolves to a TUI, with its channel id when
@@ -402,10 +281,18 @@ pub(crate) fn tui_binding_ids(config: &Config) -> impl Iterator<Item = Option<u6
 }
 
 fn provider_default_effective_tui_request(config: &Config, provider_id: &str) -> bool {
-    if let Some(mode) = provider_runtime_mode_explicit(config, provider_id) {
-        return mode;
+    effective_tui_request(config, provider_id, None, None)
+}
+
+fn installed_tui_request(config: &Config, provider_id: &str, channel_id: Option<u64>) -> bool {
+    let (mut runtime, mut hosting) = (None, None);
+    for (provider, channel, binding) in channel_bindings(config) {
+        if provider == provider_id && Some(channel) == channel_id {
+            runtime = channel_runtime_mode_explicit(binding).or(runtime);
+            hosting = binding.tui_hosting().or(hosting);
+        }
     }
-    provider_tui_hosting(config, provider_id)
+    effective_tui_request(config, provider_id, runtime, hosting)
 }
 
 pub fn any_requested_tui_hosting_driver_available(config: &Config) -> bool {
@@ -446,7 +333,7 @@ pub fn provider_tui_hosting_driver_available(provider: &ProviderKind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AgentChannelConfig, AgentChannels, AgentDef, Config, ProviderConfig};
+    use crate::config::{AgentChannels, AgentDef, ProviderConfig};
 
     #[test]
     fn defaults_request_tui_for_claude_and_codex() {
@@ -488,7 +375,8 @@ mod tests {
             .unwrap_or_else(|poison| poison.into_inner());
         install_provider_hosting_config(&Config::default());
 
-        let selection = resolve_provider_session_selection(&ProviderKind::Claude);
+        let selection =
+            resolve_provider_session_selection_with_capability(&ProviderKind::Claude, true);
 
         assert!(selection.requested_tui_hosting);
         assert_eq!(selection.driver, ProviderSessionDriver::TuiHosting);
@@ -510,7 +398,8 @@ mod tests {
         );
         install_provider_hosting_config(&config);
 
-        let selection = resolve_provider_session_selection(&ProviderKind::Codex);
+        let selection =
+            resolve_provider_session_selection_with_capability(&ProviderKind::Codex, true);
 
         assert!(selection.requested_tui_hosting);
         assert_eq!(selection.driver, ProviderSessionDriver::TuiHosting);
@@ -549,7 +438,8 @@ mod tests {
         assert!(!other_channel.requested_tui_hosting);
         assert_eq!(other_channel.driver, ProviderSessionDriver::LegacyPrompt);
 
-        let no_channel = resolve_provider_session_selection(&ProviderKind::Claude);
+        let no_channel =
+            resolve_provider_session_selection_with_capability(&ProviderKind::Claude, true);
         assert!(!no_channel.requested_tui_hosting);
         assert_eq!(no_channel.driver, ProviderSessionDriver::LegacyPrompt);
         assert!(any_requested_tui_hosting_driver_available(&config));
@@ -579,6 +469,32 @@ mod tests {
             resolve_provider_session_selection_with_channel(&ProviderKind::Claude, true, Some(42));
         assert!(other_channel.requested_tui_hosting);
         assert_eq!(other_channel.driver, ProviderSessionDriver::TuiHosting);
+    }
+
+    #[test]
+    fn a_channel_bound_twice_takes_the_last_value_of_each_setting() {
+        let _guard = TEST_CONFIG_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let hosting = |value| test_agent_with_claude_channel("42", value);
+        let runtime = |value| test_agent_with_claude_channel_runtime("42", value);
+        for (bindings, expected) in [
+            ([hosting(Some(true)), hosting(Some(false))], false),
+            ([hosting(Some(false)), hosting(Some(true))], true),
+            ([hosting(Some(false)), hosting(None)], false),
+            ([runtime(Some("tui")), hosting(Some(false))], true),
+        ] {
+            let mut config = Config::default();
+            config.agents.extend(bindings);
+            install_provider_hosting_config(&config);
+            let selection = resolve_provider_session_selection_with_channel(
+                &ProviderKind::Claude,
+                true,
+                Some(42),
+            );
+            assert_eq!(selection.requested_tui_hosting, expected);
+        }
+        install_provider_hosting_config(&Config::default());
     }
 
     #[test]
@@ -625,7 +541,8 @@ mod tests {
         );
         install_provider_hosting_config(&config);
 
-        let selection = resolve_provider_session_selection(&ProviderKind::Antigravity);
+        let selection =
+            resolve_provider_session_selection_with_capability(&ProviderKind::Antigravity, true);
 
         assert!(selection.requested_tui_hosting);
         assert_eq!(selection.driver, ProviderSessionDriver::LegacyPrompt);
@@ -669,7 +586,8 @@ mod tests {
         );
         install_provider_hosting_config(&config);
 
-        let selection = resolve_provider_session_selection(&ProviderKind::Claude);
+        let selection =
+            resolve_provider_session_selection_with_capability(&ProviderKind::Claude, true);
 
         assert!(selection.requested_tui_hosting);
         assert_eq!(selection.driver, ProviderSessionDriver::TuiHosting);
@@ -759,7 +677,8 @@ mod tests {
         );
         install_provider_hosting_config(&config);
 
-        let selection = resolve_provider_session_selection(&ProviderKind::Claude);
+        let selection =
+            resolve_provider_session_selection_with_capability(&ProviderKind::Claude, true);
 
         // Unknown string is ignored; legacy `tui_hosting: true` is honoured.
         assert!(selection.requested_tui_hosting);
