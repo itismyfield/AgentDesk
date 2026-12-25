@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use super::super::ProviderKind;
 use super::*;
+use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
 use crate::services::session_host;
 
 #[derive(Clone, Copy, Debug)]
@@ -183,7 +184,9 @@ pub fn bound_token(provider: &ProviderKind, name: &str) -> Arc<CancelToken> {
     if matches!(provider, ProviderKind::Claude) {
         token.bind_claude_tmux_session(name);
     } else {
-        token.bind_unmanaged_session_name(name);
+        *token.tmux_binding.lock().unwrap() = Some(TmuxBinding::NameOnly {
+            name: name.to_string(),
+        });
     }
     token
 }

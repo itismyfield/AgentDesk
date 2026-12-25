@@ -243,10 +243,6 @@ pub fn current(channel: u64, pane: &str) -> Option<AttemptId> {
     })
 }
 
-pub fn take_ticket(id: &AttemptId) -> Option<String> {
-    with_tmux_source_authority(id.pane(), |authority| take_ticket_under(id, authority))
-}
-
 pub(super) fn take_ticket_under(
     id: &AttemptId,
     authority: &TmuxSourceAuthority<'_>,

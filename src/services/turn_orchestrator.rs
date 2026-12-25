@@ -3338,13 +3338,6 @@ mod actor_hydrate_regression_tests {
         );
     }
 
-    /// #2374 — two concurrent cancellers must not trample each other's
-    /// reason. The first cancel wins both the flip and the label; a
-    /// second cancel observing `already_stopping=true` must NOT
-    /// overwrite the recorded reason. Without actor ownership of the
-    /// reason write, the caller-side `set_cancel_source` from the second
-    /// canceller could race with the first canceller's write between
-    /// the "is it already cancelled?" read and the actual store.
     #[tokio::test]
     async fn concurrent_cancels_do_not_trample_each_others_reason() {
         let channel_id = ChannelId::new(2374002);
