@@ -11,10 +11,11 @@ use super::claude_stop_delivery::{
 
 use super::claude_stop_foreground::{ForegroundEvidence, send_escape};
 use super::codex_stop_verdict::CodexStopTurnIdentity;
-pub use super::codex_stop_verdict::HerdrNotSent;
+pub use super::codex_stop_verdict::{HerdrDelivery, HerdrNotSent, HerdrStop};
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::services::agents::turn::AgentHerdrStop;
+use crate::services::discord::native_owners::control::{self, Authority, ControlTurn};
 use crate::services::provider::cancel_token_claude_interrupt::{
     ClaudeInterruptDeliveryGuard, HerdrSubmission, LateStop, herdr_cancel_enabled,
     herdr_stop_settlement_available,
@@ -22,6 +23,9 @@ use crate::services::provider::cancel_token_claude_interrupt::{
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::{
     self, HerdrMutation, HerdrTarget, HostMutation, HostSessionRef,
+};
+use crate::services::turn_orchestrator::native_settlement::{
+    NativeControlKind, NativeControlResult,
 };
 
 fn source_matches(
@@ -83,13 +87,14 @@ impl TurnIdentity {
 pub(super) enum RestartedStop {
     Refused,
     Idle,
-    Observed(bool),
+    Stop(HerdrStop),
 }
 
 pub(super) async fn stop_restarted(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
     channel: poise::serenity_prelude::ChannelId,
+    expected: Option<&AgentHerdrStop>,
 ) -> RestartedStop {
     use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
     use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog, bound_source};
@@ -148,9 +153,10 @@ pub(super) async fn stop_restarted(
     else {
         return RestartedStop::Refused;
     };
-    let HostedRecord::Known(record) = found.record else {
+    let HostedRecord::Known(record) = &found.record else {
         return RestartedStop::Refused;
     };
+    let record = record.clone();
     if record.state != HostedState::Bound
         || record.execution_nonce != nonce
         || record.owner.discord_token_hash != shared.token_hash
@@ -161,8 +167,40 @@ pub(super) async fn stop_restarted(
     {
         return RestartedStop::Refused;
     }
+    let Ok(Some(turn_nonce)) = found.turn_nonce(pool).await else {
+        return RestartedStop::Refused;
+    };
+    if let Some(expected) = expected
+        && (expected.execution != record
+            || expected.turn_nonce.as_ref() != Some(&turn_nonce)
+            || !expected.still_assigned(pool).await)
+    {
+        return RestartedStop::Refused;
+    }
     let Some(target) = session_host::herdr_endpoints().target(&record) else {
         return RestartedStop::Refused;
+    };
+    let claim = match control::begin(
+        shared.restart.native_channel_owners.get(),
+        id,
+        ControlTurn::Restarted {
+            execution: &record,
+            turn_nonce: &turn_nonce,
+        },
+        NativeControlKind::Stop,
+        || shared.mailbox_peek(channel),
+    )
+    .await
+    {
+        Ok(Authority::Claimed(claim)) => claim,
+        Ok(Authority::Ordinary) => return RestartedStop::Refused,
+        Ok(Authority::AlreadyRequested | Authority::Settled) => {
+            return RestartedStop::Stop(HerdrStop::AlreadyRequested);
+        }
+        Err(detail) => {
+            tracing::warn!(channel_id = id, %detail, "restarted stop authority held");
+            return RestartedStop::Refused;
+        }
     };
     let provider = provider.clone();
     let sent = super::claude_stop_foreground::spawn_blocking(move || {
@@ -253,23 +291,35 @@ pub(super) async fn stop_restarted(
                 return RestartedStop::Refused;
             }
         }
-        RestartedStop::Observed(matches!(
-            send_escape(
-                &target.pinned_key_host(),
-                HostSessionRef::herdr_pane(target.pane_id())
-            ),
-            Ok(HostMutation::Confirmed)
-        ))
+        let key = send_escape(
+            &target.pinned_key_host(),
+            HostSessionRef::herdr_pane(target.pane_id()),
+        );
+        RestartedStop::Stop(match key {
+            Ok(HostMutation::Confirmed) => HerdrStop::Requested(HerdrDelivery::Sent),
+            Ok(HostMutation::Indeterminate(_)) => {
+                HerdrStop::Requested(HerdrDelivery::Indeterminate)
+            }
+            _ => HerdrStop::Refused(HerdrNotSent::Gate),
+        })
     })
-    .await;
-    sent.unwrap_or(RestartedStop::Refused)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HerdrDelivery {
-    Sent,
-    NotSent(HerdrNotSent),
-    Indeterminate,
+    .await
+    .unwrap_or(RestartedStop::Stop(HerdrStop::Requested(
+        HerdrDelivery::Indeterminate,
+    )));
+    let result = match &sent {
+        RestartedStop::Stop(HerdrStop::Requested(HerdrDelivery::Indeterminate)) => None,
+        RestartedStop::Stop(HerdrStop::Requested(HerdrDelivery::Sent)) => {
+            Some(NativeControlResult::InterruptAccepted)
+        }
+        _ => Some(NativeControlResult::Unconfirmed),
+    };
+    if let Some(result) = result
+        && let Err(detail) = claim.record(result).await
+    {
+        tracing::warn!(channel_id = id, %detail, "restarted stop confirmation held");
+    }
+    sent
 }
 
 fn holder(channel: u64) -> bool {
@@ -335,83 +385,6 @@ pub fn admit_herdr_command(
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HerdrStop {
-    Requested(HerdrDelivery),
-    AlreadyRequested,
-    Refused(HerdrNotSent),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StopObservation {
-    pub intent: &'static str,
-    pub delivery: &'static str,
-    pub reason: Option<&'static str>,
-    pub settlement: Option<&'static str>,
-}
-
-impl HerdrStop {
-    pub fn observation(self) -> StopObservation {
-        let (intent, delivery, reason, settlement) = match self {
-            Self::Requested(HerdrDelivery::Sent) => ("recorded", "sent", None, Some("host_owned")),
-            Self::Requested(HerdrDelivery::Indeterminate) => {
-                ("recorded", "indeterminate", None, Some("host_owned"))
-            }
-            Self::Requested(HerdrDelivery::NotSent(reason)) => (
-                "recorded",
-                "not_sent",
-                Some(reason.reason()),
-                Some("host_owned"),
-            ),
-            Self::AlreadyRequested => ("already_recorded", "not_sent", Some("duplicate"), None),
-            Self::Refused(reason) => ("refused", "not_sent", Some(reason.reason()), None),
-        };
-        StopObservation {
-            intent,
-            delivery,
-            reason,
-            settlement,
-        }
-    }
-
-    pub fn reply(self) -> &'static str {
-        use HerdrNotSent::*;
-        let reason = match self {
-            Self::Requested(HerdrDelivery::Sent) => {
-                return "중지 키를 보냈어요. 작업 종료 기록을 기다려요. 턴은 provider가 유지해요.";
-            }
-            Self::Requested(HerdrDelivery::Indeterminate) => {
-                return "중지 키 전달을 확인하지 못했어요. 재전송하지 않고 종료 기록을 기다려요. 턴은 provider가 유지해요.";
-            }
-            Self::AlreadyRequested => {
-                return "이미 중지 요청을 받았어요. 키를 추가로 보내지 않아요.";
-            }
-            Self::Requested(HerdrDelivery::NotSent(reason)) | Self::Refused(reason) => reason,
-        };
-        match reason {
-            Pending => {
-                if matches!(self, Self::Requested(_)) {
-                    "작업 연결·시작 확인을 기다리는 중이라 아직 중지 키를 보내지 않았어요. 요청은 유지하고 종료 기록을 기다려요."
-                } else {
-                    "작업 연결·시작 확인을 기다리는 중이라 아직 중지 키를 보내지 않았어요."
-                }
-            }
-            Idle => "실행 중임을 확인하지 못해 키를 보내지 않았어요. 종료 여부는 계속 확인해요.",
-            Unobserved => "작업 상태를 읽지 못해 중지 키를 보내지 않았어요.",
-            Generation => "요청한 턴의 세대가 바뀌어 중지 키를 보내지 않았어요.",
-            Identity => "요청한 턴·출력 파일의 식별이 맞지 않아 중지 키를 보내지 않았어요.",
-            Holder => "이 노드가 현재 채널 holder가 아니어서 중지 키를 보내지 않았어요.",
-            Gate => "입력 gate가 요청을 거절해 중지 키를 보내지 않았어요.",
-            SwitchOff => "Herdr 중지 키 설정이 꺼져 있어 키를 보내지 않았어요.",
-            NotAdmitted => "이 종류의 요청으로는 Herdr 중지 키를 보낼 수 없어요.",
-            SettlementUnavailable => {
-                "Herdr 종료 기록 정산이 아직 활성화되지 않아 키를 보내지 않았어요."
-            }
-            Duplicate => "이미 중지 요청을 받았어요. 키를 추가로 보내지 않아요.",
-        }
-    }
-}
-
 pub async fn herdr_command_stop(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
@@ -449,14 +422,10 @@ pub(super) async fn herdr_command_stop_on_row(
         );
         return Some(HerdrStop::Refused(refusal));
     }
-    use crate::services::discord::native_owners::control::{self, Authority};
-    use crate::services::turn_orchestrator::native_settlement::{
-        NativeControlKind, NativeControlResult,
-    };
     let claim = match control::begin(
         shared.restart.native_channel_owners.get(),
         channel.get(),
-        token,
+        ControlTurn::Live(token),
         NativeControlKind::Stop,
         || shared.mailbox_peek(channel),
     )

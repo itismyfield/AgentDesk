@@ -633,25 +633,9 @@ async fn boot_active_channels(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) -> HashSet<ChannelId> {
-    #[cfg(unix)]
     if matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
-        let shared = Arc::clone(shared);
-        return tokio::task::spawn_blocking(move || {
-            shared
-                .restart
-                .native_channel_owners
-                .get()
-                .into_iter()
-                .flat_map(|owners| owners.active_turn_channels())
-                .collect()
-        })
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, "boot catch-up priority scan unavailable");
-            HashSet::new()
-        });
+        return settled_turn_channels(shared).await.channels;
     }
-    let _ = (shared, provider);
     HashSet::new()
 }
 
