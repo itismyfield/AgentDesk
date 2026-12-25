@@ -10,7 +10,7 @@ use super::super::super::SharedData;
 pub(super) async fn clear_session_memory(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
-) {
+) -> Result<(), String> {
     {
         let mut data = shared.core.lock().await;
         if let Some(session) = data.sessions.get_mut(&channel_id) {
@@ -21,18 +21,18 @@ pub(super) async fn clear_session_memory(
             session.cleared = true;
         }
     }
-}
-
-pub(super) async fn clear_process_reset_pending(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) {
     super::super::config::clear_fast_mode_reset_pending_for_channel(shared, channel_id);
     let overrides = &shared.overrides;
     overrides.model_session_reset_pending.remove(&channel_id);
     overrides.session_reset_pending.remove(&channel_id);
     super::clear_all_fast_mode_reset_markers(shared, channel_id).await;
     super::release_relaunch_pending(shared, channel_id).await;
+    #[cfg(unix)]
+    if let Some(pool) = &shared.pg_pool {
+        use crate::services::session_host::terminal_switch::forget_conversation;
+        return forget_conversation(pool, channel_id.get()).await;
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -41,60 +41,28 @@ pub(super) mod settlement;
 #[cfg(unix)]
 pub(crate) fn clear_ports() -> adk_discord::services::discord::shared_state::NativeClearPorts {
     use adk_discord::services::discord::shared_state::NativeClearPorts;
+    use settlement::{commit_verified_clear_host, route_clear};
     NativeClearPorts {
         resume: |shared, channel| {
             Box::pin(async move {
-                let _ = settlement::route_clear(
-                    shared,
-                    &shared.provider,
-                    channel,
-                    true,
-                    None,
-                    CLEAR_ACTIONS,
-                )
-                .await;
+                let _ = route_clear(shared, &shared.provider, channel, true, None, APPLY).await;
             })
         },
         commit_host: |shared, channel, owner, request, result| {
-            Box::pin(settlement::commit_verified_clear_host(
-                shared,
-                channel,
-                owner,
-                request,
-                result,
-                CLEAR_ACTIONS.apply_memory,
+            Box::pin(commit_verified_clear_host(
+                shared, channel, owner, request, result, APPLY,
             ))
         },
     }
 }
 
 #[cfg(unix)]
-pub(super) const CLEAR_ACTIONS: settlement::ClearActions = settlement::ClearActions {
-    apply_memory: |shared, channel, discarded, superseded| {
-        Box::pin(async move {
-            if !superseded {
-                clear_session_memory(shared, channel).await;
-                clear_process_reset_pending(shared, channel).await;
-            }
-            super::discard_native_cleared(shared, channel, discarded);
-        })
-    },
-    session_endpoint: super::native_clear_endpoint,
-    retire: |shared, pool, host| {
-        use adk_discord::services::discord::herdr_terminate::{
-            OperatorTerminate, TerminationResult, terminate_explicit_herdr,
-        };
-        Box::pin(async move {
-            let request = OperatorTerminate {
-                session_key: host.locator,
-                execution_nonce: host.execution.execution_nonce,
-            }
-            .after_retire(|_| async { TerminationResult::Retired })
-            .for_clear();
-            match terminate_explicit_herdr(request, shared.clone(), pool).await {
-                TerminationResult::Retired => Ok(()),
-                result => Err(result.outcome().1),
-            }
-        })
-    },
+pub(super) const APPLY: settlement::ApplyMemory = |shared, channel, discarded, superseded| {
+    Box::pin(async move {
+        if !superseded {
+            clear_session_memory(shared, channel).await?;
+        }
+        super::discard_native_cleared(shared, channel, discarded);
+        Ok(())
+    })
 };

@@ -101,6 +101,136 @@ fn claude_api_quota_surfaces_in_the_failed_footer_not_in_quoted_answers() {
 }
 
 #[test]
+fn short_claude_turns_use_the_answer_model_and_effort_at_close() {
+    use crate::services::claude_tui::hook_bundle::statusline::{record_dir, record_path};
+    use chrono::{Duration, Utc};
+
+    let session = uuid::Uuid::new_v4().to_string();
+    let dir = record_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = record_path(&dir, &session);
+    let mut derive = enabled(ShadowProvider::Claude, inputs(None));
+    let now = chrono::DateTime::from_timestamp(Utc::now().timestamp() - 20, 0).unwrap();
+    let mut turn = |index: i64, model: &str, per_turn: Option<&str>, effort: Option<&str>| {
+        let start = now + Duration::seconds(index);
+        let id = format!("short-{index}");
+        derive.derive(&record(
+            json!({"type":"user","sessionId":session,"timestamp":start,
+            "message":{"content":"request"}}),
+        ));
+        derive.derive(&record(
+            json!({"type":"assistant","sessionId":session,"uuid":id,
+            "timestamp":start + Duration::milliseconds(500),"apiBlockIndex":0,
+            "requestedModel":"requested-only","advisorModel":"advisor-only",
+            "perTurnEffort":per_turn,"effort":effort,
+            "message":{"id":id,"model":model,"content":[{"type":"text","text":"ok"}]}}),
+        ));
+        let work = derive.derive(&record(
+            json!({"type":"system","subtype":"stop_hook_summary",
+            "sessionId":session,"timestamp":start + Duration::milliseconds(758)}),
+        ));
+        let footers = summaries(&work);
+        assert_eq!(footers.len(), 1);
+        assert!(footers[0].payload.starts_with("-# ⏱️ 0초 ("));
+        footers[0]
+            .payload
+            .split_once(") · ")
+            .map(|(_, fields)| fields.to_owned())
+    };
+    assert_eq!(
+        turn(0, "claude-haiku-5-5", None, Some("low")).as_deref(),
+        Some("claude-haiku-5-5 (low)")
+    );
+
+    let sample = |index, model| {
+        let value = json!({"session_id":session,"model":{"id":model,"display_name":"Old display"},
+            "effort":{"level":"max"},"fast_mode":true});
+        std::fs::write(&path, value.to_string()).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new().set_modified((now + Duration::seconds(index)).into()),
+            )
+            .unwrap();
+    };
+    sample(0, "claude-haiku-5-5");
+    assert_eq!(
+        turn(2, "claude-sonnet-5-5", Some("high"), Some("medium")).as_deref(),
+        Some("claude-sonnet-5-5 (high)")
+    );
+    assert_eq!(
+        turn(4, "claude-haiku-5-5", None, None).as_deref(),
+        Some("claude-haiku-5-5")
+    );
+    sample(6, "claude-haiku-5-5");
+    assert_eq!(
+        turn(6, "claude-sonnet-5-5", None, None).as_deref(),
+        Some("claude-sonnet-5-5")
+    );
+    sample(8, "claude-sonnet-5-5");
+    assert_eq!(
+        turn(8, "claude-sonnet-5-5", None, None).as_deref(),
+        Some("claude-sonnet-5-5 (max, fast)")
+    );
+    sample(10, "claude-opus-5-5");
+    assert_eq!(
+        turn(10, "", None, Some("ultracode")).as_deref(),
+        Some("Old display (ultra, fast)")
+    );
+    assert_eq!(turn(12, "", None, None), None);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn claude_footer_ignores_synthetic_sidechain_and_foreign_answer_settings() {
+    let session = uuid::Uuid::new_v4().to_string();
+    let answer = |id: &str| {
+        json!({"type":"assistant","uuid":id,"apiBlockIndex":0,
+        "sessionId":session,"message":{"id":id,"model":"foreign","content":[{"type":"text","text":"ok"}]},
+        "effort":"high"})
+    };
+    for (later_model, expected) in [
+        (Value::Null, "-# ✅ · claude-haiku-5-5 (low)"),
+        (json!("claude-haiku-5-5"), "-# ✅ · claude-haiku-5-5 (low)"),
+        (json!("claude-sonnet-5-5"), "-# ✅ · claude-sonnet-5-5"),
+    ] {
+        let mut derive = enabled(ShadowProvider::Claude, inputs(None));
+        let mut child = answer("first-side");
+        child["sessionId"] = json!("child-session");
+        child["isSidechain"] = json!(true);
+        derive.derive(&record(child));
+        let mut own = answer("own");
+        own["message"]["model"] = json!("claude-haiku-5-5");
+        own["effort"] = json!("low");
+        derive.derive(&record(own));
+        for (id, key, value) in [
+            ("side", "isSidechain", json!(true)),
+            ("meta", "isMeta", json!(true)),
+            ("foreign", "sessionId", json!("foreign-session")),
+            ("failed", "isApiErrorMessage", json!(true)),
+            ("failed-code", "error", json!("rate_limit")),
+        ] {
+            let mut row = answer(id);
+            row[key] = value;
+            derive.derive(&record(row));
+        }
+        let mut chrome = answer("chrome");
+        chrome["message"]["model"] = json!("<synthetic>");
+        derive.derive(&record(chrome));
+        let mut sparse = answer("sparse");
+        sparse["message"]["model"] = later_model;
+        sparse["effort"] = Value::Null;
+        derive.derive(&record(sparse));
+        let work = derive.derive(&record(
+            json!({"type":"system","subtype":"stop_hook_summary","sessionId":session}),
+        ));
+        assert_eq!(summaries(&work)[0].payload, expected);
+    }
+}
+
+#[test]
 fn codex_footer_uses_matching_rollout_settings_and_kst_end_date() {
     let mut derive = enabled(ShadowProvider::Codex, inputs(None));
     derive.derive(&record(json!({"type":"turn_context","payload":{
