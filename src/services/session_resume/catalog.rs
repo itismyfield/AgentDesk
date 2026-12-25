@@ -7,7 +7,7 @@ mod preview;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use preview::{PreviewDelay, delay_previews_for_tests};
-use preview::{codex_preview, preview};
+use preview::{codex_preview, preview, short_title};
 
 use super::PreviousSessionCandidate;
 use crate::services::claude_tui::transcript_tail::{
@@ -160,7 +160,7 @@ pub struct ResumeChoice {
 }
 
 pub async fn provider_choices(
-    kind: crate::services::agent_protocol::RuntimeHandoffKind,
+    provider: crate::services::provider::ProviderKind,
     channel: u64,
     cwd: String,
     current: Option<String>,
@@ -169,11 +169,11 @@ pub async fn provider_choices(
     deadline: Instant,
 ) -> Vec<ResumeChoice> {
     use crate::services::{
-        agent_protocol::RuntimeHandoffKind,
         codex_tui::{rollout_index::cached_indexed_rollouts, rollout_tail::default_codex_home},
+        provider::ProviderKind,
     };
-    match kind {
-        RuntimeHandoffKind::ClaudeTui => {
+    match provider {
+        ProviderKind::Claude => {
             let home = claude_home();
             let others = transcript_homes();
             tokio::task::spawn_blocking(move || {
@@ -197,7 +197,7 @@ pub async fn provider_choices(
                 )
             })
         }
-        RuntimeHandoffKind::CodexTui => tokio::task::spawn_blocking(move || {
+        ProviderKind::Codex => tokio::task::spawn_blocking(move || {
             let homes = crate::services::discord::org_schema::launch_homes(
                 crate::services::provider::ProviderKind::Codex,
                 Some(channel),
@@ -250,10 +250,51 @@ pub async fn provider_choices(
             }
             result
         }),
-        _ => return Vec::new(),
+        ProviderKind::Antigravity => tokio::task::spawn_blocking(move || {
+            agy_choices(&cwd, current.as_deref(), &live, &partial, deadline)
+        }),
+        ProviderKind::Unsupported(_) => return Vec::new(),
     }
     .await
     .unwrap_or_default()
+}
+
+fn agy_choices(
+    cwd: &str,
+    current: Option<&str>,
+    live: &HashSet<String>,
+    partial: &str,
+    deadline: Instant,
+) -> Vec<ResumeChoice> {
+    use crate::services::agy_acp::session_files::{conversations, transcript_path};
+    let Some(profile) = crate::services::session_selector_validity::agy_profile() else {
+        return Vec::new();
+    };
+    let found = conversations(&profile).unwrap_or_else(|error| {
+        tracing::warn!(%error, "agy conversation list is unreadable");
+        Vec::new()
+    });
+    let (now, partial) = (SystemTime::now(), partial.to_lowercase());
+    let mut items: Vec<_> = before_deadline(found.into_iter(), Some(deadline))
+        .filter(|item| Some(item.id.as_str()) != current && !live.contains(&item.id))
+        .filter(|item| same_dir(Path::new(&item.cwd), Path::new(cwd)))
+        .filter_map(|item| {
+            let path = transcript_path(&profile, &item.id)?;
+            let Ok(Some((_, modified, false))) = transcript_evidence::inspect(&path, now) else {
+                return None;
+            };
+            let label = choice_label(short_title(&item.title), &item.id, modified, &item.cwd);
+            (label.to_lowercase().contains(&partial) || item.id.contains(&partial)).then_some((
+                modified,
+                ResumeChoice {
+                    label,
+                    session_id: item.id,
+                },
+            ))
+        })
+        .collect();
+    items.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    items.into_iter().map(|(_, choice)| choice).collect()
 }
 
 fn choice_label(title: String, session_id: &str, modified: SystemTime, cwd: &str) -> String {
