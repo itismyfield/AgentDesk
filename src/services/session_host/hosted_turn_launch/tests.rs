@@ -1116,6 +1116,7 @@ async fn a_claude_model_changed_on_a_resting_session_applies_to_the_next_turn_of
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn core_claude_compact_holds_followup_and_setting_retirement_until_its_output() {
     use crate::services::claude_tui::input::compact::Outcome;
+    use crate::services::tui_turn_state::idle_compaction_tests::manual_compaction;
     let mut channel = 7_583_500;
     for (parent, kind) in [None, Some(7_583_499)]
         .into_iter()
@@ -1132,15 +1133,7 @@ async fn core_claude_compact_holds_followup_and_setting_retirement_until_its_out
             let before = rig.record();
             let logical = rig.owner.logical_key.clone();
             let host = super::super::hosted_run::of(&before).unwrap();
-            let command = source.clone();
-            rig.core(kind).world().on_input = Some(Box::new(move |_| {
-                append(
-                    &command,
-                    &[
-                        json!({"type":"user", "message":{"content":"<command-name>/compact</command-name><command-message>compact</command-message>"}}),
-                    ],
-                );
-            }));
+            rig.swallows();
             assert_eq!(
                 block_in_place(|| host.compact(true, &logical, &|| true)),
                 Outcome::Sent
@@ -1161,12 +1154,7 @@ async fn core_claude_compact_holds_followup_and_setting_retirement_until_its_out
                 [(true, 2)],
                 "{kind:?} {change}"
             );
-            append(
-                &source,
-                &[
-                    json!({"type":"user", "message":{"content":"<local-command-stdout>Compacted</local-command-stdout>"}}),
-                ],
-            );
+            append(&source, &manual_compaction());
             assert_eq!(rig.turn(), Ok(()), "{kind:?} {change}");
             assert_eq!(rig.conversation(), native);
             let expected = if change == "text" {
