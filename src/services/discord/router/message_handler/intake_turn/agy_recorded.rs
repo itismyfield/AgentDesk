@@ -623,6 +623,7 @@ fn delivery_result(completed: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::discord::router::offer_seat;
     use crate::services::tui_o::writer::agy_delivery::custody_open;
     use std::sync::atomic::Ordering;
 
@@ -964,12 +965,12 @@ mod tests {
         let seat = active(channel).expect("the recovery timeout must not release an active prompt");
         let key = unfinished(root, channel).unwrap()[0].lease.key;
         assert_eq!(
-            seat.offer(
+            offer_seat(
+                shared,
+                &seat,
                 shared.pg_pool.as_ref().unwrap(),
-                &shared.token_hash,
                 key.id.get(),
                 "original".into(),
-                |action| shared.restart.input_grants.unless_stopped(action).is_some(),
             )
             .await,
             crate::services::agy_acp::recorded_steering::SteeringOffer::Joined
@@ -3645,14 +3646,7 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(
-                seat.offer(
-                    pool,
-                    &shared.token_hash,
-                    joined.get(),
-                    "joined input".into(),
-                    |action| shared.restart.input_grants.unless_stopped(action).is_some(),
-                )
-                .await,
+                offer_seat(shared, &seat, pool, joined.get(), "joined input".into()).await,
                 SteeringOffer::Joined
             );
             shared
