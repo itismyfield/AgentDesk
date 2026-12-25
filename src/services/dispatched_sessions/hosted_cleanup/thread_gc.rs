@@ -82,15 +82,11 @@ where
             deleted.push(key.to_owned());
         }
         if let Some((pinned, thread)) = pinned {
-            if retained
-                && !child_retirement_is_current_pg(pool, &thread, &row, true)
-                    .await
-                    .unwrap_or(false)
-            {
-                continue;
-            }
-            retire_child_store(pool, children, &thread, pinned, &row, retained).await;
+            retire_child_store(pool, children, &thread, pinned, retained.then_some(&row)).await;
         }
+    }
+    for (thread, pinned) in children.pin_unused() {
+        retire_child_store(pool, children, &thread.to_string(), pinned, None).await;
     }
     deleted
 }
@@ -100,11 +96,14 @@ async fn retire_child_store<C: ChildStore>(
     children: &C,
     thread: &str,
     pinned: C::Pinned,
-    row: &CleanupRow,
-    retained: bool,
+    retained: Option<&CleanupRow>,
 ) {
+    let current = || child_retirement_is_current_pg(pool, thread, retained);
+    if !current().await.unwrap_or(false) {
+        return;
+    }
     let successor = Box::pin(async {
-        child_retirement_is_current_pg(pool, thread, row, retained)
+        current()
             .await
             .map(|current| !current)
             .map_err(|error| format!("successor read failed: {error}"))
