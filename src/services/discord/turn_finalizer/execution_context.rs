@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use crate::domain::human_input::native_source::Episode;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::provider::ProviderKind;
 
@@ -103,34 +105,43 @@ impl ExecutionContext {
             .target()
             .execution()
             .ok_or("native execution missing")?;
-        let mut turn = Self::new(
-            provider.clone(),
-            claim.channel(),
-            0,
-            episode.user_message_id,
-            String::new(),
-        );
-        turn.born_generation = episode.generation;
-        turn.turn_nonce = Some(episode.turn_nonce.clone());
-        let Some(stored) = episode.extra.get("execution") else {
-            if claim.outcome().disposition != Disposition::Cancelled {
-                return Err("missing native context".into());
-            }
+        if !episode.extra.contains_key("execution")
+            && claim.outcome().disposition == Disposition::Cancelled
+        {
+            let mut turn = Self::named(provider, claim.channel(), episode);
             turn.started_at = claim.capture().confirmed_at.to_rfc3339();
             return Ok(turn);
-        };
-        turn.request_owner_user_id = field(&stored, "request_owner_user_id")?;
-        turn.user_text = field(&stored, "user_text")?;
-        turn.session_key = field(&stored, "session_key")?;
-        turn.channel_name = field(&stored, "channel_name")?;
-        turn.logical_channel_id = field(&stored, "logical_channel_id")?;
-        turn.thread_id = field(&stored, "thread_id")?;
-        turn.thread_title = field(&stored, "thread_title")?;
-        turn.worktree_path = field(&stored, "worktree_path")?;
-        turn.followup_reply_context = field(&stored, "followup_reply_context")?;
-        turn.started_at = field(&stored, "started_at")?;
-        turn.input_origin_ids = field(&stored, "input_origin_ids")?;
-        turn.tmux_session_name = field(&stored, "tmux_session_name")?;
+        }
+        Self::of_episode(provider, claim.channel(), episode)
+    }
+
+    fn named(provider: &ProviderKind, channel: u64, episode: &Episode) -> Self {
+        let message = episode.user_message_id;
+        let mut turn = Self::new(provider.clone(), channel, 0, message, String::new());
+        turn.born_generation = episode.generation;
+        turn.turn_nonce = Some(episode.turn_nonce.clone());
+        turn
+    }
+
+    pub(super) fn of_episode(
+        provider: &ProviderKind,
+        channel: u64,
+        episode: &Episode,
+    ) -> Result<Self, String> {
+        let mut turn = Self::named(provider, channel, episode);
+        let stored = &(episode.extra.get("execution")).ok_or("missing native context")?;
+        turn.request_owner_user_id = field(stored, "request_owner_user_id")?;
+        turn.user_text = field(stored, "user_text")?;
+        turn.session_key = field(stored, "session_key")?;
+        turn.channel_name = field(stored, "channel_name")?;
+        turn.logical_channel_id = field(stored, "logical_channel_id")?;
+        turn.thread_id = field(stored, "thread_id")?;
+        turn.thread_title = field(stored, "thread_title")?;
+        turn.worktree_path = field(stored, "worktree_path")?;
+        turn.followup_reply_context = field(stored, "followup_reply_context")?;
+        turn.started_at = field(stored, "started_at")?;
+        turn.input_origin_ids = field(stored, "input_origin_ids")?;
+        turn.tmux_session_name = field(stored, "tmux_session_name")?;
         Ok(turn)
     }
 }
