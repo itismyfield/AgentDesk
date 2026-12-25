@@ -125,17 +125,9 @@ impl Engine {
         let told = work::feedback(&open.case, run).len();
         let late = running && told > evidence["told"].as_u64().unwrap_or_default() as usize;
         let due = run.check_after.is_none_or(|at| at <= open.case.now);
-        if !late && !due {
-            return Ok(());
-        }
-        let terminal = self.terminal_outcome(run, by).await?;
-        if terminal.as_deref() == Some(turns::TerminalOutcome::Cancelled.as_str()) {
-            let why = "턴이 취소되었습니다.";
-            return end(&self.pool, config, run, Outcome::Stopped, why).await;
-        }
         let (say, asked) = if late {
             ("늦게 도착한 이유가 더 있습니다. 함께 고치세요.", false)
-        } else if terminal.is_none() {
+        } else if !due || !self.over(run, by).await? {
             return Ok(());
         } else if run.check_after.is_some() {
             (
@@ -161,26 +153,25 @@ impl Engine {
         .await
     }
 
-    async fn terminal_outcome(&self, run: &Run, by: &Candidate) -> Result<Option<String>> {
+    async fn over(&self, run: &Run, by: &Candidate) -> Result<bool> {
         let agent = by.agent.as_deref().unwrap_or_default();
         let threads: Vec<_> = thread_of(run).iter().map(u64::to_string).collect();
-        let receipt = turns::find_origin_receipt(&self.pool, &origin(run), agent, &threads).await?;
-        let Some(receipt) = receipt else {
-            return Ok(None);
-        };
+        let receipt = turns::find_origin_receipt(&self.pool, &origin(run), agent, &threads).await;
+        let over = receipt?.is_some();
         let now = runs::get(&self.pool, run.id).await?;
-        let current = now.check_after == run.check_after && now.verdict == run.verdict;
-        Ok(current.then_some(receipt.terminal_outcome))
+        Ok(over && now.check_after == run.check_after && now.verdict == run.verdict)
     }
 
     async fn hush(&self, config: &Config, run: &Run, by: &Candidate) -> Result<()> {
-        if let Some(thread) = thread_of(run)
-            && self.terminal_outcome(run, by).await?.is_none()
-            && internal_api::end_channel_turn(thread).await != Ok(false)
-        {
-            return Ok(());
+        let over = match thread_of(run) {
+            None => true,
+            Some(_) if self.over(run, by).await? => true,
+            Some(thread) => internal_api::end_channel_turn(thread).await == Ok(false),
+        };
+        match over {
+            true => end(&self.pool, config, run, Outcome::Cancelled, "중단했습니다.").await,
+            false => Ok(()),
         }
-        end(&self.pool, config, run, Outcome::Cancelled, "중단했습니다.").await
     }
 
     async fn speak(&self, config: &Config, open: &Open, run: &Run, by: &Candidate) -> Result<()> {

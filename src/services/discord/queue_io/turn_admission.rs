@@ -71,9 +71,6 @@ async fn mailbox_try_start_turn_ordered(
     user_message_id: MessageId,
     claim: AdmissionClaim,
 ) -> TryStartTurnResult {
-    if matches!(claim, AdmissionClaim::Kinded(..)) && shared.restart.input_grants.stopped() {
-        return TryStartTurnResult::default();
-    }
     let persistence = queue_persistence_context(shared, &shared.provider, channel_id);
     let turn_nonce = cancel_token.turn_nonce().map(str::to_owned);
     let logged = match &claim {
@@ -91,8 +88,8 @@ async fn mailbox_try_start_turn_ordered(
                         .await
                 }
                 AdmissionClaim::Kinded(turn_kind, admission_order) => {
-                    mailbox
-                        .try_start_turn_kinded_with_persistence(
+                    let sent = shared.restart.input_grants.unless_stopped(|| {
+                        mailbox.try_start_turn_kinded_with_persistence(
                             cancel_token,
                             request_owner,
                             user_message_id,
@@ -100,7 +97,11 @@ async fn mailbox_try_start_turn_ordered(
                             admission_order,
                             persistence,
                         )
-                        .await
+                    });
+                    match sent {
+                        Some(started) => started.await,
+                        None => TryStartTurnResult::default(),
+                    }
                 }
             }
         })

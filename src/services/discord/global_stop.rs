@@ -65,9 +65,6 @@ async fn apply(
         return Ok(false);
     }
     let running = mailbox_probe::settled_turn_channels(shared).await;
-    if !running.complete() {
-        return Ok(false);
-    }
     let hosted = sqlx::query_scalar::<_, String>(
         "SELECT COALESCE(thread_channel_id, channel_id) FROM sessions
           WHERE provider = $1 AND identity_kind = 'discord_channel'

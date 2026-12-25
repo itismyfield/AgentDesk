@@ -39,6 +39,11 @@ impl GrantGate {
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
     }
+
+    pub fn unless_stopped<T>(&self, f: impl FnOnce() -> T) -> Option<T> {
+        let _publishing = self.terminal.lock().unwrap_or_else(|e| e.into_inner());
+        (!self.stopped()).then(f)
+    }
 }
 
 #[derive(Clone)]
