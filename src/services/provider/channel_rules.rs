@@ -1,5 +1,3 @@
-//! Diagnostics for operator-defined channel routing rules.
-
 use super::ProviderKind;
 use crate::config::OnboardingConfig;
 
@@ -75,7 +73,6 @@ mod tests {
         }
     }
 
-    // Keep nested libtest summaries out of the parent lane's selection accounting.
     fn run_child(name: &str, marker: &str) {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", name, "--nocapture"])
@@ -232,8 +229,6 @@ mod tests {
             );
             return;
         }
-        // Load the same validated YAML used at boot; isolate the process-global
-        // snapshot so this regression cannot contaminate parallel unit tests.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agentdesk.yaml");
         std::fs::write(&path, "server: {}\nonboarding:\n  provider_suffix_map: {'-gem': antigravity, '-cc': codex, '-old-cc': qwen, '-qw': null}\n  default_provider: codex\n").unwrap();

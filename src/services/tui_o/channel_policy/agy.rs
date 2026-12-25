@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use poise::serenity_prelude::{GuildChannel, Timestamp};
+use poise::serenity_prelude::{ChannelId, GuildChannel, Timestamp};
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::session_host::surface_policy::VerifiedSurface;
+use crate::services::session_host::surface_policy::{VerifiedSurface, remember_thread_parent};
 use crate::services::tui_o::alarm::AlarmRouter;
 use crate::services::tui_o::store::agy_spool::AgyTarget;
 
@@ -124,6 +124,9 @@ impl BootChannels {
         }
         let parent =
             VerifiedSurface::checked_parent(channel).filter(|parent| self.agy_selected(*parent));
+        if let Some(parent) = parent {
+            remember_thread_parent(channel.id, ChannelId::new(parent));
+        }
         let created = channel
             .thread_metadata
             .as_ref()

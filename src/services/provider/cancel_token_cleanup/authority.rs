@@ -1,5 +1,3 @@
-//! Per-session generation slots for cancellation cleanup authority.
-
 use super::super::{ProviderKind, parse_provider_and_channel_from_tmux_name};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -46,7 +44,6 @@ struct SessionSlot {
 static SESSION_SLOTS: LazyLock<Mutex<HashMap<SessionKey, Arc<Mutex<SessionSlot>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// A current-generation lease. Destructive callers must retain it through I/O.
 pub(crate) struct SessionKillGuard {
     guard: MutexGuard<'static, SessionSlot>,
     _slot: Arc<Mutex<SessionSlot>>,
@@ -93,11 +90,6 @@ pub(crate) fn publish(provider: ProviderKind, name: &str, generation: u64) -> Op
         return None;
     }
 
-    // #4593 S1: a name/provider mismatch is tolerated in production (warn + proceed
-    // below), so a debug_assert here would diverge debug/test behavior from the
-    // production contract and panic legitimate callers (e.g. wrapper-interrupt fencing
-    // tests whose session name does not parse to the published provider).
-    // Only a legacy name records a provider to compare; the published one is the authority.
     let parsed_provider = parse_provider_and_channel_from_tmux_name(name).map(|(kind, _)| kind);
     if parsed_provider.is_some_and(|parsed| parsed != provider) {
         tracing::warn!(

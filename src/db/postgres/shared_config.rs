@@ -1,5 +1,3 @@
-//! Shared-configuration persistence primitives; startup policy belongs to settings.
-
 use sqlx::PgPool;
 
 pub(crate) async fn shared_config_initialized(pool: &PgPool) -> Result<bool, String> {
