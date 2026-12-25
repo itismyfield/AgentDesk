@@ -132,7 +132,7 @@ R1–R6 제거 뒤 home 권위를 직접 소비하는 production 파일은 없�
 
 | 항목 | 코드 조건 | 이 계약의 처리 |
 |---|---|---|
-| delegation switch | `src/config/runtime_settings.rs:135–140`, `src/services/discord/runtime_bootstrap.rs:580–590` — `Some(true)`일 때만 boot | 새 ingress 플래그로 재사용하지 않는다 |
+| delegation switch | `src/config/runtime_settings.rs`, `src/services/discord/runtime_bootstrap.rs:580–590` — `Some(true)`일 때만 boot | 새 ingress 플래그로 재사용하지 않는다 |
 | 노드 역할별 복구 표본 | `src/services/discord/runtime_bootstrap.rs:503–522` — Gateway는 utility 여부(`agent.is_none()`)에 따라 `reconcile_done` 또는 미복구, RestWorker는 `reconcile_done`, Standby는 항상 미복구 | 판정 입력이 아니다. 활성화 조각이 역할별로 표본 공급을 검증한다 |
 | boot 공급 | `src/services/discord/runtime_bootstrap.rs:526–624` — `HomeSettings`(switch·trim한 instance_id), availability 등록, 후보 채널(이 노드에서 Herdr 실행), `BootPort` | 판정은 이 공급을 대신하지 않는다 |
 | 로컬 identity | `cluster.instance_id` 필수, hostname 보충 없음 | 빈 ID는 `NoLocalIdentity` |
