@@ -604,11 +604,16 @@ impl<'a> LiveReplay<'a> {
             posted = 0;
         }
         let cancelled = *stop == StopReason::Cancelled;
+        let completed = failure.is_none()
+            && matches!(
+                stop,
+                StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
+            );
         if body.trim().is_empty()
             && (dialect.streams()
                 || cancelled
                 || !prompt.followup
-                    && failure.is_none()
+                    && completed
                     && (stripped
                         || *stop == StopReason::EndTurn
                             && prompt
@@ -628,11 +633,7 @@ impl<'a> LiveReplay<'a> {
         let answered = !body.trim().is_empty();
         let outcome = match stop {
             _ if silent => Outcome::Completed,
-            StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
-                if answered && failure.is_none() =>
-            {
-                Outcome::Completed
-            }
+            _ if completed && answered => Outcome::Completed,
             StopReason::Other(_) => {
                 return Err(Error::Unconfirmed("agy stop reason not recognized".into()));
             }
