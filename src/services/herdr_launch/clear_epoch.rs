@@ -58,7 +58,6 @@ impl Epoch {
     }
 }
 
-#[cfg(unix)]
 pub(crate) fn admit_recorded<T>(channel: u64, action: impl FnOnce() -> T) -> std::io::Result<T> {
     let cells = CELLS.lock().unwrap_or_else(|e| e.into_inner());
     let related: Vec<_> = cells
