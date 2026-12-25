@@ -16,7 +16,7 @@ What replaced the old relay:
 | State | Owner today | Rules |
 |---|---|---|
 | Which turn holds a channel | the channel mailbox actor (`turn_orchestrator`) | I8, I20, I21 |
-| The end of a turn | the turn finalizer actor, or the native settlement for a turn the native input owner holds | I22, I26 |
+| The end of a turn | the exact captured mailbox release, or the native settlement for a turn the native input owner holds | I22, I26 |
 | The next request to Discord for a channel | the channel's delivery lease | I23 |
 | What was posted for a piece of an answer | the writer's ledger under `o_store` | I24 |
 | Who may post a channel's answers | the output cutover | I25 |
@@ -313,30 +313,33 @@ state.
 
 ## I22. A turn is settled once, and settling admits the queue once
 
-- Definition: `sym:turn_finalizer::TurnFinalizer::submit_host_terminated` hands
-  the end of a turn to one actor per channel, which runs
-  `sym:turn_finalizer::finalize::settle`. The key is
-  `(channel, message, generation, nonce digest)`. A channel whose settlement
-  waits holds no other channel.
-- Producers: retiring a Herdr session submits the turn it captured. agy's
-  recorded relay releases its own slot and does not report to this actor.
+- Definition: `sym:herdr_terminate::settle_captured` releases the captured
+  mailbox episode through `turn_finalizer::settle_rowless`, a direct release
+  and bookkeeping call, not an additional actor or queue. The mailbox checks
+  message, nonce, start bound and token identity together (I8). The direct
+  claim also requires a nonzero message, the current generation and a nonempty
+  nonce matching the captured episode digest. A channel whose settlement waits
+  holds no other channel's settlement lane.
+- Producers: retiring a hosted session settles the captured turn. An agy
+  recorded relay normally releases its own slot; a captured agy turn at hosted
+  termination obeys the same exact-token release contract.
 - Invariant:
-  - a turn that a native input owner holds is answered `Deferred` and left to the
-    native settlement (I26);
-  - the first submission of a key claims the mailbox through
-    `sym:turn_finalizer::episode::claim`, which names the exact episode (I8);
-  - every later submission of that key is answered `AlreadyFinalized` for ten
-    minutes and changes nothing;
-  - only a successful claim lowers `global_active`, by exactly one, after
-    `sym:turn_finalizer::episode::publish_released` and before the single
-    `sym:turn_finalizer::episode::publish_queue_eligible`;
-  - a panic inside the settlement is contained: the turn keeps its slot and the
-    next turn still settles.
+  - a turn that a native input owner holds stays with native settlement (I26),
+    including ownership acquired between capture and release;
+  - only the invocation that removes the captured token clears reactions,
+    lowers `global_active` by exactly one and publishes queue admission once;
+  - a duplicate or a different active token is not released. The caller checks
+    `sym:herdr_terminate::confirm_captured_released` against the captured mailbox
+    before reporting retirement without winning a release;
+  - an unreadable or replaced mailbox cannot prove retirement, and cancellation
+    of the waiting HTTP caller does not cancel release bookkeeping already in
+    the spawned settlement task.
 - Violation surface: two "queue eligible" events start two turns at once, or
   `global_active` drifts and the restart drain waits for a turn that is gone.
-- Enforcement: the tests in `turn_finalizer` and `turn_finalizer::episode`; the
-  relay-authority mutation gate removes the nonce comparison and must see
-  `episode_claim_types_and_logs_identity_mismatch` fail.
+- Enforcement: the tests in `herdr_terminate::tests` and the mailbox identity
+  contract. The relay-authority mutation gate removes the exact token argument
+  in `turn_finalizer::episode::claim` and must see
+  `idle_cleanup_requires_the_same_expired_rowless_turn` fail.
 
 ## I23. One delivery lease per channel, and a late release keeps the successor
 

@@ -99,6 +99,7 @@ pub fn subscribe_turn_completion_events(
     shared.turn_completion_events.subscribe()
 }
 
+#[cfg(unix)]
 pub(in crate::services::discord) fn publish_queue_eligible_completion_event(
     shared: &SharedData,
     channel_id: ChannelId,

@@ -50,9 +50,13 @@ fn slash_registration_help_and_risk_table_name_the_same_commands() {
                 .flat_map(|message| message.lines())
                 .any(|line| line.starts_with("`/fast`") && line.contains("Claude·Codex만"))
         );
+        let mut expected = registered_set.clone();
+        if provider == ProviderKind::Antigravity {
+            expected.remove("/terminal");
+        }
         assert_eq!(
             help_command_names(&messages),
-            registered_set,
+            expected,
             "/help vs registration ({provider:?})"
         );
         assert!(
@@ -64,6 +68,8 @@ fn slash_registration_help_and_risk_table_name_the_same_commands() {
             let body = messages.join("\n");
             assert!(body.contains("`/cancel-queued [message_id]`"));
             assert!(body.contains("omit the ID"));
+            assert!(body.contains("`/effort` — "));
+            assert!(body.contains("`/terminal` — "));
             assert!(!body.contains("reaction remove"));
             let listed: BTreeSet<&str> = body
                 .lines()

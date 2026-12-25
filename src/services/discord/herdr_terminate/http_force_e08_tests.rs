@@ -283,8 +283,7 @@ fn e08_force_kill_failure_matrix_pg() {
 
         // The retire landed but the turn's settlement failed: past the retire, still no effect.
         let node = Node::again_e08(node, &rig).await;
-        node.start(51, "turn-a").await;
-        test_turn::arm_settlement_panic();
+        node.close_mailbox_during_settlement(false).await;
         let (status, reply) = node.kill().await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{reply}");
         let detail = reply["termination"]["detail"].as_str().unwrap();
@@ -292,6 +291,7 @@ fn e08_force_kill_failure_matrix_pg() {
         let after = node.killed(&rig).await;
         assert_eq!((after.row.clone(), after.session.clone()), (retired(), kept("turn_active", None)));
         assert_eq!(node.force_kill_audits().await, 1, "a retired run is audited even when settlement fails");
+        assert!(!test_turn::answers(&node.shared, channel()).await);
 
         // The switch turned off between the pick and the adapter: Disabled, nothing run or wired back.
         let node = Node::again_e08(node, &rig).await;

@@ -20,7 +20,7 @@ use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::herdr_terminate::http_force::terminate_for_http;
 use crate::services::discord::herdr_terminate::{
     OperatorTerminate, TerminationResult, probe_after_capture, probe_after_close,
-    probe_before_postlude, test_queue, test_turn,
+    probe_before_postlude, probe_settlement_window, test_queue, test_turn,
 };
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
 use crate::services::discord::{ChannelId, SharedData, runtime_store};
@@ -282,6 +282,49 @@ impl Node {
     async fn start_with_waiting_input(&self) {
         self.start(51, "turn-a").await;
         test_queue::queue_original(&self.shared, channel()).await;
+    }
+
+    async fn close_mailbox_during_settlement(&self, waiting: bool) {
+        let shared = self.shared.clone();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (stop, stopping) = tokio::sync::oneshot::channel::<()>();
+        let actor = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    use crate::services::provider::CancelToken;
+                    use serenity::model::id::{MessageId, UserId};
+                    assert!(
+                        crate::services::discord::mailbox_try_start_turn(
+                            &shared,
+                            channel(),
+                            Arc::new(CancelToken::new()),
+                            UserId::new(7),
+                            MessageId::new(51),
+                        )
+                        .await
+                    );
+                    crate::services::discord::increment_global_active(
+                        &shared,
+                        "force settlement regression",
+                    );
+                    if waiting {
+                        test_queue::queue_original(&shared, channel()).await;
+                    }
+                    started.send(()).unwrap();
+                    let _ = stopping.await;
+                });
+        });
+        use adk_test_support::test_support::wait::{WAIT_CAP, await_within, join_within};
+        await_within(ready, WAIT_CAP).await.unwrap();
+        probe_settlement_window(Box::new(move || {
+            Box::pin(async move {
+                stop.send(()).unwrap();
+                join_within(actor, WAIT_CAP);
+            })
+        }));
     }
 
     /// Queues user message `id` behind whatever the channel holds.
@@ -579,8 +622,7 @@ fn force_terminal_failure_matrix_pg() {
 
         // The retire landed but the turn's settlement failed: past the retire, still no postlude.
         let node = Node::bind_again(node, &rig).await;
-        node.start_with_waiting_input().await;
-        test_turn::arm_settlement_panic();
+        node.close_mailbox_during_settlement(true).await;
         let (status, reply) = node.cancel().await;
         let (status, termination) = termination(status, &reply);
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{reply}");
@@ -591,7 +633,11 @@ fn force_terminal_failure_matrix_pg() {
         assert_eq!((after.row.clone(), after.held), (retired(), false));
         assert_eq!(after.session, active(None));
         assert_eq!(after.dispatches, dispatches("dispatched", "dispatched"));
-        assert_eq!(after.queued, [test_queue::ORIGINAL]);
+        assert!(!test_turn::answers(&node.shared, channel()).await);
+        let (queued, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
+            &ProviderKind::Claude, &node.shared.token_hash, channel(),
+        );
+        assert_eq!(queued.iter().map(|item| item.text.as_str()).collect::<Vec<_>>(), [test_queue::ORIGINAL]);
         assert!(after.dead_lettered.is_empty());
 
         // An idle execution with one queued input: its actor's queue is purged and recorded.

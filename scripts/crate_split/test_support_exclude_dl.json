@@ -17,7 +17,6 @@
   {"file": "src/services/discord/session_idle_cleanup.rs", "item": "mod recap_cleanup_tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/discord/session_locator.rs", "item": "mod tests", "reason": "test_module", "cfg": ["all(test, unix)"]},
   {"file": "src/services/discord/task_notification_delivery/mod.rs", "item": "mod inline_contract_tests", "reason": "test_module", "cfg": ["test"]},
-  {"file": "src/services/discord/turn_finalizer.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/discord/turn_presence/activity.rs", "item": "mod tests", "reason": "test_module", "cfg": ["all(test, unix)"]},
   {"file": "src/services/discord/turn_presence/supervisor.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]}
  ]

@@ -2033,16 +2033,14 @@ async fn complete_independent_cancel(
     .await;
     let (key, token) = b2b_active(&f, shared).await;
     let mailbox = shared.mailbox(key.channel_id);
-    let ordinary = shared
-        .turn_finalizer
-        .submit_host_terminated(
-            key,
-            ProviderKind::Claude,
-            Arc::downgrade(&token),
-            shared.clone(),
-        )
-        .await;
-    assert!(matches!(ordinary, FinalizeOutcome::Deferred));
+    use crate::services::discord::herdr_terminate::{
+        TerminationResult, capture_turn, settle_captured,
+    };
+    let captured = capture_turn(shared, &ProviderKind::Claude, key.channel_id)
+        .await
+        .unwrap();
+    let ordinary = settle_captured(shared, &ProviderKind::Claude, captured).await;
+    assert!(matches!(ordinary, TerminationResult::Indeterminate(_)));
     let snapshot = mailbox.snapshot().await;
     assert!(Arc::ptr_eq(snapshot.cancel_token.as_ref().unwrap(), &token));
     let mut state = owner.lock().await;

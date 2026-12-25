@@ -15,7 +15,7 @@ use adk_runtime::services::session_host::operation_policy::terminate_enabled;
 pub use never_started::{NeverStartedTerminate, terminate_never_started};
 
 use super::shared_state::health_ports::ChannelRuntimeLookup;
-use super::turn_finalizer::{FinalizeOutcome, TurnKey};
+use super::turn_finalizer::{TurnKey, settle_rowless};
 use super::{ChannelId, SharedData};
 use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation,
@@ -470,33 +470,39 @@ pub async fn settle_captured(
             "retired native turn still owes owner settlement".into(),
         );
     }
-    let outcome = shared
-        .turn_finalizer
-        .submit_host_terminated(
-            key,
-            provider.clone(),
-            Arc::downgrade(&token),
-            shared.clone(),
-        )
-        .await;
-    let confirmed = match outcome {
-        FinalizeOutcome::Finalized { removed_token } if Arc::ptr_eq(&removed_token, &token) => {
-            Ok(())
-        }
-        FinalizeOutcome::AlreadyFinalized => {
-            confirm_captured_released(shared, key.channel_id, &mailbox, &token).await
-        }
-        _ => Err("captured turn settlement unconfirmed"),
-    };
-    match confirmed {
+    let outcome = tokio::spawn({
+        let shared = shared.clone();
+        let provider = provider.clone();
+        let token = token.clone();
+        async move { settle_rowless(&shared, &provider, key, token).await }
+    })
+    .await;
+    if outcome.is_err() {
+        tracing::error!(
+            channel_id = key.channel_id.get(),
+            user_msg_id = key.user_msg_id,
+            "captured turn settlement task did not complete"
+        );
+    }
+    if outcome.as_ref().is_ok_and(|(removed, _)| {
+        removed
+            .as_ref()
+            .is_some_and(|removed| Arc::ptr_eq(removed, &token))
+    }) {
+        return TerminationResult::Retired;
+    }
+    match confirm_captured_released(shared, key.channel_id, &mailbox, &token).await {
         Ok(()) => TerminationResult::Retired,
-        // The CAS and hold release already happened; this reports that, it does not undo them.
-        Err(why) => TerminationResult::Indeterminate(format!("retired, hold released; {why}")),
+        Err(why) => {
+            let detail = outcome.ok().and_then(|(_, error)| error);
+            TerminationResult::Indeterminate(match detail {
+                Some(error) => format!("retired, hold released; {why}; {error}"),
+                None => format!("retired, hold released; {why}"),
+            })
+        }
     }
 }
 
-/// `AlreadyFinalized` also covers a finalizer that failed before releasing `token`, so success
-/// needs the captured actor to answer without it and still be the channel's actor.
 async fn confirm_captured_released(
     shared: &SharedData,
     channel: ChannelId,
@@ -1748,11 +1754,6 @@ pub mod test_turn {
         };
         mailbox.try_snapshot().await.is_ok()
     }
-
-    /// The next finalize on this thread fails before releasing its token.
-    pub fn arm_settlement_panic() {
-        super::super::turn_finalizer::arm_finalize_panic_once_for_test();
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1762,3 +1763,12 @@ pub mod route_tests;
 #[cfg(test)]
 #[path = "herdr_terminate_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod relay_state_contract_refs {
+    #[test]
+    fn contract_symbols_exist() {
+        let _ = super::settle_captured;
+        let _ = super::confirm_captured_released;
+    }
+}
