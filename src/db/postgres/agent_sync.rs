@@ -5,7 +5,6 @@ use sqlx::{Acquire, PgConnection, PgPool, Postgres, Row, Transaction};
 use crate::config::{AgentChannelConfig, AgentDef};
 use crate::domain::provider::ProviderKind;
 
-/// Syncs the `agents` table to config in one transaction, so a failed boot leaves no partial sync.
 pub async fn sync_agents_from_config_pg(
     pool: &PgPool,
     agents: &[AgentDef],
@@ -105,7 +104,6 @@ async fn upsert_agent_from_config_pg(
     };
     let discord_channel_id = provider_primary.or_else(|| discord_channel_cc.clone());
     let discord_channel_alt = discord_channel_cdx.clone();
-    // Every supported provider's channel target, so a routine can run on a non-primary provider.
     let provider_channels: serde_json::Map<String, serde_json::Value> = agent
         .channels
         .iter()
