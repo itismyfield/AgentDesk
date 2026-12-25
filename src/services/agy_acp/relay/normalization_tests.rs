@@ -19,7 +19,12 @@ impl Drop for super::journal::Scan {
 
 impl TurnOutput {
     fn render_activity(&self, finished: bool) -> Vec<RenderedActivity> {
-        self.render_with_speech(finished, &Default::default(), |_, _, _| Vec::new())
+        self.render_with_speech(
+            finished,
+            &Default::default(),
+            |_, _| true,
+            |_, _, _| Vec::new(),
+        )
     }
 }
 
@@ -143,6 +148,9 @@ pub(crate) fn repeated_image_reads(png: &[u8]) -> TurnOutput {
     let path = log._tmp.path().join("read.png");
     std::fs::write(&path, png).unwrap();
     log.append(&[prompt(1)]);
+    let text = log._tmp.path().join("notes.txt");
+    std::fs::write(&text, "notes").unwrap();
+    log.append(&read("notes", &text));
     for id in ["first", "second"] {
         log.append(&read(id, &path));
     }
@@ -184,8 +192,8 @@ fn agy_completed_read_retains_only_valid_images_after_journal_reopen() {
     let turn = log.append(&[chunk("agent_message_chunk", "continued"), done(1)]);
     assert_eq!(turn.body, "continued");
     let cards = turn.render_activity(true);
-    assert_eq!(cards.len(), 4);
-    assert!(cards.iter().all(|card| card.payload.contains('✓')));
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].payload.matches('✓').count(), 4);
 
     let mut journal = Prefix::open(&log.relay.dir, &log.relay.header).unwrap();
     let end = journal.durable_end().unwrap();
@@ -508,6 +516,7 @@ fn said(message: &str, text: &str) -> Value {
 fn payloads(turn: &TurnOutput) -> Vec<String> {
     let spoken = |ordinal, body_offset, text: &str| {
         vec![RenderedActivity {
+            tool_end: None,
             ordinal,
             piece: 0,
             body_offset,
@@ -515,7 +524,7 @@ fn payloads(turn: &TurnOutput) -> Vec<String> {
         }]
     };
     let cards = turn
-        .render_with_speech(true, &Default::default(), spoken)
+        .render_with_speech(true, &Default::default(), |_, _| true, spoken)
         .into_iter();
     cards.map(|card| card.payload).collect()
 }
@@ -760,6 +769,73 @@ fn named_tool(id: &str, name: &str, raw_input: Value) -> Value {
 }
 
 #[test]
+fn agy_tool_lines_append_immediately_in_groups_of_eight() {
+    let mut log = Recording::new();
+    let file = |n| {
+        named_tool(
+            &format!("r{n}"),
+            "read_file",
+            json!({"Path":format!("file{n}.rs")}),
+        )
+    };
+    let first = log.append(&[prompt(1), file(1)]).render_activity(false);
+    assert_eq!(first.len(), 1);
+    assert!(first[0].payload.contains("file1.rs"));
+    log.append(&[named_tool("plan", "update_steps", json!({"steps":[]}))]);
+    for n in 2..=10 {
+        log.append(&[file(n)]);
+    }
+    let cards = log
+        .append(&[
+            update(
+                json!({"sessionUpdate":"tool_call_update","toolCallId":"r1","status":"completed"}),
+            ),
+            chunk("agent_message_chunk", "진행"),
+            file(11),
+        ])
+        .render_activity(false);
+    assert_eq!(cards.len(), 3);
+    assert_eq!(cards[0].ordinal, first[0].ordinal);
+    assert!(cards[0].payload.lines().next().unwrap().ends_with('✓'));
+    assert_eq!(cards[0].payload.lines().count(), 8);
+    assert!(cards[0].payload.contains("file8.rs"));
+    assert_eq!(cards[1].payload.lines().count(), 2);
+    assert!(cards[1].payload.contains("file9.rs"));
+    assert!(cards[2].payload.contains("file11.rs"));
+}
+
+#[test]
+fn agy_tool_lines_use_safe_details_from_raw_input() {
+    let mut log = Recording::new();
+    let turn = log.append(&[
+        prompt(1),
+        named_tool("cmd","run_command",json!({"CommandLine":"pwd","toolSummary":"Inspect directory"})),
+        named_tool("hash","run_command",json!({"CommandLine":"# 우선 설명\nls","toolSummary":"ignored"})),
+        named_tool("read","read_file",json!({"AbsolutePath":"/work/src/lib.rs","StartLine":120,"EndLine":199})),
+        named_tool("one","edit_file",json!({"Path":"a.rs","Target":"old","Replacement":"a\nb\nc"})),
+        named_tool("many","edit_file",json!({"Path":"b.rs","Edits":[{"Target":"x\ny","Replacement":""},{"Target":"","Replacement":"z"}]})),
+        named_tool("masked","run_command",json!({"CommandLine":"cargo test","toolSummary":"Check token usage"})),
+        named_tool("large","edit_file",json!({"Path":"c.rs","Target":"x".repeat(300_000),"Replacement":"y"})),
+        named_tool("web","search_web",json!({"query":"rust ownership"})),
+        done(1),
+    ]);
+    let text = payloads(turn).join("\n");
+    for detail in [
+        "Inspect directory",
+        "우선 설명",
+        "120줄부터 최대 80줄",
+        "a.rs (+3 −1)",
+        "b.rs (+1 −2)",
+        "cargo test",
+        "c.rs (+1 −1)",
+        "WebSearch  rust ownership",
+    ] {
+        assert!(text.contains(detail), "{text}");
+    }
+    assert!(!text.contains("ignored"));
+}
+
+#[test]
 fn agy_card_edit_file_shows_only_the_safe_target_path() {
     use crate::domain::tool_summary::safe_tool_summary;
 
@@ -781,9 +857,11 @@ fn agy_card_edit_file_shows_only_the_safe_target_path() {
         done(1),
     ]);
     let cards = turn.render_activity(true);
-    assert_eq!(cards.len(), 2);
-    assert_eq!(cards[0].payload, "-# ▸ Edit  …/src/lib.rs  ?");
-    assert_eq!(cards[1].payload, "-# ▸ Edit  [비공개 파일]  ?");
+    assert_eq!(cards.len(), 1);
+    assert_eq!(
+        cards[0].payload,
+        "-# ▸ Edit  …/src/lib.rs (+1 −1)  ?\n-# ▸ Edit  [비공개 파일]  ?"
+    );
 }
 
 #[test]
@@ -864,14 +942,11 @@ fn agy_card_only_known_titles_can_supply_a_missing_tool_name() {
         update(json!({"sessionUpdate":"tool_call_update","toolCallId":"plan","title":"different title","status":"completed"})),
     ]);
     let cards = turn.render_activity(false);
-    assert_eq!(cards.len(), 2);
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].ordinal, 1);
     assert_eq!(
-        (cards[0].ordinal, cards[0].payload.as_str()),
-        (1, r"-# ▸ manage\_task  status  ?")
-    );
-    assert_eq!(
-        (cards[1].ordinal, cards[1].payload.as_str()),
-        (2, "-# ▸ Tool  ?")
+        cards[0].payload,
+        "-# ▸ manage\\_task  status  ?\n-# ▸ Tool  ?"
     );
 }
 
@@ -903,10 +978,12 @@ fn agy_card_call_mcp_tool_merges_only_the_two_masked_identifiers() {
         done(1),
     ]);
     let cards = turn.render_activity(true);
-    assert_eq!(cards.len(), 3);
-    assert_eq!(cards[0].payload, r"-# ▸ MCP  docs · list\_files  ✓");
-    assert!(!cards[1].payload.contains("CardFixture"));
-    assert_eq!(cards[2].payload, "-# ▸ MCP  ?");
+    assert_eq!(cards.len(), 1);
+    let lines: Vec<_> = cards[0].payload.lines().collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0], r"-# ▸ MCP  docs · list\_files  ✓");
+    assert!(!lines[1].contains("CardFixture"));
+    assert_eq!(lines[2], "-# ▸ MCP  ?");
 }
 
 #[test]
