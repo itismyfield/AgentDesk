@@ -152,13 +152,7 @@ fn agent_display_name(agent: &crate::config::AgentDef) -> String {
         .unwrap_or_else(|| agent.name.clone())
 }
 
-pub fn thread_inheritance_enabled(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
-    let Some(config) = load_agentdesk_config() else {
-        return true;
-    };
-    find_channel_binding(&config, channel_id, channel_name)
-        .is_none_or(|(_, _, channel)| channel.thread_inherit)
-}
+pub use crate::services::channel_roles::config_projection::thread_inheritance_enabled;
 
 fn effective_channel_provider(
     provider_key: &str,

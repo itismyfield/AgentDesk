@@ -23,7 +23,7 @@ pub(super) async fn settings(
 ) {
     let channel = ChannelId::new(CHANNEL);
     let provider = ProviderKind::Codex;
-    let launch = commands::turn_launch_settings(shared, channel, channel, None).await;
+    let launch = commands::turn_launch_settings(shared, channel, None).await;
     let (model, effort) = launch.model_and_effort(&provider).await;
     let window = provider.resolve_context_window(model.as_deref());
     let limit = provider.compact_cli_config(80, window)[0]
