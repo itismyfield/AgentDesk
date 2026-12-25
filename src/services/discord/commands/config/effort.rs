@@ -30,9 +30,10 @@ pub(super) fn model_for_write(
         dashmap::mapref::entry::Entry::Vacant(_) => None,
     };
     let dispatch = dispatch_role
-        .and_then(|id| resolve_role_binding(id, None))
+        .and_then(|id| direct_role_binding(id, None))
         .and_then(|binding| binding.model);
-    let role = settings_role_binding(channel, channel_name).and_then(|binding| binding.model);
+    let role = resolve_role_binding(&SettingsChannel::of(channel, channel_name))
+        .and_then(|binding| binding.model);
     let inherited = inherited_settings_parent(channel)
         .map(|(parent, _)| parent)
         .filter(|parent| !ignores_saved_settings(channel, Some(*parent)))
