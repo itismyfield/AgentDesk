@@ -730,6 +730,21 @@ pub(super) async fn handle_text_message(
         };
         #[cfg(not(unix))]
         let agy_resume: Option<String> = None;
+        let thread_starter = match final_thread_parent.as_ref() {
+            Some((parent, _))
+                if session_id.is_none() && agy_resume.is_none() && !has_reply_boundary =>
+            {
+                super::super::intake_gate::thread_starter_context(
+                    http, *parent, channel_id, user_msg_id,
+                )
+                .await
+            }
+            _ => None,
+        };
+        let reply_context = match (reply_context, thread_starter) {
+            (Some(reminder), Some(starter)) => Some(format!("{reminder}\n\n{starter}")),
+            (reminder, starter) => reminder.or(starter),
+        };
         let codex_fallback = provider == ProviderKind::Codex && session_id.is_some();
         let channel_recent_context = load_channel_recent_context(
             shared.pg_pool.as_ref(),

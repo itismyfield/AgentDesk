@@ -13,6 +13,13 @@ use crate::services::provider::ProviderKind;
 
 pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]
+    agy_compact: |ctx, shared, token, channel, author| Box::pin(async move {
+        let reservation = super::HeadlessTurnReservation::agy_compact(shared, channel).await?;
+        super::start_reserved_headless_turn_with_owner(
+            ctx, channel, "/compact", &author.name, author.id, shared, token, None, None, None, None, reservation,
+        ).await
+    }),
+    #[cfg(unix)]
     owner_wake: super::message_handler::owner_wake,
     promote_readiness_blocked,
     admit_and_finish_queued,

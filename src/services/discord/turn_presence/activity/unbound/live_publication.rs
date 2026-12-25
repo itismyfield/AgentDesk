@@ -203,7 +203,7 @@ impl Stamp {
             let session = core.sessions.get(&self.channel);
             if session.and_then(|s| s.channel_name.as_ref()) != self.basis.as_ref()
                 || self.snapshot.as_ref().is_some_and(|snapshot| {
-                    snapshot.child_session_free
+                    snapshot.nameless_session_free
                         && snapshot.core_basis != CoreExecutionBasis::from_session(session)
                 })
                 || guard.key.is_some()
