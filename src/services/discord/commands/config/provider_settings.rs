@@ -301,8 +301,8 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
         let held = transition.lock().await;
         if !herdr_settings::dormant(shared, runtime_channel_id).await {
             drop(held);
-            let channels = (runtime_channel_id, channel_id);
-            let applied = herdr_settings::fast(shared, token, channels, Some(enabled)).await;
+            let command = herdr_settings::Command::begin(shared, runtime_channel_id).await;
+            let applied = command.fast(token, channel_id, Some(enabled)).await;
             return applied
                 .map(|(_, changed)| changed)
                 .map_err(io::Error::other);
