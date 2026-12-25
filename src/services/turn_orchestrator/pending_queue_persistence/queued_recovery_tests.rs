@@ -171,8 +171,8 @@ fn settled_history_leaves_cleared_unconfirmed_recovery_idle_without_hiding_input
             .finish();
         crate::logging::test_capture::pin_callsite_interest();
         tracing::subscriber::with_default(subscriber, || {
-            let (queues, overrides) = super::super::load_pending_queues(&provider, TOKEN);
-            assert!(queues.is_empty() && overrides.is_empty());
+            let queues = super::super::load_pending_queues(&provider, TOKEN);
+            assert!(queues.is_empty());
         });
         let captured =
             String::from_utf8(logs.lock().unwrap_or_else(|p| p.into_inner()).clone()).unwrap();
@@ -294,8 +294,8 @@ fn readonly_v2_quarantine_logs_once_per_state() {
             fs::create_dir(&unreadable).unwrap();
         }
         tracing::dispatcher::with_default(&dispatch, || {
-            let (queues, overrides) = super::super::load_pending_queues(&provider, token);
-            assert!(queues.is_empty() && overrides.is_empty(), "{case}");
+            let queues = super::super::load_pending_queues(&provider, token);
+            assert!(queues.is_empty(), "{case}");
         });
         assert_eq!(fs::read(&path).unwrap(), bytes, "{case}");
         let captured = String::from_utf8(std::mem::take(&mut *logs.lock().unwrap())).unwrap();

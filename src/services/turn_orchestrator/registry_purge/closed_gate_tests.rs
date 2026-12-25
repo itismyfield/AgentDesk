@@ -47,7 +47,7 @@ fn rows() -> [(&'static str, Request); 16] {
         row!("MergeQueueItems", |old| old
             .merge_restored_queue_items(vec![item(OFFERED)], p())),
         row!("MergeDispatchMarker", |old| {
-            old.merge_restored_dispatch_marker(item(MARKER), None, p())
+            old.merge_restored_dispatch_marker(item(MARKER), p())
         }),
         row!("Hydrate", |old| old.hydrate_pending_queue_from_disk(p())),
         row!("AbandonPendingDispatch", |old| {
