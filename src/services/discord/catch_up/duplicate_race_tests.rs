@@ -71,3 +71,31 @@ async fn an_unanswered_input_both_scans_can_read_is_enqueued_once() {
         .collect();
     assert_eq!(queued, [m]);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_phase2_retry_does_not_reread_input_live_intake_already_passed() {
+    let fx = Fixture::new().await;
+    let channel_id = ChannelId::new(4_605_116);
+    let (b, mention, handled, deferred) = (id(1, 400), id(2, 250), id(3, 200), id(4, 100));
+    (fx.shared.last_message_ids).insert(channel_id, handled.get());
+    (fx.shared.catch_up_retry_pending).insert(channel_id, new_retry_state(handled.get()));
+    let to_someone_else =
+        discord_message(channel_id, mention, HUMAN_ID, false, "<@999999> your turn");
+    let api = StrictApi::new(&fx.shared)
+        .with_history(
+            channel_id,
+            vec![
+                own_reply(channel_id, b),
+                to_someone_else,
+                human(channel_id, handled),
+            ],
+        )
+        .arriving_at(1, human(channel_id, deferred))
+        .with_hooks(deferred, &[Hook::Defer]);
+
+    fx.retry_sweep(&api, channel_id).await;
+    assert!(accepted(&api).is_empty());
+    fx.retry_sweep(&api, channel_id).await;
+
+    assert_eq!(accepted(&api), [deferred.get()]);
+}
