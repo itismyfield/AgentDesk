@@ -312,7 +312,7 @@ impl Registry {
 }
 
 #[derive(Clone)]
-struct Context {
+pub(super) struct Context {
     ticket: Box<native::Ticket>,
     frame_hash: String,
     class_hash: String,
@@ -325,7 +325,7 @@ impl Drop for Scope {
         CONTEXT.with(|slot| *slot.borrow_mut() = self.0.take());
     }
 }
-fn context() -> Option<Context> {
+pub(super) fn context() -> Option<Context> {
     CONTEXT.with(|slot| slot.borrow().clone())
 }
 fn with_context<T>(context: Context, f: impl FnOnce() -> T) -> T {
@@ -358,12 +358,12 @@ pub fn scoped_channel_ticket() -> Result<(String, native::Ticket), String> {
 }
 
 impl Context {
-    fn source(&self) -> Result<&Source, String> {
+    pub(super) fn source(&self) -> Result<&Source, String> {
         let source = self.ticket.source.as_ref();
         source.ok_or_else(|| "native attempt source unavailable".into())
     }
 
-    fn matching_source(&self, id: &str, path: &Path, frame: &str) -> Option<&Source> {
+    pub(super) fn matching_source(&self, id: &str, path: &Path, frame: &str) -> Option<&Source> {
         self.ticket.source.as_ref().filter(|source| {
             self.ticket.key.nonce() == Some(id)
                 && source.transcript == path
@@ -371,33 +371,6 @@ impl Context {
                 && source.validate(&self.ticket.key).is_ok()
         })
     }
-}
-
-pub fn validate_prepared_frame(
-    (provider, session, nonce): (&str, &str, &str),
-    path: &Path,
-    offset: u64,
-    frame: &str,
-) -> Result<(), String> {
-    let c = context().ok_or("frame registration outside a channel attempt")?;
-    let source = c.source()?;
-    (c.matching_source(nonce, path, frame).is_some()
-        && source.provider == provider
-        && source.target["owner"] == session
-        && offset >= source.offset)
-        .then_some(())
-        .ok_or_else(|| "adapter registration differs from prepared attempt".into())
-}
-
-pub fn matches_prepared_frame(id: &str, path: &Path, frame: &str) -> bool {
-    context().is_some_and(|c| c.matching_source(id, path, frame).is_some())
-}
-
-pub fn matches_prepared_frame_at(id: &str, path: &Path, offset: u64, frame: &str) -> bool {
-    context().is_some_and(|c| {
-        c.matching_source(id, path, frame)
-            .is_some_and(|source| offset >= source.offset)
-    })
 }
 
 pub(super) fn scoped_observed(

@@ -124,14 +124,12 @@ pub(crate) fn inject_locked_with<P: PartialEq>(
         drop_buffer();
         return not_sent(Veto::LedgerFull);
     }
-    if let Err(error) =
-        crate::services::tui_input::human_frame::history::v2::validate_prepared_frame(
-            ("codex", request.session, request.nonce),
-            request.rollout,
-            offset,
-            text,
-        )
-    {
+    if let Err(error) = crate::services::tui_input::human_frame::history::validate_prepared_frame(
+        ("codex", request.session, request.nonce),
+        request.rollout,
+        offset,
+        text,
+    ) {
         tracing::warn!(%error, "busy prepared frame validation failed");
         ledger.withdraw();
         drop_buffer();

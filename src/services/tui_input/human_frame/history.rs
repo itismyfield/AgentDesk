@@ -104,6 +104,33 @@ fn file_id(meta: &stat::Metadata) -> [u64; 2] {
     file_identity(meta).into()
 }
 
+pub fn validate_prepared_frame(
+    (provider, session, nonce): (&str, &str, &str),
+    path: &Path,
+    offset: u64,
+    frame: &str,
+) -> Result<(), String> {
+    let c = v2::context().ok_or("frame registration outside a channel attempt")?;
+    let source = c.source()?;
+    (c.matching_source(nonce, path, frame).is_some()
+        && source.provider == provider
+        && source.target["owner"] == session
+        && offset >= source.offset)
+        .then_some(())
+        .ok_or_else(|| "adapter registration differs from prepared attempt".into())
+}
+
+pub fn matches_prepared_frame(id: &str, path: &Path, frame: &str) -> bool {
+    v2::context().is_some_and(|c| c.matching_source(id, path, frame).is_some())
+}
+
+pub fn matches_prepared_frame_at(id: &str, path: &Path, offset: u64, frame: &str) -> bool {
+    v2::context().is_some_and(|c| {
+        c.matching_source(id, path, frame)
+            .is_some_and(|source| offset >= source.offset)
+    })
+}
+
 pub(crate) fn known(frame: &str) -> bool {
     // A rolled-back binary still recognizes frames a V2 history records; it never rewrites them.
     let hashes = class_hashes(frame);
