@@ -260,8 +260,6 @@ mod retention_pg_tests {
             .and_then(|pattern| pattern.issue_url)
     }
 
-    /// An issue row goes only when no event of its fingerprint is left and its last record is
-    /// a year old, so a friction that keeps recurring is never filed as a second issue.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn retention_keeps_the_issue_of_a_recurring_friction() {
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
@@ -270,7 +268,6 @@ mod retention_pg_tests {
         )
         .await;
         let pool = db.connect_and_migrate().await;
-        // `fp-recurring` was filed 400 days ago and its friction is still being reported.
         exec(
             &pool,
             "INSERT INTO api_friction_issues (fingerprint, repo_id, endpoint, friction_type, title,
@@ -303,7 +300,6 @@ mod retention_pg_tests {
             before,
             "the recurring friction's pattern still sees its issue"
         );
-        // The friction recurs again; each processing pass still skips it instead of refiling.
         for (round, id) in [(1, "e3"), (2, "e4")] {
             exec(
                 &pool,
@@ -320,7 +316,6 @@ mod retention_pg_tests {
                 .into_iter()
                 .find(|pattern| pattern.fingerprint == "fp-recurring")
                 .expect("recurring pattern");
-            // Checked before processing so a regression cannot reach the real GitHub call.
             assert!(
                 pattern.issue_url.is_some(),
                 "pass {round}: the dedupe record is still there"

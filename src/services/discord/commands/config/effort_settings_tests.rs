@@ -187,7 +187,7 @@ fn codex_channel_yaml_effort_reaches_launch_without_a_saved_level() {
             let provider = ProviderKind::Codex;
             let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
             let binding = resolve_role_binding(channel, None);
-            let launch = turn_launch_settings(shared, channel, channel, binding.as_ref()).await;
+            let launch = turn_launch_settings(shared, channel, binding.as_ref()).await;
             let model = launch.model_for_turn(&provider);
             codex_channel(channel, ASTRA, "ultra");
             let reload =
@@ -260,7 +260,7 @@ fn e2e_codex_launch_uses_yaml_instead_of_persisted_model_and_effort() {
 
             let binding = resolve_role_binding(channel, None).unwrap();
             let launch = || async {
-                turn_launch_settings(shared, channel, channel, Some(&binding))
+                turn_launch_settings(shared, channel, Some(&binding))
                     .await
                     .model_and_effort(&provider)
                     .await
@@ -688,6 +688,68 @@ fn a_bound_codex_thread_under_a_herdr_parent_accepts_effort_pg() {
             );
             pool.close().await;
             db.drop().await;
+        })
+    });
+}
+
+#[test]
+fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effort() {
+    fixture(|shared, parent, _| {
+        let thread = serenity::ChannelId::new(8109111);
+        let _herdr = on_herdr(thread);
+        crate::services::channel_roles::config_projection::remember_thread_parent(thread, parent);
+        codex_channel(parent, LUNA, "low");
+        runtime().block_on(async {
+            let provider = ProviderKind::Codex;
+            let binding = resolve_role_binding(parent, None);
+            let launched = || async {
+                let turn = turn_launch_settings(shared, thread, binding.as_ref()).await;
+                let turn = turn.model_and_effort(&provider).await;
+                let shown = channel_model_and_effort(shared, &provider, thread).await;
+                assert_eq!(turn, shown, "a turn launches with what /model shows");
+                (turn.0.unwrap(), turn.1.unwrap())
+            };
+            assert_eq!(launched().await, (LUNA.into(), "low".into()));
+            assert!(
+                validate_effort_entry(shared, &provider, thread, "ultra")
+                    .await
+                    .is_err()
+            );
+
+            let models = &shared.overrides.model_overrides;
+            let save_effort = async |channel: serenity::ChannelId, level: &str| {
+                let mut settings = shared.settings.write().await;
+                let levels = &mut settings.channel_effort_levels;
+                levels.insert(channel.to_string(), level.into());
+            };
+            models.insert(parent, ASTRA.into());
+            save_effort(parent, "ultra").await;
+            assert_eq!(launched().await, (ASTRA.into(), "ultra".into()));
+            let picker = effective_model_snapshot(shared, thread).await;
+            assert_eq!(picker.override_model, None);
+            assert_eq!(picker.default_model, ASTRA);
+            assert_eq!(
+                validate_effort_entry(shared, &provider, thread, "ultra").await,
+                Ok("ultra")
+            );
+
+            models.insert(thread, SOL.into());
+            save_effort(thread, "high").await;
+            assert_eq!(launched().await, (SOL.into(), "high".into()));
+
+            models.remove(&thread);
+            let mut settings = shared.settings.write().await;
+            settings.channel_effort_levels.remove(&thread.to_string());
+            drop(settings);
+            let path = crate::config::resolved_config_path();
+            let yaml = std::fs::read_to_string(&path).unwrap();
+            let stopped = yaml.replace("model:", "thread_inherit: false, model:");
+            std::fs::write(&path, stopped).unwrap();
+            let unbound = serenity::ChannelId::new(8109112);
+            assert_eq!(
+                channel_model_and_effort(shared, &provider, thread).await,
+                channel_model_and_effort(shared, &provider, unbound).await
+            );
         })
     });
 }

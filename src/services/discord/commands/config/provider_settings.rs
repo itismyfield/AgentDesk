@@ -2,17 +2,110 @@ use super::*;
 use std::future::Future;
 use std::io;
 
-use super::super::session_owner::{check_settings_row_owner, reject_foreign_owner};
+use crate::services::channel_roles::config_projection::{
+    known_thread_parent, remember_thread_parent,
+};
 
-// Discord thread parents are immutable; retain only this lookup hint, never ownership.
-static FEATURE_PARENTS: std::sync::LazyLock<
-    dashmap::DashMap<serenity::ChannelId, serenity::ChannelId>,
-> = std::sync::LazyLock::new(dashmap::DashMap::new);
+use super::super::session_owner::{check_settings_row_owner, reject_foreign_owner};
 
 pub(in crate::services::discord::commands) fn feature_settings_parent(
     channel: serenity::ChannelId,
 ) -> Option<serenity::ChannelId> {
-    FEATURE_PARENTS.get(&channel).map(|parent| *parent)
+    known_thread_parent(channel).map(serenity::ChannelId::new)
+}
+
+type ResumeParent = (serenity::ChannelId, Option<String>);
+
+pub(in crate::services::discord::commands) fn inherited_launch_role(
+    channel: serenity::ChannelId,
+    channel_name: Option<&str>,
+    parent: Option<ResumeParent>,
+) -> Option<crate::services::channel_roles::RoleProjection> {
+    let inherited = parent
+        .as_ref()
+        .map(|(id, name)| (*id, name.as_deref()))
+        .filter(|(id, name)| {
+            crate::services::discord::agentdesk_config::thread_inheritance_enabled(*id, *name)
+        });
+    crate::services::discord::org_schema::launch_role(channel, channel_name, inherited)
+}
+
+pub(in crate::services::discord::commands) async fn resume_channel_labels(
+    shared: &SharedData,
+    channel: serenity::ChannelId,
+) -> Result<(Option<String>, Option<ResumeParent>, bool), String> {
+    use crate::services::discord::session_runtime::resolve_thread_parent_and_record;
+    use crate::services::session_host::surface_policy::VerifiedSurface;
+    use adk_runtime::services::discord_http::admitted;
+    use poise::serenity_prelude::{Channel, ChannelType};
+
+    let parent = feature_settings_parent(channel);
+    let (channel_name, parent) = {
+        let data = shared.core.lock().await;
+        let name = |id| {
+            data.sessions
+                .get(&id)
+                .and_then(|session| session.channel_name.clone())
+        };
+        (name(channel), parent.map(|id| (id, name(id))))
+    };
+    if channel_name.is_some() && parent.as_ref().is_some_and(|(_, name)| name.is_some()) {
+        return Ok((channel_name, parent, false));
+    }
+    let Some(http) = shared.serenity_http_or_token_fallback() else {
+        return Ok((channel_name, parent, false));
+    };
+    let refuse = || String::from("the Discord channel and its thread parent could not be verified");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let parent_id = parent.as_ref().map(|(id, _)| *id);
+        let (channel_name, checked_parent) = if channel_name.is_none() || parent_id.is_none() {
+            let read = admitted(channel.to_channel(&http))
+                .await
+                .map_err(|_| refuse())?;
+            if read.id() != channel {
+                return Err(refuse());
+            }
+            match read {
+                Channel::Guild(guild) => {
+                    let parent = match guild.kind {
+                        ChannelType::PublicThread
+                        | ChannelType::PrivateThread
+                        | ChannelType::NewsThread => Some(serenity::ChannelId::new(
+                            VerifiedSurface::checked_parent(&guild).ok_or_else(refuse)?,
+                        )),
+                        ChannelType::Unknown(_) => return Err(refuse()),
+                        _ => None,
+                    };
+                    if parent_id.is_some() && parent_id != parent {
+                        return Err(refuse());
+                    }
+                    (Some(guild.name), parent)
+                }
+                Channel::Private(_) if parent_id.is_none() => (channel_name, None),
+                _ => return Err(refuse()),
+            }
+        } else {
+            (channel_name, parent_id)
+        };
+        let parent = match (parent, checked_parent) {
+            (Some((id, name @ Some(_))), _) => Some((id, name)),
+            (Some((id, None)), _) => match admitted(id.to_channel(&http)).await {
+                Ok(Channel::Guild(guild)) if guild.id == id => Some((id, Some(guild.name))),
+                _ => return Err(refuse()),
+            },
+            (None, Some(expected)) => {
+                let confirmed = resolve_thread_parent_and_record(&http, channel)
+                    .await
+                    .filter(|(id, name)| *id == expected && name.is_some())
+                    .ok_or_else(refuse)?;
+                Some(confirmed)
+            }
+            (None, None) => None,
+        };
+        Ok((channel_name, parent, true))
+    })
+    .await
+    .map_err(|_| refuse())?
 }
 
 pub(in crate::services::discord) trait ProviderSettingsExt {
@@ -56,7 +149,7 @@ impl ProviderSettingsExt for SharedData {
         parent_id: Option<serenity::ChannelId>,
     ) -> serenity::ChannelId {
         if let Some(parent) = parent_id {
-            FEATURE_PARENTS.insert(channel_id, parent);
+            remember_thread_parent(channel_id, parent);
         }
         let settings = self.settings.read().await;
         if settings
@@ -155,6 +248,7 @@ pub(in crate::services::discord) async fn update_channel_model_override(
     }
     let role = shared.dispatch.role_overrides.entry(channel_id);
     let model = super::effort::model_for_write(
+        shared,
         provider,
         channel_id,
         channel_name.as_deref(),

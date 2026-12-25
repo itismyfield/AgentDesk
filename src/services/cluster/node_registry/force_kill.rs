@@ -292,7 +292,7 @@ impl LegacyPermit {
         state: &ForwardCallerContext,
         execution: &KillExecution,
         pool: &PgPool,
-        caller: forwarding::AuditCaller,
+        caller: &forwarding::AuditCaller,
     ) -> Result<(), Reply> {
         if !execution.active() {
             return Err(changed());
