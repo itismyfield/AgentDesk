@@ -19,6 +19,7 @@ use crate::services::agy_acp::{
     turn_outcome::{INLINE_MEDIA, PromptBaseline, TurnFailure, prompt_failure},
     wire::{self, SessionUpdate},
 };
+use crate::services::session_host::Osc7501State;
 use crate::services::tui_o::store::agy_delivery::{TurnKey, TurnLease, survey};
 
 impl Record {
@@ -144,6 +145,18 @@ impl RecordedPrompt {
         }
         let stopped = matches!(self.terminal, Some((_, RecordedTerminal::Stop(_))));
         Some(self.media_intent(stopped))
+    }
+
+    pub(in crate::services::agy_acp::relay) fn display_state(&self) -> Option<Osc7501State> {
+        use Osc7501State::{Done, Error, Idle, Working};
+        use RecordedTerminal::{Exited, Refused, Stop};
+        match &self.terminal {
+            None => Some(Working),
+            Some((_, Stop(StopReason::Cancelled))) => Some(Idle),
+            Some((_, Stop(StopReason::Other(_)))) => None,
+            Some((_, Stop(reason))) if reason.completed() && self.failure.is_none() => Some(Done),
+            Some((_, Stop(_) | Refused | Exited)) => Some(Error),
+        }
     }
 
     pub(crate) fn ownership(&self) -> (TurnKey, Uuid) {

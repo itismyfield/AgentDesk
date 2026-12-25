@@ -170,24 +170,33 @@ pub async fn observe_source_busy(
 
 pub fn turn_busy(channel: Option<&str>) -> Option<bool> {
     let channel = channel?.trim().parse().ok()?;
-    let presence = supervised_presence(channel)?;
-    match lock(&presence).activity {
+    match query(channel, |p| p.activity)? {
         Activity::Busy => Some(true),
         Activity::Idle => Some(false),
         Activity::Unknown => None,
     }
 }
 
-fn supervised_presence(channel: u64) -> Option<Arc<Mutex<Presence>>> {
-    if !crate::services::tui_o::turn_mode::transcript_turns(channel) {
-        return None;
+fn query<T>(channel: u64, read: impl FnOnce(&Presence) -> T) -> Option<T> {
+    use adk_runtime::services::session_host::Osc7501State::*;
+    if crate::services::tui_o::turn_mode::transcript_turns(channel) {
+        let presence = lock(&PRESENCE).get(&channel)?.clone();
+        return Some(read(&lock(&presence)));
     }
-    lock(&PRESENCE).get(&channel).cloned()
+    let state = adk_runtime::services::agy_acp::relay::launch::recorded_state(channel)?;
+    let mut presence = Presence::new();
+    (presence.activity, presence.reason) = match state {
+        Working => (Activity::Busy, "working"),
+        Blocked => (Activity::Busy, "permission_pending"),
+        Done => (Activity::Idle, "done"),
+        Idle => (Activity::Idle, "idle"),
+        Error => (Activity::Idle, "error"),
+    };
+    Some(read(&presence))
 }
 
 pub fn status(channel: u64) -> Option<serde_json::Value> {
-    let presence = supervised_presence(channel)?;
-    Some(lock(&presence).json())
+    query(channel, Presence::json)
 }
 
 #[derive(Debug)]

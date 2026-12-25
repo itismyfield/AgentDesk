@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::{pending, poll_fn};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -28,7 +28,8 @@ use crate::services::agy_acp::{
     wire,
 };
 use crate::services::provider::{CancelSource, CancelToken, cancel_requested};
-use crate::services::tui_o::ownership::OwnershipGate;
+use crate::services::session_host::Osc7501State;
+use crate::services::tui_o::ownership::{GatewayObservation, OwnershipGate};
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 
 pub struct RecordedRequest<'a> {
@@ -127,6 +128,13 @@ pub async fn prompt_recorded(
             "agy recorded turn authority changed".into(),
         ));
     }
+    if dialect == Dialect::Agy {
+        begin_display(
+            (launch.dir(), launch.header(), request.key),
+            authority,
+            true,
+        );
+    }
     let mut handed_off = false;
     let result = {
         let (setup_done, mut setup) = tokio::sync::oneshot::channel();
@@ -166,6 +174,71 @@ fn error(e: impl std::fmt::Display) -> String {
 
 type Source<'a> = (&'a Path, &'a Header, TurnKey);
 type Authority<'a> = (&'a OwnershipGate, u64);
+
+struct Display {
+    owner: (TurnKey, uuid::Uuid),
+    gateway: watch::Receiver<GatewayObservation>,
+    epoch: u64,
+    log: std::path::PathBuf,
+    state: Option<Osc7501State>,
+    permission: Weak<()>,
+}
+
+static DISPLAYS: LazyLock<Mutex<BTreeMap<u64, Display>>> = LazyLock::new(Default::default);
+
+pub fn recorded_state(channel: u64) -> Option<Osc7501State> {
+    let entries = DISPLAYS.lock().ok()?;
+    let current = entries.get(&channel)?;
+    current.gateway.has_changed().ok()?;
+    if current.gateway.borrow().epoch() != Some(current.epoch)
+        || !current.log.is_file()
+        || crate::services::session_host::execution_closing(&current.owner.1.simple().to_string())
+    {
+        return None;
+    }
+    match current.state? {
+        Osc7501State::Working if current.permission.upgrade().is_some() => {
+            Some(Osc7501State::Blocked)
+        }
+        state => Some(state),
+    }
+}
+
+fn begin_display((dir, header, key): Source<'_>, (gate, epoch): Authority<'_>, fresh: bool) {
+    let owner = (key, header.execution_nonce);
+    let channel = header.destination;
+    let mut entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+    if gate.current().epoch() == Some(epoch)
+        && (fresh || entries.get(&channel).is_none_or(|old| old.owner == owner))
+    {
+        entries.insert(
+            channel,
+            Display {
+                owner,
+                gateway: gate.subscribe(),
+                epoch,
+                log: dir.join(LOG),
+                state: None,
+                permission: Weak::new(),
+            },
+        );
+    }
+}
+
+impl output::RecordedPrompt {
+    fn display(&self, epoch: u64, permission: Weak<()>) {
+        let owner = self.ownership();
+        let mut entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(current) = entries.get_mut(&owner.0.destination.get())
+            && current.owner == owner
+            && current.epoch == epoch
+            && current.state.is_none_or(|s| s == Osc7501State::Working)
+        {
+            current.state = self.display_state();
+            current.permission = permission;
+        }
+    }
+}
 
 async fn read_prompt(
     reader: Option<output::PromptReader>,
@@ -518,6 +591,7 @@ async fn drive(
                     .as_ref()
                     .and_then(output::PromptReader::prompt)
                     .ok_or("agy foreground receipt changed")?;
+                prompt.display(authority.1, Weak::new());
                 observer.observed(prompt).await?;
                 if terminal {
                     return Ok(false);
@@ -628,6 +702,10 @@ async fn reattach_prompt(
         };
     };
     let reader = read_prompt(None, relay).await?;
+    if let Some(current) = reader.prompt().filter(|p| !p.output.dialect.streams()) {
+        begin_display(relay, authority, false);
+        current.display(authority.1, Weak::new());
+    }
     if reader.prompt().is_none_or(|p| p.terminal.is_some()) {
         return Ok(reader.into_result().0);
     }
@@ -1161,8 +1239,10 @@ impl Driver<'_> {
             {
                 observer.observed(current).await?;
             }
+            let epoch = self.authority.1;
             let next = while_observing(observer, self.next_prompt(relay, seat)).await??;
-            if next.is_some_and(|p| p.terminal.is_some()) {
+            if let Some(done) = next.filter(|p| p.terminal.is_some()) {
+                done.display(epoch, Weak::new());
                 return Ok(self
                     .prompt_reader
                     .take()
@@ -1301,13 +1381,14 @@ impl Driver<'_> {
                     *open = false;
                 }
             }
+            self.prompt_reader = Some(reader);
         } else {
             progress?;
             let (pending, cancelling) = reader.commands();
+            self.prompt_reader = Some(reader);
             self.cancelling |= cancelling;
             self.reply_pending(pending).await?;
         }
-        self.prompt_reader = Some(reader);
         Ok(self
             .prompt_reader
             .as_ref()
@@ -1329,13 +1410,22 @@ impl Driver<'_> {
         params: &Value,
     ) -> Result<(), String> {
         let permission = method == "session/request_permission";
-        let mut grant = permission
+        let for_session = permission
             && self
                 .session
                 .as_deref()
-                .is_some_and(|s| params["sessionId"] == s)
-            && !self.cancelling
-            && !cancel_requested(self.cancel);
+                .is_some_and(|s| params["sessionId"] == s);
+        let _pending = self
+            .prompt_reader
+            .as_ref()
+            .and_then(output::PromptReader::prompt)
+            .filter(|_| for_session)
+            .map(|prompt| {
+                let request = Arc::new(());
+                prompt.display(self.authority.1, Arc::downgrade(&request));
+                request
+            });
+        let mut grant = for_session && !self.cancelling && !cancel_requested(self.cancel);
         loop {
             let reply = if permission {
                 rpc::response(id, wire::permission_outcome(params, !grant))

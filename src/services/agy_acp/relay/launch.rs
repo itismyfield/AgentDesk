@@ -2,7 +2,7 @@
 mod recorded_turn;
 pub use recorded_turn::{
     PromptFailure, RecordedObserver, RecordedRequest, last_model_options, prompt_recorded,
-    recover_prompt,
+    recorded_state, recover_prompt,
 };
 
 use std::fs;
