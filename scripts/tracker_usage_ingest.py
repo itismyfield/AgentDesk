@@ -116,7 +116,7 @@ def payloads(raw, mapping, observed, cswap=None):
         accounts = {}
         print("tracker ingest: snapshot unavailable", file=sys.stderr)
     active = active_slot(cswap) if slots else None
-    active_report = {}
+    default = {"provider": "claude", "profile_id": "default", "observed_at_millis": observed, "available": False}
     result = []
     for account_id, (provider, profile_id, *slot) in mapping.items():
         report = {"provider": provider, "profile_id": profile_id, "observed_at_millis": observed}
@@ -131,13 +131,10 @@ def payloads(raw, mapping, observed, cswap=None):
         except (ValueError, KeyError, TypeError, AttributeError):
             report["available"] = False
         result.append(report)
-        if slot == [active]:
-            active_report = report
+        if slot == [active] and "windows" in report:
+            default = {**report, "profile_id": "default", "source_profile_id": profile_id}
     if slots:
-        result.append({"provider": "claude", "profile_id": "default",
-                       "observed_at_millis": observed, "available": False})
-        if "windows" in active_report:
-            result.append({**active_report, "profile_id": "default", "observed_at_millis": observed + 1})
+        result.append(default)
     return result
 
 

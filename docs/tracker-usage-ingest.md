@@ -21,7 +21,7 @@ Run the adapter on the Mac that runs AI Limits Tracker. It needs Python 3.9+ and
 
 When any Claude row has a number, each run reads the active account number from `cswap status --json`, which checks at most that one account's usage, and reports that account's measurement twice: under its own profile ID and under `default`. Switching accounts with `cswap` therefore moves `default` on the next run without a map edit. Every numbered account keeps its own profile ID, so a reader that needs one particular account must use that ID and not `default`. If `cswap swap` or `cswap move` renumbers accounts, update the numbers in the map.
 
-Each run first reports `default` as unavailable and then sends the active account's measurement. The server ignores a measurement captured before the one it already holds, so without the first report a switch to an account sampled earlier would leave the previous account's usage on `default`. In that case `default` uses direct collection until the Tracker samples the new account again. `default` also stays unavailable when `cswap` fails, the active account is not in the map, or that account has no valid sample.
+The `default` report names the account it came from in `source_profile_id`. When that name changes, the server replaces the previous account's usage in one write, even if the new account was sampled earlier. `default` is reported as unavailable only when `cswap` fails, the active account is not in the map, or that account has no valid sample.
 
 The adapter runs `~/.local/bin/cswap`; pass `--cswap /absolute/path/to/cswap` if it is installed elsewhere. A map with both a numbered row and a fixed Claude `default` row is rejected, as are duplicate numbers. Without numbered rows `cswap` is not run, and a host with a single Claude login can keep `["claude", "default"]`. Codex rows never take a number.
 
@@ -34,6 +34,7 @@ Other collectors can send one account observation per `POST /api/rate-limits/ing
 | Field | Meaning |
 | --- | --- |
 | `provider`, `profile_id` | `claude` or `codex`, and the exact AgentDesk execution profile (including `default`). |
+| `source_profile_id` | Optional, only with a measurement: the profile whose account was measured, when `profile_id` (such as `default`) can point to different accounts over time. A later observation with a different source replaces the stored measurement regardless of capture time. |
 | `observed_at_millis` | UTC epoch milliseconds for this read attempt. Keep the collector and server clocks synchronized. |
 | `captured_at_millis` | Original UTC timestamp of the actual measurement; do not advance it when retrying. |
 | `windows` | An array of `{key, remaining_pct, resets_at_millis}`. Percentages range from 0 to 100. Use null for unknown readings or resets. At least one window must be measured. |
