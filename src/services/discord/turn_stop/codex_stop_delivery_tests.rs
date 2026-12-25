@@ -1,3 +1,4 @@
+use crate::services::discord::SharedData;
 use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::turn_stop::codex_stop_delivery::{
     HerdrDelivery, HerdrNotSent, HerdrStop, interrupt_herdr,
@@ -12,6 +13,9 @@ use crate::services::discord::turn_stop::stop_host::tests::Fixture;
 use crate::services::provider::ProviderKind;
 use crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE;
 use crate::services::tui_prompt_dedupe::{self as dedupe};
+use crate::services::turn_orchestrator::native_settlement::{
+    AttemptId, Command, Frame, FrameHash, SettlementEvent, Ticket,
+};
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -372,6 +376,7 @@ fn codex_unobserved_stop_retries_when_its_reader_observes_new_records() {
 #[test]
 fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
     use crate::services::codex_tui::readiness::stop_hook_for_tests;
+    use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
     use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_CODEX_PIN;
     use crate::services::session_host::herdr_socket_rig_tests::NODE;
     use crate::services::tui_o::turn_mode::TestConfirmation;
@@ -399,6 +404,19 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
                 case.channel,
             ));
             assert!(finished.removed_token.is_some());
+            let settlement = tempfile::tempdir().unwrap();
+            let stored = StoredRuntime::at(settlement.path());
+            stored.attach(&case.shared);
+            runtime.block_on(async {
+                sqlx::query(
+                    "UPDATE sessions SET active_turn_nonce = 'turn-nonce' WHERE channel_id = $1",
+                )
+                .bind(case.channel.to_string())
+                .execute(case.shared.pg_pool.as_ref().unwrap())
+                .await
+                .unwrap();
+                record_running_turn(case, &case.shared, "turn-nonce").await;
+            });
             let _turns = TestConfirmation::new(case.channel.get());
             let _hosts = crate::config::session_hosts::force_for_test(
                 Some(NODE),
@@ -433,7 +451,51 @@ fn a_restarted_herdr_turn_takes_one_stop_key_and_keeps_its_session_pg() {
 
 #[test]
 fn a_restarted_herdr_turn_without_a_judged_holder_refuses_its_cancel_pg() {
-    stop_restarted_turns(&["held", "unserved"]);
+    stop_restarted_turns(&["held", "unserved", "unreadable", "unrecorded", "previous"]);
+}
+
+async fn record_running_turn(case: &Case, shared: &SharedData, turn_nonce: &str) {
+    let owners = shared.restart.native_channel_owners.get().unwrap();
+    let owner = owners.channel(case.channel.get()).await.unwrap();
+    let mut store = owner.lock().await;
+    let attempt = AttemptId {
+        namespace: format!("{}/{}", case.provider.as_str(), shared.token_hash),
+        key: "running".into(),
+    };
+    let attribution = serde_json::from_value(json!({
+        "key": {
+            "identity": {"primary": 7, "queued_generation": 1,
+                "sources": [{"message_id": 7, "queued_generation": 1}]},
+            "attempt": {"nonce": "running", "provider": case.provider.as_str(),
+                "source": {"kind": "pre_source"},
+                "target": {"host": "herdr", "owner": case.record.owner.logical_key,
+                    "root": case.record.owner.runtime_root,
+                    "execution_nonce": case.record.execution_nonce}},
+        },
+        "owning_episode": {"user_message_id": 7, "turn_nonce": turn_nonce, "generation": 1},
+    }))
+    .unwrap();
+    let plan = SettlementEvent::Plan {
+        attempt: attempt.clone(),
+        ticket: Ticket {
+            input: 7,
+            generation: 1,
+        },
+        frame: Frame {
+            hash: FrameHash::Sha256([1; 32]),
+            offset: 0,
+        },
+        attribution: Some(attribution),
+    };
+    let keyed = SettlementEvent::Attempt {
+        attempt,
+        command: Command::MarkKeyed,
+    };
+    for event in [plan, keyed] {
+        let epoch = store.settlement().epoch();
+        store.apply(epoch, event).unwrap();
+        store.wait_commit().unwrap();
+    }
 }
 
 fn stop_restarted_turns(surfaces: &[&str]) {
@@ -444,9 +506,6 @@ fn stop_restarted_turns(surfaces: &[&str]) {
     use crate::services::session_host::herdr_socket_rig_tests::NODE;
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     use crate::services::tui_o::turn_mode::TestConfirmation;
-    use crate::services::turn_orchestrator::native_settlement::{
-        AttemptId, Command, Frame, FrameHash, SettlementEvent, Ticket,
-    };
     use std::io::Write as _;
     use std::sync::Arc;
 
@@ -466,15 +525,22 @@ fn stop_restarted_turns(surfaces: &[&str]) {
             }
             let settlement = tempfile::tempdir().unwrap();
             let _turns = TestConfirmation::new(case.channel.get());
-            let _hosts = crate::config::session_hosts::force_for_test(
-                Some(NODE),
-                &[(
-                    case.channel.get() + u64::from(surface == "held") * 1_000_000,
-                    NODE,
-                )],
-            );
-            let _unresolved = (surface == "held")
-                .then(|| force_relation_for_test(case.channel.get(), Relation::Unresolved));
+            let configured = [(
+                case.channel.get() + u64::from(surface == "held") * 1_000_000,
+                NODE,
+            )];
+            let configured = if surface == "unreadable" {
+                &[][..]
+            } else {
+                &configured[..]
+            };
+            let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), configured);
+            let _relation = match surface {
+                "held" => Some(Relation::Unresolved),
+                "unreadable" => Some(Relation::NotChild),
+                _ => None,
+            }
+            .map(|relation| force_relation_for_test(case.channel.get(), relation));
             let pool = case.shared.pg_pool.clone().unwrap();
             let channel = case.channel.to_string();
             let agent = format!("agent-{}", case.provider.as_str());
@@ -490,51 +556,18 @@ fn stop_restarted_turns(surfaces: &[&str]) {
                     .execute(&pool)
                     .await
                     .unwrap();
+                if surface == "unreadable" {
+                    sqlx::query("UPDATE sessions SET hosted_execution = hosted_execution || '{\"future\":true}'::jsonb WHERE channel_id = $1")
+                        .bind(&channel)
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                }
                 let stored = StoredRuntime::at(settlement.path());
                 let before = stored.restart(case.shared.clone());
-                {
-                    let owners = before.restart.native_channel_owners.get().unwrap();
-                    let owner = owners.channel(case.channel.get()).await.unwrap();
-                    let mut store = owner.lock().await;
-                    let attempt = AttemptId {
-                        namespace: format!("{}/{}", case.provider.as_str(), before.token_hash),
-                        key: "running".into(),
-                    };
-                    let attribution = serde_json::from_value(json!({
-                        "key": {
-                            "identity": {"primary": 7, "queued_generation": 1,
-                                "sources": [{"message_id": 7, "queued_generation": 1}]},
-                            "attempt": {"nonce": "running", "provider": case.provider.as_str(),
-                                "source": {"kind": "pre_source"},
-                                "target": {"host": "herdr", "owner": case.record.owner.logical_key,
-                                    "root": case.record.owner.runtime_root,
-                                    "execution_nonce": case.record.execution_nonce}},
-                        },
-                        "owning_episode": {"user_message_id": 7, "turn_nonce": "turn-nonce",
-                            "generation": 1},
-                    }))
-                    .unwrap();
-                    let plan = SettlementEvent::Plan {
-                        attempt: attempt.clone(),
-                        ticket: Ticket {
-                            input: 7,
-                            generation: 1,
-                        },
-                        frame: Frame {
-                            hash: FrameHash::Sha256([1; 32]),
-                            offset: 0,
-                        },
-                        attribution: Some(attribution),
-                    };
-                    let keyed = SettlementEvent::Attempt {
-                        attempt,
-                        command: Command::MarkKeyed,
-                    };
-                    for event in [plan, keyed] {
-                        let epoch = store.settlement().epoch();
-                        store.apply(epoch, event).unwrap();
-                        store.wait_commit().unwrap();
-                    }
+                if surface != "unrecorded" {
+                    let recorded = if surface == "previous" { "previous-turn" } else { "turn-nonce" };
+                    record_running_turn(case, &before, recorded).await;
                 }
                 let shared = stored.restart(before);
                 let registry = Arc::new(HealthRegistry::new());
@@ -564,7 +597,7 @@ fn stop_restarted_turns(surfaces: &[&str]) {
                     let headers = [("authorization", bearer.as_str())];
                     let stops = matches!(surface, "cancel" | "agent");
                     let requests = match surface {
-                        "cancel" => vec!["cancel", "agent"],
+                        "cancel" | "unrecorded" | "previous" => vec!["cancel", "agent"],
                         "agent" => vec!["agent", "cancel"],
                         _ => vec!["cancel"],
                     };
@@ -577,11 +610,16 @@ fn stop_restarted_turns(surfaces: &[&str]) {
                             cancel_route_test_post(&app, &uri, &headers, r#"{"force":false}"#)
                                 .await;
                         let at = format!("{surface}/{request}: {status} {answer}");
-                        if surface == "unserved" {
+                        if matches!(surface, "unserved" | "unreadable") {
                             assert_eq!(status, axum::http::StatusCode::CONFLICT, "{at}");
                             continue;
                         }
-                        assert_eq!(status, axum::http::StatusCode::OK, "{at}");
+                        let expected = if request == "agent" && !stops {
+                            axum::http::StatusCode::CONFLICT
+                        } else {
+                            axum::http::StatusCode::OK
+                        };
+                        assert_eq!(status, expected, "{at}");
                         assert_eq!(answer["ok"], stops, "{at}");
                         let state = if stops { "stopping" } else { "refused" };
                         assert_eq!(answer[field], state, "{at}");
