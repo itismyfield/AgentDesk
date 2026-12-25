@@ -389,10 +389,12 @@ impl SupervisedWorkerRegistry {
                 };
                 if spec.id == ServerWorkerId::ProjectPlanner {
                     let registry = self.health_registry.clone();
+                    let node = self.cluster_runtime.instance_id().to_owned();
                     self.register_tokio(spec, move || {
                         let asking = pool.clone();
                         let engine = Engine {
                             pool: pool.clone(),
+                            node: node.clone(),
                             bots: registry.clone().map(|by| by as Arc<dyn RoutineBotHttpPort>),
                             post: Box::new(move |question| {
                                 let pool = asking.clone();

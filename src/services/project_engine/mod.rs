@@ -20,7 +20,7 @@ use crate::config::Config;
 use crate::db::projects::Cause;
 use crate::db::projects::runs::{self, Open};
 use crate::domain::decision_options::AskOption;
-use crate::domain::pipeline::{Executor, Outcome, Owner, Run, State};
+use crate::domain::pipeline::{Outcome, Run};
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::utils::format::safe_prefix;
 
@@ -29,6 +29,7 @@ const WHY_LIMIT: usize = 1024;
 
 pub struct Engine {
     pub pool: PgPool,
+    pub node: String,
     pub bots: Option<Arc<dyn RoutineBotHttpPort>>,
     pub post: PostDecision,
 }
@@ -47,17 +48,11 @@ pub type PostDecision =
     Box<dyn Fn(Question) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 
 fn excused(run: &Run) -> bool {
-    let report = run
-        .verdict
-        .as_ref()
-        .map(|verdict| &verdict.report["status"]);
-    run.flagged() && report.is_some_and(|status| status == "exception")
+    run.excused()
 }
 
 fn working(run: &Run) -> bool {
-    let called = run.check_after.is_none() || run.resource_held && run.agent().is_some();
-    let ours = run.owner == Owner::Server && run.executor != Executor::Decision;
-    ours && run.open() && run.state != State::Unknown && called && !excused(run)
+    run.occupies_item_seat()
 }
 
 fn threaded(run: &Run) -> bool {
