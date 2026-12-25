@@ -111,37 +111,32 @@ fn claude_turns_show_the_answer_model_display_name_and_effort_at_close() {
     let path = record_path(&dir, &session);
     let mut derive = enabled(ShadowProvider::Claude, inputs(None));
     let now = chrono::DateTime::from_timestamp(Utc::now().timestamp() - 40, 0).unwrap();
-    let mut turn =
-        |index: i64, seconds: i64, model: &str, per_turn: Option<&str>, effort: Option<&str>| {
-            let start = now + Duration::seconds(index);
-            let id = format!("short-{index}");
-            derive.derive(&record(
-                json!({"type":"user","sessionId":session,"timestamp":start,
+    let mut turn = |index, secs: i64, model: &str, per_turn: Option<&str>, effort: Option<&str>| {
+        let start = now + Duration::seconds(index);
+        let id = format!("short-{index}");
+        derive.derive(&record(
+            json!({"type":"user","sessionId":session,"timestamp":start,
             "message":{"content":"request"}}),
-            ));
-            derive.derive(&record(
-                json!({"type":"assistant","sessionId":session,"uuid":id,
+        ));
+        derive.derive(&record(
+            json!({"type":"assistant","sessionId":session,"uuid":id,
             "timestamp":start + Duration::milliseconds(500),"apiBlockIndex":0,
             "requestedModel":"requested-only","advisorModel":"advisor-only",
             "perTurnEffort":per_turn,"effort":effort,
             "message":{"id":id,"model":model,"content":[{"type":"text","text":"ok"}]}}),
-            ));
-            let work = derive.derive(&record(
-                json!({"type":"system","subtype":"stop_hook_summary",
-            "sessionId":session,"timestamp":start + Duration::milliseconds(seconds * 1000 + 758)}),
-            ));
-            let footers = summaries(&work);
-            assert_eq!(footers.len(), 1);
-            assert!(
-                footers[0]
-                    .payload
-                    .starts_with(&format!("-# ⏱️ {seconds}초 ("))
-            );
-            footers[0]
-                .payload
-                .split_once(") · ")
-                .map(|(_, fields)| fields.to_owned())
-        };
+        ));
+        let work = derive.derive(&record(
+            json!({"type":"system","subtype":"stop_hook_summary",
+            "sessionId":session,"timestamp":start + Duration::milliseconds(secs * 1000 + 758)}),
+        ));
+        let footers = summaries(&work);
+        assert_eq!(footers.len(), 1);
+        assert!(footers[0].payload.starts_with(&format!("-# ⏱️ {secs}초 (")));
+        footers[0]
+            .payload
+            .split_once(") · ")
+            .map(|(_, fields)| fields.to_owned())
+    };
     let short = turn(0, 0, "claude-haiku-5-5", None, Some("low"));
     assert_eq!(short.as_deref(), Some("Haiku 5.5 (low)"));
 
