@@ -61,11 +61,8 @@ pub(crate) fn resolve_agent_prompt_path(agent_id: &str, provider: Option<&str>) 
         return Some(resolve_configured_path(&runtime_root, &path));
     }
 
-    Some(
-        crate::runtime_layout::managed_agents_root(&runtime_root)
-            .join(agent_id)
-            .join("IDENTITY.md"),
-    )
+    crate::services::channel_roles::config_projection::default_prompt_path(agent_id)
+        .map(PathBuf::from)
 }
 
 async fn run_prompt_auto_commit(

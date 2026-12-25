@@ -2,6 +2,7 @@ import { useCallback, type Dispatch, type SetStateAction } from "react";
 import {
   clearOnboardingDraft,
   type AgentDef,
+  type AgentKind,
   type BotInfo,
   type ChannelAssignment,
   type ProviderBotEntry,
@@ -9,7 +10,8 @@ import {
   type ProviderStatus,
   type SelectableOnboardingGuild,
 } from "../onboardingDraft";
-import { request, requestOnboardingCompleteWithErrorBody } from "../../api/httpClient";
+import { ApiRequestError, request, requestOnboardingCompleteWithErrorBody } from "../../api/httpClient";
+import { readSecretaryAnswers, writeSecretaryAnswers } from "./secretaryAnswers";
 import { TEMPLATES } from "./templates";
 import type { CompletionChecklistItem } from "./OnboardingWizardSections";
 
@@ -284,6 +286,26 @@ export function useOnboardingWizardActions({
     [setAgents],
   );
 
+  const chooseAgentKind = useCallback(
+    async (agentId: string, kind: AgentKind | undefined) => {
+      let saved = readSecretaryAnswers("");
+      if (kind === "secretary") {
+        try {
+          const { agent } = await request(`/api/agents/${encodeURIComponent(agentId)}`, { suppressErrorToast: true }, "AgentResponse");
+          saved = readSecretaryAnswers(agent.prompt_content ?? "");
+          if (!saved) setError(tr("역할 프롬프트에서 직접 고친 비서 응대 설정은 그대로 두고, 여기 적은 답은 저장하지 않아요.", "The secretary settings edited by hand in the role prompt stay as they are; answers entered here are not saved."));
+        } catch (error) {
+          if (!(error instanceof ApiRequestError && error.status === 404)) {
+            return setError(tr("저장한 비서 응대 설정을 불러오지 못했어요. 다시 골라 주세요.", "Could not load the saved secretary settings. Choose again."));
+          }
+        }
+      }
+      setAgents((prev) => prev.map((item) =>
+        item.id === agentId ? { ...item, kind, prompt: writeSecretaryAnswers(item.prompt, saved?.answers) } : item));
+    },
+    [setAgents, setError, tr],
+  );
+
   const generateAiPrompt = useCallback(
     async (agentId: string) => {
       const agent = agents.find((item) => item.id === agentId);
@@ -297,7 +319,8 @@ export function useOnboardingWizardActions({
         }), "OnboardingPromptResponse");
         if (data.prompt) {
           setAgents((prev) =>
-            prev.map((item) => (item.id === agentId ? { ...item, prompt: data.prompt ?? item.prompt } : item)),
+            prev.map((item) => (item.id === agentId
+              ? { ...item, prompt: writeSecretaryAnswers(data.prompt ?? item.prompt, readSecretaryAnswers(item.prompt)?.answers) } : item)),
           );
         }
       } catch {
@@ -391,6 +414,7 @@ export function useOnboardingWizardActions({
   return {
     addCustomAgent,
     checkProviders,
+    chooseAgentKind,
     fetchChannels,
     generateAiPrompt,
     handleComplete,

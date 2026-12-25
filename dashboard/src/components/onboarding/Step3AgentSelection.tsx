@@ -3,8 +3,10 @@ import { useId, type Dispatch, type RefObject, type SetStateAction } from "react
 
 import { Select } from "../../kit/free/select-clean";
 import { Cap, cn } from "../common/KitPrimitives";
-import type { AgentDef } from "../onboardingDraft";
+import type { AgentDef, AgentKind } from "../onboardingDraft";
 import { SELECT_TOKEN_CLASS } from "../settings/SettingsPrimitives";
+import { readSecretaryAnswers, writeSecretaryAnswers } from "./secretaryAnswers";
+import { questions } from "./secretaryAnswers.json";
 import { TEMPLATES } from "./templates";
 import {
   ChecklistPanel,
@@ -30,6 +32,7 @@ interface Step3AgentSelectionProps {
   customDescEn: string;
   customName: string;
   customNameEn: string;
+  chooseAgentKind: (agentId: string, kind: AgentKind | undefined) => Promise<void>;
   expandedAgent: string | null;
   generateAiPrompt: (agentId: string) => Promise<void>;
   generatingPrompt: boolean;
@@ -51,6 +54,29 @@ interface Step3AgentSelectionProps {
   tr: Tr;
 }
 
+type SecretaryAnswerFieldsProps = Pick<Step3AgentSelectionProps, "borderInput" | "inputStyle" | "tr"> &
+  { agent: AgentDef; setPrompt: (id: string, prompt: string) => void };
+
+function SecretaryAnswerFields({ agent, borderInput, inputStyle, setPrompt, tr }: SecretaryAnswerFieldsProps) {
+  const answers = readSecretaryAnswers(agent.prompt)?.answers;
+  return (
+    <fieldset disabled={!answers} className="m-0 grid min-w-0 grid-cols-1 gap-2 border-0 p-0 pb-4 sm:grid-cols-2">
+      <legend className="mb-2 p-0"><Cap>{answers
+        ? tr("비서가 답하는 방식이에요. 비워 둬도 돼요.", "How the secretary responds. You can leave these empty.")
+        : tr("시스템 프롬프트에서 직접 고친 구역이라 여기서는 바꿀 수 없어요.", "This section was edited by hand in the system prompt, so it cannot be changed here.")}</Cap></legend>
+      {questions.map(([open, ko, exampleKo, en, exampleEn], index) => (
+        <label key={open} className="flex min-w-0 flex-col gap-1">
+          <Cap>{tr(ko, en)}</Cap>
+          <input type="text" className={inputStyle} style={{ borderColor: borderInput }}
+            placeholder={tr(`예: ${exampleKo}`, `e.g. ${exampleEn}`)} value={answers?.[index] ?? ""}
+            onChange={(event) => setPrompt(agent.id, writeSecretaryAnswers(agent.prompt,
+              answers?.map((answer, at) => (at === index ? event.target.value : answer))))} />
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
 export function Step3AgentSelection({
   actionRow,
   addCustomAgent,
@@ -63,6 +89,7 @@ export function Step3AgentSelection({
   customDescEn,
   customName,
   customNameEn,
+  chooseAgentKind,
   expandedAgent,
   generateAiPrompt,
   generatingPrompt,
@@ -84,6 +111,8 @@ export function Step3AgentSelection({
   tr,
 }: Step3AgentSelectionProps) {
   const promptId = useId();
+  const setPrompt = (id: string, prompt: string) =>
+    setAgents((current) => current.map((candidate) => (candidate.id === id ? { ...candidate, prompt } : candidate)));
   const customFields = [
     [tr("에이전트 이름", "Agent name"), customName, setCustomName],
     [tr("한 줄 설명", "Brief description"), customDesc, setCustomDesc],
@@ -143,12 +172,8 @@ export function Step3AgentSelection({
                       size="lg"
                       className={`${SELECT_TOKEN_CLASS} w-full min-w-0 [&_[class$=option-hint]]:whitespace-normal! [&_[class$=option-hint]]:[overflow-wrap:anywhere]`}
                       value={agent.kind ?? ""}
-                      onChange={(value) => {
-                        const kind = value === "general" || value === "secretary" ? value : undefined;
-                        setAgents((current) => current.map((candidate) =>
-                          candidate.id === agent.id ? { ...candidate, kind } : candidate,
-                        ));
-                      }}
+                      onChange={(value) =>
+                        void chooseAgentKind(agent.id, value === "general" || value === "secretary" ? value : undefined)}
                       options={[
                         { value: "", label: tr("기본값 (기존 설정 유지)", "Default (keep existing)") },
                         { value: "general", label: tr("일반", "General") },
@@ -157,6 +182,9 @@ export function Step3AgentSelection({
                       hint={secretaryDescription(tr) + (agent.kind === undefined ? ` ${tr("기본값은 기존 종류를 유지하고 새 에이전트는 일반으로 만들어요.", "Default keeps the existing kind, or uses General for a new agent.")}` : "")}
                     />
                   </div>
+                  {agent.kind === "secretary" && (
+                    <SecretaryAnswerFields {...{ agent, borderInput, inputStyle, setPrompt, tr }} />
+                  )}
                   {open && (
                     <div className="flex min-w-0 flex-col gap-2 pb-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -174,11 +202,7 @@ export function Step3AgentSelection({
                           `System prompt for ${agent.nameEn || agent.name}`,
                         )}
                         value={agent.prompt}
-                        onChange={(event) => {
-                          setAgents((current) =>
-                            current.map((candidate) => (candidate.id === agent.id ? { ...candidate, prompt: event.target.value } : candidate)),
-                          );
-                        }}
+                        onChange={(event) => setPrompt(agent.id, event.target.value)}
                         rows={6}
                         className={cn(inputStyle, "resize-y leading-5")}
                         style={{ borderColor: borderInput }}
