@@ -279,9 +279,38 @@ class GitGateTests(unittest.TestCase):
             self.assertEqual(scans.call_args_list.count(mock.call(source, path, mock.ANY)), 1)
         self.assertEqual(result, 1, stdout.getvalue())
         self.assertEqual(stdout.getvalue().splitlines(), [
-            "src/extra.rs:1: new Rust comment",
-            "src/fresh.rs:2: new Rust comment",
-            "FAIL: 2 added Rust lines contain unprotected comments",
+            "src/extra.rs:1: new comment",
+            "src/fresh.rs:2: new comment",
+            "FAIL: 2 added lines contain unprotected comments",
+        ])
+
+    def test_added_typescript_comments_fail_but_addresses_and_tool_markers_pass(self) -> None:
+        name = "dashboard/src/View.tsx"
+        self.write(name, "export const old = 1; // old prose\n")
+        self.write("dashboard/src/api.ts", "export {};\n")
+        base = self.commit("seed")
+        clean = (
+            "// @vitest-environment happy-dom\n"
+            "// SPDX-License-Identifier: MIT\n"
+            '/// <reference types="vite/client" />\n'
+            "const load = () => import(/* @vite-ignore */ `https://${host + `//${port}`}//x`);\n"
+            "const pattern = /https?:\\/\\/[/\"']/;\n"
+            "// @ts-expect-error untyped\n"
+            "const pick = <T,>(items: T[]) => items.length / 2;\n"
+            "// eslint-disable-next-line no-console\n"
+            'const view = <Link<string> href="https://a.invalid//b">it\'s https://a.invalid {"//"}</Link>;\n'
+            "export const old = 1; // old prose\n"
+        )
+        self.write(name, clean)
+        result = self.run_gate(base, head=None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.write(name, clean + "const next = (\n  <p>\n    {/* prose */}\n  </p>\n); // trailing\n")
+        self.write("dashboard/src/api.ts", "/** doc */\nexport {};\n")
+        self.commit("add TypeScript prose")
+        result = self.run_gate(base)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines()[:-1], [
+            f"{name}:13: new comment", f"{name}:15: new comment", "dashboard/src/api.ts:1: new comment",
         ])
 
     def test_unresolvable_base_exits_two(self) -> None:
