@@ -27,7 +27,7 @@ use crate::services::agy_acp::{
     support::advertises_resume,
     wire,
 };
-use crate::services::provider::{CancelSource, CancelToken, cancel_requested, session_prompt};
+use crate::services::provider::{CancelSource, CancelToken, cancel_requested};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 
@@ -383,10 +383,10 @@ async fn drive(
 
         let recovery_pairs = context_lost.then(|| fallback.as_ref().map_or(0, |(_, pairs)| *pairs));
         let restored_pairs = recovery_pairs.or_else(|| {
-            let token = request
+            request
                 .cancel
-                .filter(|_| fresh && request.resume.is_none())?;
-            session_prompt::planned_recent_pairs(token)
+                .filter(|_| fresh && request.resume.is_none())?
+                .planned_recent_pairs()
         });
         if let Some(pairs) = restored_pairs {
             driver
@@ -1916,7 +1916,7 @@ done"#,
                 [resume.unwrap_or(FRESH).to_owned()],
             );
             let cancel = CancelToken::new();
-            session_prompt::arm(
+            crate::services::provider::session_prompt::arm(
                 &cancel,
                 None,
                 &crate::services::provider::ProviderKind::Antigravity,
@@ -1925,7 +1925,7 @@ done"#,
                 vec![],
             );
             if let Some(pairs) = planned {
-                session_prompt::plan_recent_pairs(&cancel, pairs);
+                cancel.plan_recent_pairs(pairs);
             }
             let gate = OwnershipGate::default();
             let mut seen = Observation {

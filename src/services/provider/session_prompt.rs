@@ -76,17 +76,17 @@ pub fn arm_fallback_with_pairs(
     }
 }
 
-pub fn plan_recent_pairs(token: &CancelToken, pairs: usize) {
-    if let Some(capture) = token.prompt_capture.get() {
-        let _ = capture.planned_pairs.set(pairs);
-    }
-}
-
-pub(crate) fn planned_recent_pairs(token: &CancelToken) -> Option<usize> {
-    token.prompt_capture.get()?.planned_pairs.get().copied()
-}
-
 impl CancelToken {
+    pub fn plan_recent_pairs(&self, pairs: usize) {
+        if let Some(capture) = self.prompt_capture.get() {
+            let _ = capture.planned_pairs.set(pairs);
+        }
+    }
+
+    pub(crate) fn planned_recent_pairs(&self) -> Option<usize> {
+        self.prompt_capture.get()?.planned_pairs.get().copied()
+    }
+
     pub(crate) fn record_admitted_prompt(
         &self,
         session: &str,
