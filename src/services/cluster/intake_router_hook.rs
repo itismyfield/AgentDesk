@@ -478,10 +478,26 @@ async fn route_to_instance(
     if target != ctx.leader_instance_id
         && !intake_route::is_unselected_for_placement(ctx.provider, ctx.channel_id)
     {
-        return apply_observe_mode(
-            ctx.mode,
-            required_block(format!("O channel runs only on its gateway, not {target}")),
+        let returns_alone = matches!(
+            basis,
+            IntakeRoutingBasis::LiveForeignOwner | IntakeRoutingBasis::PreferredLabels
         );
+        if !returns_alone || ctx.mode.is_observe() {
+            return apply_observe_mode(
+                ctx.mode,
+                required_block(format!("O channel runs only on its gateway, not {target}")),
+            );
+        }
+        tracing::info!(
+            channel_id = ctx.channel_id,
+            user_msg_id = ctx.user_msg_id,
+            target_instance_id = target,
+            ?basis,
+            "[intake_router] O input held until its placement returns to the gateway"
+        );
+        return IntakeRouterDecision::Blocked {
+            reason: IntakeBlockedReason::Transient(TransientIntake::ExecutionRead),
+        };
     }
     let target_instance_id = target.to_string();
     let (resolved_owner, outcome) = if basis == IntakeRoutingBasis::LiveForeignOwner {

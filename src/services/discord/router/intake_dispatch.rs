@@ -58,7 +58,7 @@ pub(in crate::services::discord::router) use attachment::{
     prepare_admitted_live_attachments, restore_thread_session,
 };
 pub(in crate::services::discord) use boot_custody::{watch_notice_sources, writer_boot_held};
-use notice::notify_blocked_intake;
+use notice::{BlockedNotice, notify_blocked_intake};
 #[cfg(unix)]
 pub(in crate::services::discord) use queued::fail_unstartable_front;
 pub(in crate::services::discord::router) use queued::hand_back_race_lost;
@@ -318,7 +318,8 @@ async fn finish_admission(
             return boot_custody::retain(deps, submission, prepared).await;
         }
         IntakeAdmission::WriterBlocked { cause, ref reason } => {
-            notify_blocked_intake(deps, &submission, reason, Some(cause)).await;
+            let notice = BlockedNotice::Refused(Some(cause));
+            notify_blocked_intake(deps, &submission, reason, notice).await;
             return Ok(SourceDisposition::LeaveUnread);
         }
         IntakeAdmission::Local(permit) => {
@@ -346,7 +347,7 @@ async fn finish_admission(
                 let reason = IntakeBlockedReason::RoutingDependencyFailed {
                     detail: "기존 실행 여부를 확인하지 못해 새 실행을 보류했습니다.".into(),
                 };
-                notify_blocked_intake(deps, &submission, &reason, None).await;
+                notify_blocked_intake(deps, &submission, &reason, BlockedNotice::Held).await;
             }
             let why = format!("replay check deferred ({defer:?})");
             hold_in_custody(deps, submission, why).await?;
@@ -354,7 +355,11 @@ async fn finish_admission(
         IntakeAdmission::Blocked { ref reason }
             if submission.origin.should_notify_blocked(reason) =>
         {
-            notify_blocked_intake(deps, &submission, reason, None).await;
+            let notice = match reason {
+                IntakeBlockedReason::OwnerLookupFailed { .. } => BlockedNotice::Held,
+                _ => BlockedNotice::Refused(None),
+            };
+            notify_blocked_intake(deps, &submission, reason, notice).await;
         }
         IntakeAdmission::Forwarded { .. }
         | IntakeAdmission::SkippedDuplicate
