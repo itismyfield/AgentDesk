@@ -94,3 +94,5 @@ The repository producer uses `git cat-file --batch` and is not a byte-for-byte
 copy of the skill. Policy changes need parity evidence and review.
 The historical operator patch in `docs/operator-patches/5758-pr-cap-helper.patch`
 is not the current production-cap policy.
+
+<!-- doc-path-refs: removed test.rs -->
