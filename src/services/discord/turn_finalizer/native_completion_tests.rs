@@ -2817,9 +2817,6 @@ async fn a_thread_turn_ends_as_its_parents_agent_unless_its_session_has_an_owner
         .unwrap();
         let mut run = b2b_context(thread, thread + 10);
         run.session_key = Some(key.clone());
-        shared
-            .turn_start_times
-            .insert(channel, std::time::Instant::now());
         let ended = finish_unowned(
             &shared,
             &run,
