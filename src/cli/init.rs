@@ -1,6 +1,7 @@
 use crate::services::onboarding::{
     self,
     init::{self, OnboardingAgentKind},
+    secretary,
 };
 use crate::services::provider::ProviderRuntimeExt;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -99,6 +100,24 @@ fn prompt_agent_kind(role: &str) -> Option<OnboardingAgentKind> {
             _ => println!("1 또는 2를 입력하세요."),
         }
     }
+}
+
+fn prompt_secretary_answers(role: &str, provider: &str) -> Result<(), String> {
+    let path = crate::services::agent_prompt::resolve_agent_prompt_path(role, Some(provider))
+        .ok_or("cannot determine runtime root")?;
+    let saved = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let Some((_, mut answers)) = secretary::read(&saved) else {
+        println!("  {role}: 직접 고친 비서 응대 설정은 그대로 둡니다.");
+        return Ok(());
+    };
+    println!("\n  {role}: 비서가 답하는 방식 (Enter: [ ] 안의 값 그대로)");
+    for ([_, label, example, ..], answer) in secretary::FORMAT.questions.iter().zip(&mut answers) {
+        let input = prompt_line(&format!("    {label} (예: {example}) [{answer}]: "));
+        if !input.is_empty() {
+            *answer = input;
+        }
+    }
+    secretary::save(&path, &secretary::render(&answers))
 }
 
 fn prompt_yes_no(msg: &str, default: bool) -> bool {
@@ -745,6 +764,11 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
             &default_agent_prompt(role),
         )?;
     }
+    for (role, kind) in &role_kinds {
+        if *kind == Some(OnboardingAgentKind::Secretary) {
+            prompt_secretary_answers(role, provider)?;
+        }
+    }
 
     let home = dirs::home_dir().ok_or("Error: cannot determine home directory")?;
     let bin_dir = root.join("bin");
@@ -993,6 +1017,77 @@ mod tests {
                 .kind,
             Some(AgentKind::Secretary)
         );
+    }
+
+    #[test]
+    fn secretary_answers_reach_the_assembled_prompt_and_blanks_leave_it_unchanged() {
+        use crate::services::channel_roles::SettingsChannel;
+        use crate::services::discord::prompt_builder::{DispatchProfile, build_system_prompt};
+        use poise::serenity_prelude::ChannelId;
+
+        for (answers, lines) in [
+            (
+                ["대장", "존댓말", "한국어", "Asia/Seoul", "낮음"],
+                &[
+                    "- 사용자를 부르는 호칭은 “대장”입니다.",
+                    "- 말투는 “존댓말”입니다.",
+                    "- 답할 때 쓰는 언어는 “한국어”입니다.",
+                    "- 날짜와 시간의 기준 시간대는 “Asia/Seoul”입니다.",
+                    "- 먼저 제안하는 강도는 “낮음”입니다.",
+                ][..],
+            ),
+            ([""; 5], &[][..]),
+        ] {
+            let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+            init::PrimaryBot {
+                guild_id: "123",
+                token: "fixture",
+                provider: "claude",
+                owner_id: None,
+            }
+            .write_artifacts(
+                root.path(),
+                &[init::InitChannel {
+                    id: "101".into(),
+                    name: "help".into(),
+                    role: "assistant".into(),
+                }],
+                &BTreeMap::from([("assistant".into(), Some(OnboardingAgentKind::Secretary))]),
+                "test",
+                &crate::config::DatabaseConfig::default(),
+                false,
+            )
+            .unwrap();
+            let channel = ChannelId::new(101);
+            let settings = SettingsChannel::of(channel, Some("help"));
+            let binding = crate::services::discord::settings::resolve_role_binding(&settings);
+            let binding = binding.expect("the new channel is bound");
+            let path = Path::new(&binding.prompt_file);
+            write_prompt_if_missing(path, &default_agent_prompt("assistant")).unwrap();
+            let assembled = || {
+                build_system_prompt(
+                    "ctx",
+                    &[],
+                    "/tmp",
+                    channel,
+                    "tok",
+                    Some(&binding),
+                    DispatchProfile::Full,
+                    None,
+                    None,
+                    None,
+                    false,
+                    false,
+                )
+            };
+            let before = assembled();
+            assert!(before.contains("- role: assistant"), "{before}");
+            let answers = answers.map(str::to_owned);
+            secretary::save(path, &secretary::render(&answers)).unwrap();
+            let after = assembled();
+            assert_eq!(after == before, lines.is_empty());
+            assert!(after.contains(&lines.join("\n")), "{after}");
+        }
     }
 
     #[test]

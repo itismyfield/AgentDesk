@@ -268,6 +268,17 @@ pub async fn settle_publication(
     Ok(updated.rows_affected() == 1)
 }
 
+pub async fn withdraw_unposted(pool: &PgPool, request_id: Uuid) -> Result<bool, sqlx::Error> {
+    let withdrawn = sqlx::query(
+        "DELETE FROM decision_publications
+         WHERE request_id = $1 AND state = 'posting' AND scanned_at IS NOT NULL",
+    )
+    .bind(request_id)
+    .execute(pool)
+    .await?;
+    Ok(withdrawn.rows_affected() == 1)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "text", rename_all = "snake_case")]

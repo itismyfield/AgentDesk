@@ -247,6 +247,7 @@ mod forum {
         last_edit_target: Option<(u64, u64)>,
         posts: usize,
         lose_post: bool,
+        fail_post: bool,
         limit_post: bool,
         post_attempts: Vec<std::time::Instant>,
         refuse_moderation: bool,
@@ -316,6 +317,9 @@ mod forum {
         if std::mem::take(&mut forum.limit_post) {
             let limit = [("retry-after", "0.5"), ("x-ratelimit-global", "true")];
             return (limit, refused(StatusCode::TOO_MANY_REQUESTS)).into_response();
+        }
+        if std::mem::take(&mut forum.fail_post) {
+            return refused(StatusCode::BAD_GATEWAY);
         }
         forum.wire = wire;
         forum.initial = body["message"].clone();
@@ -999,6 +1003,33 @@ mod forum {
         let shown = rig.read(id).await;
         assert_eq!(shown.publication.publication, PublicationState::Disabled);
         assert_eq!(shown.publication.forum_thread_id.as_deref(), Some("800"));
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_post_refused_by_a_server_error_is_posted_again_once_pg() {
+        let rig = Rig::new().await;
+        let id = rig.ask().await;
+        rig.mock.lock().unwrap().fail_post = true;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            worker::sweep(&rig.pool, &*rig.registry, &rig.shared)
+                .await
+                .unwrap();
+            let forum = rig.mock.lock().unwrap();
+            seen.push((forum.post_attempts.len(), forum.posts));
+            drop(forum);
+            sqlx::query(
+                "UPDATE decision_publications SET scanned_at = scanned_at - INTERVAL '61 seconds'",
+            )
+            .execute(&rig.pool)
+            .await
+            .unwrap();
+        }
+        assert_eq!(seen, [(1, 0), (1, 0), (2, 1), (2, 1)]);
+        let shown = rig.read(id).await.publication;
+        assert_eq!(shown.publication, PublicationState::Disabled);
+        assert_eq!(shown.forum_thread_id.as_deref(), Some("800"));
         rig.close().await;
     }
 

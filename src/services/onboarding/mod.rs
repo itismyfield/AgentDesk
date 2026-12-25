@@ -1,6 +1,7 @@
 mod channel;
 pub mod init;
 mod provider;
+pub mod secretary;
 
 use init::{
     OnboardingAgentKind, load_onboarding_config, onboarding_agent, onboarding_agent_index,
@@ -31,6 +32,7 @@ use sha2::{Digest, Sha256};
 use crate::app_state::AppState;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::error::{AppError, AppResult};
+use crate::services::channel_roles::config_projection::role_projection_from_channel;
 use crate::services::provider::ProviderKind;
 use crate::utils::discord::parse_owner_id;
 
@@ -1555,6 +1557,12 @@ fn write_agentdesk_config(
         channel.name = Some(mapping.channel_name.clone());
         channel.workspace = Some(workspace);
         channel.provider = Some(provider.to_string());
+        if let (Some(OnboardingAgentKind::Secretary), Some(prompt)) =
+            (mapping.kind, &mapping.system_prompt)
+        {
+            let role = role_projection_from_channel(agent, provider, &channel);
+            secretary::save(Path::new(&role.prompt_file), prompt)?;
+        }
         agent.channels.insert(provider, channel);
         if ProviderKind::from_str(provider) == Some(ProviderKind::Antigravity) {
             connect_agy_channel(&mut config, &mapping.channel_id);
@@ -2153,12 +2161,55 @@ mod role_map_retirement_tests {
         let client = reqwest::Client::new();
         let mut channel =
             json!({"role_id": "assistant", "channel_id": "237", "channel_name": "help"});
-        for (choice, expected) in [
-            (None, None),
-            (Some("secretary"), Some(AgentKind::Secretary)),
-            (None, Some(AgentKind::Secretary)),
-            (Some("general"), None),
+        let with_answers = |head: &str, name: &str, tail: &str| {
+            let answers = [name, "", "한국어", "", ""].map(str::to_owned);
+            format!("{head}{}{tail}", secretary::render(&answers))
+        };
+        let role_prompt = root.path().join("config/agents/assistant/IDENTITY.md");
+        let edited = with_answers("사람이 고친 역할", "대장", "\n\n구역 아래 글\n");
+        let by_hand = edited.replace("입니다.\n", "이다.\n");
+        for (choice, expected, name, before, after) in [
+            (None, None, "대장", None, None),
+            (
+                Some("secretary"),
+                Some(AgentKind::Secretary),
+                "대장",
+                None,
+                Some(with_answers("새 역할", "대장", "")),
+            ),
+            (
+                Some("secretary"),
+                Some(AgentKind::Secretary),
+                "보스",
+                Some(&edited),
+                Some(edited.replace("“대장”", "“보스”")),
+            ),
+            (
+                Some("secretary"),
+                Some(AgentKind::Secretary),
+                "보스",
+                Some(&by_hand),
+                Some(by_hand.clone()),
+            ),
+            (
+                None,
+                Some(AgentKind::Secretary),
+                "보스",
+                Some(&edited),
+                Some(edited.clone()),
+            ),
+            (
+                Some("general"),
+                None,
+                "보스",
+                Some(&edited),
+                Some(edited.clone()),
+            ),
         ] {
+            channel["system_prompt"] = json!(with_answers("새 역할", name, ""));
+            if let Some(before) = before {
+                std::fs::write(&role_prompt, before).unwrap();
+            }
             if let Some(kind) = choice {
                 channel["kind"] = json!(kind);
             } else {
@@ -2187,6 +2238,7 @@ mod role_map_retirement_tests {
                 Some(SecretaryScope::LegacyChannel)
             );
             assert_eq!(reloaded.secretary_scope(912, None), None);
+            assert_eq!(std::fs::read_to_string(&role_prompt).ok(), after);
         }
 
         let duplicate: CompleteBody = serde_json::from_value(json!({
