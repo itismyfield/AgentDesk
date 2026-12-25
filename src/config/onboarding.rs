@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 /// dropped into, and the channel-name suffix → CLI provider map used by
 /// dashboard / Discord wizard auto-detection. (#1110, Epic #912 Phase P6)
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct OnboardingConfig {
     /// Override for `discord.guild_id` when onboarding tooling needs to
     /// target a different guild than the runtime bots. Most setups leave
@@ -27,10 +27,6 @@ pub struct OnboardingConfig {
     /// Set a value to null to remove that suffix from routing.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub provider_suffix_map: std::collections::BTreeMap<String, Option<String>>,
-    /// Reserved compatibility field; currently has no runtime effect.
-    /// Dashboard provider-picker settings are maintained separately.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub provider_options: Vec<String>,
     /// Default provider id when nothing else (channel suffix, agent_id)
     /// gives a hint. When unset, falls back to the registry's
     /// `default_channel_provider` (currently `claude`).
