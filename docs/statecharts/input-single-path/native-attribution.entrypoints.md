@@ -594,9 +594,9 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/queue_io/backstop.rs:220` | `schedule_deferred_idle_queue_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/backstop.rs:232` | `schedule_deferred_idle_queue_kickoff_immediate` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/backstop.rs:238` | `schedule_deferred_idle_queue_kickoff_immediate` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_io/backstop.rs:371` | `arm_slow_idle_queue_backstop_if_queue_nonempty` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_io/backstop.rs:428` | `wake_coalesced` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_io/backstop.rs:669` | `reconcile_all_ready_idle_queues` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_io/backstop.rs` (60초 확인) | `spawn_turn_completion_idle_queue_listener` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_io/backstop.rs` (보류 해제 신호) | `QueueReleaseWatch::arm_until` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_io/backstop.rs` | `reconcile_all_ready_idle_queues` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/backstop.rs` | `schedule_deferred_idle_queue_kickoff_inner` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/input_owner/claude_handoff.rs` | `schedule` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/input_owner/closed.rs:28` | `closed` | Kick(wake/event/queue admission, 같은 head 재검증) |

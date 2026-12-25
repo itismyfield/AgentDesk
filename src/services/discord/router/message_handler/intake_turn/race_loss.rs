@@ -43,7 +43,6 @@ async fn enqueue_race_loss_requeued_intervention(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    user_msg_id: MessageId,
     intervention: Intervention,
     cause: QueuedIntakeCause,
 ) -> crate::services::discord::MailboxEnqueueOutcome {
@@ -56,45 +55,6 @@ async fn enqueue_race_loss_requeued_intervention(
         ),
     )
     .await;
-    if input_refusal(outcome.refusal_reason) {
-        return outcome;
-    }
-    if !outcome.enqueued && outcome.persistence_error.is_none() {
-        return outcome;
-    }
-    if outcome.persistence_error.is_some() {
-        let cleared = crate::services::discord::mailbox_clear_pending_dispatch_reservation(
-            shared,
-            provider,
-            channel_id,
-            user_msg_id,
-        )
-        .await;
-        if !cleared {
-            tracing::error!(
-                provider = provider.as_str(),
-                channel_id = channel_id.get(),
-                user_message_id = user_msg_id.get(),
-                "race-loss persistence rollback could not clear the pending dispatch reservation"
-            );
-        }
-    } else {
-        let abandoned = crate::services::discord::mailbox_abandon_pending_dispatch(
-            shared,
-            provider,
-            channel_id,
-            user_msg_id,
-        )
-        .await;
-        if !abandoned {
-            tracing::debug!(
-                provider = provider.as_str(),
-                channel_id = channel_id.get(),
-                user_message_id = user_msg_id.get(),
-                "race-loss enqueue had no matching pending dispatch reservation to abandon"
-            );
-        }
-    }
     if outcome.enqueued && outcome.persistence_error.is_none() {
         use crate::services::discord::queue_io;
         match cause {
@@ -112,15 +72,7 @@ async fn enqueue_race_loss_requeued_intervention(
                 channel_id,
                 "intake_session_transition_busy",
             ),
-            QueuedIntakeCause::ExpiryDeferred => {
-                queue_io::arm_slow_idle_queue_backstop_if_queue_nonempty(
-                    shared,
-                    provider,
-                    channel_id,
-                    "intake_expiry_deferred",
-                )
-                .await;
-            }
+            QueuedIntakeCause::ExpiryDeferred => {}
         }
     }
     outcome
@@ -150,7 +102,6 @@ pub(super) async fn handle_race_loss_enqueue(
         shared,
         &bot_owner_provider,
         channel_id,
-        user_msg_id,
         build_race_requeued_intervention(
             request_owner,
             user_msg_id,

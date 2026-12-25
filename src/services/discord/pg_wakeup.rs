@@ -112,7 +112,12 @@ impl Hub {
             let Some(signal) = signal.upgrade() else {
                 return false;
             };
-            if key.is_none_or(|key| key == candidate) {
+            if key.is_none_or(|key| {
+                key == candidate
+                    || (key.0 == "queue-release"
+                        && candidate.0.starts_with("queue-release:")
+                        && (key.1.is_empty() || key.1 == candidate.1))
+            }) {
                 signal.pulse();
             }
             true
@@ -251,6 +256,10 @@ pub fn subscribe_intake(pool: &PgPool, target: &str, provider: &str) -> Subscrip
     Subscription::new(hub, SubscriptionSource::Intake(signal))
 }
 
+pub fn subscribe_queue_release(pool: &PgPool, provider: &str, channel: &str) -> Subscription {
+    subscribe_intake(pool, &format!("queue-release:{provider}"), channel)
+}
+
 pub fn subscribe_dashboard(
     pool: &PgPool,
 ) -> impl futures::Stream<Item = DashboardNotice> + Send + use<> {
@@ -264,6 +273,16 @@ pub fn subscribe_dashboard(
         };
         Some((notice, (hub, notices)))
     })
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub async fn listening_for_tests(pool: &PgPool) -> Subscription {
+    let subscription = subscribe(pool, Topic::Outbox);
+    dashboard_listening(pool)
+        .wait_for(|ready| *ready)
+        .await
+        .unwrap();
+    subscription
 }
 
 pub fn dashboard_listening(pool: &PgPool) -> watch::Receiver<bool> {

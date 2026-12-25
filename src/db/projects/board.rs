@@ -207,8 +207,7 @@ macro_rules! listed {
                          'reason', 'approval', 'text', a.title, 'decision_request_id', a.request_id)
                      WHEN i.hold_reason IS NOT NULL THEN jsonb_build_object(
                          'reason', i.hold_reason, 'text', i.hold_text) END AS waiting
-                 FROM project_items i LEFT JOIN approvals a ON a.item_uid = i.uid
-                 WHERE i.eval IS NULL) ",
+                 FROM project_items i LEFT JOIN approvals a ON a.item_uid = i.uid) ",
             $rest
         )
     };
@@ -282,7 +281,8 @@ pub async fn projects(
     let ids: Vec<_> = rows.iter().map(|row| row.0.id.clone()).collect();
     let counted: Vec<(String, String, i64, i64)> = sqlx::query_as(listed!(
         "SELECT project_id, board_stage, COUNT(*), COUNT(waiting) FROM listed
-         WHERE project_id = ANY($1) GROUP BY project_id, board_stage ORDER BY board_stage"
+         WHERE project_id = ANY($1) AND eval IS NULL
+         GROUP BY project_id, board_stage ORDER BY board_stage"
     ))
     .bind(ids)
     .fetch_all(conn)
@@ -397,7 +397,7 @@ pub async fn items(
                  SELECT 1, substr(label, 7), label FROM unnest(i.labels) label
                  WHERE label LIKE 'agent:%') named
              JOIN agents a USING (id) ORDER BY named.place, named.at LIMIT 1) g ON true
-         WHERE i.project_id = $1 AND ($2::TEXT IS NULL OR i.id = $2)
+         WHERE i.project_id = $1 AND CASE WHEN $2::TEXT IS NULL THEN i.eval IS NULL ELSE i.id = $2 END
            AND ($3::TEXT IS NULL OR i.board_stage = $3) AND (NOT $4 OR i.waiting IS NOT NULL)
            AND ($5::BIGINT IS NULL OR i.item_seq < $5)
          ORDER BY i.item_seq DESC LIMIT $6"
