@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use poise::serenity_prelude as serenity;
 
 use crate::services::discord::model_catalog::is_default_picker_value;
+use crate::services::provider::ProviderKind;
 
 use super::commands::ProviderSettingsExt;
 use super::picker_components::{ephemeral_reply, selected_string_value};
@@ -110,6 +111,9 @@ fn model_picker_change_notice(
     relaunch: bool,
     reset_pending: bool,
 ) -> String {
+    if *provider == ProviderKind::Antigravity && !reset_pending {
+        return format!("{} 다음 턴부터 적용됩니다.", model_picker_saved(saved));
+    }
     let mut notice = if relaunch {
         model_picker_relaunch_notice(saved)
     } else {
@@ -129,9 +133,13 @@ fn model_picker_submit_notice(saved_model: Option<&str>, reset_pending: bool) ->
     } else {
         "현재 대화는 유지됩니다. 저장한 모델은 TUI를 다시 띄우거나 새 세션을 시작할 때 적용됩니다."
     };
+    format!("{} {session_note}", model_picker_saved(saved_model))
+}
+
+fn model_picker_saved(saved_model: Option<&str>) -> String {
     match saved_model {
-        Some(model) => format!("모델 설정을 `{model}`로 저장했습니다. {session_note}"),
-        None => format!("모델 설정을 기본값으로 저장했습니다. {session_note}"),
+        Some(model) => format!("모델 설정을 `{model}`로 저장했습니다."),
+        None => "모델 설정을 기본값으로 저장했습니다.".to_string(),
     }
 }
 
@@ -431,11 +439,9 @@ mod truthful_tests {
     #[test]
     fn restart_hint_tracks_resume_capability_without_overriding_reset_warning() {
         use crate::services::provider::ProviderKind;
-        for provider in [
-            ProviderKind::Claude,
-            ProviderKind::Codex,
-            ProviderKind::Antigravity,
-        ] {
+        let live = model_picker_change_notice(&ProviderKind::Antigravity, None, false, false);
+        assert!(live.contains("다음 턴부터") && !live.contains("/restart"));
+        for provider in [ProviderKind::Claude, ProviderKind::Codex] {
             for relaunch in [false, true] {
                 assert!(
                     model_picker_change_notice(&provider, None, relaunch, false)
