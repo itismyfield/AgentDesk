@@ -456,7 +456,7 @@ async fn independent_items_progress_but_only_a_landed_predecessor_releases_one_t
     world.status("graph", "b", "done").await;
     let proof = world.runs(&a).await;
     let landed = proof.iter().find(|r| r["stage_id"] == "land").unwrap();
-    assert_eq!(landed["outputs"][0]["outputs"]["main_commit"]["value"], sha);
+    assert_eq!(landed["outputs"][0]["outputs"]["main_commit"]["hash"], sha);
     world.status("graph", "a", "done").await;
     drop(server);
     let server = world.serve(SOON);
@@ -501,7 +501,7 @@ async fn related_turns_but_not_management_or_historical_sessions_block_graph_edi
             .refused(409, "project_session_live");
         for (key, agent, status) in [
             ("work", "lab-agent", "idle"),
-            ("control", "operator", "idle"),
+            ("control", "loose", "idle"),
             ("old", "lab-agent", "disconnected"),
         ] {
             sqlx::query("INSERT INTO sessions (session_key,agent_id,status,thread_channel_id) VALUES ($1,$2,$3,$4)")
@@ -1250,18 +1250,6 @@ async fn a_judge_works_only_after_its_evaluation_pg() {
     let whole = [&["make passed", "check not_skipped"][..], &PASSED[1..]].concat();
     assert_eq!(steps, whole);
     world.called("skip-fix", 1).await;
-    let mut graded = asked(vec![sample("제목", "fail")]);
-    graded["candidate"] = top.clone();
-    world.site.done("POST", evals, graded).await;
-    let listed = |evals: &Value| evals.as_array().unwrap().len() == 4;
-    let result = world.until(evals, "evals", listed).await[3]["payload"].take();
-    assert_eq!(result["candidate"]["level"], "top");
-    let mut plain = asked(vec![sample("제목", "fail")]);
-    plain["samples"][0]["item"]["level"] = json!("top");
-    world.site.done("POST", evals, plain).await;
-    let listed = |evals: &Value| evals.as_array().unwrap().len() == 5;
-    let result = world.until(evals, "evals", listed).await[4]["payload"].take();
-    assert_eq!(result["candidate"]["level"], Value::Null);
     let fix = world.status("code", "fix", "done").await;
     let would = world.site.get("/projects/code/shadow").await["events"].take();
     let would = would.as_array().unwrap().iter();
@@ -1296,6 +1284,18 @@ async fn a_judge_works_only_after_its_evaluation_pg() {
     for id in ["first-review", "other-review"] {
         assert_eq!(world.steps("code", id).await, whole);
     }
+    let mut graded = asked(vec![sample("제목", "fail")]);
+    graded["candidate"] = top.clone();
+    world.site.done("POST", evals, graded).await;
+    let listed = |evals: &Value| evals.as_array().unwrap().len() == 4;
+    let result = world.until(evals, "evals", listed).await[3]["payload"].take();
+    assert_eq!(result["candidate"]["level"], "top");
+    let mut plain = asked(vec![sample("제목", "fail")]);
+    plain["samples"][0]["item"]["level"] = json!("top");
+    world.site.done("POST", evals, plain).await;
+    let listed = |evals: &Value| evals.as_array().unwrap().len() == 5;
+    let result = world.until(evals, "evals", listed).await[4]["payload"].take();
+    assert_eq!(result["candidate"]["level"], Value::Null);
     world.close(server).await;
 }
 
