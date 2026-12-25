@@ -10,7 +10,7 @@ use super::super::super::admin_host_guard::diagnostic_pane;
 use super::super::super::formatting::truncate_str;
 use super::super::super::runtime_store;
 use super::super::super::{
-    Intervention, SharedData, channel_runs_turn, mailbox_queue_snapshots, mailbox_snapshot,
+    Intervention, SharedData, mailbox_queue_snapshots, mailbox_snapshot, observed_channel_turn,
     settled_turn_channels,
 };
 use crate::services::provider::ProviderKind;
@@ -40,13 +40,12 @@ async fn fetch_raw_provider_session_id(
         })
 }
 
-fn channel_state(recovering: bool, active: bool) -> &'static str {
-    if recovering {
-        "recovering"
-    } else if active {
-        "working"
-    } else {
-        "idle"
+fn channel_state(recovering: bool, active: Option<bool>) -> &'static str {
+    match (recovering, active) {
+        (true, _) => "recovering",
+        (false, Some(true)) => "working",
+        (false, Some(false)) => "idle",
+        (false, None) => "unknown",
     }
 }
 
@@ -74,9 +73,11 @@ pub(in crate::services::discord) async fn build_health_report(
         .unwrap_or_default();
     let running = settled_turn_channels(shared)
         .await
-        .with_mailboxes(&mailbox_snapshots)
-        .channels;
-    let active_request_count = running.len();
+        .with_mailboxes(&mailbox_snapshots);
+    let active_request_count = match running.complete {
+        true => running.channels.len().to_string(),
+        false => "unknown".to_string(),
+    };
     let queued_channel_count = mailbox_snapshots
         .values()
         .filter(|snapshot| snapshot.queue_depth() > 0)
@@ -97,7 +98,7 @@ pub(in crate::services::discord) async fn build_health_report(
             data.sessions.len(),
         )
     };
-    let active_request = running.contains(&channel_id);
+    let active_request = observed_channel_turn(shared, channel_id).await;
     let queued_count = channel_snapshot.queue_depth();
 
     let runtime_root = crate::config::runtime_root();
@@ -181,7 +182,11 @@ pub(in crate::services::discord) async fn build_health_report(
         raw_provider_session_id_short,
         truncate_str(session_key_text, 96),
         tmux_alive,
-        if active_request { "yes" } else { "no" },
+        match active_request {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "unknown",
+        },
         queued_count,
         pending_uploads
     )
@@ -205,7 +210,7 @@ pub(in crate::services::discord) async fn build_status_report(
             session.and_then(|s| s.channel_name.clone()),
         )
     };
-    let active_request = channel_runs_turn(shared, channel_id).await;
+    let active_request = observed_channel_turn(shared, channel_id).await;
     let active_owner = channel_snapshot.active_request_owner;
     let queued_count = channel_snapshot.queue_depth();
 

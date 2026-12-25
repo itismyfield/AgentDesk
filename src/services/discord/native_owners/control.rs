@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use super::{ChannelOwner, ChannelOwners};
+use crate::db::dispatched_sessions::hosted_execution::{HERDR_HOST, HostedExecution};
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, ControlFence, NativeControlKind, NativeControlPermit,
@@ -18,7 +19,19 @@ pub(in crate::services::discord) enum Authority {
 #[derive(Clone, Copy)]
 pub(in crate::services::discord) enum ControlTurn<'a> {
     Live(&'a Arc<CancelToken>),
-    Restarted { execution_nonce: &'a str },
+    Restarted {
+        execution: &'a HostedExecution,
+        turn_nonce: &'a str,
+    },
+}
+
+impl ControlTurn<'_> {
+    fn unrecorded(self) -> Result<Authority, String> {
+        match self {
+            Self::Live(_) => Ok(Authority::Ordinary),
+            Self::Restarted { .. } => Err("restarted turn has no recorded attempt".into()),
+        }
+    }
 }
 
 pub(in crate::services::discord) struct Claim {
@@ -84,13 +97,13 @@ pub(in crate::services::discord) async fn begin<C>(
     mailbox: impl Fn() -> Option<ChannelMailboxHandle>,
 ) -> Result<Authority, String> {
     let Some(owners) = owners else {
-        return Ok(Authority::Ordinary);
+        return turn.unrecorded();
     };
     if matches!(turn, ControlTurn::Live(token) if token.turn_nonce().is_none()) {
         return Ok(Authority::Ordinary);
     }
     let Some(store) = owners.existing(channel).await? else {
-        return Ok(Authority::Ordinary);
+        return turn.unrecorded();
     };
     let current_actor = mailbox().ok_or("native control mailbox unavailable")?;
     let snapshot = current_actor
@@ -124,8 +137,16 @@ pub(in crate::services::discord) async fn begin<C>(
                                 | AttemptPhase::Abandoned { .. }
                         )
                 }
-                ControlTurn::Restarted { execution_nonce } => {
-                    attribution.key.attempt.target.execution_nonce == execution_nonce
+                ControlTurn::Restarted {
+                    execution,
+                    turn_nonce,
+                } => {
+                    let target = &attribution.key.attempt.target;
+                    episode.turn_nonce == turn_nonce
+                        && target.host == HERDR_HOST
+                        && target.owner == execution.owner.logical_key
+                        && target.root == execution.owner.runtime_root
+                        && target.execution_nonce == execution.execution_nonce
                         && candidate.phase.may_have_sent()
                         && candidate.phase.unresolved()
                 }
@@ -134,7 +155,7 @@ pub(in crate::services::discord) async fn begin<C>(
         })
         .collect();
     let id = match matches.as_slice() {
-        [] => return Ok(Authority::Ordinary),
+        [] => return turn.unrecorded(),
         [(_, false)] => return Ok(Authority::Settled),
         [(id, true)] => id.clone(),
         _ => return Err("native control current attempt ambiguous".into()),

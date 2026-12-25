@@ -24,11 +24,22 @@ pub(super) struct Selected {
 }
 
 impl Selected {
-    pub(super) fn runs_herdr(&self) -> bool {
-        matches!(
-            HostedRecord::decode(self.hosted.as_ref()),
-            HostedRecord::Known(record) if record.state != HostedState::Retired
-        )
+    pub(super) fn needs_judged_holder(&self) -> bool {
+        match HostedRecord::decode(self.hosted.as_ref()) {
+            HostedRecord::Legacy => false,
+            HostedRecord::Known(record) => {
+                record.state != HostedState::Retired
+                    && matches!(
+                        ProviderKind::from_str(&record.owner.provider),
+                        Some(ProviderKind::Claude | ProviderKind::Codex)
+                    )
+            }
+            HostedRecord::Unknown(_) => true,
+        }
+    }
+
+    pub(super) fn hosted(&self) -> Option<&Value> {
+        self.hosted.as_ref()
     }
 }
 

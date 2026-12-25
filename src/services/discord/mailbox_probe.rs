@@ -99,34 +99,44 @@ pub async fn settled_turn_channels_by(
         .unwrap_or_else(|_| RunningTurns::read(false))
 }
 
-pub async fn settlement_holds_turn_or_unreadable(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-) -> bool {
+async fn settlement_holds_turn(shared: &Arc<SharedData>, channel: ChannelId) -> Option<bool> {
     #[cfg(unix)]
-    return read_settlement(shared, false, true, move |owners| {
+    return read_settlement(shared, Some(false), None, move |owners| {
         owners
             .has_active_turn(channel.get())
-            .unwrap_or_else(|error| {
+            .inspect_err(|error| {
                 tracing::warn!(
                     channel_id = channel.get(),
                     ?error,
                     "stored settlement unreadable"
                 );
-                true
             })
+            .ok()
     })
     .await;
     #[cfg(not(unix))]
     {
         let _ = (shared, channel);
-        false
+        Some(false)
     }
 }
 
+pub async fn settlement_holds_turn_or_unreadable(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+) -> bool {
+    settlement_holds_turn(shared, channel).await.unwrap_or(true)
+}
+
+pub async fn observed_channel_turn(shared: &Arc<SharedData>, channel: ChannelId) -> Option<bool> {
+    if mailbox_has_active_turn(shared, channel).await {
+        return Some(true);
+    }
+    settlement_holds_turn(shared, channel).await
+}
+
 pub async fn channel_runs_turn(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
-    mailbox_has_active_turn(shared, channel).await
-        || settlement_holds_turn_or_unreadable(shared, channel).await
+    observed_channel_turn(shared, channel).await.unwrap_or(true)
 }
 
 // Every probe here looks up without creating: a purged channel stays purged, and

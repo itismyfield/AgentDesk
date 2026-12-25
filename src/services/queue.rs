@@ -194,11 +194,12 @@ impl QueueService {
             #[cfg(unix)]
             let (session_info, selected) = http_force::select(pool, channel_id).await?;
             #[cfg(unix)]
-            let herdr_row = selected
-                .as_ref()
-                .is_some_and(http_force::Selected::runs_herdr);
+            let (needs_judged_holder, hosted) = match &selected {
+                Some(row) => (row.needs_judged_holder(), row.hosted().cloned()),
+                None => (session_info.is_some(), None),
+            };
             #[cfg(not(unix))]
-            let herdr_row = false;
+            let (needs_judged_holder, hosted) = (false, None::<Value>);
             #[cfg(not(unix))]
             let session_info =
                 crate::services::session_forwarding::load_cancel_turn_session(pool, channel_id)
@@ -304,13 +305,7 @@ impl QueueService {
             if let Some(stopped) = herdr.await {
                 return Ok(stopped);
             }
-            if !force
-                && herdr_row
-                && matches!(
-                    target.provider,
-                    Some(ProviderKind::Claude | ProviderKind::Codex)
-                )
-            {
+            if !force && needs_judged_holder {
                 return Err(conflict("no matching Herdr holder turn")
                     .with_context("session_key", session_key.as_deref()));
             }
@@ -371,15 +366,18 @@ impl QueueService {
             ),
         );
 
-            if let Some(session_key) = session_key.as_deref().filter(|_| !herdr_row) {
+            if let Some(session_key) = session_key.as_deref() {
                 if let Some(pool) = self.pg_pool.as_ref()
                     && let Err(error) = sqlx::query(
                         "UPDATE sessions
                      SET status = 'disconnected',
                          claude_session_id = NULL
-                     WHERE session_key = $1",
+                     WHERE session_key = $1
+                       AND hosted_execution IS NOT DISTINCT FROM $2
+                       AND COALESCE(hosted_execution->>'state', 'retired') = 'retired'",
                     )
                     .bind(session_key)
+                    .bind(hosted)
                     .execute(pool)
                     .await
                 {

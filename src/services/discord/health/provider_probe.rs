@@ -12,6 +12,7 @@ use super::provider_reasons::{
     PROVIDER_RESTART_PENDING,
 };
 use super::{HealthStatus, ProviderEntry, ProviderRuntimeRole};
+use crate::services::discord::mailbox_probe::RunningTurns;
 use crate::services::tui_o::{channel_policy::BootChannels, cutover};
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
 
@@ -81,11 +82,11 @@ struct ProviderHealthClassification {
 
 /// Counts and classifies a provider from its mailbox reads: only answered reads are counted,
 /// and an unanswered one leaves the runtime state incomplete instead of idle.
-pub(super) async fn probe_provider(
+pub(super) fn probe_provider(
     entry: &ProviderEntry,
     observations: &HashMap<ChannelId, Result<ChannelMailboxSnapshot, MailboxObservationFailure>>,
+    stored: RunningTurns,
     e2e_cells: &mut E2eCells,
-    deadline: tokio::time::Instant,
 ) -> ProviderProbe {
     let session_count = entry
         .shared
@@ -97,9 +98,7 @@ pub(super) async fn probe_provider(
         .iter()
         .filter_map(|(channel, observation)| Some((*channel, observation.as_ref().ok()?.clone())))
         .collect();
-    let running = crate::services::discord::settled_turn_channels_by(&entry.shared, deadline)
-        .await
-        .with_mailboxes(&mailbox_snapshots);
+    let running = stored.with_mailboxes(&mailbox_snapshots);
     let runtime_state_complete = running.complete
         && !observations
             .values()
@@ -470,13 +469,13 @@ mod tests {
             })
         };
         let mut observations = HashMap::from([(cell, recovering(7))]);
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        let isolated = probe_provider(&entry, &observations, &mut E2eCells::new(), deadline).await;
+        let stored = || crate::services::discord::settled_turn_channels(&entry.shared);
+        let isolated = probe_provider(&entry, &observations, stored().await, &mut E2eCells::new());
         assert_eq!(isolated.mailbox_snapshots[&cell].queue_depth(), 7);
         assert_eq!(isolated.queue_depth, 0);
         assert!(isolated.fully_recovered && isolated.degraded_reasons.is_empty());
         observations.insert(ChannelId::new(9_106_004), recovering(2));
-        let mixed = probe_provider(&entry, &observations, &mut E2eCells::new(), deadline).await;
+        let mixed = probe_provider(&entry, &observations, stored().await, &mut E2eCells::new());
         assert_eq!(mixed.queue_depth, 2);
         assert!(!mixed.fully_recovered);
         assert_eq!(mixed.status, HealthStatus::Degraded);

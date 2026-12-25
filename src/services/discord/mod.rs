@@ -170,7 +170,7 @@ pub(in crate::services::discord) use mailbox_finish::{
 };
 pub(in crate::services::discord) use mailbox_probe::{
     channel_runs_turn, mailbox_has_active_turn, mailbox_has_blocking_active_turn,
-    mailbox_has_blocking_active_turn_or_unreachable, settled_turn_channels,
+    mailbox_has_blocking_active_turn_or_unreachable, observed_channel_turn, settled_turn_channels,
     settled_turn_channels_by, settlement_holds_turn_or_unreadable,
 };
 // #3038 S1: re-export the extracted cluster type so the `SharedData` field

@@ -153,6 +153,7 @@ pub(super) async fn stop_restarted(
     else {
         return RestartedStop::Refused;
     };
+    let session = found.session_id();
     let HostedRecord::Known(record) = found.record else {
         return RestartedStop::Refused;
     };
@@ -166,8 +167,20 @@ pub(super) async fn stop_restarted(
     {
         return RestartedStop::Refused;
     }
+    let turn_nonce = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT active_turn_nonce FROM sessions WHERE id = $1 AND hosted_execution = $2",
+    )
+    .bind(session)
+    .bind(sqlx::types::Json(record.as_ref()))
+    .fetch_one(pool)
+    .await;
+    let Ok(Some(turn_nonce)) = turn_nonce else {
+        return RestartedStop::Refused;
+    };
     if let Some(expected) = expected
-        && (expected.execution != record || !expected.still_assigned(pool).await)
+        && (expected.execution != record
+            || expected.turn_nonce.as_ref() != Some(&turn_nonce)
+            || !expected.still_assigned(pool).await)
     {
         return RestartedStop::Refused;
     }
@@ -178,15 +191,16 @@ pub(super) async fn stop_restarted(
         shared.restart.native_channel_owners.get(),
         id,
         ControlTurn::Restarted {
-            execution_nonce: &record.execution_nonce,
+            execution: &record,
+            turn_nonce: &turn_nonce,
         },
         NativeControlKind::Stop,
         || shared.mailbox_peek(channel),
     )
     .await
     {
-        Ok(Authority::Claimed(claim)) => Some(claim),
-        Ok(Authority::Ordinary) => None,
+        Ok(Authority::Claimed(claim)) => claim,
+        Ok(Authority::Ordinary) => return RestartedStop::Refused,
         Ok(Authority::AlreadyRequested | Authority::Settled) => {
             return RestartedStop::Stop(HerdrStop::AlreadyRequested);
         }
@@ -307,7 +321,7 @@ pub(super) async fn stop_restarted(
         }
         _ => Some(NativeControlResult::Unconfirmed),
     };
-    if let (Some(claim), Some(result)) = (claim, result)
+    if let Some(result) = result
         && let Err(detail) = claim.record(result).await
     {
         tracing::warn!(channel_id = id, %detail, "restarted stop confirmation held");
