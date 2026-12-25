@@ -16,6 +16,7 @@ pub fn routine_with_thread(
         status: "enabled".to_string(),
         execution_strategy: execution_strategy.to_string(),
         post_prompt: true,
+        source_message_url: None,
         schedule: None,
         next_due_at: None,
         last_run_at: None,
