@@ -140,8 +140,8 @@ pub(in crate::services::discord) async fn handle_event(
                 .as_message_component()
                 .filter(|component| component.guild_id.is_some())
             {
-                if !component.data.custom_id.starts_with(super::super::decisions::publication::BUTTON)
-                    && !component_events::interaction_allowed(ctx, data, component.channel_id, component.channel.as_ref()).await
+                if !component_events::interaction_allowed(ctx, data, component.channel_id, component.channel.as_ref()).await
+                    && !super::super::decisions::discussion::owned(component, &data.shared).await
                 {
                     return Ok(());
                 }

@@ -316,6 +316,8 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
             admit_memory(owner)
             bots = (held.enter_context(acquire_bots(root.parent, manifest["profile"]["bots"], channels, ambient))
                     if measurement is None else None)
+            if bots is not None:
+                spawn = bots.staggered(spawn, started + wall_timeout)
             check_port(manifest["api"]["port"], API_PORTS)
             check_port(manifest["postgres"]["port"], PG_PORTS)
             owner.verify()

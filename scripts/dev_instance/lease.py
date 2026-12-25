@@ -1,5 +1,6 @@
-"""Close-only kernel leases: one fixed file per channel seat and one per bot and channel set, shared across hosts."""
+"""Close-only kernel leases: one fixed file per channel seat and one per channel, shared across hosts."""
 
+import contextlib
 import errno
 import fcntl
 import hashlib
@@ -12,6 +13,7 @@ import socket
 import stat
 import subprocess
 import sys
+import time
 import uuid
 
 from .files import InstanceError, _open_dir, instance_root, read_regular_text
@@ -25,24 +27,39 @@ HOLDER_READY_S = 20
 SECOND_SEAT_FREE_BYTES = 8 << 30
 MEMORY_INFO = Path("/proc/meminfo")
 HOLDER = """
-import fcntl, os, select, sys
+import fcntl, os, select, sys, time
 pool = os.path.expanduser(sys.argv[1])
 os.makedirs(pool, mode=0o700, exist_ok=True)
-fd = os.open(os.path.join(pool, sys.argv[2]), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+def opened(name):
+    return os.open(os.path.join(pool, name), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
 try:
-    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    for name in sys.argv[2].split(","):
+        fcntl.flock(opened(name), fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
     os.write(1, b"BUSY\\n")
     sys.exit()
-start = os.open(os.path.join(pool, sys.argv[3]), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-fcntl.flock(start, fcntl.LOCK_EX)
 os.write(1, b"HELD\\n")
+ready = lambda seconds: select.select([0], [], [], seconds)[0]
 while True:
-    if not select.select([0], [], [], 5 if start else 15)[0]:
+    if not ready(15):
         os.write(1, b".")
-        start = start and os.close(start)
-    elif not os.read(0, 1):
+        continue
+    request = os.read(0, 1)
+    if not request:
         break
+    if request != b"S":
+        continue
+    starts = [opened(name) for name in sys.argv[3].split(",")]
+    for start in starts:
+        fcntl.flock(start, fcntl.LOCK_EX)
+    last = max(float(os.pread(start, 32, 0) or 0) for start in starts)
+    if ready(min(5, max(0, last + 5 - time.time()))):
+        break
+    os.write(1, b"S")
+    ready(5)
+    for start in starts:
+        os.pwrite(start, b"%.6f" % time.time(), 0)
+        os.close(start)
 """
 
 
@@ -173,6 +190,28 @@ def acquire(root, instance_id, channels):
         raise
 
 
+def _held(path):
+    with open(path, "rb") as other:
+        try:
+            fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def holds_seat(pool, instance_id):
+    for name in os.listdir(pool):
+        if re.fullmatch(r"\.gateway(\.seat-[0-9a-f]{16})?\.lease", name):
+            path = Path(pool) / name
+            try:
+                owner = json.loads(path.read_bytes())["instance_id"]
+            except (ValueError, KeyError, TypeError):
+                owner = instance_id
+            if owner == instance_id and _held(path):
+                return True
+    return False
+
+
 def admit_memory(owner):
     if not sys.platform.startswith("linux"):
         return
@@ -180,12 +219,8 @@ def admit_memory(owner):
     if available and int(available[1]) << 10 > SECOND_SEAT_FREE_BYTES:
         return
     for path in owner.root.parent.glob(".gateway.seat-*.lease"):
-        if path.name != owner.name:
-            with open(path, "rb") as other:
-                try:
-                    fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    raise LeaseBusy(errno.ENOMEM) from None
+        if path.name != owner.name and _held(path):
+            raise LeaseBusy(errno.ENOMEM)
 
 
 def lease_host(pool, ambient):
@@ -214,6 +249,24 @@ class BotLease:
             pass
         return False
 
+    def staggered(self, spawn, deadline):
+        def start(*args, **kwargs):
+            self.link.settimeout(max(.01, min(HOLDER_READY_S, deadline - time.monotonic())))
+            try:
+                self.link.sendall(b"S")
+                while (answer := self.link.recv(1)) == b".":
+                    pass
+            except OSError:
+                answer = b""
+            self.link.setblocking(False)
+            if answer != b"S":
+                raise InstanceError("test bot start was not granted")
+            child = spawn(*args, **kwargs)
+            with contextlib.suppress(OSError):
+                self.link.sendall(b"D")
+            return child
+        return start
+
     def close(self):
         self.link.close()
         try:
@@ -229,8 +282,8 @@ class BotLease:
 
 
 def acquire_bots(pool, bots, channels, ambient):
-    digest = lambda value: hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:16]
-    names = f".gateway.{digest([bots, sorted(channels)])}.lease", f".gateway.{digest(bots)}.start"
+    names = (",".join(f".gateway.channel-{channel}.lease" for channel in sorted(channels)),
+             ",".join(f".gateway.bot-{bot}.start" for bot in sorted(id for role, id in bots.items() if role != "driver")))
     host = lease_host(pool, ambient)
     if host is None:
         command = [sys.executable, "-I", "-c", HOLDER, str(pool), *names]

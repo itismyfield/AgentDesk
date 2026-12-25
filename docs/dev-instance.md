@@ -285,10 +285,10 @@ scripts/dev-instance.sh down --instance <uuid>
 lease를 잡은 뒤 `runtime/agentdesk`에 소유 `0755` 사본을 만들고 SHA256을 다시 대조해
 그 사본으로 검증·실행한다. 원본 권한은 바꾸지 않으며 `0755` 산출물은 그대로 실행한다.
 
-시험 자리는 `profile.channels` 묶음마다 하나다. 같은 봇·채널 묶음은 컴퓨터가 달라도 한 번에 하나만 뜬다.
-`up`은 자리 lease(`.gateway.seat-<해시>.lease`) 다음에 봇·채널 묶음별 `.gateway.<해시>.lease`를 잡고, 이미
-잡혀 있으면 Gateway를 띄우지 않고 `DEFERRED_BUSY`(exit 5)로 끝난다. 같은 봇의 다음 기동은 앞 기동보다
-5초 이상 늦춘다. 여러 컴퓨터가 봇을 함께 쓰면 한 대를 리스 호스트로 정한다. 리스 호스트는 설정하지 않고,
+시험 자리는 `profile.channels` 묶음마다 하나다. 한 채널은 컴퓨터가 달라도 한 번에 한 인스턴스만 쓴다.
+`up`은 자리 lease(`.gateway.seat-<해시>.lease`) 다음에 채널마다 `.gateway.channel-<채널>.lease`를 잡고, 하나라도
+이미 잡혀 있으면 Gateway를 띄우지 않고 `DEFERRED_BUSY`(exit 5)로 끝난다. 같은 봇의 Gateway는 재기동을 포함해
+앞 실행보다 5초 이상 늦게 실행한다. 여러 컴퓨터가 봇을 함께 쓰면 한 대를 리스 호스트로 정한다. 리스 호스트는 설정하지 않고,
 나머지 컴퓨터는 `~/.adk/dev/instances/.lease-host`에 그 SSH 이름을 한 줄로 적는다
 (`AGENTDESK_TEST_LEASE_HOST`가 있으면 그 값을 먼저 쓴다). 비밀번호 없는 SSH와 리스 호스트의
 `python3`가 필요하다. 접속하지 못하면 로컬 잠금으로 대신하지 않고 거절한다. 보유자나 연결이 끝나면
