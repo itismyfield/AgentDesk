@@ -19,6 +19,7 @@ pub struct RoutineRecord {
     pub last_result: Option<String>,
     pub checkpoint: Option<Value>,
     pub discord_thread_id: Option<String>,
+    pub source_message_url: Option<String>,
     pub timeout_secs: Option<i32>,
     pub in_flight_run_id: Option<String>,
     pub pause_reason: Option<String>,

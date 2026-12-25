@@ -1,6 +1,7 @@
 import { z } from "zod";
-import type { RoutineRunArchive, RoutineListItem as RoutineRecord, RoutineRunRecord, RoutineMetrics, RoutineLifecycleResult } from "./generated/dashboardResponses";
-export type { RoutineRecord, RoutineRunRecord, RoutineMetrics, RoutineLifecycleResult };
+import type { RoutineRunArchive, RoutineListItem, RoutineRunRecord, RoutineMetrics, RoutineLifecycleResult } from "./generated/dashboardResponses";
+export type RoutineRecord = RoutineListItem & { source_message_url?: string | null };
+export type { RoutineRunRecord, RoutineMetrics, RoutineLifecycleResult };
 export type { RoutineRunArchive } from "./generated/dashboardResponses";
 import { request } from "./httpClient";
 
