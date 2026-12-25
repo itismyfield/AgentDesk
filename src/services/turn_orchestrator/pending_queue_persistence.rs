@@ -602,6 +602,56 @@ pub(super) fn clear_exact_marker(
     crate::domain::file_sync::fsync_parent_dir(&path).map_err(|error| error.to_string())
 }
 
+pub(super) fn retire_pending_dispatch_marker(
+    persistence: &QueuePersistenceContext,
+    channel_id: ChannelId,
+    operation: &str,
+) -> bool {
+    let Some(path) = pending_dispatch_marker_file_path(
+        &persistence.provider,
+        &persistence.token_hash,
+        channel_id,
+    ) else {
+        return false;
+    };
+    let retired = path.with_extension("dispatch.retired.tmp");
+    if let Err(error) = fs::rename(&path, &retired) {
+        tracing::warn!(operation, %channel_id, %error, "cannot retire pending dispatch marker");
+        return false;
+    }
+    runtime_store::sync_removed(&path);
+    #[cfg(any(test, feature = "test-support"))]
+    if take_marker_removal_fault(channel_id) {
+        return true;
+    }
+    if let Err(error) = unlink_dispatch_marker(&retired) {
+        tracing::warn!(operation, %channel_id, %error, "cannot remove retired dispatch marker");
+    }
+    true
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static MARKER_REMOVAL_FAULTS: std::sync::Mutex<Vec<ChannelId>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(any(test, feature = "test-support"))]
+fn take_marker_removal_fault(channel: ChannelId) -> bool {
+    let mut armed = MARKER_REMOVAL_FAULTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let index = armed.iter().position(|armed| *armed == channel);
+    index.map(|index| armed.remove(index)).is_some()
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl super::ChannelMailboxRegistry {
+    pub fn fail_next_marker_settle(channel: ChannelId) {
+        let mut armed = MARKER_REMOVAL_FAULTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        armed.push(channel);
+    }
+}
+
 pub(super) fn remove_channel_pending_dispatch_marker(
     provider: &ProviderKind,
     token_hash: &str,
@@ -610,7 +660,11 @@ pub(super) fn remove_channel_pending_dispatch_marker(
     let Some(path) = pending_dispatch_marker_file_path(provider, token_hash, channel_id) else {
         return Ok(());
     };
-    match fs::remove_file(&path).map(|()| runtime_store::sync_removed(&path)) {
+    unlink_dispatch_marker(&path)
+}
+
+fn unlink_dispatch_marker(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path).map(|()| runtime_store::sync_removed(path)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!(

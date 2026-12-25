@@ -188,7 +188,7 @@ def records(native, provider):
     projects = [HOME / "projects", *(HOME / "sessions").glob("*/projects")]
     return [path for each in projects for path in each.glob(f"*/{native}.jsonl")]
 def checkout(clone, tree, branch, base):
-    subprocess.run(["git", "-C", clone, "worktree", "add", "--detach", tree, base], check=True)
+    subprocess.run(["git", "-C", clone, "worktree", "add", *(["-b", branch] if branch else ["--detach"]), tree, base], check=True)
 """
 
 
@@ -279,6 +279,57 @@ def seat_contract(root: pathlib.Path, lane: list, call, follow) -> None:
     assert json.loads(viewed.stdout)["available"] is True, viewed
 
 
+def writer_tree_contract(root: pathlib.Path, lane: list, follow) -> None:
+    import subprocess
+    import uuid
+
+    def git(where: pathlib.Path, *command: str) -> str:
+        return subprocess.run(["git", "-C", where, *command], check=True, capture_output=True, text=True).stdout.strip()
+
+    def change(where: pathlib.Path, name: str, text: str, commit: bool = True) -> None:
+        (where / name).write_text(text, encoding="utf-8")
+        if commit:
+            git(where, "add", name)
+            git(where, "commit", "-q", "-m", name)
+
+    def launched() -> list:
+        return [json.loads(line) for line in (root / "launches").read_text(encoding="utf-8").splitlines()]
+
+    clone = root / "clones" / "repo"
+    git(clone, "config", "user.name", "lab")
+    git(clone, "config", "user.email", "lab@example.invalid")
+    lane += ["--role", "implementation"]
+    first, resumed, broken = [str(uuid.uuid4()) for _ in range(3)]
+    started = follow(first, "limit", branch="work")
+    assert started["status"] == "ok", started
+    native = launched()[-1][1]
+    tree, = (root / "trees").glob("writer-*[!k]")
+    change(tree, "ongoing", "half", commit=False)
+    head = git(tree, "rev-parse", "HEAD")
+    change(clone, "main-moved", "1")
+    again = follow(resumed, "limit", branch="work", previous_run_id=first, previous_handle=started["handle"])
+    assert again["status"] == "ok" and launched()[-1][1] == native, again
+    assert git(tree, "rev-parse", "HEAD") == head and (tree / "ongoing").read_text(encoding="utf-8") == "half"
+    (tree / "ongoing").unlink()
+    for name, committed in (("committed", True), ("uncommitted", False)):
+        change(tree, name, name, commit=committed)
+        change(clone, "main-" + name, name)
+        fresh = follow(str(uuid.uuid4()), "limit", branch="work")
+        assert fresh["status"] == "ok", (name, fresh)
+        git(tree, "merge-base", "--is-ancestor", git(clone, "rev-parse", "HEAD"), "HEAD")
+        assert git(tree, "show", "HEAD:" + name) == name and not git(tree, "status", "--porcelain")
+    assert "WIP Refs #7438" in git(tree, "log", "--format=%s").splitlines()
+    change(tree, "clash", "ours", commit=False)
+    change(clone, "clash", "theirs")
+    launches = launched()
+    refused = follow(broken, "limit", branch="work")
+    assert refused["status"] == "errored" and launched() == launches, refused
+    assert git(tree, "show", "HEAD:clash") == "ours" and not git(tree, "status", "--porcelain")
+    log = (root / "state" / broken / "run.log").read_text(encoding="utf-8").splitlines()
+    assert len(log) == 2 and "clash" in log[1], log
+    del lane[-2:]
+
+
 def adapter_contract() -> None:
     import subprocess
     import tempfile
@@ -305,7 +356,7 @@ def adapter_contract() -> None:
                 "--snapshot-file", root / "snapshot.json", "--workspace-root", root / "trees"]
 
         def call(run: str, mode: str, ask: dict = {}, **previous: object) -> dict:
-            job = {**ask, "mode": mode, "accounts": {"running": None, "blocked": None}, "runs": [{"run_id": run}],
+            job = {**ask, "mode": mode, "accounts": {"running": None, "blocked": None}, "runs": [{"run_id": run, "item": {"issue": 7438}}],
                    "assignment": dict(provider="claude", model="m", effort="max", repo="lab/repo", base="HEAD", **previous)}
             done = subprocess.run(lane, input=json.dumps(job), capture_output=True, text=True, check=True)
             return json.loads(done.stdout)["results"].get(run, {"status": "unknown"})
@@ -364,6 +415,7 @@ def adapter_contract() -> None:
         asked = settled(killed, "ask", ask)
         assert asked["status"] == "ok" and asked["ask_id"] == ask["ask_id"], asked
         assert asked["handle"]["session"] == crashed["handle"]["session"], asked
+        writer_tree_contract(root, lane, follow)
         seat_contract(root, lane, call, follow)
     print(3)
 

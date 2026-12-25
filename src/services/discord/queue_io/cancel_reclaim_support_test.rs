@@ -8,8 +8,6 @@ use tokio::sync::Notify;
 
 #[derive(Default)]
 struct Observation {
-    completed_fires: usize,
-    backstop_waiting: bool,
     listener_reconciles: usize,
     owner_wakes: usize,
 }
@@ -59,50 +57,12 @@ pub fn owner_wakes(channel: ChannelId) -> usize {
         .map_or(0, |state| state.owner_wakes)
 }
 
-pub fn completed_fires(channel: ChannelId) -> usize {
-    OBSERVATIONS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&channel)
-        .map_or(0, |state| state.completed_fires)
-}
-
-pub fn backstop_waiting(channel: ChannelId) -> bool {
-    OBSERVATIONS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&channel)
-        .is_some_and(|state| state.backstop_waiting)
-}
-
 pub fn listener_completed_reconciles(channel: ChannelId) -> usize {
     OBSERVATIONS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&channel)
         .map_or(0, |state| state.listener_reconciles)
-}
-
-pub(super) fn completed_cycle(channel: ChannelId) {
-    if let Some(state) = completion_state(channel) {
-        state.lock().unwrap().backstop_cycles += 1;
-        completion_notify(channel);
-    }
-    OBSERVATIONS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(channel)
-        .or_default()
-        .completed_fires += 1;
-}
-
-pub(super) fn set_backstop_waiting(channel: ChannelId, waiting: bool) {
-    OBSERVATIONS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(channel)
-        .or_default()
-        .backstop_waiting = waiting;
 }
 
 pub(super) fn set_listener_ready(channel: ChannelId) {
@@ -208,7 +168,6 @@ pub(super) async fn pause_before_shutdown(channel: ChannelId) {
 struct CompletionState {
     listener_ready: bool,
     listener_events: usize,
-    backstop_cycles: usize,
     pending_requests: usize,
     started_requests: usize,
     post_enqueue_snapshots: Vec<usize>,
@@ -345,11 +304,6 @@ impl KickoffCompletion {
             state.listener_events >= listener_events && state.pending_requests == 0
         })
         .await;
-    }
-
-    pub async fn backstop_cycles(&self, cycles: usize, budget: Duration) {
-        self.until(budget, |state| state.backstop_cycles >= cycles)
-            .await;
     }
 
     pub fn started_requests(&self) -> usize {
