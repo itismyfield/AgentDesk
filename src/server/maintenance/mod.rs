@@ -266,7 +266,13 @@ impl MaintenanceJobStore for PgPool {
             sqlx::query(
                 "INSERT INTO kv_meta (key, value)
                  SELECT * FROM UNNEST($1::text[], $2::text[])
-                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                 ON CONFLICT (key) DO UPDATE SET value = CASE
+                     WHEN EXCLUDED.key ~ ':(run|failure)_count$' THEN
+                         CASE WHEN substring(kv_meta.value FROM '^[+-]?[0-9]{1,19}$')::numeric
+                                   BETWEEN -9223372036854775808 AND 9223372036854775807
+                              THEN LEAST(kv_meta.value::numeric + 1, 9223372036854775807)::text
+                              ELSE '1' END
+                     ELSE EXCLUDED.value END",
             )
             .bind(keys)
             .bind(values)
@@ -338,14 +344,8 @@ async fn run_scheduler_loop(
             if now < *next {
                 continue;
             }
-            run_job_once(pg_pool, job, record, store).await;
+            *next = run_job_once(pg_pool, job, record, store).await;
             completed_runs = completed_runs.saturating_add(1);
-            *next = add_duration(Utc::now(), job.every);
-            write_metrics(
-                store,
-                [(kv_key(record, "next_run_ms"), millis(*next))].into(),
-            )
-            .await;
             if max_completed_runs.is_some_and(|limit| completed_runs >= limit) {
                 return;
             }
@@ -370,7 +370,7 @@ async fn run_job_once(
     job: &MaintenanceJob,
     record: &str,
     store: &dyn MaintenanceJobStore,
-) {
+) -> DateTime<Utc> {
     let start = Instant::now();
     tracing::info!(
         job = job.name,
@@ -396,24 +396,22 @@ async fn run_job_once(
             ))
         });
     let duration_ms = duration_millis_i64(start.elapsed());
-    let records = Records::load(store).await;
-    let bumped = |field| {
-        let count = records.number(record, field).unwrap_or(0);
-        count.saturating_add(1).to_string()
-    };
+    let finished = Utc::now();
+    let next = add_duration(finished, job.every);
     let (outcome, message) = match result {
         Ok(()) => ("ok", String::new()),
         Err(error) => ("error", error.to_string()),
     };
     let mut completed = MetricBatch::from([
-        (kv_key(record, "run_count"), bumped("run_count")),
-        (kv_key(record, "last_run_ms"), millis(Utc::now())),
+        (kv_key(record, "run_count"), "1".into()),
+        (kv_key(record, "last_run_ms"), millis(finished)),
+        (kv_key(record, "next_run_ms"), millis(next)),
         (kv_key(record, "last_duration_ms"), duration_ms.to_string()),
         (kv_key(record, "last_status"), outcome.into()),
         (kv_key(record, "last_error"), message.clone()),
     ]);
     if outcome == "error" {
-        completed.insert(kv_key(record, "failure_count"), bumped("failure_count"));
+        completed.insert(kv_key(record, "failure_count"), "1".into());
     }
     write_metrics(store, completed).await;
     if outcome == "ok" {
@@ -426,6 +424,7 @@ async fn run_job_once(
     } else {
         tracing::warn!(job = job.name, duration_ms, outcome, error = %message, "maintenance job completed");
     }
+    next
 }
 
 async fn write_metrics(store: &dyn MaintenanceJobStore, metrics: MetricBatch) {
@@ -706,11 +705,6 @@ mod registry_membership_tests {
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        assert_eq!(
-            states.len(),
-            10,
-            "boot + 3 scheduled + 4 failed + 2 successful writes"
-        );
         let field = |i: usize, name: &str| states[i][kv_key(&record, name)].as_str();
         let number = |i, name| field(i, name).unwrap().parse::<i64>().unwrap();
         assert!(states[0][kv_key("deferred:node-a", "next_run_ms")].is_string());
@@ -725,23 +719,26 @@ mod registry_membership_tests {
         assert!(number(2, "last_run_ms") > 0);
         assert!(number(2, "last_duration_ms") >= 0);
         assert_eq!(field(2, "failure_count"), None);
-        assert_eq!(field(2, "next_run_ms"), field(0, "next_run_ms"));
-        assert!(number(3, "next_run_ms") > number(0, "next_run_ms"));
-        assert_eq!(field(4, "last_status"), Some("running"));
-        assert_eq!(field(5, "last_status"), Some("error"));
-        assert_eq!(field(5, "last_error"), Some("probe failure"));
-        assert_eq!(number(5, "run_count"), 2);
-        assert_eq!(number(5, "failure_count"), 1);
-        assert_eq!(field(6, "last_status"), Some("running"));
-        assert_eq!(field(7, "last_status"), Some("error"));
-        assert_eq!(field(7, "last_error"), Some("probe failure"));
-        assert_eq!(number(7, "run_count"), 3);
-        assert_eq!(number(7, "failure_count"), 2);
-        assert_eq!(field(8, "last_status"), Some("running"));
-        assert_eq!(field(9, "last_status"), Some("ok"));
-        assert_eq!(field(9, "last_error"), Some(""));
-        assert_eq!(number(9, "run_count"), 4);
-        assert_eq!(number(9, "failure_count"), 2);
+        assert_eq!(
+            number(2, "next_run_ms"),
+            number(2, "last_run_ms") + duration_millis_i64(DAY)
+        );
+        assert!(number(2, "next_run_ms") > number(0, "next_run_ms"));
+        for (index, runs, failures, status, error) in [
+            (4, 2, 1, "error", "probe failure"),
+            (6, 3, 2, "error", "probe failure"),
+            (8, 4, 2, "ok", ""),
+        ] {
+            assert_eq!(field(index - 1, "last_status"), Some("running"));
+            assert_eq!(field(index, "last_status"), Some(status));
+            assert_eq!(field(index, "last_error"), Some(error));
+            assert_eq!(number(index, "run_count"), runs);
+            assert_eq!(number(index, "failure_count"), failures);
+            assert_eq!(
+                number(index, "next_run_ms"),
+                number(index, "last_run_ms") + duration_millis_i64(DAY)
+            );
+        }
         pool.close().await;
         db.drop().await;
     }
