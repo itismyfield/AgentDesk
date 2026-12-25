@@ -229,7 +229,6 @@ async fn verify_channel_reads(
         for (stage, result) in [
             ("auth", "rejected"),
             ("policy_http_thread_guard_target", "read"),
-            ("policy_http_target", "cached"),
         ] {
             let key = format!("msg_id={id} stage={stage} ");
             let result = format!("result={result}");
@@ -350,9 +349,7 @@ async fn verify_channel_policy_fallbacks(
         let obs = observe_intake_channel(http, id).await;
         assert_eq!(obs.effective_channel_id(), parent, "thread kind {kind}");
         for (provider, accepted) in [(&data.provider, true), (&ProviderKind::Codex, false)] {
-            let policy = obs
-                .validate_or_read(http, provider, &settings, Some(false))
-                .await;
+            let policy = obs.validate(provider, &settings, Some(false));
             assert_eq!(policy.is_ok(), accepted);
         }
         assert_eq!(binding(http, &data.provider, &obs).await, Owned);

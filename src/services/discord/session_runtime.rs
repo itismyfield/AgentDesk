@@ -15,6 +15,7 @@ pub use self::channel_routing::is_actual_thread_kind;
 pub use self::channel_routing::remember_thread_parent_for_tests;
 pub use self::channel_routing::{
     IntakeChannelObservation, observe_intake_channel, resolve_intake_channel_binding_status,
+    restart_intake_reads,
 };
 pub use self::channel_routing::{
     RuntimeChannelBindingStatus, checked_thread_parent, fallback_channel_name, interaction_binding,
@@ -159,7 +160,8 @@ pub async fn auto_restore_session_force(
         live_ch_name.as_deref(),
         resolve_thread_parent(&serenity_ctx.http, channel_id).await,
         channel_id,
-    );
+    )
+    .or_else(|| super::adk_session::registered_channel_fallback_name(channel_id, &shared.provider));
     let (last_path, provider, hosted_reconciled) = {
         let provider = shared.settings.read().await.provider.clone();
         let configured_path = settings::resolve_workspace(channel_id, restore_ch_name.as_deref());

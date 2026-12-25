@@ -23,6 +23,8 @@ mod mock_support {
         serde_json::json!({"id":id.to_string(),"username":name,"bot":bot,"discriminator":"0",
             "avatar":null,"flags":0,"public_flags":0,"system":false,"mfa_enabled":false})
     }
+
+    pub(crate) async fn wait_gateway_fixture(_: &axum::http::Method, _: &str) {}
 }
 
 #[cfg(target_os = "linux")]
