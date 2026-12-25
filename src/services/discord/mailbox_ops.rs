@@ -344,12 +344,11 @@ pub async fn mailbox_merge_restored_dispatch_marker(
     provider: &ProviderKind,
     channel_id: ChannelId,
     marker: Intervention,
-    restored_override: Option<ChannelId>,
 ) -> HydratePendingQueueResult {
     let persistence = queue_persistence_context(shared, provider, channel_id);
     mailbox_finish::restitution(shared, channel_id, |handle| async move {
         handle
-            .merge_restored_dispatch_marker_or_refused(marker, restored_override, persistence)
+            .merge_restored_dispatch_marker_or_refused(marker, persistence)
             .await
     })
     .await
@@ -376,11 +375,7 @@ pub async fn mailbox_restart_drain_all(
 ) -> crate::services::turn_orchestrator::RestartDrainAllResult {
     let result = shared
         .mailboxes
-        .restart_drain_all(
-            provider,
-            &shared.token_hash,
-            &shared.dispatch.role_overrides,
-        )
+        .restart_drain_all(provider, &shared.token_hash)
         .await;
     for failure in &result.persistence_errors {
         tracing::error!(target: "agentdesk::services::discord",

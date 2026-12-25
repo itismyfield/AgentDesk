@@ -102,7 +102,7 @@ pub(in crate::services::discord) async fn herdr_resume(
     channel: ChannelId,
 ) -> Result<Option<EffortResume>, String> {
     let mailbox = shared.mailbox(channel);
-    let persistence = shared.queue_persistence_context(&shared.provider, channel);
+    let persistence = shared.queue_persistence_context(&shared.provider);
     mailbox.v2_adopt_kept_file(&persistence, channel).await?;
     Ok(read(&mailbox).await?.and_then(|intent| {
         let retired_nonce = intent.cut.as_ref()?.herdr.clone()?;
