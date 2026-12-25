@@ -275,12 +275,7 @@ fn spool_backlog(harness: &Harness) {
 }
 
 async fn drain_backlog_actor() {
-    for _ in 0..6 {
-        for _ in 0..16 {
-            tokio::task::yield_now().await;
-        }
-        tokio::time::advance(POLL_INTERVAL).await;
-    }
+    polls(6).await;
 }
 
 async fn stale_backlog_case(channel: u64, case: BacklogCase) {
