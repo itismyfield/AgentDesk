@@ -8,17 +8,6 @@ pub async fn mailbox_cancel_active_turn(
 ) -> CancelActiveTurnResult {
     // Session restart keeps its existing raw cancellation and reset contract.
     let reason = "mailbox_cancel_active_turn";
-    // Issue #2374 — the reason-write and the `cancelled` flip are now
-    // performed atomically by the mailbox actor (see
-    // `ChannelMailboxMsg::CancelActiveTurnWithReason`). The previous
-    // design (introduced by PR #2373 for issue #2335) read the active
-    // token from the actor, wrote `cancel_source` on it from the caller
-    // task, then sent the actor a `CancelActiveTurn`. That kept the
-    // ordering correct for a single canceller but allowed two concurrent
-    // cancellers to both fetch the same token, race on
-    // `cancel_source`, and lose one of the reasons. Owning the write
-    // inside the actor serializes both transitions per channel and
-    // removes the small ordering window.
     shared
         .mailbox(channel_id)
         .cancel_active_turn_with_reason(reason.into())

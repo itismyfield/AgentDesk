@@ -76,9 +76,6 @@ impl CancelSource {
         }
     }
 
-    /// Best-effort classification of a free-form label set via
-    /// [`CancelToken::publish_cancel`]. Unknown labels fall back to
-    /// [`CancelSource::Other`] so consumers can still branch safely.
     pub fn classify(label: &str) -> Self {
         // Order matters: more specific substrings first.
         let lower = label.to_ascii_lowercase();
@@ -360,10 +357,6 @@ impl CancelToken {
             .clone()
     }
 
-    /// Issue #2335 (a): structured classification of the cancellation
-    /// trigger. Returns `None` only if neither
-    /// [`CancelToken::publish_cancel`] nor
-    /// [`CancelToken::set_cancel_source_kind`] has been called yet.
     pub fn cancel_source_kind(&self) -> Option<CancelSource> {
         *self
             .cancel_source_kind
