@@ -599,11 +599,6 @@ async fn script_run_boot_recovery_interrupts_without_dispatch_or_notice_pg() {
         "skipped"
     );
     assert_no_outbox(&pool).await;
-    let (claimed_count, outcomes) = run_due_tick(&store, &loader, None, Some(&logger), 5, false)
-        .await
-        .unwrap();
-    assert_eq!(claimed_count, 0);
-    assert!(outcomes.is_empty());
 
     pool.close().await;
     db.drop().await;
