@@ -63,8 +63,14 @@ pub(in crate::services::discord::router) async fn offer_body(
     };
     if let Some(seat) = recorded_steering::active(channel) {
         return Some(
-            seat.offer(pool, &shared.token_hash, message, content.await?)
-                .await,
+            seat.offer(
+                pool,
+                &shared.token_hash,
+                message,
+                content.await?,
+                |action| shared.restart.input_grants.unless_stopped(action).is_some(),
+            )
+            .await,
         );
     }
     Some(match owns_message(pool, channel, message).await {

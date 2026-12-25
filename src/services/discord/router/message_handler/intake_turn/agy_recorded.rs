@@ -652,6 +652,19 @@ mod tests {
         }
     }
 
+    const STOP_JOIN_PROBE: u64 = 100_000_833_900_050;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn global_stop_blocks_all_new_acp_joins_and_resumes_once_pg() {
+        Box::pin(recorded_sealed_exit(
+            false,
+            Some(STOP_JOIN_PROBE),
+            Some((100_000_833_900_002, &["recovered answer"])),
+            None,
+        ))
+        .await;
+    }
+
     fn http_id(origin: &str) -> u64 {
         use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
         let metadata = serde_json::json!({"human_input":{"origin_id":origin}});
@@ -955,6 +968,7 @@ mod tests {
                 &shared.token_hash,
                 key.id.get(),
                 "original".into(),
+                |action| shared.restart.input_grants.unless_stopped(action).is_some(),
             )
             .await,
             crate::services::agy_acp::recorded_steering::SteeringOffer::Joined
@@ -1012,6 +1026,280 @@ mod tests {
         }
     }
 
+    async fn stopped_join_inputs(
+        shared: &Arc<SharedData>,
+        root: &std::path::Path,
+        channel: ChannelId,
+        user: serenity::UserId,
+        request: crate::services::discord::health::turn_deliver::HumanInputRequest,
+        controller: &mut crate::services::agy_acp::relay::Controller,
+    ) -> (Vec<u64>, tokio::task::JoinHandle<()>) {
+        use crate::db::imsg_reply::{AdmissionIdentity, reserve_admission};
+        use crate::domain::human_input::HumanInputDelivery;
+        use crate::services::discord::{
+            Data, health::HealthRegistry, router, tui_prompt_relay::relay_e2e::discord_mock,
+        };
+        use crate::services::imsg_reply::{
+            AdmissionInput, ReplyObligation,
+            agy_input::{
+                self, ADMITTED_DELIVERY, Admitted, SELECTED_WRITER, WriterGate, WriterSelection,
+            },
+        };
+        use crate::services::tui_o::store::agy_spool::ImessageSource;
+        use axum::{
+            body::{Body, to_bytes},
+            http::{Request, StatusCode},
+        };
+        use tower::ServiceExt;
+        let pool = shared.pg_pool.as_ref().unwrap();
+        let before = controller.frontier().await.unwrap();
+        let mock = discord_mock::DiscordMockState::new();
+        mock.allow_guild_channel(channel.get(), "agy-fixture");
+        let (proxy, gateway, server) = discord_mock::start(mock).await;
+        let ctx = discord_mock::serenity_context(proxy, gateway).await;
+        shared
+            .http
+            .cached_serenity_ctx
+            .set(ctx.clone())
+            .ok()
+            .unwrap();
+        shared
+            .http
+            .cached_bot_token
+            .set("test-token".into())
+            .unwrap();
+        {
+            let mut settings = shared.settings.write().await;
+            settings.provider = ProviderKind::Antigravity;
+            settings.owner_user_id = Some(user.get());
+            settings.allowed_channel_ids = vec![channel.get()];
+        }
+        let registry = Arc::new(HealthRegistry::new());
+        registry
+            .register("antigravity".into(), shared.clone())
+            .await;
+        sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('acp-http','acp-http','antigravity',$1)")
+            .bind(channel.to_string()).execute(pool).await.unwrap();
+        crate::db::global_stop::stop(pool, None).await.unwrap();
+        shared.restart.input_grants.set_stopped(true);
+        let mut message = discord_mock::user_message(STOP_JOIN_PROBE, "bot update");
+        message.channel_id = channel;
+        message.author.id = user;
+        let data = Data {
+            shared: shared.clone(),
+            token: "test-token".into(),
+            provider: ProviderKind::Antigravity,
+        };
+        let original = serenity::FullEvent::Message {
+            new_message: message,
+        };
+        Box::pin(router::handle_event(&ctx, &original, &data))
+            .await
+            .unwrap();
+        assert!(
+            owned_inputs(shared, channel)
+                .await
+                .contains(&STOP_JOIN_PROBE)
+        );
+
+        let tx = crate::eventbus::new_broadcast();
+        let app = crate::server::routes::api_router_with_pg(
+            crate::config::Config::default(),
+            tx.clone(),
+            crate::eventbus::spawn_batch_flusher(tx),
+            Some(registry.clone()),
+            Some(pool.clone()),
+        );
+        let http_message = http_id("stopped-http");
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/agents/acp-http/turn/start")
+                    .header("content-type", "application/json")
+                    .extension(crate::server::routes::auth::loopback_peer())
+                    .body(Body::from(
+                        serde_json::json!({"prompt":"bot update", "origin_id":"stopped-http"})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let result: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap())
+                .unwrap();
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["status"], "accepted", "{result}");
+
+        let origin = "steering-fixture";
+        let channel_text = channel.to_string();
+        let input = AdmissionInput {
+            origin_id: origin,
+            agent_id: "acp-http",
+            provider: "antigravity",
+            channel_id: channel.get(),
+            author_id: user.get(),
+            source: "imessage",
+            text: &request.text,
+        };
+        let hash = agy_input::request_hash(&input, channel.get());
+        assert!(
+            reserve_admission(
+                pool,
+                &AdmissionIdentity {
+                    origin_id: origin,
+                    agent_id: "acp-http",
+                    channel_id: &channel_text,
+                    person_id: user.get() as i64,
+                    request_hash: &hash
+                }
+            )
+            .await
+            .unwrap()
+        );
+        let (person_message, _) = crate::services::discord::queue_io::input_owner::origin::InputOrigin::imessage_identity(channel.get(), Some("imessage"), request.metadata.as_ref()).unwrap();
+        let writer = WriterSelection {
+            root: root.to_owned(),
+            destination: channel.get(),
+            logical_channel: channel.get(),
+            generation: NonZeroU64::MIN,
+        };
+        let prepared = SELECTED_WRITER
+            .scope(
+                WriterGate::ready(writer.clone()),
+                registry.prepare_recorded_imessage_on(request, None, None, &writer),
+            )
+            .await
+            .unwrap();
+        let admitted = Admitted::new(
+            writer,
+            ImessageSource::from_guid(origin).unwrap(),
+            origin.into(),
+            user.get(),
+            ReplyObligation::new(pool.clone(), origin),
+        );
+        let delivered = Box::pin(ADMITTED_DELIVERY.scope(admitted, prepared))
+            .await
+            .unwrap();
+        assert!(
+            matches!(delivered, HumanInputDelivery::Queued { .. }),
+            "{delivered:?}"
+        );
+        let mut queued = owned_inputs(shared, channel).await;
+        let mut expected = vec![STOP_JOIN_PROBE, http_message, person_message];
+        queued.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(queued, expected);
+        let rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM agy_acp_steering WHERE channel_id=$1")
+                .bind(channel.to_string())
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, 0);
+        assert_eq!(
+            controller.frontier().await.unwrap(),
+            before,
+            "no relay action or acknowledgement during stop"
+        );
+        (expected, server)
+    }
+
+    async fn resume_join_inputs(shared: &Arc<SharedData>, channel: ChannelId, expected: Vec<u64>) {
+        use crate::services::discord::queue_io::input_owner::drive::{
+            self, Drive, Front, claim_turn,
+        };
+        use crate::test_support::wait::{WAIT_CAP, poll_within};
+        let mailbox = shared.mailbox(channel);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let delivery = seen.clone();
+        let owner = mailbox.clone();
+        let resumed = Arc::new(Drive {
+            shutdown: Some(shared.restart.grant_fence()),
+            mailbox: mailbox.clone(),
+            channel: channel.get(),
+            notice: None,
+            settled: None,
+            handoff: Arc::new(move |front: Front| {
+                let (mailbox, delivered) = (owner.clone(), delivery.clone());
+                Box::pin(async move {
+                    let claim = claim_turn(&mailbox, front.1.message_id, &front)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let ids: Vec<_> = std::iter::once(claim.front().1.message_id)
+                        .chain(claim.followers().iter().map(|f| f.message_id))
+                        .collect();
+                    let (front, number, followers) = (
+                        claim.front().clone(),
+                        claim.number(),
+                        claim.followers().len(),
+                    );
+                    mailbox
+                        .v2_request(move |slot| {
+                            Ok(slot
+                                .as_mut()
+                                .unwrap()
+                                .hand_off_claimed((&front, number), followers))
+                        })
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    delivered.lock().unwrap().extend(ids);
+                    Ok(())
+                })
+            }),
+        });
+        poll_within(
+            async || {
+                (!drive::running_for_test(channel.get()))
+                    .then_some(())
+                    .ok_or_else(|| "stopped drive still passing".into())
+            },
+            WAIT_CAP,
+            "waiting for stopped drive boundary",
+        )
+        .await
+        .unwrap();
+        drive::wake(resumed.clone());
+        assert!(seen.lock().unwrap().is_empty());
+        crate::db::global_stop::resume(shared.pg_pool.as_ref().unwrap())
+            .await
+            .unwrap();
+        shared.restart.input_grants.set_stopped(false);
+        drive::wake(resumed.clone());
+        poll_within(
+            async || {
+                (owned_inputs(shared, channel).await.is_empty()
+                    && seen.lock().unwrap().len() == expected.len())
+                .then_some(())
+                .ok_or_else(|| "waiting for resumed handoffs".into())
+            },
+            WAIT_CAP,
+            "all queued originals resume",
+        )
+        .await
+        .unwrap();
+        drive::wake(resumed);
+        tokio::task::yield_now().await;
+        poll_within(
+            async || {
+                (!drive::running_for_test(channel.get()))
+                    .then_some(())
+                    .ok_or_else(|| "resumed drive still passing".into())
+            },
+            WAIT_CAP,
+            "waiting for repeated wake to settle",
+        )
+        .await
+        .unwrap();
+        let mut observed = seen.lock().unwrap().clone();
+        observed.sort_unstable();
+        assert_eq!(observed, expected);
+    }
+
     async fn recorded_sealed_exit(
         restart: bool,
         bot: Option<u64>,
@@ -1060,6 +1348,7 @@ mod tests {
         let channel = ChannelId::new(833_900_001);
         let (completion_key, said) = completion.unzip();
         let original = MessageId::new(completion_key.unwrap_or(100_000_833_900_002));
+        let stop_probe = bot == Some(STOP_JOIN_PROBE);
         let answered = restart || completion_key.is_some();
         let said = said.unwrap_or(if answered { &["recovered answer"] } else { &[] });
         let user = serenity::UserId::new(833_900_003);
@@ -1104,7 +1393,19 @@ mod tests {
         );
         let _selection = cutover::test_override::force_boot(snapshot);
         let fixture = |generation| {
-            let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            let mut shared = if stop_probe {
+                use crate::services::discord::shared_data::test_fixture::{
+                    ROUTER_PORTS, RUNTIME_PORTS,
+                };
+                use crate::services::discord::shared_state::RouterPorts;
+                crate::services::discord::shared_data::make_shared_data_for_tests_with_ports(Some(pool.clone()), Default::default(), RouterPorts {
+                    owner_wake: |_, _| {},
+                    owned_original: crate::services::discord::router::message_handler::input_payload::owned_original,
+                    ..ROUTER_PORTS
+                }, RUNTIME_PORTS)
+            } else {
+                make_shared_data_for_tests_with_storage(Some(pool.clone()))
+            };
             let data = Arc::get_mut(&mut shared).unwrap();
             data.provider = provider.clone();
             data.restart.current_generation = generation;
@@ -1210,6 +1511,8 @@ mod tests {
             channel.get(), Some("imessage"), steering_person.metadata.as_ref(),
         ).unwrap();
         let mut steered_bot = None;
+        let mut stopped_inputs = Vec::new();
+        let mut stopped_server = None;
         let mut replacement = None;
         await_within(Box::pin(async {
         let child = payload_tests::acp_child(execution, said);
@@ -1240,6 +1543,11 @@ mod tests {
             } else {
                 Some(steering_tests::seat(completion.as_mut().unwrap(), &relay_dir, &header, turn, gateway).await)
             };
+            if stop_probe {
+                let (inputs, server) = Box::pin(ingress::ADOPTS.scope(true, stopped_join_inputs(&shared, root.path(), channel, user, steering_person, completion.as_mut().unwrap()))).await;
+                stopped_inputs = inputs;
+                stopped_server = Some(server);
+            } else {
             if id >= crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE {
                 Box::pin(steer_http(&shared, channel, id)).await;
             } else {
@@ -1288,6 +1596,7 @@ mod tests {
             if let Some(bot) = &steered_bot {
                 assert_steering_input(input(id), &bot.author.name, bot.author.id.get(), &bot.content);
             }
+            }
         }
         let mut controller = match completion {
             Some(controller) => controller,
@@ -1301,7 +1610,7 @@ mod tests {
             assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
         }
         running.await.unwrap().unwrap();
-        if let Some(id) = bot {
+        if let Some(id) = bot.filter(|_| !stop_probe) {
             steering_tests::assert_steered(&relay_dir, &header, turn, id);
             steering_tests::assert_steered(&relay_dir, &header, turn, person_message);
             if restart_live.is_some() {
@@ -1437,6 +1746,26 @@ mod tests {
             shared.restart.reconcile_done.store(true, Ordering::Release);
         } else {
             recover().await;
+        }
+        if stop_probe {
+            assert!(!custody_open(channel.get()));
+            assert!(
+                shared
+                    .mailbox(channel)
+                    .snapshot()
+                    .await
+                    .cancel_token
+                    .is_none()
+            );
+            let mut queued = owned_inputs(&shared, channel).await;
+            queued.sort_unstable();
+            assert_eq!(queued, stopped_inputs);
+            resume_join_inputs(&shared, channel, stopped_inputs).await;
+            stopped_server.take().unwrap().abort();
+            gate.close();
+            pool.close().await;
+            db.drop().await;
+            return;
         }
         let turn_id = crate::db::turns::discord_turn_id(channel.get(), original.get());
         let verify = || async {
@@ -3389,7 +3718,8 @@ mod tests {
                     pool,
                     &shared.token_hash,
                     joined.get(),
-                    "joined input".into()
+                    "joined input".into(),
+                    |action| shared.restart.input_grants.unless_stopped(action).is_some(),
                 )
                 .await,
                 SteeringOffer::Joined
