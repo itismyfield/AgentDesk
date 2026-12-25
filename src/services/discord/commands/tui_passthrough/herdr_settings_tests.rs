@@ -338,7 +338,7 @@ fn a_session_core_takes_effort_and_compact_at_rest_pg() {
                 std::fs::write(&path, taken.to_string()).unwrap();
             }));
             let told = fx.command().await;
-            assert_eq!(told, "effort를 `high`로 적용했습니다.", "{kind:?}");
+            assert_eq!(told, "effort 설정을 적용했습니다: `high`.", "{kind:?}");
             {
                 let session = &mut core.world().sessions[0];
                 assert_eq!(std::mem::take(&mut session.typed), ["/effort high"]);
@@ -386,7 +386,7 @@ fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
         let notice = fx.command().await;
         assert!(!rig.requests().iter().any(|r| r["method"] == "pane.read"));
         assert!(
-            notice.contains("effort를 `high`로 적용했습니다"),
+            notice.contains("effort 설정을 적용했습니다: `high`"),
             "{notice}"
         );
         let sends = rig.sends();
@@ -452,7 +452,7 @@ fn herdr_effort_waits_for_the_turn_end_in_the_transcript_pg() {
             );
             let notice = fx.command().await;
             assert!(
-                notice.contains("effort를 `high`로 적용했습니다"),
+                notice.contains("effort 설정을 적용했습니다: `high`"),
                 "{notice}"
             );
             assert_eq!(typed(&rig.sends()), ["ctrl+s", "/effort high", "enter"]);
@@ -578,7 +578,7 @@ fn herdr_settings_apply_on_a_thread_whose_row_names_the_parent_agent_pg() {
             );
             let notice = fx.command().await;
             assert!(
-                notice.contains("effort를 `high`로 적용했습니다"),
+                notice.contains("effort 설정을 적용했습니다: `high`"),
                 "{notice}"
             );
 
@@ -871,7 +871,7 @@ fn herdr_effort_on_a_dormant_channel_runs_from_the_next_message_pg() {
                 let notice = short_wait(fx.command_level(level)).await;
                 assert_eq!(
                     notice,
-                    format!("effort를 `{level}`로 저장했습니다. 다음 글부터 적용됩니다.")
+                    format!("effort 설정을 저장했습니다: `{level}`. 다음 글부터 적용됩니다.")
                 );
                 assert_eq!(fx.next_launch().await.0.as_deref(), Some(level));
             }
@@ -891,7 +891,10 @@ fn herdr_effort_on_a_dormant_channel_runs_from_the_next_message_pg() {
                 json!({"session_id":native(),"written_at":"fresh","effort":{"level":"low"}}),
             );
             let notice = fx.command_level("low").await;
-            assert!(notice.contains("effort를 `low`로 적용했습니다"), "{notice}");
+            assert!(
+                notice.contains("effort 설정을 적용했습니다: `low`"),
+                "{notice}"
+            );
             assert_eq!(typed(&rig.sends()), ["ctrl+s", "/effort low", "enter"]);
             fx.record_execution(HostedState::Retired).await;
             assert_eq!(fx.next_launch().await.0.as_deref(), Some("low"));
@@ -952,7 +955,7 @@ fn herdr_settings_on_a_bound_channel_whose_pane_is_gone_run_from_the_next_messag
                 let notice = short_wait(fx.command_level(level)).await;
                 assert_eq!(
                     notice,
-                    format!("effort를 `{level}`로 저장했습니다. 다음 글부터 적용됩니다.")
+                    format!("effort 설정을 저장했습니다: `{level}`. 다음 글부터 적용됩니다.")
                 );
             }
             let notice = fx.fast(rig, CHANNEL, CHANNEL, None, None).await;
@@ -1168,7 +1171,7 @@ fn setting_wait_keeps_input_after_compact_effort_and_fast_pg() {
                 await_within(delivered, WAIT_CAP).await.unwrap();
             };
             let (effort, fast, ()) = tokio::join!(biased; effort, fast, input);
-            assert!(effort.contains("effort를 `medium`로 적용했습니다"), "{effort}");
+            assert!(effort.contains("effort 설정을 적용했습니다: `medium`"), "{effort}");
             let fast = fast.unwrap();
             assert!(fast.contains("fast mode를 `true`로 적용했습니다"), "{fast}");
             assert_eq!(*order.lock().unwrap(), ["/compact", "/effort medium", "/fast on", "after compact"]);

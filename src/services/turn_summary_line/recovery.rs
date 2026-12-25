@@ -11,6 +11,10 @@ struct Restored {
 
 static RESTORED: LazyLock<Mutex<HashMap<(String, u64), Restored>>> = LazyLock::new(Mutex::default);
 
+pub(crate) fn notice(pairs: usize) -> String {
+    format!("(최근 대화 {pairs}개를 읽어들였습니다)")
+}
+
 pub fn publish(provider: &str, channel: u64, pairs: usize) {
     let mut restored = RESTORED.lock().unwrap_or_else(|p| p.into_inner());
     let key = (provider.to_owned(), channel);

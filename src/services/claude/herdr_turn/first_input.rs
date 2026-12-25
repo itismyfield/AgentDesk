@@ -344,6 +344,37 @@ pub(crate) fn run_input<T>(
     Ok(Some((run, submitted)))
 }
 
+pub(crate) fn ready_write<T>(
+    logical: &str,
+    attached: &Attached<T>,
+    cancel: Option<&CancelToken>,
+    send: impl FnOnce() -> InputRun,
+) -> InputRun {
+    let path = attached.transcript.as_path();
+    let clear = attached
+        .awaiting_clear
+        .then(|| composer::wait_for_clear(logical, &attached.nonce, path, cancel))
+        .transpose();
+    clear.map_or_else(std::convert::identity, |_| {
+        let _ = composer::take_touched();
+        if attached.bound && !attached.awaiting_clear {
+            composer::run_followup(logical, path, cancel, send)
+        } else {
+            composer::when_idle(logical, path, cancel, send)
+        }
+    })
+}
+
+pub(crate) fn watch_retry<T>(logical: &str, attached: &Attached<T>) {
+    let session = logical.to_owned();
+    let (clearing, bound) = (attached.awaiting_clear, attached.bound);
+    let epoch = attached.nonce.clone();
+    let path = attached.transcript.clone();
+    crate::services::claude_tui::owner_input::record_preparation_watch(Box::new(move || {
+        composer::retry_screen(&session, &path, clearing.then_some(epoch.as_str()), bound)
+    }));
+}
+
 pub(super) fn write(
     logical: &str,
     cancel: Option<&CancelToken>,
@@ -360,7 +391,6 @@ pub(super) fn write(
     let seen = std::cell::RefCell::new(None);
     let input = (logical, cancel);
     let ran = run_input(input, attached, sender, |attached, before, started_at| {
-        let path = attached.transcript.as_path();
         let record = held_record(logical, attached, prompt, before, started_at);
         let ports = hold_resolve::LivePorts {
             target: &attached.target,
@@ -385,18 +415,8 @@ pub(super) fn write(
                 crate::services::claude_tui::host_input::InputRefusal::Unknown,
             );
         }
-        let clear = attached
-            .awaiting_clear
-            .then(|| composer::wait_for_clear(logical, &attached.nonce, path, cancel))
-            .transpose();
-        let run = clear.map_or_else(std::convert::identity, |_| {
-            let _ = composer::take_touched();
-            let submit = if attached.bound && !attached.awaiting_clear {
-                composer::run_followup
-            } else {
-                composer::run_ready
-            };
-            submit(logical, path, &attached.target, &plan, cancel)
+        let run = ready_write(logical, attached, cancel, || {
+            crate::services::claude_tui::host_input::run_herdr(&attached.target, &plan, cancel)
         });
         record_outcome(record.clone(), &run);
         run
@@ -420,16 +440,7 @@ pub(super) fn write(
         }
         stopped @ (InputRun::Refused(_) | InputRun::Cancelled { confirmed: 0 }) => {
             use crate::services::claude_tui::host_input::InputRefusal;
-            let session = logical.to_owned();
-            let (clearing, bound) = (attached.awaiting_clear, attached.bound);
-            let epoch = attached.nonce.clone();
-            let path = attached.transcript.clone();
-            crate::services::claude_tui::owner_input::record_preparation_watch(Box::new(
-                move || {
-                    let clearing = clearing.then_some(epoch.as_str());
-                    composer::retry_screen(&session, &path, clearing, bound)
-                },
-            ));
+            watch_retry(logical, attached);
             let unproven = match stopped {
                 InputRun::Refused(InputRefusal::Unproven(end)) => Some(end),
                 _ => None,

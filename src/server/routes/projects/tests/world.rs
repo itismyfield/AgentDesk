@@ -318,7 +318,8 @@ pub(super) async fn actual_lane_finished(
                 return Ok(run);
             }
             sqlx::query(
-                "UPDATE stage_runs SET check_after = NOW() WHERE id = $1 AND check_after > NOW()",
+                "UPDATE stage_runs SET check_after = NOW()
+                 WHERE id = $1 AND check_after > NOW() AND state <> 'settled'",
             )
             .bind(id)
             .execute(&world.site.pool)
@@ -361,7 +362,7 @@ pub(super) fn actual_lane_kill(call: &Value, field: &str) {
     assert!(status.success(), "{call}");
 }
 
-pub(super) async fn registered_lanes() -> World {
+pub(super) async fn registered_lanes(edit: impl FnOnce(&mut Value)) -> World {
     let world = World::with(|source| {
         let root =
             std::path::PathBuf::from(source["workspaces"]["lab"]["tools_dir"].as_str().unwrap());
@@ -401,6 +402,7 @@ pub(super) async fn registered_lanes() -> World {
         let mut wsl = source["workspaces"]["lab"]["tools"]["lane"].clone();
         wsl["argv"][1] = json!("wsl");
         source["workspaces"]["lab"]["tools"]["lane-wsl"] = wsl;
+        edit(source);
     })
     .await;
     for (mode, expected) in [
@@ -409,14 +411,18 @@ pub(super) async fn registered_lanes() -> World {
         ("account-contract", "12\n"),
         ("quota-contract", "15\n"),
     ] {
-        let contract = std::process::Command::new(world.tools.path().join("worker.py"))
-            .arg(mode)
-            .output()
-            .unwrap();
-        assert!(contract.status.success(), "{contract:?}");
-        assert_eq!(contract.stdout, expected.as_bytes());
+        lane_contract(&world, mode, expected);
     }
     world
+}
+
+pub(super) fn lane_contract(world: &World, mode: &str, expected: &str) {
+    let contract = std::process::Command::new(world.tools.path().join("worker.py"))
+        .arg(mode)
+        .output()
+        .unwrap();
+    assert!(contract.status.success(), "{contract:?}");
+    assert_eq!(contract.stdout, expected.as_bytes());
 }
 
 pub(super) fn headless() -> Value {
@@ -574,6 +580,7 @@ impl World {
             let woken = || subscribe(&pool, Topic::ProjectEngine).into_stream();
             let engine = Engine {
                 pool: pool.clone(),
+                node: node.clone(),
                 bots: Some(bots),
                 post: Box::new(move |question| {
                     let pool = asking.clone();

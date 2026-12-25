@@ -1895,6 +1895,9 @@ mod dashboard_response_types {
         bindings.response::<super::super::discord::DiscordBindingsResponse>();
         bindings.response::<super::super::discord::DiscordChannelInfo>();
         bindings.response::<super::super::stats::DashboardStats>();
+        bindings.response::<super::super::telemetry_latency::LatencyRangeResponse>();
+        bindings.response::<super::super::agent_telemetry::AgentTimeSplitResponse>();
+        bindings.response::<super::super::agent_telemetry::ToolActivityResponse>();
         bindings.response::<crate::services::dispatched_sessions::ForceKillResponse>();
         bindings.response::<super::super::provider_auth_profiles::ProviderLoginStartResponse>();
         bindings.response::<super::super::provider_auth_profiles::ProviderLoginCompleteResponse>();

@@ -65,6 +65,29 @@ async fn two_nodes_never_share_the_last_seat_of_a_resource_pg() {
     lab.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn released_pause_does_not_admit_two_items_into_one_project_seat_pg() {
+    let lab = Lab::new().await;
+    lab.project("code", "checked").await;
+    sqlx::query("UPDATE projects SET max_active_items=1 WHERE id='code'")
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let a = lab.add("code", "a", &[]).await.unwrap();
+    let b = lab.add("code", "b", &[]).await.unwrap();
+    let a = lab.plan(a.uid).await.1.remove(0).id;
+    let b = lab.plan(b.uid).await.1.remove(0).id;
+    let (first, second) = tokio::join!(lab.take(a), lab.take(b));
+    let mut accepted = [first.unwrap(), second.unwrap()].concat();
+    assert_eq!(accepted.len(), 1);
+    let held = accepted.remove(0);
+    let next = if held.id == a { b } else { a };
+    assert!(lab.take(next).await.unwrap().is_empty());
+    assert!(lab.report(&held, made(json!({"doc":1}))).await.0);
+    assert_eq!(lab.take(next).await.unwrap().len(), 1);
+    lab.close().await;
+}
+
 #[tokio::test]
 async fn a_pinned_lane_cancellation_does_not_wait_for_a_free_resource_pg() {
     let mut lab = Lab::new().await;
@@ -164,6 +187,10 @@ async fn a_named_resource_is_taken_only_while_it_has_a_limit_pg() {
 async fn a_batch_holds_one_seat_until_its_last_run_ends_pg() {
     let lab = Lab::new().await;
     lab.project("code", "batched").await;
+    sqlx::query("UPDATE projects SET max_active_items=4 WHERE id='code'")
+        .execute(&lab.pool)
+        .await
+        .unwrap();
     lab.project("rush", "hurried").await;
     let hurried = lab.add("rush", "z", &[]).await.unwrap().uid;
     lab.plan(hurried).await;

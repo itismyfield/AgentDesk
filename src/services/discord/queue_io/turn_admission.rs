@@ -1,4 +1,5 @@
 //! One mailbox/token admission boundary shared by chat, headless and routine turns.
+use super::input_owner::ingress::Arrival;
 use super::*;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::turn_orchestrator::RecoveryKickoffResult;
@@ -116,8 +117,6 @@ async fn mailbox_try_start_turn_ordered(
     {
         tracing::warn!(channel_id = channel_id.get(), %error, "dispatch evidence not preserved; catch-up may rescan input");
     }
-    // The alias lands before the claim is reported, hence before any delivery
-    // of this episode can append `(user_message_id, turn_nonce)`.
     if result.started
         && !result.absorbed_source_ids.is_empty()
         && let Some(turn_nonce) = turn_nonce.as_deref()
@@ -218,12 +217,18 @@ async fn enqueue_intervention(
     mut custody: Option<EnqueueCustody>,
 ) -> MailboxEnqueueOutcome {
     let history = observed.is_some() && shared.channel_restart_recovery_pending(channel_id);
+    let arrival = match observed {
+        Some(_) => Arrival::Recovered {
+            restarting: history,
+        },
+        None => Arrival::Queued,
+    };
     if let Some(outcome) = super::input_owner::ingress::enqueue_ordered(
         shared,
         provider,
         channel_id,
         &intervention,
-        history,
+        arrival,
         &mut custody,
     )
     .await

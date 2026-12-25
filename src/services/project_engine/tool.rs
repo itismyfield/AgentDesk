@@ -85,6 +85,20 @@ fn run_tool(child: Child, stopped: impl Fn() -> bool) -> Answer {
     Ok(results.clone())
 }
 
+pub(super) fn pause_restricted(
+    run: &Run,
+    definition: Option<&Definition>,
+    workspace: Option<&WorkspaceConfig>,
+) -> bool {
+    match &run.executor {
+        Executor::Agent(_) => definition.is_none_or(|by| run.builds(by)),
+        Executor::Tool(call) => {
+            !workspace.is_some_and(|by| by.pause_safe_tools.contains(&call.tool))
+        }
+        Executor::Decision => false,
+    }
+}
+
 impl Runner {
     pub async fn round(
         self: &Arc<Self>,
@@ -138,12 +152,17 @@ impl Runner {
         if !config.projects.paused_build_nodes.contains(&self.node) {
             return Ok(false);
         }
-        if run.agent().is_some() {
+        let definition = if run.agent().is_some() {
             let (definition, _) = runs::home(&self.pool, run).await?;
-            return Ok(Definition::parse(&definition).map_or(true, |by| run.builds(&by)));
-        }
-        let by = config.workspaces.get(workspace).zip(run.executor.tool());
-        Ok(!by.is_some_and(|(by, name)| by.pause_safe_tools.contains(name)))
+            Definition::parse(&definition).ok()
+        } else {
+            None
+        };
+        Ok(pause_restricted(
+            run,
+            definition.as_ref(),
+            config.workspaces.get(workspace),
+        ))
     }
 
     async fn take(&self, config: &Config, run: &Run) -> Vec<Run> {
@@ -186,7 +205,7 @@ impl Runner {
             open.project.control != Control::Running && unknown_effect(run)
                 || run.agent().is_some()
                 || run.external_action()
-                || run.state == State::Started && run.resource_held
+                || (run.state == State::Started || run.started_at.is_some()) && run.resource_held
         });
         let mut runs = opened.iter().map(|(_, run)| run);
         let answer = if !whole && runs.all(|run| run.evidence["cancel"] == true) {

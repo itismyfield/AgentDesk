@@ -292,8 +292,35 @@ impl Run {
         matches!(self.outcome, Some(Cancelled | NotStarted | Superseded))
     }
 
+    pub(super) fn limited(&self) -> bool {
+        let verdict = self.verdict.as_ref();
+        verdict.is_some_and(|verdict| verdict.report["limited"] == true)
+    }
+
+    pub(super) fn withdrew_at_limit(&self) -> bool {
+        self.ended(Outcome::NotStarted) && self.started_at.is_some() && self.limited()
+    }
+
     pub fn worked(&self) -> bool {
         self.kind == Kind::Work && !self.voided()
+    }
+
+    pub fn excused(&self) -> bool {
+        self.flagged()
+            && self
+                .verdict
+                .as_ref()
+                .is_some_and(|verdict| verdict.report["status"] == "exception")
+    }
+
+    pub fn occupies_item_seat(&self) -> bool {
+        let called = self.check_after.is_none() || self.resource_held && self.agent().is_some();
+        self.owner == Owner::Server
+            && self.executor != Executor::Decision
+            && self.open()
+            && self.state != State::Unknown
+            && called
+            && !self.excused()
     }
 
     pub fn flagged(&self) -> bool {

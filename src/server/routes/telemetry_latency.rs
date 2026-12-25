@@ -76,6 +76,7 @@ const TURN_BUCKET_SQL: &str = "
     GROUP BY 1";
 
 #[derive(Debug, Serialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 struct LatencyBucket {
     bucket_start: DateTime<Utc>,
     count: i64,
@@ -85,7 +86,8 @@ struct LatencyBucket {
 }
 
 #[derive(Debug, Serialize)]
-struct LatencyRangeResponse {
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct LatencyRangeResponse {
     window: &'static str,
     scope: &'static str,
     source: &'static str,

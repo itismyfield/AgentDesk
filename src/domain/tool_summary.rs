@@ -795,21 +795,26 @@ fn path_text(raw: &str, cwd: Option<&str>) -> Option<String> {
     path_summary(raw, cwd, |p| text(p, 120))
 }
 
+fn mask_raw_secrets(raw: &str) -> String {
+    let masked = redact_token_prefixes(raw);
+    let masked = crate::domain::tool_text::redact_sensitive_for_placeholder(&masked);
+    crate::utils::redact::redact_known_secrets(&masked)
+}
+
 fn path_summary(raw: &str, cwd: Option<&str>, show: fn(&str) -> Option<String>) -> Option<String> {
     if raw.is_empty() || raw.contains(['\n', '\r', '\0', '%']) {
         return None;
     }
-    let path = normalized(raw);
+    let masked = |path: &str| normalized(&mask_raw_secrets(path));
+    let path = masked(raw);
     let absolute = path.starts_with('/') || path.as_bytes().get(1) == Some(&b':');
-    let cwd = cwd.map(normalized);
-    let resolved = if !absolute {
-        cwd.as_ref()
-            .map(|cwd| normalized(&format!("{cwd}/{path}")))
-            .unwrap_or_else(|| path.clone())
-    } else {
-        path.clone()
+    let private_base = !absolute && cwd.is_some_and(private_path);
+    let cwd = cwd.map(masked);
+    let resolved = match &cwd {
+        Some(cwd) if !absolute => normalized(&format!("{cwd}/{path}")),
+        _ => path.clone(),
     };
-    if private_path(raw) || private_path(&resolved) {
+    if private_path(raw) || private_base {
         return Some("[비공개 파일]".into());
     }
     let relative = cwd.as_ref().and_then(|cwd| {
@@ -942,7 +947,7 @@ pub fn safe_tool_summary(name: &str, input: &str, cwd: Option<&str>) -> Option<S
         "Task" => description_text(field(&value, &["description"])?, false),
         "WebSearch" => text(field(&value, &["query", "search_term"])?, 60),
         "WebFetch" => {
-            let url = url::Url::parse(field(&value, &["url"])?).ok()?;
+            let url = url::Url::parse(&mask_raw_secrets(field(&value, &["url"])?)).ok()?;
             if !matches!(url.scheme(), "http" | "https") {
                 return None;
             }

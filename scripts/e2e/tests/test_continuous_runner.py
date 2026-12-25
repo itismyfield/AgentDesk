@@ -55,13 +55,12 @@ class Runner(unittest.TestCase):
         self.addCleanup(self.env.stop)
         self.now = 1_700_000_000.0
         self.enterContext(mock.patch.object(time, "time", side_effect=lambda: self.now))
-        self.config = {"enabled": True, "state_dir": str(self.state), "rotation_interval_s": 3600,
+        self.config = {"enabled": True, "state_dir": str(self.state),
                        "capabilities": ["usage:claude", "turn_budget:claude", "usage:codex", "turn_budget:codex", "codex/herdr"],
                        "resource": {"guild": "1", "parents": ["2", "3"], "bot_set": ["4", "5"]},
                        "driver": [sys.executable, str(self.root / "driver.py")],
                        "budget": {p: {"daily_turns": 10, "daily_tokens": 10**6, "daily_time_s": 600} for p in ("claude", "codex")},
-                       "reservation": {b: {p: {"turns": 6, "tokens": 1000, "time_s": 300} for p in ("claude", "codex")}
-                                       for b in ("P", "R1")}}
+                       "reservation": {"P": {p: {"turns": 6, "tokens": 1000, "time_s": 300} for p in ("claude", "codex")}}}
 
     def tick(self, now, **changes):
         path = self.root / "config.json"
@@ -70,6 +69,14 @@ class Runner(unittest.TestCase):
 
     def driven(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def repeat_claude(self):
+        manifest = plan.load()
+        manifest["bundles"]["P"]["occurrences"] = [
+            {"scenario": s, "provider": "claude", "host": "herdr"} for s in ("E-1", "E-2", "E-3", "E-5", "E-15")]
+        self.config["manifest"] = str(self.root / "manifest.json")
+        write_json(self.root / "manifest.json", manifest)
+        self.submit("repeated")
 
     def submit(self, request_id, sha=SHA):
         (self.root / "config.json").write_text(json.dumps(self.config))
@@ -112,21 +119,12 @@ class Runner(unittest.TestCase):
         held[0].close()
         channel_lock.acquire(self.state, alias).close()
 
-    def test_due_boundary_and_cursor_advance(self):
-        self.assertEqual(self.tick(1000.0)["status"], "UNEVALUABLE")
-        self.assertEqual(self.tick(4599.0)["status"], "NOT_DUE")
-        self.assertEqual(self.tick(4600.0)["status"], "UNEVALUABLE")
-        self.assertEqual(self.tick(99999.0, rotation_interval_s=None)["status"], "NOT_DUE")
-        cells = [row["--cell"] for row in self.driven()]
-        self.assertEqual(sorted(set(cells[:5])), ["claude-herdr"])
-        self.assertEqual(sorted(set(cells[5:])), ["codex-herdr"])
-
     def test_crashed_runner_keeps_lease_while_driver_lives_then_is_reclaimed(self):
         gate = self.root / "gate"
         os.mkfifo(gate)
         os.mkfifo(f"{gate}.done")
         path = self.root / "config.json"
-        path.write_text(json.dumps(self.config))
+        self.submit("crashed")
         crashed = subprocess.Popen(
             [sys.executable, "-m", "scripts.e2e.continuous", "--config", str(path), "tick"], cwd=REPO,
             env={**os.environ, "FAKE_DRIVER_GATE": str(gate)}, stdout=subprocess.DEVNULL)
@@ -140,39 +138,38 @@ class Runner(unittest.TestCase):
         with open(gate, "w"):
             pass
         Path(f"{gate}.done").read_text()
+        self.submit("next")
         released = self.tick(4e9 + 1)
         self.assertEqual(released["status"], "UNEVALUABLE")
         records = [json.loads(p.read_text()) for p in (self.state / "runs").glob("*.json")]
         orphan = next(r for r in records if r["run_id"] != released["run_id"])
         self.assertEqual((orphan["result"], orphan["abandoned_by"]), ("ABANDONED", released["run_id"]))
         self.assertEqual(len(records), 2)
-        self.assertEqual(orphan["cursor_index"], 0)
         ledger = json.loads((self.state / "budget" / f"{orphan['budget_day']}.json").read_text())
         self.assertEqual(ledger[orphan["run_id"]]["claude"]["turns"], 6)
 
     def test_budget_reservation_refuses_before_any_driver_start(self):
         self.submit("deploy-1")
-        self.assertEqual(self.tick(5000.0, rotation_interval_s=None)["status"], "UNEVALUABLE")
+        self.assertEqual(self.tick(5000.0)["status"], "UNEVALUABLE")
         self.submit("deploy-2", "b" * 40)
-        self.assertEqual(self.tick(5001.0, rotation_interval_s=None)["status"], "UNEVALUABLE")
+        self.assertEqual(self.tick(5001.0)["status"], "UNEVALUABLE")
         self.assertEqual(len(self.driven()), 4)
         with mock.patch.dict(os.environ, {"FAKE_TURNS": "1"}):
             self.submit("deploy-3", "c" * 40)
-            self.assertEqual(self.tick(90000.0, rotation_interval_s=None)["status"], "UNEVALUABLE")
+            self.assertEqual(self.tick(90000.0)["status"], "UNEVALUABLE")
             self.submit("deploy-4", "d" * 40)
-            self.assertEqual(self.tick(90001.0, rotation_interval_s=None)["status"], "UNEVALUABLE")
+            self.assertEqual(self.tick(90001.0)["status"], "UNEVALUABLE")
         self.submit("deploy-5", "e" * 40)
         unset = {p: {"daily_turns": 10, "daily_tokens": None, "daily_time_s": 600} for p in ("claude", "codex")}
-        self.assertEqual(self.tick(200000.0, rotation_interval_s=None, budget=unset)["status"], "DEFERRED_BUDGET")
+        self.assertEqual(self.tick(200000.0, budget=unset)["status"], "DEFERRED_BUDGET")
         self.assertEqual(len(self.driven()), 8)
         self.setUp()
-        tight = {"R1": {"claude": {"turns": 6, "tokens": 1000, "time_s": 0.001}}}
+        self.repeat_claude()
+        tight = {"P": {"claude": {"turns": 6, "tokens": 1000, "time_s": 0.001}}}
         self.assertEqual(self.tick(300000.0, reservation=tight)["status"], "UNEVALUABLE")
-        with mock.patch.dict(os.environ, {"FAKE_TURNS": "1"}):
-            one_turn = {"R1": {"codex": {"turns": 1, "tokens": 1000, "time_s": 300}}}
-            self.assertEqual(self.tick(400000.0, reservation=one_turn)["status"], "UNEVALUABLE")
-        self.assertEqual(len(self.driven()), 2)
+        self.assertEqual(len(self.driven()), 1)
         self.setUp()
+        self.submit("over-token-cap")
         token_cap = copy.deepcopy(self.config["budget"])
         token_cap["claude"]["daily_tokens"] = 999
         self.assertEqual(self.tick(500000.0, budget=token_cap)["status"], "DEFERRED_BUDGET")
@@ -184,15 +181,20 @@ class Runner(unittest.TestCase):
         self.submit("new", "c" * 40)
         (self.state / "inbox" / "bad.json").write_text(json.dumps(
             {"schema_version": 1, "request_id": "bad", "deploy_sha": SHA, "submitted_at": 5000, "token": "x"}))
-        self.assertEqual(self.tick(5000.0, rotation_interval_s=None)["status"], "UNEVALUABLE")
-        self.assertEqual(self.tick(5001.0, rotation_interval_s=None)["status"], "NOT_DUE")
+        self.assertEqual(self.tick(5000.0)["status"], "UNEVALUABLE")
+        self.assertEqual(self.tick(5001.0)["status"], "NOT_DUE")
         self.assertEqual([(r["--scenario"], r["--deploy-sha"]) for r in self.driven()],
                          [("E-50", "b" * 40), ("E-51", "b" * 40)])
         requests = json.loads((self.state / "requests.json").read_text())
         self.assertEqual(requests, {"old": "SUPERSEDED", "new": "UNEVALUABLE", "bad": "REJECTED"})
         record = json.loads(next((self.state / "runs").glob("*.json")).read_text())
-        blocked = {r["scenario"]: r["status"] for r in record["occurrences"] if r["status"] != "PASS"}
-        self.assertEqual(blocked, dict.fromkeys(["R-marker", "R-inject", "R-fresh", "R-host"], "BLOCKED_CAPABILITY"))
+        self.assertEqual([r["status"] for r in record["occurrences"]], ["PASS", "PASS"])
+        self.setUp()
+        self.config["capabilities"].remove("codex/herdr")
+        self.submit("without-codex")
+        run = read_json(self.state / "runs" / f"{self.tick(5000.0)['run_id']}.json", {})
+        self.assertEqual([r["status"] for r in run["occurrences"]], ["PASS", "BLOCKED_CAPABILITY"])
+        self.assertEqual([r["--scenario"] for r in self.driven()], ["E-50"])
 
     def test_preflight_evidence_is_published_and_legacy_report_replays_unchanged(self):
         evidence = {
@@ -207,7 +209,7 @@ report = {current!r} if 'E-50' in sys.argv else {legacy!r}
 print(json.dumps(report))
 """)
         self.submit("deploy-preflight-refusal")
-        self.assertEqual(self.tick(5000, rotation_interval_s=None)["status"], "UNEVALUABLE")
+        self.assertEqual(self.tick(5000)["status"], "UNEVALUABLE")
         published = read_json(self.state / "summary.json", {})
         by_scenario = {row["scenario"]: row for row in published["occurrences"]}
         self.assertEqual(by_scenario["E-50"].get("preflight_failure"), evidence)
@@ -224,6 +226,7 @@ print(json.dumps(report))
 class Recovery(Runner):
     # Reuse the fixture, without collecting the inherited S1 tests a second time.
     def test_unknown_usage_stops_following_occurrences_and_keeps_reservation(self):
+        self.repeat_claude()
         with mock.patch.dict("os.environ", {"FAKE_TURNS": "null"}):
             self.assertEqual(self.tick(1000)["status"], "UNEVALUABLE")
         self.assertEqual(len(self.driven()), 1)
@@ -235,30 +238,32 @@ class Recovery(Runner):
     def test_budget_charges_input_output_and_cache_write_but_keeps_cache_read_in_usage(self):
         for used, expected in (((10000, 5000, 370000, 20000), (175000, 1850000, False)), ((200000, 50000, 0, 60000), (300000, 0, True))):
             self.setUp()  # Five occurrences fit when only cache reads are large; one uncached overrun pauses claude.
+            self.repeat_claude()
             report = {"schema_version": 2, "status": "PASS", "native_turns": 1, "budget_checked": 1, "tokens": sum(used) - used[2], "usage": dict(zip(summary.USAGE, (1, *used)))}
             (self.root / "driver.py").write_text(f"print({json.dumps(json.dumps(report))})\n")
-            run = read_json(self.state / "runs" / f"{self.tick(1000, reservation={'R1': {'claude': {'turns': 6, 'tokens': 300000, 'time_s': 300}}})['run_id']}.json", {})
+            run = read_json(self.state / "runs" / f"{self.tick(1000, reservation={'P': {'claude': {'turns': 6, 'tokens': 300000, 'time_s': 300}}})['run_id']}.json", {})
             charged = read_json(self.state / "budget" / f"{budget.day(1000)}.json", {})[run["run_id"]]["claude"]
             self.assertEqual((charged["tokens"], run["usage"]["claude"]["cache_read_tokens"], "claude" in budget.active_pauses(self.state, 1000), charged["tokens_basis"]), (*expected, "input_tokens+output_tokens+cache_write_tokens"))
 
     def test_missing_usage_capability_never_starts_driver(self):
+        self.submit("without-usage")
         self.assertEqual(self.tick(1000, capabilities=[])["status"], "DEFERRED_BUDGET")
         self.assertEqual(self.driven(), [])
-        self.assertFalse(self.state.exists())
+        self.assertFalse((self.state / "runs").exists())
 
     def test_null_limits_and_reservations_change_no_files_or_lock(self):
+        self.submit("waiting")
+        before = {p.relative_to(self.state): p.read_bytes() for p in self.state.rglob("*") if p.is_file()}
         for section, fields in (("budget", ["daily_turns", "daily_tokens", "daily_time_s"]),
                                 ("reservation", ["turns", "tokens", "time_s"])):
             for field in fields:
                 config = copy.deepcopy(self.config)
-                target = config[section]["claude"] if section == "budget" else config[section]["R1"]["claude"]
+                target = config[section]["claude"] if section == "budget" else config[section]["P"]["claude"]
                 target[field] = None
                 with self.subTest(section=section, field=field), mock.patch.object(
                         channel_lock, "acquire", side_effect=AssertionError("lock taken")):
                     self.assertEqual(self.tick(1000, **config)["status"], "DEFERRED_BUDGET")
-                    self.assertFalse(self.state.exists())
-        self.submit("waiting")
-        before = {p.relative_to(self.state): p.read_bytes() for p in self.state.rglob("*") if p.is_file()}
+                    self.assertEqual(before, {p.relative_to(self.state): p.read_bytes() for p in self.state.rglob("*") if p.is_file()})
         config = copy.deepcopy(self.config["budget"])
         config["claude"]["daily_turns"] = None
         self.tick(1000, budget=config)
@@ -275,9 +280,9 @@ class Recovery(Runner):
         caps = {p: {"daily_turns": 1, "daily_tokens": 1000, "daily_time_s": 600} for p in ("claude", "codex")}
         self.assertEqual(self.tick(1000, budget=caps)["status"], "DEFERRED_BUDGET")
         self.assertEqual(self.driven(), [])
-        self.assertEqual(self.tick(90000, rotation_interval_s=None)["status"], "UNEVALUABLE")
+        self.assertEqual(self.tick(90000)["status"], "UNEVALUABLE")
         count = len(self.driven())
-        self.tick(90001, rotation_interval_s=None)
+        self.tick(90001)
         self.assertEqual(len(self.driven()), count)
         self.submit("old")
         self.tick(90002, budget=caps)
@@ -287,7 +292,8 @@ class Recovery(Runner):
 
     def test_native_turn_guard_refuses_second_turn_in_one_occurrence(self):
         with mock.patch.dict("os.environ", {"FAKE_REQUEST_TURNS": "3"}):
-            one = {"R1": {"claude": {"turns": 1, "tokens": 1000, "time_s": 300}}}
+            self.repeat_claude()
+            one = {"P": {"claude": {"turns": 1, "tokens": 1000, "time_s": 300}}}
             self.tick(1000, reservation=one)
         self.assertEqual(len(self.driven()), 1)
         self.assertEqual(self.driven()[0]["granted_turns"], 1)
@@ -334,7 +340,7 @@ class Recovery(Runner):
                 with patch, self.assertRaises(RuntimeError):
                     self.tick(1000, budget=caps)
                 self.assertEqual(self.driven(), [])
-                self.assertEqual(self.tick(90000, rotation_interval_s=None)["status"], "UNEVALUABLE")
+                self.assertEqual(self.tick(90000)["status"], "UNEVALUABLE")
                 self.assertEqual(len(self.driven()), 2)
 
     def test_crash_after_driver_keeps_reservation_without_pausing_provider(self):
@@ -344,9 +350,11 @@ class Recovery(Runner):
             original(*args)
             raise RuntimeError("crash before recording usage")
 
+        self.submit("crashed")
         with mock.patch.object(runner, "_execute", side_effect=execute), self.assertRaises(RuntimeError):
             self.tick(1000)
         self.assertEqual(len(self.driven()), 1)
+        self.submit("after-crash")
         self.assertEqual(self.tick(90000)["status"], "UNEVALUABLE")
         self.assertGreater(len(self.driven()), 1)
 
@@ -357,13 +365,17 @@ class Recovery(Runner):
                     self.setUp()
                     if kind == "deploy":
                         self.submit("request")
+                    else:
+                        self.config.update(cell="antigravity-acp", rotation_interval_s=3600,
+                                           budget={"agy": {"rolling_requests": 2, "rolling_time_s": 960}},
+                                           reservation={"R1": {"agy": {"requests": 1, "time_s": 480}}})
                     original = runner._record
 
                     def crash_record(state, record, **changes):
                         if boundary == "mark_applied" and changes.get("applied"):
                             raise RuntimeError("crash before projection acknowledgment")
                         value = original(state, record, **changes)
-                        if boundary == "record" and "completed_at" in changes:
+                        if boundary == "record" and value.get("completed_at"):
                             raise RuntimeError("crash after durable completion")
                         return value
 
@@ -384,7 +396,7 @@ class Recovery(Runner):
                             self.tick(1000)
                     before = len(self.driven())
                     # Recovery precedes deciding whether another run is due.
-                    self.tick(1001, rotation_interval_s=None)
+                    self.tick(1001)
                     records = [read_json(p, {}) for p in (self.state / "runs").glob("*.json")]
                     terminal = next(r for r in records if r.get("completed_at"))
                     self.assertNotEqual(terminal["result"], "ABANDONED")
@@ -572,8 +584,9 @@ class Summary(unittest.TestCase):
 class ReviewS2(unittest.TestCase):
     setUp, tick, submit = Runner.setUp, Runner.tick, Runner.submit
 
-    def live(self, change=lambda body: None, at="E-15"):
-        scenarios = ("E-1", "E-2", "E-3", "E-5", "E-15")
+    def live(self, change=lambda body: None, at="E-51"):
+        self.submit(f"live-{at}")
+        scenarios = ("E-50", "E-51")
         contract = {"surface": "channel", "state": "sequential", "origin": "announce_bot", "busy_basis": None,
                     "placement": None, "output_profile": "default", "operation": "delivery", "occurrence": 1}
         self.config.update(**IDENTITY, occurrence_contracts={s: contract for s in scenarios},
@@ -605,8 +618,8 @@ class ReviewS2(unittest.TestCase):
                 record = self.completed(result)
                 self.assertEqual(result["status"], "UNEVALUABLE")
                 self.assertFalse(record["usage_complete"])
-                self.assertNotIn("claude", read_json(self.state / "budget/paused.json", {}))
-                self.assertEqual(read_json(self.state / f"budget/{record['budget_day']}.json", {})[record["run_id"]]["claude"]["tokens"], 1000)
+                self.assertNotIn("codex", read_json(self.state / "budget/paused.json", {}))
+                self.assertEqual(read_json(self.state / f"budget/{record['budget_day']}.json", {})[record["run_id"]]["codex"]["tokens"], 1000)
                 view = publication.view({**self.config, "state_dir": self.state}, head=SHA, now=time.time())
                 self.assertNotEqual(view["check"]["result"], "PASS")
 
@@ -645,13 +658,12 @@ class ReviewS2(unittest.TestCase):
             for outcome in ("PASS", "FAIL"):
                 with self.subTest(usage=usage, outcome=outcome):
                     self.setUp()
-                    with self.live(lambda body: body.update(usage=usage, status=outcome), at="E-1") as spawned:
+                    with self.live(lambda body: body.update(usage=usage, status=outcome), at="E-50") as spawned:
                         result = self.tick(time.time())
                     record = self.completed(result)
                     self.assertEqual(result["status"], "FAIL" if outcome == "FAIL" else "UNEVALUABLE")
-                    self.assertEqual(spawned.call_count, 1)
+                    self.assertEqual(spawned.call_count, 2)
                     self.assertTrue(record["completed_at"] and record["applied"])
-                    self.assertEqual(plan.cursor(self.state)["index"], 1)
                     self.assertNotIn("claude", read_json(self.state / "budget/paused.json", {}))
                     self.assertEqual(read_json(record["occurrences"][0]["driver_report_path"], {})["usage"], usage)
 
@@ -662,9 +674,8 @@ class ReviewS2(unittest.TestCase):
         self.submit("budget-wait")
         write_json(self.state / f"budget/{budget.day(now)}.json", {"spent": {p: {"turns": 10, "tokens": 10**6, "time_s": 600} for p in ("claude", "codex")}})
         before = (self.state / f"budget/{budget.day(now)}.json").read_bytes()
-        with self.live() as spawned:
+        with mock.patch.object(channel_lock.ChannelLease, "spawn", side_effect=AssertionError("driver started")):
             self.assertEqual(self.tick(now + 180)["status"], "DEFERRED_BUDGET")
-        self.assertEqual(spawned.call_count, 0)
         self.assertEqual((self.state / f"budget/{budget.day(now)}.json").read_bytes(), before)
         self.assertEqual(inbox.ledger(self.state)["budget-wait"], "DEFERRED_BUDGET")
         self.assertEqual(read_json(self.state / "status.json", {})["heartbeat_at"], now + 180)
@@ -678,15 +689,16 @@ class ReviewS2(unittest.TestCase):
 
 
 class Publication(unittest.TestCase):
-    setUp, tick, driven, submit = Runner.setUp, Runner.tick, Runner.driven, Runner.submit
+    setUp, tick, driven, submit, repeat_claude = Runner.setUp, Runner.tick, Runner.driven, Runner.submit, Runner.repeat_claude
 
-    def test_scheduled_fixture_publishes_unevaluable_summary(self):
+    def test_deploy_fixture_publishes_unevaluable_summary(self):
         now = time.time()
+        self.submit("fixture")
         self.config.update(head="a" * 40, instance_id="fixture-instance", boot_id="fixture-boot",
                            binary_sha256="b" * 64, profile_hash="c" * 64)
         result = self.tick(now)
         self.assertEqual(result["status"], "UNEVALUABLE")
-        self.assertEqual(len(self.driven()), 5)
+        self.assertEqual(len(self.driven()), 2)
         value = read_json(self.state / "summary.json", {})
         self.assertEqual(value["run_id"], result["run_id"])
         self.assertEqual(value["schema_version"], 1)
@@ -703,6 +715,7 @@ class Publication(unittest.TestCase):
         for boundary in ("summary", "status"):
             with self.subTest(boundary=boundary):
                 self.setUp()
+                self.submit("published")
                 original = publication.write_json
 
                 def write(path, value):
@@ -727,6 +740,7 @@ class Publication(unittest.TestCase):
 
     def test_not_due_tick_refreshes_heartbeat_without_starting_a_driver(self):
         now = time.time()
+        self.submit("once")
         self.tick(now)
         count = len(self.driven())
         self.assertEqual(self.tick(now + 180)["status"], "NOT_DUE")
@@ -736,6 +750,7 @@ class Publication(unittest.TestCase):
 
     def test_overrun_pause_defers_with_heartbeat_until_next_ledger_day(self):
         now, paused = time.time(), self.state / "budget/paused.json"
+        self.repeat_claude()
         with mock.patch.dict("os.environ", {"FAKE_TURNS": "7"}):
             self.tick(now)
         until = read_json(paused, {})["claude"]["until"]

@@ -21,6 +21,7 @@ LIMIT = 4 * 1024 * 1024
 WAIT_S = 600
 GRACE_S = 2
 ADOPT_ORPHANS = 36
+TARGET_CHANGED = 73
 REASON = "lane adapter: "
 
 
@@ -303,20 +304,25 @@ class Lane:
             raise Unobserved()
         return key(note["session"])
 
-    def select(self, current, previous):
-        check = {"previous_session": previous, "previous_session_dir": str(self.root / ".sessions" / previous)} if previous else {}
+    def view(self, session):
+        check = {"previous_session": session, "previous_session_dir": str(self.root / ".sessions" / session)} if session else {}
         view = observation([*self.command, "snapshot"], {"host": self.host, "provider": self.provider, "run": self.run, **check})
         if view.get("host", self.host) != self.host:
             raise Unobserved()
         resumable = view.get("resumable", True)
         if type(resumable) is not bool:
             raise Unobserved()
+        return view, resumable
+
+    def select(self, current, previous):
+        view, resumable = self.view(previous)
         if view.get("available", True) is not True:
-            return None, None
+            return None, None, False
         now = instant()
         excluded = {k for k, expiry in self.state["blocked"].items()
                     if datetime.fromisoformat(expiry.replace("Z", "+00:00")) > now}
-        return pick(self.provider, view, self.job["accounts"], excluded, now=now), current or (previous if resumable else None)
+        account = pick(self.provider, view, self.job["accounts"], excluded, now=now)
+        return account, current or (previous if resumable else None), account is None
 
     def launch(self, action, fd):
         if self.job["mode"] == "finish":
@@ -330,9 +336,9 @@ class Lane:
                 prior_fd = locks.enter_context(locked(sessions / previous / "lock", block=False))
                 if prior_fd is None:
                     raise Unobserved()
-            account, sid = self.select(current, previous)
+            account, sid, limited = self.select(current, previous)
             if account is None:
-                return self.report("pending", started=False, check_after_s=WAIT_S,
+                return self.report("pending", started=False, limited=limited, check_after_s=WAIT_S,
                                    reason="사용 가능한 계정 또는 레인 자리가 없습니다.")
             reuse = sid is not None
             sid = sid or str(uuid.uuid4())
@@ -382,7 +388,7 @@ class Lane:
             active = self.folder / f"turn-{self.state['turn']}"
             env = {**os.environ, "ADK_LANE_SESSION_DIR": str(self.root / ".sessions" / sid)}
             observed = observation(args, {}, cwd=active, env=env).get("code")
-            if type(observed) is not int or observed not in (0, 1, 65, 75):
+            if type(observed) is not int or observed not in (0, 1, 65, TARGET_CHANGED, 75):
                 raise Unobserved()
             code = observed
             save(self.folder / "exit.json", {**end, "code": code})
@@ -417,7 +423,7 @@ class Lane:
             "ok", "failed", "needs_decision", "pending", "exception"
         ):
             return self.report("invalid_result", reason="종료됐지만 올바른 result.json이 없습니다.")
-        output = {k: v for k, v in output.items() if k not in ("handle", "started", "ask_id")}
+        output = {k: v for k, v in output.items() if k not in ("handle", "started", "limited", "ask_id")}
         if output["status"] == "pending":
             delay = output.get("check_after_s", 60)
             if type(delay) is not int or not 1 <= delay <= 2**32 - 1:
@@ -446,15 +452,20 @@ class Lane:
                         raise Unobserved()
                     return self.launch("start", fd)
                 exit_note = optional(self.folder / "exit.json") or {}
-                if exit_note.get("turn") != turn:
-                    return self.report("orphaned", reason="잠금이 풀렸지만 이 실행의 종료 기록이 없습니다.")
-                code = self.exit_code(exit_note)
+                if exit_note.get("turn") == turn:
+                    code = self.exit_code(exit_note)
+                elif self.view(key(self.state["session"]))[1]:
+                    code = 65
+                else:
+                    return self.report("orphaned", reason="잠금이 풀렸지만 종료 기록도, 다시 물을 세션도 없습니다.")
                 if code == 75:
                     if self.state.get("quota_turn") != turn:
                         until = datetime.fromisoformat(exit_note["at"].replace("Z", "+00:00")) + timedelta(hours=1)
                         blocked = {**self.state["blocked"], self.state["account"]: timestamp(until)}
                         self.save(quota_turn=turn, blocked=blocked)
                     return self.launch("ask" if self.ask and self.ask not in self.state["asks"] else "resume", fd)
+                if code == TARGET_CHANGED:
+                    return self.report("errored", reason="심사하는 동안 대상 파일이 바뀌어 결과를 받지 않았습니다. 새로 심사합니다.")
                 if code not in (0, 65):
                     return self.report("errored", reason=f"레인 실행이 종료 코드 {code}로 끝났습니다.")
                 if self.ask and self.ask not in self.state["asks"]:

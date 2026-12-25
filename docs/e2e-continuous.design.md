@@ -89,49 +89,30 @@ YAML의 timeout 합이나 약 3.3시간이라는 과거 명세 합
 
 ### 2.2 묶음 명세와 활성화 조건
 
-새 시나리오는 번호 충돌을 피하려고 여기서는 이름으로 표기한다. 실제 E 번호는 구현 때 배정한다.
-`R-marker`/`R-inject`는 §3.1의 **human 원증상** 전제가 필요하다. 무인 회귀는 별도
-`controlled_ingress` provenance로 실행하고, #8114의 native-busy 원증상과 managed 대조군을 구별한다(§3.3).
+도는 묶음은 둘이다.
 
-| 묶음 | 고정 목록·조합 | 입력/턴/시간 근거와 주기 |
+| 묶음 | 고정 목록 | 입력과 주기 |
 | --- | --- | --- |
-| P: 배포 SHA 핵심 | E-50(Claude/Herdr/channel), E-51(Codex/Herdr/channel), R-marker(Claude/Herdr/channel/busy), R-inject(Claude/Herdr/channel/native-busy/no-managed-or-external-holder), R-fresh(Claude/Herdr/thread/primary-no-slots), R-host(Claude/Herdr/thread/primary-no-slots, busy 후속·취소 포함) | 기존 둘은 작업 prompt 6개; 신규는 A+B, A+B, 첫 입력, A+B로 **계획상 7개**, 합 13개. busy 합류가 성공하면 계획상 native 턴 10개지만 **실제 턴 미실측**. 기존 둘의 시간 proxy만 있고 전체는 unknown. 배포 완료 이벤트당 중복 제거한 요청 1개, 자동 실행은 실측 활성화 뒤 |
-| R1: 기본 relay | E-1, E-2, E-3, E-5, E-15; Claude·Codex의 Herdr 셀 | n=0, 실제 턴/시간/token unknown |
-| R2: 입력·본문·로컬 제어 | E-20, E-22, E-23, E-52; YAML cells와 실제 capability의 교집합 | n=0. E-20은 같은 세션에 입력 동시 도착이며 provider 활성 턴 2개를 요구하는 E-11과 다름 |
-| R3: 직접 TUI·압축·모델 | E-6, E-7, E-37; YAML의 provider만 | n=0; Herdr 셀이 없는 시나리오는 평가 불가로 남기고 PASS로 세지 않음 |
-| R4: 복원·중단 | E-8, E-9, E-17, E-18, E-19, E-54, E-63 | n=0; E-17은 matrix 전용으로 adapter가 필요. 재시작/취소는 #8124 소유 instance만, 기존 release restart 경로 사용 금지 |
-| R5: 출력·장기 작업 | E-35, E-53, E-60, E-61, E-62; O/Legacy 프로필을 분리 | n=0; O인 E-60/61과 Legacy인 E-62를 한 boot의 결과로 합치지 않음 |
-| F: 전체 census | 위 R1–R5 + E-50/51 + 별도 E-11, E-13, E-36 = 기존 live 29개, 여기에 신규 네 시나리오 | n=0. 하루 1회 전체는 **비활성 후보**. full inventory와 full live를 구분. 매일 다 도는 시간/token 예산을 아직 제시할 수 없음 |
+| P: 배포 SHA 핵심 | E-50(Claude/Herdr/channel), E-51(Codex/Herdr/channel) | 입력 6개, 계획상 native 턴 6개. 배포 완료마다 중복 제거한 요청 1개와 12시간 재실행 |
+| agy 하루 확인 | E-66. 설정·기록에서는 `R1`이라는 이름을 쓴다 | 23시간마다 1회. 배포 뒤에는 E-65가 스모크로 돈다 |
 
-순환은 **한 번에 R1–R5 중 한 조각·한 cell**, 다음 회차에 cursor를 전진한다. P는 고정 회귀 조합,
-순환은 그 대응 Codex/thread/Herdr 통제군을 점차 채운다. 조합별 최근성을 별도 표시한다.
-F는 모든 YAML을 무필터 호출하는 방식이 아니다. 시작 때 manifest의 expected occurrence를 확정하고
-각 셀·프로필별로 순서대로 실행한다. E-36은 전용 호출/3540초 제한이 필요하다
-(`tests/e2e/tui_relay/scenarios/README.md:108`).
-E-11은 실제 두 provider 턴 동시성이라 #8124의 활성 턴 1 계약에서는 `BLOCKED_CAPABILITY`;
-E-13은 claude-pipe 전용이라 초기 TUI 프로필에서 gap이다. E-35/36의 Herdr N/A도 coverage 0이다
-(`scripts/e2e/tui_relay/herdr.py:286`). 이 칸들이 남으면 F는 `PARTIAL`, full-live PASS가 아니다.
-fixture E-24는 offline 별도 결과, unsupported E-26/27/28과 tmux 은퇴분을 포함한 retired 시나리오는 live 성공 수에 넣지 않는다.
+처음 설계의 회전 묶음 R1–R5와 전체 묶음 F, 새 시나리오 R-marker·R-inject·R-fresh·R-host와 managed 대조군은
+한 번도 돌지 않아 12-25에 manifest와 runner에서 지웠다. 네 사고의 회귀는 PR CI의 가짜 Discord 시험이 지킨다(§3).
+나머지 live 시나리오는 카탈로그에 남아 있지만 연속 실행에는 들지 않는다.
 
 기계 판독 정본은 [묶음 manifest](e2e-continuous/bundles.schema1.json)다. 이것은 `NOT_RUN` 계획이며
-YAML hash·29 live 목록·P의 실제 host·controlled ingress provenance·공백·off/null 비용을 함께 고정한다.
-`python3 -m unittest -v tests.test_e2e_continuous_manifest`는 누락/중복/fixture 혼입·거짓 PASS·
-미실측 비용 0·human 승격·배포 hold 뮤턴트를 거부한다. manifest 자체는 실행/coverage 증거가 아니다.
-
-managed 대조군 `R-inject-managed`는 manifest의 `control_occurrences`에 별도 등록한다.
-R2 회전에서 한 번, F에서는 포함한 회전 조각의 control ID 합집합으로 한 번 실행하며,
-F의 control 목록은 추가 중복 실행 목록이 아니라 그 합집합의 expected 목록이다.
-대조군 결과는 `coverage_scenario=R-inject-managed`와 managed busy key로만 집계하고
-native `R-inject` 회귀 coverage에 합산하지 않는다. P의 6 occurrence·13 prompt·계획 10턴은 그대로다.
+YAML hash·live 목록·P의 실제 host·공백·off/null 비용을 함께 고정한다.
+`python3 -m unittest -v tests.test_e2e_continuous_manifest`는 P 구성 변경·fixture 혼입·거짓 PASS·
+미실측 비용 0·배포 hold 뮤턴트를 거부한다. manifest 자체는 실행/coverage 증거가 아니다.
 
 YAML 카탈로그는 `python3 scripts/e2e/generate_continuous_catalog.py --write`로 재생성한다.
-이 명령은 `scenario_catalog`만 갱신하며, landing 재생성 목록에도 등록한다. 나머지 witness/P/control 계약은
+이 명령은 `scenario_catalog`만 갱신하며, landing 재생성 목록에도 등록한다. 나머지 witness/P 계약은
 JSON 보존 가드로 보호한다. 뮤턴트 시험은 현재 YAML의 임시 사본으로 일관된 카탈로그를 만들고 대상 계약만
 변형한다. 실제 저장 파일의 drift 검사는 별도 시험으로 유지하므로 자동 재생성이 witness 검증을 대체하지 않는다.
 
 ### 2.3 비용 측정 후에만 주기 선택
 
-초기 설정은 `enabled=false`, `rotation_interval_s=null`, `daily_full_at=null`,
+초기 설정은 `enabled=false`, `rotation_interval_s=null`,
 provider별 일일 turn/token/time 한도도 `null`이다. 미지정 한도는 무제한이 아니라 정기 실행 불가다.
 기존 #8124의 6시간/20분/8턴/야간40분/하루24턴은 이 설계의 활성 기본값으로 승계하지 않는다.
 
@@ -157,10 +138,20 @@ usage를 못 읽으면 `null/unknown`이며 token 0/비용 0이 아니다. 이 �
 
 **상태(11-19):** 사용자 결정으로 #8124 시험 인스턴스 대신 릴리스 서버와 기존 로그인 계정을 쓴다
 ([릴리스 호스트 프로필](e2e-continuous/release-host.md)). P의 E-50·E-51만 5회씩 실측해 12시간 주기와 예약·하루 한도를 정했다
-([묶음별 실측](e2e-continuous/measurements.md)). R1–R5·F는 n=0이라 회전과 일일 전체는 off다.
+([묶음별 실측](e2e-continuous/measurements.md)). 회전과 일일 전체는 돌리지 않기로 하고 12-25에 지웠다.
 driver는 하네스의 모든 입력 직전에 앞 턴을 실제 사용량으로 정산하며, E-51은 운영 경로에 맞춰 Codex/Herdr 칸으로 잰다.
 
 ## 3. 빠진 네 단언과 수정 전 RED 계약
+
+**상태(12-25):** 네 사고는 실제 서버·Herdr를 띄우는 가짜 Discord 시험이 PR마다 확인한다. 실기 시나리오 R-marker·R-inject·R-fresh·R-host는
+만들지 않는다. 아래 3.1–3.5는 처음 설계의 기록이며 구현 계획이 아니다.
+
+| 사고 | 시험(`tests/e2e/smoke_test.rs`) | 되돌리면 깨지는 단언 |
+| --- | --- | --- |
+| #8113 | `fake_discord_direct_injection_joins_with_only_plus_pg` | 바로 합류한 글에 📬가 붙지 않는다 |
+| #8114 | 같은 시험 | 앞 턴이 도는 동안 10초 안에 provider에 전달된다 |
+| #8115 | `fake_discord_default_node_new_thread_pg` | 기본 노드가 슬롯을 광고하지 않아도 새 스레드 첫 글에 답이 한 번 온다 |
+| #8118 | `fake_discord_herdr_parent_new_thread_claude_pg` | 부모 채널만 Herdr로 설정해도 스레드 첫 글에 답이 한 번 온다 |
 
 ### 3.1 공통 전제, 특히 사람 입력
 

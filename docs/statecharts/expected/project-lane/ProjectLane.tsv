@@ -4,3 +4,6 @@ project-lane/ProjectLaneUnknownRelaunch.cfg	ProjectLane	UnknownKeepsOwner	-
 project-lane/ProjectLaneQuotaFailure.cfg	ProjectLane	QuotaDoesNotCountFailure	-
 project-lane/ProjectLaneEarlyCancel.cfg	ProjectLane	CancelNeedsProof	-
 project-lane/ProjectLaneLateStart.cfg	ProjectLane	FinishStartsNothing	-
+project-lane/ProjectLaneAcceptChanged.cfg	ProjectLane	PassedReviewSawOneTarget	-
+project-lane/ProjectLanePausedSeats.cfg	ProjectLane	-	-
+project-lane/ProjectLanePausedSeatsMutant.cfg	ProjectLane	PauseCapacity	-

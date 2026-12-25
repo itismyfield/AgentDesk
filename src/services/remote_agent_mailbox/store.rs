@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_on_tx_with_ttl};
 use sqlx::{Postgres, Transaction};
+use std::time::Duration;
 
 const RETENTION_SECONDS: i64 = 7 * 24 * 60 * 60;
 const MAX_QUESTION_UTF16: usize = 32_768;
@@ -34,12 +35,13 @@ pub async fn accept(pool: &PgPool, request: NewRequest<'_>) -> Result<Acceptance
     );
     let mut tx = pool.begin().await?;
     let inserted = sqlx::query_scalar(
-        "INSERT INTO remote_agent_requests
+        "WITH new AS (INSERT INTO remote_agent_requests
          (request_id,discord_message_id,origin_guild_id,origin_channel_id,reply_bot_identity,
           service,home_node,mailbox,request_text,input_digest,accepted_at,deadline_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,statement_timestamp(),
                  statement_timestamp()+make_interval(secs=>$11::double precision))
-         ON CONFLICT (discord_message_id) DO NOTHING RETURNING request_id",
+         ON CONFLICT (discord_message_id) DO NOTHING RETURNING request_id)
+         SELECT request_id,pg_notify('adk_cluster_intake',json_build_array($12::text,'')::text) FROM new",
     )
     .bind(Uuid::new_v4())
     .bind(&message_id)
@@ -52,6 +54,7 @@ pub async fn accept(pool: &PgPool, request: NewRequest<'_>) -> Result<Acceptance
     .bind(request.text)
     .bind(&input_digest)
     .bind(f64::from(request.timeout_secs))
+    .bind(WAKE_TARGET)
     .fetch_optional(&mut *tx)
     .await?;
     let result = if let Some(request_id) = inserted {
@@ -106,12 +109,13 @@ pub async fn ask(pool: &PgPool, question: Question<'_>) -> Result<Call, Error> {
     check_question(&question)?;
     let input_digest = digest(question.text);
     sqlx::query(
-        "INSERT INTO remote_agent_requests
+        "WITH new AS (INSERT INTO remote_agent_requests
          (request_id,caller_agent_id,service,home_node,mailbox,request_text,input_digest,
           accepted_at,deadline_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,statement_timestamp(),
                  statement_timestamp()+INTERVAL '600 seconds')
-         ON CONFLICT DO NOTHING",
+         ON CONFLICT DO NOTHING RETURNING request_id)
+         SELECT pg_notify('adk_cluster_intake',json_build_array($8::text,'')::text) FROM new",
     )
     .bind(question.request_id)
     .bind(question.caller_agent_id)
@@ -120,6 +124,7 @@ pub async fn ask(pool: &PgPool, question: Question<'_>) -> Result<Call, Error> {
     .bind(endpoint(question.mailbox))
     .bind(question.text)
     .bind(&input_digest)
+    .bind(WAKE_TARGET)
     .execute(pool)
     .await?;
     let asked: Asked = sqlx::query_as(
@@ -165,13 +170,16 @@ pub(super) async fn begin_wake(pool: &PgPool, mailbox: &Mailbox) -> Result<Vec<W
            WHERE home_node=$1 AND mailbox=$2 AND settled_at IS NULL AND wake_started_at IS NULL
              AND deadline_at>statement_timestamp()
            ORDER BY accepted_at,request_id LIMIT 4 FOR UPDATE SKIP LOCKED
+         ), begun AS (
+           UPDATE remote_agent_requests r SET wake_started_at=clock_timestamp()
+           FROM due WHERE r.request_id=due.request_id
+           RETURNING r.request_id,r.service,r.request_text AS text,r.deadline_at
          )
-         UPDATE remote_agent_requests r SET wake_started_at=clock_timestamp()
-         FROM due WHERE r.request_id=due.request_id
-         RETURNING r.request_id,r.service,r.request_text AS text,r.deadline_at",
+         SELECT *,pg_notify('adk_cluster_intake',json_build_array($3::text,'')::text) FROM begun",
     )
     .bind(&mailbox.home_node)
     .bind(endpoint(mailbox))
+    .bind(WAKE_TARGET)
     .fetch_all(pool)
     .await?)
 }
@@ -349,6 +357,18 @@ pub(super) async fn receive(pool: &PgPool, mailbox: &Mailbox, reply: Reply) -> R
     }
     tx.commit().await?;
     Ok(())
+}
+
+pub(super) async fn next_expiry(pool: &PgPool) -> Result<Option<Duration>, Error> {
+    let seconds: Option<f64> = sqlx::query_scalar(
+        "SELECT EXTRACT(EPOCH FROM MIN(LEAST(deadline_at,
+                  CASE WHEN NOT wake_accepted THEN wake_started_at+INTERVAL '30 seconds' END))
+                -statement_timestamp())::double precision
+         FROM remote_agent_requests WHERE settled_at IS NULL",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(seconds.map(|seconds| Duration::try_from_secs_f64(seconds).unwrap_or_default()))
 }
 
 pub(super) async fn expire_due(pool: &PgPool) -> Result<(), Error> {
