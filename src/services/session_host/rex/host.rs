@@ -229,7 +229,7 @@ impl InteractiveSessionHost for RexHost {
         let records = reply["records"].as_array().into_iter().flatten();
         let chosen = records
             .filter(|record| record["chosen"] == true && record["trusted"] == true)
-            .filter(|record| record["source"] != "detected")
+            .filter(|record| record["source"].is_null())
             .find_map(|record| {
                 let command = record["command"].as_array()?;
                 Some(Osc7577ResumeRecord {
