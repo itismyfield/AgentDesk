@@ -60,6 +60,7 @@ pub struct Location {
 
 #[derive(Debug, Default)]
 pub struct Tool {
+    pub(crate) images: Vec<crate::services::tui_o::writer::tool_images::ToolImage>,
     pub title: Option<String>,
     pub name: Option<String>,
     pub kind: Option<String>,
@@ -736,7 +737,17 @@ impl<'a> SessionOutput<'a> {
                         self.turn.update(tool, true, None)
                     }
                     Some(update) if !config_only && (self.autonomous || self.prompting()) => {
-                        self.turn.update(update, false, entry.observed_ms)
+                        self.turn.update(update, false, entry.observed_ms);
+                        if let Record::Inbound { tool_images, .. } = &entry.record
+                            && !tool_images.is_null()
+                        {
+                            use crate::services::tui_o::writer::tool_images::recorded;
+                            for image in recorded(tool_images) {
+                                if let Some(tool) = self.turn.tools.get_mut(&image.call_id) {
+                                    tool.images.push(image);
+                                }
+                            }
+                        }
                     }
                     _ => {}
                 }
