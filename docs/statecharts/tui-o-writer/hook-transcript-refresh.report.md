@@ -64,8 +64,8 @@ the writer can advance the checkpoint. The model abstracts deduplication, storag
 ## Failed turn
 
 Claude writes an API error row but no guaranteed native closer when a turn
-fails. `StopFailure` supplies the missing end. It names the opener of the
-running turn, so it can be stored before or after the error row. The
+fails. `StopFailure` supplies the missing end. It names the latest root
+prompt of the running turn, so it can be stored before or after the error row. The
 `stopFailure` case adds that durable end to the source refresh above. The model
 keeps the live capture, the input settlement and the output posts apart.
 
@@ -78,6 +78,7 @@ stateDiagram-v2
         EvidenceFirst --> Both: Claude writes the error row
         ErrorFirst --> Both: Own StopFailure is stored
         ErrorFirst --> Superseded: Next prompt overtakes the hook and ends the turn
+        EvidenceFirst --> Superseded: New prompt invalidates the earlier proof
     }
     state "Live capture" as C {
         [*] --> Capturing
@@ -100,10 +101,10 @@ stateDiagram-v2
 | Hook registered | `src/services/claude_tui/hook_bundle.rs:23` | Claude only. |
 | `Hook` | `src/services/tui_prompt_dedupe/binding_events.rs:112` | `StopFailure` refreshes the source as `Stop` does. |
 | `WriteError` | `src/services/agent_protocol/claude_record.rs:98` | Claude writes the row. One shared predicate names it as the failure of its turn. A row of another session is no failure. |
-| `Receive` | `src/services/claude_tui/hook_server.rs:393`, `src/services/claude_tui/hook_server/observation_ingress.rs:321`, `src/services/tui_o/writer/physical_end.rs:76`, `src/services/tui_o/writer/physical_end.rs:108` | The pane, execution nonce, session, path and prompt id must match the open turn, and its opener must not be newer than the hook. The error row is not required. A missing opener row returns 425, for up to ten seconds. A closed last turn counts as a missing opener unless the prompt id names it. |
-| `Ready` | `src/services/claude_tui/readiness/mod.rs:214`, `src/services/tui_o/writer/physical_end.rs:89`, `src/services/claude_tui/readiness/evidence.rs:265` | The durable end and the failed tail together admit the next input. The rows after the opener must hold no other prompt after the error, so an old end frees no later turn. |
+| `ReceiveNamed` | `src/services/claude_tui/hook_server.rs:327,364`, `src/services/claude_tui/hook_server/observation_ingress.rs:258`, `src/services/tui_o/writer/physical_end.rs:79,134` | A nonempty prompt id is required. The current spawn, verified binding visit and latest root prompt must match. A missing target row returns 425, for up to ten seconds. An ignored or duplicate hook is acknowledged without broadcasting or releasing activity. |
+| `Ready` | `src/services/claude_tui/readiness/mod.rs:237`, `src/services/tui_o/writer/physical_end.rs:113`, `src/services/claude_tui/readiness/evidence.rs:265` | The prefix-verified durable end and the failed tail together admit the next input. No later root prompt may occur after the witness cutoff. |
 | `CaptureError` | `src/services/tui_o/writer/pieces.rs:518` | The error row is posted unchanged. |
-| `CloseFailed` | `src/services/tui_o/writer/input_facts/native.rs:668`, `src/services/tui_o/writer/actor/publishing.rs:163`, `src/services/tui_o/writer/rotation/owe.rs:653` | The native projection closes after it has read the error row, in either order of arrival. |
+| `CloseFailed` | `src/services/tui_o/writer/input_facts/native.rs:681`, `src/services/tui_o/writer/input_facts.rs:550`, `src/services/tui_o/writer/restart_end.rs:399` | The error row and the exact latest prompt cutoff are required in both live and reopened projections. The original native opener remains the run identity even when a newer root arrives in that run. |
 | `Supersede` | `src/services/tui_o/writer/input_facts/native.rs:708`, `src/services/tui_o/writer/input_facts.rs:664`, `src/services/tui_o/writer/restart_end.rs:488` | The next prompt row ends the failed turn on its own error row. A later end then changes nothing, so live reading and a replay agree. |
 | `NativeCloser` | `src/services/tui_o/writer/input_facts/native.rs:657` | A closer row right after the error row also closes the turn as failed. |
 | `SettleInput` | `src/services/discord/turn_finalizer/native_effects.rs:314` | A failed turn is stored as `failed`. Its input still counts as consumed, so it is never submitted again. |
@@ -118,7 +119,8 @@ Every entry point that can end the turn:
 | Receiver mounted at `src/server/web_surface.rs:37` | Installs the recorder before the route can accept a hook. |
 | Native closer (`turn_duration`, `stop_hook_summary`) before the hook | The turn is already closed, so no end is recorded. |
 | Interrupt row | The turn is already closed, so no end is recorded. |
-| `StopFailure` with `agent_id` | Belongs to a subagent and leaves the parent turn open. |
+| `StopFailure` with `agent_id` or missing prompt id | Detached before binding observation or activity fanout. Leaves the parent turn open. |
+| Next root before the previous error | The prior durable witness keeps its original cutoff. It cannot close the new prompt when its error arrives. |
 | `/effort` restart | Uses the same record without a failure. Its footer behavior is unchanged. |
 
 `After` also checks the rules below. Each control changes one switch and breaks
@@ -138,8 +140,4 @@ the named rules.
 `FailureCloses` requires the closed capture, the failed settlement, one error
 post and one footer. It holds even when the next prompt starts before the
 capture. A hook that first arrives after the next prompt adds no footer; the
-turn is still closed and settled as failed. The writer checks for new ends
-right before each read, so an end stored before the next prompt is applied
-first. The model does not split the opener row from its turn, so the 425 wait
-for a missing opener is covered by the receiver test only. Readiness reads the
-durable end and the rows, so it survives an application restart.
+turn is still closed and settled as failed. The writer checks for new ends right before each read. A root prompt that overtakes an end before its error cannot be closed by that end. Model prompt epochs distinguish the witness cutoff from the native run opener; the receiver test covers their distinct byte ranges. Readiness verifies the durable end and the rows, so it survives an application restart.
