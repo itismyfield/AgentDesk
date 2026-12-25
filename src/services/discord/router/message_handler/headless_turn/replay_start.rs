@@ -18,18 +18,6 @@ pub(super) struct Request<'a> {
     pub reservation: HeadlessTurnReservation,
 }
 
-#[cfg(unix)]
-pub(in crate::services::discord::router::message_handler) fn steering_trigger(
-    context: &serde_json::Value,
-) -> Option<String> {
-    let mut metadata = Some(context["metadata"].clone());
-    if let Some(serde_json::Value::Object(fields)) = metadata.as_mut() {
-        fields.remove("human_input");
-    }
-    let metadata = metadata.filter(|value| value.as_object().is_none_or(|f| !f.is_empty()));
-    build_headless_trigger_context(context["source"].as_str(), metadata.as_ref())
-}
-
 impl Request<'_> {
     fn check_delivery_options(&self) -> Result<(), HeadlessTurnStartError> {
         if metadata_silent_flag(self.metadata) || metadata_delivery_bot(self.metadata).is_some() {

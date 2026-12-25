@@ -759,46 +759,6 @@ impl OwnerTurn {
         let _ = self.settled.send(Err(refusal));
     }
 
-    pub(in crate::services::discord) async fn hand_off(self) {
-        let done = acp_input::hand_off(&self.mailbox, &self.claim, self.claim.followers().len());
-        let result = done.await;
-        let _ = self.settled.send(result);
-    }
-
-    pub(in crate::services::discord) async fn wait_for_turn(self) {
-        let (front, number) = (self.front().clone(), self.claim.number());
-        let _ = acp_input::hold(&self.mailbox, front, Some(number)).await;
-        self.defer(acp_input::turn_running());
-    }
-
-    pub(in crate::services::discord) async fn cancel_locally(self) {
-        let (front, number) = (self.front().clone(), self.claim.number());
-        let followers = self.claim.followers().len();
-        let done = self.mailbox.v2_request(move |slot| {
-            let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            Ok(owner.cancel_claimed_locally((&front, number), followers))
-        });
-        let result = match done.await {
-            Ok(outcome) => outcome.map_err(Failure::from),
-            Err(error) => Err(error.into()),
-        };
-        let _ = self.settled.send(result);
-    }
-
-    pub(in crate::services::discord) async fn retry_setup(self, reason: &str) {
-        use crate::domain::retry_wait::RetryCause;
-        let (front, number) = (self.front().clone(), self.claim.number());
-        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        let entered = self.mailbox.v2_request(move |slot| {
-            let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            owner.enter_retry_wait_claimed((&front, number), RetryCause::AcpSetup, now)
-        });
-        if let Err(error) = entered.await {
-            tracing::warn!(message_id = self.front().1.message_id, %error, "agy setup retry not recorded");
-        }
-        self.defer(Failure::veto(NoKey::new(Cause::AcpSetup, reason)));
-    }
-
     /// The input finished locally with no provider turn: it leaves the queue and the drive goes on.
     pub(in crate::services::discord) async fn complete_locally(self) {
         let claim = self.claim;

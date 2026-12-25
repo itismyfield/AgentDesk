@@ -1,20 +1,21 @@
 use super::*;
+use crate::domain::retry_wait::RetryCause;
 use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
 use crate::services::agy_acp::steering::owns_message;
 use crate::services::discord::queue_io::input_owner::origin::joins_acp_turn;
+use crate::services::discord::router::message_handler::intake_turn::replay_start::{
+    OwnedEnd, OwnedInput,
+};
 use crate::services::discord::router::message_handler::{busy_retry, input_payload};
+use crate::services::discord::router::response_format::build_headless_trigger_context;
 use crate::services::imsg_reply::agy_input::{ClaimedInput, bound_row, restore_bound};
 use crate::services::tui_o::writer::agy_delivery::unfinished;
 
-pub(super) fn turn_running() -> Failure {
+fn turn_running() -> Failure {
     Failure::veto(NoKey::new(Cause::TurnRunning, "acp_turn_running"))
 }
 
-pub(super) async fn hold(
-    mailbox: &ChannelMailboxHandle,
-    front: Front,
-    claim: Option<u64>,
-) -> Attempt {
+async fn hold(mailbox: &ChannelMailboxHandle, front: Front, claim: Option<u64>) -> Attempt {
     mailbox
         .v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
@@ -29,11 +30,7 @@ pub(super) async fn hold(
     Err(turn_running())
 }
 
-pub(super) async fn hand_off(
-    mailbox: &ChannelMailboxHandle,
-    claim: &FrontClaim,
-    followers: usize,
-) -> Attempt {
+async fn hand_off(mailbox: &ChannelMailboxHandle, claim: &FrontClaim, followers: usize) -> Attempt {
     let (front, number) = (claim.front().clone(), claim.number());
     mailbox
         .v2_request(move |slot| {
@@ -106,6 +103,49 @@ pub(super) async fn settle_running(
     settled.map(Some)
 }
 
+impl OwnedInput for OwnerTurn {
+    async fn settle(self, end: OwnedEnd) {
+        let (front, number) = (self.front().clone(), self.claim.number());
+        let followers = self.claim.followers().len();
+        let result = match end {
+            OwnedEnd::HandOff => hand_off(&self.mailbox, &self.claim, followers).await,
+            OwnedEnd::NextTurn => hold(&self.mailbox, front, Some(number)).await,
+            OwnedEnd::Deferred(reason) => Err(Failure::before_key(reason)),
+            OwnedEnd::Cancelled => {
+                let done = self.mailbox.v2_request(move |slot| {
+                    let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                    Ok(owner.cancel_claimed_locally((&front, number), followers))
+                });
+                match done.await {
+                    Ok(outcome) => outcome.map_err(Failure::from),
+                    Err(error) => Err(error.into()),
+                }
+            }
+            OwnedEnd::SetupFailed(reason) => {
+                let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                let entered = self.mailbox.v2_request(move |slot| {
+                    let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                    owner.enter_retry_wait_claimed((&front, number), RetryCause::AcpSetup, now)
+                });
+                if let Err(error) = entered.await {
+                    tracing::warn!(message_id = self.front().1.message_id, %error, "agy setup retry not recorded");
+                }
+                Err(Failure::veto(NoKey::new(Cause::AcpSetup, reason)))
+            }
+        };
+        let _ = self.settled.send(result);
+    }
+}
+
+fn trigger(context: &Value) -> Option<String> {
+    let mut metadata = Some(context["metadata"].clone());
+    if let Some(Value::Object(fields)) = metadata.as_mut() {
+        fields.remove("human_input");
+    }
+    let metadata = metadata.filter(|value| value.as_object().is_none_or(|f| !f.is_empty()));
+    build_headless_trigger_context(context["source"].as_str(), metadata.as_ref())
+}
+
 async fn body(
     shared: &Shared,
     channel: ChannelId,
@@ -118,7 +158,7 @@ async fn body(
         Some(context) => {
             let imessage = InputOrigin::from_context(kept) == InputOrigin::Imessage;
             if !imessage {
-                item.reply_context = super::super::super::headless_turn::steering_trigger(context);
+                item.reply_context = trigger(context);
                 item.text = decision_drain::turn_input(&item.text);
             }
             (

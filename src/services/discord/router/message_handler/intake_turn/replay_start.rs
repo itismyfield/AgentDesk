@@ -13,14 +13,28 @@ use crate::services::discord::router::intake_dispatch::replay_admission::{
 #[cfg(unix)]
 use crate::services::tui_o::writer::agy_delivery::SettledInput;
 
+pub(in crate::services::discord::router::message_handler) enum OwnedEnd {
+    HandOff,
+    NextTurn,
+    Cancelled,
+    SetupFailed(String),
+    Deferred(&'static str),
+}
+
+pub(in crate::services::discord::router::message_handler) trait OwnedInput:
+    Send + 'static
+{
+    fn settle(self, end: OwnedEnd) -> impl std::future::Future<Output = ()> + Send;
+}
+
 type Checked = Result<(), Result<IntakeExecution, Error>>;
 
-pub(super) fn check<'a>(
+pub(super) fn check<'a, O: OwnedInput>(
     shared: &'a Arc<SharedData>,
     provider: &'a ProviderKind,
     turn: &'a ExecutionContext,
     cancel_token: &'a Arc<CancelToken>,
-    owner: &'a mut Option<super::super::OwnerTurn>,
+    owner: &'a mut Option<O>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Checked> + Send + 'a>> {
     Box::pin(async move {
         let Some(pool) = shared
@@ -53,10 +67,13 @@ pub(super) fn check<'a>(
                     release,
                 )
                 .await;
-                match owned {
-                    Some(owner) if consumed => owner.hand_off().await,
-                    Some(owner) => owner.defer_before_submit("replay_start_deferred"),
-                    None => {}
+                if let Some(owner) = owned {
+                    let end = if consumed {
+                        OwnedEnd::HandOff
+                    } else {
+                        OwnedEnd::Deferred("replay_start_deferred")
+                    };
+                    owner.settle(end).await;
                 }
                 Err(stopped)
             }
@@ -208,12 +225,14 @@ pub(in crate::services::discord::router::message_handler) async fn defer_unsettl
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord::router::message_handler) async fn settle_owner_setup(
+pub(in crate::services::discord::router::message_handler) async fn settle_owner_setup<
+    O: OwnedInput,
+>(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     state: &ExecutionContext,
     cancel: &Arc<CancelToken>,
-    owner: super::super::OwnerTurn,
+    owner: O,
     error: SetupError,
 ) {
     use crate::services::provider::CancelSource;
@@ -225,7 +244,7 @@ pub(in crate::services::discord::router::message_handler) async fn settle_owner_
     crate::services::discord::mailbox_finish::release_unstarted_turn(shared, channel, cancel).await;
     match error {
         SetupError::AlreadySettled(settled) => {
-            owner.hand_off().await;
+            owner.settle(OwnedEnd::HandOff).await;
             if settled == SettledInput::Cleared {
                 let send = crate::services::discord::http::send_channel_message;
                 if let Err(error) = send(http, channel, CLEARED_INPUT).await {
@@ -234,10 +253,10 @@ pub(in crate::services::discord::router::message_handler) async fn settle_owner_
             }
             return;
         }
-        _ if stopped => return owner.cancel_locally().await,
-        SetupError::PreviousTurnOpen => owner.wait_for_turn().await,
+        _ if stopped => return owner.settle(OwnedEnd::Cancelled).await,
+        SetupError::PreviousTurnOpen => owner.settle(OwnedEnd::NextTurn).await,
         SetupError::TimerWoken => {
-            owner.wait_for_turn().await;
+            owner.settle(OwnedEnd::NextTurn).await;
             crate::services::discord::outbound::o_writer_io::agy::recovery::wake_timer(
                 http,
                 shared,
@@ -245,11 +264,11 @@ pub(in crate::services::discord::router::message_handler) async fn settle_owner_
             );
         }
         SetupError::Failed(why) if why == TRANSITION_BUSY => {
-            owner.wait_for_turn().await;
+            owner.settle(OwnedEnd::NextTurn).await;
             kick_after_transition(shared, &shared.provider, channel, channel, hold);
             return;
         }
-        SetupError::Failed(why) => owner.retry_setup(&why).await,
+        SetupError::Failed(why) => owner.settle(OwnedEnd::SetupFailed(why)).await,
     }
     release.arm(hold);
 }

@@ -11,7 +11,9 @@ use std::{
 use super::{
     CancelToken, ChannelId, ExecutionContext, HeadlessTurnStartError, IntakeExecution, MessageId,
     ProviderKind, SharedData,
-    intake_turn::replay_start::{SetupError, TRANSITION_BUSY},
+    intake_turn::replay_start::{
+        OwnedEnd, OwnedInput, SetupError, TRANSITION_BUSY, settle_owner_setup,
+    },
     serenity,
 };
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
@@ -492,11 +494,11 @@ fn recorded_failure(failure: ProduceFailure) -> SetupError {
 }
 
 impl Handoff {
-    pub(super) async fn run(
+    pub(super) async fn run<O: OwnedInput>(
         self,
         shared: Arc<SharedData>,
         mut entry: Start,
-        owner: Option<super::OwnerTurn>,
+        owner: Option<O>,
     ) -> StartResult {
         use HeadlessTurnStartError::Internal;
         let owner = std::sync::Mutex::new(owner);
@@ -521,7 +523,7 @@ impl Handoff {
         let handoff: PromptHandedOff<'_> = Box::new(move || {
             restart.release();
             if let Some(owner) = owned() {
-                tokio::spawn(owner.hand_off());
+                tokio::spawn(owner.settle(OwnedEnd::HandOff));
             }
             if let Some(started) = started {
                 let _ = started.send(());
@@ -541,8 +543,7 @@ impl Handoff {
             let (http, state, cancel) = (&self.http, &self.state, &self.cancel);
             let outcome = match owned() {
                 Some(owner) => {
-                    let settle = super::intake_turn::replay_start::settle_owner_setup;
-                    settle(http, &shared, state, cancel, owner, error).await;
+                    settle_owner_setup(http, &shared, state, cancel, owner, error).await;
                     Err(HeadlessTurnStartError::original_start_deferred())
                 }
                 None => {
@@ -583,7 +584,7 @@ impl Handoff {
             Ok(plan) => plan,
             Err(ProduceFailure::Held(error)) => {
                 if let Some(owner) = owned() {
-                    owner.retry_setup(&error).await;
+                    owner.settle(OwnedEnd::SetupFailed(error.clone())).await;
                 }
                 return Err(Internal(error));
             }
@@ -683,7 +684,8 @@ mod tests {
         use crate::services::agy_acp::steering::owns_message;
         let pool = shared.pg_pool.as_ref().unwrap();
         loop {
-            let holds = shared.mailbox(channel).v2_request(move |slot| {
+            let mailbox = shared.mailbox(channel);
+            let holds = mailbox.v2_request(move |slot| {
                 let owner = slot.as_ref().ok_or("V2 not adopted")?;
                 Ok(owner
                     .snapshot
@@ -847,7 +849,8 @@ mod tests {
             accepted(send(&input.to_string()).await.unwrap()).await;
         }
         let queued = async || {
-            let read = shared.mailbox(channel).v2_request(|slot| {
+            let mailbox = shared.mailbox(channel);
+            let read = mailbox.v2_request(|slot| {
                 let owner = slot.as_ref().ok_or("V2 not adopted")?;
                 let items = owner.snapshot.items.iter();
                 Ok(items.map(|item| item.message_id).collect::<Vec<_>>())
@@ -2289,7 +2292,7 @@ mod tests {
         }
         let (next, _result) = OwnerTurn::claimed_for_test(&shared, channel).await;
         assert_eq!(next.front().1.message_id, waiting[1].get());
-        next.hand_off().await;
+        next.settle(OwnedEnd::HandOff).await;
         let kept = mailbox
             .v2_request(|slot| {
                 let owner = slot.as_ref().unwrap();
@@ -2359,7 +2362,8 @@ mod tests {
         };
         admit(&shared, messages[2]).await;
         let queued = async |shared: &SharedData| {
-            let read = shared.mailbox(channel).v2_request(|slot| {
+            let mailbox = shared.mailbox(channel);
+            let read = mailbox.v2_request(|slot| {
                 let owner = slot.as_ref().ok_or("V2 not adopted")?;
                 let items = owner.snapshot.items.iter();
                 Ok(items.map(|item| item.message_id).collect::<Vec<_>>())
@@ -3456,15 +3460,14 @@ mod tests {
                 .collect::<Vec<_>>()
         });
         if headless {
-            let result =
-                Start::headless(
-                    move |entry| async move { Box::pin(handoff.run(actor, entry)).await },
-                )
-                .await;
+            let result = Start::headless(move |entry| async move {
+                Box::pin(handoff.run(actor, entry, None::<super::super::OwnerTurn>)).await
+            })
+            .await;
             assert!(result.is_err(), "{stage:?}");
         } else {
             let _ = Start::intake(true, move |entry| async move {
-                Box::pin(handoff.run(actor, entry)).await
+                Box::pin(handoff.run(actor, entry, None::<super::super::OwnerTurn>)).await
             })
             .await;
         }

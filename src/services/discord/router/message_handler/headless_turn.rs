@@ -1,6 +1,6 @@
 use super::super::super::mailbox_finish::unwind_unstarted_turn;
 #[cfg(unix)]
-use super::intake_turn::replay_start::SetupError;
+use super::intake_turn::replay_start::{OwnedEnd, OwnedInput, SetupError};
 use super::*;
 use crate::services::discord::adk_session::build_namespaced_session_key;
 use crate::services::discord::decision_drain;
@@ -10,8 +10,6 @@ mod admission;
 #[cfg(unix)]
 use admission::owner_start;
 mod replay_start;
-#[cfg(unix)]
-pub(super) use replay_start::steering_trigger;
 
 mod launch_settings;
 use launch_settings::headless_tmux_session_name;
@@ -461,7 +459,7 @@ async fn start_reserved_headless_turn_admitted(
     if !replay_request.checked_start(&cancel_token).await? {
         #[cfg(unix)]
         if let Some(owner) = start.owner.take() {
-            owner.hand_off().await;
+            owner.settle(OwnedEnd::HandOff).await;
         }
         return Ok(HeadlessTurnStartOutcome::consumed(turn_id));
     }
