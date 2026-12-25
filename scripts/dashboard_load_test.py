@@ -284,6 +284,7 @@ class Connections:
 
     def reset(self):
         self.open, self.busy, self.dashboard, self.total = Counter(), Counter(), Counter(), 0
+        self.watching = True
 
     async def sample(self):
         rows = await self.sql.rows(
@@ -306,7 +307,7 @@ class Connections:
         self.total = max(self.total, len(rows))
 
     async def watch(self):
-        while True:
+        while self.watching:
             await self.sample()
             await asyncio.sleep(0.02)
 
@@ -347,10 +348,8 @@ class Load:
             yield replies
         finally:
             seconds = time.monotonic() - started
-            watching.cancel()
-            await asyncio.gather(watching, return_exceptions=True)
-        if watching.cancelled() is False:
-            watching.result()
+            self.connections.watching = False
+            await watching
         used = {
             node.name: round((node.cpu_seconds() - cpu[node.name]) / seconds * 100, 1)
             for node in self.nodes
@@ -782,8 +781,19 @@ class Load:
             await lock.rows(f"BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE")
             yield
 
+    async def rested(self):
+        names = {node.name for node in self.nodes}
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            async with self.measuring("before_seats"):
+                await asyncio.sleep(1)
+            if names.isdisjoint(self.connections.dashboard):
+                return
+        raise Failed("the project engine never finished its round")
+
     async def seats(self):
         node, other = self.nodes
+        await self.rested()
         usual = await self.message()
         clients = [Http(node) for _ in range(self.options.connections)]
         async with self.measuring("busy_reads") as replies, self.locked("dashboard_users"):
