@@ -149,79 +149,141 @@ fn read_run(
     file: &std::fs::File,
 ) -> Result<CompletionPayload, String> {
     let start = run.map_or(start, |run| run.max(start));
-    if start > end {
-        return Err("native completion range is not in the source".into());
-    }
-    let mut file = BufReader::new(file);
-    let opener = run.and_then(|run| read_opener(&mut file, run, end));
-    let mut record_ids: Vec<String> = opener
-        .iter()
-        .filter(|_| run == Some(start))
-        .filter_map(record_id)
-        .collect();
-    let mut tools = match (source.provider.as_str(), run) {
-        ("codex", _) => {
-            let mut tools = WatcherToolState::for_native_codex_run(opener.as_ref());
-            if let Some(run) = run {
-                file.seek(SeekFrom::Start(run)).map_err(|e| e.to_string())?;
-                tools.observe_native_codex_head(file.by_ref().take(start - run))?;
-            }
-            tools
-        }
-        ("claude", Some(_)) => WatcherToolState::for_native_claude_run(
-            opener.as_ref().and_then(claude_transcript_line_timestamp),
-            &source.session_id,
-        ),
-        ("claude", None) => WatcherToolState::new(),
-        _ => return Err("unsupported native transcript provider".into()),
-    };
-    file.seek(SeekFrom::Start(start))
-        .map_err(|e| e.to_string())?;
-    let mut input = file.take(end - start);
-    let mut state = crate::services::session_backend::StreamLineState::new();
-    let mut body = String::new();
-    let mut line = String::new();
-    let mut kept = 0;
-    let mut codex_time = None;
-    while input.limit() > 0 {
-        line.clear();
-        let mut row = input.by_ref().take(MAX_CAPTURED_ROW_BYTES as u64);
-        if row.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
-            return Err("native completion range read short".into());
-        }
-        if !line.ends_with('\n') {
-            line.push('\n');
-        }
-        if source.provider == "codex" && input.limit() == 0 {
-            codex_time = serde_json::from_str(&line)
-                .ok()
-                .as_ref()
-                .and_then(claude_transcript_line_timestamp);
-        }
-        record_ids.extend(typed_record_id(&line));
-        let seen = tools.transcript_events.len();
-        process_watcher_lines(&mut line, &mut state, &mut body, &mut tools);
-        safe_truncate(&mut body, MAX_PARTIAL_BYTES);
-        for event in &mut tools.transcript_events[seen..] {
-            safe_truncate(&mut event.content, MAX_PARTIAL_BYTES - kept);
-            event.content.shrink_to_fit();
-            kept += event.content.len();
-        }
-    }
-    let closed_at = tools.native_claude_through().or(codex_time);
-    tools.attach_native_claude_tools(&source.transcript);
+    let mut fold = RunFold::open(source, run, (start, end), file)?;
+    fold.read((start, end), file)?;
+    let closed_at = fold.tools.native_claude_through().or(fold.codex_time);
+    fold.tools.attach_native_claude_tools(&source.transcript);
     Ok(CompletionPayload {
-        body,
+        body: fold.body,
         closed_at,
-        record_ids,
-        events: tools.transcript_events,
+        record_ids: fold.record_ids,
+        events: fold.tools.transcript_events,
         usage: TurnTokenUsage {
-            input_tokens: state.accum_input_tokens,
-            cache_create_tokens: state.accum_cache_create_tokens,
-            cache_read_tokens: state.accum_cache_read_tokens,
-            output_tokens: state.accum_output_tokens,
+            input_tokens: fold.state.accum_input_tokens,
+            cache_create_tokens: fold.state.accum_cache_create_tokens,
+            cache_read_tokens: fold.state.accum_cache_read_tokens,
+            output_tokens: fold.state.accum_output_tokens,
         },
     })
+}
+
+pub(in crate::services::discord::turn_finalizer) struct RunFold {
+    codex: bool,
+    tools: WatcherToolState,
+    state: crate::services::session_backend::StreamLineState,
+    body: String,
+    kept: usize,
+    codex_time: Option<chrono::DateTime<chrono::Utc>>,
+    record_ids: Vec<String>,
+    digest: blake3::Hasher,
+}
+
+impl RunFold {
+    pub(in crate::services::discord::turn_finalizer) fn open(
+        source: &Source,
+        run: Option<u64>,
+        (start, end): (u64, u64),
+        file: &File,
+    ) -> Result<Self, String> {
+        if start > end {
+            return Err("native completion range is not in the source".into());
+        }
+        let mut file = BufReader::new(file);
+        let opener = run.and_then(|run| read_opener(&mut file, run, end));
+        let record_ids = opener
+            .iter()
+            .filter(|_| run == Some(start))
+            .filter_map(record_id)
+            .collect();
+        let tools = match (source.provider.as_str(), run) {
+            ("codex", _) => {
+                let mut tools = WatcherToolState::for_native_codex_run(opener.as_ref());
+                if let Some(run) = run {
+                    file.seek(SeekFrom::Start(run)).map_err(|e| e.to_string())?;
+                    tools.observe_native_codex_head(file.by_ref().take(start - run))?;
+                }
+                tools
+            }
+            ("claude", Some(_)) => WatcherToolState::for_native_claude_run(
+                opener.as_ref().and_then(claude_transcript_line_timestamp),
+                &source.session_id,
+            ),
+            ("claude", None) => WatcherToolState::new(),
+            _ => return Err("unsupported native transcript provider".into()),
+        };
+        Ok(Self {
+            codex: source.provider == "codex",
+            tools,
+            state: crate::services::session_backend::StreamLineState::new(),
+            body: String::new(),
+            kept: 0,
+            codex_time: None,
+            record_ids,
+            digest: blake3::Hasher::new(),
+        })
+    }
+
+    pub(in crate::services::discord::turn_finalizer) fn read(
+        &mut self,
+        (start, end): (u64, u64),
+        file: &File,
+    ) -> Result<(), String> {
+        let mut file = BufReader::new(file);
+        file.seek(SeekFrom::Start(start))
+            .map_err(|e| e.to_string())?;
+        let mut input = file.take(end.saturating_sub(start));
+        let mut line = String::new();
+        while input.limit() > 0 {
+            line.clear();
+            let mut row = input.by_ref().take(MAX_CAPTURED_ROW_BYTES as u64);
+            if row.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+                return Err("native completion range read short".into());
+            }
+            self.digest.update(line.as_bytes());
+            if !line.ends_with('\n') {
+                line.push('\n');
+            }
+            if self.codex && input.limit() == 0 {
+                self.codex_time = serde_json::from_str(&line)
+                    .ok()
+                    .as_ref()
+                    .and_then(claude_transcript_line_timestamp);
+            }
+            self.record_ids.extend(typed_record_id(&line));
+            let seen = self.tools.transcript_events.len();
+            process_watcher_lines(&mut line, &mut self.state, &mut self.body, &mut self.tools);
+            safe_truncate(&mut self.body, MAX_PARTIAL_BYTES);
+            for event in &mut self.tools.transcript_events[seen..] {
+                safe_truncate(&mut event.content, MAX_PARTIAL_BYTES - self.kept);
+                event.content.shrink_to_fit();
+                self.kept += event.content.len();
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::services::discord::turn_finalizer) fn holds(
+        &self,
+        (start, end): (u64, u64),
+        mut file: &File,
+    ) -> std::io::Result<bool> {
+        let mut disk = blake3::Hasher::new();
+        file.seek(SeekFrom::Start(start))?;
+        std::io::copy(&mut file.take(end - start), &mut disk)?;
+        Ok(disk.finalize() == self.digest.finalize())
+    }
+
+    pub(in crate::services::discord::turn_finalizer) fn size(&self) -> (usize, usize) {
+        (self.tools.transcript_events.len(), self.body.len())
+    }
+
+    pub(in crate::services::discord::turn_finalizer) fn events(&self) -> &[SessionTranscriptEvent] {
+        &self.tools.transcript_events
+    }
+
+    pub(in crate::services::discord::turn_finalizer) fn answer(&self) -> String {
+        extract_api_friction_reports(&self.body).cleaned_response
+    }
 }
 
 fn record_id(row: &serde_json::Value) -> Option<String> {
@@ -575,7 +637,7 @@ impl CompletionPayload {
     }
 }
 
-async fn completion_scope(
+pub(in crate::services::discord::turn_finalizer) async fn completion_scope(
     shared: &Arc<SharedData>,
     turn: &ExecutionContext,
     turn_id: &str,
