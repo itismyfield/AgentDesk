@@ -98,6 +98,9 @@ PostRejected == /\ Mode \in {"PostFailure", "Publication"} /\ alive /\ phase = "
     /\ postPermit' = FALSE
     /\ phase' = ("post_failed")
     /\ UNCHANGED <<choice, first, accepted, payload, runnable, begun, claims, norms, session, resolved, busy, sent, writes, pending, writeTarget, dispatchSession, receipt, alive, crashes, sessionMoves, archived, locked, archiveMoves, view, closed, atClose, unauthorized, queueFault, preserved, journal, holds, tookLive, kept, noticed, otherKept, otherNoticed, posts, early, leaked, bootstrapped, tempHeld, listed, gone, bound, moderation>>
+WithdrawUnposted == /\ alive /\ phase = "posting" /\ ~postPermit /\ posts = 0 /\ ~closed
+    /\ phase' = ("new")
+    /\ UNCHANGED <<choice, first, accepted, payload, runnable, begun, claims, norms, session, resolved, busy, sent, writes, pending, writeTarget, dispatchSession, receipt, alive, crashes, sessionMoves, archived, locked, archiveMoves, view, closed, atClose, unauthorized, queueFault, preserved, journal, holds, tookLive, kept, noticed, otherKept, otherNoticed, posts, early, leaked, bootstrapped, tempHeld, listed, gone, bound, postPermit, moderation>>
 Reconcile == /\ alive /\ phase = "posting" /\ posts > 0
     /\ posts' = (IF Mode = "RePost" THEN posts + 1 ELSE posts)
     /\ phase' = ("disabled")
@@ -379,7 +382,7 @@ RefuseKept == /\ Mode = "BindOnlySweep" /\ alive /\ kept /\ bound /\ phase \in {
     /\ UNCHANGED <<phase, choice, first, accepted, payload, runnable, begun, claims, norms, session, resolved, busy, sent, writes, pending, writeTarget, dispatchSession, receipt, alive, crashes, sessionMoves, archived, locked, archiveMoves, view, closed, atClose, unauthorized, queueFault, preserved, journal, holds, tookLive, kept, noticed, otherKept, otherNoticed, posts, early, leaked, bootstrapped, tempHeld, listed, gone, postPermit, moderation>>
 Progress == Claim \/ ResolvePresent \/ NormalizeAbsent \/ AbsentAfterNormalize \/ NormalizeSuccess \/ NormalizeFailure \/ RefusalNormalize \/ RefusalFinal \/ DrainCurrent \/ Journal \/ BeginSend \/ RemoteEffect \/ Observe \/ Uncertain \/ CloseUnknown \/ CloseAbandoned \/ Finalize \/ Sweep \/ OtherNotice \/ Bootstrap \/ Reconcile
 Repair == Unlock \/ Unarchive \/ Render
-Next == PostBegin \/ PostFinish \/ PostRejected \/ Activate \/ ThreadMessage \/ MarkOffline \/ OfflineSettle \/ RefuseKept \/ (\E a \in {"operator", "stranger"}, o \in ChoiceOptions: Click(a,o))
+Next == PostBegin \/ PostFinish \/ PostRejected \/ WithdrawUnposted \/ Activate \/ ThreadMessage \/ MarkOffline \/ OfflineSettle \/ RefuseKept \/ (\E a \in {"operator", "stranger"}, o \in ChoiceOptions: Click(a,o))
         \/ AckReclickOtherUserStop \/ QueueRefused \/ OwnerPending \/ ReleaseHeld \/ PreserveApproved \/ Progress \/ TurnBoundary \/ ChangeSession \/ EndSession
         \/ Crash \/ Boot \/ Archive \/ ArchiveLocked \/ Repair \/ WakeFailed \/ CancelClear \/ EarlySuccess \/ HandoffDecision \/ SelfDeclared \/ PeerRecover \/ Notice \/ ModerationRefused
 Spec == Init /\ [][Next]_vars /\ WF_vars(Boot) /\ WF_vars(Progress) /\ WF_vars(Repair) /\ WF_vars(TurnBoundary) /\ WF_vars(Sweep) /\ WF_vars(OtherNotice) /\ WF_vars(MarkOffline) /\ WF_vars(OfflineSettle)
@@ -407,7 +410,7 @@ OthersTold == <>(otherNoticed \/ gone)
 AbandonedEnds == (gone /\ phase = "unknown") ~> (phase # "unknown")
 OnePost == posts <= 1
 \* A scoped check for the publication boundary; activating the buttons is a separate workflow.
-PublicationNext == PostBegin \/ PostFinish \/ PostRejected \/ Reconcile \/ Crash \/ Boot
+PublicationNext == PostBegin \/ PostFinish \/ PostRejected \/ WithdrawUnposted \/ Reconcile \/ Crash \/ Boot
 PublicationSpec == Init /\ [][PublicationNext]_vars
 PublicationPermit == postPermit => alive /\ phase = "posting" /\ posts = 0
 PublicationReceipt == CASE phase \in {"new", "post_failed"} -> posts = 0

@@ -50,6 +50,7 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
     draftNoticeVisible,
     error,
     expandedAgent,
+    chooseAgentKind,
     generateAiPrompt,
     generatingPrompt,
     goToStep,
@@ -203,6 +204,7 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
           customName={customName}
           customNameEn={customNameEn}
           expandedAgent={expandedAgent}
+          chooseAgentKind={chooseAgentKind}
           generateAiPrompt={generateAiPrompt}
           generatingPrompt={generatingPrompt}
           goToStep={goToStep}
