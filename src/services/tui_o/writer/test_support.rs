@@ -414,7 +414,7 @@ impl Harness {
 
     pub(super) fn initialize_for_parent(
         self,
-        policy_parent: Option<u64>,
+        child: Option<(u64, crate::services::agent_protocol::RuntimeHandoffKind)>,
         sources: impl FnOnce(&std::path::Path) -> Vec<InitSource>,
     ) -> Self {
         let sources = sources(self._runtime.path());
@@ -422,7 +422,7 @@ impl Harness {
             let (initial_anchor, build_digest, at) = (100, "b".to_string(), Utc::now());
             Ok(Initialized {
                 initial_binding_seq: None,
-                policy_parent,
+                policy_parent: child.map(|(parent, _)| parent),
                 channel,
                 sources: sources.clone(),
                 initial_anchor,
@@ -430,9 +430,27 @@ impl Harness {
                 at,
             })
         };
-        self.store
-            .begin_fixture_era(&[self.channel_id], Utc::now(), init)
-            .unwrap();
+        if let Some((parent, kind)) = child {
+            use crate::services::session_host::surface_policy::{InitScope, VerifiedSurface};
+            use crate::services::tui_o::store::InitOrigin;
+            let thread = serde_json::from_value(serde_json::json!({
+                "id": self.channel_id.to_string(), "parent_id": parent.to_string(), "type": 11, "name": "test"
+            })).unwrap();
+            let verified = VerifiedSurface::from_discord_for_test(&thread, kind).unwrap();
+            let scope = InitScope::from_boot(&[parent].into(), &[(parent, kind)].into());
+            self.store
+                .begin_era_as_for_test(
+                    &init(self.channel_id).unwrap(),
+                    InitOrigin::Fresh,
+                    &scope,
+                    Some(&verified),
+                )
+                .unwrap();
+        } else {
+            self.store
+                .begin_fixture_era(&[self.channel_id], Utc::now(), init)
+                .unwrap();
+        }
         self
     }
 

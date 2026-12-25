@@ -1,6 +1,7 @@
 //! Reader counting after a later execution in the same pane replaced the source's writer.
 
 use super::*;
+use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::writer::ReaderConfig;
 
 /// Hops through `ids`, gives each event the pane and execution nonce `run` names for its seq,
@@ -155,12 +156,12 @@ fn codex_same_execution_pending_keeps_both_readers_counted() {
 
 #[test]
 fn codex_channel_reset_five_times_counts_one_reader_on_every_restart() {
-    for parent in [None, Some(812810)] {
+    for parent in [None, Some((812810, RuntimeHandoffKind::CodexTui))] {
         codex_reset_five_times(parent);
     }
 }
 
-fn codex_reset_five_times(parent: Option<u64>) {
+fn codex_reset_five_times(parent: Option<(u64, RuntimeHandoffKind)>) {
     let (harness, ids, bindings) = fixture_for_parent(6, parent);
     for (seq, pair) in (2..).zip(ids.windows(2)) {
         bindings.commit(hop(seq, &pair[0], &pair[1]));
@@ -191,7 +192,7 @@ fn codex_reset_five_times(parent: Option<u64>) {
 
 #[test]
 fn claude_channel_reset_five_times_counts_one_reader_on_every_restart() {
-    for parent in [None, Some(812810)] {
+    for parent in [None, Some((812810, RuntimeHandoffKind::ClaudeTui))] {
         let (harness, ids, bindings) = fixture_for_parent(6, parent);
         executions(&harness, &bindings, &ids, |seq| {
             ("claude", format!("execution-{seq}"))

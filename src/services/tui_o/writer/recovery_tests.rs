@@ -12,7 +12,7 @@ pub(super) fn fixture(count: usize) -> (Harness, Vec<SourceId>, Arc<FakeBindings
 
 fn fixture_for_parent(
     count: usize,
-    parent: Option<u64>,
+    parent: Option<(u64, crate::services::agent_protocol::RuntimeHandoffKind)>,
 ) -> (Harness, Vec<SourceId>, Arc<FakeBindings>) {
     let mut sources = Vec::new();
     let harness = Harness::before_adoption(CHANNEL).initialize_for_parent(parent, |root| {
