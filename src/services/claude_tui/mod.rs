@@ -19,6 +19,7 @@ pub(crate) mod memento_writer_hook;
 pub use memento_writer_hook::observe_agy_result;
 pub mod readiness;
 pub mod session;
+pub(crate) mod shared_settings;
 pub mod source_verify;
 pub mod submission_fence;
 pub mod transcript_tail;

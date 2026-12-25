@@ -16,6 +16,7 @@ use crate::services::claude_tui::host_input::{
 use crate::services::claude_tui::input::TuiInputAction;
 #[cfg(unix)]
 use crate::services::claude_tui::input::compact::{self, Outcome};
+use crate::services::claude_tui::shared_settings::{self, SharedSettings};
 use crate::services::claude_tui::{composer_lock, hook_bundle::statusline, readiness};
 use crate::services::codex_tui::signal::CodexPane;
 use crate::services::provider::ProviderKind;
@@ -244,10 +245,15 @@ pub fn apply_setting<G>(
             .as_bool()
             .ok_or_else(|| "fast_mode 없는 기록".to_string())
     };
+    let keys: &[&str] = match request.setting {
+        LiveSetting::Effort(_) => &["effortLevel", "modelSettings"],
+        LiveSetting::Fast(_) => &["fastMode"],
+    };
     let logical = request.logical_key;
-    let (applied, sent_at) = wait(request.timeout, || {
+    let (applied, sent_at, shared) = wait(request.timeout, || {
         ready_pane(pane, logical)?;
         let _transition = acquire_idle().ok_or(BUSY)?;
+        let turn = shared_settings::try_command().ok_or(BUSY)?;
         composer_lock::try_with_composer_mutation_lock(logical, || {
             let (setting, command) = match request.setting {
                 LiveSetting::Effort(level) => (request.setting, Some(format!("/effort {level}"))),
@@ -267,30 +273,44 @@ pub fn apply_setting<G>(
                 setting,
                 changed: command.is_some(),
             };
+            let shared = applied
+                .changed
+                .then(|| (SharedSettings::before(pane.nonce(), keys), turn));
             let sent_at = seconds(SystemTime::now())?;
             let sent = command.map_or(Ok(()), |command| pane.enter(&command).into_legacy());
-            Ok(sent.map(|()| (applied, sent_at)))
+            Ok(sent.map(|()| (applied, sent_at, shared)))
         })
         .ok_or(BUSY)?
     })??;
-    match applied.setting {
+    let confirmed = match applied.setting {
         LiveSetting::Effort(level) => wait(request.timeout, || {
             let report = record(request.provider_session, sent_at)?;
             let seen = &report["effort"]["level"];
             (seen.as_str() == Some(level))
                 .then_some(())
                 .ok_or_else(|| format!("effort.level 불일치: `{seen}`"))
-        })?,
+        }),
         LiveSetting::Fast(Some(next)) if applied.changed => wait(request.timeout, || {
             let seen = read_fast(sent_at)?;
             (seen == next)
                 .then_some(())
                 .ok_or_else(|| format!("fast_mode 불일치: `{seen}`"))
         })
-        .map_err(|error| format!("적용 미확인: {error}"))?,
-        _ => {}
+        .map_err(|error| format!("적용 미확인: {error}")),
+        _ => Ok(()),
+    };
+    if let Some((before, _turn)) = shared {
+        let restored = before.and_then(|before| {
+            let _ = wait(request.timeout.min(SHARED_WRITE), || {
+                before.changed().then_some(()).ok_or_else(String::new)
+            });
+            before.restore()
+        });
+        if let Err(error) = restored {
+            tracing::warn!(%error, logical, "shared Claude settings not restored");
+        }
     }
-    Ok(applied)
+    confirmed.map(|()| applied)
 }
 
 fn seconds(at: SystemTime) -> Result<f64, String> {
@@ -313,6 +333,8 @@ fn wait<T>(timeout: Duration, mut observe: impl FnMut() -> Result<T, String>) ->
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+const SHARED_WRITE: Duration = Duration::from_secs(1);
 
 const BUSY: &str = "앞 작업이 아직 끝나지 않아 입력 준비를 확인하지 못했습니다";
 
