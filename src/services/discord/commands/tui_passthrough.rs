@@ -38,13 +38,18 @@ pub(super) async fn effort_save_notice(
         let restart = super::effort_restart::herdr_notice;
         return restart(shared, token, channel_id, provider, level).await;
     }
-    let save = super::config::update_channel_effort;
-    if level == "ultra" {
+    let applies = match provider {
+        ProviderKind::Antigravity => Some("다음 턴부터 적용됩니다."),
+        ProviderKind::Claude if level == "ultra" => Some("다음 Claude TUI 기동부터 적용합니다."),
+        _ => None,
+    };
+    if let Some(applies) = applies {
+        let save = super::config::update_channel_effort;
         return match save(shared, token, channel_id, provider, level).await {
-            Ok(true) => {
-                "effort를 `ultra`로 저장했습니다. 다음 Claude TUI 기동부터 적용합니다.".into()
+            Ok(true) => format!("effort를 `{level}`로 저장했습니다. {applies}"),
+            Ok(false) => {
+                format!("effort는 이미 `{level}`로 저장돼 있습니다. 바꾼 설정이 없습니다.")
             }
-            Ok(false) => "effort는 이미 `ultra`로 저장돼 있습니다. 바꾼 설정이 없습니다.".into(),
             Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
         };
     }

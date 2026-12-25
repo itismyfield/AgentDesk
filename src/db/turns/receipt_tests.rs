@@ -373,10 +373,10 @@ async fn native_cancel_settles_a_legacy_completed_row_without_origins_pg() {
     let ids = origins(&["G-clear"]);
     let mut cancel = receipt(turn, &ids, TerminalOutcome::Cancelled, now_us());
     cancel.started_at = Some("2026-12-21T01:00:00Z");
-    record_native_turn_receipt(&pool, &cancel, None)
+    record_native_turn_receipt(&pool, &cancel, None, None)
         .await
         .unwrap();
-    record_native_turn_receipt(&pool, &cancel, None)
+    record_native_turn_receipt(&pool, &cancel, None, None)
         .await
         .unwrap();
     assert_eq!(stored(&pool, "turns", turn).await, before);
@@ -394,7 +394,7 @@ async fn native_cancel_keeps_a_completed_row_that_consumed_origins_pg() {
     let mut cancel = receipt(turn, &ids, TerminalOutcome::Cancelled, now_us());
     cancel.started_at = Some("2026-12-21T01:00:00Z");
     for _ in 0..2 {
-        record_native_turn_receipt(&pool, &cancel, None)
+        record_native_turn_receipt(&pool, &cancel, None, None)
             .await
             .unwrap();
         assert_eq!(stored(&pool, "turns", turn).await, before);
@@ -411,9 +411,24 @@ async fn a_thread_receipt_is_found_by_its_thread_and_its_parents_agent_pg() {
     let mut ran = receipt("discord:7341:1", &ids, TerminalOutcome::Completed, now_us());
     ran.agent_id = None;
     ran.started_at = Some("2026-12-24T01:00:00Z");
-    record_native_turn_receipt(&pool, &ran, Some(7341))
+    let usage = TurnTokenUsage {
+        input_tokens: 7,
+        cache_create_tokens: 11,
+        cache_read_tokens: 13,
+        output_tokens: 42,
+    };
+    record_native_turn_receipt(&pool, &ran, Some(usage), Some(7341))
         .await
         .unwrap();
+    let tokens: Vec<i64> = sqlx::query_scalar(
+        "SELECT ARRAY[input_tokens, cache_create_tokens, cache_read_tokens, output_tokens]::BIGINT[]
+         FROM turns WHERE turn_id = $1",
+    )
+    .bind(ran.turn_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(tokens, [7, 11, 13, 42]);
     for (agent, channel, expected) in [
         ("receipt-agent", "7341", true),
         ("receipt-agent", "7340", true),
