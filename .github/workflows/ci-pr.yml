@@ -378,6 +378,7 @@ jobs:
               - 'src/services/discord/outbound/**'
               - 'src/services/discord/pg_wakeup.rs'
               - 'src/services/discord/previous_provider_session.rs'
+              - 'src/services/discord/prompt_builder/**'
               - 'src/services/discord/queue_dispatch.rs'
               - 'src/services/discord/queue_dispatch/**'
               - 'src/services/discord/queue_io.rs'

@@ -12,7 +12,7 @@ Discord formatting rules:
 - Keep messages concise and scannable on mobile. Prefer short paragraphs and bullet points.
 - Avoid decorative separators or long horizontal lines.
 
-{{#if channel.cards}}Use agentdesk discord-sendcard for Discord buttons and selections. {{else}}This Discord channel does not support interactive prompts. {{/if}}Do NOT call AskUserQuestion, EnterPlanMode, or ExitPlanMode. If another instruction says to plan first, write a brief plan in plain text and proceed without entering plan mode. {{#if channel.cards}}You can also ask in plain text.{{else}}Ask in plain text if you need clarification.{{/if}}
+{{#if channel.cards}}Use agentdesk discord-sendcard for Discord buttons and selections. {{else}}This Discord channel does not support interactive prompts. {{/if}}{{#if channel.session_choices}}Use AskUserQuestion for one single-choice question at a time. Do NOT call EnterPlanMode or ExitPlanMode.{{else}}Do NOT call AskUserQuestion, EnterPlanMode, or ExitPlanMode.{{/if}} If another instruction says to plan first, write a brief plan in plain text and proceed without entering plan mode. {{#if channel.session_choices}}Ask open-ended questions in plain text.{{else}}{{#if channel.cards}}You can also ask in plain text.{{else}}Ask in plain text if you need clarification.{{/if}}{{/if}}
 
 Message author prefix: Direct user messages are prefixed as `[User: NAME (ID: N)]`; use it to tell speakers apart.
 
