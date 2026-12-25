@@ -1,5 +1,7 @@
 //! Verified destination/parent evidence; raw request metadata cannot construct it.
 
+use poise::serenity_prelude::ChannelId;
+
 use crate::db::dispatched_sessions::hosted_execution::record::{HostedExecution, HostedState};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
@@ -19,6 +21,17 @@ pub enum Relation {
     },
     /// A held or conflicting child: its parent is not known, so it reads as neither host.
     Unresolved,
+}
+
+static THREAD_PARENTS: std::sync::LazyLock<dashmap::DashMap<u64, u64>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub fn remember_thread_parent(thread: ChannelId, parent: ChannelId) {
+    THREAD_PARENTS.insert(thread.get(), parent.get());
+}
+
+pub fn known_thread_parent(thread: ChannelId) -> Option<u64> {
+    THREAD_PARENTS.get(&thread.get()).map(|parent| *parent)
 }
 
 static RELATION: std::sync::OnceLock<fn(u64) -> Relation> = std::sync::OnceLock::new();
