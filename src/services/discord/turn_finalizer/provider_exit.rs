@@ -56,7 +56,9 @@ impl Exited<'_> {
                 .find_map(|(_, ticket)| ticket.source.as_ref());
             no_debt(channel.get(), source).await?;
         }
-        if shared.provider == ProviderKind::Codex && let Some((_, record)) = live {
+        if shared.provider == ProviderKind::Codex
+            && let Some((_, record)) = live
+        {
             let owed = match restart_intent::capture(channel.get(), Ok(record), nonce.to_owned()) {
                 Ok((thread, _)) => {
                     resume_intent::record_herdr(shared, channel, record, thread, None).await
