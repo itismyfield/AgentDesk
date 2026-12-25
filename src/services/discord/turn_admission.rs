@@ -236,17 +236,3 @@ pub async fn resolve_command_bot_user_id(shared: &SharedData) -> Option<u64> {
         .utility_bot_user_id(crate::domain::bot_role::UtilityBotRole::Command)
         .await
 }
-
-pub fn should_phase2_recover_message(
-    message_id: u64,
-    checkpoint: Option<u64>,
-    existing_ids: &std::collections::HashSet<u64>,
-) -> bool {
-    if existing_ids.contains(&message_id) {
-        return false;
-    }
-    if checkpoint.is_some_and(|saved| message_id <= saved) {
-        return false;
-    }
-    true
-}
