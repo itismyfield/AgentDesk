@@ -10,7 +10,7 @@ use super::super::super::SharedData;
 pub(super) async fn clear_session_memory(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
-) {
+) -> Result<(), String> {
     {
         let mut data = shared.core.lock().await;
         if let Some(session) = data.sessions.get_mut(&channel_id) {
@@ -21,18 +21,21 @@ pub(super) async fn clear_session_memory(
             session.cleared = true;
         }
     }
-}
-
-pub(super) async fn clear_process_reset_pending(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) {
     super::super::config::clear_fast_mode_reset_pending_for_channel(shared, channel_id);
     let overrides = &shared.overrides;
     overrides.model_session_reset_pending.remove(&channel_id);
     overrides.session_reset_pending.remove(&channel_id);
     super::clear_all_fast_mode_reset_markers(shared, channel_id).await;
     super::release_relaunch_pending(shared, channel_id).await;
+    #[cfg(unix)]
+    if let Some(pool) = &shared.pg_pool {
+        return crate::services::session_host::terminal_switch::forget_conversation(
+            pool,
+            channel_id.get(),
+        )
+        .await;
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -72,11 +75,13 @@ pub(crate) fn clear_ports() -> adk_discord::services::discord::shared_state::Nat
 pub(super) const CLEAR_ACTIONS: settlement::ClearActions = settlement::ClearActions {
     apply_memory: |shared, channel, discarded, superseded| {
         Box::pin(async move {
-            if !superseded {
-                clear_session_memory(shared, channel).await;
-                clear_process_reset_pending(shared, channel).await;
-            }
+            let result = if superseded {
+                Ok(())
+            } else {
+                clear_session_memory(shared, channel).await
+            };
             super::discard_native_cleared(shared, channel, discarded);
+            result
         })
     },
     session_endpoint: super::native_clear_endpoint,

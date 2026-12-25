@@ -1,7 +1,5 @@
 use crate::services::discord::text_reply;
 use std::sync::Arc;
-#[cfg(unix)]
-use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
 
@@ -449,29 +447,22 @@ where
         Ok(switch) => switch,
         Err(why) => return say(format!("터미널 엔진을 바꾸지 않았어요: {why}.")).await,
     };
-    let waiting = || async {
-        let waiting = list_waiting_inputs(&shared.mailbox(channel_id)).await;
-        waiting.is_ok_and(|inputs| inputs.iter().any(|input| !input.retained()))
-    };
-    let waited = waiting().await;
+    let outcome = switch.outcome.clone();
     herdr::run(
         Arc::clone(shared),
         data.provider.clone(),
         channel_id,
         (id, "/terminal", requester),
-        Some(switch.begin()),
+        Some(switch),
         || warn_active(shared, channel_id, &say),
         &say,
     )
     .await?;
-    let limit = match waited || waiting().await {
-        true => Duration::MAX,
-        false => Duration::ZERO,
-    };
-    match tokio::time::timeout(limit, switch.outcome()).await {
-        Ok(Some(outcome)) => say(outcome).await,
-        Ok(None) => Ok(()),
-        Err(_) => say(format!("다음 입력부터 {engine}에서 이어 가요.")).await,
+    let inputs = list_waiting_inputs(&shared.mailbox(channel_id)).await;
+    let waiting = inputs.is_ok_and(|inputs| inputs.iter().any(|input| !input.retained()));
+    match outcome.response(waiting).await {
+        Some(response) => say(response).await,
+        None => Ok(()),
     }
 }
 

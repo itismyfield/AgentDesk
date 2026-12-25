@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use futures::future::BoxFuture;
+use crate::services::discord::session_transition::SessionTransitionLocks;
 use sqlx::PgPool;
 use tokio::task::spawn_blocking;
 use tokio::time::{Instant, sleep};
@@ -83,32 +83,39 @@ pub async fn forget_conversation(pool: &PgPool, channel: u64) -> Result<(), Stri
     Ok(())
 }
 
+pub async fn order(channel: u64) -> tokio::sync::OwnedMutexGuard<()> {
+    static LOCKS: std::sync::LazyLock<SessionTransitionLocks> =
+        std::sync::LazyLock::new(Default::default);
+    LOCKS
+        .lock(poise::serenity_prelude::ChannelId::new(channel))
+        .lock_owned()
+        .await
+}
+
 pub struct Switch {
-    channel: u64,
-    host: HostKind,
+    pub outcome: Arc<Outcome>,
     pool: PgPool,
     told: Option<String>,
-    begun: Arc<AtomicBool>,
+    _order: tokio::sync::OwnedMutexGuard<()>,
 }
 
-pub type Begin =
-    Box<dyn FnOnce(Option<EffortResume>) -> BoxFuture<'static, Result<Moving, String>> + Send>;
-
-pub struct Moving {
+pub struct Outcome {
     channel: u64,
     host: HostKind,
-    pool: PgPool,
-    resume: Option<EffortResume>,
-    begun: Arc<AtomicBool>,
+    begun: AtomicBool,
 }
+
+pub struct Moving(Switch, Option<EffortResume>);
 
 impl Moving {
     pub async fn settle(self, ended: bool) {
+        let outcome = &self.0.outcome;
+        let channel = outcome.channel;
         if ended {
-            begin_switch(self.channel, self.host, self.resume);
-            self.begun.store(true, Ordering::Release);
-        } else if let Err(error) = end_terminal_move(&self.pool, self.channel, None).await {
-            tracing::warn!(channel = self.channel, error, "an unmade move is kept");
+            begin_switch(channel, outcome.host, self.1);
+            outcome.begun.store(true, Ordering::Release);
+        } else if let Err(error) = end_terminal_move(&self.0.pool, channel, None).await {
+            tracing::warn!(channel, error, "an unmade move is kept");
         }
     }
 }
@@ -126,6 +133,7 @@ impl Switch {
         let core = (local_cores().into_iter())
             .find(|core| core.host.label() == engine)
             .ok_or_else(|| format!("이 노드에 {engine} 소켓이 설정되어 있지 않아요"))?;
+        let _order = order(channel).await;
         let now = match parent_policy(channel) {
             PolicyHost::Hosted { endpoint, .. } => endpoint,
             PolicyHost::Unconfigured => return Err("이 채널에는 세션 호스트가 없어요".into()),
@@ -155,48 +163,43 @@ impl Switch {
             Ok::<_, String>(told)
         });
         Ok(Self {
-            channel,
-            host,
+            outcome: Arc::new(Outcome {
+                channel,
+                host,
+                begun: AtomicBool::default(),
+            }),
             pool: pool.clone(),
             told: looked.await.map_err(|error| error.to_string())??,
-            begun: Arc::default(),
+            _order,
         })
     }
 
-    pub fn begin(&self) -> Begin {
-        let (channel, host, pool) = (self.channel, self.host, self.pool.clone());
-        let (told, begun) = (self.told.clone(), Arc::clone(&self.begun));
-        Box::new(move |resume| {
-            Box::pin(async move {
-                let resume = resume.map(|resume| EffortResume {
-                    native_session: told.unwrap_or(resume.native_session),
-                    ..resume
-                });
-                let moved = TerminalMove {
-                    host: host.as_str().into(),
-                    resume: resume.clone(),
-                };
-                begin_terminal_move(&pool, channel, &moved).await?;
-                Ok(Moving {
-                    channel,
-                    host,
-                    pool,
-                    resume,
-                    begun,
-                })
-            })
-        })
+    pub async fn begin(mut self, mut resume: Option<EffortResume>) -> Result<Moving, String> {
+        if let (Some(resume), Some(told)) = (&mut resume, self.told.take()) {
+            resume.native_session = told;
+        }
+        let moved = TerminalMove {
+            host: self.outcome.host.as_str().into(),
+            resume,
+        };
+        begin_terminal_move(&self.pool, self.outcome.channel, &moved).await?;
+        Ok(Moving(self, moved.resume))
     }
+}
 
-    pub async fn outcome(&self) -> Option<String> {
+impl Outcome {
+    pub async fn response(&self, waiting: bool) -> Option<String> {
         if !self.begun.load(Ordering::Acquire) {
             return None;
+        }
+        let engine = self.host.label();
+        if !waiting && switching(self.channel) == Some(self.host) {
+            return Some(format!("다음 입력부터 {engine}에서 이어 가요."));
         }
         let until = Instant::now() + SETTLE_WAIT;
         while switching(self.channel) == Some(self.host) && Instant::now() < until {
             sleep(Duration::from_millis(500)).await;
         }
-        let engine = self.host.label();
         if switching(self.channel).is_some() {
             return Some(format!(
                 "{engine} 세션이 아직 열리지 않았어요. 다음 입력이 전환을 이어 가요."

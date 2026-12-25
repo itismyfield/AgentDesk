@@ -14,7 +14,7 @@ use crate::services::discord::runtime_store::channel_prefs::end_terminal_move;
 
 const PROVIDERS: [ProviderKind; 2] = [ProviderKind::Claude, ProviderKind::Codex];
 
-async fn moved(rig: &Rig, engine: &str) -> Switch {
+async fn moved(rig: &Rig, engine: &str) -> Arc<Outcome> {
     let conversation = Some(rig.conversation());
     let at = (Some(&rig.pool), &rig.provider, rig.channel);
     let switch = Switch::admit(at, engine, conversation).await;
@@ -22,17 +22,18 @@ async fn moved(rig: &Rig, engine: &str) -> Switch {
     let record = rig.record();
     let resume = moved_conversation(&record, "restart-operation".into()).unwrap();
     let host = record.location.unwrap().host;
-    let moving = switch.begin()(resume).await.ok().unwrap();
+    let outcome = switch.outcome.clone();
+    let moving = switch.begin(resume).await.unwrap();
     rig.end(HostKind::from_persisted(&host).unwrap());
     moving.settle(true).await;
-    switch
+    outcome
 }
 
-fn told(switch: Switch) -> Option<String> {
+fn told(switch: Arc<Outcome>) -> Option<String> {
     block_in_place(|| {
         let mut runtime = tokio::runtime::Builder::new_current_thread();
         let runtime = runtime.enable_time().start_paused(true).build().unwrap();
-        runtime.block_on(switch.outcome())
+        runtime.block_on(switch.response(true))
     })
 }
 
@@ -137,8 +138,11 @@ async fn a_clear_after_the_move_opens_a_new_conversation_on_the_new_core() {
                     .await
                     .unwrap_or_else(|why| panic!("{case}: {why}"));
                 let resume = moved_conversation(&rig.record(), "restart-operation".into()).unwrap();
-                let moving = switch.begin()(resume).await.unwrap();
-                let clear = forget_conversation(&rig.pool, channel);
+                let moving = switch.begin(resume).await.unwrap();
+                let clear = async {
+                    let _order = order(channel).await;
+                    forget_conversation(&rig.pool, channel).await
+                };
                 tokio::pin!(clear);
                 let finished =
                     early && matches!(futures::poll!(&mut clear), std::task::Poll::Ready(Ok(())));
@@ -229,7 +233,7 @@ async fn a_move_whose_old_session_was_kept_changes_and_tells_nothing() {
     let at = (Some(&rig.pool), &rig.provider, rig.channel);
     let switch = Switch::admit(at, "hc", None).await;
     let switch = switch.unwrap_or_else(|why| panic!("{why}"));
-    assert_eq!(told(switch), None);
+    assert_eq!(told(switch.outcome), None);
     assert_eq!(rig.turn(), Ok(()));
     assert_eq!(sessions(&rig), [vec![], vec![(true, 2)]]);
 }
@@ -267,7 +271,7 @@ async fn a_restart_before_the_old_session_ended_forgets_the_move() {
     assert_eq!(rig.turn(), Ok(()));
     let at = (Some(&rig.pool), &rig.provider, channel);
     let switch = Switch::admit(at, "rex", None).await.ok().unwrap();
-    drop(switch.begin()(None).await.ok().unwrap());
+    drop(switch.begin(None).await.ok().unwrap());
     restore_choices(&rig.pool).await.unwrap();
     assert_eq!(switching(channel), None);
     assert_eq!(rig.turn(), Ok(()));
@@ -316,7 +320,10 @@ async fn a_live_thread_stays_on_its_core_when_its_parent_moves_and_follows_once_
     assert_eq!(rig.turn(), Ok(()));
     let at = (Some(&rig.pool), &rig.provider, parent);
     let switch = Switch::admit(at, "rex", None).await;
-    let begun = switch.unwrap_or_else(|why| panic!("{why}")).begin()(None).await;
+    let begun = switch
+        .unwrap_or_else(|why| panic!("{why}"))
+        .begin(None)
+        .await;
     begun.ok().unwrap().settle(true).await;
     end_switch(parent, true);
     assert_eq!(policy_host(parent), Some(HostKind::Rex));

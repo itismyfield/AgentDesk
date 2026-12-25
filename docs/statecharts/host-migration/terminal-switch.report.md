@@ -12,14 +12,14 @@ input that began no turn). In half of the behaviours `New` refuses every create.
 | `NoDualLiveHost` | Never two sessions of the channel at once |
 | `CreateIndeterminateRecovered` | A retired row left no session behind, also after a create nobody heard of |
 | `SessionIdPreserved` | The first launch after the move and the ones after it keep the conversation |
-| `ClearedStaysGone` | No launch holds a conversation cleared after the move |
+| `ClearedStaysGone` | A clear requested during retirement or after the move drops the conversation before launch |
 | `PreferenceMatchesCommittedBind` | The choice is saved only after a session was bound on `New` |
 | `FifoAcrossSwitch` | Inputs reach a session in the order they came, each once |
 | `InputsDelivered` | A waiting input is delivered in the end |
 | `MoveSettles` | While an input waits, a move is saved or dropped in the end |
 | `EventualRecovery` | While an input waits, the channel gets a bound session again |
 
-## Results (TLC 1.7.4, one worker)
+## Results before RequestClear (TLC 1.7.4, one worker)
 
 `TerminalSwitchMain.cfg`: 1,491 distinct states (2,597 generated), no rule breaks.
 
@@ -47,7 +47,8 @@ their own tests: `a_restart_while_the_new_core_creates_goes_on_there_and_leaves_
 | Command, KeepOld, EndOld, RetireOld | `src/services/discord/commands/restart/herdr.rs` (the flow `/restart` runs under the channel's gate) after `Switch::admit` in `src/services/session_host/terminal_switch.rs` |
 | BeginMove | `Moving::settle` → `begin_switch` in `src/services/session_host/thread_host.rs`; no greeting is queued, the next input launches |
 | `noted` | `Switch::begin` → `begin_terminal_move` in `src/services/discord/runtime_store/channel_prefs.rs`, written before the old session is ended |
-| Clear | `forget_conversation` in `src/services/session_host/terminal_switch.rs`, called by `clear_channel_session_state_with_audit` in `src/services/discord/commands/control.rs` |
+| RequestClear | A clear waits on the channel lock held from `Switch::admit` through `Moving::settle`. A failed move releases the lock on the old host. |
+| Clear | `clear_session_memory` in `control/native.rs` drops the conversation via `forget_conversation` while preserving the engine. Expiry also drops the conversation. |
 | Target | `chosen_host` in `src/services/session_host/thread_host.rs` |
 | Reserve, Create* | `Place::create` in `src/services/session_host/hosted_turn_launch.rs`; `retire_unsent` for a refused one |
 | Recover | `Place::earlier` → `end_unrecorded`; `Place::running` refuses a launch another host made |

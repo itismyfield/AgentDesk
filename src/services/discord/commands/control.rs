@@ -293,6 +293,8 @@ async fn clear_channel_session_state_with_audit(
     {
         anyhow::bail!(refusal);
     }
+    #[cfg(unix)]
+    let _order = crate::services::session_host::terminal_switch::order(channel_id.get()).await;
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
     #[cfg(unix)]
     if let Some(result) = native::settlement::route_clear(
@@ -356,13 +358,6 @@ async fn clear_channel_session_state_with_audit(
             .map(|ch_name| provider.build_tmux_session_name(ch_name))
     };
     #[cfg(unix)]
-    if let Some(pool) = shared.pg_pool.as_ref() {
-        use crate::services::session_host::terminal_switch::forget_conversation;
-        if let Err(error) = forget_conversation(pool, channel_id.get()).await {
-            report.fail("terminal_move", &error);
-        }
-    }
-    #[cfg(unix)]
     if !clear_epoch.overlapped_startup()
         && Box::pin(herdr_recovery::clear(
             shared,
@@ -402,8 +397,9 @@ async fn clear_channel_session_state_with_audit(
     )
     .await;
     clear_teardown::write_boundary(shared, channel_id, previous, &mut report).await;
-    native::clear_session_memory(shared, channel_id).await;
-    native::clear_process_reset_pending(shared, channel_id).await;
+    if let Err(error) = native::clear_session_memory(shared, channel_id).await {
+        report.fail("terminal_move", &error);
+    }
     let captured_turn = cleared.removed_token.is_some();
     let stopped = stop_released_turn(provider, cleared.removed_token, clear_source).await;
     report.stop_unconfirmed = !stopped;

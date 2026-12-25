@@ -22,8 +22,12 @@ pub(in super::super) trait Checkpoint: Send {
     fn checkpoint<'a>(&'a mut self, target: Option<(i64, Option<&'a str>)>) -> PortFuture<'a, ()>;
 }
 
-pub(in super::super) type ApplyMemory =
-    for<'a> fn(&'a Arc<SharedData>, ChannelId, BTreeSet<u64>, bool) -> PortFuture<'a, ()>;
+pub(in super::super) type ApplyMemory = for<'a> fn(
+    &'a Arc<SharedData>,
+    ChannelId,
+    BTreeSet<u64>,
+    bool,
+) -> PortFuture<'a, Result<(), String>>;
 
 type RetireHost = for<'a> fn(
     &'a Arc<SharedData>,
@@ -191,7 +195,7 @@ pub(super) async fn commit_verified_clear_host(
         settle_episode(owner, &fence, true).await?;
     }
 
-    apply_memory(shared, channel, discarded, superseded).await;
+    apply_memory(shared, channel, discarded, superseded).await?;
 
     let mut state = owner.lock().await;
     progress(&state, request)?;

@@ -32,7 +32,7 @@ Init == /\ live = [h \in Hosts |-> IF h = "Old" THEN 1 ELSE 0]
         /\ row = [state |-> "Bound", host |-> "Old", placed |-> TRUE, prompted |-> TRUE]
         /\ made = "Heard" /\ turn = FALSE /\ conv = "Kept" /\ cut = FALSE
         /\ saved = "Old" /\ moving = "None" /\ gate = FALSE
-        /\ boot = "First" /\ asked = FALSE /\ noted = "None"
+        /\ boot = "First" /\ asked = "Idle" /\ noted = "None"
         /\ queue = <<>> /\ arrived = 0 /\ done = <<>> /\ bound = {"Old"}
         /\ faults = 2 /\ refuses \in BOOLEAN
 
@@ -54,8 +54,8 @@ Arrive ==
 \* ---- the command ----
 
 Command ==
-    /\ Free /\ ~asked /\ moving = "None" /\ saved = "Old" /\ row.state # "Pending"
-    /\ asked' = TRUE /\ gate' = TRUE /\ noted' = "Talk"
+    /\ Free /\ asked = "Idle" /\ moving = "None" /\ saved = "Old" /\ row.state # "Pending"
+    /\ asked' = "Switch" /\ gate' = TRUE /\ noted' = "Talk"
     /\ saved' = IF Mut("MutSaveAtCommand") THEN "New" ELSE saved
     /\ UNCHANGED <<live, row, made, turn, conv, cut, moving, boot, queue, arrived, done,
                    bound, faults, refuses>>
@@ -66,6 +66,12 @@ KeepOld ==
     /\ gate' = FALSE /\ noted' = "None"
     /\ UNCHANGED <<live, row, made, turn, conv, cut, saved, moving, boot, asked, queue,
                    arrived, done, bound, faults, refuses>>
+
+RequestClear ==
+    /\ Up /\ gate /\ asked = "Switch" /\ row.host = "Old"
+    /\ asked' = "Clear"
+    /\ UNCHANGED <<live, row, made, turn, conv, cut, saved, moving, gate, boot, noted,
+                   queue, arrived, done, bound, faults, refuses>>
 
 EndOld ==
     /\ Up /\ gate /\ row.state = "Bound" /\ live[row.host] > 0
@@ -91,8 +97,8 @@ BeginMove ==
 Clear ==
     /\ Free /\ moving = "New" /\ row.state = "Retired" /\ row.prompted
     /\ noted' = IF Mut("MutClearKeepsTalk") THEN noted ELSE "Host"
-    /\ conv' = "Gone" /\ cut' = TRUE
-    /\ UNCHANGED <<live, row, made, turn, saved, moving, gate, boot, asked, queue, arrived, done,
+    /\ conv' = "Gone" /\ cut' = TRUE /\ asked' = "Switch"
+    /\ UNCHANGED <<live, row, made, turn, saved, moving, gate, boot, queue, arrived, done,
                    bound, faults, refuses>>
 
 \* ---- a launch ----
@@ -104,6 +110,7 @@ Resumes ==
     IN IF Mut("MutNoHandOn") THEN carried /\ row.prompted ELSE carried \/ ~row.prompted
 
 Reserve ==
+    /\ ~(asked = "Clear" /\ moving = "New" /\ row.prompted)
     /\ Free /\ Waiting /\ row.state = "Retired"
     /\ row' = [state |-> "Pending", host |-> Target, placed |-> FALSE, prompted |-> FALSE]
     /\ made' = "No" /\ turn' = TRUE
@@ -213,13 +220,14 @@ Restart ==
     /\ UNCHANGED <<live, row, made, turn, conv, cut, saved, gate, asked, queue, arrived,
                    done, bound, faults, refuses>>
 
-Next == \/ Arrive \/ Command \/ KeepOld \/ EndOld \/ RetireOld \/ BeginMove \/ Clear
+Next == \/ Arrive \/ Command \/ RequestClear \/ KeepOld \/ EndOld \/ RetireOld \/ BeginMove \/ Clear
         \/ Reserve \/ CreateHeard \/ CreateUnheard \/ CreateRefused \/ Recover
         \/ FirstInput \/ FirstInputLost \/ Deliver \/ Settle \/ RetireDead
         \/ Crash \/ Restart
 
 \* Callers finish what they began; nothing makes a user type, a command run or a call go wrong.
-Fair == /\ WF_vars(RetireOld) /\ WF_vars(BeginMove) /\ WF_vars(KeepOld \/ EndOld)
+Fair == /\ WF_vars(asked = "Clear" /\ Clear)
+        /\ WF_vars(RetireOld) /\ WF_vars(BeginMove) /\ WF_vars(KeepOld \/ EndOld)
         /\ WF_vars(Reserve) /\ WF_vars(CreateHeard) /\ WF_vars(CreateRefused /\ Refusing)
         /\ WF_vars(Recover) /\ WF_vars(FirstInput) /\ WF_vars(Deliver) /\ WF_vars(Settle)
         /\ WF_vars(RetireDead) /\ WF_vars(Restart)

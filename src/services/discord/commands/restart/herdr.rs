@@ -28,7 +28,7 @@ use crate::services::discord::queue_io::input_owner::restart_seed::{
 };
 use crate::services::herdr_launch::clear_epoch::{self, Epoch};
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::terminal_switch::Begin;
+use crate::services::session_host::terminal_switch::Switch;
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
 const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.\n인사말 turn은 시작하지 못했습니다.";
@@ -43,7 +43,7 @@ pub(super) async fn run<Warn, WarnFut, Say, SayFut>(
     provider: ProviderKind,
     channel: ChannelId,
     (id, command, requester): (&str, &'static str, &str),
-    switch: Option<Begin>,
+    switch: Option<Switch>,
     warn: Warn,
     say: Say,
 ) -> Result<(), super::Error>
@@ -168,7 +168,7 @@ struct Request {
     operation: Operation,
     by: (&'static str, String),
     target: Option<Box<Target>>,
-    switch: Option<Begin>,
+    switch: Option<Switch>,
 }
 
 /// The canonical row a restart acts on.
@@ -336,7 +336,11 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         _ => Ok(None),
     };
     let moving = match (moved, switch) {
-        (Ok(resume), Some(begin)) => begin(resume).await.map(Some).map_err(|why| (UNSAVED, why)),
+        (Ok(resume), Some(switch)) => switch
+            .begin(resume)
+            .await
+            .map(Some)
+            .map_err(|why| (UNSAVED, why)),
         (Ok(_), None) => Ok(None),
         (Err(why), _) => Err((UNMOVED, why)),
     };
