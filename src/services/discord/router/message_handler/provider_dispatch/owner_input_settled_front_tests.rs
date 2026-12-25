@@ -703,8 +703,12 @@ impl AcpOwner {
 }
 
 async fn acp_owner(message: u64) -> AcpOwner {
+    acp_owner_with(message, None).await
+}
+
+async fn acp_owner_with(message: u64, context: Option<Value>) -> AcpOwner {
     use crate::services::discord::queue_io::input_owner::admission::{
-        Admission, AdmissionTicket, admit,
+        Admission, AdmissionTicket, admit, admit_with_context,
     };
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -729,10 +733,12 @@ async fn acp_owner(message: u64) -> AcpOwner {
         "source_message_ids":[message],"queued_generation":977,"text":"steer this"
     }))
     .unwrap();
-    assert!(matches!(
-        admit(&mailbox, &item, AdmissionTicket::new()).await,
-        Admission::Accepted(_)
-    ));
+    let ticket = AdmissionTicket::new();
+    let admitted = match context {
+        Some(context) => admit_with_context(&mailbox, &item, ticket, context).await,
+        None => admit(&mailbox, &item, ticket).await,
+    };
+    assert!(matches!(admitted, Admission::Accepted(_)));
     AcpOwner {
         shared,
         mailbox,
@@ -812,7 +818,13 @@ fn unread_imessage_binding_leaves_the_front_for_the_next_recheck_pg() {
 
 const STEERED: u64 = 100_000_000_042_501;
 
-async fn seat_that_cannot_confirm(fixture: &AcpOwner) -> impl Drop + use<> {
+async fn seat_that_cannot_confirm(
+    fixture: &AcpOwner,
+) -> (
+    impl Drop + use<>,
+    crate::services::tui_o::store::agy_delivery::TurnKey,
+    uuid::Uuid,
+) {
     use crate::services::agy_acp::relay::{
         Action, Direction, Header, Record, output, steering_tests,
     };
@@ -872,41 +884,119 @@ async fn seat_that_cannot_confirm(fixture: &AcpOwner) -> impl Drop + use<> {
     .execute(&fixture.pool)
     .await
     .unwrap();
-    seat
+    (seat, key, execution)
+}
+
+async fn unknown_steering_never_reads_as_answered(crashed_before_settling: bool) {
+    use crate::db::turns::discord_turn_id;
+    use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
+    use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
+    use crate::services::agy_acp::{relay::steering_tests, steering};
+    use crate::services::discord::queue_io::input_owner::notice;
+    use crate::services::queue::settle_v2_drops;
+    const ORIGIN: &str = "steer-unconfirmed";
+    let kept = json!({"origin":"headless","source":"http","request_owner":7,
+        "request_owner_name":"caller","metadata":{"human_input":{"origin_id":ORIGIN}}});
+    let fixture = acp_owner_with(STEERED, Some(kept.clone())).await;
+    let _enabled = steering_tests::enable();
+    let (_seat, key, execution) = seat_that_cannot_confirm(&fixture).await;
+    let channel = ChannelId::new(CHANNEL);
+    let result = async || {
+        let channels = [OriginChannel {
+            provider: "antigravity".into(),
+            channel_id: CHANNEL,
+        }];
+        lookup(&fixture.pool, "", ORIGIN, &channels).await.unwrap()
+    };
+    if crashed_before_settling {
+        let seat = active(CHANNEL).unwrap();
+        let origins = [ORIGIN.to_string()];
+        let token = &fixture.shared.token_hash;
+        let offer = seat.offer(&fixture.pool, token, STEERED, "steer this".into(), &origins);
+        assert_eq!(offer.await, SteeringOffer::Unconfirmed);
+    }
+    for _ in 0..2 {
+        if !items(&fixture.shared).await.is_empty() {
+            let front = grant_front(&fixture.shared).await;
+            let settle = super::super::acp_input::settle_running;
+            let _ = settle(
+                &fixture.shared,
+                &fixture.mailbox,
+                channel,
+                &front,
+                Some(&kept),
+            )
+            .await;
+        }
+    }
+    assert!(items(&fixture.shared).await.is_empty());
+    let drain = notice::drain_synchronously_for_tests;
+    drain(&fixture.pool, &fixture.mailbox, "antigravity", CHANNEL)
+        .await
+        .unwrap();
+    let told: Vec<String> =
+        sqlx::query_scalar("SELECT content FROM message_outbox WHERE target = $1")
+            .bind(format!("channel:{CHANNEL}"))
+            .fetch_all(&fixture.pool)
+            .await
+            .unwrap();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("전달 여부를 확인하지 못해"), "{told:?}");
+    let running = result().await;
+    assert!(
+        matches!(running, Some(InputResult::Retained(_))),
+        "{running:?}"
+    );
+
+    settle_v2_drops(
+        Some(&fixture.pool),
+        &fixture.mailbox,
+        "antigravity",
+        channel,
+    )
+    .await;
+    sqlx::raw_sql("DROP TRIGGER refuse_retract ON agy_acp_steering")
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    let host = discord_turn_id(CHANNEL, MESSAGE);
+    let mut tx = fixture.pool.begin().await.unwrap();
+    let receipt = TurnReceipt {
+        turn_id: &host,
+        channel_id: &CHANNEL.to_string(),
+        agent_id: None,
+        provider: "antigravity",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &[],
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: chrono::Utc::now(),
+    };
+    steering::delivered(&mut tx, key, execution, &receipt, None)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let ended = result().await;
+    assert!(matches!(ended, Some(InputResult::Retained(_))), "{ended:?}");
+    let cleared = fixture
+        .mailbox
+        .v2_request(|slot| slot.as_mut().ok_or("V2 not adopted")?.clear_waiting())
+        .await
+        .unwrap();
+    assert_eq!(cleared.uncertain, 1);
+    fixture.finish().await;
 }
 
 #[test]
 fn steering_with_unknown_delivery_is_kept_and_told_pg() {
-    use crate::services::agy_acp::relay::steering_tests;
-    use crate::services::discord::queue_io::input_owner::notice;
     let _env = env();
-    acp_test(async {
-        let fixture = acp_owner(STEERED).await;
-        let _enabled = steering_tests::enable();
-        let _seat = seat_that_cannot_confirm(&fixture).await;
-        for _ in 0..2 {
-            if !items(&fixture.shared).await.is_empty() {
-                let front = grant_front(&fixture.shared).await;
-                let channel = ChannelId::new(CHANNEL);
-                let settle = super::super::acp_input::settle_running;
-                let _ = settle(&fixture.shared, &fixture.mailbox, channel, &front, None).await;
-            }
-        }
-        assert!(items(&fixture.shared).await.is_empty());
-        let drain = notice::drain_synchronously_for_tests;
-        drain(&fixture.pool, &fixture.mailbox, "antigravity", CHANNEL)
-            .await
-            .unwrap();
-        let told: Vec<String> =
-            sqlx::query_scalar("SELECT content FROM message_outbox WHERE target = $1")
-                .bind(format!("channel:{CHANNEL}"))
-                .fetch_all(&fixture.pool)
-                .await
-                .unwrap();
-        assert_eq!(told.len(), 1, "{told:?}");
-        assert!(told[0].contains("전달 여부를 확인하지 못해"), "{told:?}");
-        fixture.finish().await;
-    });
+    acp_test(unknown_steering_never_reads_as_answered(false));
+}
+
+#[test]
+fn steering_left_unconfirmed_by_a_crash_is_kept_and_told_pg() {
+    let _env = env();
+    acp_test(unknown_steering_never_reads_as_answered(true));
 }
 
 #[test]
