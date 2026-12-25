@@ -9,8 +9,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{SessionOutput, StopReason, TurnOutput};
-pub(in crate::services::agy_acp::relay) type PermissionFrames =
-    BTreeMap<u64, (Value, String, Value)>;
+pub(in super::super) type PermissionFrames = BTreeMap<u64, (Value, String, Value)>;
 use crate::services::agy_acp::relay::{
     Controller, Direction, Entry, Header, Prefix, Record, invalid,
     steering::{Steered, steered},
@@ -67,6 +66,7 @@ pub struct RecordedPrompt {
     eligible: bool,
     rpc_media: Option<String>,
     pub(crate) followup: bool,
+    pub(crate) compact: bool,
     pub conversation: Uuid,
     pub start: u64,
     pub(in crate::services::agy_acp::relay) rpc_id: u64,
@@ -91,6 +91,7 @@ impl RecordedPrompt {
             eligible: false,
             rpc_media: None,
             followup: false,
+            compact: false,
             conversation,
             start,
             rpc_id,
@@ -348,6 +349,7 @@ impl PromptReader {
                         ..Fold::default()
                     };
                     let mut prompt = RecordedPrompt {
+                        compact: params["prompt"] == json!([{"type": "text", "text": "/compact"}]),
                         context_lost: recovery.is_some(),
                         recovery_pairs: recovery.map_or(0, |(_, _, pairs)| pairs),
                         ..RecordedPrompt::begun(
