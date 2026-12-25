@@ -1621,11 +1621,9 @@ async fn codex_primary(
     (shared, fixture, id, owner)
 }
 
-fn codex_rollout(f: &Fixture) -> (u64, u64) {
-    let source = f.ticket.source.as_ref().unwrap();
-    let mut file = File::create(&source.transcript).unwrap();
+fn codex_prompt(file: &mut File, session: &str) -> u64 {
     for row in [
-        json!({"type":"session_meta","payload":{"id":source.session_id}}),
+        json!({"type":"session_meta","payload":{"id":session}}),
         json!({"type":"event_msg","timestamp":"2026-12-05T03:00:00.250Z",
             "payload":{"type":"task_started","turn_id":"one"}}),
         json!({"type":"turn_context","payload":{"turn_id":"one","model":"gpt-native"}}),
@@ -1637,6 +1635,13 @@ fn codex_rollout(f: &Fixture) -> (u64, u64) {
         "internal_chat_message_metadata_passthrough":{"turn_id":"one"},
         "content":[{"type":"input_text","text":FRAME}]}});
     writeln!(file, "{prompt}").unwrap();
+    start
+}
+
+fn codex_rollout(f: &Fixture) -> (u64, u64) {
+    let source = f.ticket.source.as_ref().unwrap();
+    let mut file = File::create(&source.transcript).unwrap();
+    let start = codex_prompt(&mut file, &source.session_id);
     let end = file.metadata().unwrap().len();
     for row in [
         json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"one",
@@ -2541,6 +2546,72 @@ async fn restart_with_a_torn_transcript_replies_once_without_replay_pg() {
     switch_busy_inputs(false, false, true).await;
 }
 
+fn busy_rows(file: &mut File, codex: bool, n: u64, body: &str) {
+    if codex {
+        let row = json!({"type":"response_item","payload":{"type":"message","role":"user",
+            "internal_chat_message_metadata_passthrough":{"turn_id":"one"},
+            "content":[{"type":"input_text","text":body}]}});
+        writeln!(file, "{row}").unwrap();
+        if n == 2 {
+            let row = json!({"type":"response_item","payload":{"type":"reasoning","summary":[]}});
+            writeln!(file, "{row}").unwrap();
+        }
+    } else if n == 2 {
+        absorption_before_close(file, body);
+    } else if n == 3 {
+        let row = json!({"type":"queue-operation","operation":"enqueue","sessionId":"native",
+            "content":body});
+        writeln!(file, "{row}").unwrap();
+        writeln!(file, "{}", answer("original-turn", "still working")).unwrap();
+    }
+}
+
+pub(in crate::services::discord) async fn answered_then_waiting_inputs(
+    shared: &Arc<SharedData>,
+    root: &Path,
+    channel: u64,
+    target: Value,
+) {
+    let codex = shared.provider == ProviderKind::Codex;
+    let path = root.join("runtime/steered.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let transcript = path.with_extension("jsonl");
+    let mut file = File::create(&transcript).unwrap();
+    if codex {
+        codex_prompt(&mut file, "native");
+    } else {
+        let started = answer("answer", "the native answer");
+        writeln!(file, "{}\n{started}", user("own", FRAME)).unwrap();
+    }
+    let metadata = file.metadata().unwrap();
+    let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(&metadata);
+    let source = crate::domain::human_input::native_source::Source {
+        target,
+        provider: shared.provider.as_str().into(),
+        session_id: "native".into(),
+        transcript,
+        file: [dev, ino],
+        offset: metadata.len(),
+        binding_watermark: None,
+    };
+    let mut joins = vec![];
+    for (n, body) in [(2, "earlier"), (3, "later")] {
+        let (id, key) = reserve_receipt(shared, channel, channel + n, &source, body, false).await;
+        r3_keyed(shared, channel, &id, &key).await;
+        busy_rows(&mut file, codex, n, body);
+        joins.push(id);
+    }
+    if codex {
+        let owner = active_owner(shared, channel).await;
+        let fixture = receipt_fixture(&owner, &joins[0], &path).await;
+        let mut capture = SupplyCapture::new(&fixture, &root.join("writer"), true);
+        native_poll(&mut capture, shared).await;
+        for id in joins {
+            assert!(!owned_receipts(&owner, &id).await.is_empty());
+        }
+    }
+}
+
 async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
     use super::native_redesign_red::r3_reserve_at;
     use crate::services::discord::queue_io::input_owner::restart_seed::{
@@ -2551,6 +2622,10 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
         queued_head::v2::Fault, restart_operation::Operation,
     };
     let runtime = crate::config::TestRuntimeRootGuard::new();
+    assert_ne!(
+        crate::services::discord::runtime_store::allocate_process_generation(),
+        0
+    );
     let root = runtime.path().canonicalize().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -2590,24 +2665,9 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
     for (n, body) in [(2, "earlier"), (3, "later"), (4, "last")] {
         let (id, key) = reserve_receipt(&shared, channel, channel + n, &source, body, false).await;
         r3_keyed(&shared, channel, &id, &key).await;
+        busy_rows(&mut file, codex, n, body);
         if codex {
-            let row = json!({"type":"response_item","payload":{"type":"message","role":"user",
-                "internal_chat_message_metadata_passthrough":{"turn_id":"one"},
-                "content":[{"type":"input_text","text":body}]}});
-            writeln!(file, "{row}").unwrap();
             joins.push(id);
-            if n == 2 {
-                let row =
-                    json!({"type":"response_item","payload":{"type":"reasoning","summary":[]}});
-                writeln!(file, "{row}").unwrap();
-            }
-        } else if n == 2 {
-            absorption_before_close(&mut file, body);
-        } else if n == 3 {
-            let row = json!({"type":"queue-operation","operation":"enqueue","sessionId":"native",
-                "content":body});
-            writeln!(file, "{row}").unwrap();
-            writeln!(file, "{}", answer("original-turn", "still working")).unwrap();
         }
     }
     if codex {
