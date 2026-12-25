@@ -25,7 +25,7 @@ CASE = pathlib.Path(__CASE__).resolve()
 PROVIDER = __PROVIDER__
 SCRIPT_PROVIDER = pathlib.Path(sys.argv[0]).name
 KINDS = ("create", "hook", "user", "absorbed", "tool", "stream", "join", "wait", "record", "answer",
-         "dialog", "mark", "move", "blank", "ready", "background", "hold_tool", "thought", "release_after_thought")
+         "dialog", "mark", "move", "blank", "ready", "background", "hold_tool", "thought", "release_after_thought", "quota")
 TURN = ["user", {"hook": "UserPromptSubmit"}, "answer", {"hook": "Stop"}, "ready"]
 START = ["create", {"hook": "SessionStart"}]
 
@@ -101,6 +101,12 @@ if PROVIDER == "antigravity":
     assert sys.argv[1] == "acp"
     executable = pathlib.Path(sys.argv[0]).resolve()
     assert executable == ROOT / "bin/agy"
+    import sqlite3
+    home = pathlib.Path(os.environ["HOME"]).resolve()
+    assert home == ROOT / "home"
+    conversations = home / ".gemini/antigravity-acp/conversations"
+    assert conversations.resolve() == conversations
+    conversations.mkdir(parents=True, exist_ok=True)
     append(CASE / "provider-starts.jsonl", {"pid": os.getpid(), "script": str(executable), "at": stamp()})
     steps = json.loads((CASE / "script.json").read_text())["steps"]
     session = str(uuid.uuid4())
@@ -127,6 +133,15 @@ if PROVIDER == "antigravity":
             assert method == "session/prompt" and frame["params"]["sessionId"] == session
             events, answer = plan(steps, record_input(frame["params"]["prompt"][0]["text"]), ["answer"])
             for kind, event in map(parse, events):
+                if kind == "quota":
+                    path = conversations / (session + ".db")
+                    assert path.resolve() == path
+                    with sqlite3.connect(path) as db:
+                        db.execute("CREATE TABLE IF NOT EXISTS steps (idx INTEGER, step_type INTEGER, step_payload BLOB)")
+                        db.execute("INSERT INTO steps SELECT COALESCE(max(idx), -1) + 1, 17, ? FROM steps",
+                                   (b"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 145h16m40s",))
+                    db.close()
+                    continue
                 if kind == "thought":
                     update = {"sessionUpdate": "agent_thought_chunk",
                               "content": {"type": "text", "text": event["thought"]}}

@@ -177,6 +177,9 @@ pub(super) fn candidates(
             });
             continue;
         };
+        if !owner.candidate {
+            continue;
+        }
         if !owner.matches(binding) {
             held("binding_mismatch");
             continue;

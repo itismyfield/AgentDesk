@@ -278,6 +278,34 @@ fn a_late_result_never_touches_the_new_round() {
 }
 
 #[test]
+fn ci_advances_only_on_nonempty_execution_with_no_skipped_required_checks() {
+    for (executed, skipped, passed) in [(0, 0, false), (10, 1, false), (1, 0, true)] {
+        let mut flow = until(Flow::new("code", 0), "ci");
+        let ci = flow.only("ci");
+        let mut report = flow.good(ci);
+        report["measures"]["tests_executed"] = json!(executed);
+        report["measures"]["required_skipped"] = json!(skipped);
+        let mut unsupported = report.clone();
+        unsupported["measures"]
+            .as_object_mut()
+            .unwrap()
+            .remove("tests_executed");
+        assert_eq!(code(flow.settle(ci, unsupported)), "measure_missing");
+        assert!(flow.run(ci).open());
+        assert_eq!(flow.settle(ci, report), Ok(true));
+        assert_eq!(
+            flow.run(ci).outcome,
+            Some(if passed {
+                Outcome::Passed
+            } else {
+                Outcome::Failed
+            }),
+            "{executed}/{skipped}"
+        );
+    }
+}
+
+#[test]
 fn a_new_commit_behind_the_same_pr_runs_ci_again() {
     let mut flow = ready_to_review(|_, _, _| Ok(0));
     for round in 1..=2 {
@@ -1283,6 +1311,7 @@ fn only_the_owner_reserves_a_stage() {
         owners: &owners,
         only: None,
         seat: true,
+        files_available: true,
         load: &|_, _, _| Ok(0),
     };
     let plan = case.plan(&server);

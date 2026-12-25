@@ -12,7 +12,7 @@ use super::*;
 use crate::config_live_reload::install;
 use crate::db::global_stop;
 use crate::services::discord::pg_wakeup::FALLBACK;
-use crate::services::project_engine::{Engine, tool::Runner};
+use crate::services::project_engine::Engine;
 use crate::services::provider_usage::snapshots::refresh_provider_pressure_from_db;
 
 const MISSED: [&str; 4] = [
@@ -207,14 +207,7 @@ async fn a_global_stop_plans_no_run_and_calls_no_tool_until_resume_pg() {
         bots: Some(world.bots()),
         post: Box::new(|_| Box::pin(async { panic!("nothing asks for a decision") })),
     };
-    let runner = Arc::new(Runner {
-        pool: pool.clone(),
-        node: world.node.to_owned(),
-        dir: world.tools.path().join("runs"),
-        api: String::new(),
-        cancelled: Default::default(),
-        called: Default::default(),
-    });
+    let runner = world.runner();
     world.project("code", headless()).await;
     world.add("code", "fix", "초안").await;
     let planned = async || world.site.get("/project-runs").await["runs"].take();
@@ -433,6 +426,66 @@ async fn a_reason_that_comes_late_reaches_the_attempt_already_begun_pg() {
     let said = asked["say"].as_str().unwrap();
     assert!(said.starts_with("늦게 도착한 이유"), "{said}");
     assert_eq!(reasons(&asked["runs"][0]), WHY);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn an_issue_reopened_without_unchecked_criteria_asks_until_one_is_written_pg() {
+    let mut world = World::open().await;
+    world.project("code", thread()).await;
+    let server = world.serve(FALLBACK);
+    world.sync("OPEN", "", "").await;
+    let turn = world.turn().await;
+    world.write(&turn).await;
+    assert_eq!(world.steps("code", "issue-7").await, PASSED);
+    world.sync("CLOSED", "ClosedEvent", "").await;
+    world.status("code", "issue-7", "done").await;
+
+    world.body = "## DoD\n- [x] 눌린다";
+    world.event_at = Some(Utc::now());
+    for _ in 0..2 {
+        world.sync("OPEN", "ReopenedEvent", "아직 안 됩니다").await;
+        let item = world.site.get("/projects/code/items/issue-7").await["item"].take();
+        assert_eq!(item["status"], "needs_decision");
+        let runs = world.runs(&item).await;
+        let open = runs.iter().filter(|run| run["state"] != "settled").count();
+        assert_eq!(open, 1);
+    }
+    assert!(world.quiet());
+
+    world.body = "## DoD\n- [x] 눌린다\n- [ ] 저장된다";
+    world.sync("OPEN", "ReopenedEvent", "아직 안 됩니다").await;
+    let turn = world.turn().await;
+    let given = world.write(&turn).await;
+    let wanted = given["criteria"].as_array().unwrap().iter();
+    let wanted: Vec<_> = wanted.map(|by| &by["text"]).collect();
+    assert_eq!(wanted, ["저장된다"]);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn unchecking_the_same_criterion_resumes_a_reopened_issue_pg() {
+    let mut world = World::open().await;
+    world.project("code", thread()).await;
+    let server = world.serve(FALLBACK);
+    world.sync("OPEN", "", "").await;
+    let turn = world.turn().await;
+    world.write(&turn).await;
+    assert_eq!(world.steps("code", "issue-7").await, PASSED);
+    world.sync("CLOSED", "ClosedEvent", "").await;
+    world.status("code", "issue-7", "done").await;
+
+    let unchecked = std::mem::replace(&mut world.body, "## DoD\n- [x] 눌린다");
+    world.event_at = Some(Utc::now());
+    world.sync("OPEN", "ReopenedEvent", "아직 안 됩니다").await;
+    world.status("code", "issue-7", "needs_decision").await;
+
+    world.body = unchecked;
+    world.sync("OPEN", "ReopenedEvent", "아직 안 됩니다").await;
+    world.status("code", "issue-7", "running").await;
+    let turn = world.turn().await;
+    let given = world.write(&turn).await;
+    assert_eq!(given["criteria"][0]["text"], "눌린다");
     world.close(server).await;
 }
 
@@ -1001,6 +1054,97 @@ async fn a_registered_lane_starts_once_when_its_host_recovers_pg() {
     world.lift("host-unavailable");
     actual_lane_finished(&world, &unreachable, |run| run["outcome"].is_string()).await;
     assert_eq!(world.steps("code", "unreachable").await, PASSED);
+    world.called("lane-host", 1).await;
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_finish_stop_keeps_the_lane_turn_it_found_and_starts_no_other_pg() {
+    let (world, server) = registered_lane(json!({})).await;
+    let once = |body: &mut Value| body["pipeline"]["stages"][0]["limit"] = json!(1);
+    for (id, plan, turns, outcome) in [
+        ("unstarted", json!({}), 0, "cancelled"),
+        ("quota", json!({"quota": ["first"]}), 1, "cancelled"),
+        ("unsubmitted", json!({"omit": true}), 1, "errored"),
+    ] {
+        let hold = ["host-hold", "host-unavailable"][usize::from(turns == 0)];
+        let begun = ["unknown", "started"][turns];
+        let before = world.calls("lane-host").len();
+        world.file("host-plan", &plan.to_string());
+        world.flag(hold);
+        world.shaped(id, headless(), once).await;
+        world.add(id, id, "초안").await;
+        let run = actual_lane_maker(&world, id, id, 0).await;
+        actual_lane_finished(&world, &run, |run| run["state"] == begun).await;
+        world.called("lane-host", before + turns).await;
+        let path = format!("/projects/{id}");
+        let stop = json!({"mode": "finish", "reason": "점검"});
+        world.site.done("POST", &format!("{path}/stop"), stop).await;
+        world.lift(hold);
+        let ended = actual_lane_finished(&world, &run, |run| run["outcome"].is_string()).await;
+        assert_eq!(ended["outcome"], outcome, "{id}");
+        world.called("lane-host", before + turns).await;
+        let stopped = |project: &Value| project["control"] == "stopped";
+        world.until(&path, "project", stopped).await;
+    }
+    world.file("host-plan", "{}");
+    let resume = json!({"reason": "끝"});
+    world
+        .site
+        .done("POST", "/projects/unstarted/resume", resume)
+        .await;
+    let made = actual_lane_maker(&world, "unstarted", "unstarted", 1).await;
+    actual_lane_finished(&world, &made, |run| run["outcome"].is_string()).await;
+    let whole = [&["make cancelled"][..], &PASSED].concat();
+    assert_eq!(world.steps("unstarted", "unstarted").await, whole);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_finish_stop_during_a_lane_poll_wakes_the_runner_again_pg() {
+    let (world, server) = registered_lane(json!({})).await;
+    let config = crate::config::snapshot().unwrap();
+    world.flag("host-hold");
+    world.add("code", "late", "초안").await;
+    let run = actual_lane_maker(&world, "code", "late", 0).await;
+    let polled = |run: &Value| run["state"] == "started" && !run["check_after"].is_null();
+    actual_lane_finished(&world, &run, polled).await;
+    drop(server);
+    let due = "UPDATE stage_runs SET check_after = NOW() WHERE id = $1";
+    world.sql(due, &run).await;
+
+    let runner = world.runner();
+    let log = runner
+        .dir
+        .join(format!("{}.log", run["id"].as_str().unwrap()));
+    std::fs::write(&log, "unread").unwrap();
+    let launching = runner.launching.lock().await;
+    let (_, polls) = runner.round(&config).await.unwrap();
+    let looked = async || match std::fs::metadata(&log).unwrap().len() {
+        0 => Ok(()),
+        size => Err(size.to_string()),
+    };
+    poll_within(looked, WAIT_CAP, "a lane poll in progress")
+        .await
+        .unwrap();
+    let stop = json!({"mode": "finish", "reason": "점검"});
+    world.site.done("POST", "/projects/code/stop", stop).await;
+    let (_, overlapped) = runner.round(&config).await.unwrap();
+    for call in overlapped {
+        call.await.unwrap();
+    }
+    drop(launching);
+    for call in polls {
+        call.await.unwrap();
+    }
+    let woken = tokio::time::timeout(SOON, runner.called.notified()).await;
+    assert!(woken.is_ok(), "the stopped lane waits for the fallback");
+
+    world.lift("host-hold");
+    let server = world.serve(SOON);
+    actual_lane_finished(&world, &run, |run| run["outcome"].is_string()).await;
+    let stopped = |project: &Value| project["control"] == "stopped";
+    world.until("/projects/code", "project", stopped).await;
     world.called("lane-host", 1).await;
     world.close(server).await;
 }

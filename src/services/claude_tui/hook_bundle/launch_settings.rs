@@ -16,10 +16,9 @@ pub fn write_claude_launch_settings(
     }
     let mut settings = render_claude_hook_settings(config);
     if let Some(object) = settings.as_object_mut() {
-        for (key, value) in [("fastMode", fast_mode), ("ultracode", ultracode)] {
-            if let Some(value) = value {
-                object.insert(key.into(), Value::Bool(value));
-            }
+        object.insert("fastMode".into(), Value::Bool(fast_mode.unwrap_or(false)));
+        if let Some(ultracode) = ultracode {
+            object.insert("ultracode".into(), Value::Bool(ultracode));
         }
     }
     settings["env"][session_state::RELAY_ENV] =
