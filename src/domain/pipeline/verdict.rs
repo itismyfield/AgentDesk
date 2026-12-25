@@ -50,6 +50,17 @@ pub(super) struct Report {
     pub question: String,
     #[serde(default)]
     pub options: Vec<AskOption>,
+    #[serde(default, rename = "risk_tier", deserialize_with = "known_risk_tier")]
+    _risk_tier: (),
+}
+
+fn known_risk_tier<'de, D: serde::Deserializer<'de>>(de: D) -> Result<(), D::Error> {
+    match String::deserialize(de)?.as_str() {
+        "risk-low" | "risk-mid" => Ok(()),
+        _ => Err(serde::de::Error::custom(
+            "risk_tier must be risk-low or risk-mid",
+        )),
+    }
 }
 
 #[derive(Debug, Deserialize)]
