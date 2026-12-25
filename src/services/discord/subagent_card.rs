@@ -23,8 +23,7 @@ use adk_discord::services::discord::a2ui::DiscordMessage;
 use adk_discord::services::discord::subagent_events::{Batch, Event, read_events, terminal_status};
 
 pub(super) use super::thread_api::CONNECT;
-mod usage_summary;
-use usage_summary::render_subagent_usage;
+use status_panel_orphan_store::{RecordedCard, render_subagent_usage};
 const LABEL: &str = "백그라운드 서브에이전트";
 
 type ThreadBinding = Arc<Mutex<Relay>>;
@@ -190,6 +189,28 @@ static CARDS: LazyLock<DashMap<MessageId, (ChannelId, ThreadBinding, SharedView)
 static TAILS: LazyLock<DashMap<(ChannelId, PathBuf), SharedTail>> = LazyLock::new(DashMap::new);
 static SINCE: OnceLock<DateTime<Utc>> = OnceLock::new();
 
+#[cfg(test)]
+pub(super) fn forget_observation_for_tests(
+    channel: ChannelId,
+    path: &Path,
+    message: MessageId,
+) -> (bool, bool) {
+    let card = CARDS.remove(&message).is_some();
+    let tail = TAILS.remove(&(channel, path.to_owned())).is_some();
+    (card, tail)
+}
+
+#[cfg(test)]
+pub(super) fn observe_for_tests(
+    owner: Arc<super::SharedData>,
+    channel: ChannelId,
+    path: &Path,
+    since: DateTime<Utc>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let tail = TAILS.entry((channel, path.to_owned())).or_default().clone();
+    observe_tail(tail, channel, path, since, async move { Some(owner) })
+}
+
 /// A Discord thread opened from a message has the starter message's ID.
 pub(super) fn is_output_thread(channel: ChannelId) -> bool {
     CARDS.contains_key(&MessageId::new(channel.get()))
@@ -262,9 +283,16 @@ fn observe_tail(
             let Some(http) = owner.serenity_http_or_token_fallback() else {
                 return Ok(());
             };
+            let changed = tail
+                .token_hash
+                .as_ref()
+                .is_some_and(|token| *token != owner.token_hash);
+            if changed {
+                *tail = Tail::default();
+            }
             tail.token_hash
                 .get_or_insert_with(|| owner.token_hash.clone());
-            match batch {
+            match batch.filter(|_| !changed) {
                 Some(batch) => tail.apply_batch(&http, channel, &path, batch).await,
                 None => tail.tick(&http, channel, &path, since).await,
             }
@@ -284,6 +312,7 @@ pub(super) struct Tail {
     invocations: HashMap<String, String>,
     agents: HashMap<String, Agent>,
     completed_notice_ids: HashSet<String>,
+    recovered: Vec<RecordedCard>,
 }
 
 #[derive(Default)]
@@ -350,16 +379,35 @@ impl Tail {
         path: &Path,
         since: DateTime<Utc>,
     ) -> serenity::Result<()> {
+        if self.offset.is_none()
+            && let Some(token) = self.token_hash.clone()
+        {
+            let parent = path.to_owned();
+            self.recovered = tokio::task::spawn_blocking(move || {
+                status_panel_orphan_store::for_observation(&token, channel.get(), &parent, since)
+            })
+            .await
+            .map_err(std::io::Error::other)?;
+        }
+        let mut index = 0;
+        while let Some(card) = self.recovered.get(index) {
+            if card.update(http, None).await {
+                self.recovered.swap_remove(index);
+            } else {
+                index += 1;
+            }
+        }
         let batch = Self::scan(path, self.offset, since).await?;
         self.apply_batch(http, channel, path, batch).await
     }
 
     fn has_running(&self) -> bool {
-        self.agents.values().any(|agent| {
-            agent.running.is_some()
-                || agent.final_flush
-                || agent.thread.try_lock().is_ok_and(|relay| relay.deferred)
-        })
+        !self.recovered.is_empty()
+            || self.agents.values().any(|agent| {
+                agent.running.is_some()
+                    || agent.final_flush
+                    || agent.thread.try_lock().is_ok_and(|relay| relay.deferred)
+            })
     }
 
     async fn scan(
@@ -450,9 +498,10 @@ impl Tail {
                     if let Some(description) = description {
                         child.description = super::session_notice::preview(&description);
                     }
-                    let (channel, message, view) = child.post(http, channel, at).await?;
+                    let (destination, message, view) = child.post(http, channel, at).await?;
                     let source = SubagentSource {
                         parent: path.to_owned(),
+                        origin: Some(channel.get()),
                         tool: tool.clone(),
                         offset,
                         resumed,
@@ -461,7 +510,7 @@ impl Tail {
                     };
                     let run = Running {
                         source,
-                        channel,
+                        channel: destination,
                         message,
                         view,
                         native,
