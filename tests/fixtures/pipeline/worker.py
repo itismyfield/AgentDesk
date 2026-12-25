@@ -61,6 +61,8 @@ def host() -> None:
                     for i, account in enumerate(("first", "second"))]
         if (HERE / "host-no-accounts").exists():
             accounts = []
+        if request["provider"] != "claude":
+            accounts = [dict(id=request["provider"], enabled=True, relogin=False, kind="unmanaged", work=False)]
         json.dump({"order": [a["id"] for a in accounts], "accounts": accounts}, sys.stdout)
         return
     args = dict(zip(sys.argv[2::2], sys.argv[3::2]))
@@ -72,7 +74,7 @@ def host() -> None:
     while (HERE / "host-hold").exists():
         time.sleep(0.01)
     plan = json.loads((HERE / "host-plan").read_text(encoding="utf-8"))
-    if plan.get("quota") == args["--account"]:
+    if args["--account"] in plan.get("quota", []):
         sys.exit(75)
     if mode != "ask" and plan.get("omit"):
         return
@@ -202,7 +204,7 @@ def quota_contract() -> None:
 LANE_HELPER = """import subprocess
 from pathlib import Path
 HOME = Path(__file__).parent
-RECORDS = {"claude": ["projects/*/{}.jsonl", "sessions/*/projects/*/{}.jsonl"]}
+RECORDS = dict.fromkeys(("claude", "codex"), ["projects/*/{}.jsonl", "sessions/*/projects/*/{}.jsonl"])
 def records(native, provider):
     projects = [HOME / "projects", *(HOME / "sessions").glob("*/projects")]
     return [path for each in projects for path in each.glob(f"*/{native}.jsonl")]
@@ -237,10 +239,45 @@ def tool_alive(run: pathlib.Path) -> bool:
     return False
 
 
-def engine() -> None:
+TOUCHES = {
+    "edit tracked": "echo edited > kept",
+    "add file": "echo added > new",
+    "edit dirty again": "echo twice > dirty",
+    "commit": "git add -A && git commit -q --allow-empty -m moved",
+}
+
+
+def review_target_contract(root: pathlib.Path, follow) -> int:
     import uuid
 
-    result, args = pathlib.Path(sys.argv[5]), dict(zip(sys.argv[7::2], sys.argv[8::2]))
+    cases = [(provider, plan) for provider in ("claude", "codex") for plan in (*TOUCHES, "limit")]
+    taken = []
+    for provider, plan in cases:
+        first, second, third = [str(uuid.uuid4()) for _ in range(3)]
+        began = follow(first, "limit", provider=provider)
+        tree = root / "trees" / began["handle"]["session"]
+        (tree / "dirty").write_text("once", encoding="utf-8")
+        judged = follow(second, plan, provider=provider, previous_run_id=first, previous_handle=began["handle"])
+        assert judged["handle"]["session"] == began["handle"]["session"], judged
+        if plan == "limit":
+            assert judged["status"] == "ok", (provider, judged)
+            continue
+        if judged["status"] == "ok":
+            taken.append((provider, plan))
+            continue
+        assert judged["status"] == "errored" and "바뀌어" in judged["reason"], (provider, plan, judged)
+        again = follow(third, "limit", provider=provider, previous_run_id=second, previous_handle=judged["handle"])
+        assert again["status"] == "ok" and again["handle"]["session"] != judged["handle"]["session"], (plan, again)
+    assert not taken, f"a review of a changed target was taken: {taken}"
+    return len(cases)
+
+
+def engine() -> None:
+    import subprocess
+    import uuid
+
+    result = pathlib.Path(sys.argv[5]).with_name("result.json")
+    args = {"--acct": sys.argv[3], **dict(zip(sys.argv[7::2], sys.argv[8::2]))}
     root = result.parents[3]
     plan = (root / "plan").read_text(encoding="utf-8")
     with (root / "launches").open("a", encoding="utf-8") as launches:
@@ -248,8 +285,8 @@ def engine() -> None:
     if plan == "silent":
         sys.exit(1)
     native = args.get("--resume") or str(uuid.uuid4())
-    pathlib.Path(args["--log"]).write_text(
-        f"# session={native} acct={args['--acct']} model={args['--model']} effort={args['--effort']}\n", encoding="utf-8")
+    said = f"# session={native} acct={args['--acct']} model={args['--model']} effort={args['--effort']}\n"
+    pathlib.Path(args["--log"]).write_text(f"session id: {native}\n" if sys.argv[3] == "codex" else said, encoding="utf-8")
     asked, answered = str(uuid.uuid4()), str(uuid.uuid4())
     row = dict(sessionId=native, isSidechain=False, timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat())
     limit = [{"type": "text", "text": "You've hit your 5 hour usage limit"}]
@@ -262,6 +299,11 @@ def engine() -> None:
         hold(result.parents[1], root / "plan")
     if plan == "unproven":
         sys.exit(255)
+    if plan in TOUCHES:
+        subprocess.run(["sh", "-ec", TOUCHES[plan]], check=True)
+    if plan == "linger":
+        result.write_text('{"status": "ok"}', encoding="utf-8")
+        time.sleep(60)
     if args["--acct"] == "first":
         sys.exit(1)
     result.write_text('{"status": "ok"}', encoding="utf-8")
@@ -315,8 +357,6 @@ def writer_tree_contract(root: pathlib.Path, lane: list, follow) -> None:
         return [json.loads(line) for line in (root / "launches").read_text(encoding="utf-8").splitlines()]
 
     clone = root / "clones" / "repo"
-    git(clone, "config", "user.name", "lab")
-    git(clone, "config", "user.email", "lab@example.invalid")
     lane += ["--role", "implementation"]
     first, resumed, broken = [str(uuid.uuid4()) for _ in range(3)]
     started = follow(first, "limit", branch="work")
@@ -349,7 +389,7 @@ def writer_tree_contract(root: pathlib.Path, lane: list, follow) -> None:
     del lane[-2:]
 
 
-def adapter_contract() -> None:
+def adapter_contract(review: bool = False) -> None:
     import subprocess
     import tempfile
     import uuid
@@ -359,9 +399,12 @@ def adapter_contract() -> None:
         linked_projects(root)
         clone = root / "clones" / "repo"
         for command in (["init", "-q", clone], ["-C", clone, "remote", "add", "origin", "https://github.com/lab/repo"],
-                        ["-C", clone, "-c", "user.name=lab", "-c", "user.email=lab@example.invalid",
-                         "commit", "-q", "--allow-empty", "-m", "base"]):
+                        ["-C", clone, "config", "user.name", "lab"],
+                        ["-C", clone, "config", "user.email", "lab@example.invalid"]):
             subprocess.run(["git", *command], check=True)
+        (clone / "kept").write_text("kept", encoding="utf-8")
+        for command in (["add", "kept"], ["commit", "-q", "-m", "base"]):
+            subprocess.run(["git", "-C", clone, *command], check=True)
         (root / "helper.py").write_text(LANE_HELPER, encoding="utf-8")
         (root / "engine.sh").write_text(f"exec python3 {HERE / 'worker.py'} engine \"$@\"\n", encoding="utf-8")
         now = datetime.datetime.now(datetime.timezone.utc)
@@ -376,7 +419,7 @@ def adapter_contract() -> None:
 
         def call(run: str, mode: str, ask: dict = {}, **previous: object) -> dict:
             job = {**ask, "mode": mode, "accounts": {"running": None, "blocked": None}, "runs": [{"run_id": run, "item": {"issue": 7438}}],
-                   "assignment": dict(provider="claude", model="m", effort="max", repo="lab/repo", base="HEAD", **previous)}
+                   "assignment": {**dict(provider="claude", model="m", effort="max", repo="lab/repo", base="HEAD"), **previous}}
             done = subprocess.run(lane, input=json.dumps(job), capture_output=True, text=True, check=True)
             return json.loads(done.stdout)["results"].get(run, {"status": "unknown"})
 
@@ -393,6 +436,10 @@ def adapter_contract() -> None:
         def dispatches(run: str) -> int:
             return (root / "state" / run / "run.log").read_text(encoding="utf-8").count("dispatch")
 
+        if review:
+            lane += ["--codex-bin", root / "engine.sh"]
+            print(review_target_contract(root, follow))
+            return
         limited, silent, retry, unproven = [str(uuid.uuid4()) for _ in range(4)]
         reached = follow(limited, "limit")
         launches = [json.loads(line) for line in (root / "launches").read_text(encoding="utf-8").splitlines()]
@@ -402,6 +449,8 @@ def adapter_contract() -> None:
         assert failed["status"] == "errored", failed
         again = follow(retry, "limit", previous_run_id=silent, previous_handle=failed["handle"])
         assert again["status"] == "ok", again
+        lingering = follow(str(uuid.uuid4()), "linger")
+        assert lingering["status"] == "ok", lingering
         doubted = follow(unproven, "unproven")
         assert doubted["status"] == "unknown", doubted
         stopped = call(unproven, "cancel")
@@ -429,7 +478,7 @@ def adapter_contract() -> None:
         assert [call(unwatched, "run")["status"] for _ in range(3)] == ["pending"] * 3
         assert tool_alive(root / "state" / unwatched) and dispatches(unwatched) == 1
         orphan = follow(unwatched, "limit")
-        assert orphan["status"] == "orphaned" and dispatches(unwatched) == 1, orphan
+        assert orphan["status"] == "invalid_result" and dispatches(unwatched) == 1, orphan
         ask = {"ask_id": str(uuid.uuid4()), "say": "submit"}
         asked = settled(killed, "ask", ask)
         assert asked["status"] == "ok" and asked["ask_id"] == ask["ask_id"], asked
@@ -445,6 +494,7 @@ def main() -> None:
 
         lane_host_adapter.physical_host = lambda: "mac"
         lane_host_adapter.SEAT_S = 2
+        lane_host_adapter.LINGER_S = 1
         del sys.argv[1]
         sys.exit(lane_host_adapter.main())
     if sys.argv[1:2] == ["engine"]:
@@ -455,6 +505,9 @@ def main() -> None:
         return
     if sys.argv[1:] == ["adapter-contract"]:
         adapter_contract()
+        return
+    if sys.argv[1:] == ["review-target-contract"]:
+        adapter_contract(review=True)
         return
     if sys.argv[1:] == ["quota-contract"]:
         quota_contract()
