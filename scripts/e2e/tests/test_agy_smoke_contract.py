@@ -66,12 +66,10 @@ class AgySmokeContract(fx.CellFixture):
         (prepared[0].parent / lease.seat_file(keeper.MARKER_NAME, [fx.CHANNEL])).touch()
         commands.clear()
         selected = instance.load_config(self.config)["profile"]
-        declared = selected.read_text()
-        selected.write_text(declared.replace(fx.CHANNEL, "900015"))
+        selected.write_text(selected.read_text().replace(fx.CHANNEL, "900015"))
         with (mock.patch.object(lease.sys, "platform", "linux"), lease.acquire(prepared[0], previous, [fx.CHANNEL]),
               self.assertRaises(instance.Busy)):
             ensure()
-        selected.write_text(declared)
         self.assertEqual((commands, removed), ([], []))
         self.assertNotEqual(ensure(), previous)
         self.assertEqual(removed, [previous])

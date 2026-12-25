@@ -647,24 +647,14 @@ sys.exit({exit_code})
         digest, second, starts = self.binary_fixture(), str(uuid.uuid4()), []
         selected = declarations.profile()
         selected["channels"] = selected["features"]["env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"] = SECOND
-        prepared, memory = threading.Barrier(2), self.fixture.home / "meminfo"
-        memory.write_text("MemAvailable: 99999999 kB\n")
-
-        def spawn(argv, **kwargs):
-            starts.append(time.monotonic())
-            return subprocess.Popen(argv, **kwargs)
-
-        def prepared_together(_worktree):
-            prepared.wait(timeout=20)
-            return self.manifest["head"]
-
-        with (mock.patch.object(lease.sys, "platform", "linux"), mock.patch.object(lease, "MEMORY_INFO", memory),
-              mock.patch.object(lifecycle, "worktree_identity", prepared_together),
+        prepared, head = threading.Barrier(2), self.manifest["head"]
+        spawn = lambda *args, **kwargs: starts.append(time.monotonic()) or subprocess.Popen(*args, **kwargs)
+        with (mock.patch.object(lease.sys, "platform", "linux"), mock.patch.object(lifecycle, "admit_memory"),
+              mock.patch.object(lifecycle, "worktree_identity", lambda _worktree: (prepared.wait(20), head)[1]),
               concurrent.futures.ThreadPoolExecutor(2) as pool):
             declarations.prepare(self.fixture.base, second, self.fixture.worktree, selected, {})
-            runs = [pool.submit(lifecycle.supervise, self.fixture.base, instance, {}, head=self.manifest["head"],
-                                binary_sha256=digest, wall_timeout=30, stop_grace=.1, spawn=spawn)
-                    for instance in (self.fixture.instance_id, second)]
+            runs = [pool.submit(lifecycle.supervise, self.fixture.base, instance, {}, head=head, binary_sha256=digest,
+                                wall_timeout=30, stop_grace=.1, spawn=spawn) for instance in (self.fixture.instance_id, second)]
             self.assertEqual([run.result()["status"] for run in runs], ["STOPPED", "STOPPED"])
         self.assertGreaterEqual(abs(starts[1] - starts[0]), 5)
 
