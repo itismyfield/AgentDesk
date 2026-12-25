@@ -1,4 +1,5 @@
 //! One mailbox/token admission boundary shared by chat, headless and routine turns.
+use super::input_owner::ingress::Arrival;
 use super::*;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::turn_orchestrator::RecoveryKickoffResult;
@@ -218,12 +219,18 @@ async fn enqueue_intervention(
     mut custody: Option<EnqueueCustody>,
 ) -> MailboxEnqueueOutcome {
     let history = observed.is_some() && shared.channel_restart_recovery_pending(channel_id);
+    let arrival = match observed {
+        Some(_) => Arrival::Recovered {
+            restarting: history,
+        },
+        None => Arrival::Queued,
+    };
     if let Some(outcome) = super::input_owner::ingress::enqueue_ordered(
         shared,
         provider,
         channel_id,
         &intervention,
-        history,
+        arrival,
         &mut custody,
     )
     .await
