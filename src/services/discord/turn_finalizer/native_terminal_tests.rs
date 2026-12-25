@@ -2469,6 +2469,7 @@ async fn an_ended_input_stops_its_receipt_retry_once_the_channel_moves_to_anothe
         capture.bindings.notice.send_replace(3);
         let (port, calls) = recording_port(&f, &shared, &capture, None, false);
         for _ in 0..2 {
+            capture.sources.follow(&mut capture.writer).unwrap();
             capture
                 .sources
                 .capture(&mut capture.writer, &mut capture.deriver, &mut capture.owed)
@@ -2476,11 +2477,11 @@ async fn an_ended_input_stops_its_receipt_retry_once_the_channel_moves_to_anothe
             capture.sources.tend(&mut capture.writer).unwrap();
             capture.sources.offer_native(&port).await;
         }
-        assert!(!capture.sources.native_state().1, "boot {generation}");
         let replies = calls.lock().unwrap().receipts.clone();
+        let retrying = capture.sources.native_state().1;
         assert_eq!(
-            replies,
-            [],
+            (replies, retrying),
+            (Vec::new(), false),
             "boot {generation} offers the ended receipt again"
         );
     }
