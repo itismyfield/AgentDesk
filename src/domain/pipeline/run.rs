@@ -290,6 +290,15 @@ impl Run {
         matches!(self.outcome, Some(Cancelled | NotStarted | Superseded))
     }
 
+    pub(super) fn limited(&self) -> bool {
+        let verdict = self.verdict.as_ref();
+        verdict.is_some_and(|verdict| verdict.report["limited"] == true)
+    }
+
+    pub(super) fn withdrew_at_limit(&self) -> bool {
+        self.ended(Outcome::NotStarted) && self.started_at.is_some() && self.limited()
+    }
+
     pub fn worked(&self) -> bool {
         self.kind == Kind::Work && !self.voided()
     }
