@@ -26,6 +26,8 @@ const actions = {
   Orphan: "lock released without exit proof",
   ValidReport: "valid result",
   InvalidReport: "invalid result",
+  FinishAssigned: "finish the assigned work without launching another turn",
+  FinishSettled: "finishing with no live turn",
   Cancel: "cancel requested",
   StopExit: "lock proves process has stopped",
 };

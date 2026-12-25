@@ -96,6 +96,8 @@ stages:
     pass:
       - {measure: required_failed, op: "==", value: 0}
       - {measure: required_missing, op: "==", value: 0}
+      - {measure: required_skipped, op: "==", value: 0}
+      - {measure: tests_executed, op: ">=", value: 1}
     on_fail: {default: implement, rebuild: land, runner: ci, common: ci}
     timeout_min: 240
   - id: devverify

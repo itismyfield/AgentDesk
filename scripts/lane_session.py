@@ -319,6 +319,8 @@ class Lane:
         return pick(self.provider, view, self.job["accounts"], excluded, now=now), current or (previous if resumable else None)
 
     def launch(self, action, fd):
+        if self.job["mode"] == "finish":
+            return self.report("cancelled", reason="마무리 중에는 새 회차를 시작하지 않습니다.")
         current = self.state["session"]
         previous = self.prior() if not current else None
         sessions = directory(self.root / ".sessions")
@@ -480,7 +482,7 @@ def main():
     if len(raw) > LIMIT:
         raise ValueError("oversize request")
     job = decode(raw)
-    if job.get("mode") not in ("run", "ask", "cancel") or len(job["runs"]) != 1:
+    if job.get("mode") not in ("run", "ask", "finish", "cancel") or len(job["runs"]) != 1:
         raise ValueError("invalid lane request")
     run = job["runs"][0]
     results = {}
