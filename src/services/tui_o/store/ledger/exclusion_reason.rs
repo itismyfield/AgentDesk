@@ -5,6 +5,7 @@ use std::borrow::Cow;
 /// A tool call left to Legacy's live panel.
 pub const TOOL_CALL_PANEL: &str = "tool_call_panel";
 pub const TOOL_CALL_CARD: &str = "tool_call_card";
+pub(crate) const THINKING_OFF: &str = "thinking_off";
 pub(crate) const STALE_BACKLOG: &str = "stale_backlog";
 pub(crate) const OUTPUT_EXPIRED: &str = "output_expired";
 pub(crate) const IMAGE_ATTEMPTED: &str = "image_attempted";
@@ -20,6 +21,7 @@ pub(crate) static INPUT_NOTICE_SOURCE: &str = "input_notice_source";
 static SHARED_REASONS: [&str; 10] = [
     TOOL_CALL_PANEL,
     TOOL_CALL_CARD,
+    THINKING_OFF,
     STALE_BACKLOG,
     OUTPUT_EXPIRED,
     IMAGE_ATTEMPTED,
