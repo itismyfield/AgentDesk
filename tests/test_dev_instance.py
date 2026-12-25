@@ -3,8 +3,10 @@
 import copy
 import json
 import os
+import re
 from pathlib import Path
 import socket
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -73,7 +75,9 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.worktree.mkdir()
         self.git("init", "-q")
         (self.worktree / "fixture").write_text("committed fixture\n")
-        self.git("add", "fixture")
+        (self.worktree / "prompts").mkdir()
+        (self.worktree / "prompts/fixture.md").write_text("Synthetic prompt.\n")
+        self.git("add", "fixture", "prompts")
         self.git("commit", "-qm", "fixture")
         self.instance_id = str(uuid.uuid4())
 
@@ -88,6 +92,41 @@ class InstanceDeclarationTests(unittest.TestCase):
         return prepare(self.base, self.instance_id, self.worktree,
                        selected if selected is not None else profile(),
                        ambient if ambient is not None else {}, **ports)
+
+    def test_all_committed_runtime_templates_are_installed_and_validated(self):
+        shutil.copytree(REPOSITORY / "prompts", self.worktree / "prompts", dirs_exist_ok=True)
+        nested = self.worktree / "prompts/nested"
+        nested.mkdir()
+        (nested / "fixture.md").write_text("Additional committed template.\n")
+        self.git("add", "prompts")
+        self.git("commit", "-qm", "runtime templates")
+        prepared = self.prepare()
+        root = Path(prepared["root"])
+        expected = {name: (self.worktree / name).read_bytes()
+                    for name in self.git("ls-files", "prompts").splitlines()}
+        self.assertEqual({str(path.relative_to(root)): path.read_bytes()
+                          for path in (root / "prompts").rglob("*") if path.is_file()}, expected)
+        registered = (REPOSITORY / "src/services/discord/prompt_builder/runtime_guide/templates.rs").read_text()
+        for name in re.findall(r'"([a-z0-9-]+\.md)"', registered):
+            self.assertIn("prompts/" + name, expected)
+        self.assertEqual(validate(self.base, self.instance_id, {}), prepared)
+        override = root / "config/secretary-delegation.md"
+        override.write_text("Uncommitted override.\n")
+        with self.assertRaises(InstanceError):
+            validate(self.base, self.instance_id, {})
+        override.unlink()
+        template = root / "prompts/secretary-delegation.md"
+        template.unlink()
+        with self.assertRaises(InstanceError):
+            validate(self.base, self.instance_id, {})
+
+    def test_untrusted_template_links_are_refused(self):
+        (self.worktree / "prompts/linked.md").symlink_to(self.worktree / "fixture")
+        self.git("add", "prompts")
+        self.git("commit", "-qm", "template link")
+        with self.assertRaises(InstanceError):
+            self.prepare()
+        self.assertFalse((self.base / self.instance_id).exists())
 
     def test_routines_are_optional_and_confined_to_the_instance(self):
         from scripts.dev_instance.config import build_config

@@ -271,7 +271,35 @@ def _role_fixture(manifest):
         raise InstanceError("role file must be a committed regular UTF-8 fixture of at most 64 KiB") from None
 
 
+def _prompt_templates(manifest):
+    git = ["git", "--no-replace-objects", "-C", manifest["worktree"]]
+    options = {"env": {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, "stderr": subprocess.DEVNULL}
+    try:
+        entries = subprocess.check_output([*git, "ls-tree", "-rlz", manifest["head"], "--", "prompts"], **options)
+        templates = {}
+        for entry in entries.split(b"\0"):
+            if not entry:
+                continue
+            metadata, name = entry.split(b"\t", 1)
+            mode, kind, oid, size = metadata.split()
+            path = Path(name.decode("utf-8"))
+            if (mode not in (b"100644", b"100755") or kind != b"blob" or not 0 < int(size) <= 1024 * 1024
+                    or path.parts[:1] != ("prompts",) or len(path.parts) < 2
+                    or any(not re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*", part) for part in path.parts)):
+                raise ValueError()
+            templates[path] = subprocess.check_output([*git, "cat-file", "blob", oid], **options).decode("utf-8")
+        if not templates:
+            raise ValueError()
+        return templates
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        raise InstanceError("committed prompt templates must be regular UTF-8 files") from None
+
+
 def _initialize_files(root, manifest, profile, instance_id, claude_login, codex_login):
+    for path, text in _prompt_templates(manifest).items():
+        for parent in reversed(path.parents):
+            (root / parent).mkdir(mode=0o700, exist_ok=True)
+        write_private_text(root, path, text)
     if codex_login is not None:
         relative = provider_home(root, "codex").relative_to(root) / "auth.json"
         _write_private(root, relative, check_codex_slot(codex_login, read=True), private=True)
@@ -357,6 +385,13 @@ def validate(base, instance_id, ambient, require_credentials=False, check_ports=
             declared = build_config(root, manifest["profile"], manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
             if not same_json(config, declared):
                 raise InstanceError("explicit config differs from its declaration")
+            for path, text in _prompt_templates(manifest).items():
+                try:
+                    matches = read_regular_text(root / path, private=True) == text
+                except (OSError, UnicodeError):
+                    matches = False
+                if not matches or (root / "config" / path.relative_to("prompts")).exists():
+                    raise InstanceError("installed prompt differs from its committed template")
             role = _role_fixture(manifest)
             if role is not None and read_regular_text(root / "config/agents/claude.md", private=True) != role:
                 raise InstanceError("isolated role file differs from its declaration")
