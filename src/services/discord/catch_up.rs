@@ -29,6 +29,7 @@ fn catch_up_intervention_text(text: &str) -> String {
 }
 
 mod api;
+mod boot_scan;
 mod classification;
 mod clock;
 pub(in crate::services::discord) mod consumed_commands;
@@ -431,17 +432,28 @@ fn finish_boot_history(shared: &Arc<SharedData>) {
 
 async fn boot_catch_up<R: Future>(
     http: &Arc<serenity::Http>,
+    gateway: &serenity::Cache,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     register_candidates: RegisterCandidates,
     restore: R,
 ) -> R::Output {
     let api = SerenityCatchUpDiscordApi { http };
-    boot_catch_up_with_api(http, shared, provider, register_candidates, &api, restore).await
+    boot_catch_up_with_api(
+        http,
+        gateway,
+        shared,
+        provider,
+        register_candidates,
+        &api,
+        restore,
+    )
+    .await
 }
 
 async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
     http: &Arc<serenity::Http>,
+    gateway: &serenity::Cache,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     register_candidates: RegisterCandidates,
@@ -455,6 +467,7 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
             let mut deps =
                 CatchUpDeps::new(api, shared, provider).with_pending_retry_channels(&pending);
             deps.boot = Some(register_candidates);
+            deps.gateway = Some(gateway);
             let restored = run_catch_up_sweep_after_registration(deps, restore).await;
             finish_boot_history(shared);
             return restored;
@@ -825,6 +838,8 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
     let mut total_recovered = 0;
     let mut phase2_recovered = 0;
     let mut scanned = false;
+    let mut boot_scans = boot_scan::BootScans::default();
+    let sweep_started = Instant::now();
     let mut pending = prioritize_candidates(&context.deps, candidates, &active).await;
     while !pending.is_empty() {
         let mut next = 0;
@@ -855,6 +870,18 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
             &candidate,
             &context.foreign_channels,
         ) {
+            continue;
+        }
+        if boot.is_some()
+            && boot_scans.skips(
+                context
+                    .deps
+                    .gateway
+                    .and_then(|cache| boot_scan::gateway_last_message_id(cache, channel)),
+                scan_progress::read(provider, channel),
+                context.deps.retry_owed(channel),
+            )
+        {
             continue;
         }
         if boot.is_none() && should_pace_before_scan(scanned) {
@@ -889,6 +916,9 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
                 clock,
             );
         }
+    }
+    if boot.is_some() {
+        boot_scans.log(provider.as_str(), sweep_started.elapsed());
     }
     if total_recovered > 0 {
         let ts = chrono::Local::now().format("%H:%M:%S");

@@ -856,7 +856,7 @@ pub(super) async fn handle_text_message(
             prelaunch_runtime_kind(&provider, channel_id.get(), tmux_session_name.as_deref());
 
         let launch = super::super::super::commands::turn_launch_settings(
-            shared, channel_id, channel_id, role_binding.as_ref(),
+            shared, channel_id, role_binding.as_ref(),
         ).await;
         let (model_for_turn, effort_for_turn) = launch.model_and_effort(&provider).await;
         let adk_session_name = channel_name.clone();
@@ -881,15 +881,6 @@ pub(super) async fn handle_text_message(
             role_binding.as_ref(),
         )
         .await;
-
-        let (logical_channel_id, thread_id, thread_title) =
-            if let Some((parent_id, _parent_name)) = final_thread_parent.as_ref() {
-                let title = resolve_channel_category(http, cache, channel_id);
-                let (live_thread_title, _) = session_runtime::scope_intake_reads(false, title).await;
-                (parent_id.get(), Some(channel_id.get()), live_thread_title)
-            } else {
-                (channel_id.get(), None, None)
-            };
 
         let mut turn = ExecutionContext::new(
             provider.clone(),
@@ -923,9 +914,8 @@ pub(super) async fn handle_text_message(
         turn.followup_merge_consecutive = merge_consecutive;
         turn.followup_pending_uploads = pending_uploads.clone();
         turn.followup_preserve_on_cancel = preserve_on_cancel;
-        turn.logical_channel_id = Some(logical_channel_id);
-        turn.thread_id = thread_id;
-        turn.thread_title = thread_title;
+        super::turn_context::fill_thread(&mut turn, http, cache, final_thread_parent.as_ref())
+            .await;
         turn.session_key = adk_session_key.clone();
         let discard_refused = async |reason| {
             if recorded_selected {

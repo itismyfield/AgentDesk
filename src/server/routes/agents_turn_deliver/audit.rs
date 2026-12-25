@@ -2,16 +2,16 @@ use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 
 use super::{AgentTurnTarget, HealthRegistry, HumanInputDelivery, HumanInputError};
-use crate::api_caller_observability::AuthStrength;
 use crate::db::imsg_reply::DeliveryAuditEntry;
 use crate::services::discord::session_locator;
 use crate::services::imsg_reply::admission::AuditedDelivery;
+use crate::services::session_forwarding::AuditCaller;
 
 pub(super) struct DeliveryAudit<'a> {
     pub(super) pool: &'a PgPool,
     pub(super) registry: &'a HealthRegistry,
     pub(super) target: &'a AgentTurnTarget,
-    auth_strength: AuthStrength,
+    caller: AuditCaller,
 }
 
 impl<'a> DeliveryAudit<'a> {
@@ -19,13 +19,13 @@ impl<'a> DeliveryAudit<'a> {
         pool: &'a PgPool,
         registry: &'a HealthRegistry,
         target: &'a AgentTurnTarget,
-        auth_strength: AuthStrength,
+        caller: AuditCaller,
     ) -> Self {
         Self {
             pool,
             registry,
             target,
-            auth_strength,
+            caller,
         }
     }
 
@@ -67,17 +67,11 @@ impl<'a> DeliveryAudit<'a> {
         if let Some(key) = session_key.as_deref() {
             detail["session_key"] = serde_json::json!(key);
         }
-        let actor = match self.auth_strength {
-            AuthStrength::ServerAdmin => "api:server-admin",
-            AuthStrength::None | AuthStrength::Loopback | AuthStrength::TailnetPeer => {
-                detail["auth_strength"] = serde_json::json!("none");
-                "api:unauthenticated"
-            }
-        };
+        let actor = self.caller.actor(&mut detail);
         Some(DeliveryAuditEntry {
             entity_type: entity_type.to_owned(),
             entity_id: entity_id.to_owned(),
-            actor: actor.to_owned(),
+            actor,
             detail,
         })
     }

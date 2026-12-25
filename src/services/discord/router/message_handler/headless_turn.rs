@@ -628,7 +628,7 @@ async fn start_reserved_headless_turn_admitted(
             memory_scope_channel_id,
             token,
             role_binding.as_ref(),
-            PromptProfiles::headless(dispatch_profile)
+            PromptProfiles::foreground(dispatch_profile)
                 .with_delegation_origin(metadata.as_ref())
                 .in_thread(
                     shared.pg_pool.as_ref(),
@@ -687,13 +687,9 @@ async fn start_reserved_headless_turn_admitted(
     let prelaunch_runtime_kind =
         prelaunch_runtime_kind(&provider, channel_id.get(), tmux_session_name.as_deref());
 
-    let (model_for_turn, model_for_status, effort_for_turn) = launch_settings::models_for_turn(
-        shared,
-        (channel_id, role_binding.as_ref()),
-        &provider,
-        metadata.as_ref(),
-    )
-    .await;
+    let (model_for_turn, model_for_status, effort_for_turn) =
+        launch_settings::models_for_turn(shared, (channel_id, role_binding.as_ref()), &provider)
+            .await;
     let adk_session_name = channel_name.clone();
     let adk_session_info =
         derive_adk_session_info(Some(prompt), channel_name.as_deref(), Some(&current_path));
@@ -739,6 +735,13 @@ async fn start_reserved_headless_turn_admitted(
     turn.tmux_session_name = tmux_session_name
         .clone()
         .filter(|_| prelaunch_runtime_kind.is_some());
+    super::turn_context::fill_thread(
+        &mut turn,
+        &ctx.http,
+        Some(&ctx.cache),
+        early_thread_parent.as_ref(),
+    )
+    .await;
     replay_request
         .bind_turn(&mut turn, &cancel_token, adk_session_key.as_deref())
         .await;
