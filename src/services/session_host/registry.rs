@@ -41,6 +41,8 @@ struct Registered {
     open: fn(&Path) -> Opened,
     takes_turns: fn(&ProviderKind) -> bool,
     input_waits_for_still_screen: bool,
+    #[cfg(unix)]
+    list: Option<&'static [&'static str]>,
 }
 
 const HOSTS: [Registered; 3] = [
@@ -49,18 +51,24 @@ const HOSTS: [Registered; 3] = [
         open: |_| Ok(None),
         takes_turns: herdr_turn_switched_on_for,
         input_waits_for_still_screen: false,
+        #[cfg(unix)]
+        list: None,
     },
     Registered {
         kind: HostKind::HerdrCore,
         open: herdr_core,
         takes_turns: |_| true,
         input_waits_for_still_screen: true,
+        #[cfg(unix)]
+        list: Some(&["ls"]),
     },
     Registered {
         kind: HostKind::Rex,
         open: rex,
         takes_turns: |_| true,
         input_waits_for_still_screen: false,
+        #[cfg(unix)]
+        list: Some(&["--autostart=false", "ls"]),
     },
 ];
 
@@ -70,6 +78,77 @@ fn registered(kind: HostKind) -> Option<&'static Registered> {
 
 pub fn hosted_kinds() -> impl Iterator<Item = HostKind> {
     HOSTS.iter().map(|host| host.kind)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CoreEngineUsability {
+    Absent,
+    Usable,
+    Unanswered(String),
+}
+
+pub fn core_engine_usability() -> Vec<(HostKind, CoreEngineUsability)> {
+    #[cfg(unix)]
+    return HOSTS.iter().filter_map(|host| {
+        let args = host.list?;
+        #[cfg(any(test, feature = "test-support"))]
+        let at = crate::config::runtime_root().unwrap_or_default().join(host.kind.label());
+        #[cfg(not(any(test, feature = "test-support")))]
+        let at = PathBuf::new();
+        let binary = core_binary(host.kind.label(), &at);
+        Some((host.kind, probe_engine(binary, args, Duration::from_secs(5))))
+    }).collect();
+    #[cfg(not(unix))]
+    Vec::new()
+}
+
+#[cfg(unix)]
+fn probe_engine(binary: Option<PathBuf>, args: &[&str], timeout: Duration) -> CoreEngineUsability {
+    use CoreEngineUsability::*;
+    use crate::services::process::{GroupStop, capture_group_output, configure_child_process_group};
+    use std::process::{Command, Stdio};
+
+    let Some(binary) = binary else { return Absent };
+    let Some(home) = crate::utils::home_path::env_first_home_dir() else {
+        return Unanswered("HOME unavailable".into());
+    };
+    let mut command = Command::new(binary);
+    command.args(args).env_clear()
+        .envs(super::autostart::spawn::server_env(&home))
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for key in ["XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    crate::services::platform::binary_resolver::apply_runtime_path(&mut command);
+    configure_child_process_group(&mut command);
+    let output = command.spawn().and_then(|child| capture_group_output(child, timeout, 16 * 1024, || false));
+    let output = match output {
+        Ok(output) => output,
+        Err(error) => return Unanswered(crate::utils::redact::redact_known_secrets(&error.to_string())),
+    };
+    if output.stop == GroupStop::Exited && output.status.success() {
+        return Usable;
+    }
+    let stream = if output.stderr.bytes.is_empty() && output.stop == GroupStop::Exited {
+        &output.stdout
+    } else {
+        &output.stderr
+    };
+    let mut detail = if stream.bytes.is_empty() {
+        if output.stop == GroupStop::TimedOut {
+            "list command timed out".into()
+        } else {
+            output.status.to_string()
+        }
+    } else {
+        crate::utils::redact::redact_known_secrets(&String::from_utf8_lossy(&stream.bytes))
+    };
+    if stream.dropped() != 0 || output.capture_incomplete {
+        detail.push_str("\n[output truncated]");
+    }
+    Unanswered(detail)
 }
 
 pub fn takes_turns(kind: HostKind, provider: &ProviderKind) -> bool {
