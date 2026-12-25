@@ -184,6 +184,9 @@ pub(crate) async fn prepare_and_install_boot_snapshots(
     let mailbox_work = prepare_remote_mailbox(config, pool).await?;
     crate::services::session_host::policy::boot_grants::prepare(selection.hosts()).await;
     install_boot_snapshots(config, selection)?;
+    if let Some(pool) = pool {
+        crate::services::turn_summary_line::quota::restore_profile_quotas_on_startup(pool).await;
+    }
     if crate::services::mcp_config::sync_codex_mcp_servers(config).is_err() {
         tracing::warn!("  [mcp] Failed to sync Codex MCP servers");
     }
