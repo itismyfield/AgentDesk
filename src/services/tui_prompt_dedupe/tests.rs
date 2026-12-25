@@ -560,7 +560,8 @@ fn suppresses_transcript_command_xml_after_raw_invocation_echo() {
         },
         "timestamp": "2026-06-10T20:15:20.334Z",
     });
-    let prompt = extract_claude_transcript_user_prompt(&command_json).expect("command prompt");
+    let (prompt, _) =
+        extract_claude_transcript_user_prompt_with_entry_id(&command_json).expect("command prompt");
     assert_eq!(
         observe_prompt_by_tmux("claude", "tmux-loop", &prompt),
         PromptObservation::SuppressedRecentDuplicate,
@@ -586,7 +587,7 @@ fn suppresses_transcript_command_xml_after_raw_invocation_echo() {
         "timestamp": "2026-06-10T20:15:20.334Z",
     });
     assert_eq!(
-        extract_claude_transcript_user_prompt(&skill_expansion_json),
+        extract_claude_transcript_user_prompt_with_entry_id(&skill_expansion_json),
         None,
         "Claude records slash-command skill expansion as isMeta=true machine context"
     );
