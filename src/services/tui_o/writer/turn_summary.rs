@@ -19,7 +19,8 @@ use crate::services::tui_prompt_dedupe::{
     binding_context::verified_codex_execution_root, binding_events as p5,
 };
 use crate::services::turn_summary_line::{
-    Footer, Model, Outcome, codex_terminal_notice, quota, recovery, render, reset_notice,
+    Footer, Model, Outcome, claude_limit_reset, codex_terminal_notice, quota, recovery, render,
+    reset_notice,
 };
 
 use super::translate::Thoughts;
@@ -59,6 +60,7 @@ struct Turn {
     context_window: Option<u64>,
     codex_model: Option<summary_context::CodexModel>,
     failure: Option<FailureEvidence>,
+    failure_reset: Option<DateTime<Utc>>,
 }
 
 fn codex_footer_root(
@@ -180,6 +182,7 @@ impl TurnSummaryRun {
                 .and_then(Value::as_u64),
             codex_model,
             failure: None,
+            failure_reset: None,
         });
     }
 
@@ -227,6 +230,9 @@ impl TurnSummaryRun {
         }
         if value["isSidechain"] != true {
             turn.failure = claude_failure(value);
+            turn.failure_reset = (turn.failure.and_then(FailureEvidence::limit) == Some(true))
+                .then(|| claude_limit_reset(value))
+                .flatten();
         }
         if let Some(usage) = value
             .pointer("/message/usage")
@@ -508,7 +514,14 @@ impl TurnSummaryRun {
             },
         );
         if outcome == Outcome::AccountLimited
-            && let Some(reset) = quota.and_then(quota::Quota::limit_reset)
+            && let Some(reset) = (self.provider == ShadowProvider::Claude)
+                .then(|| {
+                    closing
+                        .and_then(|_| claude_limit_reset(value))
+                        .or(turn.failure_reset)
+                })
+                .flatten()
+                .or_else(|| quota.and_then(quota::Quota::limit_reset))
         {
             payload.push_str(&reset_notice(reset));
         }

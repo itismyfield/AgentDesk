@@ -270,7 +270,7 @@ pub(super) fn turn_failed(path: &Path, opener: u64, terminal: u64, native: &str)
     for line in BufReader::new(file.take(terminal.checked_sub(opener)?)).split(b'\n') {
         let record: Value = serde_json::from_slice(&line.ok()?).ok()?;
         let row = ClaudeRecord::new(&record);
-        if !row.sidechain && (row.turn_end() || (failed && row.root_prompt())) {
+        if !row.sidechain && (row.turn_end() || row.root_prompt()) {
             return Some(false);
         }
         if !row.sidechain && matches!(row.kind, Kind::User | Kind::Assistant) {
