@@ -1,40 +1,3 @@
-//! In-process rollout discovery index for the Codex TUI resume / follow-up
-//! readiness paths.
-//!
-//! # Why
-//!
-//! `~/.codex/sessions` accumulates `rollout-*.jsonl` files indefinitely (one per
-//! Codex session, on a busy host this is thousands of files). Every TUI resume
-//! and every follow-up readiness probe previously re-walked the entire tree AND
-//! re-read the first ~20 lines of every candidate file to parse `session_meta`.
-//! That is `O(files)` `read_dir` + `O(files)` header reads on every lookup.
-//!
-//! This module adds a process-lifetime cache, keyed by the (canonicalized)
-//! sessions root, that:
-//!
-//! 1. Computes a deterministic **tree signature** from the directory mtimes of
-//!    the whole subtree (no file reads). Codex creates rollouts inside dated
-//!    leaf directories, so a new rollout bumps its parent directory mtime and
-//!    therefore the signature. The signature is recomputed on **every** lookup
-//!    (cheap `O(directories)` stat calls) — invalidation is a precondition, not
-//!    a postcondition.
-//! 2. On a signature match (warm hit) validates direct membership for the cached
-//!    directory list, then reuses the cached rollout file *list* when membership
-//!    is unchanged. Each cached path is still `stat`ed and its parsed
-//!    `session_meta` reused unless its `(mtime, len)` changed (catching in-place
-//!    appends/rewrites that leave the directory mtime — and thus the signature —
-//!    unchanged). Warm lookups therefore avoid recursive discovery and do **not**
-//!    re-read unchanged headers (PRD REQ-005).
-//! 3. On a signature mismatch (cold / changed) re-walks the tree, but still
-//!    consults the prior per-file map and re-reads only headers whose
-//!    `(mtime, len)` changed (or files never seen before). A single added rollout
-//!    therefore costs one header read, not `O(files)`.
-//!
-//! Invalidation deliberately prefers a **false miss** (an extra rescan) over a
-//! **stale hit** (resuming the wrong rollout) — see PRD risk table.
-//!
-//! Tests can force the cold path with [`reset_cache_for_tests`].
-
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{BufRead, Read};
@@ -44,20 +7,10 @@ use std::time::SystemTime;
 
 pub mod summary_context;
 
-/// Maximum header lines scanned looking for the `session_meta` record. Mirrors
-/// the legacy bound in `session.rs` / `rollout_tail.rs` so the bounded-read
-/// guarantee (REQ-005) is preserved.
 const HEADER_SCAN_LINE_LIMIT: usize = 20;
 
-/// Upper bound on the number of distinct sessions roots cached at once. In
-/// practice there is exactly one (`~/.codex/sessions`); tests may use several
-/// tempdirs. The bound keeps the cache from growing without limit if a caller
-/// ever passes many distinct roots, evicting the least-recently-built root.
 const MAX_CACHED_ROOTS: usize = 32;
 
-/// Parsed `session_meta` header for a single rollout file. This is the only
-/// data the resolver needs beyond the file path + length, and re-parsing it is
-/// the expensive part this cache eliminates on a warm hit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RolloutSessionMeta {
     pub id: Option<String>,
@@ -85,10 +38,6 @@ impl RolloutSessionMeta {
             || self.parent_thread_id.is_some()
     }
 
-    /// Codex direct TUI can safely resume sessions recorded by the interactive
-    /// CLI. Older AgentDesk codex-exec rollouts share the same JSONL directory
-    /// and UUID shape, but resuming them through the TUI can leave no fresh
-    /// rollout transcript for the tailer to follow.
     pub fn is_tui_compatible(&self) -> bool {
         !self.is_subagent()
             && !self
@@ -103,30 +52,18 @@ impl RolloutSessionMeta {
     }
 }
 
-/// Per-file cache entry. `(modified, len)` are the validation key; if either
-/// changes, the cached `meta` is discarded and the header is re-read.
 #[derive(Debug, Clone)]
 struct CachedFile {
     modified: SystemTime,
     len: u64,
-    /// `None` is a cached *negative* result (no parseable `session_meta`), which
-    /// is still valid to reuse as long as `(modified, len)` are unchanged.
     meta: Option<RolloutSessionMeta>,
 }
 
-/// Cached state for one sessions root.
 #[derive(Debug, Clone, Default)]
 struct RootIndex {
-    /// Deterministic signature of the directory subtree (mtime-based). When the
-    /// recomputed signature differs from this, the file list is rebuilt.
     signature: u64,
-    /// Directory list discovered on the last cold scan. Warm hits re-stat this
-    /// list instead of recursively calling `read_dir` every poll; parent dir
-    /// mtime changes still force a full rediscovery.
     dirs: Vec<PathBuf>,
-    /// Discovered rollout files with their cached metadata, keyed by path.
     files: HashMap<PathBuf, CachedFile>,
-    /// Monotonic counter used for tiny LRU-ish eviction across roots.
     last_built_seq: u64,
 }
 
@@ -141,9 +78,6 @@ fn cache() -> &'static Mutex<IndexState> {
     CACHE.get_or_init(|| Mutex::new(IndexState::default()))
 }
 
-/// Recursively collect `rollout-*.jsonl` files under `root`. This is the shared
-/// discovery primitive reused by `session.rs` and `rollout_tail.rs` (REQ-006);
-/// it does **no** caching and reads **no** file contents.
 pub fn rollout_files_under(root: &Path) -> Vec<PathBuf> {
     rollout_files_matching(root, |_| true)
 }
@@ -183,7 +117,6 @@ fn is_rollout_jsonl(path: &Path) -> bool {
         .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
 }
 
-/// Whether Codex left a regular compressed sibling for this JSONL rollout.
 pub fn archived_rollout(path: &Path) -> bool {
     if !path
         .extension()
@@ -196,9 +129,6 @@ pub fn archived_rollout(path: &Path) -> bool {
     std::fs::symlink_metadata(archive).is_ok_and(|metadata| metadata.is_file())
 }
 
-/// Read and parse the `session_meta` header of a single rollout file. Bounded to
-/// the first [`HEADER_SCAN_LINE_LIMIT`] lines (REQ-005). This is the direct
-/// (uncached) read used on the cold path and when the cache is disabled.
 pub fn read_rollout_session_meta(path: &Path) -> Option<RolloutSessionMeta> {
     read_session_meta(path).ok().flatten()
 }
@@ -256,7 +186,6 @@ fn read_session_meta(path: &Path) -> std::io::Result<Option<RolloutSessionMeta>>
     Ok(None)
 }
 
-/// Binding-check header read: an I/O error is returned, never folded into "no session_meta".
 fn strict_session_meta_from_header(
     file: impl std::io::Read,
 ) -> std::io::Result<Option<RolloutSessionMeta>> {
@@ -298,7 +227,6 @@ fn strict_parent_session_file(file: &std::fs::File, session_id: &str) -> std::io
     Ok(())
 }
 
-/// `None` means keep scanning; `Some(None)` is a `session_meta` whose cwd is blank.
 fn header_line_meta(line: &[u8]) -> Option<Option<RolloutSessionMeta>> {
     let json = serde_json::from_slice::<Value>(line).ok()?;
     if json.get("type").and_then(Value::as_str) != Some("session_meta") {
@@ -330,9 +258,6 @@ fn header_line_meta(line: &[u8]) -> Option<Option<RolloutSessionMeta>> {
     }))
 }
 
-/// A rollout candidate surfaced by the index: its path plus the file/length
-/// metadata and parsed session header. `meta` is `None` for files with no
-/// parseable `session_meta` (the caller filters those out).
 #[derive(Debug, Clone)]
 pub struct IndexedRollout {
     pub path: PathBuf,
@@ -347,19 +272,6 @@ struct TreeSignature {
     dirs: Vec<PathBuf>,
 }
 
-/// Deterministic, content-free tree signature for `root`. A cold discovery
-/// folds each directory's (path, mtime) into a stable hash and records the
-/// directory list. Warm lookups re-stat that known directory list instead of
-/// recursively calling `read_dir`, so the 100ms follow-up poll path stays cheap.
-/// A new rollout normally bumps its containing directory mtime; if a filesystem
-/// preserves/coarsens that mtime, the known-directory membership validation
-/// below catches same-leaf and new-child cases without re-reading rollout
-/// headers.
-///
-/// Returns `None` when the root does not exist or cannot be read, which the
-/// caller treats as "no authoritative cache" — it does NOT cache a missing root,
-/// so a later directory creation is picked up on the next lookup (PRD risk:
-/// "missing root appears later").
 fn discover_tree_signature(root: &Path) -> Option<TreeSignature> {
     let mut stack = vec![root.to_path_buf()];
     let mut visited_any = false;
@@ -476,27 +388,9 @@ fn rollout_membership_in_dir(dir: &Path) -> Option<DirMembership> {
     })
 }
 
-/// Cache-backed rollout discovery returning each candidate's path + cached
-/// metadata + parsed header.
-///
-/// On a warm hit (signature unchanged) direct membership of every known
-/// directory is validated before the cached file *list* is reused; each cached
-/// path is re-`stat`ed and its parsed header reused unless its `(modified, len)`
-/// changed. On a cold/changed lookup the tree is re-walked but the prior
-/// per-file map is still consulted, so only headers whose `(modified, len)`
-/// changed (or never-seen files) are re-read — a single new rollout does NOT
-/// re-read every surviving file's header.
 pub fn cached_indexed_rollouts(root: &Path) -> Vec<IndexedRollout> {
     let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
 
-    // Snapshot the previous per-root state so headers (and, on a signature hit,
-    // the file list itself) can be reused without holding the lock during file
-    // I/O. The cached per-file `(mtime, len, meta)` map is reused for header
-    // reuse REGARDLESS of whether the tree signature matched: a signature change
-    // only means the *set* of files may differ (a rollout added/removed), not
-    // that every surviving file's header changed. Dropping the whole map on any
-    // signature miss made the common "one new rollout under a busy sessions
-    // root" path re-read every existing header, defeating the cache.
     let previous: Option<RootIndex> = {
         let state = lock_cache();
         state.roots.get(&canonical_root).cloned()
@@ -524,8 +418,6 @@ pub fn cached_indexed_rollouts(root: &Path) -> Vec<IndexedRollout> {
                 .unwrap_or_default(),
         })
     }) else {
-        // Missing/unreadable root: do not cache, fall back to a direct scan
-        // (which will also yield nothing) so a later directory creation is seen.
         return scan_indexed_rollouts(root, None);
     };
 
@@ -543,25 +435,11 @@ pub fn cached_indexed_rollouts(root: &Path) -> Vec<IndexedRollout> {
 
     let results = match (signature_hit, previous_files) {
         (true, Some(previous_files)) => {
-            // Warm hit: the directory subtree signature and direct membership
-            // are unchanged, so the cached *file list* is authoritative. Each
-            // cached path is still re-`stat`ed and its header re-read only when
-            // its `(mtime, len)` changed, so an in-place append/rewrite (which
-            // advances the file mtime/len but NOT the parent directory mtime,
-            // leaving the signature unchanged) is still caught. This is the
-            // cheap warm path the index exists for: on a busy root it costs
-            // directory stats + direct membership reads + file stats, with zero
-            // header reads when nothing changed.
             scan_indexed_rollouts_from_paths(previous_files.keys(), Some(&previous_files))
         }
-        (_, previous_files) => {
-            // Cold / changed tree: re-walk to refresh the file list, reusing each
-            // surviving file's cached header when its `(mtime, len)` is unchanged.
-            scan_indexed_rollouts(root, previous_files.as_ref())
-        }
+        (_, previous_files) => scan_indexed_rollouts(root, previous_files.as_ref()),
     };
 
-    // Rebuild the cache entry from the fresh results.
     let mut files = HashMap::with_capacity(results.len());
     for item in &results {
         files.insert(
@@ -584,11 +462,6 @@ pub fn cached_indexed_rollouts(root: &Path) -> Vec<IndexedRollout> {
     results
 }
 
-/// Direct scan via the directory re-walk (optionally reusing cached per-file
-/// metadata). Used on the cold / signature-miss path where the file *set* may
-/// have changed. When `previous` is `Some` and a file's `(modified, len)` are
-/// unchanged, its cached header is reused; otherwise the header is read from
-/// disk.
 fn scan_indexed_rollouts(
     root: &Path,
     previous: Option<&HashMap<PathBuf, CachedFile>>,
@@ -596,14 +469,6 @@ fn scan_indexed_rollouts(
     scan_indexed_rollouts_from_paths(rollout_files_under(root).iter(), previous)
 }
 
-/// Build indexed candidates from an explicit set of candidate paths, re-`stat`ing
-/// each and reusing the cached header iff its `(modified, len)` is unchanged.
-/// The signature-hit warm path feeds the cached `RootIndex.files` keys here
-/// after known-directory membership validation, while still revalidating each
-/// file's `(mtime, len)` (so in-place appends/rewrites are not served stale). The
-/// cold path feeds freshly-walked paths. A path that vanished between the cached
-/// snapshot and this `stat` is dropped via `metadata().ok()?`, so a deleted
-/// rollout under an otherwise-unchanged signature is not surfaced.
 fn scan_indexed_rollouts_from_paths<'a, I>(
     paths: I,
     previous: Option<&HashMap<PathBuf, CachedFile>>,
@@ -633,8 +498,6 @@ where
         .collect()
 }
 
-/// Uncached walk for binding checks: any unreadable directory, entry or rollout fails the
-/// whole lookup. Every header is re-read; a cached negative cannot tell absent from unreadable.
 pub(crate) fn complete_indexed_rollouts(root: &Path) -> std::io::Result<Vec<IndexedRollout>> {
     let mut stack = vec![root.to_path_buf()];
     let mut results = Vec::new();
@@ -678,7 +541,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Test seam: strict header reads of `path` still open the file, then every read fails.
 #[cfg(any(test, feature = "test-support"))]
 pub fn fail_header_reads_for_tests<T>(path: &Path, run: impl FnOnce() -> T) -> T {
     struct Restore(Option<PathBuf>);
@@ -728,8 +590,6 @@ fn store_root(
             last_built_seq: seq,
         },
     );
-    // Bound the number of cached roots with a tiny LRU eviction so a caller that
-    // passes many distinct roots cannot grow the cache without limit.
     if state.roots.len() > MAX_CACHED_ROOTS {
         if let Some(victim) = state
             .roots
@@ -742,9 +602,6 @@ fn store_root(
     }
 }
 
-/// Clear the entire cache. Test-only hook (REQ-004): lets tests force the cold
-/// path and prevents cross-test contamination from a shared process-lifetime
-/// cache. Compiled only under `cfg(test)`.
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_cache_for_tests() {
     let mut state = lock_cache();
@@ -752,21 +609,9 @@ pub fn reset_cache_for_tests() {
     state.seq = 0;
 }
 
-/// Process-global serialization lock for any test that touches the shared
-/// rollout index. The cache lives for the whole process, so two tests that
-/// populate/reset it under default parallel `cargo test` would otherwise race —
-/// e.g. a `session.rs` resolver test mutating `roots` between a `rollout_index`
-/// test's reset and its cache-state assertion. ALL test modules across this
-/// crate that exercise the index (here AND `session.rs`) must serialize through
-/// [`lock_cache_for_tests`].
 #[cfg(any(test, feature = "test-support"))]
 static CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Acquire the shared cache test lock and reset the cache, returning the guard.
-/// Holding the returned guard for the duration of a test gives that test an
-/// isolated, freshly-reset process-global index (REQ-004 / TEST-004). Exposed
-/// (not module-private) so `session.rs` tests share the exact same lock instead
-/// of running unsynchronized against the same global state.
 #[cfg(any(test, feature = "test-support"))]
 pub fn lock_cache_for_tests() -> std::sync::MutexGuard<'static, ()> {
     let guard = CACHE_TEST_LOCK
@@ -897,10 +742,6 @@ mod tests {
         }
     }
 
-    // TEST-001 / regression: adding a rollout under an already-known leaf
-    // must be discovered even if the leaf directory mtime is restored or too
-    // coarse to advance. Warm hits validate direct known-directory membership
-    // without re-reading rollout headers every poll.
     #[test]
     fn same_leaf_rollout_membership_probe_discovers_addition_with_restored_dir_mtime() {
         let _guard = lock_test();

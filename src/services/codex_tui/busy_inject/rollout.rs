@@ -1,6 +1,3 @@
-//! Reads a Codex rollout's tail: which native turn is open and whether Enter would steer it, and
-//! which turn recorded an injected nonce as user input.
-
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -9,16 +6,11 @@ use serde_json::Value;
 const MAX_SCAN_BYTES: u64 = 64 * 1024 * 1024;
 const SCAN_BLOCK_BYTES: u64 = 64 * 1024;
 
-/// The open native turn, as Enter in the composer would meet it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TurnVerdict {
-    /// A model or manual compaction turn that can accept composer input.
     KnownModelTurn(String),
-    /// A shell/review turn or a sandbox other than full access is outside this input path.
     NonSteerable(String),
-    /// Not proven either way.
     Unknown,
-    /// The last turn has ended, or none ever started.
     NotBusy,
 }
 
@@ -27,23 +19,16 @@ pub struct TurnRead {
     pub reason: &'static str,
     pub bytes_read: u64,
     pub end: NativeEnd,
-    /// The latest turn's id, the record time of its start, and the record time of its latest
-    /// activity; housekeeping and the end records are no activity.
     pub turn: Option<String>,
     pub started_at: Option<String>,
     pub activity_at: Option<String>,
 }
 
-/// The rollout's latest native turn as a gate that waits for its end reads it; only `Ended` is
-/// an end, from that turn's own `task_complete` or `turn_aborted`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeEnd {
     Open,
     Ended,
-    /// No turn start anywhere in the rollout.
     NoStart,
-    /// An unnamed end, an unreadable record or start, a torn last line, a changed source or the
-    /// scan limit.
     Unknown,
 }
 
@@ -57,15 +42,12 @@ struct Open {
     compaction: bool,
     closed: bool,
     unreadable: bool,
-    /// An unnamed end that no later end of this turn's own resolved.
     unnamed: bool,
-    /// A malformed record or an unidentified start; only a later identified start clears it.
     invalid: bool,
     started_at: Option<String>,
     activity_at: Option<String>,
 }
 
-/// Review mode as the window shows it; an entry without a name proves no review closed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Review {
     #[default]
@@ -78,7 +60,6 @@ fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-/// Each verdict opens its own EOF snapshot and retains no read position between calls.
 pub fn read_turn(path: &Path) -> Option<TurnVerdict> {
     read_turn_detail(path).map(|read| read.verdict)
 }
@@ -101,12 +82,10 @@ pub fn read_turn_detail(path: &Path) -> Option<TurnRead> {
     read
 }
 
-/// The native end of the rollout's latest turn, read back only to that turn's start.
 pub fn read_native_end(path: &Path) -> NativeEnd {
     read_latest_turn(path).map_or(NativeEnd::Unknown, |read| read.end)
 }
 
-/// The rollout's latest turn with its id and record times, read back only to that turn's start.
 pub fn read_latest_turn(path: &Path) -> Option<TurnRead> {
     let mut file = std::fs::File::open(path).ok()?;
     let metadata = file.metadata().ok()?;
@@ -143,7 +122,6 @@ fn scan(
     let mut sealed = false;
     let mut latest_start = None;
     let mut review_seed = None;
-    // Bytes after the last newline: a record still being written.
     let mut torn = false;
     let unknown = |reason, bytes_read| TurnRead {
         verdict: TurnVerdict::Unknown,
@@ -229,7 +207,6 @@ fn scan(
             activity_at: None,
         });
     };
-    // Join each block once; a JSON line spanning many blocks never causes repeated prepends.
     drop(fragments);
     let mut bytes = Vec::with_capacity(bytes_read as usize);
     for chunk in chunks.into_iter().rev() {
@@ -409,7 +386,6 @@ fn apply(record: &Value, open: &mut Option<Open>, review: &mut Review) {
     }
     match (text(record, "type"), text(payload, "type")) {
         (Some("event_msg"), Some("task_started")) => {
-            // A start that does not name its root cannot prove a model turn of its own.
             let root = text(payload, "root_turn_id").filter(|root| !root.trim().is_empty());
             let next = turn_id.zip(root).map(|(turn, root)| Open {
                 turn: turn.to_string(),
@@ -437,7 +413,6 @@ fn apply(record: &Value, open: &mut Option<Open>, review: &mut Review) {
                 Some("EnteredReviewMode") => {
                     *review = turn_id.map_or(Review::Unknown, |id| Review::Active(id.to_string()));
                 }
-                // Only the open review's own exit ends it.
                 Some("ExitedReviewMode") if ends(review, turn_id) => *review = Review::Clear,
                 _ => {}
             }
@@ -463,10 +438,8 @@ fn apply(record: &Value, open: &mut Option<Open>, review: &mut Review) {
             if ends(review, turn_id) {
                 *review = Review::Clear;
             }
-            // An unnamed end may be this turn's, so the turn reads as Unknown.
             if let Some(open) = open.as_mut() {
                 match turn_id {
-                    // The turn's own end resolves an unnamed one before it, not one after it.
                     Some(turn) if turn == open.turn || turn == open.root => {
                         open.closed = true;
                         open.unnamed = false;
@@ -487,8 +460,6 @@ fn ends(review: &Review, turn_id: Option<&str>) -> bool {
     matches!(review, Review::Active(open) if turn_id == Some(open.as_str()))
 }
 
-/// The turn a complete user record after `offset` carrying the nonce names, the first one found.
-/// The outer Some is the sighting; the inner value is the turn id when the record names one.
 pub fn submitted(path: &Path, offset: u64, nonce: &str) -> Option<Option<String>> {
     #[cfg(test)]
     if let Some(source) = crate::services::tui_input::human_frame::history::v2::scoped_source() {
@@ -521,7 +492,6 @@ pub fn submitted(path: &Path, offset: u64, nonce: &str) -> Option<Option<String>
             && let Ok(record) = serde_json::from_slice::<Value>(&line)
             && let Some((input, turn)) = user_input(&record)
         {
-            // The UserMessage completion owns a native item id; its paired response item does not.
             if text(&record, "type") != Some("event_msg") {
                 line.clear();
                 continue;
@@ -561,7 +531,6 @@ pub fn submitted(path: &Path, offset: u64, nonce: &str) -> Option<Option<String>
     None
 }
 
-/// The text and turn of a user message record; other records never count.
 pub(crate) fn user_input(record: &Value) -> Option<(String, Option<String>)> {
     let payload = record.get("payload")?;
     let joined = |content: &Value| -> String {

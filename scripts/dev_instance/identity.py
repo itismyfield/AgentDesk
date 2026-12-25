@@ -21,8 +21,8 @@ import uuid
 
 from .discord_http import USER_AGENT
 
-from .files import ADMISSION_NAME_SETS, InstanceError, _open_parent, _token_bytes, check_profile_credential_names
-from .profile import spec_for_bots
+from .files import LIVE_CREDENTIAL_NAMES, InstanceError, _open_parent, _token_bytes, check_profile_credential_names
+from .profile import PROVIDERS
 
 RUN_ENV = 'AGENTDESK_TEST_RUN'
 _FIELDS = ('device', 'inode', 'size', 'mtime_ns', 'ctime_ns')
@@ -31,7 +31,7 @@ _FIELDS = ('device', 'inode', 'size', 'mtime_ns', 'ctime_ns')
 def parse_admission(frame):
     if (type(frame) is not dict or set(frame) != {'kind', 'schema', 'identities'}
             or frame['kind'] != 'admission' or type(frame['schema']) is not int or frame['schema'] != 1
-            or type(frame['identities']) is not dict or set(frame['identities']) not in ADMISSION_NAME_SETS):
+            or type(frame['identities']) is not dict or set(frame['identities']) != LIVE_CREDENTIAL_NAMES):
         raise InstanceError('invalid explicit identity admission')
     values = list(frame['identities'].values())
     if any(type(value) is not str or not re.fullmatch(r'[1-9][0-9]{0,19}', value)
@@ -178,10 +178,8 @@ def request_json(url, deadline, token=None, *, max_body_bytes=16384):
 
 def probe(root, frame, deadline, request=None, declared_roles=None):
     expected = parse_admission(frame)
-    spec = spec_for_bots(declared_roles)
-    # The validated profile pins the app ID; admission and the Discord answer below must match it.
-    if (set(expected) != spec['credentials']
-            or any(expected[role+'_bot_token'] != declared_roles[role] for role in spec['providers'])):
+    if (type(declared_roles) is not dict or set(declared_roles) != {*PROVIDERS, 'driver'}
+            or any(expected[role+'_bot_token'] != declared_roles[role] for role in PROVIDERS)):
         raise InstanceError('identity admission differs from declared provider roles')
     recheck_credentials(root, [], names=set(expected))
     request = request or (lambda token, end: request_json(
@@ -273,7 +271,7 @@ def _control_key(root, observed):
     try:
         if (type(observed) is not list
                 or any(type(item) is not dict or set(item) != {'name','application_id', *_FIELDS} for item in observed)
-                or {item['name'] for item in observed} not in ADMISSION_NAME_SETS
+                or {item['name'] for item in observed} != LIVE_CREDENTIAL_NAMES
                 or len(observed) != len({item['name'] for item in observed})
                 or any(type(item[field]) is not int or item[field] < 0
                        for item in observed for field in _FIELDS)):
@@ -375,7 +373,7 @@ def _control_request(manifest, nonce, action, key):
     return request
 
 
-def _control_ack(root, consume=None):
+def _control_ack(root):
     parent, name = _open_parent(root, 'runtime/instance-control-ack.json', private=True)
     try:
         descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
@@ -393,17 +391,12 @@ def _control_ack(root, consume=None):
                     or leaf.st_uid != os.geteuid() or stat.S_IMODE(leaf.st_mode) != 0o600 or leaf.st_nlink != 1):
                 raise ControlRefused('control acknowledgement changed')
             value = json.loads(data, object_pairs_hook=_control_object)
-            if consume is not None:
-                if value != consume:
-                    raise ControlRefused("verified restart acknowledgement changed")
-                os.unlink(name, dir_fd=parent)
-                os.fsync(parent)
             return value
     finally:
         os.close(parent)
 
 
-def cooperative_stop(manifest, nonce, child, digest, observed, deadline, *, prepare_restart=False):
+def cooperative_stop(manifest, nonce, child, digest, observed, deadline):
     try:
         if child.poll() is not None:
             raise ControlRefused('control target exited before authentication')
@@ -422,8 +415,6 @@ def cooperative_stop(manifest, nonce, child, digest, observed, deadline, *, prep
         exit_code = child.wait(timeout=_control_remaining(deadline))
         if type(exit_code) is not int:
             raise ControlRefused('original child exit is unverified')
-        if prepare_restart:
-            _control_ack(Path(manifest['root']), consume=acknowledgement)
         return None
     except (InstanceError, OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
         raise ControlRefused('cooperative stop is unverified') from None

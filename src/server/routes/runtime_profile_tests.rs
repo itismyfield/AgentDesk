@@ -179,6 +179,8 @@ async fn rate_limit_ingest_requires_bearer_and_a_fresh_measured_account() {
     for (field, value) in [
         ("provider", serde_json::json!("agy")),
         ("profile_id", serde_json::json!("../work")),
+        ("source_profile_id", serde_json::json!("default")),
+        ("source_profile_id", serde_json::json!("../work")),
         ("captured_at_millis", serde_json::json!(now - 1_800_001)),
         ("captured_at_millis", serde_json::json!(now + 1)),
         ("observed_at_millis", serde_json::json!(now + 60000)),
@@ -209,6 +211,13 @@ async fn rate_limit_ingest_requires_bearer_and_a_fresh_measured_account() {
         body[field] = value;
         invalid.push(body);
     }
+    invalid.push(serde_json::json!({
+        "provider": "claude",
+        "profile_id": "default",
+        "source_profile_id": "work",
+        "observed_at_millis": now,
+        "available": false
+    }));
     for (token, bearer, body, expected) in [
         (None, false, valid.clone(), StatusCode::UNAUTHORIZED),
         (
@@ -410,7 +419,165 @@ async fn rate_limit_ingest_serves_four_accounts_without_direct_login_pg() {
             assert_eq!(row["buckets"][0]["utilization"], 17);
         }
     }
+    for (step, (sample, available, captured, remaining)) in [
+        (Some(("account-1", 0, 40.0)), true, 0, 40.0),
+        (Some(("account-1", -1000, 90.0)), true, 0, 40.0),
+        (Some(("account-1", 0, 90.0)), true, 0, 40.0),
+        (Some(("account-3", -1000, 80.0)), true, -1000, 80.0),
+        (None, false, -1000, 80.0),
+        (Some(("account-3", -1000, 80.0)), true, -1000, 80.0),
+        (None, false, -1000, 80.0),
+        (Some(("account-1", -2000, 30.0)), true, -2000, 30.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut body = serde_json::json!({
+            "provider": "claude",
+            "profile_id": "personal",
+            "observed_at_millis": now + 10 + step as i64,
+            "available": sample.is_some()
+        });
+        if let Some((source, offset, remaining)) = sample {
+            body["source_profile_id"] = source.into();
+            body["captured_at_millis"] = (now + offset).into();
+            body["windows"] = serde_json::json!([
+                {"key": "session", "remaining_pct": remaining, "resets_at_millis": now + 60000}
+            ]);
+        }
+        let response = app.clone().oneshot(post(body)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "step={step}");
+        let response = app
+            .clone()
+            .oneshot(request("GET", "/rate-limits", true))
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 16384)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let row = body["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["provider"] == "claude" && row["profile_id"] == "personal")
+            .unwrap();
+        assert_eq!(row["available"], available, "step={step} {row}");
+        assert_eq!(row["captured_at_millis"], now + captured, "step={step}");
+        assert_eq!(row["buckets"][0]["remaining_pct"], remaining, "step={step}");
+    }
     assert_ingest_callers(&state, &report(now + 6, false, 0.0)).await;
+    pool.close().await;
+    fixture.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn tracker_adapter_moves_default_to_an_earlier_sampled_account_pg() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let mut config = crate::config::Config::default();
+    config.data.dir = root.path().join("data");
+    config.server.auth_token = Some("profile-test-token".into());
+    let state = AppState {
+        config: Arc::new(config),
+        pg_pool: Some(pool.clone()),
+        broadcast_tx: crate::eventbus::new_broadcast(),
+        batch_buffer: Default::default(),
+        health_registry: None,
+        cluster_instance_id: None,
+    };
+    let app = axum::Router::new()
+        .nest("/api", compose_api_router(state.clone()))
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let service = app
+        .clone()
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let serving = tokio::spawn(async move { axum::serve(listener, service).await });
+
+    let captured = chrono::Utc::now().timestamp_millis();
+    let account = |captured: i64, remaining: i64| {
+        serde_json::json!({
+            "providerId": "claude_code",
+            "capturedAtMillis": captured,
+            "windows": [{"key": "weekly", "remainingPct": remaining}]
+        })
+    };
+    let snapshot = serde_json::json!({
+        "schemaVersion": 1,
+        "providers": {"one": account(captured - 1000, 80), "three": account(captured, 0)}
+    });
+    let scratch = tempfile::tempdir().unwrap();
+    let [source, mapping, cswap] =
+        ["source", "mapping", "cswap"].map(|name| scratch.path().join(name));
+    let mut preferences = plist::Dictionary::new();
+    preferences.insert(
+        "menubar.lastKnownSnapshot".into(),
+        plist::Value::Data(snapshot.to_string().into_bytes()),
+    );
+    plist::Value::Dictionary(preferences)
+        .to_file_xml(&source)
+        .unwrap();
+    std::fs::write(
+        &mapping,
+        r#"{"one":["claude","account-1",1],"three":["claude","account-3",3]}"#,
+    )
+    .unwrap();
+
+    for (active, captured, remaining) in [
+        (3, captured, 0.0),
+        (1, captured - 1000, 80.0),
+        (3, captured, 0.0),
+    ] {
+        std::fs::write(
+            &cswap,
+            format!("#!/bin/sh\necho '{{\"active\":{{\"number\":{active}}}}}'\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cswap, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let run = tokio::process::Command::new("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/scripts/tracker_usage_ingest.py"
+            ))
+            .arg("--plist")
+            .arg(&source)
+            .arg("--mapping")
+            .arg(&mapping)
+            .arg("--cswap")
+            .arg(&cswap)
+            .args(["--server", &server])
+            .output()
+            .await
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        let response = app
+            .clone()
+            .oneshot(request("GET", "/api/rate-limits", true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 16384)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let row = body["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["provider"] == "claude" && row["profile_id"] == "default")
+            .unwrap();
+        assert_eq!(row["source"], "external", "active={active} {row}");
+        assert_eq!(row["available"], true, "active={active} {row}");
+        assert_eq!(row["captured_at_millis"], captured, "active={active}");
+        assert_eq!(row["buckets"][0]["remaining_pct"], remaining);
+    }
+    serving.abort();
     pool.close().await;
     fixture.drop().await;
 }

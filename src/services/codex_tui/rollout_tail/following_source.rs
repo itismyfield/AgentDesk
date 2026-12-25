@@ -44,7 +44,6 @@ pub(super) fn tail_with_clock<L: Into<HostLiveness>>(
     let mut partial_line = Vec::new();
     let mut buf = [0u8; 8192];
     let turn = (seek_offset, token.turn_nonce(), logical.as_str());
-    // The producer suppresses all rollout emissions after cancellation.
     let sender = RelaySuppressionSender::new(sender, Some(&token));
     let accept = parser::RecordAcceptance::new(&token);
 
@@ -79,9 +78,7 @@ pub(super) fn tail_with_clock<L: Into<HostLiveness>>(
                 death.reset();
                 current_offset += n as u64;
                 partial_line.extend_from_slice(&buf[..n]);
-                // One read can contain many records; cancellation suppresses every later send.
                 while let Some(pos) = partial_line.iter().position(|byte| *byte == b'\n') {
-                    // A stop leaves this and later bytes unaccepted in `partial_line`.
                     if accept.accept_next_record(&state) == parser::NextRecord::StopBefore {
                         break;
                     }

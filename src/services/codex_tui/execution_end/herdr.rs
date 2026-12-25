@@ -1,5 +1,3 @@
-//! Publishes the exact End and first fresh successor of a Herdr clear for writer retirement.
-
 use std::path::{Path, PathBuf};
 
 use super::{attempt, identity};
@@ -16,7 +14,6 @@ use crate::services::{
     },
 };
 
-/// The pane's settled native source must belong to this execution, even during cursor drain.
 pub(crate) fn bound_source(
     channel: u64,
     execution: &HostedExecution,
@@ -37,7 +34,6 @@ fn owns_channel(channel: u64, owner: &HostedOwner) -> bool {
     owner.provider == "codex" && owner.channel_id == channel.to_string()
 }
 
-/// The caller holds the retirement exclusion and provides its pre-retire execution snapshot.
 pub fn record_clear(channel: u64, execution: &HostedExecution) -> Result<(), String> {
     if !owns_channel(channel, &execution.owner) || execution.state != HostedState::Bound {
         return Ok(());
@@ -95,7 +91,6 @@ fn capture(channel: u64, execution: &HostedExecution) -> Result<CodexEnd, String
     })
 }
 
-/// A repeated clear retries the exact unfinished End or revokes the previous clear's ticket.
 pub fn clear_retired(channel: u64, execution: &HostedExecution) -> Result<(), String> {
     if !owns_channel(channel, &execution.owner) || execution.state != HostedState::Retired {
         return Ok(());
@@ -151,7 +146,6 @@ fn publish_end(
     Ok(())
 }
 
-/// A launch spends its claimed ticket as soon as its source is attached.
 pub(crate) fn observe_successor(
     channel: u64,
     owner: &HostedOwner,
@@ -199,7 +193,6 @@ pub(crate) fn observe_successor(
     });
 }
 
-/// Only the already confirmed Bound successor can retry its own Seal.
 pub(crate) fn retry_successor(channel: u64, owner: &HostedOwner, nonce: &str) {
     let Some(root) = crate::config::runtime_root() else {
         return;

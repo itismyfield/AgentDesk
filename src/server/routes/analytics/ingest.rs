@@ -19,6 +19,7 @@ const MAX_AGE_MILLIS: i64 = 1_800_000;
 struct Snapshot {
     provider: String,
     profile_id: String,
+    source_profile_id: Option<String>,
     observed_at_millis: i64,
     available: Option<bool>,
     captured_at_millis: Option<i64>,
@@ -38,14 +39,22 @@ impl Snapshot {
         if !matches!(self.provider.as_str(), "claude" | "codex") {
             return Err(AppError::bad_request("unsupported usage provider"));
         }
-        if self.profile_id != "default" && validate_profile_id(&self.profile_id).is_err() {
+        if (self.profile_id != "default" && validate_profile_id(&self.profile_id).is_err())
+            || self
+                .source_profile_id
+                .as_deref()
+                .is_some_and(|id| validate_profile_id(id).is_err())
+        {
             return Err(AppError::bad_request("invalid usage profile"));
         }
         if !fresh(self.observed_at_millis, now) {
             return Err(AppError::bad_request("usage observation is not fresh"));
         }
         if self.available == Some(false) {
-            if self.captured_at_millis.is_some() || self.windows.is_some() {
+            if self.captured_at_millis.is_some()
+                || self.windows.is_some()
+                || self.source_profile_id.is_some()
+            {
                 return Err(AppError::bad_request(
                     "unavailable usage cannot include a snapshot",
                 ));
@@ -117,7 +126,11 @@ impl Snapshot {
             ));
         }
         buckets.sort_by(|left, right| left["key"].as_str().cmp(&right["key"].as_str()));
-        Ok(Some(json!({ "buckets": buckets })))
+        let mut data = json!({ "buckets": buckets });
+        if let Some(source) = &self.source_profile_id {
+            data["source_profile_id"] = json!(source);
+        }
+        Ok(Some(data))
     }
 }
 

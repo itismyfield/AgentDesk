@@ -1,6 +1,3 @@
-//! Whether a Codex pane takes an input, judged from the bound rollout's latest turn since this
-//! execution's floor, that turn's Stop and UserPromptSubmit hooks, and the provider process.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -15,8 +12,6 @@ use crate::services::claude_tui::activity::processes::Descendants;
 use crate::services::claude_tui::hook_server::HookEventKind;
 use crate::services::tui_prompt_dedupe::binding_context::{self as context, BindingContext};
 
-/// UserPromptSubmit evidence with no readable turn start expires once the rollout has been this
-/// quiet and the provider process has no child.
 const QUIET: Duration =
     Duration::from_secs(crate::services::tui_turn_state::STALE_USER_SUBMITTED_RECLAIM_SECS as u64);
 const EVIDENCE_TTL: chrono::Duration = chrono::Duration::hours(24);
@@ -24,20 +19,15 @@ const APPROVAL_TITLE_LAG: chrono::Duration = chrono::Duration::seconds(2);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// The process is alive and the latest turn of this execution is proven ended.
     Idle(Proof),
     Busy(Busy),
-    /// Nothing proves an end; never read as ready.
     Unknown(Why),
-    /// The provider process is gone.
     Gone,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Busy {
-    /// The latest turn is open and no valid Stop hook names it.
     OpenTurn(Option<String>),
-    /// A UserPromptSubmit hook names a turn whose start the rollout does not show yet.
     PromptSubmitted(String),
 }
 
@@ -50,7 +40,6 @@ pub enum Why {
     NoTurn,
 }
 
-/// What an Idle judgment stood on: the execution, the rollout file and the turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Proof {
     key: Key,
@@ -58,7 +47,6 @@ pub struct Proof {
     turn: Option<String>,
 }
 
-/// One execution's rollout: evidence of another execution or another file never applies.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
     nonce: Option<String>,
@@ -178,19 +166,15 @@ fn record(key: Key, kind: &HookEventKind, turn: &str, at: DateTime<Utc>) {
         HookEventKind::PermissionRequest => &mut entry.permission,
         _ => &mut entry.prompt,
     };
-    // A late hook of an older turn never replaces a newer one.
     if slot.as_ref().is_none_or(|(_, seen)| *seen <= at) {
         *slot = Some((turn.to_string(), at));
     }
 }
 
-/// What one judgment reads of a pane besides its rollout.
 pub struct Pane<'a> {
     pub liveness: HostLiveness,
-    /// The pane's execution nonce and the time its launch context was created.
     pub nonce: Option<String>,
     pub floor: Option<DateTime<Utc>>,
-    /// The bound rollout.
     pub source: PathBuf,
     pub children: &'a dyn Fn() -> Descendants,
 }
@@ -217,8 +201,6 @@ fn archived(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// The rollout, or its archive, has not changed for the quiet window. With neither file the
-/// evidence's own age stands in, so evidence of a vanished rollout cannot hold for good.
 fn quiet(path: &Path, seen: DateTime<Utc>, now: DateTime<Utc>) -> bool {
     let stamp = [path.to_path_buf(), archived(path)]
         .iter()
@@ -234,7 +216,6 @@ fn quiet(path: &Path, seen: DateTime<Utc>, now: DateTime<Utc>) -> bool {
     }
 }
 
-/// The judgment itself; every read of the world arrives through `pane`.
 pub fn decide(pane: Pane<'_>, now: DateTime<Utc>) -> Verdict {
     match pane.liveness {
         HostLiveness::Live => {}
@@ -244,7 +225,6 @@ pub fn decide(pane: Pane<'_>, now: DateTime<Utc>) -> Verdict {
     let key = Key::new(pane.nonce, pane.source);
     let file = identity(&key.path);
     let read = file.and_then(|_| read_latest_turn(&key.path));
-    // A turn that started before this execution's launch context belongs to an earlier one.
     let earlier = read.as_ref().is_some_and(|read| {
         matches!((pane.floor, parse(read.started_at.as_deref())),
             (Some(floor), Some(started)) if started < floor)
@@ -287,7 +267,6 @@ pub fn decide(pane: Pane<'_>, now: DateTime<Utc>) -> Verdict {
     if read.is_none() {
         return Verdict::Unknown(Why::Unreadable);
     }
-    // A Stop hook ends the turn it names unless the turn recorded activity after the hook.
     let stopped = turn
         .as_ref()
         .is_some_and(|turn| stop_matches(&known, turn, activity));

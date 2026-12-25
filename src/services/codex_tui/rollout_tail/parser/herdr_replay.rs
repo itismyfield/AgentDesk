@@ -8,7 +8,6 @@ use super::{
 use crate::services::agent_protocol::{CodexTurnError, NativeTerminalKind};
 use crate::services::provider::CancelToken;
 
-/// A turn's first provider terminal as the live tail accepts it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayedTerminal {
     pub(super) kind: NativeTerminalKind,
@@ -18,8 +17,6 @@ pub struct ReplayedTerminal {
 }
 
 impl super::RolloutRecordDecoder {
-    /// Replays `file` from the turn's own `start` up to `len` under the tail's acceptance policy;
-    /// `None` when no record before `len` ends the turn.
     pub fn replay_herdr_turn(
         file: &mut std::fs::File,
         start: u64,
@@ -70,13 +67,10 @@ fn replay(
         super::process_rollout_line_bytes(&line, &sender, &mut state);
         rx.try_iter().for_each(drop);
     }
-    // A file cut after its length was sampled reads short, including after a terminal.
     through += io::copy(&mut reader, &mut io::sink()).ok()?;
     (through == want).then_some(state)
 }
 
-/// A final record without its newline, once `gone` says its writer is gone, counts as the tail's
-/// last record when it parses whole; it ends where the file does.
 pub(super) fn take_whole_tail(
     partial: &mut Vec<u8>,
     (sender, state): (&RelaySuppressionSender<'_>, &mut RolloutParseState),
