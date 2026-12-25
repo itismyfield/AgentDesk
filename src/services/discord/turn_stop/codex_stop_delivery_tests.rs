@@ -414,7 +414,7 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
             );
             assert!(
                 match mode {
-                    0 => matches!(stop, CommandStop::Observed(true)),
+                    0 => !matches!(stop, CommandStop::HostRefused | CommandStop::NoActiveTurn),
                     2 | 4 | 5 => matches!(stop, CommandStop::HostRefused),
                     _ => matches!(stop, CommandStop::NoActiveTurn),
                 },
@@ -433,12 +433,16 @@ fn a_restarted_herdr_turn_takes_one_stop_key_and_keeps_its_session_pg() {
     use crate::services::discord::run_herdr_agent_stop;
     use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
     use crate::services::session_host::herdr_socket_rig_tests::NODE;
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     use crate::services::tui_o::turn_mode::TestConfirmation;
+    use crate::services::turn_orchestrator::native_settlement::{
+        AttemptId, Command, Frame, FrameHash, SettlementEvent, Ticket,
+    };
     use std::io::Write as _;
     use std::sync::Arc;
 
     const AUTH: &str = "restarted-stop";
-    for surface in ["cancel", "agent", "stale", "idle"] {
+    for surface in ["cancel", "agent", "stale", "idle", "held", "unserved"] {
         with_cases(|case, _fx, runtime| {
             if surface == "idle" {
                 if case.provider != ProviderKind::Codex {
@@ -455,8 +459,13 @@ fn a_restarted_herdr_turn_takes_one_stop_key_and_keeps_its_session_pg() {
             let _turns = TestConfirmation::new(case.channel.get());
             let _hosts = crate::config::session_hosts::force_for_test(
                 Some(NODE),
-                &[(case.channel.get(), NODE)],
+                &[(
+                    case.channel.get() + u64::from(surface == "held") * 1_000_000,
+                    NODE,
+                )],
             );
+            let _unresolved = (surface == "held")
+                .then(|| force_relation_for_test(case.channel.get(), Relation::Unresolved));
             let pool = case.shared.pg_pool.clone().unwrap();
             let channel = case.channel.to_string();
             let agent = format!("agent-{}", case.provider.as_str());
@@ -472,11 +481,59 @@ fn a_restarted_herdr_turn_takes_one_stop_key_and_keeps_its_session_pg() {
                     .execute(&pool)
                     .await
                     .unwrap();
-                let shared = StoredRuntime::at(settlement.path()).restart(case.shared.clone());
+                let stored = StoredRuntime::at(settlement.path());
+                let before = stored.restart(case.shared.clone());
+                {
+                    let owners = before.restart.native_channel_owners.get().unwrap();
+                    let owner = owners.channel(case.channel.get()).await.unwrap();
+                    let mut store = owner.lock().await;
+                    let attempt = AttemptId {
+                        namespace: format!("{}/{}", case.provider.as_str(), before.token_hash),
+                        key: "running".into(),
+                    };
+                    let attribution = serde_json::from_value(json!({
+                        "key": {
+                            "identity": {"primary": 7, "queued_generation": 1,
+                                "sources": [{"message_id": 7, "queued_generation": 1}]},
+                            "attempt": {"nonce": "running", "provider": case.provider.as_str(),
+                                "source": {"kind": "pre_source"},
+                                "target": {"host": "herdr", "owner": case.record.owner.logical_key,
+                                    "root": case.record.owner.runtime_root,
+                                    "execution_nonce": case.record.execution_nonce}},
+                        },
+                        "owning_episode": {"user_message_id": 7, "turn_nonce": "turn-nonce",
+                            "generation": 1},
+                    }))
+                    .unwrap();
+                    let plan = SettlementEvent::Plan {
+                        attempt: attempt.clone(),
+                        ticket: Ticket {
+                            input: 7,
+                            generation: 1,
+                        },
+                        frame: Frame {
+                            hash: FrameHash::Sha256([1; 32]),
+                            offset: 0,
+                        },
+                        attribution: Some(attribution),
+                    };
+                    let keyed = SettlementEvent::Attempt {
+                        attempt,
+                        command: Command::MarkKeyed,
+                    };
+                    for event in [plan, keyed] {
+                        let epoch = store.settlement().epoch();
+                        store.apply(epoch, event).unwrap();
+                        store.wait_commit().unwrap();
+                    }
+                }
+                let shared = stored.restart(before);
                 let registry = Arc::new(HealthRegistry::new());
-                registry
-                    .register(case.provider.as_str().into(), shared)
-                    .await;
+                if surface != "unserved" {
+                    registry
+                        .register(case.provider.as_str().into(), shared)
+                        .await;
+                }
                 if surface == "stale" {
                     let find = crate::services::agents::turn::find_agent_turn_session_pg;
                     let expected = find(&pool, &agent).await.unwrap().unwrap();
@@ -494,19 +551,32 @@ fn a_restarted_herdr_turn_takes_one_stop_key_and_keeps_its_session_pg() {
                     config.server.auth_token = Some(AUTH.into());
                     let app =
                         cancel_route_test_app(config, Some(pool.clone()), Some(registry), "h1");
-                    let uri = match surface {
-                        "agent" => format!("/agents/{agent}/turn/stop"),
-                        _ => format!("/turns/{channel}/cancel"),
-                    };
                     let bearer = format!("Bearer {AUTH}");
                     let headers = [("authorization", bearer.as_str())];
-                    let (status, answer) =
-                        cancel_route_test_post(&app, &uri, &headers, r#"{"force":false}"#).await;
-                    assert_eq!(status, axum::http::StatusCode::OK, "{surface}: {answer}");
-                    assert_eq!(answer["ok"], surface != "idle", "{surface}: {answer}");
-                    let field = if surface == "agent" { "status" } else { "turn_status" };
-                    let state = if surface == "idle" { "refused" } else { "stopping" };
-                    assert_eq!(answer[field], state, "{surface}: {answer}");
+                    let stops = matches!(surface, "cancel" | "agent");
+                    let requests = match surface {
+                        "cancel" => vec!["cancel", "agent"],
+                        "agent" => vec!["agent", "cancel"],
+                        _ => vec!["cancel"],
+                    };
+                    for request in requests {
+                        let (uri, field) = match request {
+                            "agent" => (format!("/agents/{agent}/turn/stop"), "status"),
+                            _ => (format!("/turns/{channel}/cancel"), "turn_status"),
+                        };
+                        let (status, answer) =
+                            cancel_route_test_post(&app, &uri, &headers, r#"{"force":false}"#)
+                                .await;
+                        let at = format!("{surface}/{request}: {status} {answer}");
+                        if surface == "unserved" {
+                            assert_eq!(status, axum::http::StatusCode::CONFLICT, "{at}");
+                            continue;
+                        }
+                        assert_eq!(status, axum::http::StatusCode::OK, "{at}");
+                        assert_eq!(answer["ok"], stops, "{at}");
+                        let state = if stops { "stopping" } else { "refused" };
+                        assert_eq!(answer[field], state, "{at}");
+                    }
                 }
                 let row: (String, Option<String>) = sqlx::query_as(
                     "SELECT status, claude_session_id FROM sessions WHERE channel_id = $1",

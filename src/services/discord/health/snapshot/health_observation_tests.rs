@@ -624,6 +624,21 @@ async fn a_restarted_runtime_counts_its_stored_turn_until_it_settles() {
                 channel_has_active_turn(&registry, provider.as_str(), running).await,
                 turns == 1
             );
+            if turns == 1 {
+                let file = root
+                    .path()
+                    .join("runtime/native-settlement")
+                    .join(format!("{}~{}", provider.as_str(), shared.token_hash))
+                    .join(format!("{running}.json"));
+                let hidden = file.with_extension("hidden");
+                std::fs::rename(&file, &hidden).unwrap();
+                let (json, _) = detail(&registry).await;
+                let guarded = channel_has_active_turn(&registry, provider.as_str(), running).await;
+                std::fs::rename(&hidden, &file).unwrap();
+                let complete =
+                    provider_entry(&json, provider.as_str())["runtime_state_complete"].as_bool();
+                assert_eq!((complete, guarded), (Some(false), true));
+            }
         }
     }
 }
