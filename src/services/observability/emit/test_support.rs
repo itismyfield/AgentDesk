@@ -4,7 +4,7 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
     let _guard = super::super::test_runtime_lock();
     super::super::reset_for_tests();
 
-    emit_turn_finished_with_dispatch_kind(
+    emit_turn_finished(
         "Codex",
         42,
         Some("session-finished"),
@@ -12,7 +12,6 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
         " completed ",
         123,
         false,
-        Some("manual"),
     );
     emit_turn_cancelled(
         Some("Codex"),
@@ -75,6 +74,10 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
         .expect("turn_finished should be in recent ring");
     assert_eq!(turn_finished.provider.as_deref(), Some("codex"));
     assert_eq!(turn_finished.channel_id, Some(42));
+    assert_eq!(
+        turn_finished.payload.get("dispatch_kind"),
+        Some(&Value::Null)
+    );
     assert_eq!(turn_finished.payload["duration_ms"], 123);
     assert_eq!(turn_finished.payload["status"], "completed");
 

@@ -879,6 +879,10 @@ impl<'a> LiveReplay<'a> {
             return Ok(Progress::Held("agy delivery lease busy".into()));
         };
         let mut next = self.piece(card, &pending.payload);
+        let first_speech = self.cards().iter().position(|c| c.piece >= SPEECH_PIECE);
+        if first_speech == Some(index) {
+            next.reply_to = key.discord_message();
+        }
         if let Some(image) = &card.image {
             let bytes = STANDARD
                 .decode(&image.data)

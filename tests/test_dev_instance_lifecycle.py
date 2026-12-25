@@ -21,10 +21,13 @@ import unittest
 import uuid
 from unittest import mock
 
-from scripts.dev_instance import lease
+from scripts.dev_instance import keeper, lease
 from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance import lifecycle
 from tests import test_dev_instance as declarations
+
+CHANNELS = ["900011", "900012"]
+SECOND = ["900013", "900014"]
 
 
 class InstanceLeaseTests(unittest.TestCase):
@@ -38,50 +41,79 @@ class InstanceLeaseTests(unittest.TestCase):
         self.root.mkdir(mode=0o700)
 
     def test_exclusive_lease_is_real_and_close_only(self):
-        with lease.acquire(self.root, self.instance_id) as owner:
-            path = self.base / lease.LEASE_NAME
+        with lease.acquire(self.root, self.instance_id, CHANNELS) as owner:
+            path = self.base / lease.seat_file(lease.LEASE_NAME, CHANNELS)
             identity = path.stat()
             self.assertEqual(json.loads(path.read_text()), owner.witness())
             self.assertFalse(os.get_inheritable(owner.fd))
             with self.assertRaises(lease.LeaseBusy):
-                lease.acquire(self.root, self.instance_id)
-        with lease.acquire(self.root, self.instance_id):
+                lease.acquire(self.root, self.instance_id, CHANNELS)
+        with lease.acquire(self.root, self.instance_id, CHANNELS):
             self.assertEqual(path.stat().st_ino, identity.st_ino)
 
     def test_private_fixed_path_rejects_links_modes_and_foreign_roots(self):
-        path = self.base / lease.LEASE_NAME
+        path = self.base / lease.seat_file(lease.LEASE_NAME, CHANNELS)
         foreign = self.base / "foreign"
         foreign.write_text("preserve foreign bytes")
         path.symlink_to(foreign)
         with self.assertRaises((InstanceError, OSError)):
-            lease.acquire(self.root, self.instance_id)
+            lease.acquire(self.root, self.instance_id, CHANNELS)
         self.assertEqual(foreign.read_text(), "preserve foreign bytes")
         path.unlink()
         os.link(foreign, path)
         with self.assertRaises(InstanceError):
-            lease.acquire(self.root, self.instance_id)
+            lease.acquire(self.root, self.instance_id, CHANNELS)
         path.unlink()
         path.write_text("existing")
         path.chmod(0o644)
         with self.assertRaises(InstanceError):
-            lease.acquire(self.root, self.instance_id)
+            lease.acquire(self.root, self.instance_id, CHANNELS)
         path.chmod(0o600)
         self.base.chmod(0o755)
         with self.assertRaises(InstanceError):
-            lease.acquire(self.root, self.instance_id)
+            lease.acquire(self.root, self.instance_id, CHANNELS)
         self.base.chmod(0o700)
         with self.assertRaises(InstanceError):
-            lease.acquire(self.root, str(uuid.uuid4()))
+            lease.acquire(self.root, str(uuid.uuid4()), CHANNELS)
+
+    def second_seat(self, available_kib, platform="linux"):
+        root = self.base / str(uuid.uuid4())
+        root.mkdir(mode=0o700)
+        memory = self.base / "meminfo"
+        memory.write_text(f"MemTotal: 99999999 kB\nMemAvailable: {available_kib} kB\n")
+        with mock.patch.object(lease, "MEMORY_INFO", memory), mock.patch.object(lease.sys, "platform", platform), \
+                lease.acquire(root, root.name, SECOND) as owner:
+            lease.admit_memory(owner)
+            return keeper.ResourceLock(root, str(uuid.uuid4()), SECOND)
+
+    def test_linux_runs_two_channel_seats_only_while_memory_exceeds_eight_gib(self):
+        limit = 8 << 20
+        with mock.patch.object(lease.sys, "platform", "linux"), lease.acquire(self.root, self.instance_id, CHANNELS), \
+                contextlib.closing(keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)):
+            with self.assertRaises(lease.LeaseBusy):
+                lease.acquire(self.root, self.instance_id, CHANNELS[::-1])
+            with self.assertRaises(lease.LeaseBusy):
+                self.second_seat(limit)
+            with contextlib.closing(self.second_seat(limit + 1)) as second:
+                second.finish()
+        with contextlib.closing(self.second_seat(limit)):
+            pass
+
+    def test_darwin_keeps_one_seat_for_every_channel_set(self):
+        with mock.patch.object(lease.sys, "platform", "darwin"), lease.acquire(self.root, self.instance_id, CHANNELS):
+            self.assertTrue((self.base / lease.LEASE_NAME).exists())
+            with self.assertRaises(lease.LeaseBusy):
+                self.second_seat(64 << 20, "darwin")
 
     def test_witness_drift_and_replaced_inode_refuse_without_deletion(self):
-        with lease.acquire(self.root, self.instance_id) as owner:
-            path = self.base / lease.LEASE_NAME
+        with lease.acquire(self.root, self.instance_id, CHANNELS) as owner:
+            path = self.base / lease.seat_file(lease.LEASE_NAME, CHANNELS)
             record = owner.witness()
             record["nonce"] = str(uuid.uuid4())
             path.write_text(json.dumps(record))
             with self.assertRaises(InstanceError):
                 owner.verify()
-        with lease.acquire(self.root, self.instance_id) as owner:
+        with lease.acquire(self.root, self.instance_id, CHANNELS) as owner:
             path.rename(self.base / "old-owned-inode")
             path.write_text("foreign replacement remains")
             path.chmod(0o600)
@@ -92,15 +124,15 @@ class InstanceLeaseTests(unittest.TestCase):
     def test_publication_failure_releases_only_its_fd_and_keeps_inode(self):
         with mock.patch.object(lease.os, "pwrite", side_effect=OSError("synthetic write failure")):
             with self.assertRaises(OSError):
-                lease.acquire(self.root, self.instance_id)
-        path = self.base / lease.LEASE_NAME
+                lease.acquire(self.root, self.instance_id, CHANNELS)
+        path = self.base / lease.seat_file(lease.LEASE_NAME, CHANNELS)
         inode = path.stat().st_ino
-        with lease.acquire(self.root, self.instance_id):
+        with lease.acquire(self.root, self.instance_id, CHANNELS):
             self.assertEqual(path.stat().st_ino, inode)
 
     def test_parent_close_does_not_unlock_inherited_child_description(self):
-        owner = lease.acquire(self.root, self.instance_id)
-        lease_path = self.base / lease.LEASE_NAME
+        owner = lease.acquire(self.root, self.instance_id, CHANNELS)
+        lease_path = self.base / lease.seat_file(lease.LEASE_NAME, CHANNELS)
         original_inode = lease_path.stat().st_ino
         child = subprocess.Popen(
             [sys.executable, "-c", "import os,sys;os.fstat(int(sys.argv[1]));print('held',flush=True);sys.stdin.read()", str(owner.fd)],
@@ -110,13 +142,13 @@ class InstanceLeaseTests(unittest.TestCase):
             self.assertEqual(child.stdout.readline(), "held\n")
             owner.close()
             with self.assertRaises(lease.LeaseBusy):
-                lease.acquire(self.root, self.instance_id)
+                lease.acquire(self.root, self.instance_id, CHANNELS)
         finally:
             owner.close()
             child.communicate(input="stop", timeout=5)
         self.assertEqual(child.returncode, 0)
         try:
-            next_owner = lease.acquire(self.root, self.instance_id)
+            next_owner = lease.acquire(self.root, self.instance_id, CHANNELS)
         except lease.LeaseBusy:
             self.fail("last inherited child exited but the fixed-inode lease remained busy")
         with next_owner:
@@ -165,11 +197,11 @@ class InstanceLeaseTests(unittest.TestCase):
 
         try:
             for _ in range(count):
-                candidates.append(lease.open_candidate(self.root, self.instance_id))
+                candidates.append(lease.open_candidate(self.root, self.instance_id, CHANNELS))
             self.assertEqual(len({candidate.fd for candidate in candidates}), count)
             self.assertEqual(len({candidate.parent_fd for candidate in candidates}), count)
             self.assertEqual(len(candidates), count)
-            original_inode = (self.base / lease.LEASE_NAME).stat().st_ino
+            original_inode = (self.base / lease.seat_file(lease.LEASE_NAME, CHANNELS)).stat().st_ino
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
                 futures = []
                 try:
@@ -198,15 +230,15 @@ class InstanceLeaseTests(unittest.TestCase):
                     self.assertEqual(outcomes.count("busy"), 999)
                     self.assertEqual(set(outcomes), {"winner", "busy"})
                     with self.assertRaises(lease.LeaseBusy):
-                        lease.acquire(self.root, self.instance_id)
+                        lease.acquire(self.root, self.instance_id, CHANNELS)
                 finally:
                     gate.set()
                     release.set()
                 for future in futures:
                     future.result(timeout=5)
             self.assertTrue(results.empty())
-            with lease.acquire(self.root, self.instance_id):
-                self.assertEqual((self.base / lease.LEASE_NAME).stat().st_ino, original_inode)
+            with lease.acquire(self.root, self.instance_id, CHANNELS):
+                self.assertEqual((self.base / lease.seat_file(lease.LEASE_NAME, CHANNELS)).stat().st_ino, original_inode)
         finally:
             release.set()
             for candidate in candidates:
@@ -249,25 +281,33 @@ with subprocess.Popen(["sh", "-c", command], stdin=subprocess.PIPE, stdout=subpr
             "PATH": os.pathsep.join((str(ssh.parent), str(Path(sys.executable).parent), "/usr/bin", "/bin"))}))
 
     def test_one_bot_set_has_one_holder_and_is_free_as_soon_as_it_closes(self):
-        with lease.acquire_bots(self.shared, self.TUI, {}):
+        with lease.acquire_bots(self.shared, self.TUI, CHANNELS, {}):
             with self.assertRaises(lease.LeaseBusy):
-                lease.acquire_bots(self.shared, dict(reversed(self.TUI.items())), {})
-            with lease.acquire_bots(self.shared, self.AGY, {}) as other:
+                lease.acquire_bots(self.shared, dict(reversed(self.TUI.items())), CHANNELS, {})
+            with lease.acquire_bots(self.shared, self.AGY, SECOND, {}) as other:
                 self.assertTrue(other.alive())
-        with lease.acquire_bots(self.shared, self.TUI, {}):
+        with lease.acquire_bots(self.shared, self.TUI, CHANNELS, {}):
             pass
+
+    def test_two_channel_seats_of_one_bot_run_together_without_sharing_a_channel(self):
+        with lease.acquire_bots(self.shared, self.TUI, CHANNELS, {}) as first:
+            with lease.acquire_bots(self.shared, self.TUI, SECOND, {}) as second:
+                self.assertTrue(first.alive() and second.alive())
+                for channels in (CHANNELS, SECOND, [CHANNELS[0], "900015"]):
+                    with self.assertRaises(lease.LeaseBusy):
+                        lease.acquire_bots(self.shared, self.TUI, channels[::-1], {})
 
     def test_two_hosts_contend_for_the_same_kernel_lock_and_link_loss_frees_it(self):
         (self.other / lease.HOST_FILE).write_text("lease-host\n")
-        with lease.acquire_bots(self.shared, self.TUI, {}):
+        with lease.acquire_bots(self.shared, self.TUI, CHANNELS, {}):
             with self.assertRaises(lease.LeaseBusy):
-                lease.acquire_bots(self.other, self.TUI, {})
-            with lease.acquire_bots(self.other, self.AGY, {}):
+                lease.acquire_bots(self.other, self.TUI, CHANNELS, {})
+            with lease.acquire_bots(self.other, self.AGY, SECOND, {}):
                 pass
-        remote = lease.acquire_bots(self.other, self.TUI, {})
+        remote = lease.acquire_bots(self.other, self.TUI, CHANNELS, {})
         self.addCleanup(remote.close)
         with self.assertRaises(lease.LeaseBusy):
-            lease.acquire_bots(self.shared, self.TUI, {})
+            lease.acquire_bots(self.shared, self.TUI, CHANNELS, {})
         self.assertTrue(remote.alive())
         remote.holder.kill()
         remote.holder.wait(timeout=10)
@@ -275,7 +315,7 @@ with subprocess.Popen(["sh", "-c", command], stdin=subprocess.PIPE, stdout=subpr
         deadline = time.monotonic() + 10
         while True:
             try:
-                lease.acquire_bots(self.shared, self.TUI, {}).close()
+                lease.acquire_bots(self.shared, self.TUI, CHANNELS, {}).close()
                 break
             except lease.LeaseBusy:
                 self.assertLess(time.monotonic(), deadline, "a dead link kept the shared lock")
@@ -283,7 +323,7 @@ with subprocess.Popen(["sh", "-c", command], stdin=subprocess.PIPE, stdout=subpr
     def test_an_unreachable_or_option_like_lease_host_never_falls_back_to_a_local_lock(self):
         for host in ("unreachable-host", "-oProxyCommand=true"):
             with self.subTest(host=host), self.assertRaises(InstanceError) as refused:
-                lease.acquire_bots(self.other, self.TUI, {lease.HOST_ENV: host})
+                lease.acquire_bots(self.other, self.TUI, CHANNELS, {lease.HOST_ENV: host})
             self.assertNotIsInstance(refused.exception, lease.LeaseBusy)
         self.assertEqual(list(self.other.glob(".gateway.*")), [])
 
@@ -324,8 +364,8 @@ class InstanceSupervisorTests(unittest.TestCase):
                     self.supervise(digest, spawn=spawn)
                 spawn.assert_not_called()
                 self.assertFalse((self.root / 'child-capture.json').exists())
-                self.assertTrue((self.fixture.base / lease.LEASE_NAME).exists())
-            with lease.acquire(self.root, self.fixture.instance_id):
+                self.assertTrue((self.fixture.base / lease.seat_file(lease.LEASE_NAME, declarations.profile()["channels"])).exists())
+            with lease.acquire(self.root, self.fixture.instance_id, self.manifest["profile"]["channels"]):
                 pass
 
     @contextlib.contextmanager
@@ -390,7 +430,7 @@ sys.exit({exit_code})
         self.assertNotIn(declarations.SENTINEL, json.dumps(capture))
         self.assertNotIn("TMUX", capture["environment"])
         self.assertNotIn("TMUX_PANE", capture["environment"])
-        with lease.acquire(self.root, self.fixture.instance_id):
+        with lease.acquire(self.root, self.fixture.instance_id, self.manifest["profile"]["channels"]):
             pass
 
     def test_umask_0002_build_runs_from_an_owned_0755_copy_with_a_payload_accepted_image(self):
@@ -467,7 +507,7 @@ sys.exit({exit_code})
                 with self.assertRaises(InstanceError):
                     self.supervise(digest, spawn=spawn, **variant)
                 spawn.assert_not_called()
-                self.assertFalse((self.fixture.base / lease.LEASE_NAME).exists())
+                self.assertFalse((self.fixture.base / lease.seat_file(lease.LEASE_NAME, declarations.profile()["channels"])).exists())
 
         with mock.patch.object(lifecycle, 'validate', return_value={**self.manifest, 'codex_login': {}}):
             for kwargs, reason in [({}, 'owned runtime resources'),
@@ -475,7 +515,7 @@ sys.exit({exit_code})
                 with self.subTest(kwargs=kwargs), self.assertRaisesRegex(InstanceError, reason):
                     self.supervise(digest, spawn=spawn, **kwargs)
                 spawn.assert_not_called()
-                self.assertFalse((self.fixture.base / lease.LEASE_NAME).exists())
+                self.assertFalse((self.fixture.base / lease.seat_file(lease.LEASE_NAME, declarations.profile()["channels"])).exists())
 
     def test_multiple_gateway_children_refuse_without_spawning(self):
         digest = self.binary_fixture()
@@ -483,7 +523,7 @@ sys.exit({exit_code})
         with self.assertRaises(InstanceError):
             self.supervise(digest, max_gateway=2, spawn=spawn)
         spawn.assert_not_called()
-        self.assertFalse((self.fixture.base / lease.LEASE_NAME).exists())
+        self.assertFalse((self.fixture.base / lease.seat_file(lease.LEASE_NAME, declarations.profile()["channels"])).exists())
 
     def test_wall_timeout_stops_only_owned_child_and_releases_lease(self):
         with self.child_channel() as (path, listener), contextlib.ExitStack() as cleanup:
@@ -515,7 +555,7 @@ sys.exit({exit_code})
             self.assertEqual(wait_budgets, [2, 0.1, 0.1])
         self.assertEqual(result["status"], "TIMEOUT")
         self.assertEqual(result["child_exit"], -9)
-        with lease.acquire(self.root, self.fixture.instance_id):
+        with lease.acquire(self.root, self.fixture.instance_id, self.manifest["profile"]["channels"]):
             pass
 
     def test_nonzero_child_exit_is_failed_and_never_restarted(self):
@@ -567,19 +607,20 @@ sys.exit({exit_code})
                         connected.settimeout(30)
                         self.assertEqual(connected.recv(1), b"R")
                         capture = json.loads((self.root / "child-capture.json").read_text())
-                        lease_path = self.fixture.base / lease.LEASE_NAME
+                        lease_path = self.fixture.base / lease.seat_file(lease.LEASE_NAME, declarations.profile()["channels"])
                         original_inode = lease_path.stat().st_ino
                         wrapper.kill()
                         wrapper.wait(timeout=30)
                         self.assertEqual(wrapper.returncode, -9)
                         with self.assertRaises(lease.LeaseBusy):
-                            lease.acquire(self.root, self.fixture.instance_id)
+                            lease.acquire(self.root, self.fixture.instance_id, self.manifest["profile"]["channels"])
                         with self.assertRaises(lease.LeaseBusy):
-                            lease.acquire_bots(self.fixture.base, self.manifest["profile"]["bots"], {})
+                            lease.acquire_bots(self.fixture.base, self.manifest["profile"]["bots"],
+                               self.manifest["profile"]["channels"], {})
                         self.assertEqual(lease_path.stat().st_ino, original_inode)
                         connected.shutdown(socket.SHUT_WR)
                         self.assertEqual(connected.recv(1), b"")
-                    with lease.acquire(self.root, self.fixture.instance_id) as next_owner:
+                    with lease.acquire(self.root, self.fixture.instance_id, self.manifest["profile"]["channels"]) as next_owner:
                         self.assertEqual(lease_path.stat().st_ino, original_inode)
                         self.assertNotEqual(next_owner.nonce, capture["witness"]["nonce"])
                     print("WRAPPER_REACQUIRE " + json.dumps({
@@ -595,16 +636,32 @@ sys.exit({exit_code})
 
     def test_cli_busy_is_nonzero_and_never_reports_ready(self):
         digest = self.binary_fixture()
-        with lease.acquire(self.root, self.fixture.instance_id):
+        with lease.acquire(self.root, self.fixture.instance_id, self.manifest["profile"]["channels"]):
             result = self.fixture.cli("up", "--instance", self.fixture.instance_id,
                                       "--head", self.manifest["head"], "--binary-sha256", digest,
                                       "--wall-timeout", "1", "--stop-grace", "0.1")
         self.assertEqual(result.returncode, 5, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"status": "DEFERRED_BUSY", "live_ready": False})
 
+    def test_gateways_of_one_bot_start_five_seconds_apart_after_slow_preparation(self):
+        digest, second, starts = self.binary_fixture(), str(uuid.uuid4()), []
+        selected = declarations.profile()
+        selected["channels"] = selected["features"]["env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"] = SECOND
+        prepared, head = threading.Barrier(2), self.manifest["head"]
+        spawn = lambda *args, **kwargs: starts.append(time.monotonic()) or subprocess.Popen(*args, **kwargs)
+        with (mock.patch.object(lease.sys, "platform", "linux"), mock.patch.object(lifecycle, "admit_memory"),
+              mock.patch.object(lifecycle, "worktree_identity", lambda _worktree: (prepared.wait(20), head)[1]),
+              concurrent.futures.ThreadPoolExecutor(2) as pool):
+            declarations.prepare(self.fixture.base, second, self.fixture.worktree, selected, {})
+            runs = [pool.submit(lifecycle.supervise, self.fixture.base, instance, {}, head=head, binary_sha256=digest,
+                                wall_timeout=30, stop_grace=.1, spawn=spawn) for instance in (self.fixture.instance_id, second)]
+            self.assertEqual([run.result()["status"] for run in runs], ["STOPPED", "STOPPED"])
+        self.assertGreaterEqual(abs(starts[1] - starts[0]), 5)
+
     def test_up_defers_before_spawn_while_another_host_uses_its_bots(self):
         digest, spawn = self.binary_fixture(), mock.Mock()
-        with lease.acquire_bots(self.fixture.base, self.manifest["profile"]["bots"], {}):
+        with lease.acquire_bots(self.fixture.base, self.manifest["profile"]["bots"],
+                               self.manifest["profile"]["channels"], {}):
             with self.assertRaises(lease.LeaseBusy):
                 self.supervise(digest, spawn=spawn)
         spawn.assert_not_called()
@@ -646,45 +703,45 @@ class KeeperAdmissionTests(unittest.TestCase):
 
     def test_fixed_resource_lock_is_held_until_confirmed_exit(self):
         keeper = self.api()
-        owner = keeper.ResourceLock(self.root, str(uuid.uuid4()))
-        original = (self.base / keeper.LOCK_NAME).stat()
+        owner = keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)
+        original = (self.base / lease.seat_file(keeper.LOCK_NAME, CHANNELS)).stat()
         try:
             self.assertFalse(os.get_inheritable(owner.fd))
             # An independent open, not the O_EXCL marker, proves the flock contract.
             import fcntl
-            fd = os.open(self.base / keeper.LOCK_NAME, os.O_RDWR)
+            fd = os.open(self.base / lease.seat_file(keeper.LOCK_NAME, CHANNELS), os.O_RDWR)
             try:
                 with self.assertRaises(BlockingIOError):
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             finally:
                 os.close(fd)
             with self.assertRaises((ValueError, OSError)):
-                keeper.ResourceLock(self.root, str(uuid.uuid4()))
+                keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)
             owner.finish()
         finally:
             owner.close()
-        again = keeper.ResourceLock(self.root, str(uuid.uuid4()))
+        again = keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)
         try:
-            self.assertEqual((self.base / keeper.LOCK_NAME).stat().st_ino, original.st_ino)
+            self.assertEqual((self.base / lease.seat_file(keeper.LOCK_NAME, CHANNELS)).stat().st_ino, original.st_ino)
             again.finish()
         finally:
             again.close()
 
     def test_lost_keeper_marker_refuses_without_pid_adoption(self):
         keeper = self.api()
-        owner = keeper.ResourceLock(self.root, str(uuid.uuid4()))
-        marker = (self.base / keeper.MARKER_NAME).read_bytes()
+        owner = keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)
+        marker = (self.base / lease.seat_file(keeper.MARKER_NAME, CHANNELS)).read_bytes()
         owner.close()  # Simulates kernel FD loss with unconfirmed resources.
         from unittest import mock
         with mock.patch.object(os, "kill", side_effect=AssertionError("foreign PID signal")):
             with self.assertRaises(ValueError):
-                keeper.ResourceLock(self.root, str(uuid.uuid4()))
-        self.assertEqual((self.base / keeper.MARKER_NAME).read_bytes(), marker)
+                keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)
+        self.assertEqual((self.base / lease.seat_file(keeper.MARKER_NAME, CHANNELS)).read_bytes(), marker)
 
     def test_replaced_owner_or_lock_is_not_unlinked(self):
         keeper = self.api()
-        owner = keeper.ResourceLock(self.root, str(uuid.uuid4()))
-        marker = self.base / keeper.MARKER_NAME
+        owner = keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)
+        marker = self.base / lease.seat_file(keeper.MARKER_NAME, CHANNELS)
         try:
             marker.rename(self.base / "owned-old")
             marker.write_text("foreign replacement")
@@ -699,9 +756,9 @@ class KeeperAdmissionTests(unittest.TestCase):
         keeper = self.api()
         foreign = self.base / "foreign"
         foreign.write_text("unchanged")
-        (self.base / keeper.LOCK_NAME).symlink_to(foreign)
+        (self.base / lease.seat_file(keeper.LOCK_NAME, CHANNELS)).symlink_to(foreign)
         with self.assertRaises((ValueError, OSError)):
-            keeper.ResourceLock(self.root, str(uuid.uuid4()))
+            keeper.ResourceLock(self.root, str(uuid.uuid4()), CHANNELS)
         self.assertEqual(foreign.read_text(), "unchanged")
 
     def test_protocol_binds_exact_root_nonce_and_action(self):

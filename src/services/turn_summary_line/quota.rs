@@ -248,6 +248,35 @@ pub fn record_launch(
     Ok(overlay)
 }
 
+pub async fn publish_shared_profile_quotas(pg_pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
+    let now = chrono::Utc::now().timestamp();
+    let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
+        "SELECT provider, profile_id, data, fetched_at FROM rate_limit_cache
+         WHERE provider = 'codex' OR (provider = 'claude' AND fetched_at BETWEEN $1 AND $2)",
+    )
+    .bind(now - MAX_AGE_SECONDS)
+    .bind(now)
+    .fetch_all(pg_pool)
+    .await?;
+    for (provider, profile_id, data, fetched_at) in rows {
+        publish(&provider, &profile_id, &data, fetched_at);
+    }
+    Ok(())
+}
+
+pub async fn restore_profile_quotas_on_startup(pg_pool: &sqlx::PgPool) {
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        publish_shared_profile_quotas(pg_pool),
+    )
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!("[rate-limit-sync] startup quota restore failed: {error}"),
+        Err(error) => tracing::warn!("[rate-limit-sync] startup quota restore timed out: {error}"),
+    }
+}
+
 pub fn publish(provider: &str, profile: &str, data: &str, fetched_at: i64) {
     let Some(provider) = profile_quota_provider(provider) else {
         return;

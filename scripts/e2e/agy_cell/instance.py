@@ -96,8 +96,7 @@ def pool_idle(config, base=None):
         return True
     try:
         root = instance_root(base or Path.home() / ".adk/dev/instances", current["instance_id"])
-        pool_lease.acquire(root, current["instance_id"]).close()
-        return True
+        return not pool_lease.holds_seat(root.parent, current["instance_id"])
     except (InstanceError, OSError):
         return False
 
