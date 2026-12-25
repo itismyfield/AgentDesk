@@ -194,7 +194,12 @@ impl HealthRegistry {
         let turn_id = Some(crate::db::turns::discord_turn_id(channel, message));
         let name = format!("{}:{}", request.source, request.author_id);
         let input = steering_frame(&request.source, request.author_id, &name, &request.text);
-        match seat.offer(pool, &shared.token_hash, message, input).await {
+        match seat
+            .offer(pool, &shared.token_hash, message, input, |action| {
+                shared.restart.input_grants.unless_stopped(action).is_some()
+            })
+            .await
+        {
             SteeringOffer::Joined => Some(HumanInputDelivery::Injected { turn_id }),
             SteeringOffer::Held => Some(HumanInputDelivery::Unconfirmed {
                 turn_id,
