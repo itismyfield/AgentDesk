@@ -374,7 +374,17 @@ async fn scenario_with_lock_timeout(
     let gateway_posts = discord_mock::DiscordMockState::new();
     gateway_posts.allow_guild_channel(channel, BOOT_GATEWAY);
     let (proxy, gateway, server) = discord_mock::start(gateway_posts.clone()).await;
-    let context = discord_mock::serenity_context(proxy, gateway).await;
+    let context = crate::services::discord::test_fixtures::gateway_context_for_test(
+        Arc::new(
+            serenity::HttpBuilder::new("test-token")
+                .client(adk_runtime::services::discord_http::build_discord_reqwest_client())
+                .proxy(proxy)
+                .ratelimiter_disabled(true)
+                .build(),
+        ),
+        gateway,
+    )
+    .await;
     assert!(shared.http.cached_serenity_ctx.set(context).is_ok());
     let discord = Discord::new().await;
     let ready = host::process_readiness();
