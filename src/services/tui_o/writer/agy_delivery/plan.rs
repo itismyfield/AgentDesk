@@ -85,7 +85,7 @@ impl Plan {
         execution: uuid::Uuid,
         body: &str,
     ) -> Self {
-        let plan = Self::derive(
+        let plan = Self::record(
             Seal {
                 key: lease.key,
                 last_seq: 2,
@@ -98,6 +98,8 @@ impl Plan {
                     posted: 0,
                 },
             },
+            None,
+            Some(DONE_FOOTER.into()),
             None,
         )
         .unwrap();
