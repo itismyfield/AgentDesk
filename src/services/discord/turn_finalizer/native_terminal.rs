@@ -49,6 +49,7 @@ pub(crate) fn unanswered(source: Option<Source>, hash: &str) -> Option<bool> {
             let value: serde_json::Value = serde_json::from_slice(&row.line).ok()?;
             let input = match native::classify(&value) {
                 Some(QueueRecord::Absorbed(body) | QueueRecord::Prompt(body)) => Some(body),
+                Some(QueueRecord::Enqueue(_) | QueueRecord::Withdraw(_)) => None,
                 _ => native::receipt_input(&value),
             };
             found |= input.is_some_and(|body| frame_hashes(&body).iter().any(|h| h == hash));
