@@ -268,9 +268,7 @@ impl HttpStart {
             channel_id: channel.get(),
         };
         match lookup(pool, "", origin, &[target]).await? {
-            Some(InputResult::Terminal(receipt) | InputResult::Retained(receipt))
-                if receipt.channel_id == channel.to_string() =>
-            {
+            Some(InputResult::Terminal(receipt) | InputResult::Retained(receipt)) => {
                 return Ok(Some((receipt.turn_id, "started")));
             }
             Some(InputResult::Running { execution_id, .. }) => {
@@ -284,7 +282,7 @@ impl HttpStart {
                 };
                 return Ok(Some((turn, status)));
             }
-            _ => {}
+            None => {}
         }
         #[cfg(unix)]
         if *provider == ProviderKind::Antigravity

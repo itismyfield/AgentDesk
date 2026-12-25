@@ -360,9 +360,9 @@ async fn origin_receipt(
             SELECT turn_id, channel_id, thread_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason, 1 AS tier
             FROM turns_archive WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
          ) found
-         WHERE terminal_outcome IS NOT NULL AND (agent_id = NULLIF($2, '') OR ARRAY[channel_id, thread_id] && $3::text[])
+         WHERE terminal_outcome IS NOT NULL AND (agent_id = NULLIF($2, '') OR ARRAY[COALESCE(thread_id, channel_id), CASE WHEN $2 <> '' THEN channel_id END] && $3::text[])
            AND (NOT $4 OR ((agent_id IS NULL OR $2 = '' OR agent_id = $2) AND
-                           (cardinality($3::text[]) = 0 OR ARRAY[channel_id, thread_id] && $3::text[])))
+                           (cardinality($3::text[]) = 0 OR ARRAY[COALESCE(thread_id, channel_id), CASE WHEN $2 <> '' THEN channel_id END] && $3::text[])))
          ORDER BY COALESCE(thread_id, channel_id) = ANY($3) DESC, terminal_confirmed_at, tier
          LIMIT 1",
     )
