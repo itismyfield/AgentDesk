@@ -30,7 +30,7 @@
 | 이슈 상태 맞춤(#7465) | `src/db/campaigns/issue_sync.rs:163` (`apply_issue_facts`), `:271` (`on_closed`), `:329` (`on_open`) | `post_merge_hold` 노드는 자동 완료 제외(`:148`, `:289`) |
 | `issue_drift` 계산 | `src/db/campaigns/issue_sync.rs:81` (`drift_entries`) | 저장된 서버 칸을 읽어 목록화, 매 요청 |
 | 활성 캠페인 읽기 | `src/db/campaigns/issue_sync.rs:99` (`active_campaigns`) | |
-| github-sync 주기 | `src/server/github_sync.rs:79` (`fetch_issues`), `:99` (`sync_github_issues_for_repo_pg`) | |
+| github-sync 주기 | `src/server/github_sync.rs:77` (`fetch_issues`), `:99` (`sync_github_issues_for_repo_pg`) | |
 | 열린 이슈 읽기 | `src/github/sync.rs:58` (`fetch_issues`), `:69` (`fetch_issues_with_cutoff`) | `--state all --limit 100`(`PRIMARY_FETCH_LIMIT`, `:18`) + 최근 30일 닫힘; 결과를 저장하지 않음 |
 | 카드·노드 동기 진입 | `src/github/sync.rs:193` (`sync_github_issues_for_repo_pg_with_adapter`) | 카드 다음 캠페인 노드 |
 | 노드 쪽 동기 | `src/github/sync/campaign_nodes.rs:17` (`sync_campaign_nodes`) | 연결된 이슈만 번호로 읽음 |

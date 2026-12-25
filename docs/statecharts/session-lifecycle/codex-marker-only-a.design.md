@@ -247,7 +247,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `codex_tui_restore (T3 이전),317` | fence→Source→verified registration·under-authority hint writer. Source 재진입 금지 | AFenceContender/ARecheck |
 | `codex.rs,1520,1546,1588` | wrapper 기존 Herdr 거절 유지. 삭제/owner 게시/생성 경계 fence. A는 LegacyTmuxWrapper hint를 정리하지 않음 | fence; live takeover 범위 밖 |
 | `absence_launch (T3 이전),149,283,293` | 기존 거절·Source 검증 유지, under-source cleanup outer fence | ARecheck; 기존 caller 권한 불변 |
-| `tmux_common/session_markers.rs:125`, [당시 세션 파일 정리](https://github.com/itismyfield/AgentDesk/blob/289f41b1d0f48fab0dc426e652308eced4326fce/src/services/tmux_common.rs#L1183-L1196) | 정상 writer/cleanup과 under-authority variant가 같은 물리 fence 참여. A는 broad cleanup 호출 금지 | AUnlinkCanonical/AUnlinkAlias의 구현 전제 |
+| `tmux_common/session_markers.rs:109`, [당시 세션 파일 정리](https://github.com/itismyfield/AgentDesk/blob/289f41b1d0f48fab0dc426e652308eced4326fce/src/services/tmux_common.rs#L1183-L1196) | 정상 writer/cleanup과 under-authority variant가 같은 물리 fence 참여. A는 broad cleanup 호출 금지 | AUnlinkCanonical/AUnlinkAlias의 구현 전제 |
 | `clear_relaunch (T3 이전),220` | 기존 explicit_clear Source closure 앞 fence | AChange(epoch), 권한 불변 |
 | `discord/commands/control/clear_teardown/execution_cleanup.rs:283,298`, `managed_reset.rs (T3 이전 78행),117` | fence→try Source, 기존 end/kill 판단 유지. 경합 Retry | AChange(epoch), 권한 불변 |
 | `herdr_launch/runtime_marker.rs:14,26,68,91` | 기존 Fresh/Retired host·nonce·Missing 관문 유지, outer fence | A와 별도 nonce 엄격 경로 |
@@ -319,7 +319,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `session_resume.rs` | clear_resume_runtime_binding | AChange/source evidence; 기존 binding cleanup 별도 |
 | `stale_turn_reconciler.rs` | independent_tmux_liveness | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `tmux_common.rs:5,6,1045,1213` | (module) / cleanup_session_temp_files_under_source_authority / tmux_exact_target | AFenceContender; publisher fence |
-| `tmux_common/session_markers.rs:125,129,134,137` | resolve_tmux_runtime_kind_marker / write_tmux_runtime_kind_marker | AFenceContender; publisher fence |
+| `tmux_common/session_markers.rs:86,90,95,98` | resolve_tmux_runtime_kind_marker / write_tmux_runtime_kind_marker | AFenceContender; publisher fence |
 | `tui_o/cutover/channel_gate.rs` | session_kind | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `tui_prompt_dedupe/runtime_binding.rs` (T3 이전 927행) | clear_tmux_runtime_binding | AChange/source evidence; 기존 binding cleanup 별도 |
 | `absent_open (T3 이전),99` | runtime_markers_match / target_absent | AObserve registry guard; 기존 process 효과 별도 |
