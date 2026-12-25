@@ -1,6 +1,7 @@
 use super::*;
 use crate::db::replay_disposition::write::CanonicalInput;
 use crate::domain::agent_handoff::InterruptPolicy;
+use crate::domain::human_input::ExternalHold;
 use crate::services::discord::health::turn_deliver;
 use crate::services::discord::router::intake_dispatch::replay_admission::{
     self as admission, ReplayPreflight, StartStop,
@@ -415,5 +416,33 @@ impl Request<'_> {
                 "{other:?}; retry with the original reservation"
             ))),
         }
+    }
+}
+
+impl HeadlessTurnReservation {
+    pub(in crate::services::discord) async fn hold(
+        &self,
+        shared: &Arc<SharedData>,
+        channel: ChannelId,
+    ) -> Option<ExternalHold> {
+        use std::sync::atomic::Ordering::Acquire;
+        let restart = &shared.restart;
+        if !restart.reconcile_done.load(Acquire)
+            || restart.restart_pending.load(Acquire)
+            || shared
+                .mailbox(channel)
+                .has_active_turn()
+                .await
+                .unwrap_or(true)
+        {
+            return Some(ExternalHold::Busy);
+        }
+        #[cfg(unix)]
+        if shared.provider == ProviderKind::Antigravity
+            && !crate::services::discord::session_idle_cleanup::agy_delivery_idle(shared, channel)
+        {
+            return Some(ExternalHold::Busy);
+        }
+        turn_deliver::external_turn_hold(shared, &shared.provider, channel).await
     }
 }

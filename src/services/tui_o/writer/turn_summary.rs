@@ -12,8 +12,8 @@ use crate::domain::provider_error::{FailureEvidence, claude_failure};
 use crate::services::codex_tui::rollout_index::summary_context;
 use crate::services::tui_o::shadow::capture::same_file;
 use crate::services::tui_o::shadow::{
-    CODEX_BODYLESS_ABORT_VERSION, ShadowProvider, SourceId, TURN_SUMMARY_SUFFIX, UnitKey,
-    UnitKeyRef, UnitKind,
+    CODEX_BODYLESS_ABORT_VERSION, CODEX_ERROR_FOOTER_VERSION, ShadowProvider, SourceId,
+    TURN_SUMMARY_SUFFIX, UnitKey, UnitKeyRef, UnitKind,
 };
 use crate::services::tui_prompt_dedupe::{
     binding_context::verified_codex_execution_root, binding_events as p5,
@@ -382,6 +382,7 @@ impl TurnSummaryRun {
         let Some(turn) = self.open.take() else {
             return Vec::new();
         };
+        let mut work = Vec::new();
         if version >= crate::services::tui_o::shadow::CODEX_TERMINAL_ERROR_VERSION
             && let Some(((error, _), id)) = error.as_ref().zip(id)
         {
@@ -392,7 +393,7 @@ impl TurnSummaryRun {
                 let profile = (self.codex_profile_for_sessions)(&root)?;
                 quota::codex_exhausted_reset(&profile, observed?, self.codex_subscription_check)
             });
-            return vec![Derived::Piece(PieceWork {
+            work.push(Derived::Piece(PieceWork {
                 tool_card_members: Vec::new(),
                 unit_key: UnitKey {
                     channel_id: self.channel,
@@ -405,7 +406,10 @@ impl TurnSummaryRun {
                 output_origin: None,
                 notice_origin: None,
                 reply: None,
-            })];
+            }));
+            if version < CODEX_ERROR_FOOTER_VERSION {
+                return work;
+            }
         }
         let cancelled = match self.provider {
             ShadowProvider::Claude => value.get("type").and_then(Value::as_str) == Some("user"),
@@ -417,9 +421,10 @@ impl TurnSummaryRun {
             Some(first) => turn.eligible.then_some(first),
             None => id
                 .filter(|_| {
-                    self.provider == ShadowProvider::Codex
-                        && cancelled
-                        && version >= CODEX_BODYLESS_ABORT_VERSION
+                    !work.is_empty()
+                        || self.provider == ShadowProvider::Codex
+                            && cancelled
+                            && version >= CODEX_BODYLESS_ABORT_VERSION
                 })
                 .map(|id| UnitKey {
                     channel_id: self.channel,
@@ -429,7 +434,7 @@ impl TurnSummaryRun {
                 }),
         };
         let Some(mut key) = key else {
-            return Vec::new();
+            return work;
         };
         let closing = (self.provider == ShadowProvider::Claude)
             .then(|| claude_failure(value))
@@ -541,7 +546,7 @@ impl TurnSummaryRun {
         if let Some(pairs) = restored_pairs {
             payload.push_str(&format!("\n-# (최근 대화 {pairs}개를 읽어들였습니다)"));
         }
-        vec![Derived::Piece(PieceWork {
+        work.push(Derived::Piece(PieceWork {
             tool_card_members: Vec::new(),
             output_origin: None,
             unit_key: key,
@@ -549,7 +554,8 @@ impl TurnSummaryRun {
             payload,
             notice_origin: None,
             reply: None,
-        })]
+        }));
+        work
     }
 }
 
