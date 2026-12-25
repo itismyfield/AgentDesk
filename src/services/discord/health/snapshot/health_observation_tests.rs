@@ -395,6 +395,7 @@ fn health_snapshot_by_late_start_keeps_the_request_deadline() {
     let main = main_runtime();
     let registry = HealthRegistry::new();
     let claude = main.block_on(provider(&registry, "claude"));
+    let mut answering = Vec::new();
     for (n, late) in [(1, 800), (3, 1_150)] {
         let (silent, normal) = (channel(6_871_390_000, n), channel(6_871_390_000, n + 1));
         let parked = parked_runtime();
@@ -420,7 +421,7 @@ fn health_snapshot_by_late_start_keeps_the_request_deadline() {
                 mailbox(&json, "claude", normal).expect("the answering actor keeps its row");
             assert_eq!(entry["has_cancel_token"], true);
         });
-        let _driver = Driver::answer_from(parked, Duration::ZERO);
+        answering.push(Driver::answer_from(parked, Duration::ZERO));
         main.block_on(async {
             assert_answers_after_release(&registry, &claude, &[(silent, true), (normal, true)])
                 .await;
