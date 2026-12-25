@@ -236,14 +236,20 @@ fn final_answer_in(
     events: &Value,
 ) -> Result<FinalAnswer, AnswerAbsenceReason> {
     let provider = provider.ok_or(AnswerAbsenceReason::RecordMissing)?;
-    let source = match provider {
-        "antigravity" => "agy_terminal_result",
-        "claude" => "claude_terminal_result",
-        "codex" => "codex_terminal_message",
-        _ => return Err(AnswerAbsenceReason::ResultUnverified),
-    };
+    if !matches!(provider, "antigravity" | "claude" | "codex") {
+        return Err(AnswerAbsenceReason::ResultUnverified);
+    }
     let message = headless_final_message(provider, events)?;
-    let mut boundary = json!({"turn_id":turn_id,"result_event_index":message.result_event_index});
+    let source = match (provider, message.result_event_index) {
+        ("antigravity", _) => "agy_terminal_result",
+        ("codex", _) => "codex_terminal_message",
+        (_, Some(_)) => "claude_terminal_result",
+        (_, None) => "claude_terminal_message",
+    };
+    let mut boundary = json!({"turn_id":turn_id});
+    if let Some(index) = message.result_event_index {
+        boundary["result_event_index"] = json!(index);
+    }
     if let Some(index) = message.assistant_event_index {
         boundary["assistant_event_index"] = json!(index);
     }
