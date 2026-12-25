@@ -1,4 +1,5 @@
 # Claude Idle 입력 준비 확정 — #8080 설계 d2
+<!-- doc-path-refs: removed src/services/claude_tui/hook_registry.rs hook_registry.rs claude_tui/hook_registry.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs -->
 <!-- doc-path-refs: removed src/services/claude/tui_session_launch/prepared.rs src/services/claude_compact_trigger.rs src/services/claude_tui/readiness/compact.rs -->
 
@@ -200,8 +201,7 @@ daemon만 재시작하고 provider는 살아 있으면 새 Start를 기다리지
 ### Terminal whitelist와 continuation/suppression 최소 계약 (P2)
 
 공유 tui_turn_state.rs:612는 system/stop_hook_summary·turn_duration·init를 모두 Idle로 분류한다.
-반면 discord/turn_finalizer/transcript_lines.rs:463-475은 stop_hook_summary를 SoftStopHookSummary candidate로만 내고
-`turn_finalizer/transcript_lines/tests.rs`의 `process_watcher_lines_treats_stop_hook_summary_as_soft_terminal_candidate` 시험은 그 뒤 late assistant text를 같은 응답에 합친다. 이 두 계약은 다르다.
+반면 discord/turn_finalizer/transcript_lines.rs는 stop_hook_summary를 턴 끝으로 보지 않고 그 뒤 late assistant text를 같은 응답에 합친다. 이 두 계약은 다르다.
 readiness 전용 wrapper는 공유 observer/stream parser를 바꾸지 않고 아래 추가 조건을 적용한다.
 
 구현 A 추가 진입점: hook_server.rs의 output guard Hold/Blocked 조기 응답도 root Stop이면 공통 continuation 기록 함수를 호출한다. SubagentStop은 parent latch를 변경하지 않는다.

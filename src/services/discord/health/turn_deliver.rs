@@ -6,7 +6,9 @@ mod decision_target;
 #[cfg(test)]
 pub(in crate::services) mod inject {
     #[cfg(unix)]
-    pub(in crate::services) mod first_input;
+    mod first_input {
+        mod pg_tests;
+    }
     pub(crate) mod test_hook;
 }
 #[cfg(all(test, unix))]
