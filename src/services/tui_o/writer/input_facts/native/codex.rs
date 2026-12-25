@@ -1,4 +1,6 @@
 use super::*;
+use crate::services::tui_o::writer::reply_anchor::{RunAnchor, anchor_of};
+use crate::services::tui_prompt_dedupe::is_codex_context_record;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -63,6 +65,9 @@ impl Rollout {
             return Err("Codex session metadata missing".into());
         }
         if value["type"] == "response_item" && p["type"] == "message" && p["role"] == "user" {
+            if is_codex_context_record(p) {
+                return Ok(());
+            }
             if let Some(hash) = digest(&p["content"]) {
                 let turn = p["internal_chat_message_metadata_passthrough"]["turn_id"]
                     .as_str()
@@ -202,6 +207,40 @@ impl Rollout {
             receipt.joined = joined.contains(&receipt.record().2);
         }
         receipts
+    }
+
+    pub(super) fn anchored_runs(&self, analysis: &Analysis) -> Vec<RunAnchor> {
+        let mut openers = std::collections::HashMap::new();
+        for (fact, _, run) in self.bound() {
+            openers.entry(run.start).or_insert(fact.range.1);
+        }
+        let ended = analysis.evidence.iter().filter_map(|e| {
+            let run = e.run.as_ref()?;
+            Some((run.start, Some(e.range.1), e.range.0, &e.ticket))
+        });
+        let open = analysis
+            .running
+            .iter()
+            .map(|r| (r.run, None, r.range.0, &r.ticket));
+        let mut runs: Vec<RunAnchor> = Vec::new();
+        for (start, end, at, ticket) in ended.chain(open) {
+            if runs.last().is_none_or(|run| run.start != start) {
+                runs.push(RunAnchor {
+                    start,
+                    end,
+                    ..Default::default()
+                });
+            }
+            let (Some(run), Some(anchor)) = (runs.last_mut(), anchor_of(ticket)) else {
+                continue;
+            };
+            if openers.get(&start) == Some(&at) {
+                run.opener = Some(anchor);
+            } else {
+                run.joined.push((anchor, at));
+            }
+        }
+        runs
     }
 
     pub(super) fn analyze(

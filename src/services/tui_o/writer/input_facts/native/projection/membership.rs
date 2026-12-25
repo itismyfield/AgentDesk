@@ -98,6 +98,7 @@ impl Projection {
         }
         if self.binding.provider == ShadowProvider::Codex {
             analysis = self.rollout.analyze(&self.binding, &scoped, self.through);
+            runs = self.rollout.anchored_runs(&analysis);
         }
         let mut executed = analysis.evidence;
         executed.retain(|e| {
@@ -116,17 +117,10 @@ impl Projection {
             else {
                 continue;
             };
-            if self.binding.provider == ShadowProvider::Codex {
-                if runs.last().is_none_or(|r| r.start != run.start) {
-                    runs.push(RunAnchor {
-                        start: run.start,
-                        end: Some(e.range.1),
-                        ..Default::default()
-                    });
-                }
-                if let Some(anchor) = runs.last_mut() {
-                    anchor.pieces.push((start, PieceOwner::Registered));
-                }
+            if self.binding.provider == ShadowProvider::Codex
+                && let Some(anchor) = runs.iter_mut().find(|r| r.start == run.start)
+            {
+                anchor.pieces.push((start, PieceOwner::Registered));
             }
             let Some(message) = e.ticket.key.primary().filter(|id| {
                 crate::services::tui_input::input_key::is_real_discord_message_id_value(*id)
