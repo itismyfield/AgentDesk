@@ -28,6 +28,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         if !self.edit_posted(target, edit.contents(), None).await {
             return false;
         }
+        if self.store.ledger().tool_card_released(key) {
+            return true;
+        }
         let entry = CardEntry::Edited {
             key: key.clone(),
             statuses: edit.statuses(),
