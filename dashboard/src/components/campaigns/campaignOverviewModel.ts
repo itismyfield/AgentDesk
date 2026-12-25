@@ -114,10 +114,10 @@ export function ledgerRepairs(tasks: readonly OverviewTask[], tr: Tr) {
   return { count, text };
 }
 
-/** The assignee's agent by id, name or alias; no match means no icon. */
+/** The assignee's agent by id or name; no match means no icon. */
 export function findAgent(roster: Agent[] | null, name: string | null): Agent | undefined {
   const key = name?.trim().toLowerCase();
-  return key ? roster?.find((agent) => [agent.id, agent.name, agent.alias, agent.name_ko].some((value) => value?.toLowerCase() === key)) : undefined;
+  return key ? roster?.find((agent) => [agent.id, agent.name, agent.name_ko].some((value) => value?.toLowerCase() === key)) : undefined;
 }
 
 /** 작업 찾기: every task whose id, number, title, summary, stage, group, assignee or session holds the query. */

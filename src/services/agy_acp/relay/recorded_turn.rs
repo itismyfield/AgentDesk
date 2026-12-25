@@ -232,8 +232,9 @@ async fn drive(
     handed_off: &mut bool,
     setup_done: tokio::sync::oneshot::Sender<()>,
 ) -> Result<(), PromptFailure> {
+    let steering = observer.steering_enabled() && request.prompt != "/compact";
     let controller = launch
-        .attach_for_turn(Duration::from_secs(10), observer.steering_enabled())
+        .attach_for_turn(Duration::from_secs(10), steering)
         .await
         .map_err(|_| unavailable(launch, request.resume))?;
     let mut driver = Driver {

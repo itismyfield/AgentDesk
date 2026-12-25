@@ -40,6 +40,7 @@ async fn agy_post_checks_current_db_owner_pg() {
     let payload = "answer";
     let nonce = "agy:0123456789abcdef01234";
     let mut piece = Piece {
+        attachment: None,
         source: 0..payload.len(),
         payload: payload.into(),
         nonce: nonce.into(),
@@ -253,4 +254,102 @@ async fn owner_repost_wire_mentions_override_unsafe_client_defaults() {
     assert_eq!(requests.len(), 1);
     let body: Value = serde_json::from_slice(&requests[0].1).unwrap();
     assert_eq!(body["allowed_mentions"]["parse"], json!(["users"]));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn postgres_outage_keeps_the_writer_and_posts_the_card_once_pg() {
+    use super::settle_over_http::{BOT, message, ok};
+    use crate::services::discord::outbound::o_writer_io::GatewayPort;
+    use crate::services::tui_o::writer::pieces::{Derived, PieceWork};
+    use crate::services::tui_o::writer::{deliver::Step, local_retry};
+
+    const OUTAGE_CHANNEL: u64 = 73_369_491;
+    let (_db, pool, origin) = output::tests::fixture(&OUTAGE_CHANNEL.to_string()).await;
+    let starved = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_millis(200))
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let held = starved.acquire().await.unwrap();
+    let card = "-# ▸ Bash  ?";
+    let mock = Mock::start(vec![ok(message(OUTAGE_CHANNEL, 9001, BOT, card))]).await;
+    let runtime = tempfile::tempdir().unwrap();
+    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, runtime.path())
+        .unwrap()
+        .unwrap();
+    let init = Initialized {
+        initial_binding_seq: None,
+        policy_parent: None,
+        channel: OUTAGE_CHANNEL,
+        sources: Vec::new(),
+        initial_anchor: 0,
+        build_digest: "fixture".into(),
+        at: chrono::Utc::now(),
+    };
+    store
+        .begin_fixture_era_as(&init, crate::services::tui_o::store::InitOrigin::Fresh)
+        .unwrap();
+    let era = store.read_era().unwrap().unwrap();
+    let http = serenity::HttpBuilder::new("test-token")
+        .proxy(mock.base.clone())
+        .ratelimiter_disabled(true)
+        .build();
+    let port = GatewayPort::new(Arc::new(http), BOT).with_owner_scope(output::Scope {
+        pool: starved.clone(),
+        provider: "claude".into(),
+    });
+    let gate = Arc::new(OwnershipGate::default());
+    gate.acquired();
+    let alarms = Alarms::default();
+    let mut writer = ChannelWriter::new(
+        store.open_channel(&era, OUTAGE_CHANNEL).unwrap().unwrap(),
+        gate,
+        Arc::new(port),
+        Lease,
+        alarms.clone(),
+    );
+    let item = |key: &str| {
+        Derived::Piece(PieceWork {
+            tool_card_members: Vec::new(),
+            output_origin: Some(origin.seal(card)),
+            unit_key: UnitKey {
+                channel_id: OUTAGE_CHANNEL,
+                provider: ShadowProvider::Claude,
+                native_key: format!("{key}:0#card"),
+                kind: UnitKind::Tool,
+            },
+            index: 0,
+            payload: card.into(),
+            notice_origin: None,
+            reply: None,
+        })
+    };
+
+    writer.deliver(&item("outage")).await;
+    assert!(!writer.is_stopped(), "{:?}", writer.stop_cause());
+    assert!(alarms.0.lock().unwrap().is_empty());
+    assert!(mock.requests().is_empty());
+
+    drop(held);
+    let due = local_retry::pending(writer.store().ledger())
+        .expect("the unsent card stays owed")
+        .due;
+    assert_eq!(writer.retry_local_for_test(due).await, Step::Done);
+    assert_eq!(writer.deliver(&item("outage")).await, Step::Done);
+    let ledger = writer.store().ledger();
+    let latest = ledger.next_serial() - 1;
+    assert_eq!(
+        ledger.piece(latest).unwrap().outcome,
+        Some(PieceOutcome::Posted(9001))
+    );
+    assert_eq!(mock.requests().len(), 1);
+
+    output::tests::revoke(&pool, &origin).await;
+    assert_eq!(writer.deliver(&item("revoked")).await, Step::Stopped);
+    assert!(writer.is_stopped());
+    assert_eq!(mock.requests().len(), 1);
+    starved.close().await;
+    pool.close().await;
 }

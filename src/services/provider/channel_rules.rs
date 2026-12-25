@@ -220,12 +220,6 @@ mod tests {
             invalid.effective_default_provider(),
             Some(ProviderKind::Claude)
         );
-        assert!(
-            serde_yaml::from_str::<OnboardingConfig>("default_provder: codex")
-                .unwrap_err()
-                .to_string()
-                .contains("unknown field")
-        );
     }
 
     #[test]

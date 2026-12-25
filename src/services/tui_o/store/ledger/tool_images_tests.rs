@@ -200,7 +200,13 @@ fn retry_count_ignores_not_sent() {
     apply(&mut state, obligation(&key, "u1", "call-1", "a.png"));
     for _ in 0..2 {
         let serial = prepare(&mut state, &key);
-        apply(&mut state, LedgerEntry::NotSent { serial });
+        apply(
+            &mut state,
+            LedgerEntry::NotSent {
+                serial,
+                retry_at: None,
+            },
+        );
     }
     let serial = prepare(&mut state, &key);
     apply(&mut state, LedgerEntry::NotFound { serial });

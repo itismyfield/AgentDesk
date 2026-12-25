@@ -171,9 +171,12 @@ Post(k) ==
         /\ UNCHANGED <<st, att>>
      \/ /\ fails < MaxFail /\ fails' = fails + 1 /\ unknown' = [unknown EXCEPT ![k] = TRUE]
         /\ UNCHANGED <<st, arrived, hidden, att>>
-     \/ /\ fails < MaxFail /\ fails' = fails + 1     \* Withheld -> NotSent: does not count
+     \/ /\ fails < MaxFail /\ fails' = fails + 1
         /\ st' = [st EXCEPT ![k] = "retry"] /\ att' = [att EXCEPT ![k] = @ - 1]
         /\ UNCHANGED <<unknown, arrived, hidden>>
+     \/ /\ fails < MaxFail /\ fails' = fails + 1
+        /\ st' = [st EXCEPT ![k] = "unres"]
+        /\ UNCHANGED <<unknown, arrived, hidden, att>>
   /\ UNCHANGED hfails /\ UNCHANGED OthersV
 
 \* History read of one attempt, with its own saved payload/anchor.
