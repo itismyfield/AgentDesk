@@ -2049,11 +2049,13 @@ mod tests {
         channel: ChannelId,
         message: MessageId,
         outbox: Option<i64>,
+        pool: Option<sqlx::PgPool>,
     ) -> (Arc<SharedData>, ExecutionContext, Arc<CancelToken>) {
         use crate::services::discord::{
-            increment_global_active, mailbox_try_start_turn, make_shared_data_for_tests,
+            increment_global_active, mailbox_try_start_turn,
+            make_shared_data_for_tests_with_storage,
         };
-        let mut shared = make_shared_data_for_tests();
+        let mut shared = make_shared_data_for_tests_with_storage(pool);
         let provider = ProviderKind::Antigravity;
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         let cancel = Arc::new(CancelToken::new());
@@ -2081,35 +2083,44 @@ mod tests {
         (shared, state, cancel)
     }
 
+    fn kicks_at(channel: ChannelId) -> (tokio::sync::mpsc::UnboundedReceiver<()>, impl Drop) {
+        use crate::services::discord::{IdleQueueKickoffChannelOutcome, queue_io};
+        let (kicked, kicks) = tokio::sync::mpsc::unbounded_channel();
+        let hook = queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(move |_, _, at, _| {
+            let kicked = kicked.clone();
+            Box::pin(async move {
+                if at == channel {
+                    let _ = kicked.send(());
+                }
+                Some(IdleQueueKickoffChannelOutcome::default())
+            })
+        }));
+        (kicks, hook)
+    }
+
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn held_input_wakes_when_its_agy_setup_hold_ends() {
-        use crate::services::discord::{IdleQueueKickoffChannelOutcome, queue_io};
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let cases: [(&str, SetupError, u64); 3] = [
+        let cases: [(&str, SetupError, bool); 3] = [
             (
                 "transition",
                 "agy recorded channel transition busy".into(),
-                1,
+                true,
             ),
-            ("relay", "pending_rpc".into(), 60),
-            ("previous turn", SetupError::PreviousTurnOpen, 1),
+            ("held relay", "pending_rpc".into(), false),
+            ("previous turn", SetupError::PreviousTurnOpen, true),
         ];
-        for (index, (case, error, wakes_within)) in cases.into_iter().enumerate() {
+        for (index, (case, error, wakes)) in cases.into_iter().enumerate() {
             let channel = ChannelId::new(10_196_901 + index as u64);
-            let (shared, state, cancel) =
-                unsettled_input(channel, MessageId::new(10_196_911 + index as u64), None).await;
+            let (shared, state, cancel) = unsettled_input(
+                channel,
+                MessageId::new(10_196_911 + index as u64),
+                None,
+                None,
+            )
+            .await;
             shared.http.cached_bot_token.set("fixture".into()).unwrap();
-            let (kicked, mut kicks) = tokio::sync::mpsc::unbounded_channel();
-            let _hook =
-                queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(move |_, _, at, _| {
-                    let kicked = kicked.clone();
-                    Box::pin(async move {
-                        if at == channel {
-                            kicked.send(()).unwrap();
-                        }
-                        Some(IdleQueueKickoffChannelOutcome::default())
-                    })
-                }));
+            let (mut kicks, _hook) = kicks_at(channel);
             let held = (case == "transition")
                 .then(|| UnplacedLease::try_acquire(shared.as_ref(), channel).unwrap());
             super::super::intake_turn::replay_start::hand_back_setup(
@@ -2124,10 +2135,181 @@ mod tests {
             .unwrap();
             assert!(held.is_none() || kicks.try_recv().is_err(), "{case}: early");
             drop(held);
-            tokio::time::timeout(Duration::from_secs(wakes_within + 1), kicks.recv())
-                .await
-                .unwrap_or_else(|_| panic!("{case}: the held input never woke"));
+            let woke = tokio::time::timeout(Duration::from_secs(61), kicks.recv()).await;
+            assert_eq!(woke.is_ok(), wakes, "{case}");
         }
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn input_behind_a_capped_agy_setup_runs_next() {
+        use crate::services::discord::{busy_followup_retry_store as retry, mailbox_snapshot};
+        use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let channel = ChannelId::new(10_196_911);
+        let (capped, waiting) = (MessageId::new(10_196_921), MessageId::new(10_196_922));
+        let provider = ProviderKind::Antigravity;
+        let (shared, state, cancel) = unsettled_input(channel, capped, None, None).await;
+        let persistence = crate::services::discord::queue_dispatch::persistence_context(
+            &shared, &provider, channel,
+        );
+        shared
+            .mailbox(channel)
+            .replace_queue(
+                vec![ChannelMailboxRegistry::queued_for_test(waiting.get())],
+                persistence,
+            )
+            .await;
+        for _ in 1..retry::MAX_BUSY_RETRY_COUNT {
+            retry::record_attempt(
+                &provider,
+                (channel.get(), capped.get(), 0),
+                &[],
+                Duration::ZERO,
+            )
+            .unwrap();
+        }
+        let (mut kicks, _hook) = kicks_at(channel);
+        super::super::intake_turn::replay_start::hand_back_setup(
+            &shared,
+            &state,
+            &cancel,
+            Duration::ZERO,
+            "session_mismatch".into(),
+            |_, _, _| std::future::ready(Ok(MessageId::new(1))),
+        )
+        .await
+        .unwrap();
+        let queue = mailbox_snapshot(&shared, channel).await.intervention_queue;
+        assert_eq!(
+            queue.iter().map(|next| next.message_id).collect::<Vec<_>>(),
+            [capped, waiting]
+        );
+        tokio::time::timeout(Duration::from_secs(1), kicks.recv())
+            .await
+            .expect("the runnable input behind a capped one starts");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn held_input_wakes_when_its_resident_relay_goes_quiet_pg() {
+        use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+        use crate::db::dispatched_sessions::hosted_execution::{
+            HostedOwner, HostedState, test_support,
+        };
+        use crate::services::agy_acp::{
+            Launch,
+            plan::RecordedStdio,
+            relay::{
+                Prefix, Record,
+                launch::{RelayLaunch, serve},
+            },
+        };
+        use crate::services::herdr_launch::HerdrLaunchEndpoint;
+        use crate::services::session_host::herdr::contract::ServerWitness;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let work = tempfile::tempdir_in("/tmp").unwrap();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let channel = ChannelId::new(10_196_931);
+        let (shared, state, cancel) = unsettled_input(
+            channel,
+            MessageId::new(10_196_932),
+            None,
+            Some(pool.clone()),
+        )
+        .await;
+        let owner = HostedOwner {
+            provider: ProviderKind::Antigravity.as_str().into(),
+            discord_token_hash: shared.token_hash.clone(),
+            runtime_root: work.path().display().to_string(),
+            ..test_support::owner(&channel.to_string())
+        };
+        let update = |status| {
+            format!(
+                r#"printf '%s\n' '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":{{"sessionUpdate":"tool_call_update","toolCallId":"late","status":"{status}"}}}}}}'"#
+            )
+        };
+        let script = format!(
+            "{}\nuntil [ -e release ]; do sleep 0.05; done\n{}\nIFS= read -r stop",
+            update("in_progress"),
+            update("completed")
+        );
+        let provider = Launch {
+            program: "/bin/sh".into(),
+            resolution: None,
+            args: vec!["-c".into(), script],
+            cwd: work.path().to_owned(),
+            env: Vec::new(),
+            unset_env: Vec::new(),
+        };
+        let launch = RelayLaunch::prepare(
+            &work.path().join("ar"),
+            RecordedStdio {
+                logical_channel: channel.get(),
+                endpoint: HerdrLaunchEndpoint {
+                    execution_node: owner.owner_node.clone(),
+                    config_key: "fixture".into(),
+                    socket_addr: "/tmp/herdr-test.sock".into(),
+                    herdr_session: "fixture".into(),
+                },
+                owner: owner.clone(),
+                identity: SessionIdentityKind::DiscordChannel,
+                execution_nonce: uuid::Uuid::new_v4(),
+                witness: ServerWitness::for_test(1),
+            },
+            &provider,
+            "fixture".into(),
+            std::path::Path::new("/bin/false"),
+        )
+        .unwrap();
+        let mut bound = test_support::record(&owner, &launch.plan().nonce(), HostedState::Bound);
+        bound.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
+        bound.source_ref.initial_source = launch.cancel_source();
+        test_support::insert_session(&pool, &bound).await;
+        let spec = launch.dir().parent().unwrap().join("spec.json");
+        let serving = tokio::spawn(async move { serve(&spec).await });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                let Ok(mut log) = Prefix::open(launch.dir(), launch.header()) else {
+                    continue;
+                };
+                let end = log.durable_end().unwrap();
+                if std::iter::from_fn(|| log.next_until(end).unwrap())
+                    .any(|entry| matches!(entry.record, Record::Inbound { .. }))
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the resident's open tool is recorded");
+
+        let (mut kicks, _hook) = kicks_at(channel);
+        super::super::intake_turn::replay_start::hand_back_setup(
+            &shared,
+            &state,
+            &cancel,
+            Duration::ZERO,
+            "activity_not_quiet".into(),
+            |_, _, _| std::future::ready(Ok(MessageId::new(1))),
+        )
+        .await
+        .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), kicks.recv())
+                .await
+                .is_err(),
+            "the relay is still busy"
+        );
+        std::fs::write(work.path().join("release"), b"").unwrap();
+        tokio::time::timeout(Duration::from_secs(5), kicks.recv())
+            .await
+            .expect("the relay's own quiet state wakes the held input");
+        serving.abort();
+        drop(shared);
+        pool.close().await;
+        db.drop().await;
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2136,7 +2318,7 @@ mod tests {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = ChannelId::new(9474201);
         let message = MessageId::new(9474202);
-        let (shared, mut state, cancel) = unsettled_input(channel, message, None).await;
+        let (shared, mut state, cancel) = unsettled_input(channel, message, None, None).await;
         state.input_origin_ids = vec!["routine-origin".into()];
         state.silent_turn = true;
         let actor = shared.clone();
@@ -2188,7 +2370,8 @@ mod tests {
             Box::pin(async move {
                 let channel = request.channel_id;
                 let (shared, state, cancel) =
-                    unsettled_input(channel, request.user_msg_id, request.intake_outbox_id).await;
+                    unsettled_input(channel, request.user_msg_id, request.intake_outbox_id, None)
+                        .await;
                 let outcome = super::super::intake_turn::replay_start::defer_unsettled_setup(
                     http,
                     &shared,

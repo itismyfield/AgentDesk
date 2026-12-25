@@ -152,3 +152,33 @@ async fn workspace_hold_stays_on_the_sessionless_codex_canary_pg() {
     );
     assert!(parked(&fixture.shared, &codex, canary).await);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn restored_workspace_wakes_the_parked_canary_pg() {
+    use crate::services::discord::queue_dispatch::canary_workspace::wait_for_eligibility;
+    use crate::services::discord::{IdleQueueKickoffChannelOutcome, queue_io};
+    let fixture = CanaryFixture::new().await;
+    let canary = ChannelId::new(CANARY_CHANNEL);
+    fixture.shared.core.lock().await.sessions.remove(&canary);
+    break_workspace(&fixture);
+    let waiting = tokio::spawn(wait_for_eligibility(fixture.shared.clone()));
+    let (kicked, mut kicks) = tokio::sync::mpsc::unbounded_channel();
+    let _hook = queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(move |_, _, at, _| {
+        let kicked = kicked.clone();
+        Box::pin(async move {
+            if at == canary {
+                let _ = kicked.send(());
+            }
+            Some(IdleQueueKickoffChannelOutcome::default())
+        })
+    }));
+    tokio::task::yield_now().await;
+    assert!(parked(&fixture.shared, &ProviderKind::Codex, canary).await);
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(kicks.try_recv().is_err());
+    std::fs::create_dir_all(fixture.root.path().join("missing-workspace")).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), kicks.recv())
+        .await
+        .expect("the restored workspace releases the canary's input");
+    waiting.abort();
+}

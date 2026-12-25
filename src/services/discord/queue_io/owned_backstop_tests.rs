@@ -490,9 +490,13 @@ async fn held_input_wakes_after_its_dropped_lease_failed_to_settle_once() {
     };
     let taken = take().await;
     assert!(taken.intervention.is_some());
+    shared
+        .mailbox(channel)
+        .age_inbound_waits_for_test(Duration::from_secs(9))
+        .await;
     ChannelMailboxRegistry::fail_next_marker_settle(channel);
     drop(taken);
-    tokio::time::sleep(Duration::from_secs(11)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(kicks.load(Ordering::SeqCst), 1);
     assert_eq!(
         take()
@@ -501,4 +505,72 @@ async fn held_input_wakes_after_its_dropped_lease_failed_to_settle_once() {
             .map(|input| input.message_id.get()),
         Some(76_762_090)
     );
+}
+
+#[tokio::test]
+async fn held_input_wakes_when_a_worker_becomes_runnable_again_pg() {
+    use crate::services::discord::pg_wakeup::{self, Topic};
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let channel = ChannelId::new(7_676_211);
+    sqlx::query(
+        "INSERT INTO worker_nodes (instance_id, status, last_heartbeat_at, capabilities)
+         VALUES ('q', 'online', NOW(), jsonb_build_object('intake_worker',
+            '{\"enabled\":true,\"providers\":[\"claude\"]}'::jsonb, 'intake_poller_pg_wakeup', TRUE,
+            'intake_poller', jsonb_build_object('claude',
+                (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT)))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let hub = pg_wakeup::subscribe(&pool, Topic::Outbox);
+    let mut listening = pg_wakeup::dashboard_listening(&pool);
+    listening.wait_for(|on| *on).await.unwrap();
+    let (kicks, hook) = kicks(channel);
+    crate::services::discord::queue_io::QueueReleaseWatch::observe(
+        &shared,
+        &ProviderKind::Claude,
+        channel,
+    )
+    .arm(None, "worker_not_runnable");
+    let polled = async || {
+        sqlx::query(
+            "UPDATE worker_nodes SET last_heartbeat_at = NOW(), capabilities = jsonb_set(
+                capabilities, '{intake_poller,claude}',
+                to_jsonb((EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT))
+             WHERE instance_id = 'q'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    polled().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        kicks.load(Ordering::SeqCst),
+        0,
+        "a routine heartbeat releases nothing"
+    );
+    sqlx::raw_sql(
+        "ALTER TABLE worker_nodes DISABLE TRIGGER adk_queue_release_worker;
+         UPDATE worker_nodes SET capabilities = jsonb_set(capabilities, '{intake_poller,claude}', '1');
+         ALTER TABLE worker_nodes ENABLE TRIGGER adk_queue_release_worker;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    polled().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while kicks.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a poller that turned fresh again wakes the held input");
+    drop((hook, hub, shared));
+    pool.close().await;
+    db.drop().await;
 }

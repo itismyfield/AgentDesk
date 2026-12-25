@@ -224,13 +224,15 @@ async fn after_native_publish(
     );
 }
 
-pub(super) fn complete_text_stop(
+pub(super) async fn complete_text_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     source: &'static str,
     termination_recorded: bool,
+    expected: &Arc<CancelToken>,
 ) {
+    let _ = expected;
     crate::services::turn_cancel_finalizer::finalize_turn_cancel(
         crate::services::turn_cancel_finalizer::FinalizeTurnCancelRequest::from_text_stop(
             provider.clone(),
@@ -240,4 +242,60 @@ pub(super) fn complete_text_stop(
         ),
     );
     super::text_commands::schedule_text_stop_pending_queue_drain(shared, provider, channel, source);
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::*;
+    use crate::services::process::reaping::CommandReapExt;
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    use poise::serenity_prelude::{MessageId, UserId};
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn text_stop_releases_its_turn_when_the_cancelled_child_exits() {
+        let _root = crate::services::discord::health::test_support::isolated_runtime_root();
+        let provider = ProviderKind::Claude;
+        let channel = ChannelId::new(5_176_003);
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let token = Arc::new(CancelToken::new());
+        token
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let mailbox = shared.mailbox(channel);
+        assert!(
+            mailbox
+                .try_start_turn(token.clone(), UserId::new(7), MessageId::new(70))
+                .await
+        );
+        let persistence = crate::services::discord::queue_dispatch::persistence_context(
+            &shared, &provider, channel,
+        );
+        mailbox
+            .replace_queue(
+                vec![ChannelMailboxRegistry::queued_for_test(9_001)],
+                persistence,
+            )
+            .await;
+        let mut child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn_reaping()
+            .unwrap();
+        token.store_child_pid(child.id());
+        complete_text_stop(&shared, &provider, channel, "!stop", true, &token).await;
+        let held = mailbox.snapshot().await.cancel_token;
+        assert!(held.is_some_and(|held| Arc::ptr_eq(&held, &token)));
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while mailbox.snapshot().await.cancel_token.is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the stopped turn lets go once its child is gone");
+        assert_eq!(mailbox.snapshot().await.intervention_queue.len(), 1);
+    }
 }
