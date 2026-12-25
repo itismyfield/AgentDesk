@@ -146,6 +146,9 @@ impl Room {
 
 impl Engine {
     pub async fn tick(&self, config: &Config) -> Result<Option<DateTime<Utc>>> {
+        if crate::db::global_stop::current(&self.pool).await?.is_some() {
+            return Ok(None);
+        }
         runs::name_models(&self.pool).await?;
         let opened = runs::live(&self.pool, &config.workspaces).await?;
         let offline = self.offline(config).await?;

@@ -284,10 +284,21 @@ fn ci_advances_only_on_nonempty_execution_with_no_skipped_required_checks() {
         let mut report = flow.good(ci);
         report["measures"]["tests_executed"] = json!(executed);
         report["measures"]["required_skipped"] = json!(skipped);
-        flow.settle(ci, report).unwrap();
+        let mut unsupported = report.clone();
+        unsupported["measures"]
+            .as_object_mut()
+            .unwrap()
+            .remove("tests_executed");
+        assert_eq!(code(flow.settle(ci, unsupported)), "measure_missing");
+        assert!(flow.run(ci).open());
+        assert_eq!(flow.settle(ci, report), Ok(true));
         assert_eq!(
-            flow.run(ci).ended(Outcome::Passed),
-            passed,
+            flow.run(ci).outcome,
+            Some(if passed {
+                Outcome::Passed
+            } else {
+                Outcome::Failed
+            }),
             "{executed}/{skipped}"
         );
     }

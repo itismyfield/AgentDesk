@@ -401,11 +401,18 @@ async fn independent_items_progress_but_only_a_landed_predecessor_releases_one_t
             }),
         )
         .await;
-    let a_path="/projects/graph/items/a";
-    let revision=world.site.get(a_path).await["item"]["revision"].take();
-    for (dependency, why) in [("b","dependency_cycle"),("missing","dependency_not_found")] {
-        let patch=json!({"expected_revision":revision,"depends_on":[dependency]});
-        world.site.send("PATCH",a_path,patch).await.refused(422,why);
+    let a_path = "/projects/graph/items/a";
+    let revision = world.site.get(a_path).await["item"]["revision"].take();
+    for (dependency, why) in [
+        ("b", "dependency_cycle"),
+        ("missing", "dependency_not_found"),
+    ] {
+        let patch = json!({"expected_revision":revision,"depends_on":[dependency]});
+        world
+            .site
+            .send("PATCH", a_path, patch)
+            .await
+            .refused(422, why);
     }
     let sha = "a".repeat(40);
     for id in ["a", "b", "c", "witness"] {
@@ -526,16 +533,16 @@ async fn related_turns_but_not_management_or_historical_sessions_block_graph_edi
             .until("/projects/gated", "project", |p| p["control"] == "stopped")
             .await;
         let owned: Vec<(String, String)> =
-            sqlx::query_as("SELECT session_key,status FROM sessions ORDER BY session_key")
+            sqlx::query_as("SELECT session_key,status FROM sessions WHERE session_key IN ('work','old','control') ORDER BY session_key")
                 .fetch_all(&world.site.pool)
                 .await
                 .unwrap();
         assert_eq!(
             owned,
             [
-                ("control".into(), "idle".into()),
-                ("old".into(), "disconnected".into()),
-                ("work".into(), "disconnected".into())
+                ("control".to_owned(), "idle".to_owned()),
+                ("old".to_owned(), "disconnected".to_owned()),
+                ("work".to_owned(), "disconnected".to_owned())
             ]
         );
         world.site.done("PUT", path, save).await;
@@ -607,7 +614,12 @@ async fn a_stop_committed_before_tool_start_never_starts_the_claimed_command_pg(
                 })
                 .await;
             let observed = world.site.get("/projects/release").await["project"].take();
-            let latest = || sqlx::query_scalar::<_,i64>("SELECT COALESCE(MAX(seq),0) FROM project_events WHERE project_id='release'").fetch_one(&world.site.pool);
+            let latest = || {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT COALESCE(MAX(seq),0) FROM project_events WHERE project_id='release'",
+                )
+                .fetch_one(&world.site.pool)
+            };
             let seen = latest().await.unwrap();
             world.add("release", "target", "초안").await;
             let item = world.site.get("/projects/release/items/target").await["item"].take();
@@ -636,14 +648,17 @@ async fn a_stop_committed_before_tool_start_never_starts_the_claimed_command_pg(
                 .unwrap();
                 assert_eq!(used.len(), 1);
                 let fake = json!({"report":{"status":"ok","outputs":{"main":"PASS"}}});
-                world.site.send("POST",&format!("/project-runs/{id}/result"),fake).await.refused(409,"token_mismatch");
-
+                world
+                    .site
+                    .send("POST", &format!("/project-runs/{id}/result"), fake)
+                    .await
+                    .refused(409, "token_mismatch");
             }
             assert!(world.calls("land-target").is_empty());
             assert!(latest().await.unwrap() > seen);
             let current = world.site.get("/projects/release").await["project"].take();
-            assert_eq!(current["control_epoch"],observed["control_epoch"]);
-            assert_eq!(current["pipeline_revision"],observed["pipeline_revision"]);
+            assert_eq!(current["control_epoch"], observed["control_epoch"]);
+            assert_eq!(current["pipeline_revision"], observed["pipeline_revision"]);
             let prior_epoch = current["control_epoch"].as_i64().unwrap();
             let stop = json!({"mode":mode,"reason":"스냅샷을 읽은 뒤 새 사건"});
             let accepted = world
@@ -651,7 +666,7 @@ async fn a_stop_committed_before_tool_start_never_starts_the_claimed_command_pg(
                 .done("POST", "/projects/release/stop", stop)
                 .await;
             assert_ne!(accepted["project"]["control"], observed["control"]);
-            assert_eq!(accepted["project"]["control_epoch"],prior_epoch+1);
+            assert_eq!(accepted["project"]["control_epoch"], prior_epoch + 1);
             let server = world.serve(SOON);
             world
                 .until("/projects/release", "project", |p| {

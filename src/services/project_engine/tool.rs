@@ -79,6 +79,7 @@ impl Runner {
         let mut calls = Vec::new();
         let mut called = BTreeSet::new();
         let mut cancelled = BTreeSet::new();
+        let stopped = crate::db::global_stop::current(&self.pool).await?.is_some();
         for (run, workspace) in runs::callable(&self.pool, &self.node).await? {
             if run.evidence["cancel"] == true {
                 cancelled.insert(run.id);
@@ -87,7 +88,7 @@ impl Runner {
             let here = nodes.is_some_and(|nodes| nodes.is_empty() || nodes.contains(&self.node));
             let ours = run.node_id.is_some();
             let lock = run.batch_id.unwrap_or(run.id);
-            if !(ours || here) || halted(&run) || !called.insert(lock) {
+            if stopped || !(ours || here) || halted(&run) || !called.insert(lock) {
                 continue;
             }
             let taken = match ours && run.check_after.is_none() {
@@ -207,6 +208,15 @@ impl Runner {
         let ids: Vec<_> = opened.iter().map(|(_, run)| run.id).collect();
         for prepared in [false, true] {
             let mut tx = self.pool.begin().await?;
+            sqlx::query("LOCK TABLE global_stop IN SHARE MODE")
+                .execute(&mut *tx)
+                .await?;
+            let stopped: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM global_stop)")
+                .fetch_one(&mut *tx)
+                .await?;
+            if stopped {
+                return Ok(None);
+            }
             sqlx::query("SELECT id FROM projects WHERE id = ANY($1) ORDER BY id FOR SHARE")
                 .bind(&projects)
                 .execute(&mut *tx)

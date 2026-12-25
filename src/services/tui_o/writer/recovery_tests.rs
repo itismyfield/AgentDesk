@@ -7,8 +7,15 @@ use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_o::writer::rotation::{MAX_READERS, Sources};
 
 pub(super) fn fixture(count: usize) -> (Harness, Vec<SourceId>, Arc<FakeBindings>) {
+    fixture_for_parent(count, None)
+}
+
+fn fixture_for_parent(
+    count: usize,
+    parent: Option<(u64, crate::services::agent_protocol::RuntimeHandoffKind)>,
+) -> (Harness, Vec<SourceId>, Arc<FakeBindings>) {
     let mut sources = Vec::new();
-    let harness = Harness::build(|root| {
+    let harness = Harness::before_adoption(CHANNEL).initialize_for_parent(parent, |root| {
         (0..count)
             .map(|i| {
                 let path = root.join(format!("{i}.jsonl"));

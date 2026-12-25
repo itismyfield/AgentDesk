@@ -3,13 +3,13 @@ import json
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import run_tui_relay as driver
-from tui_relay import assertions, discord, known_gap as gap
+from tui_relay import assertions, known_gap as gap
 
 RUN = "offline-c5"
 
@@ -272,18 +272,32 @@ class ScenarioKnownFailingContract(unittest.TestCase):
     YAML = (Path(__file__).resolve().parents[3]
             / "tests/e2e/tui_relay/scenarios/retired/E-68-claude-tui-discord-during-terminal-turn.yaml")
 
+    @staticmethod
+    def e68_marker(template):
+        return driver.wait_timeout.expand_markers(template, RUN).replace("{run_id}", RUN)
+
     def run_e68(self, needle):
-        scenario, record = yaml.safe_load(self.YAML.read_text()), {"agent_mode_actual": "real_live",
-                                                                   "coverage_class_actual": "live"}
+        scenario = yaml.safe_load(self.YAML.read_text())
+        args = Namespace(cell="claude-herdr", channel_id="42", dry_run=False, allow_destructive=False,
+                         base_url="http://offline.invalid", reset_before_each=False, final_refetches=1)
+        waits = [step for step in scenario["steps"] if step.get("relay_author") == "provider"]
+        client = Mock()
+        client.send_control.return_value = {"id": "100"}
+        client.send.return_value = {"id": "101"}
+        author = {"id": assertions.provider_bot_id("claude"), "bot": True}
+        rows = [{"id": str(i), "author": author, "content": self.e68_marker(marker)}
+                for i, marker in enumerate((step["wait_for_discord_text"] for step in waits), 102) if marker != needle]
+        client.fetch_messages.return_value = rows
+        client.wait_for_message.side_effect = lambda channel, predicate, **kw: (
+            next((row for row in rows if predicate(row)), None), rows)
+        prompt = next(step for step in scenario["steps"] if "{run_id}" in step.get("send_discord_prompt", ""))
+        checks = [spec for spec in scenario["assertions"] if "provider_text_present" in spec or "no_duplicate_marker" in spec]
+        scenario.update(cells=[args.cell], steps=[prompt, *waits], assertions=checks)
+        with patch.object(driver.herdr, "observe", return_value={"herdr": {}}):
+            result = driver.run_scenario(scenario, args=args, client=client, run_id=RUN)
         if needle:
-            record["wait_timeouts"] = [{"needle": needle.replace("{run_id}", RUN)}]
-            outcome = driver.ScenarioStepAssertionError(f"timeout waiting for Discord text {needle!r}", record=record)
-        args = Namespace(cell="claude-tui", channel_id="41", thread_channel_id="42", dry_run=False, allow_destructive=False,
-                         base_url="http://offline.invalid", reset_before_each=False)
-        with patch.object(driver, "run_one_cell", side_effect=outcome if needle else None, return_value=record), \
-             patch.object(driver, "send_teardown_marker"):
-            return driver.run_scenario(scenario, args=args, client=discord.DiscordClient("http://offline.invalid"),
-                                       run_id=RUN)
+            self.assertIn(self.e68_marker(needle), result["reason"])
+        return result
 
     def test_a_missing_marker_fails_without_a_known_gap(self):
         mark, direct = "[E2E:E68:MARK:{run_id}]", "[E2E:E68:DIRECT]"

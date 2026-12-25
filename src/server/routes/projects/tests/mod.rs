@@ -398,7 +398,7 @@ async fn a_pipeline_preview_and_a_save_pass_the_same_revision_check_pg() {
         FROM project_pipeline_revisions r CROSS JOIN unnest(ARRAY['running','ready','cancelled','done','draft']) s
         WHERE r.project_id = 'doc'")
         .execute(&site.pool).await.unwrap();
-    for field in ["state","status","evidence","runs"] {
+    for field in ["state", "status", "evidence", "runs"] {
         for nested in [false, true] {
             let mut made = save(1, false);
             if nested {

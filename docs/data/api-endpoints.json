@@ -1800,7 +1800,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/sample-advisor/turn/start -H 'Content-Type: application/json' -d '{\"channel_id\":\"123456789012345678\",\"new_session\":true,\"prompt\":\"Summarize today\\u0027s pending tasks.\",\"origin_id\":\"daily-2026-12-20\",\"source\":\"wake-watch\"}'",
-    "description": "Start a turn on the agent's primary channel, another bound channel or an allowed thread under a bound parent. A busy target accepts input through the same owner, steering or mailbox path as a person. HTTP 200 returns the actual channel_id as a string and a turn_id. Status started means direct execution, accepted means durable owner admission, injected means the running turn took the input, and queued means the mailbox took it for later delivery. Reuse the same origin_id on retries to avoid a second input or reset. HTTP 400 indicates invalid prompt, provider, origin_id or metadata. HTTP 403 covers unauthorized targets, archived or locked threads and agent mismatches. HTTP 422 covers a provider mismatch or separate routine execution on a thread. Busy targets do not cause HTTP 409. Configuration conflicts, pending or rejected owner admission and imessage_deliver_required can still return 409. HTTP 503 covers unverified thread parents, unavailable execution, uncertain custody, queue failure or an unconfirmed clear. A failed clear prevents this input from starting.",
+    "description": "Start a turn on the agent's primary channel, another bound channel or an allowed thread under a bound parent. A busy target accepts input through the same owner, steering or mailbox path as a person. HTTP 200 returns the actual channel_id as a string and a turn_id. Status started means direct execution, accepted means durable owner admission, injected means the running turn took the input, and queued means the mailbox took it for later delivery or, with new_session, that the prompt is kept until the running turn ends. Reuse the same origin_id on retries to avoid a second input or reset. HTTP 400 indicates invalid prompt, provider, origin_id or metadata. HTTP 403 covers unauthorized targets, archived or locked threads and agent mismatches. HTTP 422 covers a provider mismatch or separate routine execution on a thread. Busy targets do not cause HTTP 409. Configuration conflicts, pending or rejected owner admission and imessage_deliver_required can still return 409. HTTP 503 covers unverified thread parents, unavailable execution, uncertain custody, queue failure or an unconfirmed clear. A failed clear prevents this input from starting.",
     "error_example": {
       "request": {
         "body": {
@@ -1868,7 +1868,7 @@
         "type": "object"
       },
       "new_session": {
-        "description": "Defaults to false. Clear the target in place before starting, using the same reset as /clear. This creates no thread and preserves a thread's parent session. A confirmed reset adds session_cleared=true to the response.",
+        "description": "Defaults to false. Clear the target in place before starting, using the same reset as /clear. This creates no thread and preserves a thread's parent session. An idle target is cleared at once and adds session_cleared=true to the response. While a turn runs, including the caller's own, the prompt is kept across restarts and returns queued; the target is cleared after that turn ends and the prompt starts the new session. If that fails, the prompt stays kept, the channel gets one line, and the same origin_id retries it.",
         "location": "body",
         "required": false,
         "type": "boolean"
@@ -3142,7 +3142,7 @@
   },
   {
     "category": "routines",
-    "description": "List watches, schedules, routines, delegations, running turns and queued inputs of every node in one answer. Prompts, check inputs, webhook tokens and input text are never returned. complete=false means a node listed as unavailable in sources did not answer; every registered node is asked. A delegation without a recorded end is listed as unconfirmed for seven days, or until its pending next check has passed. requester is null when nobody was recorded. With caller_channel_id the answer is limited to what the requester of the turn running there may see.",
+    "description": "List watches, schedules, routines, delegations, running turns and queued inputs of every node in one answer. Prompts, check inputs, webhook tokens and input text are never returned. complete=false means a node listed as unavailable in sources did not answer; every registered node is asked. A delegation without a recorded end is listed as unconfirmed for seven days, or until its pending next check has passed. requester is null when nobody was recorded. With caller_channel_id the answer is limited to what the requester of the turn running there may see. global_stop holds stopped_at and reason while every node is stopped, otherwise null.",
     "example": {
       "request": {
         "query": {
@@ -3152,6 +3152,7 @@
       },
       "response": {
         "complete": true,
+        "global_stop": null,
         "items": [
           {
             "id": "routine:routine-1",
@@ -3226,7 +3227,7 @@
   },
   {
     "category": "routines",
-    "description": "Stop one item with the turn it opened, or everything one requester started. Watches and schedules end, recurring routines pause, queued inputs are cancelled and running turns are interrupted without a retry. The turn that makes the call is kept and reported as caller_turn. 200 means every result is confirmed; Stopping a delegation also drops its next check; it stays unconfirmed (delegation_execution_unconfirmed) until its end is recorded. 207 means some are failed or unconfirmed and the same request can be sent again. An item the caller may not see is 404.",
+    "description": "Stop one item with the turn it opened, or everything one requester started. Watches and schedules end, recurring routines pause, queued inputs are cancelled and running turns are interrupted without a retry. The turn that makes the call is kept and reported as caller_turn. 200 means every result is confirmed; Stopping a delegation also drops its next check; it stays unconfirmed (delegation_execution_unconfirmed) until its end is recorded. 207 means some are failed or unconfirmed and the same request can be sent again. An item the caller may not see is 404. Scope all takes only a local operator or a server token holder, never a caller_channel_id (403 global_stop_local_operator_only). It keeps one mark for every node: each running turn is interrupted once and never retried, and queued inputs, due routines and watches, project runs and Decision answers wait. resume clears the mark and wakes them; items that were already off stay off.",
     "example": {
       "request": {
         "body": {
@@ -3255,7 +3256,7 @@
     "method": "POST",
     "params": {
       "action": {
-        "description": "stop",
+        "description": "stop, or resume with scope all",
         "location": "body",
         "required": true,
         "type": "string"
@@ -3272,6 +3273,12 @@
         "required": false,
         "type": "string"
       },
+      "reason": {
+        "description": "Why everything is stopped; only with scope all",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "requester_user_id": {
         "description": "Discord user id for scope requester when an operator calls without caller_channel_id",
         "location": "body",
@@ -3279,7 +3286,7 @@
         "type": "string"
       },
       "scope": {
-        "description": "item or requester",
+        "description": "item, requester or all",
         "location": "body",
         "required": true,
         "type": "string"
@@ -5131,60 +5138,6 @@
       }
     },
     "path": "/api/sessions/{session_key}/reconcile-stale-turn",
-    "subcategory": "sessions"
-  },
-  {
-    "category": "dispatches",
-    "description": "Read the transcript rotation handoff for a session. Returns {\"rotation\": null} when no request exists, otherwise op_id, native_session_id, requested_at, expires_at, state (requested, staged, closed) and the stored body and receipt when available. Ticket material is omitted and responses carry Cache-Control: no-store. 404 when runtime.transcript_rotation_soft_bytes is unset.",
-    "method": "GET",
-    "params": {
-      "key": {
-        "description": "Session key or a registered alias of the session (same resolution as the session hook APIs).",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/sessions/{key}/rotation-handoff",
-    "subcategory": "sessions"
-  },
-  {
-    "category": "dispatches",
-    "description": "Submit the handoff body for a transcript rotation ticket. 200 returns op_id, the hex SHA-256 digest of the exact UTF-8 body and the original stored_at; an identical retry returns the same receipt. 409 for a different body or request identity, 410 for a closed ticket without a stored receipt, 503 while the mailbox is recovering (retryable). 404 when runtime.transcript_rotation_soft_bytes is unset.",
-    "method": "POST",
-    "params": {
-      "body": {
-        "description": "Handoff text stored durably for the next session.",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "key": {
-        "description": "Session key or a registered alias of the session (same resolution as the session hook APIs).",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "native_session_id": {
-        "description": "Provider native session id the request was issued for.",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "op_id": {
-        "description": "Rotation operation id from the request.",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "ticket": {
-        "description": "One-time ticket that authorizes one body for this request.",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/sessions/{key}/rotation-handoff",
     "subcategory": "sessions"
   },
   {
