@@ -772,7 +772,7 @@ async fn a_fully_read_quiet_channel_is_read_again_only_after_a_new_message() {
     let all = [trimmed, emptied, blank];
     let (mut fx, first, last) = settled_channels(ProviderKind::Claude, &[trimmed]).await;
     fx.seed_checkpoint(emptied, first);
-    fx.seed_checkpoint(blank, first);
+    write_role_map(fx.root.path(), &fx.provider, blank);
     let deleted = id(3, 60);
     let history = [own_reply(trimmed, first), own_reply(trimmed, last)];
     let quiet = gateway(
