@@ -26,7 +26,7 @@ Its `EXCLUDE` tuple skips: `tests/*`, `*/tests/*`, `*/fixtures/*`,
 `scripts/sql_execution_surface_inventory.json`, and `*/generated/*`.
 `RUST_TEST_PATH` also skips `.rs` files under `test/`, `tests/`, `benches/` or `examples/`,
 `.rs` files whose stem is `test` or `tests`, files named `*_test.rs`, `*_tests.rs` or `tests_*.rs`,
-and paths where `test_support` is a whole name part, as in `db/pg_test_support.rs`.
+and paths where `test_support` is a whole name part, as in `*_test_support.rs`.
 Outside those paths, `test_*.py` files must define tests to qualify for exclusion.
 Only eligible data matching a valid `scripts/cap_generated_data.tsv` row
 gets the additional generated-data exemption.
