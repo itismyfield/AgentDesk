@@ -445,25 +445,44 @@ fn piece(unit_key: UnitKey, payload: String, tool_card_members: Vec<String>) -> 
 }
 
 pub fn render_activity_tool(name: &str, input: &str, cwd: Option<&str>, status: char) -> String {
-    let summary = safe_tool_summary(name, input, cwd);
-    let (skill, detail) = tool_card_extras(name, input, summary.as_deref());
-    let meta = ToolMeta {
-        id: String::new(),
-        label: tool_class(name),
-        summary,
-        repl_summary: None,
-        skill,
-        detail,
-        claude_poll: false,
-        repl_parent: None,
-    };
-    render_payload(
-        std::iter::once(Line {
-            meta: &meta,
-            status,
-        }),
-        false,
-    )
+    let mut tools = ActivityTools::default();
+    tools.push(name, input, cwd, status);
+    tools.render()
+}
+
+#[derive(Default)]
+pub(crate) struct ActivityTools(Vec<(ToolMeta, char)>);
+
+impl ActivityTools {
+    pub(crate) fn full(&self) -> bool {
+        self.0.len() >= MAX_CALLS
+    }
+
+    pub(crate) fn push(&mut self, name: &str, input: &str, cwd: Option<&str>, status: char) {
+        let summary = safe_tool_summary(name, input, cwd);
+        let (skill, detail) = tool_card_extras(name, input, summary.as_deref());
+        let meta = ToolMeta {
+            id: String::new(),
+            label: tool_class(name),
+            summary,
+            repl_summary: None,
+            skill,
+            detail,
+            claude_poll: false,
+            repl_parent: None,
+        };
+        self.0.push((meta, status));
+    }
+
+    pub(crate) fn render(&self) -> String {
+        render_payload(
+            self.0.iter().map(|(meta, status)| Line {
+                meta,
+                status: *status,
+            }),
+            false,
+        )
+    }
 }
 
 pub(crate) fn render_activity_thought(text: &str) -> Vec<String> {

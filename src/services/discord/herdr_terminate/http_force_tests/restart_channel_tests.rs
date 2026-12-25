@@ -2,6 +2,7 @@ use super::*;
 use crate::services::discord::commands::{SayProbe, restart_channel_probed_for_tests};
 use crate::services::discord::commands::{
     probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests, restart_channel_for_tests,
+    switch_terminal_for_tests,
 };
 use crate::services::discord::previous_provider_session;
 use crate::services::discord::queue_io::cancel_backstop_test_support as wake_probe;
@@ -255,6 +256,95 @@ fn restart_common_retires_disconnects_keeps_selector_and_wakes_owner_pg() {
         assert!(test_turn::active(&node.shared, channel()).await.is_none());
         wakes.after_reopen().await;
         drop(wakes);
+        node.finish().await;
+    });
+}
+
+#[test]
+fn terminal_ends_the_old_session_then_queues_the_greeting_and_tells_what_became_of_it_pg() {
+    use crate::services::session_host::thread_host::{end_switch, switching};
+    use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+    let Some((rig, _)) = rig_child(
+        "restart_channel_tests::terminal_ends_the_old_session_then_queues_the_greeting_and_tells_what_became_of_it_pg",
+    ) else {
+        return;
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let [hc, rex] = [HostKind::HerdrCore, HostKind::Rex].map(FakeCore::start);
+    let configured = CHANNEL.to_string();
+    let at = (herdr::NODE, &*configured, &ProviderKind::Claude);
+    let (rig_threads, core_threads) = (rig.thread_installer(), hc.thread_installer(at, &[&rex]));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(move || {
+            rig_threads();
+            core_threads();
+        })
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        seed_selector(&node).await;
+        let row = (&*node.shared.token_hash, &*node.key);
+        let mut record = rig.record_as(row, herdr::HostedState::Bound, "claude");
+        let _hosts = hc.take_over_stored(&node.pool, &mut record, &[&rex]).await;
+        let live = || hc.world().sessions[0].live;
+        let data = data(&node);
+        let ask = |engine, id| switch_terminal_for_tests(&data, channel(), engine, id);
+
+        ask("rex", "900812810").await.unwrap();
+        let kept = "no greeting could be queued to carry the conversation over";
+        assert!(live() && switching(CHANNEL).is_none(), "{kept}");
+        install_owner(&node).await;
+        node.start(51, "terminal-turn").await;
+
+        let told = ask("hc", "900812811").await.unwrap();
+        assert_eq!(
+            told,
+            ["터미널 엔진을 바꾸지 않았어요: 이미 hc에서 실행해요."]
+        );
+        assert!(live() && test_turn::active(&node.shared, channel()).await.is_some());
+
+        let unsaved =
+            "ALTER TABLE kv_meta ADD CONSTRAINT unsaved CHECK (key NOT LIKE '%terminal_move%')";
+        sqlx::query(unsaved).execute(&node.pool).await.unwrap();
+        let told = tokio::time::timeout(WAIT, ask("rex", "900812813")).await;
+        assert!(live() && switching(CHANNEL).is_none(), "{told:?}");
+        assert!(test_turn::active(&node.shared, channel()).await.is_some());
+        let saved = "ALTER TABLE kv_meta DROP CONSTRAINT unsaved";
+        sqlx::query(saved).execute(&node.pool).await.unwrap();
+
+        let settle = async {
+            while switching(CHANNEL) != Some(HostKind::Rex) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            assert!(!live(), "the channel moved before its old session ended");
+            end_switch(CHANNEL, false);
+        };
+        let mut asked = std::pin::pin!(ask("rex", "900812812"));
+        let answered = async {
+            tokio::select! {
+                told = &mut asked => panic!("the channel never moved: {told:?}"),
+                () = settle => asked.await.unwrap(),
+            }
+        };
+        let told = tokio::time::timeout(WAIT, answered)
+            .await
+            .expect("the command answers once the move is settled");
+        assert!(told[0].contains("진행 중 턴 1회 손실 가능"), "{told:?}");
+        assert!(told[1].contains("기존 세션 종료를 확인"), "{told:?}");
+        assert_eq!(
+            told[2..],
+            ["⚠ rex 세션을 열지 못했어요. 다음 입력은 hc에서 이어 가요."]
+        );
+        assert_eq!(herdr::row(&node.pool, &node.key).await, retired());
+        assert_eq!(items(&node).await, [GREETING]);
+        assert!(
+            rex.world().sessions.is_empty(),
+            "the greeting's turn opens the new session"
+        );
+        assert!(rig.writes().is_empty(), "{:?}", rig.writes());
+        assert!(test_turn::active(&node.shared, channel()).await.is_none());
         node.finish().await;
     });
 }
@@ -1465,6 +1555,11 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
         return;
     };
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let home = root.path().join("agy-home");
+    let profile = home.join(".gemini");
+    std::fs::create_dir_all(&profile).unwrap();
+    let home_env =
+        crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
     runtime.block_on(async {
         let provider = ProviderKind::Antigravity;
         let node = Node::bind_for(&rig, Some(herdr::HostedState::Bound), None, &provider).await;
@@ -1543,14 +1638,53 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
             .await
             .unwrap();
 
+        let [past, taken, elsewhere, expired] = [
+            "11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222",
+            "33333333-3333-4333-8333-333333333333",
+            "44444444-4444-4444-8444-444444444444",
+        ];
+        std::os::unix::fs::symlink(root.path(), root.path().join("alias")).unwrap();
+        let alias = root.path().join("alias/own");
+        let folder = std::path::Path::new(own);
+        let transcripts = [
+            (past, vec![alias.as_path(), folder], 3),
+            (taken, vec![folder], 3),
+            (elsewhere, vec![rotated.as_path()], 3),
+            (expired, vec![folder], 8),
+        ]
+        .map(|(id, cwds, days)| {
+            let path = crate::services::agy_acp::session_files::record_conversation_for_tests(
+                &profile, id, &cwds, "앞 대화",
+            );
+            let modified = std::time::SystemTime::now() - Duration::from_secs(days * 86_400);
+            std::fs::File::open(&path).unwrap().set_modified(modified).unwrap();
+            path
+        });
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, claude_session_id)
+             VALUES ('fixture:other-agy-channel', 'antigravity', 'idle', $1)",
+        )
+        .bind(taken)
+        .execute(&node.pool)
+        .await
+        .unwrap();
         let offered = crate::services::discord::commands::session_choices(
             &node.shared, &provider, channel(), "", std::time::Instant::now() + WAIT,
         )
         .await;
-        assert_eq!(offered, Some(vec![("기록된 대화 · own".into(), conversation.to_string())]));
+        assert_eq!(
+            offered,
+            Some(vec![
+                ("기록된 대화 · own".into(), conversation.to_string()),
+                ("앞 대화 · 3일 전 · own".into(), past.to_string()),
+            ]),
+        );
+        for refused in ["01234567-1234-4123-8123-0123456789ab", elsewhere] {
+            let picked = ResumePreviousOptions { session_id: Some(refused.into()), cwd: None };
+            assert!(resume(picked).await.is_err(), "{refused}");
+        }
         let resumed = resume(ResumePreviousOptions::default()).await.unwrap();
-        let other = Some("01234567-1234-4123-8123-0123456789ab".into());
-        assert!(resume(ResumePreviousOptions { session_id: other, cwd: None }).await.is_err());
         assert_eq!((resumed.target_cwd.as_str(), resumed.target_session_id.as_str()), (own, conversation));
         let cwd: String = sqlx::query_scalar("SELECT cwd FROM sessions WHERE session_key = $1")
             .bind(&node.key)
@@ -1570,10 +1704,46 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
             crate::services::discord::resume_launch_state_for_tests(&node.shared, channel()).await,
             Some((Some(conversation.into()), own.into())),
         );
+
+        let pick = |id: &str| ResumePreviousOptions { session_id: Some(id.into()), cwd: None };
+        let resumed = resume(pick(past)).await.unwrap();
+        assert_eq!((resumed.target_cwd.as_str(), resumed.target_session_id.as_str()), (own, past));
+        let renewed = std::fs::metadata(&transcripts[0]).unwrap().modified().unwrap();
+        assert!(renewed.elapsed().unwrap() < Duration::from_secs(86_400));
+        for refused in [taken, elsewhere, expired] {
+            assert!(resume(pick(refused)).await.is_err(), "{refused}");
+        }
+        let moved = ResumePreviousOptions { cwd: Some(rotated.to_str().unwrap().into()), ..pick(elsewhere) };
+        assert!(resume(moved).await.is_err());
+        let untouched = std::fs::metadata(&transcripts[1]).unwrap().modified().unwrap();
+        assert!(untouched.elapsed().unwrap() > Duration::from_secs(2 * 86_400));
+        assert_eq!(
+            agy_delivery::recorded_resume_selector(
+                &node.pool, (root.path(), &node.shared.token_hash), (CHANNEL, Some(&node.key)),
+            )
+            .await
+            .as_deref(),
+            Some(past),
+        );
+        assert_eq!(
+            crate::services::discord::resume_launch_state_for_tests(&node.shared, channel()).await,
+            Some((Some(past.into()), own.into())),
+        );
+        let stale = crate::services::agy_acp::session_files::record_conversation_for_tests(
+            &profile, conversation, &[folder], "앞 대화",
+        );
+        let modified = std::time::SystemTime::now() - Duration::from_secs(8 * 86_400);
+        std::fs::File::open(stale).unwrap().set_modified(modified).unwrap();
+        let offered = crate::services::discord::commands::session_choices(
+            &node.shared, &provider, channel(), "", std::time::Instant::now() + WAIT,
+        )
+        .await;
+        assert_eq!(offered, Some(Vec::new()));
         assert_eq!(node.effects(&rig).await.closes(), 0);
         running.abort();
         node.finish().await;
     });
+    drop(home_env);
 }
 
 #[test]

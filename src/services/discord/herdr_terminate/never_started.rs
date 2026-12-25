@@ -11,7 +11,7 @@ use super::{
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
 use crate::services::discord::queue_io::input_owner::drive::Front;
 use crate::services::session_host::herdr_gate::placed_pending::PlacedPendingTarget;
-use crate::services::session_host::{self, HerdrTarget, TerminationFence};
+use crate::services::session_host::{self, HerdrGateRefusal, TerminationFence};
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events};
 use crate::services::turn_orchestrator::RetryWaitCause;
 
@@ -69,7 +69,7 @@ impl NeverStartedTerminate {
         shared: &Arc<SharedData>,
         channel: ChannelId,
         record: &HostedExecution,
-        target: &HerdrTarget,
+        shut: impl FnOnce() -> Result<TerminationFence, HerdrGateRefusal> + Send,
     ) -> Result<TerminationFence, TerminationResult> {
         use TerminationResult::Refused;
         self.qualify(shared, channel, false).await?;
@@ -82,9 +82,7 @@ impl NeverStartedTerminate {
                 Ok(true) => return Err(Refused("execution started".into())),
                 Err(error) => return Err(Refused(format!("start log unreadable: {error}"))),
             }
-            target
-                .termination_fence()
-                .map_err(|error| Refused(format!("{error:?}")))
+            shut().map_err(|error| Refused(format!("{error:?}")))
         })
     }
 }

@@ -885,7 +885,6 @@ mod login_admission_tests {
     use crate::services::claude::herdr_turn::*;
     use crate::services::claude_tui::hook_server::HookEvent;
     use crate::services::herdr_launch::{HerdrLaunchEndpoint, HerdrLaunchHost};
-    use crate::services::session_host::HerdrTarget;
     use crate::services::session_host::herdr_socket_rig_tests::{
         HerdrRig, KEY, NODE, PANE, SESSION,
     };
@@ -940,7 +939,7 @@ mod login_admission_tests {
                 &self,
                 _: &HostedOwner,
                 _: &HostedExecution,
-                _: &HerdrTarget,
+                _: crate::services::claude::herdr_turn::Confirmed<'_>,
             ) -> Result<(), String> {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Err("fixture bound".into())
@@ -961,6 +960,7 @@ mod login_admission_tests {
         };
         let record = HostedExecution {
             ownership: Default::default(),
+            launch: None,
             schema: 1,
             state: HostedState::Bound,
             execution_nonce: nonce.into(),

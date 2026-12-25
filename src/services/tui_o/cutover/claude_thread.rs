@@ -214,16 +214,10 @@ fn protected_for(snapshot: &BootChannels, context: Option<BindingContext>) -> bo
     })
 }
 
-pub(super) fn held_runtime_context(channel: u64, session: &str) -> bool {
-    protected_context(channel, session)
-        .is_some_and(|ctx| ctx.claude_thread_writer_parent().is_some())
-}
-
-fn resume_under(snapshot: &BootChannels, channel: u64, session: Option<&str>) -> bool {
+fn resume_under(snapshot: &BootChannels, channel: u64) -> bool {
     match claude_fold::read_thread_resumes(channel) {
         Ok(resumes) => resumes.iter().any(|entry| {
-            session.is_none_or(|session| session == entry.tmux)
-                && snapshot.channels().contains(&entry.parent)
+            snapshot.channels().contains(&entry.parent)
                 && snapshot.kind(entry.parent) == Some(RuntimeHandoffKind::ClaudeTui)
                 && snapshot
                     .child(channel)
@@ -237,21 +231,16 @@ fn resume_under(snapshot: &BootChannels, channel: u64, session: Option<&str>) ->
     }
 }
 
-/// For claims without a tmux name, use the checked child's recorded source scopes.
-pub(super) fn holds_body(snapshot: &BootChannels, channel: u64, session: Option<&str>) -> bool {
-    if resume_under(snapshot, channel, session) {
+pub(super) fn holds_body(snapshot: &BootChannels, channel: u64) -> bool {
+    if resume_under(snapshot, channel) {
         return true;
     }
     let known = |session: &str| protected_for(snapshot, protected_context(channel, session));
-    if session.is_some_and(known) {
-        return true;
-    }
     ChannelBindingLog::new(channel, ShadowProvider::Claude)
         .binding_events_since(channel, 0)
         .is_ok_and(|events| {
             events.iter().rev().any(|event| {
                 !matches!(event.record, BindingRecord::Rejected { .. })
-                    && session.is_none_or(|session| session == event.tmux_session)
                     && (known(&event.tmux_session)
                         || protected_for(snapshot, protected_launch(event)))
             })

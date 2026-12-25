@@ -367,6 +367,7 @@ fn adoption_record(
             channel_name: basis,
             cwd: session.cwd.to_string_lossy().into_owned(),
         })),
+        launch: None,
         schema: HOSTED_EXECUTION_SCHEMA,
         state: HostedState::Bound,
         execution_nonce: nonce.to_owned(),
