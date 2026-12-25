@@ -168,6 +168,19 @@ class DailyRun(fixture.Fixture):
         self.tick(1000 + agy_driver.INTERVAL_S)
         self.assertIn(self.state, beats)
 
+    def test_a_long_main_run_stays_fresh_when_e66_is_not_due(self):
+        self.tick(1000)
+        self.supervised()
+        clock = iter([2000.0])
+        with mock.patch("time.time", side_effect=lambda: next(clock, 2150.0)):
+            result = release_host.tick(self.path)
+        self.assertEqual(result["agy"]["status"], "NOT_DUE", result)
+        view = summary.consume(read_json(self.state / "summary.json", {}), read_json(self.state / "status.json", {}),
+                               head=HEAD, now=2151.0)
+        self.assertEqual(read_json(self.state / "summary.json", {})["completed_at"], 2150.0)
+        self.assertNotEqual(view["check"]["reason"], "HEARTBEAT_STALE")
+        self.assertEqual(view["monitor"]["heartbeat_age_s"], 1)
+
     def test_a_supervisor_killed_after_its_driver_sent_spends_that_due(self):
         self.reply({**self.good, "kill_parent": True})
         merged = {**self.config, **agy_driver.settings(self.path, self.config, CHANNEL), "head": HEAD}
