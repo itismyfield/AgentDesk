@@ -9,7 +9,7 @@ use super::shared_state::health_ports::{RuntimeHealth, WeakRuntimeHealth};
 use super::{
     Arc, CHANNEL_ROSTER_MAX_USERS, ChannelId, ChannelMailboxHandle, DiscordBotSettings,
     DispatchRoutingState, EngineRuntime, RestartLifecycle, RuntimeHttpCache, SessionOverrideState,
-    UserId, UserRecord, shared_state, turn_completion_events, turn_finalizer, turn_view_reconciler,
+    UserId, UserRecord, shared_state, turn_completion_events, turn_view_reconciler,
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{ChannelMailboxRegistry, CoreState, ProviderKind};
@@ -369,7 +369,7 @@ pub fn make_shared_data_for_tests_with_ports(
 impl SharedData {
     pub(in crate::services::discord) async fn native_episode(
         &self,
-        key: turn_finalizer::TurnKey,
+        key: super::turn_finalizer::TurnKey,
     ) -> Result<Option<bool>, String> {
         let Some(owners) = self.restart.native_channel_owners.get() else {
             return Ok(None);
