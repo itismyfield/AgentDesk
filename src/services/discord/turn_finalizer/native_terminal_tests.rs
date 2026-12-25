@@ -597,7 +597,16 @@ async fn native_8148_terminal_raw_eof_rejects_changed_file_and_reobserves_pg() {
 
 #[tokio::test]
 async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
-    use super::native_redesign_red::{r3_boot, r3_channel, r3_keyed, r3_reserve};
+    claude_exit_mid_turn(false).await;
+}
+
+#[tokio::test]
+async fn a_claude_exit_across_a_restart_posts_one_exit_notice_and_no_repeat_pg() {
+    claude_exit_mid_turn(true).await;
+}
+
+async fn claude_exit_mid_turn(restarted: bool) {
+    use super::native_redesign_red::{r3_boot, r3_channel, r3_keyed, r3_reserve, stop_shared};
     use crate::services::discord::turn_finalizer::active_supply::retry_channels;
     use serde_json::json;
     use std::os::unix::fs::MetadataExt;
@@ -609,7 +618,7 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let shared = r3_boot(&root, &authority, &pool, 1);
+    let mut shared = r3_boot(&root, &authority, &pool, 1);
     let rig = HerdrRig::start();
     let _registry = rig.registry_on_this_thread();
     let channel = 94830001;
@@ -641,7 +650,7 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
         .bind_source_for_tests(channel, &id, source, 1)
         .await
         .unwrap();
-    let owner = r3_channel(&shared, channel).await;
+    let mut owner = r3_channel(&shared, channel).await;
     let ticket = owner.lock().await.native_ticket(&id).unwrap();
     let f = Fixture {
         history: crate::services::tui_input::human_frame::history::v2::Registry::at(
@@ -650,8 +659,25 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
         ticket,
         input: serde_json::Value::Null,
     };
-    let (turn, _) = b2b_active(&f, &shared).await;
+    let (turn, actor) = b2b_active(&f, &shared).await;
     r3_keyed(&shared, channel, &id, &key).await;
+    if restarted {
+        let mut run = b2b_context(channel, turn.user_msg_id);
+        run.turn_nonce = Some(f.ticket.owning_episode.as_ref().unwrap().turn_nonce.clone());
+        run.session_key = Some(
+            sqlx::query_scalar("SELECT session_key FROM sessions WHERE channel_id = $1")
+                .bind(channel.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+        );
+        crate::services::discord::admin_host_guard::tests::start_writer_session(&shared, &run)
+            .await;
+        drop((owner, actor));
+        stop_shared(shared).await;
+        shared = r3_boot(&root, &authority, &pool, 2);
+        owner = r3_channel(&shared, channel).await;
+    }
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     capture.poll(&shared).await;
 
@@ -750,6 +776,12 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
 
     assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
     let posts = capture.posts.to(channel);
+    if restarted {
+        drop(owner);
+        stop_shared(shared).await;
+        shared = r3_boot(&root, &authority, &pool, 3);
+        retry_channels(&shared).await;
+    }
     let notices = notices().await;
     let log = fs::read_to_string(log.path()).unwrap();
     let active = shared.mailbox(turn.channel_id).has_active_turn().await;
