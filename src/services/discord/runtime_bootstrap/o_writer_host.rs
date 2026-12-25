@@ -13,6 +13,7 @@ use adk_runtime::services::discord_http::admitted;
 use std::future::Future;
 use std::time::Duration;
 
+use crate::services::channel_roles::config_projection::remember_channel_identity;
 use crate::services::discord::outbound::o_writer_io::{ChannelLeases, GatewayPort};
 use crate::services::tui_o::alarm::AlarmRouter;
 use crate::services::tui_o::shadow::ShadowProvider;
@@ -508,7 +509,10 @@ fn install_thread_lookup(shared: &Arc<SharedData>, provider: &ProviderKind) {
                 let http = http.ok_or_else(|| "Discord REST is not ready".to_string())?;
                 let channel = serenity::ChannelId::new(channel);
                 match admitted(channel.to_channel(&http)).await {
-                    Ok(serenity::Channel::Guild(channel)) => Ok(Some(channel)),
+                    Ok(serenity::Channel::Guild(channel)) => {
+                        remember_channel_identity(&channel);
+                        Ok(Some(channel))
+                    }
                     Ok(_) => Ok(None),
                     Err(error) => Err(error.to_string()),
                 }

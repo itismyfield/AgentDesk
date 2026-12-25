@@ -114,7 +114,7 @@ pub(super) async fn run<R: CancelRegistry + 'static>(
         .reason
         .as_deref()
         .unwrap_or("force-kill API invoked");
-    let prepared = prepare(state, headers, session_key, reason, permit, caller, true);
+    let prepared = prepare(state, headers, session_key, reason, permit, &caller, true);
     let prepared = match prepared.await {
         Ok(prepared) => prepared,
         Err(reply) => return reply,
@@ -133,7 +133,7 @@ pub(super) async fn run<R: CancelRegistry + 'static>(
         entity_type: "session",
         entity_id: &target,
         action: "force_kill",
-        actor,
+        actor: &actor,
         detail,
     };
     let intent = match record_intent(pool, event(detail.clone())).await {
@@ -178,7 +178,7 @@ async fn prepare<'a, R>(
     session_key: &'a str,
     reason: &str,
     permit: Option<&LegacyPermit>,
-    caller: session_forwarding::AuditCaller,
+    caller: &session_forwarding::AuditCaller,
     permit_forward: bool,
 ) -> Result<Prepared<'a>, Reply> {
     let requested_key = session_key;
@@ -249,7 +249,7 @@ pub async fn stop_agent_process<R: CancelRegistry + 'static>(
 ) -> Reply {
     let headers = HeaderMap::new();
     let caller = session_forwarding::AuditCaller::default();
-    let prepared = match prepare(state, &headers, key, reason, None, caller, false).await {
+    let prepared = match prepare(state, &headers, key, reason, None, &caller, false).await {
         Ok(prepared) => prepared,
         Err(reply) => return reply,
     };
