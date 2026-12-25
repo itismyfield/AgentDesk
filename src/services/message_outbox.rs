@@ -173,6 +173,7 @@ pub async fn enqueue_lifecycle_notification_before(
     content: &str,
     deadline: Option<std::time::Instant>,
 ) -> bool {
+    // PG outbox rows are authoritative whenever a pool is configured.
     let Some(pool) = pg_pool else {
         return false;
     };

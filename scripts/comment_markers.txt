@@ -4,3 +4,4 @@ src/.*\.rs	(?://|/\*)\s*agentdesk-audit: allow-unwrap\b		scripts/audit_state_lin
 .*	///(?!/)	clap	scripts/generate_cli_reference.py:233,scripts/generate_cli_reference.py:423
 .*	///(?!/)	poise	src/services/discord/commands/help.rs:81
 src/utils/api\.rs	// audit-allow: limit_clamp_helper_definition\b		scripts/audit_maintainability/checks/limit_clamp_duplication.py:54
+src/services/message_outbox\.rs	// PG outbox rows are authoritative whenever a pool is configured\.		scripts/pg-audit.sh:36
