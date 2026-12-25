@@ -4,6 +4,7 @@ use super::runtime_guide::{Bindings, Rendered, render_section};
 use crate::services::discord::UserRecord;
 use crate::services::discord::response_sanitizer::PromptSection;
 use crate::services::provider::ProviderKind;
+use crate::services::session_host::{HostKind, registry, thread_host};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChannelKind {
@@ -15,7 +16,7 @@ pub struct ChannelContext {
     kind: ChannelKind,
     name: Option<String>,
     category: Option<String>,
-    provider: Option<String>,
+    provider: Option<ProviderKind>,
     literal: Option<String>,
 }
 
@@ -37,7 +38,7 @@ impl ChannelContext {
                 .filter(|_| kind != ChannelKind::Direct)
                 .map(str::to_owned),
             category: category.map(str::to_owned),
-            provider: Some(provider.as_str().to_owned()),
+            provider: Some(provider.clone()),
             literal: None,
         }
     }
@@ -72,15 +73,27 @@ pub(super) struct ChannelVm<'a> {
 impl ChannelVm<'_> {
     pub(super) fn render(&self, cards: bool) -> Option<Rendered> {
         let direct = self.context.kind == ChannelKind::Direct;
+        let cards = cards && !direct;
+        let provider = self.context.provider.as_ref();
+        let choices = cards
+            && cfg!(unix)
+            && provider == Some(&ProviderKind::Claude)
+            && matches!(
+                thread_host::parent_policy(self.id.get()),
+                thread_host::PolicyHost::Hosted { endpoint, .. }
+                    if matches!(endpoint.host, HostKind::HerdrCore | HostKind::Rex)
+                        && registry::takes_turns(endpoint.host, &ProviderKind::Claude)
+            );
         let values = Bindings::default()
             .value("legacy_context", self.context.literal.clone())
             .value("channel_id", Some(self.id.get().to_string()))
             .value("channel.name", self.context.name.clone())
             .value("channel.category", self.context.category.clone())
             .value("current_path", Some(self.current_path.to_owned()))
-            .value("provider", self.context.provider.clone())
+            .value("provider", provider.map(|p| p.as_str().to_owned()))
             .value("profile", Some(self.profile.to_owned()))
-            .flag("channel.cards", !direct && cards)
+            .flag("channel.cards", cards)
+            .flag("channel.session_choices", choices)
             .flag("dm", direct)
             .flag("workspace.docs", self.docs)
             .rows(

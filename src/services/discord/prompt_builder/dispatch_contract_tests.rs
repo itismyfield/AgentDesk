@@ -1737,27 +1737,30 @@ fn oversized_prompt_sources_mark_warn_and_flag_the_manifest() {
 }
 
 #[test]
-fn card_channel_allows_buttons_but_excludes_question_tools() {
+fn only_choice_capable_claude_channels_allow_question_tools() {
+    use crate::config::session_hosts::{force_config_for_test, force_for_test};
+    use crate::services::provider::ProviderKind;
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    use crate::services::session_host::{HostKind, thread_host, turn_switch};
+
     crate::config::snapshot_reader_support::isolated(|| {
-        let root = tempfile::tempdir().unwrap();
-        let _root = crate::config::set_agentdesk_root_for_test(root.path());
-        let path = "prompts/base-discord.md";
-        std::fs::create_dir_all(root.path().join("prompts")).unwrap();
-        std::fs::copy(
-            std::path::Path::new(crate::runtime_layout::REPO_ROOT).join(path),
-            root.path().join(path),
-        )
-        .unwrap();
-        for enabled in [false, true] {
-            let mut config = crate::config::Config::default();
-            config.agents=serde_yaml::from_str(&format!("[{{id: relay, name: Relay, provider: claude, channels: {{claude: {{id: '41', a2ui_enabled: {enabled}}}}}}}]")).unwrap();
-            crate::config_live_reload::install(config);
-            let built = build_system_prompt_with_manifest(
-                "ctx",
+        let _root = runtime_with_prompt_templates();
+        let parent = ChannelId::new(41);
+        let child = ChannelId::new(42);
+        session_runtime::remember_thread_parent_for_tests(child, parent);
+        let relation = Relation::Child {
+            parent: parent.get(),
+        };
+        let _thread = force_relation_for_test(child.get(), relation);
+        let context =
+            |provider: &ProviderKind, direct| ChannelContext::new(None, None, provider, direct);
+        let render = |context: ChannelContext, channel| {
+            build_system_prompt_with_manifest(
+                context,
                 &[],
                 "/tmp",
-                ChannelId::new(41),
-                ChannelId::new(41),
+                channel,
+                parent,
                 "",
                 None,
                 PromptProfiles::foreground(DispatchProfile::Full),
@@ -1768,20 +1771,71 @@ fn card_channel_allows_buttons_but_excludes_question_tools() {
                 false,
                 None,
                 Some("guide"),
-            );
-            assert!(built.system_prompt.contains("Do NOT call AskUserQuestion"));
-            assert_eq!(
-                built
-                    .system_prompt
-                    .contains("agentdesk discord-sendcard for Discord buttons"),
-                enabled
-            );
-            assert_eq!(
-                built
-                    .system_prompt
-                    .contains("does not support interactive prompts"),
-                !enabled
-            );
+            )
+            .system_prompt
+            .lines()
+            .find(|line| line.contains("EnterPlanMode"))
+            .unwrap()
+            .to_owned()
+        };
+        let claude = |channel| render(context(&ProviderKind::Claude, false), channel);
+        let plan = "If another instruction says to plan first, write a brief plan in plain text and proceed without entering plan mode.";
+        let ban = "Do NOT call AskUserQuestion, EnterPlanMode, or ExitPlanMode.";
+        let cards = "Use agentdesk discord-sendcard for Discord buttons and selections.";
+        let off = format!(
+            "This Discord channel does not support interactive prompts. {ban} {plan} Ask in plain text if you need clarification."
+        );
+        let cards_only = format!("{cards} {ban} {plan} You can also ask in plain text.");
+        for enabled in [false, true] {
+            let config: crate::config::Config = serde_json::from_value(serde_json::json!({
+                "server": {},
+                "cluster": {"instance_id": "here"},
+                "agents": [{"id": "relay", "name": "Relay", "provider": "claude", "channels": {
+                    "claude": {"id": "41", "runtime": "tui", "a2ui_enabled": enabled}
+                }}],
+                "session_hosts": {
+                    "herdr_core": {"channels": {"41": "hc"}, "endpoints": {
+                        "hc": {"execution_node": "here", "socket_path": "/tmp/hc.sock"}
+                    }},
+                    "rex": {"endpoints": {
+                        "rex": {"execution_node": "here", "socket_path": "/tmp/rex.sock"}
+                    }}
+                }
+            }))
+            .unwrap();
+            let _hosts = force_config_for_test(&config);
+            crate::config_live_reload::install(config);
+            let ordinary = if enabled { &cards_only } else { &off };
+            assert_eq!(&render("ctx".into(), parent), ordinary);
+            assert_eq!(render(context(&ProviderKind::Claude, true), parent), off);
+            for provider in [ProviderKind::Codex, ProviderKind::Antigravity] {
+                assert_eq!(&render(context(&provider, false), parent), ordinary);
+            }
+            thread_host::note_live(child.get(), Some(HostKind::Rex));
+            for channel in [parent, child] {
+                let guide = claude(channel);
+                if enabled && cfg!(unix) {
+                    assert!(!guide.contains("Do NOT call AskUserQuestion"), "{guide}");
+                    assert!(guide.contains(cards));
+                    assert!(
+                        guide.contains(
+                            "Use AskUserQuestion for one single-choice question at a time"
+                        )
+                    );
+                    assert!(guide.contains("Ask open-ended questions in plain text."));
+                    assert!(guide.contains("Do NOT call EnterPlanMode or ExitPlanMode."));
+                    assert!(guide.contains(plan));
+                } else {
+                    assert_eq!(guide, off);
+                }
+            }
+            thread_host::note_live(child.get(), Some(HostKind::Herdr));
+            assert_eq!(&claude(child), ordinary);
+            let _unconfigured = force_for_test(None, &[]);
+            assert_eq!(&claude(parent), ordinary);
+            let _herdr = force_for_test(Some("here"), &[(parent.get(), "here")]);
+            let _turns = turn_switch::force_switch_for_test(Some(true));
+            assert_eq!(&claude(parent), ordinary);
         }
     });
 }
