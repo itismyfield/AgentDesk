@@ -101,7 +101,6 @@ pub struct TestIo {
     pub(super) on_facts: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The gateway never comes up.
     pub(super) port_down: std::sync::atomic::AtomicBool,
-    pub(super) busy: std::sync::atomic::AtomicBool,
     /// Each lease handed to a new writer: when, how many writers still held one, and how many
     /// piece leases were back by then.
     pub(super) leases: Mutex<Vec<(tokio::time::Instant, usize, usize)>>,
@@ -146,7 +145,6 @@ impl TestIo {
             fence_error: Mutex::default(),
             on_facts: Mutex::default(),
             port_down: Default::default(),
-            busy: Default::default(),
             leases: Mutex::default(),
             repost_turns: Arc::default(),
         })
@@ -265,11 +263,6 @@ impl HostIo for TestIo {
 
     fn local_custody(&self, _: u64, _: ShadowProvider) -> Result<Custody, String> {
         self.custody.lock().unwrap().clone()
-    }
-
-    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-        self.calls.lock().unwrap().push(("busy", channel));
-        std::future::ready(self.busy.load(Ordering::SeqCst))
     }
 
     fn adopted(&self, channel: u64, _: ShadowProvider) {

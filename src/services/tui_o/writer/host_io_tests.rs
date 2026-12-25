@@ -74,10 +74,6 @@ impl HostIo for BindingLogHost {
     fn local_custody(&self, _: u64, _: ShadowProvider) -> Result<Custody, String> {
         Ok(Custody::Free)
     }
-
-    fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
-        std::future::ready(false)
-    }
 }
 
 #[derive(Default)]
@@ -205,7 +201,6 @@ pub struct TestHost {
     pub sessions: Mutex<BTreeMap<u64, String>>,
     /// Legacy's custody of a channel as the gateway reads it, as an inflight row; none when unset.
     pub custody: Mutex<CustodyProbe>,
-    pub(crate) busy: std::sync::atomic::AtomicBool,
     pub permit: Mutex<Option<Arc<crate::services::tui_o::ownership::execution::OwnerPermit>>>,
 }
 
@@ -226,7 +221,6 @@ impl TestHost {
             on_facts: Mutex::default(),
             sessions: Mutex::default(),
             custody: Mutex::default(),
-            busy: Default::default(),
             permit: Mutex::default(),
         })
     }
@@ -317,10 +311,6 @@ impl HostIo for TestHost {
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
         let custody = *locked(&self.custody);
         custody.map_or(Ok(Custody::Free), |read| read(channel, provider))
-    }
-
-    fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
-        std::future::ready(self.busy.load(std::sync::atomic::Ordering::SeqCst))
     }
 }
 

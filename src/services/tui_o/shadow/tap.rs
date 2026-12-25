@@ -39,7 +39,7 @@ impl Default for ToolCardsConfig {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct WriterChannelsConfig {
     pub channels: std::collections::BTreeSet<u64>,
     /// Selects every `agents[].channels` binding that resolves to a Claude or Codex TUI; unset

@@ -833,7 +833,6 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
     f.stop_host().await;
 
     *f.io.custody.lock().unwrap() = Ok(Custody::Free);
-    f.io.busy.store(true, Ordering::SeqCst);
     f.start_host_with(process_readiness());
     tokio::time::timeout(Duration::from_secs(3), async {
         while !channel_accepts(CH) {
@@ -1140,8 +1139,6 @@ async fn a_prelaunch_writer_halts_on_an_old_source_the_log_never_bound() {
     assert!(f.body_posts().is_empty());
 }
 
-/// Until its prelaunch init a reserved Herdr Claude root's Claude input waits for the writer of a
-/// gateway owner instead of running on Legacy; a lost gateway, Codex or no Herdr does not hold it.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_prelaunch_root_holds_its_input_for_its_writer() {

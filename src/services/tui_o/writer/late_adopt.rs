@@ -105,7 +105,7 @@ pub async fn activate<I: HostIo>(
     let alarms = io.alarms();
     let mut wake = Wake::new(log, channel);
     let mut checked = false;
-    let mut short = 0;
+    let (mut short, mut logged) = (0, None);
     while candidate.peek() == Adoption::Deferred {
         until_owned(gate).await;
         if !checked {
@@ -146,11 +146,13 @@ pub async fn activate<I: HostIo>(
                     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                     continue;
                 }
-                Err(error) => tracing::info!(
-                    channel,
-                    detail = error.detail(),
-                    "[tui_o] Claude thread adoption waits"
-                ),
+                Err(error) => {
+                    let detail = error.detail();
+                    if logged.as_deref() != Some(detail) {
+                        tracing::info!(channel, detail, "[tui_o] Claude thread adoption waits");
+                        logged = Some(detail.to_owned());
+                    }
+                }
             }
         }
         wake.wait().await;

@@ -158,9 +158,6 @@ impl<H: HostIo> HostIo for Late<H> {
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
         self.host.local_custody(channel, provider)
     }
-    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-        self.host.intake_busy(channel)
-    }
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
         self.host.adopted(channel, provider);
     }
@@ -510,7 +507,6 @@ async fn busy_takeover() {
     let claim = crate::services::discord::mailbox_try_start_turn;
     let claimed = claim(&shared, ChannelId::new(channel), token, owner, message);
     assert!(claimed.await, "the new Discord turn claims the mailbox");
-    assert!(io.intake_busy(channel).await);
     assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Free));
 
     let owned = crate::services::tui_o::cutover::boot_ownership();

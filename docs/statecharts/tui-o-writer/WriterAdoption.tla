@@ -28,7 +28,7 @@ vars == <<sel, site, root, exec, bound, store, adopt, oStart, turn, waitMark,
 \*   site     adoption.rs:384-390 (only the O home has candidates)
 \*   root     adoption.rs:419-421 (no runtime root reads every channel as held)
 \*   exec     channel_policy.rs:446-513, execution.rs:72-79, channel_gate.rs:461-471
-\*   bound    late_adopt/codex.rs:205-207 (no new bind), prefix.rs:205-213 with
+\*   bound    late_adopt/codex.rs attempt (no new bind), codex/prefix.rs judge with
 \*            codex.rs:229-230 (bound rollout already has output), fresh source or rollout
 \*   store    adoption.rs:414-439 (init, damaged or era-only, none)
 \*   adopt    adoption.rs:16-28; Refused is the stage-1 refusal state
@@ -224,7 +224,7 @@ Commit(start) ==
     /\ UNCHANGED <<turn, waitMark, otherCustody, lp, op, rowCleared, dispatchSettled,
                     attempts, restarts, recovered, rejected, hturn, hp>>
 
-\* A fresh source or rollout is taken before it has output (late_adopt.rs:182-186, codex.rs:203-310).
+\* A fresh source or rollout is taken before it has output (late_adopt.rs activate, late_adopt/codex.rs attempt and commit).
 FreshAdopt == /\ Booted /\ adopt \in {"Deferred", "Pending"} /\ bound = "fresh" /\ ~Blocked
               /\ Commit("F")
 \* Warm takeover from the Legacy delivery frontier (stage 1 P3a and P3b).
