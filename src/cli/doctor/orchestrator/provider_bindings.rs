@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::config;
+use crate::services::provider::provider_registry;
 
 pub(super) fn check_provider_bindings(cfg: &config::Config, snapshot: &HealthSnapshot) -> Check {
     let mut health_counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -189,18 +190,17 @@ fn provider_check_id(provider: &ProviderKind) -> &'static str {
 
 pub(super) fn build_provider_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
     let configured = configured_provider_names(cfg, snapshot);
-    vec![
-        runtime_checks::check_runtime_path(),
-        check_provider_cli(
-            ProviderKind::Claude,
-            configured.contains("claude"),
-            snapshot,
-        ),
-        check_provider_cli(ProviderKind::Codex, configured.contains("codex"), snapshot),
+    let mut checks = vec![runtime_checks::check_runtime_path()];
+    checks.extend(provider_registry().iter().filter_map(|entry| {
+        let configured = configured.contains(entry.id);
+        Some(check_provider_cli(entry.kind()?, configured, snapshot))
+    }));
+    checks.extend([
         provider_bindings::check_provider_bindings(cfg, snapshot),
         check_claude_cswap_global_conflict(),
         check_credential_permissions(cfg),
-    ]
+    ]);
+    checks
 }
 
 fn provider_capability_summary(provider: &ProviderKind) -> String {
@@ -275,10 +275,13 @@ fn check_provider_cli(
     let capability_summary = provider_capability_summary(&provider);
     let connected = provider_connected(snapshot, &provider);
     let log_hint = dcserver_log_hint();
-    let binary_name = provider.as_str().to_string();
     let base = CheckTemplate::new(id, CheckGroup::ProviderRuntime, name);
     match provider.probe_runtime() {
         Some(probe) => {
+            let binary_name = probe.capabilities.binary_name;
+            let credentials_detectable = provider
+                .registry_entry()
+                .is_some_and(|entry| entry.auth.has_credential_detector());
             let probed = base
                 .with_evidence(provider_runtime_evidence(&probe))
                 .with_security_exposure(SecurityExposure::CredentialMetadata);
@@ -311,14 +314,14 @@ fn check_provider_cli(
                             "provider configured only when used",
                             "binary exists but provider is unused",
                         )
-                    } else if !probe.credential_present {
+                    } else if credentials_detectable && !probe.credential_present {
                         tmpl.warn(detail, provider_runtime_guidance(&provider))
                             .with_expected_actual(
                                 "provider credential visible to doctor (auth usability unverified)",
                                 "credential not observed by doctor process",
                             )
                             .with_next_steps(vec![
-                                provider_auth_check_command(&provider, &binary_name),
+                                provider_auth_check_command(&provider, binary_name),
                                 format!("which {}", binary_name),
                                 format!("tail -n 200 {}", log_hint),
                             ])
@@ -627,5 +630,33 @@ mod tests {
         );
         drop(home_guard);
         drop(runtime);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn configured_agy_cli_is_checked_without_a_credential_warning() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _runtime = crate::config::TestRuntimeRootGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("agy");
+        std::fs::write(&cli, "#!/bin/sh\necho 1.6.4\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _cli = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_AGY_PATH",
+            &cli,
+        );
+        let snapshot = HealthSnapshot {
+            base: "injected".into(),
+            body: Some(json!({"providers": [{"name": "antigravity", "connected": true}]})),
+            error: None,
+        };
+        let checks = build_provider_checks(&config::Config::default(), &snapshot);
+        let agy = checks
+            .iter()
+            .find(|check| check.id == "provider_antigravity")
+            .expect("doctor reports the agy CLI");
+        assert_eq!(agy.status, CheckStatus::Ok, "{}", agy.detail);
+        assert!(agy.detail.contains("1.6.4"), "{}", agy.detail);
     }
 }
