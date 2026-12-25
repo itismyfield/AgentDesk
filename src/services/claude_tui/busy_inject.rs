@@ -69,7 +69,7 @@ pub(super) fn transcript_submission(
     let handle = same_file::Handle::from_path(path).ok()?;
     let mut file = handle.as_file();
     if file.metadata().ok()?.len() < offset
-        || !history::v2::matches_prepared_frame(nonce, path, expected)
+        || !history::matches_prepared_frame(nonce, path, expected)
     {
         return None;
     }
@@ -92,7 +92,7 @@ pub(super) fn transcript_submission(
                 return None;
             }
             if !has_nontext && receipt::exact(&text, expected) {
-                if history::v2::matches_prepared_frame_at(nonce, path, start, expected) {
+                if history::matches_prepared_frame_at(nonce, path, start, expected) {
                     return Some(true);
                 }
             } else if (receipt::exact(text.trim(), expected.trim()) || !history::known(&text))

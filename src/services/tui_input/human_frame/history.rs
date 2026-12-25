@@ -104,6 +104,23 @@ fn file_id(meta: &stat::Metadata) -> [u64; 2] {
     file_identity(meta).into()
 }
 
+pub fn validate_prepared_frame(
+    owner: (&str, &str, &str),
+    path: &Path,
+    offset: u64,
+    frame: &str,
+) -> Result<(), String> {
+    v2::validate_prepared_frame(owner, path, offset, frame)
+}
+
+pub fn matches_prepared_frame(id: &str, path: &Path, frame: &str) -> bool {
+    v2::matches_prepared_frame(id, path, frame)
+}
+
+pub fn matches_prepared_frame_at(id: &str, path: &Path, offset: u64, frame: &str) -> bool {
+    v2::matches_prepared_frame_at(id, path, offset, frame)
+}
+
 pub(crate) fn known(frame: &str) -> bool {
     // A rolled-back binary still recognizes frames a V2 history records; it never rewrites them.
     let hashes = class_hashes(frame);
