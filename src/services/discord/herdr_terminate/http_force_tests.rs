@@ -426,7 +426,6 @@ fn disconnected() -> (String, Option<String>) {
 }
 
 fn intervention(id: u64, text: &str) -> Intervention {
-    use serenity::model::id::{MessageId, UserId};
     Intervention {
         queued_generation: crate::services::discord::runtime_store::process_generation(),
         source_message_queued_generations: Vec::new(),
