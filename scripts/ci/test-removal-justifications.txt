@@ -1369,6 +1369,7 @@ adk-engine services::maintenance::jobs::worktree_orphan_sweep::phantom_sweep_dec
 adk-engine services::message_outbox_circuit_authority_tests::fence_live_lease_clears_and_stamps_pg | removed | #9307: 모듈 삭제, 점유 유지 행의 발송은 drain_skips_a_row_reclaimed_before_delivery_pg가 본다
 adk-engine services::message_outbox_circuit_authority_tests::fence_stale_lease_is_noop_pg | removed | #9307: 모듈 삭제, 점유를 잃은 행의 발송 차단은 drain_skips_a_row_reclaimed_before_delivery_pg가 본다
 adk-engine services::routines::discord_log::tests::missing_agent_is_skipped_without_warning | removed | #9307: 6범주 밖 — 상태 생성자 필드값만 고정했다. 건너뜀 응답은 라우틴 PG 시험이 확인한다.
+adk-engine services::routines::discord_log::tests::recovery_message_names_the_expired_execution_lease | removed | i8484-alert-table (landing train): test removed by the item, justification row restored at assembly
 adk-engine services::routines::discord_log::tests::render_run_log_sections_keeps_stable_order_and_sanitizes_code_fences | removed | #9307: 6범주 밖 — 제품에 없는 시험 전용 정렬 함수를 확인했다.
 adk-engine services::routines::execution_mode::tests::notice_limit_defaults_to_three_and_rejects_null_or_out_of_range | removed | #10161: 제품 호출 0인 함수 삭제에 따른 전용 시험
 adk-engine services::routines::store::tests::auto_resume_guard_allows_explicit_next_due_at | removed | #9307: 6범주 밖 — 삭제한 내부 helper 단위 시험. 재개 거절과 허용은 HTTP 재개 시험이 확인한다.
