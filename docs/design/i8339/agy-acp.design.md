@@ -125,14 +125,14 @@ r2c-2 §4의 조각 표를 따른다. 줄 수는 r2c-2의 구현 전 추정(제�
 |---|---|---|
 | 사람의 Discord 채널·스레드·DM | 적용 | 대상 채널에서 새 턴 또는 busy 합류를 시도한다. `src/services/discord/router/message_handler/intake_turn.rs:722` |
 | 명령봇·허용된 다른 봇 | 적용 | 접수된 대화는 작성자 종류로 다시 거르지 않는다. `src/services/discord/router/intake_gate.rs:293`, `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:553` |
-| announce·Test-Announce | 적용 | 대화로 접수된 평문도 같은 경로다. 시험 발신자도 같다. `scripts/e2e/agy_cell/E-65.yaml:9`, `src/services/agy_acp/plan.rs:47` |
+| announce·Test-Announce | 적용 | 대화로 접수된 평문도 같은 경로다. 시험 발신자도 같다. `src/services/agy_acp/plan.rs:47` |
 | 루틴의 채널·스레드 입력 | 적용 | 실행 중이면 큐에서 다음 턴을 기다린다. `src/services/routines/channel_input.rs:45`, `src/services/discord/router/message_handler/headless_turn/replay_start.rs:55` |
 | 위임·API handoff | 적용 | 채널 대화로 들어오면 동일하게 처리한다. 대기 정책이 있으면 큐로 간다. `src/services/discord/router/message_handler/headless_turn/replay_start.rs:55`, `src/services/discord/router/message_handler/headless_turn/replay_start.rs:64` |
 | 인증 iMessage | 적용 | 실행 중에도 원본·작성자·목적지가 맞으면 합류를 제안한다. Held는 미확인, Queue는 대기 경로다. `src/services/discord/health/turn_deliver/prepared.rs:191`, `src/services/discord/health/turn_deliver/prepared.rs:206` |
 | catch-up·큐 복원·재시작 | 원 입력 유지 | 기존 영수증·합류 기록과 원장을 확인한다. 사람 플래그 유무로 실행기를 바꾸지 않는다. `src/services/discord/health/headless_turn.rs:289`, `src/services/tui_o/writer/agy_delivery/boot_recovery.rs:146` |
 | `DISPATCH:` | 적용 | #7651부터 ACP로 실행한다. 독립 작업이라 실행 중인 턴에 합류하지 않고 대기열에서 자기 차례를 기다린다. `src/services/agy_acp/plan.rs:51` |
 | 온보딩 독립 호출 | 제외 | provider_exec의 단발 실행이다. `src/services/onboarding/provider.rs:163`, `src/services/provider_exec.rs`의 `execute_simple_blocking_inner` |
-| E2E 독립 호출 | 제외 | 시험 준비·독립 검사에 한한다. 채널로 보낸 시험 대화는 위의 발신자 행을 따른다. `scripts/e2e/agy_cell/scenario.py:159`, `scripts/e2e/agy_cell/E-65.yaml:5` |
+| E2E 독립 호출 | 제외 | 시험 준비·독립 검사에 한한다. 채널로 보낸 시험 대화는 위의 발신자 행을 따른다. `tests/e2e/tui_relay/scenarios/E-65-agy-clear-and-turns.yaml` |
 
 ### 4.3 환경·실패 경로 검증 시나리오
 
@@ -313,7 +313,7 @@ r2c-2 §6의 RED·GREEN 표가 정본이다. 시험 이름과 위치는 다음�
 | 18 | `src/services/discord/commands/model_picker.rs` (`cmd_model`), `src/services/discord/model_catalog.rs` (`model_hint`) | 모델 | **보강**(세션 `configOptions`) |
 | 19 | `src/services/discord/turn_bridge/stream_loop/content_arms.rs:339-357`, `…/turn_bridge/response_delivery.rs:116-127`, `src/services/discord/inflight/store.rs:497`, `…/turn_bridge/stream_tick/runtime.rs:222` | #8160 | 유지(9절) |
 | 20 | `src/db/turns.rs:246-285`(`consumed_origin_ids`) | 한 턴이 여러 원본을 소비한 영수증 | 유지. steering 입력의 원본을 여기 더한다 |
-| 21 | `src/services/routines/agent_executor/launch.rs:6-72`, `src/services/provider_exec.rs`의 `execute_simple_blocking_inner`, `src/config/test_instance/agy_cell.rs:42-124`, `scripts/e2e/agy_cell/E-65.yaml` | 루틴, 단순 실행, E2E 셀 | 유지(12절) |
+| 21 | `src/services/routines/agent_executor/launch.rs:6-72`, `src/services/provider_exec.rs`의 `execute_simple_blocking_inner`, `tests/e2e/tui_relay/scenarios/E-65-agy-clear-and-turns.yaml` | 루틴, 단순 실행, E2E 셀 | 유지(12절) |
 | 22 | `src/services/discord/turn_stop/interrupt_policy.rs`(삭제됨), `src/services/provider/registry.rs` (`resolve_kind_runtime_path`), `src/services/provider_auth_profile.rs:212,308` | 옛 프로세스 중단 경로, 바이너리, 인증 overlay | 옛 경로는 삭제됐다. 바이너리 해석과 ACP 자식의 인증 overlay는 유지한다 |
 
 ### 4. 입구 변환 경계

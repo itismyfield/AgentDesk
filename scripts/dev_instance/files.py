@@ -13,13 +13,6 @@ from pathlib import Path
 
 
 LIVE_CREDENTIAL_NAMES = frozenset({"claude_bot_token", "codex_bot_token", "command_bot_token", "notify_bot_token"})
-AGY_CREDENTIAL_NAMES = frozenset({"antigravity_bot_token", "command_bot_token", "notify_bot_token"})
-# Optional agy provider key beside the bot tokens; it is never probed on Discord.
-AGY_PROVIDER_CREDENTIAL_NAMES = frozenset({"gemini_api_key"})
-# Each live profile admits exactly one of these credential sets.
-ADMISSION_NAME_SETS = (LIVE_CREDENTIAL_NAMES, AGY_CREDENTIAL_NAMES)
-STORED_CREDENTIAL_NAMES = LIVE_CREDENTIAL_NAMES | AGY_CREDENTIAL_NAMES | AGY_PROVIDER_CREDENTIAL_NAMES
-AGY_CLI_LOG_LINK = ("home", ".gemini", "antigravity-cli", "cli.log")
 LAYOUT_DIRS = (
     "config", "runtime", "data", "logs", "outputs", "credential",
     "postgres", "postgres/data", "postgres/socket", "routines", "config/agents",
@@ -220,38 +213,6 @@ def codex_arg0_link(root, relative, descriptor, metadata) -> bool:
         return False
 
 
-def agy_cli_log_link(relative, descriptor, metadata):
-    if relative != AGY_CLI_LOG_LINK or not stat.S_ISLNK(metadata.st_mode):
-        return False
-    uid = os.geteuid()
-    if metadata.st_uid != uid or metadata.st_nlink != 1:
-        return False
-    try:
-        if os.fstat(descriptor).st_uid != uid:
-            return False
-        target = re.fullmatch(r"log/(cli-[^/]+\.log)", os.readlink(relative[-1], dir_fd=descriptor))
-        if target is None:
-            return False
-        directory = os.open("log", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
-        try:
-            opened = os.fstat(directory)
-            log = os.stat(target[1], dir_fd=directory, follow_symlinks=False)
-            current_dir = os.stat("log", dir_fd=descriptor, follow_symlinks=False)
-            current = os.stat(relative[-1], dir_fd=descriptor, follow_symlinks=False)
-            return (
-                stat.S_ISREG(log.st_mode) and log.st_uid == uid and log.st_nlink == 1
-                and (current_dir.st_dev, current_dir.st_ino, current_dir.st_uid)
-                == (opened.st_dev, opened.st_ino, uid)
-                and stat.S_ISLNK(current.st_mode)
-                and (current.st_dev, current.st_ino, current.st_uid, current.st_nlink)
-                == (metadata.st_dev, metadata.st_ino, uid, 1)
-            )
-        finally:
-            os.close(directory)
-    except OSError:
-        return False
-
-
 def validate_tree(root: str | Path, live_sockets=None) -> None:
     root = safe_absolute(root)
     sockets = _socket_witnesses(root, live_sockets)
@@ -265,50 +226,23 @@ def validate_tree(root: str | Path, live_sockets=None) -> None:
 
 
 def check_profile_credential_names(listed, names) -> None:
-    optional = AGY_PROVIDER_CREDENTIAL_NAMES if names == AGY_CREDENTIAL_NAMES else frozenset()
-    if names not in ADMISSION_NAME_SETS or set(listed) - optional != names:
+    if names != LIVE_CREDENTIAL_NAMES or set(listed) != names:
         raise InstanceError("explicit live mode requires exactly the profile credentials")
 
 
-def require_profile_credentials(root: str | Path, names) -> None:
+def require_profile_credentials(root: str | Path) -> None:
     credentials = _open_dir(safe_absolute(root) / "credential")
     try:
-        check_profile_credential_names(os.listdir(credentials), names)
+        check_profile_credential_names(os.listdir(credentials), LIVE_CREDENTIAL_NAMES)
         values = set()
-        for name in names:
+        for name in LIVE_CREDENTIAL_NAMES:
             leaf = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=credentials)
             with os.fdopen(leaf, "rb") as source:
                 values.add(_token_bytes(source.read(4098)))
-        if len(values) != len(names):
+        if len(values) != len(LIVE_CREDENTIAL_NAMES):
             raise InstanceError("credentials must be distinct")
     finally:
         os.close(credentials)
-
-
-def recorded_relay_socket(root, relative, descriptor, metadata):
-    if (len(relative) != 4 or relative[0] != "ar"
-            or relative[2:] != ("relay", "control.sock")
-            or not re.fullmatch(r"[0-9a-f]{32}", relative[1]) or not stat.S_ISSOCK(metadata.st_mode)):
-        return False
-    from ..agy_acp_rollback import nonce, relay_header
-    from .profile import AGY_ACP_PROFILE, snowflake
-    try:
-        declaration = json.loads(read_regular_text(root / "manifest.json"))
-        profile = declaration["profile"]
-        owned = os.fstat(descriptor)
-        directory = root.joinpath(*relative[:-1])
-        token = lambda entry: (entry.st_dev, entry.st_ino)
-        if (profile["name"] != AGY_ACP_PROFILE or declaration["root"] != str(root)
-                or len(profile["channels"]) != 1 or metadata.st_uid != os.geteuid()
-                or stat.S_IMODE(metadata.st_mode) != 0o600 or metadata.st_nlink != 1
-                or owned.st_uid != os.geteuid() or stat.S_IMODE(owned.st_mode) != 0o700
-                or token(directory.lstat()) != token(owned)):
-            return False
-        relay_header(directory, nonce(relative[1]), int(snowflake(profile["channels"][0])))
-        current = os.stat(relative[-1], dir_fd=descriptor, follow_symlinks=False)
-        return token(current) == token(metadata)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return False
 
 
 def _validate_directory(descriptor: int, relative: tuple[str, ...], sockets, root) -> None:
@@ -316,7 +250,6 @@ def _validate_directory(descriptor: int, relative: tuple[str, ...], sockets, roo
         child = relative + (name,)
         metadata = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
         if (credential_alias(root, child, descriptor, metadata)
-                or agy_cli_log_link(child, descriptor, metadata)
                 or codex_arg0_link(root, child, descriptor, metadata)):
             continue
         if stat.S_ISLNK(metadata.st_mode):
@@ -328,7 +261,7 @@ def _validate_directory(descriptor: int, relative: tuple[str, ...], sockets, roo
                     or (metadata.st_dev, metadata.st_ino) != sockets[child]):
                 raise InstanceError("live socket was replaced")
         elif relative == ("credential",):
-            if name not in STORED_CREDENTIAL_NAMES or not stat.S_ISREG(metadata.st_mode):
+            if name not in LIVE_CREDENTIAL_NAMES or not stat.S_ISREG(metadata.st_mode):
                 raise InstanceError("unknown credential entry is not allowed")
             if stat.S_IMODE(metadata.st_mode) != 0o600 or metadata.st_nlink != 1 or metadata.st_size == 0:
                 raise InstanceError("credential must be a nonempty private regular file")
@@ -340,7 +273,7 @@ def _validate_directory(descriptor: int, relative: tuple[str, ...], sockets, roo
                 _validate_directory(nested, child, sockets, root)
             finally:
                 os.close(nested)
-        elif not stat.S_ISREG(metadata.st_mode) and not recorded_relay_socket(root, child, descriptor, metadata):
+        elif not stat.S_ISREG(metadata.st_mode):
             raise InstanceError("instance tree contains a non-regular entry")
         elif child == ("credential",):
             raise InstanceError("credential directory is not a directory")
@@ -508,7 +441,7 @@ def _token_bytes(value) -> bytes:
 
 def write_credential(root: str | Path, name: str, stream) -> None:
     root = safe_absolute(root)
-    if name not in STORED_CREDENTIAL_NAMES:
+    if name not in LIVE_CREDENTIAL_NAMES:
         raise InstanceError("unknown credential name")
     validate_tree(root)
     first_path = os.environ.get("PATH", "").split(os.pathsep)[0]

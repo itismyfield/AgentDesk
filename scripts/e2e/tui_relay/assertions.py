@@ -16,7 +16,6 @@ from typing import Any, Sequence
 
 from .tool_cards import is_tool_card, tool_card_body
 from .turn_summary import TURN_SUMMARY_PATTERN, is_turn_summary, turn_summary_body
-from .status_chrome import no_status_chrome, turn_summary_after_body
 from .queue_notice import duplicate_content_key
 # Discord author ids:
 #   - Our driver uses the "명령봇" account to push prompts via /api/discord/send.
@@ -457,6 +456,11 @@ def author_relay_body(message: dict[str, Any], author_id: str) -> str | None:
     if author != author_id or DIRECT_INPUT_NOTICE.match(message.get("content") or ""):
         return None
     return relay_body(message)
+
+
+def provider_relay_body(message: dict[str, Any], provider: str) -> str | None:
+    author = PROVIDER_BOT_IDS.get(provider)
+    return relay_body(message) if author is None else author_relay_body(message, author)
 
 
 def provider_text_present(window: Window, *, needle: str, author_id: str) -> None:

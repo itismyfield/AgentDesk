@@ -133,6 +133,7 @@ POST_DEPLOY_SMOKE_WEDGE_COVERAGE="not run: wedge check did not execute"
 # Set before the health gates: their channels are the deploy-nonblocking reader alarms.
 POST_DEPLOY_SMOKE_RELAY_CELL="${AGENTDESK_POST_DEPLOY_SMOKE_RELAY_CELL:-claude-herdr}"
 POST_DEPLOY_SMOKE_CODEX_TURNS_CELL="${AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL:-codex-herdr}"
+POST_DEPLOY_SMOKE_AGY_TURNS_CELL="antigravity-acp"
 # The Rust dcserver reads AGENTDESK_DCSERVER_LABEL for the plist Label; honor it first
 # so launchd Label and plist filename never diverge when the operator overrides one side.
 PLIST_REL="${AGENTDESK_DCSERVER_LABEL:-${AGENTDESK_PLIST_REL:-com.agentdesk.release}}"
@@ -766,7 +767,8 @@ _backup_release_generation
 # accept the same smoke channels; an unreadable config accepts none.
 DEPLOY_CONFIG_PATH="$(_release_config_path)"
 DEPLOY_E2E_SMOKE_CHANNEL_IDS=$(_deploy_e2e_smoke_channel_ids "$REPO" \
-    "$DEPLOY_CONFIG_PATH" "$POST_DEPLOY_SMOKE_RELAY_CELL" "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL")
+    "$DEPLOY_CONFIG_PATH" "$POST_DEPLOY_SMOKE_RELAY_CELL" "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" \
+    "$POST_DEPLOY_SMOKE_AGY_TURNS_CELL")
 echo "▸ Smoke E2E channels whose reader-count or held-start alarm does not block health: ${DEPLOY_E2E_SMOKE_CHANNEL_IDS:-none}"
 echo "▸ Promoting staged binary..."
 rm -f "$REL_BINARY.source.json"

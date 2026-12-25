@@ -11,8 +11,8 @@ import sys
 import subprocess
 from pathlib import Path
 
-from .files import InstanceError, _open_dir, read_regular_text, safe_absolute
-from .profile import home_cycle, AGY_ACP_PROFILE, profile_spec
+from .files import InstanceError, _open_dir, safe_absolute
+from .profile import PROVIDERS
 
 HERDR_CONFIG = "[session]\nresume_agents_on_restore = false\n"
 HERDR_HOME = Path("herdr-home")
@@ -282,99 +282,41 @@ def host_codex_login(home, slot, root, cli=None):
     return validate_codex_login({**value, 'cli': str(cli)}, root)
 
 
-class BlockedAgyLogin(InstanceError):
-    """The dedicated agy login home cannot be shown to carry zero MCP servers."""
-
-
-AGY_CLI_CANDIDATES = ('/opt/homebrew/bin/agy', '/usr/local/bin/agy')
-AGY_MODEL = 'gemini-4-hydrogen-low'
 CHANNEL_MODELS = {
     'claude': {'model': 'haiku', 'reasoning_effort': 'low'},
     'codex': {'model': 'gpt-6-luna', 'reasoning_effort': 'low'},
-    'antigravity': {'model': AGY_MODEL},
 }
-
-
-def validate_agy_login(value, root):
-    """Bind agy to `<instances parent>/agy-login`, never the real or instance HOME."""
-    if (type(value) is not dict or set(value) != {'mode', 'login_home', 'cli'}
-            or value['mode'] != 'dedicated_home'
-            or not isinstance(value['login_home'], str) or not isinstance(value['cli'], str)):
-        raise InstanceError('explicit dedicated agy login required')
-    root = safe_absolute(root)
-    cli = safe_absolute(value['cli'])
-    try:
-        metadata = cli.lstat()
-    except OSError:
-        raise InstanceError('agy CLI is unavailable') from None
-    if (safe_absolute(value['login_home']) != root.parent.parent / 'agy-login'
-            or not stat.S_ISREG(metadata.st_mode) or not os.access(cli, os.X_OK)):
-        raise InstanceError('agy login binding is not the dedicated location')
-    return dict(value)
-
-
-def discover_agy_login(home, root):
-    cli = next((Path(p).resolve(strict=True) for p in AGY_CLI_CANDIDATES if Path(p).exists()), None)
-    if cli is None:
-        raise InstanceError('agy CLI is unavailable')
-    return validate_agy_login({'mode': 'dedicated_home', 'login_home': str(safe_absolute(home) / '.adk/dev/agy-login'),
-                               'cli': str(cli)}, root)
-
-
-def check_agy_login_home(value):
-    """Admit only a private login home whose agy MCP config is absent or empty."""
-    home = safe_absolute(value['login_home'])
-    try:
-        metadata = home.lstat()
-        if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.geteuid() or metadata.st_mode & 0o077:
-            raise ValueError()
-        path = safe_absolute(home / '.gemini/config/mcp_config.json')
-        if not os.path.lexists(path):
-            return
-        text = read_regular_text(path)  # agy itself creates this file empty on its first run
-        servers = json.loads(text).get('mcpServers', {}) if text else {}
-        if type(servers) is not dict or servers:
-            raise ValueError()
-    except (OSError, ValueError, AttributeError, InstanceError):
-        raise BlockedAgyLogin('agy login home MCP state is not empty') from None
 
 
 def provider_home(root: Path, provider: str) -> Path:
     return root / "home/.adk/profiles" / provider / f"test-{provider}"
 
 
-def _org_home(root, provider, claude_login, agy_login):
+def _org_home(root, provider, claude_login):
     if provider == "claude" and claude_login:
         return claude_login["config_dir"]
-    if provider == "antigravity":
-        return agy_login["login_home"]
     return str(provider_home(root, provider))
 
 
-def runtime_entry(provider):
-    return {} if provider == "antigravity" else {"runtime": "tui"}
-
-
-def build_org(root: Path, profile: dict, claude_login=None, agy_login=None) -> dict:
-    providers = profile_spec(profile)["providers"]
+def build_org(root: Path, profile: dict, claude_login=None) -> dict:
     return {
         "version": 1, "name": "Isolated test instance",
         "provider_auth_profiles": {
-            f"test-{provider}": {"provider": provider, "home": _org_home(root, provider, claude_login, agy_login), "env": {}}
-            for provider in providers
+            f"test-{provider}": {"provider": provider, "home": _org_home(root, provider, claude_login), "env": {}}
+            for provider in PROVIDERS
         },
-        "provider_auth_primary_profiles": {provider: f"test-{provider}" for provider in providers},
+        "provider_auth_primary_profiles": {provider: f"test-{provider}" for provider in PROVIDERS},
         "agents": {
             provider: {"display_name": f"Test {provider.title()}", "provider": provider,
                        "prompt_file": str(root / "config/agents" / f"{provider}.md"),
                        "workspace": str(root / "home/workspaces" / provider),
                        "peer_agents": False, "auth_profile": f"test-{provider}"}
-            for provider in providers
+            for provider in PROVIDERS
         },
         "channels": {"by_id": {
             channel: {"agent": provider, "provider": provider, "peer_agents": False,
                       "workspace": str(root / "home/workspaces" / provider), "auth_profile": f"test-{provider}"}
-            for provider, channel in zip(providers, profile["channels"])
+            for provider, channel in zip(PROVIDERS, profile["channels"])
         }},
     }
 
@@ -390,26 +332,21 @@ def declared_hosts(root: Path, instance_id: str) -> dict:
 
 
 def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
-                 instance_id: str, *, standby=False) -> dict:
-    if standby and not home_cycle(profile):
-        raise InstanceError("standby requires the isolated ACP home-cycle profile")
-    recorded_acp = profile["name"] == AGY_ACP_PROFILE
+                 instance_id: str) -> dict:
     features = profile["features"]
     channels = profile["channels"]
     ids = [int(channel) for channel in channels]
     herdr_claude = features.get("herdr_claude") is True
     herdr_codex = features.get("herdr_codex") is True
-    herdr_channels = channels if recorded_acp or herdr_claude else channels[1:] if herdr_codex else []
+    herdr_channels = channels if herdr_claude else channels[1:] if herdr_codex else []
     database_name = "adktest_" + instance_id.replace("-", "")
     api_url = f"http://127.0.0.1:{api_port}"
     herdr = declared_hosts(root, instance_id)["herdr"]
     agents = []
     bots = {}
-    providers = profile_spec(profile)["providers"]
-    for provider, channel in zip(providers, channels):
+    for provider, channel in zip(PROVIDERS, channels):
         agents.append({
             "id": provider,
-            **({"o_home": instance_id} if home_cycle(profile) else {}),
             "name": f"Test {provider.title()}",
             "provider": provider,
             "auth_profile": f"test-{provider}",
@@ -420,7 +357,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
                 "id": channel,
                 "provider": provider,
                 "auth_profile": f"test-{provider}",
-                **runtime_entry(provider),
+                "runtime": "tui",
                 "peer_agents": False,
                 "workspace": str(root / "home/workspaces" / provider),
                 **CHANNEL_MODELS[provider],
@@ -452,8 +389,8 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
         "discord": {"bots": bots, **({"owner_id": int(profile["human_user"])} if "human_user" in profile else {})},
         "agents": agents,
         "providers": {
-            provider: {**runtime_entry(provider), "transcript_homes": []}
-            for provider in providers
+            provider: {"runtime": "tui", "transcript_homes": []}
+            for provider in PROVIDERS
         },
         "data": {"dir": str(root / "data")},
         "database": {
@@ -463,7 +400,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
         },
         "cluster": {
             "enabled": True,
-            "instance_id": instance_id + "-standby" if standby else instance_id,
+            "instance_id": instance_id,
             "role": "hub", "runtime_profile": "full",
             "api_base_url": api_url,
             "gateway_preferred_instance_id": instance_id,
@@ -515,6 +452,5 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "herdr_cancel_enabled": True,
             "herdr_terminate_enabled": True,
         }} if herdr_claude or herdr_codex else {}),
-        **({"agy_acp": {"enabled": True}} if recorded_acp else {}),
         "config_hot_reload": False,
     }

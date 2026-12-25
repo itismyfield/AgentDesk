@@ -4,6 +4,8 @@
 <!-- doc-path-refs: removed src/services/discord/inflight/store.rs src/services/discord/turn_bridge/stream_loop/content_arms.rs -->
 # #8297 agy 헤드리스 E2E 셀과 테스트 채널
 
+> **[상태]** 대체됨(#8120). 별도 시험 서버와 `scripts/e2e/agy_cell`은 삭제됐다. 배포 뒤 확인과 매일 확인은 운영 `adk-agy-e2e` 채널에서 돈다. 현행 설명은 [릴리스 호스트 문서](../../e2e-continuous/release-host.md)에 있다. 아래는 당시 기록이다.
+
 조사 기준은 `origin/main`의 `d97f7b9d655e4b0c8d83bb89e192968a5ea0f504`이다. 추가 셀은 `agy-headless` 하나다. Discord 텍스트 채널 하나에서 `agy --print --output-format stream-json`을 사용한다. `agy-parity-1121`과 `agy-priority-1121`에 따라 이 셀의 legacy 기준선을 #8274 활성화 전에 확보한다. #8274와 #8296의 증거까지 갖추면 코디네이터가 4채널 전환을 판정한다. E2E 배선 설계이므로 런타임 상태 차트 변경은 해당 없다.
 
 **개정 r2(설계 리뷰 P1 1건 반영).** 이 셀은 릴리스 dcserver가 아니라 #8124 시험 instance 안에서만 돈다. 봇은 Test-Antigravity(앱 ID `1687925866667000000`)이고 토큰은 시험 runtime root의 credential 파일로만 공급한다. 운영 설정·운영 봇 허용 목록·운영 credential·운영 Memento는 건드리지 않는다. 바뀐 절은 「격리 경계」, 「agy 셀」의 접점 문단, 「운영 변경 목록」, 「조각과 크기」다.

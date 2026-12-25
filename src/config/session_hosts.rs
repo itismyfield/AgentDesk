@@ -396,25 +396,19 @@ pub(crate) mod test_instance_validation {
         let Some(instance) = crate::config::test_instance::current()? else {
             return Ok(());
         };
-        validate_hosts(
-            config,
-            &instance.node_id,
-            &instance.instance_id,
-            &instance.herdr,
-        )
+        validate_hosts(config, &instance.instance_id, &instance.herdr)
     }
 
     pub(crate) fn validate_hosts(
         config: &Config,
-        local: &str,
-        home: &str,
+        instance_id: &str,
         expected: &crate::config::test_instance::HerdrHost,
     ) -> Result<(), String> {
         let hosts = &config.session_hosts.herdr;
-        if config.cluster.instance_id.as_deref() != Some(local)
+        if config.cluster.instance_id.as_deref() != Some(instance_id)
             || hosts.endpoints.iter().any(|(key, endpoint)| {
                 key != &expected.endpoint_key
-                    || endpoint.execution_node != home
+                    || endpoint.execution_node != instance_id
                     || endpoint.socket_path != expected.socket
                     || endpoint.herdr_home != expected.home
                     || endpoint.herdr_session != expected.session

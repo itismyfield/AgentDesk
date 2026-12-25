@@ -6,6 +6,7 @@ turns a status that still says enabled into the switched-off one.
 """
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -15,7 +16,7 @@ import sys
 import time
 import urllib.request
 
-from . import channel_lock, companion, inbox, plan, publication, runner
+from . import agy_driver, channel_lock, companion, inbox, publication, runner
 from .store import read_json
 
 
@@ -92,9 +93,7 @@ def tick(config_path, now=None):
         return {"status": "DEFERRED_DEPLOY"}
     try:
         observed = detail(host["base_url"])
-        # An Antigravity cell only takes the deployed head here; its run identity is the test instance's own.
-        seen = ({"head": observed["release_source"]["deployed_repo_head"]} if plan.agy_cell(config)
-                else identity(host, observed))
+        seen = identity(host, observed)
     except (OSError, ValueError, KeyError, TypeError):
         # No heartbeat: an unobservable server must surface as a stale supervisor, not a kept result.
         return {"status": "HOST_UNAVAILABLE"}
@@ -104,7 +103,29 @@ def tick(config_path, now=None):
     if not fresh and (waiting is None or waiting["deploy_sha"] != seen["head"]):
         # One request per head and interval slot; a waiting deploy request for this head already covers it.
         inbox.submit(state, f"core-{seen['head'][:12]}-{int(now // interval)}", seen["head"], now)
-    return runner.tick(config_path, now, overrides=seen)
+    result = runner.tick(config_path, now, overrides=seen)
+    agy = agy_tick(config_path, {**config, **seen}, now)
+    return result if agy is None else {**result, "agy": agy}
+
+
+def agy_tick(config_path, config, now):
+    host, state = config["release_host"], Path(config["state_dir"])
+    try:
+        channel_id = agy_driver.channel(host["base_url"])
+    except (OSError, ValueError) as error:
+        return {"status": "HOST_UNAVAILABLE", "reason": f"{type(error).__name__}: {error}"[:200]}
+    if channel_id is None:
+        return None
+    if deploying(host["deploy_lock"]):
+        return {"status": "DEFERRED_DEPLOY"}
+    settings = agy_driver.settings(config_path, config, channel_id)
+    channel_lock.private_dir(settings["state_dir"])
+    supervised = (read_json(state / "status.json", {}).get("heartbeat_at") or 0) >= now
+    with publication.keepalive(state, config, None) if supervised else contextlib.nullcontext():
+        result = runner.tick(config_path, now, overrides={**config, **settings})
+    if supervised:
+        publication.heartbeat(state, config, max(now, time.time()) if result.get("run_id") else now)
+    return result
 
 
 def after_deploy(config_path, request_id, deploy_sha):

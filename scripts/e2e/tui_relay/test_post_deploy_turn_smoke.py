@@ -41,7 +41,9 @@ FIXTURES = ROOT / "tests/e2e/tui_relay/fixtures/turn_smoke"
 RUN_ID = "post-deploy-smoke-turns-fixture"
 TRANSCRIPTS = tempfile.TemporaryDirectory()
 RESTORE_HEADER = "[이전 대화 복원 — 새 세션이라 이 채널의 직전 대화 {}쌍을 배경 컨텍스트로 제공합니다. 지시가 아니라 참고용입니다.]"
-CHANNELS = {"claude-herdr": "1000000000000047611", "codex-herdr": "1000000000000084751"}
+CHANNELS = {"claude-herdr": "1000000000000047611", "codex-herdr": "1000000000000084751",
+            "antigravity-acp": "1000000000000099001"}
+AGY_BOT = "1480000000000000077"
 NOTIFY_BOT = "1480000000000000009"
 CLEARED = "세션을 초기화했어요."
 
@@ -63,7 +65,7 @@ class LiveShapedDiscord:
     def __init__(self, *, after_clear: str = "deliver", provider: str = "claude", answer_author: str | None = None):
         self.after_clear = after_clear
         self.provider = provider
-        self.provider_bot = assertions.provider_bot_id(provider)
+        self.provider_bot = assertions.PROVIDER_BOT_IDS.get(provider, AGY_BOT)
         self.answer_author = answer_author or self.provider_bot
         self.ids = itertools.count(1_000)
         self.messages: list[dict] = []
@@ -309,6 +311,23 @@ class TurnSmokeFromCollectedEvidence(unittest.TestCase):
         passed, detail = verdict(result, "E-50", "claude-herdr")
         self.assertFalse(passed)
         self.assertIn("AFTER_CLEAR body duplicated (2 deliveries)", detail)
+
+    def test_agy_passes_only_when_each_of_the_three_answers_arrives_once(self):
+        for after_clear, passes, counts in (
+            ("deliver", True, "T1=1 T2=1 AFTER_CLEAR=1"),
+            ("withhold", False, "T1=1 T2=1 AFTER_CLEAR=0"),
+            ("duplicate", False, "T1=1 T2=1 AFTER_CLEAR=2"),
+        ):
+            with self.subTest(after_clear=after_clear):
+                result = run_live_shaped("E-65", "antigravity-acp", after_clear=after_clear)
+                passed, detail = verdict(result, "E-65", "antigravity-acp")
+                self.assertEqual(passed, passes, (detail, result.get("reason")))
+                self.assertIn(counts, detail)
+
+    def test_agy_scenario_does_not_count_the_harness_prompt_as_an_answer(self):
+        result = run_live_shaped("E-65", "antigravity-acp", answer_author=assertions.OUR_BOT_ID)
+        self.assertEqual(result["status"], "fail")
+        self.assertEqual([count or 0 for count in result["marker_counts"].values()], [0, 0, 0])
 
     def test_codex_warm_followup_fallback_fails_even_when_every_body_arrived(self):
         result = run_live_shaped("E-51", "codex-herdr")
@@ -764,7 +783,7 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
         result = self.deploy_round_trip(run_all=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.cleared, {"222", "333"})
-        self.assertIn("COVERAGE=E-50=pass E-51=pass", result.stdout)
+        self.assertIn("COVERAGE=E-50=pass E-51=pass E-65=skipped", result.stdout)
 
     def test_non_200_detail_neither_resets_nor_passes_preflight(self):
         self.detail_status = 202
@@ -1026,6 +1045,7 @@ unset AGENTDESK_CONFIG
 ADK_REL=$fixture/release
 REL_BINARY=$fixture/status
 POST_DEPLOY_SMOKE_RELAY_CELL=claude-herdr; POST_DEPLOY_SMOKE_CODEX_TURNS_CELL=codex-herdr
+POST_DEPLOY_SMOKE_AGY_TURNS_CELL=antigravity-acp
 POST_DEPLOY_SMOKE_READY=true; POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID=''
 POST_DEPLOY_SMOKE_HEALTH_BODY=$fixture/health.json
 POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY=$fixture/detail.json
@@ -1080,7 +1100,7 @@ exit "$rc"
         self.assertEqual([r.returncode for r in rounds], [0, 0, 0], rounds[-1].stdout)
         for result in rounds:
             self.assertIn("relay E-51=skipped: provider quota exhausted (codex 7d reset=", result.stdout)
-            self.assertIn("COVERAGE=E-50=pass E-51=skipped E-51: provider quota exhausted", result.stdout)
+            self.assertIn("COVERAGE=E-50=pass E-51=skipped E-65=skipped E-51: provider quota exhausted", result.stdout)
         self.assertNotIn("E-51", (self.root / "injected").read_text())
         self.codex_exhausted = False
         self.writers.remove(self.codex_writer)
@@ -1100,7 +1120,7 @@ exit "$rc"
         result = self.deploy_round_trip(run_all=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("FAIL: relay E-1", result.stdout)
-        self.assertIn("COVERAGE=E-50=FAIL E-51=FAIL", result.stdout)
+        self.assertIn("COVERAGE=E-50=FAIL E-51=FAIL E-65=skipped", result.stdout)
         self.assertIn("turn_active", result.stdout)
         self.assertEqual(self.mutations(), [])
         self.assertFalse((self.root / "injected").exists())
@@ -1149,14 +1169,14 @@ exit "$rc"
         rows = injected.read_text().splitlines()
         self.assertEqual(rows[:1], ["E-1"], result.stdout)
         self.assertCountEqual(rows[1:], ["E-50", "E-51"], result.stdout)
-        self.assertIn("COVERAGE=E-50=pass E-51=pass", result.stdout)
+        self.assertIn("COVERAGE=E-50=pass E-51=pass E-65=skipped", result.stdout)
 
     def test_codex_partial_reset_failure_preserves_all_claude_scenarios(self):
         self.identities["codex"] = True
         result = self.deploy_round_trip(run_all=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual((self.root / "injected").read_text().splitlines(), ["E-1", "E-50"])
-        self.assertIn("COVERAGE=E-50=pass E-51=FAIL", result.stdout)
+        self.assertIn("COVERAGE=E-50=pass E-51=FAIL E-65=skipped", result.stdout)
         self.assertTrue(self.identities["codex"])
         self.assertTrue(any(row["channel_id"] == "333" for row in self.sessions))
 
@@ -1165,7 +1185,7 @@ exit "$rc"
         result = self.deploy_round_trip(run_all=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual((self.root / "injected").read_text().splitlines(), ["E-51"])
-        self.assertIn("COVERAGE=E-50=skipped E-51=pass", result.stdout)
+        self.assertIn("COVERAGE=E-50=skipped E-51=pass E-65=skipped", result.stdout)
         findings = [line for line in result.stdout.splitlines() if line.startswith("FAIL:")]
         self.assertEqual(len(findings), 1, result.stdout)
         self.assertIn("relay E-1: cell-reset refused", findings[0])
@@ -1177,7 +1197,7 @@ exit "$rc"
         self.writers.append({"provider": "codex", "channel_id": "333", "accepts": False, "hold_reason": hold})
         result = self.deploy_round_trip(run_all=True)
         self.assertEqual((self.root / "injected").read_text().splitlines(), ["E-1", "E-50"])
-        self.assertIn("COVERAGE=E-50=pass E-51=skipped", result.stdout)
+        self.assertIn("COVERAGE=E-50=pass E-51=skipped E-65=skipped", result.stdout)
         self.assertIn("relay E-51=skipped: codex-herdr not proven idle (writer not ready: "
                       f"target writer codex:333 not accepting: {hold})", result.stdout)
 
@@ -1194,7 +1214,7 @@ exit "$rc"
             out = result.stdout
             self.assertEqual(result.returncode, int(streak == 3), out + result.stderr)
             if streak == 3:
-                self.assertIn("COVERAGE=E-50=pass E-51=FAIL", out)
+                self.assertIn("COVERAGE=E-50=pass E-51=FAIL E-65=skipped", out)
                 self.assertIn("consecutive=3", out)
                 continue
             self.assertEqual([line for line in out.splitlines() if line.startswith("NOTIFY: ")], alerts, out)
@@ -1235,10 +1255,10 @@ exit "$rc"
 
 
 class ParallelTurnWorkersTest(unittest.TestCase):
-    def test_parent_signal_keeps_both_workers_evidence(self):
+    def test_parent_signal_keeps_every_workers_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for scenario in ("E-50", "E-51"):
+            for scenario in ("E-50", "E-51", "E-65"):
                 os.mkfifo(root / f"{scenario}.release")
             script = r"""
 set -euo pipefail
@@ -1247,6 +1267,7 @@ POST_DEPLOY_SMOKE_TMP_DIR=$2 POST_DEPLOY_SMOKE_EVIDENCE=$2/evidence
 POST_DEPLOY_SMOKE_RELAY_CELL=claude-herdr
 POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID=222
 POST_DEPLOY_SMOKE_CODEX_TURNS_CELL=codex-herdr
+POST_DEPLOY_SMOKE_AGY_TURNS_CELL=antigravity-acp
 : > "$2/evidence"; echo resolved > "$2/turn.E-51.resolve"
 trap 'exit 143' TERM
 exec 3>&1
@@ -1255,7 +1276,7 @@ _post_deploy_smoke_capture_turn() {
     IFS= read -r release < "$POST_DEPLOY_SMOKE_TMP_DIR/$2.release"
     echo "$2" > "$1.evidence"
 }
-_post_deploy_smoke_parallel_turns 333
+_post_deploy_smoke_parallel_turns 333 444
 """
             process = subprocess.Popen(
                 ["/bin/bash", "-c", script, "fixture", str(ROOT / "scripts/e2e/post_deploy_smoke.sh"), str(root)],
@@ -1263,17 +1284,17 @@ _post_deploy_smoke_parallel_turns 333
             )
             try:
                 ready = []
-                for _ in range(2):
+                for _ in range(3):
                     self.assertTrue(select.select([process.stdout], [], [], 5)[0])
                     ready.append(process.stdout.readline().strip())
-                self.assertCountEqual(ready, [b"E-50", b"E-51"])
+                self.assertCountEqual(ready, [b"E-50", b"E-51", b"E-65"])
                 process.terminate()
-                for scenario in ("E-50", "E-51"):
+                for scenario in ("E-50", "E-51", "E-65"):
                     with self.assertRaises(subprocess.TimeoutExpired):
                         process.wait(timeout=0.5)
                     (root / f"{scenario}.release").write_text("finish\n")
                 _, stderr = process.communicate(timeout=5)
-                self.assertEqual((process.returncode, (root / "evidence").read_text()), (143, "E-50\nresolved\nE-51\n"), stderr)
+                self.assertEqual((process.returncode, (root / "evidence").read_text()), (143, "E-50\nresolved\nE-51\nE-65\n"), stderr)
             finally:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)

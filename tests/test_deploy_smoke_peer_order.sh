@@ -46,9 +46,10 @@ _post_deploy_smoke_check_durable_record() { emit E-35; export POST_DEPLOY_SMOKE_
 _post_deploy_smoke_check_turn_scenarios() {
     emit E-50
     emit E-51
-    export POST_DEPLOY_SMOKE_TURN_COVERAGE="E-50=pass E-51=pass"
+    emit E-65
+    export POST_DEPLOY_SMOKE_TURN_COVERAGE="E-50=pass E-51=pass E-65=pass"
     if [ "$TURN_RC" != 0 ]; then
-        POST_DEPLOY_SMOKE_TURN_COVERAGE="E-50=FAIL E-51=pass"
+        POST_DEPLOY_SMOKE_TURN_COVERAGE="E-50=FAIL E-51=pass E-65=pass"
         POST_DEPLOY_SMOKE_FAILURES+=("fixture turn failure")
     fi
     return "$TURN_RC"
@@ -107,7 +108,7 @@ run_case() (
             return 1
         fi
     else
-        local skip='E-1=skipped E-35=skipped E-50=skipped E-51=skipped: peer deployment failed'
+        local skip='E-1=skipped E-35=skipped E-50=skipped E-51=skipped E-65=skipped: peer deployment failed'
         if ! grep -Fq "turn scenarios: $skip" "$case_root/output" ||
            ! grep -Fq "$skip" "$case_root"/logs/post-deploy-smoke-*.log ||
            ! grep -Fq 'completed with coverage gap' "$case_root/output"; then
@@ -120,7 +121,7 @@ run_case() (
 )
 
 checks="recovery api wedge warn-rate"
-turns="E-1 E-35 E-50 E-51"
+turns="E-1 E-35 E-50 E-51 E-65"
 success_order="watchdog deploy:one verdict:one deploy:two verdict:two $checks"
 early_order="$checks $turns companion watchdog"
 failed=0
