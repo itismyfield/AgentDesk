@@ -1,7 +1,7 @@
 //! Typed input effects retain the original transport evidence for existing callers.
 use std::process::Output;
 
-use super::{HerdrTarget, HostError, HostKey, HostKind, HostMutation, HostRefusal};
+use super::{HerdrTarget, HostError, HostKey, HostMutation};
 
 #[derive(Clone, Copy, Debug)]
 pub enum InputSource {
@@ -16,19 +16,18 @@ pub struct AuthorizedHostTarget<'a> {
 
 impl<'a> AuthorizedHostTarget<'a> {
     pub(crate) fn submit_plan(&self, payload: SubmitPayload<'_>) -> Result<Output, String> {
-        if matches!(payload, SubmitPayload::LoadText) {
-            self.target.discard_pin();
-            return SubmitOutcome::herdr_written(Ok(HostMutation::Confirmed));
-        }
-        let authority = Self {
-            target: self.target,
-            source: self.source,
+        let owner = crate::services::claude_tui::owner_input::original_identity();
+        let result = match payload {
+            SubmitPayload::Literal(text) => self.target.send_text(text),
+            SubmitPayload::BracketedText(text) => self.target.send_paste(text),
+            SubmitPayload::Keys(keys) => self.target.send_keys(keys),
+            SubmitPayload::LoadText => {
+                self.target.discard_pin();
+                Ok(HostMutation::Confirmed)
+            }
         };
-        SubmitOutcome::herdr_written(
-            super::host_for(HostKind::Herdr)
-                .submit(authority, payload)
-                .into_herdr(),
-        )
+        tracing::debug!(source = ?self.source, ?owner, ?result, "host input effect");
+        herdr_written(result)
     }
 
     pub(crate) fn herdr(target: &'a HerdrTarget) -> Self {
@@ -47,87 +46,19 @@ pub enum SubmitPayload<'a> {
     LoadText,
     Keys(&'a [HostKey]),
 }
-enum Evidence {
-    Output(Result<Output, String>),
-    Herdr(Result<HostMutation, HostError>),
-}
 
-pub struct SubmitOutcome {
-    pub(crate) mutation: HostMutation,
-    evidence: Evidence,
-}
-
-fn uncertain(detail: impl Into<String>) -> HostMutation {
-    HostMutation::Indeterminate(detail.into())
-}
-
-impl SubmitOutcome {
-    pub(crate) fn herdr_written(result: Result<HostMutation, HostError>) -> Result<Output, String> {
-        match result {
-            Ok(HostMutation::Confirmed) => Ok(Output {
-                status: Default::default(),
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            }),
-            Ok(HostMutation::Refused(refusal)) => {
-                Err(format!("{HERDR_UNSENT}: refused {refusal:?}"))
-            }
-            Ok(HostMutation::Indeterminate(detail)) => {
-                Err(format!("herdr input may have landed: {detail}"))
-            }
-            Err(HostError::Transport(error)) => Err(format!("{HERDR_UNSENT}: {error}")),
-            Err(error) => Err(format!("herdr input failed: {error:?}")),
+pub(crate) fn herdr_written(result: Result<HostMutation, HostError>) -> Result<Output, String> {
+    match result {
+        Ok(HostMutation::Confirmed) => Ok(Output {
+            status: Default::default(),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        }),
+        Ok(HostMutation::Refused(refusal)) => Err(format!("{HERDR_UNSENT}: refused {refusal:?}")),
+        Ok(HostMutation::Indeterminate(detail)) => {
+            Err(format!("herdr input may have landed: {detail}"))
         }
+        Err(HostError::Transport(error)) => Err(format!("{HERDR_UNSENT}: {error}")),
+        Err(error) => Err(format!("herdr input failed: {error:?}")),
     }
-
-    pub(super) fn refused(message: &str) -> Self {
-        Self {
-            mutation: HostMutation::Refused(HostRefusal::Precondition(message.into())),
-            evidence: Evidence::Output(Err(message.into())),
-        }
-    }
-
-    fn herdr(result: Result<HostMutation, HostError>) -> Self {
-        let mutation = match &result {
-            Ok(mutation) => mutation.clone(),
-            Err(error) => uncertain(format!("{error:?}")),
-        };
-        Self {
-            mutation,
-            evidence: Evidence::Herdr(result),
-        }
-    }
-
-    pub(crate) fn into_herdr(self) -> Result<HostMutation, HostError> {
-        match self.evidence {
-            Evidence::Herdr(result) => result,
-            _ => Err(HostError::Protocol(
-                "host submit evidence is not Herdr".into(),
-            )),
-        }
-    }
-}
-
-pub(super) fn submit(
-    kind: HostKind,
-    target: AuthorizedHostTarget<'_>,
-    payload: SubmitPayload<'_>,
-) -> SubmitOutcome {
-    let source = target.source;
-    let owner = crate::services::claude_tui::owner_input::original_identity();
-    let target = target.target;
-    let result = if kind == HostKind::Herdr {
-        SubmitOutcome::herdr(match payload {
-            SubmitPayload::Literal(text) => target.send_text(text),
-            SubmitPayload::BracketedText(text) => target.send_paste(text),
-            SubmitPayload::Keys(keys) => target.send_keys(keys),
-            SubmitPayload::LoadText => Ok(HostMutation::Refused(HostRefusal::Precondition(
-                "unsupported Herdr submit payload".into(),
-            ))),
-        })
-    } else {
-        SubmitOutcome::refused("host submit target kind mismatch")
-    };
-    tracing::debug!(?source, ?owner, mutation = ?result.mutation, "host input effect");
-    result
 }

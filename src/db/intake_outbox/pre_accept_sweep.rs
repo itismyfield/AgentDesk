@@ -22,7 +22,6 @@ pub(crate) enum Preparation<'a> {
     Ready(Box<PreparedSweep<'a>>),
 }
 
-// Locked rows and their transaction remain one non-cloneable, consumable value.
 pub(crate) struct PreparedSweep<'a> {
     tx: Transaction<'a, Postgres>,
     source: IntakeOutboxRow,
@@ -39,10 +38,6 @@ pub(crate) async fn prepare_locked(
     let max_attempts = max_attempts_per_message.clamp(1, i32::MAX as u32) as i32;
     let stale_after_secs = worker_lease_ttl_secs.max(1) as i64;
     let retry_after_secs = retry_authorization_secs.map(|value| value.max(1) as i64);
-    // LIMITS: both candidate queries retain `failed_pre_accept` literals, as do
-    // the pending claim, claimed stale sweep, and accepted SLA predicates below.
-    // Each matches a partial-index predicate that must remain a planner constant;
-    // a typed parameter can prevent generic-plan implication.
     let capable_source_sql = source_candidate_sql(
         "$3",
         &format!(
@@ -125,7 +120,6 @@ pub(crate) async fn prepare_locked(
         crate::db::channel_custody_lock::lock(&mut tx, &identity).await?;
     }
 
-    // Re-check capability after the source lock (a worker may have re-heartbeated).
     let targets_sql = format!(
         "SELECT to_jsonb(worker) || jsonb_build_object('api_base_url', worker.capabilities->'agentdesk_api'->>'base_url')
           FROM worker_nodes worker

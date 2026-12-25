@@ -9,7 +9,7 @@ pub struct OperatorTerminateWarrant<'a> {
 
 pub struct ExpiredBound {
     pub(in super::super) codex: bool,
-    pub(in super::super) target: HerdrTarget,
+    pub(in super::super) target: Option<HerdrTarget>,
 }
 
 pub(crate) enum HerdrCloseProof<'a> {

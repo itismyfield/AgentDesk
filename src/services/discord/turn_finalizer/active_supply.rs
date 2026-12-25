@@ -13,7 +13,7 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
 };
-use crate::domain::human_input::native_source::Ticket;
+use crate::domain::human_input::native_source::{Execution, Ticket};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::tui_o::writer::{
@@ -239,7 +239,7 @@ async fn recover_channel(
         _ if clear.is_none() => {
             candidates.retain(|(id, group, _)| {
                 let target = &group.0.attempt.target;
-                if target.host == "herdr" {
+                if matches!(target.execution(), Some(Execution::Hosted(_))) {
                     return true;
                 }
                 deferred.insert(id.clone());

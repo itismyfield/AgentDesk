@@ -60,8 +60,6 @@ impl Projection {
     }
 }
 
-/// Below a frozen source's lower; on a source the freeze did not hold, a row written before the
-/// freeze, or for a row without a time, one whose source the freeze had already bound.
 pub(crate) fn before_migration_floor(
     state: &crate::services::tui_o::store::ledger::input_notices::NoticeState,
     record: &SourceRange,
@@ -70,7 +68,7 @@ pub(crate) fn before_migration_floor(
 ) -> bool {
     state.migration.as_ref().is_some_and(|snapshot| {
         match snapshot.sources.iter().find(|s| s.source == record.source) {
-            Some(source) => record.start < source.lower,
+            Some(source) => record.start < source.upper,
             None => match written_at(raw_record) {
                 Some(at) => state.frozen_at.is_some_and(|frozen| at < frozen),
                 None => {

@@ -2,16 +2,16 @@
 //! transition lease it proves the execution ended and no turn holds the channel, then retires it.
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedLocation, HostedRecord, HostedState,
+    HostedExecution, HostedRecord, HostedState,
 };
 use crate::services::claude::herdr_turn::HoldRelease;
 use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::herdr_launch::retire::{self, RetireRefusal};
-use crate::services::session_host::PaneReading;
+use crate::services::session_host::{PaneReading, registry};
 use crate::services::turn_host::HerdrRefusal;
 
 pub(in crate::services::discord) fn record(host: &TurnHost) -> Option<&HostedExecution> {
-    let TurnHost::Herdr(plan) = host else {
+    let TurnHost::Hosted(plan) = host else {
         return None;
     };
     match &plan.row.as_ref()?.record {
@@ -56,7 +56,7 @@ pub(in crate::services::discord) async fn recover(
 ) -> Result<(), DeadBound> {
     use DeadBound::{Refused, Retry};
     let refused = |reason: &str| Refused(reason.into());
-    let TurnHost::Herdr(plan) = host else {
+    let TurnHost::Hosted(plan) = host else {
         return Err(refused("host is not a local Herdr execution"));
     };
     let row = plan
@@ -70,12 +70,11 @@ pub(in crate::services::discord) async fn recover(
         crate::config::runtime_root().ok_or_else(|| Retry("runtime root unavailable".into()))?;
     let node = crate::config::session_hosts::local_node()
         .ok_or_else(|| Retry("local node unavailable".into()))?;
-    let at = record
-        .location
-        .as_ref()
-        .ok_or_else(|| refused("recorded pane unavailable"))?;
+    if record.location.is_none() {
+        return Err(refused("recorded pane unavailable"));
+    }
     let ids = (provider, shared.token_hash.as_str(), channel, logical);
-    if owner_differs((record, at), plan, ids, (root.as_path(), node.as_str())) {
+    if owner_differs(record, plan, ids, (root.as_path(), node.as_str())) {
         return Err(refused("local execution owner or endpoint differs"));
     }
     let transition = exclusion(shared, channel, lease)?;
@@ -87,7 +86,7 @@ pub(in crate::services::discord) async fn recover(
         .await
         .map_err(Retry)?;
     // The proof comes first: a turn or row a live provider started is already visible below.
-    let proof = retire::prove(row).await.map_err(classify)?;
+    let proof = registry::prove(row).await.map_err(classify)?;
     no_turn(mailbox).await?;
     let done = retire::on_reading(pool, row, record, &proof.reading, proof.ended)
         .await
@@ -112,7 +111,7 @@ pub(in crate::services::discord) async fn recover(
     let mut expected = record.clone();
     expected.state = HostedState::Retired;
     match crate::services::turn_host::for_turn(Some(pool), provider, channel.get(), key).await {
-        TurnHost::Herdr(next)
+        TurnHost::Hosted(next)
             if next
                 .row
                 .as_ref()
@@ -120,7 +119,7 @@ pub(in crate::services::discord) async fn recover(
         {
             Ok(())
         }
-        TurnHost::Herdr(_) if !missing => Err(DeadBound::Reobserve(
+        TurnHost::Hosted(_) if !missing => Err(DeadBound::Reobserve(
             "hosted execution changed after retirement".into(),
         )),
         TurnHost::Refused(
@@ -137,7 +136,7 @@ pub(in crate::services::discord) async fn recover(
 /// Whether the row is not this runtime's own Bound execution of the asking `provider` at the
 /// plan's endpoint.
 fn owner_differs(
-    (record, at): (&HostedExecution, &HostedLocation),
+    record: &HostedExecution,
     plan: &crate::services::turn_host::HerdrTurnPlan,
     (provider, token_hash, channel, logical): (&ProviderKind, &str, ChannelId, &str),
     (root, node): (&std::path::Path, &str),
@@ -150,10 +149,7 @@ fn owner_differs(
         || root != std::path::Path::new(&record.owner.runtime_root)
         || node != record.owner.owner_node
         || record.owner.owner_node != plan.endpoint.execution_node
-        || at.execution_node != plan.endpoint.execution_node
-        || at.endpoint_config_key != plan.endpoint.config_key
-        || at.socket_addr != plan.endpoint.socket_addr
-        || at.named_session != plan.endpoint.herdr_session
+        || !plan.places(record)
 }
 
 /// The channel transition lease from the proof to the CAS; a taken lock is a later look's.

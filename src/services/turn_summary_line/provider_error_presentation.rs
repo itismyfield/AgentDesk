@@ -3,7 +3,9 @@ use chrono_tz::Asia::Seoul;
 use std::fmt::Write;
 
 use crate::domain::provider::ProviderKind;
-use crate::domain::provider_error::{FailureCause, has_account_quota_marker, is_codex_quota_code};
+use crate::domain::provider_error::{
+    FailureCause, has_account_quota_marker, is_codex_quota_code, is_codex_safety_block,
+};
 
 mod quota_reset;
 
@@ -63,6 +65,10 @@ pub(crate) fn codex_terminal_notice(
     observed: Option<DateTime<Utc>>,
     fallback: impl FnOnce() -> Option<DateTime<Utc>>,
 ) -> String {
+    if is_codex_safety_block(code) {
+        return "⚠️ Codex 안전 검토로 응답이 차단되었어요. 요청 내용을 검토한 뒤 다시 보내 주세요."
+            .to_owned();
+    }
     let summary = match FailureCause::from_code(code) {
         cause @ (FailureCause::Model | FailureCause::Authentication) => {
             cause_and_action(cause).map(|(cause, action)| format!("{cause} {action}"))

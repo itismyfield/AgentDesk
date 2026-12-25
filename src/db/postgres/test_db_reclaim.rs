@@ -1,6 +1,3 @@
-//! Reclaims PostgreSQL test databases whose owning test process provably died.
-//! Only marked fixtures on an opted-in server are dropped; see `docs/runbooks/orphan-test-database-cleanup.md`.
-
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};
@@ -11,26 +8,18 @@ use sqlx::{AssertSqlSafe as SafeSql, PgPool};
 
 use crate::services::process::{ProcessIdentity, ProcessIdentityProbe};
 
-/// Written only by `mark_test_database`; matched with `starts_with`, never `LIKE`.
 const MARKER_PREFIX: &str = "agentdesk-test-fixture created_at_unix=";
-/// Reserved for in-flight creates; the name carries the server epoch of the CREATE.
 const PENDING_PREFIX: &str = "agentdesk_pending_";
 const OPT_IN_ENV: &str = "AGENTDESK_TEST_PG_RECLAIM_SERVER";
 const DENY_ENV: &str = "AGENTDESK_TEST_PG_RECLAIM_DENY_SERVERS";
 const LOG_ENV: &str = "AGENTDESK_TEST_PG_RECLAIM_LOG";
-/// Test seam: a child process stops at this create stage until stdin yields a line.
 const PAUSE_ENV: &str = "AGENTDESK_TEST_PG_RECLAIM_PAUSE_AT";
 
-/// Never dropped, whatever their comment says.
 const PROTECTED_DATABASE_NAMES: [&str; 5] =
     ["postgres", "template0", "template1", "agentdesk", "memento"];
-/// A server hosting any of these is operational and is never swept.
 const OPERATIONAL_DATABASE_NAMES: [&str; 2] = ["agentdesk", "memento"];
-/// The canonical control-plane server, refused even when opted in.
 const CANONICAL_SERVER_SYSIDS: [u64; 1] = [7_625_542_565_928_183_939];
-/// Per test process, not per server: N processes may drop up to N times this.
 const RECLAIM_MAX_DROPS_PER_PROCESS: usize = 8;
-/// No new DROP starts after this; one already running may take its own timeout.
 const RECLAIM_DROP_BUDGET: Duration = Duration::from_secs(20);
 
 static SWEPT_THIS_PROCESS: AtomicBool = AtomicBool::new(false);
@@ -88,7 +77,6 @@ struct GateInputs<'a> {
     deny: Option<&'a str>,
 }
 
-/// Server clock, so hosts sharing one test server agree on every database's age.
 pub(super) async fn server_now_unix(admin_pool: &PgPool) -> Result<i64, String> {
     super::run_test_postgres_sqlx_op(
         "read postgres server clock",
@@ -122,7 +110,6 @@ fn local_host() -> Option<&'static str> {
     .as_deref()
 }
 
-/// Captured once: on macOS the identity read may spawn `ps`.
 fn own_owner() -> &'static Owner {
     static OWN: OnceLock<Owner> = OnceLock::new();
     OWN.get_or_init(|| {
@@ -148,7 +135,6 @@ fn marker_text(created_at_unix: i64, owner: &Owner) -> String {
     )
 }
 
-/// `None` means malformed. A v1 marker parses with no owner.
 fn parse_marker(comment: &str) -> Option<(i64, Option<Owner>)> {
     let captures = MARKER_RE.as_ref()?.captures(comment)?;
     let created_at = captures.get(1)?.as_str().parse().ok()?;
@@ -159,7 +145,6 @@ fn parse_marker(comment: &str) -> Option<(i64, Option<Owner>)> {
         "-" => Some(None),
         digits => digits.parse::<u128>().ok().map(Some),
     };
-    // kill(2) treats 0 and negative pids as process groups.
     let pid = captures
         .get(3)?
         .as_str()
@@ -198,7 +183,6 @@ fn probe_owner(_owner: &Owner) -> ProcessIdentityProbe {
     ProcessIdentityProbe::ProbeError
 }
 
-/// Only a same-host owner whose identity probe says gone or reused is dead; age proves nothing.
 fn owner_verdict(
     owner: Option<&Owner>,
     local_host: Option<&str>,
@@ -239,7 +223,6 @@ fn classify_row(
     }
 }
 
-/// A protected or template database among the rows aborts the whole sweep.
 fn classify(
     rows: &[FixtureRow],
     local_host: Option<&str>,
@@ -266,7 +249,6 @@ fn parse_sysid(value: &str) -> Option<u64> {
     value.parse().ok()
 }
 
-/// Every refusal is independent of the opt-in; malformed protective input refuses too.
 fn decide_gate(inputs: &GateInputs<'_>) -> Gate {
     let Some(sysid) = inputs.sysid else {
         return Gate::ListOnly("ServerIdentityUnreadable");
@@ -292,7 +274,6 @@ fn decide_gate(inputs: &GateInputs<'_>) -> Gate {
     }
 }
 
-/// Oldest owner-dead databases first, capped per process; returns the plan and the deferred count.
 fn plan_drops(classified: &[Classified]) -> (Vec<&Classified>, usize) {
     let mut dead: Vec<&Classified> = classified
         .iter()
@@ -304,7 +285,6 @@ fn plan_drops(classified: &[Classified]) -> (Vec<&Classified>, usize) {
     (dead, deferred)
 }
 
-/// The audit file, shared by every sweeping process through an exclusive lock.
 trait AuditFile: Write {
     fn lock(&self) -> std::io::Result<()>;
     fn unlock(&self) -> std::io::Result<()>;
@@ -338,7 +318,6 @@ struct AuditLog<W> {
 }
 
 impl<W: AuditFile> AuditLog<W> {
-    /// A line counts as recorded only after lock, whole-line append, flush and sync all succeed.
     fn record(&mut self, line: &serde_json::Value) -> std::io::Result<()> {
         self.out.lock()?;
         let appended = self.append(line);
@@ -346,7 +325,6 @@ impl<W: AuditFile> AuditLog<W> {
         appended.and(unlocked)
     }
 
-    /// One write per line; a line left unterminated by a dead writer is closed first.
     fn append(&mut self, line: &serde_json::Value) -> std::io::Result<()> {
         let mut bytes = if self.out.ends_mid_line()? {
             b"\n".to_vec()
@@ -372,7 +350,6 @@ fn open_audit_log(sysid: Option<u64>) -> std::io::Result<AuditLog<std::fs::File>
     open_audit_log_at(&path)
 }
 
-/// Readable too, so a record can see whether the file ends mid-line.
 fn open_audit_log_at(path: &std::path::Path) -> std::io::Result<AuditLog<std::fs::File>> {
     let out = std::fs::OpenOptions::new()
         .create(true)
@@ -429,7 +406,6 @@ impl ReclaimBackend for PgBackend<'_> {
         if !super::is_safe_test_database_name(name) {
             return Err(format!("unsafe postgres test database name {name}"));
         }
-        // No FORCE: a database that gained a session fails the DROP instead of losing it.
         super::run_test_postgres_sqlx_op(
             &format!("{} reclaim postgres test db {name}", self.label),
             sqlx::query(SafeSql(format!("DROP DATABASE IF EXISTS \"{name}\""))).execute(self.pool),
@@ -446,7 +422,6 @@ struct Outcome {
     stopped: Option<String>,
 }
 
-/// Rechecks each planned database, records intent durably, then drops; any log or DROP error stops the run.
 async fn execute<B: ReclaimBackend, W: AuditFile>(
     plan: &[&Classified],
     sysid: u64,
@@ -471,7 +446,6 @@ async fn execute<B: ReclaimBackend, W: AuditFile>(
                 break;
             }
         };
-        // Same object, still idle, and its owner still provably gone.
         let unchanged = current.is_some_and(|now| {
             now.oid == planned.row.oid
                 && now.owner_role == planned.row.owner_role
@@ -505,7 +479,6 @@ async fn execute<B: ReclaimBackend, W: AuditFile>(
             outcome.stopped = Some(format!("audit log write failed: {error}"));
             break;
         }
-        // The recheck and the intent sync take time too; never start a DROP past the budget.
         if started.elapsed() >= budget {
             let _ = log.record(&entry("result", "not run: drop time budget spent"));
             outcome.stopped = Some("drop time budget spent".to_string());
@@ -531,7 +504,6 @@ async fn execute<B: ReclaimBackend, W: AuditFile>(
     outcome
 }
 
-/// Writes this process's v2 marker; the creation time is the server epoch.
 pub(super) async fn mark_test_database(
     admin_pool: &PgPool,
     database_name: &str,
@@ -557,7 +529,6 @@ pub(super) fn pause_at(stage: &str, database_name: &str) {
     let _ = std::io::stdin().read_line(&mut String::new());
 }
 
-/// Server identity plus whether the server hosts an operational database.
 async fn observe_server(admin_pool: &PgPool) -> Result<(Option<u64>, bool), String> {
     let sysid = super::run_test_postgres_sqlx_op(
         "read postgres system identifier",
@@ -579,7 +550,6 @@ async fn observe_server(admin_pool: &PgPool) -> Result<(Option<u64>, bool), Stri
     Ok((sysid, operational_present))
 }
 
-/// Marked or still-pending databases with no connected session.
 async fn list_fixture_rows(admin_pool: &PgPool) -> Result<Vec<FixtureRow>, String> {
     let rows = super::run_test_postgres_sqlx_op(
         "list postgres test fixture dbs",
@@ -684,7 +654,6 @@ async fn sweep(admin_pool: &PgPool, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Best-effort: a failed sweep never fails the fixture that triggered it.
 pub(super) async fn reclaim_once_per_process(admin_pool: &PgPool, label: &str) {
     if SWEPT_THIS_PROCESS.swap(true, Ordering::SeqCst) {
         return;
@@ -738,7 +707,6 @@ mod tests {
     fn reclaim_classify_owner_identity() {
         let gone = |_: &Owner| ProcessIdentityProbe::GoneOrReused;
         let unreachable = |_: &Owner| -> ProcessIdentityProbe { panic!("must not probe") };
-        // Death is proven by the probe alone; the creation time does not matter.
         for created_at in [0, 4_000_000_000] {
             let dead = row("fx_dead", v2(created_at, &owner(HOST, 41)));
             assert_eq!(verdict_of(&dead, gone), Verdict::OwnerDead);
@@ -786,7 +754,6 @@ mod tests {
         );
     }
 
-    /// The real identity probe on this process: same start is alive, another start is a reused pid.
     #[cfg(unix)]
     #[test]
     fn reclaim_classify_real_process_identity() {
@@ -882,7 +849,6 @@ mod tests {
         }
     }
 
-    /// The marker matches `FakeBackend`'s unchanged row; `created_at` only orders the plan.
     fn dead(name: &str, created_at: i64) -> Classified {
         Classified {
             row: row(name, v2(0, &owner(HOST, 41))),
@@ -917,7 +883,6 @@ mod tests {
         Sync,
     }
 
-    /// Fails `step` while recording line number `at` (0-based); keeps what was written.
     #[derive(Default)]
     struct FaultyOut {
         fail: Option<(Step, usize)>,
@@ -1025,7 +990,6 @@ mod tests {
         let outcome = run_execute(&plan, &mut clean, None, gone).await;
         assert_eq!(clean.dropped, ["fx_a", "fx_b", "fx_c"]);
         assert_eq!(outcome.stopped, None);
-        // Lines alternate intent, result per database: line 2 is fx_b's intent, line 1 fx_a's result.
         for step in [Step::Lock, Step::Write, Step::Flush, Step::Sync] {
             let mut backend = FakeBackend::default();
             let outcome = run_execute(&plan, &mut backend, Some((step, 2)), gone).await;
@@ -1183,7 +1147,6 @@ mod tests {
 
     const APPEND_LINES: usize = 50;
 
-    /// Writers in two processes leave only whole lines and wait while another process holds the log lock.
     #[test]
     fn reclaim_audit_log_appends_stay_whole_across_processes() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1270,7 +1233,6 @@ mod tests {
         );
     }
 
-    /// A throwaway server this test initialised itself; Drop stops and removes exactly this cluster.
     struct OwnCluster {
         bin: PathBuf,
         dir: PathBuf,
@@ -1355,7 +1317,6 @@ mod tests {
         }
     }
 
-    /// Routes this thread's fixture connections to the own cluster for the test's lifetime.
     struct BaseOverride(Option<Option<String>>);
 
     impl Drop for BaseOverride {
@@ -1434,7 +1395,6 @@ mod tests {
             .expect("read sysid")
         }
 
-        /// A database whose v2 owner was a child this test SIGKILLed and reaped.
         async fn orphan(&self) -> String {
             let mut child = ChildRun::spawn(&self.cluster, "hold", &[]);
             let name = child.line("RECLAIM_CHILD READY ");
@@ -1492,7 +1452,6 @@ mod tests {
             std::fs::read_to_string(&self.stderr).unwrap_or_default()
         }
 
-        /// The rest of the first stdout line starting with `prefix`.
         fn line(&mut self, prefix: &str) -> String {
             let mut line = String::new();
             loop {
@@ -1503,7 +1462,6 @@ mod tests {
                     "child exited before {prefix:?}:\n{}",
                     self.stderr()
                 );
-                // libtest prints `test <name> ... ` without a newline before the child's own output.
                 if let Some(at) = line.find(prefix) {
                     return line[at + prefix.len()..].trim().to_string();
                 }
@@ -1522,7 +1480,6 @@ mod tests {
             let _ = status;
         }
 
-        /// Lets a holding child finish; returns its stderr.
         fn finish(mut self) -> String {
             if let Some(mut stdin) = self.child.stdin.take() {
                 let _ = stdin.write_all(b"\n");
@@ -1540,7 +1497,6 @@ mod tests {
         }
     }
 
-    /// A failing test must not leave a holding child behind.
     impl Drop for ChildRun {
         fn drop(&mut self) {
             let _ = self.child.kill();
@@ -1604,7 +1560,6 @@ mod tests {
         assert_eq!(verdict(&plain), None);
         assert_eq!(verdict(&foreign), None);
         assert_eq!(verdict(&malformed), Some(Verdict::Malformed));
-        // Old but ownerless: kept for the manual procedure, never planned.
         assert_eq!(verdict(&v1), Some(Verdict::OwnerUnproven));
         assert_eq!(verdict(&pending), Some(Verdict::OwnerUnproven));
         assert!(plan.is_empty());
@@ -1724,7 +1679,6 @@ mod tests {
         }
     }
 
-    /// The sweep inside the real `create_test_database` of a fresh process, refusal by refusal.
     #[tokio::test]
     async fn pg_reclaim_entrypoint_gate_wiring() {
         let env = own_env().await;
@@ -1788,7 +1742,6 @@ mod tests {
         let classified = classify(&env.rows().await, local_host(), &probe_owner).expect("classify");
         let (plan, _) = plan_drops(&classified);
         assert_eq!(plan.len(), 1);
-        // Barrier: the planned database is replaced by a live fixture under the same name.
         env.sql(&format!("DROP DATABASE \"{orphan}\"")).await;
         env.sql(&format!("CREATE DATABASE \"{orphan}\"")).await;
         let now = server_now_unix(&env.admin).await.expect("server clock");
@@ -1840,7 +1793,6 @@ mod tests {
             .map(|entry| entry.row.name.clone())
             .collect::<Vec<_>>();
 
-        // The recheck sees no session; one opens before the real DROP runs.
         let mut log = open_audit_log_at(&env.cluster.dir.join("session.jsonl")).expect("log");
         let mut backend = SessionAfterRecheck {
             inner: PgBackend {
@@ -1881,7 +1833,6 @@ mod tests {
         assert!(survived && session_alive, "DROP removed a database in use");
     }
 
-    /// The real backend, plus a session on the target opened right after each recheck.
     struct SessionAfterRecheck<'a> {
         inner: PgBackend<'a>,
         url: String,
@@ -1902,7 +1853,6 @@ mod tests {
         }
     }
 
-    /// Driven by the own-cluster tests above; without its env it does nothing.
     #[tokio::test]
     #[ignore = "helper subprocess for the own-cluster reclaim tests"]
     async fn pg_reclaim_fresh_process_child() {
@@ -1949,8 +1899,6 @@ mod tests {
             .expect("child drop");
     }
 
-    /// Prints what the sweep would decide on the configured fixture server; drops nothing.
-    /// `cargo test --lib pg_reclaim_dry_run -- --ignored --nocapture`
     #[tokio::test]
     #[ignore]
     async fn pg_reclaim_dry_run() {

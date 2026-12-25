@@ -79,15 +79,6 @@ impl NativeInput {
             input_notice::input_notice_content(&self.prompt)
         }
     }
-
-    /// The typed-header notice the hook path posted for a scheduled fire whose row it could
-    /// not read in time, while it was the live owner.
-    pub(crate) fn legacy_typed_notice(&self) -> Option<String> {
-        (self
-            .scheduled
-            .then(|| input_notice::input_notice_content(&self.prompt)))
-        .flatten()
-    }
 }
 
 /// These native rows carry a type token. Other rows can skip the notice parse.

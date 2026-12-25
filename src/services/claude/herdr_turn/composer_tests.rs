@@ -22,6 +22,7 @@ fn bound_target(rig: &HerdrRig, logical: &str) -> (HostedExecution, HerdrTarget)
     };
     let record = HostedExecution {
         ownership: Default::default(),
+        launch: None,
         schema: 1,
         state: HostedState::Bound,
         execution_nonce: NONCE.into(),
@@ -784,7 +785,7 @@ fn native_pane(
 
 #[test]
 fn a_turn_that_starts_inside_compact_stops_its_next_key() {
-    use crate::services::claude_tui::input::compact::{Outcome, Target};
+    use crate::services::claude_tui::input::compact::{Outcome, send};
     let root = crate::config::TestRuntimeRootGuard::new();
     let ready = crate::services::claude_tui::readiness::tests::Rig::new();
     let rig = HerdrRig::start();
@@ -799,7 +800,7 @@ fn a_turn_that_starts_inside_compact_stops_its_next_key() {
     ready.assistant("done");
     ready.terminal();
     assert!(ready.ready());
-    let outcome = Target::Herdr(target).send(&ready.session, &|| {
+    let outcome = send(&target, &ready.session, &|| {
         if rig.sends().len() == 1 {
             ready.assistant("another turn runs");
         }

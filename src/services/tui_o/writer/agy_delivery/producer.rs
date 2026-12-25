@@ -125,12 +125,11 @@ pub fn can_reattach(
 
 fn resident(execution: &HostedExecution) -> Resident {
     use crate::services::session_host::{
-        HostKind, HostRecover, HostRecovery, SocketHerdrReader, agy_process_ended, host_for,
+        HostRecovery, SocketHerdrReader, agy_process_ended, recover,
     };
-    if SocketHerdrReader::of(execution).is_some_and(|reader| {
-        host_for(HostKind::Herdr).recover(HostRecover::herdr(execution, &reader))
-            == HostRecovery::SameExecution
-    }) {
+    if SocketHerdrReader::of(execution)
+        .is_some_and(|reader| recover(execution, &reader) == HostRecovery::SameExecution)
+    {
         Resident::Same
     } else if agy_process_ended(execution) {
         Resident::Ended
@@ -517,7 +516,7 @@ pub async fn prepare_recorded(
         Some(session_key),
     )
     .await;
-    if !matches!(&approved, TurnHost::Herdr(plan) if plan.row.as_ref() == Some(&current)) {
+    if !matches!(&approved, TurnHost::Hosted(plan) if plan.row.as_ref() == Some(&current)) {
         return Err("agy recorded placement changed before approval".into());
     }
     let reattach = resident_launch.is_some();

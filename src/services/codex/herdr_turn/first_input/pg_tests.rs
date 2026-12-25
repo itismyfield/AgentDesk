@@ -99,6 +99,7 @@ fn run_case(case: Case) {
     expected.binding_provider = "codex".into();
     let record = HostedExecution {
         ownership: Default::default(),
+        launch: None,
         schema: 1,
         state: HostedState::Pending,
         execution_nonce: nonce.into(),
