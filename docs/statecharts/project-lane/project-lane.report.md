@@ -49,10 +49,10 @@ The separate `GateInit`/`GateNext` configuration uses the same module without al
 
 | Transition | Entry and evidence |
 |---|---|
-| GateHold | `src/db/projects/waiting.rs` `hold`, `validate`; authenticated item waiting route |
-| GateProof / GateRelease | `src/db/projects/waiting.rs` `release`; `runs::plan`, `runs::claim` call `release_hold` under the item lock |
+| GateHold | `src/db/projects/waiting.rs` `hold` (142), `validate` (40); authenticated item waiting route |
+| GateProof / GateRelease | `src/db/projects/waiting.rs` `release` (86); `runs::plan` (533), `runs::claim` (582) call `release_hold` (486) under the item lock |
 | GateManualClear | Existing authorized waiting route writes null; ordinary stage moves do not erase a pending condition |
-| GateReserve | `src/db/projects/runs.rs` `files_available` and `replan_with_files`; `src/domain/pipeline/plan.rs` `begin`; planner and coordinator reservation transactions share the repository lock |
+| GateReserve | `src/db/projects/runs.rs` `files_available` (498) and `replan_with_files` (213); `src/domain/pipeline/plan.rs` `begin` (454); planner and coordinator reservation transactions share the repository lock |
 | GateSettle | Existing stage-run settlement via `runs::change_open` / run result handler; only non-settled maker work retains a conflicting claim |
 
 Normal planner model: 1,074 generated / 241 distinct states, 0 queued, TLC exit 0. The no-exclusion mutation violates `GateOneWriter` (exit 12), and the no-hold mutation violates `GateNoWorkDuringHold` (exit 12). Targeted three configurations only, STEP_RC=0. This model covers admission, not provider process liveness, actual deployment, review or human communication.

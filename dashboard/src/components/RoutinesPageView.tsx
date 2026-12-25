@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { PageFrame } from "../app/PageFrame";
+import { GlobalStopButton } from "./dashboard/GlobalStopButton";
 import { RoutinesTimelineWidget } from "./dashboard/RoutinesTimelineWidget";
 import { useSettings } from "../contexts/SettingsContext";
 import { useI18n } from "../i18n";
@@ -15,16 +16,19 @@ export default function RoutinesPageView() {
       testId="routines-page"
       title={t({ ko: "루틴", en: "Routines", ja: "ルーチン", zh: "例程" })}
       actions={
-        <SegmentedControl
-          aria-label={t({ ko: "루틴 보기", en: "Routine view", ja: "ルーチン表示", zh: "例程视图" })}
-          variant="tray"
-          value={view}
-          onChange={setView}
-          options={[
-            { value: "schedule", label: t({ ko: "시간표", en: "Timetable", ja: "スケジュール", zh: "排程" }) },
-            { value: "archive", label: t({ ko: "실행 기록", en: "Run history", ja: "実行履歴", zh: "运行存档" }) },
-          ]}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <GlobalStopButton t={t} localeTag={locale} />
+          <SegmentedControl
+            aria-label={t({ ko: "루틴 보기", en: "Routine view", ja: "ルーチン表示", zh: "例程视图" })}
+            variant="tray"
+            value={view}
+            onChange={setView}
+            options={[
+              { value: "schedule", label: t({ ko: "시간표", en: "Timetable", ja: "スケジュール", zh: "排程" }) },
+              { value: "archive", label: t({ ko: "실행 기록", en: "Run history", ja: "実行履歴", zh: "运行存档" }) },
+            ]}
+          />
+        </div>
       }
     >
       <RoutinesTimelineWidget archive={view === "archive"} t={t} localeTag={locale} language={language} />

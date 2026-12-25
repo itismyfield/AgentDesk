@@ -499,12 +499,7 @@ fn changes(item: &Item, child: &Child) -> Map<String, Value> {
         changes.insert("body".to_owned(), json!(child.body));
     }
     let listed = child.acceptance();
-    if item.spec.acceptance != listed
-        && child
-            .body
-            .lines()
-            .any(|line| line.trim().starts_with("## DoD"))
-    {
+    if item.spec.acceptance != listed {
         changes.insert("acceptance".to_owned(), json!(listed));
     }
     if let Some(priority) = child.priority().filter(|_| item.priority.is_none()) {

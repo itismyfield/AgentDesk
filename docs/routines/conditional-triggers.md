@@ -100,6 +100,24 @@ Pass `requester_channel_id` when an agent turn registers a routine. It must be a
 
 Send this body to `POST /api/automations/control` to stop all of it, or use `"scope":"item"` with an `id` from the list. Watches and schedules end. Recurring routines pause. The calling turn is kept. A stopped delegation no longer wakes its requester for `next_check_at`. HTTP 207 means some results are `failed` or `unconfirmed`; send the same request again. A repeated request checks an open input admission again.
 
+### Stop everything at once
+
+```json
+{"action":"stop","scope":"all","reason":"maintenance"}
+```
+
+Send this to the same route, press **Stop everything** on the dashboard's Routines page, or run `agentdesk global-stop --reason maintenance`. `{"action":"resume","scope":"all"}`, **Resume everything** and `agentdesk global-stop --resume` undo it. Only a local process, the dashboard opened on this host or a holder of the server token may do this. A `caller_channel_id` is refused.
+
+The stop is one row in the database that every node reads. A node that was off reads it when it starts. While it is there:
+
+- Each node interrupts its running turns once. They are not run again.
+- Queued inputs, new messages and Decision answers are stored and wait.
+- Due routines and watches keep their due time and are not claimed. Project items start no run and call no tool. A tool that is already running finishes.
+
+After resume, waiting inputs and answers are delivered once, and an overdue routine or watch runs once however many rounds it missed. Items that were paused or ended before stay that way. `GET /api/automations` shows the stop in `global_stop`.
+
+A manual `run-now` and a webhook still run their script during a stop. The agent turn they ask for waits in the queue.
+
 The caller channel narrows a request, but it does not authenticate a person. Anyone who holds the API token can act as the operator. Do not give the token to users who must not see or stop each other's work.
 
 ## Wait for a decision

@@ -923,13 +923,39 @@ def _message_debug_summary(message: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def without_deleted(window: assertions.Window) -> assertions.Window:
+    return replace(window,
+        messages=[m for m in window.messages if str(m.get("id")) not in window.deleted_ids],
+        raw_messages=[m for m in window.raw_messages if str(m.get("id")) not in window.deleted_ids])
+
+
+def ingest_snapshot(
+    client: Any, channel_id: str, window: assertions.Window, *, after_id: str,
+    ingest: Callable[[list[dict[str, Any]]], None],
+) -> list[dict[str, Any]]:
+    rows, cursor = [], after_id
+    for _ in range(100):
+        page = client.fetch_messages(channel_id, after_id=cursor, limit=100)
+        try:
+            ids = [assertions._numeric_id(row) for row in page]
+        except ValueError as exc:
+            raise HarnessEvidenceError("Discord snapshot contains an invalid numeric ID") from exc
+        if any(mid is None or mid <= int(cursor) for mid in ids):
+            raise HarnessEvidenceError("Discord snapshot pagination did not advance")
+        ingest(page)
+        rows.extend(page)
+        if len(page) < 100:
+            window.reconcile_snapshot(rows, after_id=after_id, complete=True)
+            return rows
+        cursor = str(max(ids))
+    raise HarnessEvidenceError("Discord snapshot incomplete after 100 pages")
+
+
 def _update_record_window_snapshot(
     record: dict[str, Any],
     window: assertions.Window,
 ) -> None:
-    window = replace(window,
-        messages=[m for m in window.messages if str(m.get("id")) not in window.deleted_ids],
-        raw_messages=[m for m in window.raw_messages if str(m.get("id")) not in window.deleted_ids])
+    window = without_deleted(window)
     record["relay_count"] = len(window.messages)
     record["raw_count"] = len(window.raw_messages)
     record["message_updates"] = len(window.message_updates)
@@ -2767,34 +2793,14 @@ def run_one_cell(
                 continue
             window.add(message)
 
-    def _ingest_snapshot() -> list[dict[str, Any]]:
-        rows, cursor = [], after_id
-        for _ in range(100):
-            page = client.fetch_messages(channel_id, after_id=cursor, limit=100)
-            try:
-                ids = [assertions._numeric_id(row) for row in page]
-            except ValueError as exc:
-                raise HarnessEvidenceError("Discord snapshot contains an invalid numeric ID") from exc
-            if any(mid is None or mid <= int(cursor) for mid in ids):
-                raise HarnessEvidenceError("Discord snapshot pagination did not advance")
-            _ingest_observed(page)
-            rows.extend(page)
-            if len(page) < 100:
-                window.reconcile_snapshot(rows, after_id=after_id, complete=True)
-                return rows
-            cursor = str(max(ids))
-        raise HarnessEvidenceError("Discord snapshot incomplete after 100 pages")
-
     def _pending_refetch(*, post_idle: bool = False) -> list[dict[str, Any]]:
-        rows = _ingest_snapshot()
+        rows = ingest_snapshot(client, channel_id, window, after_id=after_id, ingest=_ingest_observed)
         _update_record_window_snapshot(record, window)
         _record_marker_counts(record, window, marker_targets)
         revalidation = {"assertions": [], "passed": False}
         trace_key = "revalidated_after_idle" if post_idle else "revalidated_after_recheck"
         record.setdefault(trace_key, []).append(revalidation)
-        final_view = replace(window,
-            raw_messages=[m for m in window.raw_messages if str(m.get("id")) not in window.deleted_ids],
-            messages=[m for m in window.messages if str(m.get("id")) not in window.deleted_ids]) if post_idle else window
+        final_view = without_deleted(window) if post_idle else window
         for previous in record["assertions"]:
             spec = previous["spec"]
             if post_idle and any(key in spec for key in (
@@ -3255,7 +3261,7 @@ def run_one_cell(
     for attempt in range(final_refetches):
         if attempt > 0:
             time.sleep(final_refetch_interval_s)
-        _ingest_snapshot()
+        ingest_snapshot(client, channel_id, window, after_id=after_id, ingest=_ingest_observed)
 
     _update_record_window_snapshot(record, window)
     _record_marker_counts(record, window, marker_targets)

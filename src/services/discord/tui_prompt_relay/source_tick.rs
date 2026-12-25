@@ -62,6 +62,7 @@ pub(super) async fn codex_source_phase(
 ) {
     let shared = shared.clone();
     rehydrate_when_due(ProviderKind::Codex, next_rehydrate, move |provider| {
+        crate::services::tui_prompt_dedupe::resolve_pending_codex_sources();
         reconnect_restarted_herdr_with_shared(&shared, provider);
     })
     .await;

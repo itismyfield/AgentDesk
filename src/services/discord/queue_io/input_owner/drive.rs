@@ -384,6 +384,9 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
         let shutdown = shutting_down(drive.shutdown.as_ref());
         if shutdown {
             recheck.at = None;
+            if pass.is_none() && drive.shutdown.as_ref().is_some_and(GrantFence::stopped) {
+                rest_front_hold(&drive).await;
+            }
         }
         let custody_retry = held.as_ref().is_some_and(|(front, reason)| {
             Some(*front) == source && reason.waits_for_custody_retry()
@@ -634,6 +637,19 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
         settled().await;
     }
     held_front
+}
+
+async fn rest_front_hold(drive: &Drive) {
+    let rested = drive.mailbox.v2_request(|slot| {
+        let owner = slot.as_mut().ok_or("V2 not adopted")?;
+        match owner.front() {
+            Some(front) if owner.front_hold().is_some() => owner.end_episode_for_turn(&front),
+            _ => Ok(()),
+        }
+    });
+    if let Err(error) = rested.await {
+        tracing::warn!(channel_id = drive.channel, %error, "stopped front keeps its readiness clock");
+    }
 }
 
 async fn settle_due(drive: &Arc<Drive>, notices: bool) -> Result<bool, String> {
