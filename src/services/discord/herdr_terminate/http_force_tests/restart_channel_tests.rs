@@ -2289,7 +2289,12 @@ async fn rex_node(rig: &herdr::P11TerminationRig, [hc, rex]: &Cores) -> (Node, i
     begin_switch(CHANNEL, HostKind::Rex, None);
     end_switch(CHANNEL, true);
     install_owner(&node).await;
-    rex.world().sessions[0].report_task("working");
+    {
+        let session = &mut rex.world().sessions[0];
+        session.conversation = SELECTOR.into();
+        session.resumes = ["claude", "--resume"];
+        session.report_task("working");
+    }
     (node, hosts)
 }
 
