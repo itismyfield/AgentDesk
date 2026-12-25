@@ -109,6 +109,61 @@ pub(super) fn exact_body(value: &Value) -> Option<String> {
 }
 
 #[cfg(unix)]
+pub fn unanswered(ticket: &Ticket, hash: &str) -> Option<bool> {
+    use crate::services::tui_o::shadow::{
+        CaptureOutcome, CaptureSource, MAX_READ_BYTES, SourceId, UnitKind,
+        capture::SourceCapture,
+        identity::{RecordFact::*, classify as facts},
+    };
+    let source = ticket.source.as_ref()?;
+    let id = SourceId {
+        session_id: source.session_id.clone(),
+        path: source.transcript.clone(),
+        dev: source.file[0],
+        ino: source.file[1],
+    };
+    let mut capture = SourceCapture::open(id, source.offset).ok()?;
+    let end = capture.file_len().ok()?;
+    let provider = match source.provider.as_str() {
+        "codex" => ShadowProvider::Codex,
+        "claude" => ShadowProvider::Claude,
+        _ => return None,
+    };
+    use UnitKind::{Body, Tool};
+    let (mut found, mut output) = (false, false);
+    while capture.read_through() < end {
+        let before = capture.read_through();
+        let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+            return None;
+        };
+        if capture.read_through() == before {
+            return None;
+        }
+        for row in batch.records {
+            let value: Value = serde_json::from_slice(&row.line).ok()?;
+            let input = match classify(&value) {
+                Some(QueueRecord::Absorbed(body) | QueueRecord::Prompt(body)) => Some(body),
+                _ => receipt_input(&value),
+            };
+            found |= input.is_some_and(|body| frame_hashes(&body).iter().any(|h| h == hash));
+            let model = |fact| {
+                matches!(
+                    fact,
+                    Assistant | Announced(..) | Blocked(_) | Unit(_, Body | Tool, _)
+                )
+            };
+            let reasoning = matches!(
+                value["payload"]["type"].as_str(),
+                Some("reasoning" | "agent_reasoning" | "agent_message")
+            );
+            output |= found && (reasoning || facts(provider, &value).into_iter().any(model));
+        }
+    }
+    capture.verify_eof(end, &capture.prefix_hash()).ok()?;
+    Some(!output)
+}
+
+#[cfg(unix)]
 pub fn receipt_input(value: &Value) -> Option<String> {
     if value["type"] == "response_item" && value["payload"]["role"] == "user" {
         codex::message_text(&value["payload"]["content"])
