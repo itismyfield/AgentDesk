@@ -9,7 +9,7 @@ use crate::domain::bot_role::UtilityBotRole;
 
 use super::discord_port::{RoutineBotHttpPort, resolve_routine_thread_http};
 use super::execution_mode::run_attention_in_routine_thread;
-use super::provider_choice::AgentProviderChannels;
+use super::provider_choice::{AgentProviderChannels, routine_thread_route};
 use super::run_diagnostics::formatting::*;
 use super::runtime::RoutineRunOutcome;
 use super::store::{RecoveredRoutineRun, RoutineRecord, RoutineStore};
@@ -21,8 +21,8 @@ pub mod bot_http_tests;
 mod failure_alert;
 mod presentation;
 mod thread_owner;
+use thread_owner::thread_owner_bot;
 pub use thread_owner::{ThreadOwnerUnread, routine_thread_delivery_bot};
-use thread_owner::{routine_thread_route, thread_owner_bot};
 
 type LogResult = std::result::Result<bool, String>;
 
