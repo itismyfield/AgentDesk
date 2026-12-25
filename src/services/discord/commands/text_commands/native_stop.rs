@@ -38,7 +38,9 @@ pub(super) async fn handle(
                     channel_id,
                     "!stop",
                     termination_recorded,
-                );
+                    stop.token(),
+                )
+                .await;
             }
             CommandStop::Observed(_)
             | CommandStop::AlreadyStopping

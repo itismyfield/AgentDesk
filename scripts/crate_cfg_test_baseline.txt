@@ -90,7 +90,6 @@
 ["src/services/provider/cancel_token_claude_interrupt.rs", "cfg-test-statement", "# [ cfg ( test ) ] run_decide_hook ( ) ;", "site", 1]
 ["src/services/provider/cancel_token_claude_interrupt.rs", "cfg-test-statement", "# [ cfg ( test ) ] run_publish_hook ( ) ;", "site", 1]
 ["src/services/provider/cancel_token_claude_interrupt.rs", "cfg-test-statement", "# [ cfg ( test ) ] thread_local ! { static DECIDE_HOOK : std : : cell : : RefCell < Option < Box < dyn Fn ( ) > > > = const { std : : cell : : RefCell : : new ( None ) } ; static PUBLISH_HOOK : std : : cell : : RefCell < Option < Box < dyn Fn ( ) > > > = const { std : : cell : : RefCell : : new ( None ) } ; }", "site", 1]
-["src/services/provider/cancel_token_cleanup/executor.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) fn set_pid_kill_succeeds_for_test ( succeeds : bool )", "site", 1]
 ["src/services/provider_auth_profile/repository.rs", "cfg-test-item", "# [ cfg ( test ) ] use crate : : services : : org_catalog : : read_auth_catalog_at as read_org_schema ;", "site", 1]
 ["src/services/provider_auth_profile/repository.rs", "cfg-test-item", "# [ cfg ( test ) ] use std : : fs ;", "site", 1]
 ["src/services/session_forwarding.rs", "cfg-test-item", "# [ cfg ( test ) ] use cancel_lookup : : legacy_session_key_matches_channel ;", "site", 1]

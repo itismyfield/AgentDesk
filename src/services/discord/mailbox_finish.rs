@@ -217,10 +217,27 @@ pub async fn unwind_unstarted_turn(
     channel_id: ChannelId,
     cancel: &std::sync::Arc<crate::services::provider::CancelToken>,
 ) -> bool {
-    let snapshot = super::mailbox_snapshot(shared, channel_id).await;
-    let Some(message_id) = snapshot.active_user_message_id else {
+    let Some(has_pending) = release_unstarted_turn(shared, channel_id, cancel).await else {
         return false;
     };
+    if has_pending {
+        super::schedule_deferred_idle_queue_kickoff(
+            shared.clone(),
+            shared.provider.clone(),
+            channel_id,
+            "pre_bridge_unwind",
+        );
+    }
+    true
+}
+
+pub async fn release_unstarted_turn(
+    shared: &std::sync::Arc<SharedData>,
+    channel_id: ChannelId,
+    cancel: &std::sync::Arc<crate::services::provider::CancelToken>,
+) -> Option<bool> {
+    let snapshot = super::mailbox_snapshot(shared, channel_id).await;
+    let message_id = snapshot.active_user_message_id?;
     let finish =
         mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
             shared,
@@ -232,23 +249,13 @@ pub async fn unwind_unstarted_turn(
             Some(cancel.clone()),
         )
         .await;
-    let Some(removed) = finish.removed_token else {
-        return false;
-    };
+    let removed = finish.removed_token?;
     removed.mark_completion_cleanup();
     removed
         .cancelled
         .store(true, std::sync::atomic::Ordering::Relaxed);
     super::saturating_decrement_global_active(shared);
-    if finish.has_pending {
-        super::schedule_deferred_idle_queue_kickoff(
-            shared.clone(),
-            shared.provider.clone(),
-            channel_id,
-            "pre_bridge_unwind",
-        );
-    }
-    true
+    Some(finish.has_pending)
 }
 
 async fn mailbox_finish_turn_if_matches_episode_started_before_inner(
