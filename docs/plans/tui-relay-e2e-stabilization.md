@@ -30,7 +30,7 @@
 | Claude tail | `src/services/claude_tui/transcript_tail.rs` + `tui_prompt_relay.rs:247,373,584,631` | offset JSON, rehydrate grace |
 | Codex tail | `src/services/codex_tui/rollout_tail.rs` | composer_ready, tool deadline 5m |
 | Turn state | `src/services/tui_turn_state.rs:64-120` | envelope classifier + partial parser(Claude only) |
-| Hook (Claude) | `src/services/claude_tui/hook_server.rs:1-80`, `hook_relay.rs:23-80` | Stop/SubagentStop → PROMPT_READY_NOTIFY |
+| Hook (Claude) | `src/services/claude_tui/hook_server.rs:1-80`, `hook_relay.rs:23-80` | Stop/SubagentStop → hook broadcast |
 | Dedupe | `src/services/tui_prompt_dedupe.rs:9-12` | TTL 10s/24h/30m, channel anchor |
 | Explicit turn-finished (#2625) | `TurnFinishedSignal`, `mark_turn_finished_signal_done`, `ChannelMailboxRegistry::turn_finished` @ `turn_orchestrator.rs:1419,1481,1556`; 이벤트명 `turn_finished` @ `observability/emit.rs:91` | inflight cleanup |
 | Stale resume / draft (#2635) | `src/services/discord/turn_bridge/stale_resume.rs:21-62` | unknown transcript recovery |

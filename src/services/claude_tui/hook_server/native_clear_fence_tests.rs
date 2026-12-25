@@ -45,6 +45,7 @@ fn native_fence_refuses_old_nonce_and_missing_marker_without_side_effects() {
     let envelope = fence_envelope(&tmux, channel);
     ingress.transcript(&b);
     let original = binding_events_since(channel, 0).unwrap();
+    let mut rx = ingress.state.subscribe();
     let marker = session_host::session_temp_path(&tmux, "spawn_nonce");
     for nonce in [None, Some(uuid::Uuid::new_v4().simple().to_string())] {
         if let Some(nonce) = nonce {
@@ -65,6 +66,6 @@ fn native_fence_refuses_old_nonce_and_missing_marker_without_side_effects() {
             Some(a.as_str())
         );
         assert_eq!(deferred_adoption_count(), 0);
-        assert_eq!(buffered(&a), 0);
+        assert_eq!(drain(&mut rx), 0);
     }
 }
