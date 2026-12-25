@@ -2879,7 +2879,9 @@ mod tests {
         };
         use crate::services::discord::{
             commands::clear_channel_session_state,
-            turn_view_reconciler::note_intake_turn_started_current,
+            turn_view_reconciler::{
+                TurnViewIdentity, TurnViewTarget, note_intake_turn_started_current,
+            },
         };
         use crate::services::session_host::HostRecovery;
         use crate::services::tui_o::writer::agy_delivery::{
@@ -3033,13 +3035,19 @@ mod tests {
             })
             .await
             .unwrap();
-        let mut end = controller.frontier().await.unwrap();
-        while output::recorded_prompt(&dir, &header, turn)
-            .unwrap()
-            .is_none_or(|prompt| prompt.output.body.is_empty())
-        {
-            end = await_within(controller.after(end), WAIT_CAP).await.unwrap();
-        }
+        poll_within(
+            async || {
+                output::recorded_prompt(&dir, &header, turn)
+                    .unwrap()
+                    .filter(|prompt| !prompt.output.body.is_empty())
+                    .map(drop)
+                    .ok_or_else(|| "partial answer is not recorded".to_owned())
+            },
+            WAIT_CAP,
+            "recorded partial answer",
+        )
+        .await
+        .unwrap();
         drop(controller);
         let http = offline_http();
         shared
@@ -3098,7 +3106,12 @@ mod tests {
             );
             shared
                 .turn_view_reconciler
-                .confirm_joined(shared, channel.get(), joined.get())
+                .note_confirmed_injection(
+                    shared,
+                    &shared.provider,
+                    TurnViewTarget::intake_user_message(channel, joined),
+                    TurnViewIdentity::IntakeHttp(http.clone()),
+                )
                 .await;
             assert!(
                 shared
