@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::tui_input::human_frame::plain_inject;
 use crate::services::tui_o::writer::actor::native_input::NoticeOwner;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -46,10 +47,8 @@ impl Case {
     }
 
     fn frame(&self) -> String {
-        format!(
-            "[User: imessage (ID: 1)]\n[아이메시지 요청 · 시험]\n{}",
-            self.logical
-        )
+        let body = format!("[아이메시지 요청 · 시험]\n{}", self.logical);
+        plain_inject("d", "1", "imessage", "abcdef12", &body)
     }
 
     fn owned(&self, id: &'static str, owner: NoticeOwner) {
@@ -130,7 +129,7 @@ impl Case {
 async fn direct_twin_of_registered_frame_posts_once() {
     let c = Case::new("body-twin");
     let text = "same body";
-    let frame = format!("[User: imessage (ID: 1)]\n{text}");
+    let frame = plain_inject("d", "1", "imessage", "abcdef12", text);
     c.owned("injected", NoticeOwner::Injected);
     c.input("injected", &frame);
     c.input("direct", text);
@@ -159,7 +158,8 @@ async fn direct_full_frame_twin_after_registered_owner_posts_once() {
     c.input("injected", &frame);
     let mut actor = c.open();
     c.run(&mut actor).await;
-    c.excluded(&mut actor, "injected");
+    assert_eq!(c.notices(), 0);
+    assert_eq!(actor.notice_debt_extra_for_test(), 0);
     c.input("direct", &frame);
     c.run(&mut actor).await;
     assert_eq!(c.notices(), 1);
