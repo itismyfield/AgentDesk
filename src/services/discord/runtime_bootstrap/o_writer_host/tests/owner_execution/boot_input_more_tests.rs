@@ -517,7 +517,15 @@ async fn writer_boot_failed_custody_sends_refusal_and_keeps_checkpoint_pg() {
                     crate::services::discord::input_queue_path_for_test(&f.shared, f.channel);
                 std::fs::create_dir_all(&path).unwrap();
                 assert!(f.live(ProviderKind::Claude).await.is_err());
-                f.assert_refused();
+                assert_eq!(f.checkpoints.load(Ordering::SeqCst), 0);
+                assert_eq!(f.effects.load(Ordering::SeqCst), 0);
+                let posts = f.discord.posts.lock().unwrap().clone();
+                assert_eq!(posts.len(), 1, "{posts:?}");
+                let notice = posts[0]["content"].as_str().unwrap();
+                assert!(
+                    notice.contains("실행하지 않았") && notice.contains("다시 보내 주세요"),
+                    "the sender learns the input did not run and when to resend: {notice}"
+                );
                 std::fs::remove_dir(path).unwrap();
                 assert!(f.disk().is_empty());
             })

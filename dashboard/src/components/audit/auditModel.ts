@@ -12,11 +12,14 @@ export function auditProviders(agent: BoundAgent): AuditProvider[] {
   const list: AuditProvider[] = [];
   if (bound(agent.discord_channel_cc)) list.push("claude");
   if (bound(agent.discord_channel_cdx) || bound(agent.discord_channel_alt)) list.push("codex");
-  if (list.length === 0 && bound(agent.discord_channel_id)) list.push(agent.cli_provider === "codex" ? "codex" : "claude");
+  const primary = agent.discord_channel_id?.trim();
+  if (agent.cli_provider === "antigravity") {
+    if (primary && primary !== agent.discord_channel_cc?.trim()) list.push("antigravity");
+  } else if (list.length === 0 && primary) list.push(agent.cli_provider === "codex" ? "codex" : "claude");
   return list;
 }
 
-/** The agent's own provider when it has a channel, else the first bound one (an antigravity agent still audits its claude side). */
+/** The agent's own provider when it has a channel, else the first bound one. */
 export function defaultAuditProvider(agent: BoundAgent): AuditProvider | null {
   const list = auditProviders(agent);
   return list.find((provider) => provider === agent.cli_provider) ?? list[0] ?? null;
