@@ -60,25 +60,6 @@ fn quota_summary(provider: &ProviderKind, reset: Option<DateTime<Utc>>) -> Strin
     summary
 }
 
-pub(crate) fn claude_limit_reset(row: &serde_json::Value) -> Option<DateTime<Utc>> {
-    let observed = row["timestamp"].as_str().and_then(|at| at.parse().ok());
-    row["message"]["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|block| block["type"] == "text")
-        .filter_map(|block| block["text"].as_str())
-        .chain(
-            row["errors"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(serde_json::Value::as_str),
-        )
-        .chain(row["result"].as_str())
-        .find_map(|text| quota_reset::from_error(text, observed))
-}
-
 pub(crate) fn reset_notice(reset: DateTime<Utc>) -> String {
     let reset = reset.with_timezone(&Seoul).format("%Y-%m-%d %H:%M:%S KST");
     format!("\n재설정 시각은 {reset}입니다.")
