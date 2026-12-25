@@ -560,9 +560,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 .collectable(&self.deriver, self.writer.store(), now, archive_ready);
         let mut freed = false;
         for (source, mut keep, scope) in collectable {
-            if self.deriver.upload_input_source() == Some(&source)
-                || self.writer.store().pending_spool_notice(&source)
-            {
+            if self.writer.store().pending_spool_notice(&source) {
                 continue;
             }
             let _publication = match self.writer.store().spool_collection_guard(&source) {

@@ -81,6 +81,10 @@ tests, not by this model.
 
 ## #8964 same-turn user uploads
 
+The writer no longer compares upload hashes. `materialize::is_channel_upload` judges the path a
+Claude `Read` or Codex `view_image` call opened, and the call id carries that verdict to its
+result. The turn and hash preconditions below describe the model, not the current writer.
+
 `ToolImagePostUserUpload.cfg` checks `UserUploadPostZero`, `UserUploadCommit` and
 `UploadAttribution` alongside `SameHashOnce` and `RestartRepostZero`. The input contains
 a renamed copy, a new image, a result after a replacement input, a result after idle,
@@ -111,7 +115,7 @@ Writer paths below are relative to `src/services/tui_o/writer/`.
 
 | Entry point | Corresponding input, derivation or delivery path |
 |---|---|
-| Channel upload | `src/services/cluster/attachment_transfer/materialize.rs:175` writes the channel and SHA-256 into the temporary filename. Retained copies enter at `src/services/discord/router/message_handler/attachments/busy_inject.rs:17` and use `src/services/cluster/attachment_transfer/materialize.rs:25`. Both reach the validator at `src/services/cluster/attachment_transfer/materialize.rs:79`. |
+| Channel upload | `src/services/cluster/attachment_transfer/materialize.rs:175` writes the channel and SHA-256 into the temporary filename. Retained copies enter at `src/services/discord/router/message_handler/attachments/busy_inject.rs:17` and use `src/services/cluster/attachment_transfer/materialize.rs:25`. `is_channel_upload` recognizes both locations. |
 | Claude user row and Codex user response item | `src/services/tui_o/shadow/identity.rs:224` and `src/services/tui_o/shadow/identity.rs:293` feed `pieces.rs:406`. |
 | Tool call and result | `pieces.rs:294` reads image bytes through `tool_images.rs:67`, `pieces.rs:325` relates a call to the active input, and `pieces.rs:582` derives the image and result disposition. |
 | Live capture and newly owed source boundary | `rotation/retained_capture.rs:112`, `rotation/claude_boundary.rs:61`, `rotation/claude_boundary.rs:130` and `rotation/codex_fresh.rs:245` enter `rotation/owe.rs:45`. |
@@ -119,8 +123,7 @@ Writer paths below are relative to `src/services/tui_o/writer/`.
 | New prompt, native start, named idle, physical end and source change | `pieces.rs:406`, `pieces.rs:236` and `pieces.rs:201`. |
 | Plain and verified queues | `actor.rs:472` and [removed owed L301](https://github.com/itismyfield/AgentDesk/blob/3ff3cd9e3c346ed1bbde46b285a226433c966f71/src/services/tui_o/writer/owed.rs#L301) both reach `deliver.rs:447` and then `deliver/prepared.rs:39`. |
 
-The temporary materializer places the bundle identity's channel in the filename with
-the content hash. The validator accepts that identity under the temporary bundle root
-and recognizes channel-scoped retained copies. Older local uploads without a complete
-hash follow the existing image delivery path. The verified configuration exercises
+The temporary materializer places the bundle identity's channel in the filename. A file in
+this channel's upload directory or temporary bundle is an upload whatever bytes the tool returns.
+The verified configuration exercises
 skip and commit after restart while a fresh image can wait for its delivery permit.
