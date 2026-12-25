@@ -183,8 +183,8 @@ impl BoundedTransport for Io {
             }
             if throttle {
                 guard.throttled();
-                if outcome == Some(WireOutcome::Throttled) {
-                    return WireOutcome::Throttled;
+                if outcome == Some(WireOutcome::Throttled(None)) {
+                    return WireOutcome::Throttled(None);
                 }
                 waiting.notify_one();
                 release.notified().await;
@@ -338,7 +338,7 @@ mod activation {
                 for (label, outcome) in [
                     ("withdrawn", None),
                     ("refused", Some(WireOutcome::Refused(403))),
-                    ("throttled", Some(WireOutcome::Throttled)),
+                    ("throttled", Some(WireOutcome::Throttled(None))),
                     ("timed_out", Some(WireOutcome::TimedOut)),
                 ] {
                     let key = admitted(&pool, &format!("dispatch-warn-{label}"), PAYLOAD).await;
@@ -350,8 +350,10 @@ mod activation {
                     writer.set_live(true);
                     let io = Io::over(&harness.port);
                     let withdrawn = outcome.is_none();
-                    io.throttle_first
-                        .store(outcome == Some(WireOutcome::Throttled), Ordering::SeqCst);
+                    io.throttle_first.store(
+                        outcome == Some(WireOutcome::Throttled(None)),
+                        Ordering::SeqCst,
+                    );
                     *io.outcome.lock().unwrap() = outcome;
                     let mut runner = Runner::new(pool.clone(), BOT, run_scope());
                     let admission =

@@ -99,6 +99,7 @@ pub enum PostOutcome {
     Refused(u16),
     /// The original execution cannot authorize a request; no request left.
     Withheld(String),
+    NotSent(String, Option<chrono::DateTime<chrono::Utc>>),
     /// 5xx, timeout or a transport failure: the message may exist.
     Uncertain(String),
 }

@@ -8,6 +8,7 @@ pub const TOOL_CALL_CARD: &str = "tool_call_card";
 pub(crate) const THINKING_OFF: &str = "thinking_off";
 pub(crate) const STALE_BACKLOG: &str = "stale_backlog";
 pub(crate) const OUTPUT_EXPIRED: &str = "output_expired";
+pub(crate) const IMAGE_ATTEMPTED: &str = "image_attempted";
 
 /// Raw tool output is internal, including a command's nonfatal failure.
 pub const TOOL_RESULT_INTERNAL: &str = "tool_result_internal";
@@ -23,6 +24,7 @@ static SHARED_REASONS: [&str; 10] = [
     THINKING_OFF,
     STALE_BACKLOG,
     OUTPUT_EXPIRED,
+    IMAGE_ATTEMPTED,
     TOOL_RESULT_INTERNAL,
     INPUT_NOTICE_CLEAR,
     INPUT_NOTICE_LEGACY_IMPORTED,
