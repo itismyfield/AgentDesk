@@ -398,29 +398,14 @@ pub async fn mark_failed_post_accept(
     .await
 }
 
-/// Existing maintenance API; no production sweep is started here. Errors may follow partial commits.
-#[cfg(any(test, feature = "test-support"))]
 pub async fn sweep_stale_pre_accept_claims(
-    pool: &PgPool,
-    stale_after_secs: i64,
-) -> Result<u64, sqlx::Error> {
-    let result = sqlx::query("UPDATE intake_outbox io SET status='pending', claim_owner=NULL, claimed_at=NULL
-        WHERE io.status='claimed' AND io.owner_instance_id IS NULL AND io.owner_generation IS NULL
-          AND io.claimed_at < NOW() - ($1::BIGINT * INTERVAL '1 second')
-          AND NOT replay_sources_blocked(io.provider, io.channel_id, COALESCE(io.replay_source_message_ids, ARRAY[io.user_msg_id]))")
-        .bind(stale_after_secs.max(1)).execute(pool).await?;
-    Ok(result.rows_affected() + sweep_stamped_claims(pool, stale_after_secs).await?)
-}
-
-/// Stamped-only maintenance. Each row commits independently; an error can leave earlier rows rearmed.
-pub async fn sweep_stamped_claims(
     pool: &PgPool,
     stale_after_secs: i64,
 ) -> Result<u64, sqlx::Error> {
     let age = stale_after_secs.max(1);
     let candidates: Vec<WorkerSnapshot> = sqlx::query_as(
         "SELECT * FROM intake_outbox
-        WHERE status='claimed' AND (owner_instance_id IS NOT NULL OR owner_generation IS NOT NULL)
+        WHERE status='claimed'
           AND claimed_at < NOW() - ($1::BIGINT * INTERVAL '1 second') ORDER BY id",
     )
     .bind(age)

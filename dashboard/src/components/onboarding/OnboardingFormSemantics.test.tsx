@@ -72,7 +72,7 @@ describe("onboarding form semantics", () => {
     for (const tr of [english, korean]) {
       const step = renderStep1(tr);
       const labels = Array.from(step.querySelectorAll("button"), (button) => button.textContent?.trim());
-      expect(labels).toEqual(expect.arrayContaining(["Claude", "Codex"]));
+      expect(labels).toEqual(expect.arrayContaining(["Claude", "Codex", "Antigravity"]));
       expect(step.innerHTML).not.toMatch(/gemini/i);
     }
   });
