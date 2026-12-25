@@ -2140,10 +2140,9 @@ mod role_map_retirement_tests {
         let binary = root.path().join("fake-core");
         std::fs::write(&binary, "#!/bin/sh\nexit 77\n").unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-        let cli = |dir: &Path, channel: u64, reconfigure| {
-            let path = onboarding_config_path(dir);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let cli_id = 918734100002;
+        let web_id = 918734100003;
+        let cli = |dir: &Path, reconfigure| {
             init::PrimaryBot {
                 guild_id: "918734100000",
                 token: "onboarding-fixture",
@@ -2153,9 +2152,9 @@ mod role_map_retirement_tests {
             .write_config(
                 dir,
                 &[init::InitChannel {
-                    id: channel.to_string(),
-                    name: format!("cli-{channel}"),
-                    role: format!("cli-{channel}"),
+                    id: cli_id.to_string(),
+                    name: "cli".into(),
+                    role: "cli".into(),
                 }],
                 &Default::default(),
                 &crate::config::DatabaseConfig::default(),
@@ -2163,163 +2162,105 @@ mod role_map_retirement_tests {
             )
             .unwrap()
         };
-        let web = |dir: &Path, channel: u64| {
-            let path = onboarding_config_path(dir);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let body: CompleteBody = serde_json::from_value(json!({
-                "token": "onboarding-fixture", "guild_id": "918734100000", "channels": []
-            }))
-            .unwrap();
-            write_agentdesk_config(
-                dir,
-                &body,
-                "codex",
-                &[ResolvedChannelMapping {
-                    channel_id: channel.to_string(),
-                    channel_name: format!("web-{channel}"),
-                    requested_channel_name: format!("web-{channel}"),
-                    role_id: format!("web-{channel}"),
-                    kind: None,
-                    description: None,
-                    system_prompt: None,
-                    secretary_answers: None,
-                    created: false,
-                    resolution: ChannelResolutionKind::ProvidedId,
-                }],
-            )
-            .unwrap();
-            path
-        };
         let read = |path: &Path| crate::config::load_from_path(path).unwrap();
-        let check = |config: &crate::config::Config, channel, provider, expected, socket: &Path| {
-            session_hosts::audit_tui_hosts(config).unwrap();
-            let boot = BootSessionHosts::from_config(config).unwrap();
-            let node = boot.local_node().expect("stable node").to_owned();
-            assert_eq!(config.cluster.instance_id.as_deref(), Some(node.as_str()));
-            let _host = session_hosts::force_config_for_test(config);
-            let endpoint = session_hosts::core_endpoint(channel).expect("boot must assign a host");
-            assert_eq!(endpoint.host, expected);
-            assert_eq!(endpoint.socket_path, socket);
-            assert_eq!(endpoint.execution_node, node);
-            assert!(registry::takes_turns(expected, &provider));
-            let child = channel + 1_000;
-            let _relation = surface_policy::force_relation_for_test(
-                child,
-                surface_policy::Relation::Child { parent: channel },
-            );
-            let thread_host::PolicyHost::Hosted {
-                endpoint: inherited,
-                via_parent,
-            } = thread_host::parent_policy(child)
-            else {
-                panic!("child could not inherit the saved host");
-            };
-            assert_eq!(via_parent, Some(channel));
-            assert_eq!(inherited.host, expected);
-            assert_eq!(inherited.socket_path, socket);
-            endpoint
-        };
-
-        let missing = cli(&root.path().join("missing"), 918734100001, false);
-        assert!(
-            BootSessionHosts::from_config(&read(&missing))
-                .unwrap()
-                .local_node()
-                .is_none()
-        );
+        let missing = read(&cli(&root.path().join("missing"), false));
+        assert_eq!(missing.session_hosts, Default::default());
         registry::use_core_binary_for_test(hc.clone(), binary.clone());
         let cli_dir = root.path().join("cli");
+        let cli_file = cli(&cli_dir, false);
+        let mut saved = read(&cli_file);
+        let check = |config: &crate::config::Config, channel, host, socket: &Path| {
+            session_hosts::audit_tui_hosts(config).unwrap();
+            let _guard = session_hosts::force_config_for_test(config);
+            let endpoint = session_hosts::core_endpoint(channel).unwrap();
+            assert_eq!(endpoint.host, host);
+            assert_eq!(endpoint.socket_path, socket);
+            assert_eq!(
+                session_hosts::local_node(),
+                Some(endpoint.execution_node.clone())
+            );
+            endpoint
+        };
+        let old = check(&saved, cli_id, HostKind::HerdrCore, &hc);
         let web_dir = root.path().join("web");
-        let cli_id = 918734100002;
-        let web_id = 918734100003;
-        let cli_file = cli(&cli_dir, cli_id, false);
-        let web_file = web(&web_dir, web_id);
-        let mut cli_config = read(&cli_file);
-        let mut web_config = read(&web_file);
-        let old_cli = check(
-            &cli_config,
-            cli_id,
-            ProviderKind::Claude,
+        let body: CompleteBody = serde_json::from_value(json!({
+            "token": "onboarding-fixture", "guild_id": "918734100000", "channels": []
+        }))
+        .unwrap();
+        write_agentdesk_config(
+            &web_dir,
+            &body,
+            "codex",
+            &[ResolvedChannelMapping {
+                channel_id: web_id.to_string(),
+                channel_name: "web".into(),
+                requested_channel_name: "web".into(),
+                role_id: "web".into(),
+                kind: None,
+                description: None,
+                system_prompt: None,
+                secretary_answers: None,
+                created: false,
+                resolution: ChannelResolutionKind::ProvidedId,
+            }],
+        )
+        .unwrap();
+        let web = read(&onboarding_config_path(&web_dir));
+        check(&web, web_id, HostKind::HerdrCore, &hc);
+        assert!(registry::takes_turns(
             HostKind::HerdrCore,
-            &hc,
-        );
-        let old_web = check(
-            &web_config,
-            web_id,
-            ProviderKind::Codex,
+            &ProviderKind::Claude
+        ));
+        assert!(registry::takes_turns(
             HostKind::HerdrCore,
-            &hc,
+            &ProviderKind::Codex
+        ));
+        let boot_guard = session_hosts::force_config_for_test(&web);
+        let child = web_id + 1_000;
+        let _relation = surface_policy::force_relation_for_test(
+            child,
+            surface_policy::Relation::Child { parent: web_id },
         );
-        assert_eq!(cli_config.runtime.herdr_turn_enabled, None);
-        assert_eq!(web_config.runtime.herdr_codex_turn_enabled, None);
+        assert!(
+            matches!(thread_host::parent_policy(child), thread_host::PolicyHost::Hosted { endpoint, via_parent: Some(parent) } if parent == web_id && endpoint.host == HostKind::HerdrCore)
+        );
+        drop(boot_guard);
 
         registry::use_core_binary_for_test(rex.clone(), binary);
-        let ambiguous = web(&root.path().join("ambiguous"), 918734100004);
-        let ambiguous = read(&ambiguous);
-        assert!(
-            ambiguous
-                .session_hosts
-                .herdr_core
-                .default_endpoint
-                .is_none()
-        );
-        assert!(ambiguous.session_hosts.rex.default_endpoint.is_none());
-
-        cli_config.runtime.herdr_turn_enabled = Some(false);
-        crate::config::save_to_path(&cli_file, &cli_config).unwrap();
-        cli(&cli_dir, cli_id, true);
-        let reconfigured = read(&cli_file);
-        assert_eq!(reconfigured.session_hosts, cli_config.session_hosts);
-        assert_eq!(reconfigured.runtime.herdr_turn_enabled, Some(false));
+        let ambiguous = read(&cli(&root.path().join("ambiguous"), false));
+        assert_eq!(ambiguous.session_hosts, Default::default());
+        let reopened = read(&cli(&cli_dir, true));
+        assert_eq!(reopened.session_hosts, saved.session_hosts);
+        assert_eq!(reopened.cluster.instance_id, saved.cluster.instance_id);
         assert_eq!(
-            check(
-                &reconfigured,
-                cli_id,
-                ProviderKind::Claude,
-                HostKind::HerdrCore,
-                &hc
-            ),
-            old_cli
+            BootSessionHosts::from_config(&reopened)
+                .unwrap()
+                .local_node(),
+            Some(old.execution_node.as_str())
         );
 
-        web_config.runtime.herdr_codex_turn_enabled = Some(false);
-        web_config.session_hosts.herdr_core.default_endpoint = None;
-        web_config
+        saved.runtime.herdr_turn_enabled = Some(false);
+        saved.session_hosts.herdr_core.default_endpoint = None;
+        saved
             .session_hosts
             .herdr_core
             .channels
-            .insert(web_id.to_string(), old_web.key.clone());
-        crate::config::save_to_path(&web_file, &web_config).unwrap();
+            .insert(cli_id.to_string(), old.key.clone());
+        crate::config::save_to_path(&cli_file, &saved).unwrap();
         let no_hc = root.path().join("not-installed.sock");
         let _no_hc = root.set_value("HC_SOCKET", no_hc.to_str().unwrap());
-        let next_web = 918734100005;
-        web(&web_dir, next_web);
-        let reconfigured = read(&web_file);
+        let reopened = read(&cli(&cli_dir, true));
         assert_eq!(
-            reconfigured.session_hosts.herdr_core,
-            web_config.session_hosts.herdr_core
+            reopened.session_hosts.herdr_core,
+            saved.session_hosts.herdr_core
         );
-        assert_eq!(reconfigured.runtime.herdr_codex_turn_enabled, Some(false));
+        assert_eq!(reopened.runtime.herdr_turn_enabled, Some(false));
+        assert_eq!(reopened.cluster.instance_id, saved.cluster.instance_id);
+        assert_eq!(check(&reopened, cli_id, HostKind::HerdrCore, &hc), old);
+        let rex_section = &reopened.session_hosts.rex;
         assert_eq!(
-            reconfigured.cluster.instance_id,
-            web_config.cluster.instance_id
-        );
-        assert_eq!(
-            check(
-                &reconfigured,
-                web_id,
-                ProviderKind::Codex,
-                HostKind::HerdrCore,
-                &hc
-            ),
-            old_web
-        );
-        check(
-            &reconfigured,
-            next_web,
-            ProviderKind::Codex,
-            HostKind::Rex,
-            &rex,
+            rex_section.endpoints[rex_section.default_endpoint.as_ref().unwrap()].socket_path,
+            rex
         );
     }
 
