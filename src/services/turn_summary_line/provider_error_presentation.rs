@@ -22,6 +22,10 @@ pub(super) fn cause_and_action(cause: FailureCause) -> Option<(&'static str, &'s
             "계정 인증에 실패했어요.",
             "계정에 다시 로그인한 뒤 같은 요청을 보내 주세요.",
         )),
+        FailureCause::Connection => Some((
+            "모델 서버에 연결하지 못했어요.",
+            "잠시 뒤 같은 요청을 다시 보내 주세요.",
+        )),
         FailureCause::Conversation => Some((
             "이어 온 대화를 모델에 더 보낼 수 없어요.",
             "`/clear`로 새 대화를 시작한 뒤 다시 보내 주세요.",
@@ -96,7 +100,7 @@ pub(crate) fn codex_terminal_notice(
     fallback: impl FnOnce() -> Option<DateTime<Utc>>,
 ) -> String {
     let summary = match FailureCause::from_code(code) {
-        FailureCause::Limit | FailureCause::Other => {
+        FailureCause::Limit | FailureCause::Connection | FailureCause::Other => {
             codex_quota_summary(message, code, observed, fallback)
                 .unwrap_or_else(|| PROVIDER_FAILURE_SUMMARY.to_owned())
         }
