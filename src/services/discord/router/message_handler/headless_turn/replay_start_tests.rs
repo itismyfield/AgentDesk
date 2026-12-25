@@ -351,6 +351,93 @@ fn agy_compact_without_a_conversation_keeps_waiting_files_and_the_clear_mark_pg(
     });
 }
 
+#[test]
+fn agy_start_failure_before_launch_frees_the_channel_pg() {
+    if !child(concat!(
+        module_path!(),
+        "::agy_start_failure_before_launch_frees_the_channel_pg"
+    )) {
+        return;
+    }
+    intake_replay_rt().block_on(async {
+        use crate::services::cluster::attachment_transfer::uploads::{
+            AttachmentMessageIdentity, BundleRef, Upload,
+        };
+        use crate::services::tui_o::{ownership, writer::agy_delivery::record_custody_scan};
+        let channel = ChannelId::new(9_307_501);
+        let provider = ProviderKind::Antigravity;
+        let host = Host::with_provider(&[channel], provider.clone()).await;
+        let boot = crate::services::discord::catch_up::classification_order_tests::agy_boot(
+            channel.get(),
+            "book",
+        );
+        let hosts =
+            crate::config::session_hosts::force_for_test(Some("book"), &[(channel.get(), "book")]);
+        ownership::gate(provider.as_str()).acquired();
+        record_custody_scan(host.root.path(), [channel.get()]);
+        host.shared
+            .restart
+            .reconcile_done
+            .store(true, std::sync::atomic::Ordering::Release);
+        let missing = Upload::Bundle(BundleRef {
+            bundle_id: uuid::Uuid::new_v4(),
+            identity: AttachmentMessageIdentity {
+                provider: provider.as_str().into(),
+                channel_id: channel.to_string(),
+                user_msg_id: "9307502".into(),
+            },
+            source_count: 1,
+        });
+        let workspace = Some(host._workspace.path().display().to_string());
+        for (stage, path, uploads) in [
+            ("workspace", None, Vec::new()),
+            ("uploads", workspace.clone(), vec![missing]),
+            ("agy setup", workspace, Vec::new()),
+        ] {
+            {
+                let mut core = host.shared.core.lock().await;
+                let session = core.sessions.get_mut(&channel).unwrap();
+                session.current_path = path;
+                session.pending_uploads = uploads;
+            }
+            let result = start_reserved_headless_turn_with_owner(
+                host.shared.http.cached_serenity_ctx.get().unwrap(),
+                channel,
+                "headless",
+                "caller",
+                UserId::new(7),
+                &host.shared,
+                "test-token",
+                Some("api"),
+                None,
+                None,
+                None,
+                crate::services::discord::router::reserve_headless_turn(),
+            )
+            .await;
+            assert!(
+                matches!(
+                    &result,
+                    Err(HeadlessTurnStartError::Internal(_)
+                        | HeadlessTurnStartError::SetupFailed(_)
+                        | HeadlessTurnStartError::Conflict(_))
+                ),
+                "{stage}: {result:?}"
+            );
+            let mailbox = crate::services::discord::mailbox_snapshot(&host.shared, channel).await;
+            assert!(mailbox.cancel_token.is_none(), "{stage}: {result:?}");
+            let active = &host.shared.restart.global_active;
+            assert_eq!(
+                active.load(std::sync::atomic::Ordering::Acquire),
+                0,
+                "{stage}: {result:?}"
+            );
+        }
+        drop((hosts, boot));
+        host.close().await;
+    });
+}
+
 #[tokio::test]
 async fn i10742_turn_start_names_a_cached_channel_or_thread_while_discord_blocks() {
     use crate::services::discord::test_fixtures::{self, discord_http::MockDiscord};
