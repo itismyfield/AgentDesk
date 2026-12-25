@@ -2382,6 +2382,7 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
             channel_context: true,
             started_at: "2024-01-01T00:00:00Z".into(),
             default_usage_profile: false,
+            prompt_context: None,
         };
         recorded_fixture_log(
             root,
