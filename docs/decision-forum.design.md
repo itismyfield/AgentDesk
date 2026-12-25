@@ -100,7 +100,7 @@
 - ask CLI는 요청 전에 256-bit requester capability를 만들어 현재 agent/logical channel 사설 cache(디렉터리 0700, 파일 0600)에 저장하고 `X-AgentDesk-Decision-Owner` 헤더로 보낸다. 서버는 hash와 scope만 저장한다. 같은 idempotency key는 같은 cap hash를 요구한다. GET·표시·오류·기본 출력·로그에는 cap을 내보내지 않는다.
 - `POST /api/decisions/{id}/reply`({text, idempotency_key}), `POST /api/decisions/{id}/close`({conclusion, idempotency_key})는 HumanInputCaller와 그 요청의 cap이 모두 필요하다. 다른 agent·다른 요청의 cap이나 cap 없음은 403이고 게시·수명 변경은 0이다.
 - CLI: `agentdesk decision ask --json-file <path|->`, `get <id>`, `reply <ref> "<답>" [--request-id]`, `close <ref> "<결론>" [--request-id]`. ref는 현재 requester scope에서만 해석하고 모호하면 `ambiguous_ref`다.
-- ask 응답: 201=해당 interface 활성까지 확인, 202=저장·게시·비활성 준비 중, 4xx=검증·권한, 502/503=확정 외부 실패·미준비. 같은 key/hash/cap은 같은 request, 다른 payload/cap은 409다. 초기 게시 확정 실패는 자동 재POST하지 않는다.
+- ask 응답: 201=해당 interface 활성까지 확인, 202=저장·게시·비활성 준비 중, 4xx=검증·권한, 502/503=확정 외부 실패·미준비. 같은 key/hash/cap은 같은 request, 다른 payload/cap은 409다. 초기 게시 확정 실패는 자동 재POST하지 않는다. 429는 글이 만들어지지 않은 일시 거절이라 게시 기록을 거두고 다음 주기에 게시한다.
 - reply는 Open/Selecting/Closed 모두 허용하고 논리 상태를 바꾸지 않는다. close는 Open/Selecting을 Closed로 만든다. 같은 close key/body는 같은 결과, 다른 결론의 같은 key는 409, 이미 결론이 있으면 `already_concluded`다. 공개 choose/retry/force/reopen API는 없다.
 - 글은 제목·배경·결정 이유·선택별 결과/비용/위험·Gemini 추천 %·agent/ref·owner 멘션·상태로 그 글만 읽어도 이해되게 쓴다. 제목·맥락·선택지·agent/ref 합이 1,400 UTF-16 unit을 넘으면 422로 돌린다(Components V2 글 한도 4,000 안). 맥락, 선택지별 Section(제목 줄·설명·accessory 버튼), 작은 글씨 상태 줄을 Separator로 나눈다. Helper는 % 없이 요청하고 서버의 decision_gate가 추천 %를 계산한다. 일시 오류는 재시도하며 게시 시점 미확보면 "추천 확인 불가"로 먼저 게시한 뒤 같은 글에 후속 판정을 반영한다.
 
