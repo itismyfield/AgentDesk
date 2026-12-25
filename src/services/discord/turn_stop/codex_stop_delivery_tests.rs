@@ -108,6 +108,151 @@ fn a_session_core_takes_one_stop_and_an_ended_session_none() {
     }
 }
 
+fn stop_during_fake_paste(
+    case: &Case,
+    runtime: &tokio::runtime::Runtime,
+    advance: bool,
+) -> HerdrDelivery {
+    use crate::services::claude_tui::host_input::{HostedPane, InputRun, run_herdr};
+    use crate::services::claude_tui::input::TuiInputAction;
+    use crate::services::codex_tui::input::try_with_composer_mutation_lock;
+    use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_IDENTITY;
+    use crate::services::herdr_admission::{Admission, force_for_test};
+    use crate::services::session_host::{herdr_endpoints, herdr_socket_rig_tests::HerdrRequest};
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+
+    let (entered, active) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let resume = Mutex::new(resume);
+    case.rig.on_reply(move |call| {
+        if matches!(&call.request, HerdrRequest::PaneSendText { .. }) {
+            entered.send(()).unwrap();
+            resume
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+        }
+    });
+    let target = herdr_endpoints().target(&case.record).unwrap();
+    let provider = case.provider.clone();
+    let logical = case.owner.logical_key.clone();
+    let stop_path = case.path.with_extension("no-admission-stop");
+    std::thread::scope(|threads| {
+        let writer = threads.spawn(move || {
+            let _admission = force_for_test(Admission::new(true, Some(stop_path)));
+            if provider == ProviderKind::Codex {
+                try_with_composer_mutation_lock(&logical, || {
+                    target.paste(&provider, "붙여 넣는 글")
+                })
+                .unwrap()
+            } else {
+                run_herdr(
+                    &target,
+                    &[TuiInputAction::PasteBuffer("붙여 넣는 글".into())],
+                    None,
+                )
+            }
+        });
+        active.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (starting, started) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        *AFTER_IDENTITY.lock().unwrap() = Some(Box::new(move || starting.send(()).unwrap()));
+        let next = case.next_codex_turn();
+        let controller = threads.spawn(move || {
+            let reached = started.recv_timeout(Duration::from_secs(5));
+            let early = done.recv_timeout(Duration::from_millis(250));
+            if advance {
+                next();
+            }
+            release.send(()).unwrap();
+            (reached, early)
+        });
+        let stop = runtime.block_on(case.delivery("/stop"));
+        let _ = finished.send(());
+        let (reached, early) = controller.join().unwrap();
+        assert_eq!(writer.join().unwrap(), InputRun::Applied);
+        assert!(reached.is_ok());
+        assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
+        stop
+    })
+}
+
+#[test]
+fn a_stop_waits_for_a_herdr_paste_and_codex_composer() {
+    with_cases(|case, _, runtime| {
+        assert_eq!(
+            stop_during_fake_paste(case, runtime, false),
+            HerdrDelivery::Sent
+        );
+        let writes = case.rig.sends();
+        assert_eq!(
+            writes
+                .iter()
+                .filter(|write| write["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("붙여 넣는 글")))
+                .count(),
+            1
+        );
+        assert_eq!(
+            writes
+                .iter()
+                .filter(|write| write["keys"] == json!(["esc"]))
+                .count(),
+            1
+        );
+    });
+}
+
+#[test]
+fn waiting_behind_codex_paste_never_stops_the_next_turn() {
+    with_cases(|case, _, runtime| {
+        if case.provider == ProviderKind::Codex {
+            assert_eq!(
+                stop_during_fake_paste(case, runtime, true),
+                HerdrDelivery::NotSent(HerdrNotSent::Identity)
+            );
+            assert!(
+                !case
+                    .rig
+                    .sends()
+                    .iter()
+                    .any(|write| write["keys"] == json!(["esc"]))
+            );
+        }
+    });
+}
+
+#[test]
+fn composer_timeout_refuses_without_a_late_write() {
+    use crate::services::codex_tui::input::{
+        try_with_composer_mutation_lock, wait_with_composer_mutation_lock,
+    };
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let logical = format!("timed-composer-{}", uuid::Uuid::new_v4());
+    let (sent, received) = mpsc::channel();
+    let result = std::thread::scope(|threads| {
+        try_with_composer_mutation_lock(&logical, || {
+            let logical = logical.clone();
+            let _ = threads.spawn(move || {
+                let _ = sent.send(wait_with_composer_mutation_lock(
+                    &logical,
+                    Duration::from_millis(25),
+                    || 7,
+                ));
+            });
+            received.recv_timeout(Duration::from_secs(2))
+        })
+        .unwrap()
+    });
+    assert_eq!(result, Ok(None));
+    assert_eq!(try_with_composer_mutation_lock(&logical, || 9), Some(9));
+}
+
 fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
