@@ -140,7 +140,8 @@ pub(super) fn step(
     verified: bool,
 ) -> Step {
     let waiting = pane.and_then(|p| p.pending.as_ref());
-    let source = match &record.new {
+    let current = pane.filter(|p| p.verified).and_then(|p| p.current.as_ref());
+    let (source, pin) = match &record.new {
         BindingTarget::Pending { .. } => return Step::Await,
         BindingTarget::Rejected { .. } => return Step::Audit,
         BindingTarget::Resolved { pending_seq, .. }
@@ -148,33 +149,32 @@ pub(super) fn step(
         {
             return Step::Resolve;
         }
-        BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => source,
+        BindingTarget::Source(source) => (source, current),
+        BindingTarget::Resolved { source, .. } => (source, None),
     };
-    let pinned = matches!(record.new, BindingTarget::Source(_))
-        && pane.is_some_and(|p| p.verified && p.current.as_ref() == Some(source));
-    let Some(event) = record.evidence.hook_event.as_deref() else {
-        if pinned
-            && record.cause == BindingCause::Resume
-            && let Some(pending) = waiting
-            && pending.cause != BindingCause::Clear
-            && let (Some(old), Some(new)) = (&pending.execution_nonce, &record.execution_nonce)
-            && old != new
-        {
-            return Step::Reclaim;
-        }
-        return Step::Observe;
-    };
-    if record
+    if record.cause == BindingCause::Resume
+        && pin.is_some_and(|pin| pin == source || (verified && same_file(pin, source)))
+        && let Some(pending) = waiting
+        && pending.cause != BindingCause::Clear
+        && let (Some(old), Some(new)) = (&pending.execution_nonce, &record.execution_nonce)
+        && old != new
+    {
+        return Step::Reclaim;
+    }
+    let event = record.evidence.hook_event.as_deref();
+    if event.is_none() {
+        Step::Observe
+    } else if record
         .old
         .as_ref()
         .is_none_or(|old| old.session_id != source.session_id)
     {
         Step::Switch
     } else if verified
-        && pinned
+        && pin == Some(source)
         && reclaims(
             &record.provider,
-            Some(event),
+            event,
             &source.session_id,
             published_at,
             pane,
