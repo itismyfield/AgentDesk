@@ -90,8 +90,6 @@ fn has_scheduled_fire_marks(json: &Value) -> bool {
         )
 }
 
-/// #3540: extracts the prompt and returns the JSONL entry's STABLE identity (`uuid`) when present.
-///
 /// Claude Code stamps every transcript `user` entry with a content-stable
 /// top-level `uuid` (measured: ~18k user uuids across ~3.8k transcript files
 /// with ZERO cross-file collisions — it is a genuine per-entry identity, not a

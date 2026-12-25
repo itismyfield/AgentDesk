@@ -19,7 +19,6 @@ pub(crate) enum CodexHerdrLaunchRefused {
     DaemonIsolationUnavailable,
 }
 
-/// What an admitted Codex Herdr launch runs: the binary and its hook endpoint.
 #[cfg(unix)]
 pub struct CodexHerdrLaunchable {
     codex_bin: String,
