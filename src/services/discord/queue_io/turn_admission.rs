@@ -117,8 +117,6 @@ async fn mailbox_try_start_turn_ordered(
     {
         tracing::warn!(channel_id = channel_id.get(), %error, "dispatch evidence not preserved; catch-up may rescan input");
     }
-    // The alias lands before the claim is reported, hence before any delivery
-    // of this episode can append `(user_message_id, turn_nonce)`.
     if result.started
         && !result.absorbed_source_ids.is_empty()
         && let Some(turn_nonce) = turn_nonce.as_deref()

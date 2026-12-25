@@ -39,7 +39,7 @@ INTAKE_SPEC = importlib.util.spec_from_file_location(
 intake_guard = importlib.util.module_from_spec(INTAKE_SPEC)
 INTAKE_SPEC.loader.exec_module(intake_guard)
 
-ZERO_PINNED = {"append_completed_turn", "append_completed_episode"}
+ZERO_PINNED = {"record_merged_alias", "settle_without_turn"}
 
 
 # CLASSIFIER PROBES: `(file, symbol, production_count, count_ignoring_cfg_test)`,
@@ -57,12 +57,10 @@ MANUAL_CLASSIFICATION = [
     ("src/services/discord/queue_io/turn_admission.rs", "record_merged_alias", 1, 1),
     ("src/services/discord/queue_io.rs", "settle_without_turn", 1, 1),
     ("src/services/discord/router/intake_dispatch/notice.rs", "settle_without_turn", 1, 1),
-    (LEDGER, "append_completed_episode", 0, 1),
-    (LEDGER, "append_at", 0, 5),
     (LEDGER, "record_alias_at", 1, 4),
-    (LEDGER, "mutate_at", 2, 3),
+    (LEDGER, "mutate_at", 2, 2),
     (LEDGER, "mutate_at_with_sync", 1, 3),
-    (LEDGER, "prune_ledger", 1, 3),
+    (LEDGER, "prune_ledger", 1, 4),
 ]
 
 
@@ -385,14 +383,13 @@ class DiscriminationTests(unittest.TestCase):
             root,
             LEDGER,
             "pub fn record_merged_alias() {}\n"
-            "pub fn append_completed_episode() {}\n",
+            "pub fn settle_without_turn() {}\n",
         )
         write(
             root,
             "src/services/discord/queue_io/turn_admission.rs",
             "fn record() {\n"
             "    completed_turn_ledger::record_merged_alias();\n"
-            "    completed_turn_ledger::append_completed_turn();\n"
             "}\n",
         )
         write(
@@ -405,8 +402,7 @@ class DiscriminationTests(unittest.TestCase):
 
     def expected(self, **overrides: dict[str, int]) -> dict[str, dict[str, int]]:
         base = {symbol: {} for symbol in guard.EXPECTED_CALL_SITES}
-        for symbol in ("record_merged_alias", "append_completed_turn"):
-            base[symbol] = {"src/services/discord/queue_io/turn_admission.rs": 1}
+        base["record_merged_alias"] = {"src/services/discord/queue_io/turn_admission.rs": 1}
         base["settle_without_turn"] = {"src/services/discord/queue_io.rs": 2}
         base.update(overrides)
         return base
@@ -764,7 +760,6 @@ class DiscriminationTests(unittest.TestCase):
         ok, message = self.run_guard(root)
         self.assertFalse(ok)
         self.assertIn(f"record_merged_alias: call site GONE from {rel}", message)
-        self.assertIn(f"append_completed_turn: call site GONE from {rel}", message)
 
     # --- M3: a call added in a file the map does NOT list --------------------
 
@@ -786,34 +781,41 @@ class DiscriminationTests(unittest.TestCase):
 
     def test_m3b_call_added_far_outside_the_discord_subtree_is_caught(self):
         root = self.fixture()
-        write(root, "src/config.rs", "fn sneaky() { append_completed_turn(); }\n")
+        write(root, "src/config.rs", "fn sneaky() { record_merged_alias(); }\n")
         ok, message = self.run_guard(root)
         self.assertFalse(ok)
-        self.assertIn("append_completed_turn: UNLISTED call site in src/config.rs", message)
+        self.assertIn("record_merged_alias: UNLISTED call site in src/config.rs", message)
 
     # --- M4: calling an API pinned at zero -----------------------------------
 
     def test_m4_single_call_to_a_zero_pinned_api_is_caught(self):
-        root = self.fixture()
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        write(root, "src/empty.rs", "fn empty() {}\n")
+        expected = {symbol: {} for symbol in ZERO_PINNED}
+        self.assertTrue(self.run_guard(root, expected)[0])
         write(
             root,
             "src/services/discord/outbound/ledger_user.rs",
-            "fn take() { completed_turn_ledger::append_completed_episode(); }\n",
+            "fn take() { completed_turn_ledger::settle_without_turn(); }\n",
         )
-        ok, message = self.run_guard(root)
+        ok, message = self.run_guard(root, expected)
         self.assertFalse(ok)
         self.assertIn(
-            "append_completed_episode: UNLISTED call site in src/services/discord/outbound/ledger_user.rs (1x)",
+            "settle_without_turn: UNLISTED call site in src/services/discord/outbound/ledger_user.rs (1x)",
             message,
         )
 
     def test_m4b_each_zero_pinned_api_is_individually_discriminating(self):
-        """One assertion per zero-pinned symbol: none is decorative."""
         for symbol in sorted(ZERO_PINNED):
-            with self.subTest(symbol=symbol):
-                root = self.fixture()
+            with self.subTest(symbol=symbol), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                expected = {symbol: {} for symbol in ZERO_PINNED}
+                write(root, "src/empty.rs", "fn empty() {}\n")
+                self.assertTrue(self.run_guard(root, expected)[0])
                 write(root, "src/probe.rs", f"fn probe() {{ {symbol}(); }}\n")
-                ok, message = self.run_guard(root)
+                ok, message = self.run_guard(root, expected)
                 self.assertFalse(ok, symbol)
                 self.assertIn(f"{symbol}: UNLISTED call site in src/probe.rs (1x)", message)
 
@@ -857,8 +859,8 @@ class DiscriminationTests(unittest.TestCase):
         root = self.fixture()
         unrelated = "src/unrelated.rs"
         write(root, unrelated, "fn unrelated() {}\n")
-        write(root, "src/call.rs", "fn go() {\n    ledger::append_completed_episode\n        (0);\n}\n")
-        write(root, "src/alias.rs", "use ledger::append_completed_episode\n as append;\n")
+        write(root, "src/call.rs", "fn go() {\n    ledger::settle_without_turn\n        (0);\n}\n")
+        write(root, "src/alias.rs", "use ledger::settle_without_turn\n as append;\n")
         write(root, "src/capture.rs", "fn capture() { let writer = ledger::record_merged_alias; }\n")
 
         with patch.object(guard, "_production_text", wraps=guard._production_text) as lex:
@@ -866,8 +868,8 @@ class DiscriminationTests(unittest.TestCase):
 
         self.assertFalse(ok, message)
         for problem in (
-            "append_completed_episode: UNLISTED call site in src/call.rs (1x)",
-            "append_completed_episode: PROHIBITED use alias in src/alias.rs (1x)",
+            "settle_without_turn: UNLISTED call site in src/call.rs (1x)",
+            "settle_without_turn: PROHIBITED use alias in src/alias.rs (1x)",
             "record_merged_alias: PROHIBITED bare reference in src/capture.rs (1x)",
         ):
             self.assertIn(problem, message)
@@ -951,7 +953,7 @@ class DiscriminationTests(unittest.TestCase):
         write(
             root,
             "src/services/discord/outbound/reexport.rs",
-            "pub use super::completed_turn_ledger::append_completed_episode as append;\n",
+            "pub use super::completed_turn_ledger::settle_without_turn as append;\n",
         )
         write(
             root,
@@ -1056,7 +1058,7 @@ class DiscriminationTests(unittest.TestCase):
             "fn go() {\n"
             "    record_merged_alias_at();\n"
             "    record_merged_alias_guarded_at_with_before_lock();\n"
-            "    append_completed_episode_inner_probe();\n"
+            "    settle_without_turn_inner_probe();\n"
             "    settle_without_turn_for_generation();\n"
             "}\n",
         )
@@ -1068,17 +1070,17 @@ class DiscriminationTests(unittest.TestCase):
         write(
             root,
             "src/services/discord/outbound/ledger_tests.rs",
-            "fn t() { append_completed_episode(); }\n",
+            "fn t() { settle_without_turn(); }\n",
         )
         write(
             root,
             "src/services/discord/outbound/inline_tested.rs",
-            "#[cfg(test)]\nmod tests {\n    fn t() { append_completed_episode(); }\n}\n",
+            "#[cfg(test)]\nmod tests {\n    fn t() { settle_without_turn(); }\n}\n",
         )
         write(
             root,
             "src/services/discord/outbound/inline_tested_fn.rs",
-            "#[cfg(all(test, unix))]\nfn probe() { append_completed_episode(); }\n",
+            "#[cfg(all(test, unix))]\nfn probe() { settle_without_turn(); }\n",
         )
         ok, message = self.run_guard(root)
         self.assertTrue(ok, message)
@@ -1103,12 +1105,12 @@ class DiscriminationTests(unittest.TestCase):
             "}\n"
             "\n"
             "impl Sink {\n"
-            "    fn commit(&self) { ledger::append_completed_episode(); }\n"
+            "    fn commit(&self) { ledger::settle_without_turn(); }\n"
             "}\n",
         )
         ok, message = self.run_guard(root)
         self.assertFalse(ok, "the production impl block must stay visible")
-        self.assertIn("append_completed_episode: UNLISTED call site in "
+        self.assertIn("settle_without_turn: UNLISTED call site in "
                       "src/services/discord/outbound/field_gated.rs (1x)", message)
 
     def test_generic_comma_in_a_cfg_test_fn_signature_does_not_disarm_early(self):
@@ -1119,7 +1121,7 @@ class DiscriminationTests(unittest.TestCase):
             "src/services/discord/outbound/generic_test_fn.rs",
             "#[cfg(test)]\n"
             "fn probe(a: u8, b: u8) -> HashMap<String, u64> {\n"
-            "    append_completed_episode();\n"
+            "    settle_without_turn();\n"
             "    HashMap::new()\n"
             "}\n",
         )
@@ -1131,10 +1133,10 @@ class DiscriminationTests(unittest.TestCase):
         write(
             root,
             "src/services/discord/outbound/prose.rs",
-            "// append_completed_episode();\n"
-            "/* append_completed_episode(); */\n"
-            'const DOC: &str = "append_completed_episode();";\n'
-            'const RAW: &str = r#"append_completed_episode();"#;\n',
+            "// settle_without_turn();\n"
+            "/* settle_without_turn(); */\n"
+            'const DOC: &str = "settle_without_turn();";\n'
+            'const RAW: &str = r#"settle_without_turn();"#;\n',
         )
         ok, message = self.run_guard(root)
         self.assertTrue(ok, message)
@@ -1149,11 +1151,11 @@ class DiscriminationTests(unittest.TestCase):
             '    const SQL: &str = r#"SELECT {\n'
             '        unbalanced"#;\n'
             "}\n"
-            "fn production() { append_completed_episode(); }\n",
+            "fn production() { settle_without_turn(); }\n",
         )
         ok, message = self.run_guard(root)
         self.assertFalse(ok)
-        self.assertIn("append_completed_episode: UNLISTED call site in "
+        self.assertIn("settle_without_turn: UNLISTED call site in "
                       "src/services/discord/outbound/raw_string_brace.rs (1x)", message)
 
     def test_fn_definition_line_is_not_a_call_site(self):
@@ -1161,8 +1163,8 @@ class DiscriminationTests(unittest.TestCase):
         write(
             root,
             "src/services/discord/outbound/defs.rs",
-            "pub(in crate::services::discord) fn append_completed_turn(a: u8) {}\n"
-            "pub async fn append_completed_episode(b: u8) {}\n",
+            "pub(in crate::services::discord) fn record_merged_alias(a: u8) {}\n"
+            "pub async fn settle_without_turn(b: u8) {}\n",
         )
         ok, message = self.run_guard(root)
         self.assertTrue(ok, message)

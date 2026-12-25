@@ -62,7 +62,7 @@ mod source_generation;
 mod turn_finished_signal;
 use active_source_dedup::{
     intervention_has_active_source, intervention_sources_all_match_active,
-    purge_active_source_from_queue, strip_source_message_id_from_intervention, take_unsettled,
+    purge_active_source_from_queue, strip_source_message_id_from_intervention,
 };
 pub use actor_lifetime::RecoveryDoneSignal;
 pub use claim_observation::ClaimObservation;
@@ -1783,7 +1783,8 @@ fn input_mailbox_step(
                 return state;
             }
             let previous_queue = state.intervention_queue.clone();
-            let next_result = take_unsettled(&mut state, channel_id, primary_message_id);
+            let next_result =
+                dequeue_next_soft_intervention(&mut state.intervention_queue, primary_message_id);
             let queue_len_after = state.intervention_queue.len();
             let marker_error = if let Some(intervention) = next_result.intervention.as_ref() {
                 save_channel_pending_dispatch_marker(

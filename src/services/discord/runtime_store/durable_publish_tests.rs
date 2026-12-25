@@ -412,8 +412,6 @@ fn retirement_syncs_without_resurrecting_memory() {
     );
 }
 
-/// One channel's directory flush stuck in the kernel holds no lock other channels need: their
-/// enqueue replies, and the output-side ledger append completes.
 #[test]
 fn blocked_sync_other_channel_keeps_progress() {
     if !PARENT_DIR_FSYNC_FLUSHES {
@@ -433,7 +431,12 @@ fn blocked_sync_other_channel_keeps_progress() {
     runtime(4).block_on(async {
         let blocked = tokio::spawn({
             let registry = registry.clone();
-            async move { registry.handle(a).enqueue(intervention(31), persistence()).await }
+            async move {
+                registry
+                    .handle(a)
+                    .enqueue(intervention(31), persistence())
+                    .await
+            }
         });
         let entered = gate.clone();
         let entered =
@@ -445,12 +448,17 @@ fn blocked_sync_other_channel_keeps_progress() {
         let other = tokio::time::timeout(Duration::from_secs(10), other).await;
         assert!(other.expect("channel B is not held by A's flush").enqueued);
         let appended = tokio::task::spawn_blocking(move || {
-            crate::services::discord::outbound::completed_turn_ledger::append_before_publish_for_tests(
-                b.get(), 32, "n", 1, || {},
+            crate::services::discord::outbound::completed_turn_ledger::settle_without_turn(
+                &ProviderKind::Claude,
+                b.get(),
+                std::iter::once(32),
             )
         });
         let appended = tokio::time::timeout(Duration::from_secs(10), appended).await;
-        appended.expect("ledger append is not held").unwrap().unwrap();
+        appended
+            .expect("ledger cancellation is not held")
+            .unwrap()
+            .unwrap();
         assert!(!blocked.is_finished(), "A is still inside its flush");
 
         gate.release();
@@ -504,12 +512,10 @@ fn existing_durable_writers_do_not_double_flush() {
     let env = RootEnv::new();
     let watch = Watch::new(env.root(), Plan::default());
     let append = |user_msg_id| {
-        crate::services::discord::outbound::completed_turn_ledger::append_before_publish_for_tests(
+        crate::services::discord::outbound::completed_turn_ledger::settle_without_turn(
+            &ProviderKind::Claude,
             7_190_007,
-            user_msg_id,
-            "n",
-            1,
-            || {},
+            std::iter::once(user_msg_id),
         )
         .unwrap()
     };
@@ -527,6 +533,6 @@ fn existing_durable_writers_do_not_double_flush() {
     assert_eq!(
         watch.count(Step::Ancestors),
         2,
-        "steady appends add no flush"
+        "steady cancellations add no flush"
     );
 }

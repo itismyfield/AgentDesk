@@ -1,11 +1,7 @@
-//! A queued row whose source already has a confirmed terminal delivery in the
-//! completed-turn ledger must not reach the provider again when the queue drains.
-
 use super::*;
 use crate::services::discord::outbound::completed_turn_ledger;
 use crate::services::turn_orchestrator::{
-    QueueExitKind, SourceMessageQueuedGeneration, TakeNextSoftResult,
-    load_channel_pending_dispatch_marker, load_channel_pending_queue_for_tests,
+    SourceMessageQueuedGeneration, TakeNextSoftResult, load_channel_pending_queue_for_tests,
 };
 
 const HANDOFF_BODY: &str = "[family-counsel → project-agentdesk 핸드오프] 제안 수용";
@@ -74,19 +70,6 @@ async fn enqueue(shared: &Arc<SharedData>, channel_id: ChannelId, item: Interven
     assert!(outcome.enqueued, "fixture enqueue refused: {outcome:?}");
 }
 
-// Older snapshots can contain this copy; current admission refuses reserved ids.
-async fn legacy_copy(shared: &Arc<SharedData>, channel: ChannelId, mut item: Intervention) {
-    item.source_message_queued_generations = item.source_message_queued_generations();
-    item.source_text_segments = item.source_text_segments();
-    shared
-        .mailbox(channel)
-        .replace_queue(
-            vec![item],
-            queue_persistence_context(shared, &ProviderKind::Claude, channel),
-        )
-        .await;
-}
-
 async fn actor_take(shared: &Arc<SharedData>, channel_id: ChannelId) -> TakeNextSoftResult {
     shared
         .mailbox(channel_id)
@@ -98,25 +81,6 @@ async fn actor_take(shared: &Arc<SharedData>, channel_id: ChannelId) -> TakeNext
         .await
 }
 
-/// The turn's terminal delivery commits after its copy was queued, as in production.
-fn deliver_after_enqueue(channel_id: ChannelId, message_id: u64) {
-    std::thread::sleep(std::time::Duration::from_millis(3));
-    completed_turn_ledger::append_completed_turn(
-        &ProviderKind::Claude,
-        channel_id.get(),
-        message_id,
-    )
-    .unwrap();
-}
-
-fn exits(result: &TakeNextSoftResult) -> Vec<(u64, QueueExitKind)> {
-    result
-        .queue_exit_events
-        .iter()
-        .map(|event| (event.intervention.message_id.get(), event.kind))
-        .collect()
-}
-
 fn disk_queue_ids(shared: &SharedData, channel_id: ChannelId) -> Vec<u64> {
     load_channel_pending_queue_for_tests(&ProviderKind::Claude, &shared.token_hash, channel_id)
         .0
@@ -125,35 +89,17 @@ fn disk_queue_ids(shared: &SharedData, channel_id: ChannelId) -> Vec<u64> {
         .collect()
 }
 
-fn block_queue_path(
-    root: &ScopedRuntimeRoot,
-    shared: &SharedData,
-    channel: ChannelId,
-) -> std::path::PathBuf {
-    let path = root
-        .temp
-        .path()
-        .join("runtime/discord_pending_queue/claude")
-        .join(&shared.token_hash)
-        .join(format!("{}.json", channel.get()));
-    std::fs::remove_file(&path).unwrap();
-    std::fs::create_dir(&path).unwrap();
-    path
-}
-
 #[tokio::test(flavor = "current_thread")]
-async fn released_mailbox_does_not_reinject_a_ledger_settled_row_but_delivers_a_same_body_new_id() {
+async fn released_mailbox_delivers_a_same_body_new_id() {
     let _root = scoped_runtime_root();
     let shared = make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(6_288_100);
     let handoff = MessageId::new(6_288_102);
-
     let occupant = MessageId::new(6_288_101);
     let token = Arc::new(CancelToken::new());
     assert!(mailbox_try_start_turn(&shared, channel_id, token, UserId::new(1), occupant).await);
     enqueue(&shared, channel_id, queued(handoff.get(), HANDOFF_BODY)).await;
-    deliver_after_enqueue(channel_id, handoff.get());
 
     let while_occupied = idle_queue_take_next_soft_if_ready(&shared, &provider, channel_id).await;
     assert!(while_occupied.intervention.is_none());
@@ -161,661 +107,54 @@ async fn released_mailbox_does_not_reinject_a_ledger_settled_row_but_delivers_a_
 
     mailbox_finish_turn(&shared, &provider, channel_id).await;
     let drained = idle_queue_take_next_soft_if_ready(&shared, &provider, channel_id).await;
-    assert!(
-        drained.intervention.is_none(),
-        "a row whose turn already delivered must not be re-injected on release"
-    );
     assert!(drained.persistence_error.is_none());
-    assert!(
-        mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .is_empty()
+    let first = drained.intervention.as_ref().unwrap();
+    assert_eq!(
+        (first.message_id, first.text.as_str()),
+        (handoff, HANDOFF_BODY)
     );
+    let token = Arc::new(CancelToken::new());
+    assert!(mailbox_try_start_turn(&shared, channel_id, token, UserId::new(1), handoff).await);
+    drop(drained);
+    mailbox_finish_turn(&shared, &provider, channel_id).await;
     assert!(disk_queue_ids(&shared, channel_id).is_empty());
 
     let fresh = MessageId::new(6_288_103);
     enqueue(&shared, channel_id, queued(fresh.get(), HANDOFF_BODY)).await;
-    let delivered = idle_queue_take_next_soft_if_ready(&shared, &provider, channel_id)
-        .await
-        .intervention
-        .expect("a new message with the same body is new input and must dispatch");
+    let result = idle_queue_take_next_soft_if_ready(&shared, &provider, channel_id).await;
+    assert!(result.persistence_error.is_none());
+    let delivered = result.intervention.unwrap();
     assert_eq!(delivered.message_id, fresh);
     assert_eq!(delivered.text, HANDOFF_BODY);
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn restart_restored_dispatch_marker_of_a_settled_turn_leaves_as_superseded() {
-    let _root = scoped_runtime_root();
-    let provider = ProviderKind::Claude;
-    for (channel, primary, absorbed) in [
-        (6_288_200, 6_288_201, None),
-        (6_288_900, 6_288_902, Some(6_288_901)),
-    ] {
-        let channel = ChannelId::new(channel);
-        let before = make_shared_data_for_tests();
-        if let Some(absorbed) = absorbed {
-            enqueue_merged_pair(&before, channel, absorbed, primary).await;
-        } else {
-            enqueue(&before, channel, queued(primary, HANDOFF_BODY)).await;
-        }
-        let taken = actor_take(&before, channel).await;
-        assert_eq!(
-            taken.intervention.map(|item| item.message_id.get()),
-            Some(primary)
-        );
-        if let Some(absorbed) = absorbed {
-            completed_turn_ledger::record_merged_alias(
-                &provider,
-                channel.get(),
-                primary,
-                "restored-episode",
-                &[absorbed],
-            );
-            deliver_episode(channel, primary, Some("restored-episode"));
-        } else {
-            deliver_after_enqueue(channel, primary);
-        }
-        let token_hash = before.token_hash.clone();
-        assert!(load_channel_pending_dispatch_marker(&provider, &token_hash, channel).is_some());
-        drop(before);
-
-        let after = make_shared_data_for_tests();
-        assert_eq!(after.token_hash, token_hash);
-        let result = actor_take(&after, channel).await;
-        assert!(result.persistence_error.is_none());
-        assert_eq!(exits(&result), [(primary, QueueExitKind::Superseded)]);
-        assert!(
-            result.intervention.is_none(),
-            "no source of the restored episode may dispatch (absorbed={absorbed:?})"
-        );
-        assert!(load_channel_pending_dispatch_marker(&provider, &token_hash, channel).is_none());
-        assert!(disk_queue_ids(&after, channel).is_empty());
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn merged_row_drops_only_the_settled_source_and_dispatches_the_rest() {
-    let _root = scoped_runtime_root();
-    let shared = make_shared_data_for_tests();
-    let channel_id = ChannelId::new(6_288_300);
-    let settled = MessageId::new(6_288_301);
-    let pending = MessageId::new(6_288_302);
-    let mut first = queued(settled.get(), "already answered");
-    first.merge_consecutive = true;
-    let mut second = queued(pending.get(), "still waiting");
-    second.merge_consecutive = true;
-    enqueue(&shared, channel_id, first).await;
-    enqueue(&shared, channel_id, second).await;
-    let merged = mailbox_snapshot(&shared, channel_id)
-        .await
-        .intervention_queue;
-    assert_eq!(merged.len(), 1);
-    assert_eq!(merged[0].source_message_ids, vec![settled, pending]);
-    deliver_after_enqueue(channel_id, settled.get());
-
-    let result = actor_take(&shared, channel_id).await;
-    assert_eq!(
-        exits(&result),
-        vec![(settled.get(), QueueExitKind::Superseded)]
-    );
-    let dispatched = result
-        .intervention
-        .expect("the unsettled source must still dispatch");
-    assert_eq!(dispatched.source_message_ids, vec![pending]);
-    assert_eq!(dispatched.text, "still waiting");
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn absent_or_unreadable_ledger_settles_nothing() {
     let root = scoped_runtime_root();
-    let shared = make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
-    let absent_channel = ChannelId::new(6_288_400);
-    let torn_channel = ChannelId::new(6_288_410);
-    let absent_id = MessageId::new(6_288_401);
-    let torn_id = MessageId::new(6_288_411);
-    let torn_path = root
+    let absent = 6_288_400;
+    let corrupt = 6_288_410;
+    let path = root
         .temp
         .path()
         .join("runtime/discord_completed_turn_ledger/claude")
-        .join(format!("{}.json", torn_channel.get()));
-    std::fs::create_dir_all(torn_path.parent().unwrap()).unwrap();
-    std::fs::write(
-        &torn_path,
-        format!("{{\"entries\":[{{\"user_msg_id\":{}", torn_id),
-    )
-    .unwrap();
-    assert!(completed_turn_ledger::settled_user_msg_ids(&provider, torn_channel.get()).is_empty());
-
-    let different_channel = ChannelId::new(6_288_500);
-    let earlier_channel = ChannelId::new(6_288_700);
-    let earlier_id = MessageId::new(6_288_701);
-    completed_turn_ledger::append_completed_turn(
-        &provider,
-        earlier_channel.get(),
-        earlier_id.get(),
-    )
-    .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(3));
-
-    for (channel, id) in [
-        (absent_channel, absent_id),
-        (torn_channel, torn_id),
-        (different_channel, MessageId::new(6_288_501)),
-        (earlier_channel, earlier_id),
-    ] {
-        enqueue(&shared, channel, queued(id.get(), HANDOFF_BODY)).await;
-        if channel == different_channel {
-            completed_turn_ledger::append_completed_turn(&provider, channel.get(), 6_288_502)
-                .unwrap();
-        }
-        let result = actor_take(&shared, channel).await;
-        assert!(exits(&result).is_empty(), "channel {channel}");
-        assert_eq!(
-            result.intervention.map(|item| item.message_id),
-            Some(id),
-            "channel {channel}"
-        );
+        .join(format!("{corrupt}.json"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, b"{").unwrap();
+    for channel in [absent, corrupt] {
+        assert!(completed_turn_ledger::read_ledger(&provider, channel).is_none());
+        assert!(completed_turn_ledger::settled_user_msg_ids(&provider, channel).is_empty());
     }
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn settlement_rolls_back_with_the_dequeue_when_queue_persistence_fails() {
-    let root = scoped_runtime_root();
-    let shared = make_shared_data_for_tests();
-    let channel_id = ChannelId::new(6_288_600);
-    let settled = MessageId::new(6_288_601);
-    enqueue(&shared, channel_id, queued(settled.get(), HANDOFF_BODY)).await;
-    deliver_after_enqueue(channel_id, settled.get());
-    block_queue_path(&root, &shared, channel_id);
-
-    let result = actor_take(&shared, channel_id).await;
-    assert!(result.persistence_error.is_some());
-    assert!(exits(&result).is_empty());
-    let live = mailbox_snapshot(&shared, channel_id)
-        .await
-        .intervention_queue;
-    assert_eq!(
-        live.iter().map(|item| item.message_id).collect::<Vec<_>>(),
-        vec![settled],
-        "an unpersisted settlement must not leave memory and disk disagreeing"
-    );
-}
-
-/// A delivered episode commits after the rows it answers were queued.
-fn deliver_episode(channel_id: ChannelId, primary: u64, turn_nonce: Option<&str>) {
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    completed_turn_ledger::append_completed_episode(
-        &ProviderKind::Claude,
-        channel_id.get(),
-        primary,
-        turn_nonce,
-    )
-    .unwrap();
-}
-
-async fn enqueue_merged_pair(shared: &Arc<SharedData>, channel_id: ChannelId, h: u64, p: u64) {
-    for (id, text) in [(h, "absorbed request"), (p, "primary request")] {
-        let mut item = queued(id, text);
-        item.merge_consecutive = true;
-        enqueue(shared, channel_id, item).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn an_absorbed_copy_requeued_before_the_claim_is_settled_by_the_merged_delivery() {
-    let _root = scoped_runtime_root();
-    let shared = make_shared_data_for_tests();
-    let channel_id = ChannelId::new(6_288_800);
-    let (h, p) = (6_288_801, 6_288_802);
-    let occupant = MessageId::new(6_288_803);
-    assert!(
-        mailbox_try_start_turn(
-            &shared,
-            channel_id,
-            Arc::new(CancelToken::new()),
-            UserId::new(7),
-            occupant
-        )
-        .await
-    );
-    enqueue_merged_pair(&shared, channel_id, h, p).await;
-    mailbox_finish_turn(&shared, &ProviderKind::Claude, channel_id).await;
-    let taken = actor_take(&shared, channel_id).await;
-    assert_eq!(
-        taken
-            .intervention
-            .as_ref()
-            .map(|item| item.source_message_ids.clone()),
-        Some(vec![MessageId::new(h), MessageId::new(p)])
-    );
-    // Restore a stale copy from before reserved-id admission was enforced.
-    legacy_copy(&shared, channel_id, queued(h, "absorbed request")).await;
-    let token = Arc::new(CancelToken::new());
-    let nonce = token.turn_nonce().expect("turn nonce").to_owned();
-    assert!(
-        mailbox_try_start_turn(
-            &shared,
-            channel_id,
-            token,
-            UserId::new(7),
-            MessageId::new(p)
-        )
-        .await
-    );
-    assert_eq!(
-        mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .len(),
-        1,
-        "the claim purges only P"
-    );
-    deliver_episode(channel_id, p, Some(&nonce));
-    mailbox_finish_turn(&shared, &ProviderKind::Claude, channel_id).await;
-    drop(taken);
-
-    let result = actor_take(&shared, channel_id).await;
-    assert!(result.persistence_error.is_none());
-    assert_eq!(
-        result
-            .intervention
-            .as_ref()
-            .map(|item| item.message_id.get()),
-        None,
-        "H was answered by P's merged episode"
-    );
-    assert_eq!(exits(&result), vec![(h, QueueExitKind::Superseded)]);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_delivered_absorbed_copy_is_settled_before_a_new_input_merges() {
-    absorbed_copy_merge(false, "memory").await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn late_completion_retains_source_times_through_queue_and_dispatch_restore() {
-    for restore in ["queue", "dispatch"] {
-        absorbed_copy_merge(true, restore).await;
-    }
-}
-
-async fn absorbed_copy_merge(delayed: bool, restore: &str) {
-    let _root = scoped_runtime_root();
-    let shared = make_shared_data_for_tests();
-    let channel_id = ChannelId::new(6_289_400);
-    let (h, p) = (6_289_401, 6_289_402);
-    let occupant = MessageId::new(6_289_403);
-    assert!(
-        mailbox_try_start_turn(
-            &shared,
-            channel_id,
-            Arc::new(CancelToken::new()),
-            UserId::new(7),
-            occupant
-        )
-        .await
-    );
-    enqueue_merged_pair(&shared, channel_id, h, p).await;
-    mailbox_finish_turn(&shared, &ProviderKind::Claude, channel_id).await;
-    let taken = actor_take(&shared, channel_id).await;
-    assert_eq!(
-        taken
-            .intervention
-            .as_ref()
-            .map(|item| item.source_message_ids.clone()),
-        Some(vec![MessageId::new(h), MessageId::new(p)])
-    );
-    // Restore a stale copy from before reserved-id admission was enforced.
-    let mut copy = queued(h, "absorbed request");
-    copy.merge_consecutive = true;
-    copy.created_at -= std::time::Duration::from_secs(2);
-    if let Some(us) = &mut copy.source_message_queued_generations[0].enqueued_at_epoch_us {
-        *us -= 2_000_000;
-    }
-    legacy_copy(&shared, channel_id, copy).await;
-    let token = Arc::new(CancelToken::new());
-    let nonce = token.turn_nonce().expect("turn nonce").to_owned();
-    assert!(
-        mailbox_try_start_turn(
-            &shared,
-            channel_id,
-            token,
-            UserId::new(7),
-            MessageId::new(p)
-        )
-        .await
-    );
-    assert_eq!(
-        mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .len(),
-        1,
-        "the claim purges only P"
-    );
-    let committed_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64
-        - 1000;
-    let k = MessageId::new(6_289_404);
-    completed_turn_ledger::append_before_publish_for_tests(
-        channel_id.get(),
-        k.get(),
-        "earlier-k",
-        committed_ms,
-        || {},
-    )
-    .unwrap();
-    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
-    let (resume_tx, resume_rx) = std::sync::mpsc::channel();
-    let writer = std::thread::spawn(move || {
-        completed_turn_ledger::append_before_publish_for_tests(
-            channel_id.get(),
-            p,
-            &nonce,
-            committed_ms,
-            move || {
-                ready_tx.send(()).unwrap();
-                resume_rx
-                    .recv_timeout(std::time::Duration::from_secs(10))
-                    .unwrap();
-            },
-        )
-        .unwrap();
-    });
-    ready_rx.await.unwrap();
-    assert!(
-        !completed_turn_ledger::settled_user_msg_ids(&ProviderKind::Claude, channel_id.get())
-            .contains(&h)
-    );
-    let mut writer = Some(writer);
-    if !delayed {
-        resume_tx.send(()).unwrap();
-        writer.take().unwrap().join().unwrap();
-    }
-    let mut fresh = queued(k.get(), "new request");
-    fresh.merge_consecutive = true;
-    let enqueued = shared
-        .mailbox(channel_id)
-        .enqueue(
-            fresh,
-            queue_persistence_context(&shared, &ProviderKind::Claude, channel_id),
-        )
-        .await;
-    assert!(enqueued.enqueued, "{:?}", enqueued.refusal_reason);
-    assert!(enqueued.persistence_error.is_none());
-    drop(taken);
-    if restore == "dispatch" {
-        mailbox_finish_turn(&shared, &ProviderKind::Claude, channel_id).await;
-        let pending = actor_take(&shared, channel_id).await;
-        assert_eq!(
-            pending.intervention.as_ref().unwrap().source_message_ids,
-            vec![MessageId::new(h), k]
-        );
-        assert!(pending.queue_exit_events.is_empty());
-    }
-    if delayed {
-        assert!(enqueued.merged);
-        assert!(enqueued.queue_exit_events.is_empty());
-        resume_tx.send(()).unwrap();
-        writer.take().unwrap().join().unwrap();
-    }
-    if restore != "dispatch" {
-        mailbox_finish_turn(&shared, &ProviderKind::Claude, channel_id).await;
-    }
-    let shared = if restore == "memory" {
-        shared
-    } else {
-        drop(shared);
-        make_shared_data_for_tests()
-    };
-    let result = actor_take(&shared, channel_id).await;
-    assert!(result.persistence_error.is_none());
-    let dispatched = result.intervention.expect("the new request must dispatch");
-    assert_eq!(
-        dispatched.source_message_ids,
-        vec![k],
-        "dispatch must contain K alone; H was already answered by P/n"
-    );
-    assert_eq!(dispatched.text, "new request");
-    assert_eq!(dispatched.message_id, k);
-    let all_exits: Vec<_> = enqueued
-        .queue_exit_events
-        .iter()
-        .chain(&result.queue_exit_events)
-        .collect();
-    assert_eq!(all_exits.len(), 1);
-    let settled = all_exits[0];
-    assert_eq!(settled.kind, QueueExitKind::Superseded);
-    assert_eq!(
-        settled.intervention.source_message_ids,
-        vec![MessageId::new(h)]
-    );
-    assert_eq!(settled.intervention.text, "absorbed request");
-    assert!(disk_queue_ids(&shared, channel_id).is_empty());
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn an_absorbed_source_takes_its_backing_episode_time_not_a_later_episode_of_the_head() {
-    let _root = scoped_runtime_root();
-    let shared = make_shared_data_for_tests();
-    let channel_id = ChannelId::new(6_289_300);
-    let (h, p) = (6_289_301, 6_289_302);
-    completed_turn_ledger::record_merged_alias(
-        &ProviderKind::Claude,
-        channel_id.get(),
-        p,
-        "old",
-        &[h],
-    );
-    deliver_episode(channel_id, p, Some("old"));
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    enqueue(
-        &shared,
-        channel_id,
-        queued(h, "new copy after the old episode"),
-    )
-    .await;
-    deliver_episode(channel_id, p, Some("unrelated-new"));
-
-    let result = actor_take(&shared, channel_id).await;
-    assert!(exits(&result).is_empty());
-    assert_eq!(
-        result.intervention.map(|item| item.message_id.get()),
-        Some(h),
-        "only the old backing episode dates H, and it predates this copy"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn pre_merge_settlement_preserves_a_requeued_episode_and_unsettled_sources() {
-    let _root = scoped_runtime_root();
-    let shared = make_shared_data_for_tests();
-    let channel_id = ChannelId::new(6_289_500);
-    let (h, reused, k) = (6_289_501, 6_289_502, 6_289_503);
-    deliver_after_enqueue(channel_id, reused);
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    for (id, text) in [(h, "answered source"), (reused, "new episode")] {
-        let mut item = queued(id, text);
-        item.merge_consecutive = true;
-        enqueue(&shared, channel_id, item).await;
-    }
-    deliver_after_enqueue(channel_id, h);
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    let mut fresh = queued(k, "new request");
-    fresh.merge_consecutive = true;
-    let result = shared
-        .mailbox(channel_id)
-        .enqueue(
-            fresh,
-            queue_persistence_context(&shared, &ProviderKind::Claude, channel_id),
-        )
-        .await;
-    assert!(
-        result.enqueued && result.merged,
-        "{:?}",
-        result.refusal_reason
-    );
-    assert!(result.persistence_error.is_none());
-    assert_eq!(result.queue_exit_events.len(), 1);
-    let exit = &result.queue_exit_events[0];
-    assert_eq!(exit.kind, QueueExitKind::Superseded);
-    assert_eq!(
-        exit.intervention.source_message_ids,
-        vec![MessageId::new(h)]
-    );
-    assert_eq!(exit.intervention.text, "answered source");
-    let persisted =
-        load_channel_pending_queue_for_tests(&ProviderKind::Claude, &shared.token_hash, channel_id)
-            .0;
-    assert_eq!(persisted.len(), 1);
-    assert_eq!(
-        persisted[0].source_message_ids,
-        vec![MessageId::new(reused), MessageId::new(k)]
-    );
-    assert_eq!(persisted[0].text, "new episode\nnew request");
-
-    drop(shared);
-    let restored = make_shared_data_for_tests();
-    let drained = actor_take(&restored, channel_id).await;
-    assert!(drained.queue_exit_events.is_empty());
-    let dispatched = drained
-        .intervention
-        .expect("both new inputs must survive restart");
-    assert_eq!(
-        dispatched.source_message_ids,
-        persisted[0].source_message_ids
-    );
-    assert_eq!(dispatched.text, persisted[0].text);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn pre_merge_settlement_rolls_back_when_queue_persistence_fails() {
-    let root = scoped_runtime_root();
-    let shared = make_shared_data_for_tests();
-    let channel_id = ChannelId::new(6_289_600);
-    let (h, k) = (6_289_601, 6_289_602);
-    let mut old = queued(h, "answered source");
-    old.merge_consecutive = true;
-    enqueue(&shared, channel_id, old).await;
-    deliver_after_enqueue(channel_id, h);
-    let queue_path = block_queue_path(&root, &shared, channel_id);
-    let mut fresh = queued(k, "new request");
-    fresh.merge_consecutive = true;
-    let persistence = queue_persistence_context(&shared, &ProviderKind::Claude, channel_id);
-    let result = shared
-        .mailbox(channel_id)
-        .enqueue(fresh.clone(), persistence.clone())
-        .await;
-    assert!(!result.enqueued);
-    assert!(result.persistence_error.is_some());
-    assert!(result.queue_exit_events.is_empty());
-    let live = mailbox_snapshot(&shared, channel_id)
-        .await
-        .intervention_queue;
-    assert_eq!(live.len(), 1);
-    assert_eq!(live[0].source_message_ids, vec![MessageId::new(h)]);
-    assert_eq!(live[0].text, "answered source");
-
-    std::fs::remove_dir(&queue_path).unwrap();
-    let retry = shared.mailbox(channel_id).enqueue(fresh, persistence).await;
-    assert!(retry.enqueued);
-    assert!(retry.persistence_error.is_none());
-    assert_eq!(retry.queue_exit_events.len(), 1);
-    assert_eq!(retry.queue_exit_events[0].kind, QueueExitKind::Superseded);
-    assert_eq!(
-        retry.queue_exit_events[0].intervention.message_id,
-        MessageId::new(h)
-    );
-    let drained = actor_take(&shared, channel_id).await;
-    assert_eq!(
-        drained.intervention.unwrap().source_message_ids,
-        vec![MessageId::new(k)]
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn restart_first_enqueue_settles_unfinished_disk_copy() {
-    for marker in [false, true] {
-        for observed in [false, true] {
-            let _root = scoped_runtime_root();
-            let channel = ChannelId::new(6_289_700);
-            let (h, k) = (6_289_701, 6_289_702);
-            let shared = make_shared_data_for_tests();
-            let mut copy = queued(h, "answered copy");
-            copy.created_at -= std::time::Duration::from_secs(2);
-            if let Some(us) = &mut copy.source_message_queued_generations[0].enqueued_at_epoch_us {
-                *us -= 2_000_000;
-            }
-            copy.merge_consecutive = true;
-            enqueue(&shared, channel, copy).await;
-            if marker {
-                assert!(actor_take(&shared, channel).await.intervention.is_some());
-            }
-            completed_turn_ledger::append_completed_turn(&ProviderKind::Claude, channel.get(), h)
-                .unwrap();
-            drop(shared);
-            let shared = make_shared_data_for_tests();
-            let observation = observed.then(|| {
-                crate::services::turn_orchestrator::ChannelMailboxSnapshot::no_actor(channel)
-                    .claim_observation
-            });
-            let mut fresh = queued(k, "new request");
-            fresh.merge_consecutive = true;
-            let result = shared
-                .mailbox(channel)
-                .enqueue_ordered(
-                    fresh,
-                    queue_persistence_context(&shared, &ProviderKind::Claude, channel),
-                    observation,
-                    false,
-                )
-                .await;
-            assert!(result.enqueued && result.persistence_error.is_none());
-            assert_eq!(result.queue_exit_events.len(), 1);
-            assert_eq!(result.queue_exit_events[0].kind, QueueExitKind::Superseded);
-            assert_eq!(
-                result.queue_exit_events[0].intervention.source_message_ids,
-                vec![MessageId::new(h)]
-            );
-            let memory = mailbox_snapshot(&shared, channel).await.intervention_queue;
-            assert_eq!(memory.len(), 1);
-            assert_eq!(memory[0].source_message_ids, vec![MessageId::new(k)]);
-            assert_eq!(disk_queue_ids(&shared, channel), vec![k]);
-            let next = actor_take(&shared, channel).await;
-            assert!(next.queue_exit_events.is_empty());
-            assert_eq!(
-                next.intervention.unwrap().source_message_ids,
-                vec![MessageId::new(k)]
-            );
-        }
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn clock_sample_delay_cannot_backdate_a_new_episode() {
+async fn clock_sample_preserves_original_source_time() {
     for human in [false, true] {
         let _root = scoped_runtime_root();
         let shared = make_shared_data_for_tests();
         let channel = ChannelId::new(6_289_900);
         let h = 6_289_901;
-        let committed_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64
-            - 1;
-        completed_turn_ledger::append_before_publish_for_tests(
-            channel.get(),
-            h,
-            "old",
-            committed_ms,
-            || {},
-        )
-        .unwrap();
-        let mut item = queued(h, "new episode after completion");
+        let mut item = queued(h, "new episode");
         item.source_message_queued_generations = vec![if human {
             SourceMessageQueuedGeneration::user_instruction(
                 MessageId::new(h),
@@ -824,65 +163,20 @@ async fn clock_sample_delay_cannot_backdate_a_new_episode() {
         } else {
             SourceMessageQueuedGeneration::new(MessageId::new(h), item.queued_generation)
         }];
-        let created_us = item.source_message_queued_generations[0].enqueued_at_epoch_us;
+        let source_time = Some(1_700_000_000_000_001);
+        item.source_message_queued_generations[0].enqueued_at_epoch_us = source_time;
         let called = std::rc::Rc::new(std::cell::Cell::new(false));
         let hook_called = called.clone();
-        Intervention::source_clock_sample_hook_for_tests(move || {
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_millis() as u64;
-            std::thread::sleep(std::time::Duration::from_millis(now_ms - committed_ms + 5));
-            hook_called.set(true);
-        });
+        Intervention::source_clock_sample_hook_for_tests(move || hook_called.set(true));
         enqueue(&shared, channel, item).await;
-        assert!(
-            called.get(),
-            "the actual Enqueue must cross the injected clock delay"
-        );
+        assert!(called.get());
         let result = actor_take(&shared, channel).await;
-        assert!(
-            result.queue_exit_events.is_empty(),
-            "a previous completion must not supersede the new episode: {:?}",
-            exits(&result)
-        );
+        assert!(result.queue_exit_events.is_empty());
         let dispatched = result.intervention.unwrap();
         assert_eq!(dispatched.message_id.get(), h);
-        assert!(created_us.is_some_and(|us| us > committed_ms * 1000));
         assert_eq!(
             dispatched.source_message_queued_generations[0].enqueued_at_epoch_us,
-            created_us
+            source_time
         );
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_requeue_at_or_after_the_answer_survives_and_an_earlier_one_is_retired() {
-    let _root = scoped_runtime_root();
-    let source = 6_289_801;
-    for (index, (delta_us, retired)) in [(1_i64, false), (0, false), (-1, true)]
-        .into_iter()
-        .enumerate()
-    {
-        let shared = make_shared_data_for_tests();
-        let channel = ChannelId::new(6_289_810 + index as u64);
-        let mut item = queued(source, "requeued body");
-        let committed_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64;
-        item.source_message_queued_generations[0].enqueued_at_epoch_us =
-            Some((committed_ms * 1000).checked_add_signed(delta_us).unwrap());
-        enqueue(&shared, channel, item).await;
-        completed_turn_ledger::append_before_publish_for_tests(
-            channel.get(),
-            source,
-            "answered",
-            committed_ms,
-            || {},
-        )
-        .unwrap();
-        let taken = actor_take(&shared, channel).await;
-        assert_eq!(taken.intervention.is_none(), retired, "delta {delta_us}");
     }
 }
