@@ -82,7 +82,8 @@ fn elapsed_milliseconds_floor_at_every_second_minute_and_hour_boundary() {
                 Outcome::Failed
                 | Outcome::AccountLimited
                 | Outcome::ModelUnavailable
-                | Outcome::AuthenticationFailed => "-# ⚠️ 오류 · ",
+                | Outcome::AuthenticationFailed
+                | Outcome::ConnectionFailed => "-# ⚠️ 오류 · ",
             };
             assert_eq!(
                 render(outcome, Some(milliseconds), None),
@@ -358,4 +359,21 @@ fn claude_record_rate_limit_precedence_decides_the_footer() {
             Some(limited)
         );
     }
+
+    let refused =
+        "API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)";
+    let mut assistant = json!({"type":"assistant","isApiErrorMessage":true,"error":"server_error",
+        "message":{"content":[{"type":"text","text":refused}]}});
+    let mut result = json!({"type":"result","is_error":true,"result":refused});
+    let ended = FailureEvidence::terminal(claude_failure(&assistant), claude_failure(&result));
+    for failure in [claude_failure(&assistant), claude_failure(&result), ended] {
+        assert_eq!(
+            render(failure.unwrap().into(), None, None),
+            "-# ⚠️ 오류\n모델 서버에 연결하지 못했어요. 잠시 뒤 같은 요청을 다시 보내 주세요."
+        );
+    }
+    assistant.as_object_mut().unwrap().remove("error");
+    assistant["isApiErrorMessage"] = json!(false);
+    result["is_error"] = json!(false);
+    assert!(claude_failure(&assistant).is_none() && claude_failure(&result).is_none());
 }

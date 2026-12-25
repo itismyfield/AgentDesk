@@ -19,7 +19,7 @@ pub(crate) fn claude_result_error(row: &Value) -> Option<(String, FailureEvidenc
         .filter(|text| !text.is_empty())
         .or_else(|| row["result"].as_str().map(String::from))
         .unwrap_or_else(|| "Unknown error".to_owned());
-    let failure = FailureEvidence::from_record(row, || has_account_quota_marker(&message));
+    let failure = FailureEvidence::from_record(row, |has| has(&message));
     Some((message, failure))
 }
 
@@ -28,6 +28,7 @@ pub(crate) enum FailureCause {
     Limit,
     Model,
     Authentication,
+    Connection,
     Conversation,
     Safety,
     Other,
@@ -56,13 +57,18 @@ pub(crate) enum FailureEvidence {
 }
 
 impl FailureEvidence {
-    fn from_record(row: &Value, diagnostic: impl FnOnce() -> bool) -> Self {
+    fn from_record(row: &Value, diagnostic: impl Fn(fn(&str) -> bool) -> bool) -> Self {
         if row["isSidechain"] == true || row["message"]["stop_reason"] == "refusal" {
-            Self::Excluded
-        } else if let Some(code) = row.get("error").filter(|code| !code.is_null()) {
-            Self::Recorded(FailureCause::from_code(code.as_str().unwrap_or_default()))
-        } else {
-            Self::Diagnostic(diagnostic())
+            return Self::Excluded;
+        }
+        let code = row.get("error").filter(|code| !code.is_null());
+        match code.map(|code| FailureCause::from_code(code.as_str().unwrap_or_default())) {
+            None if diagnostic(has_account_quota_marker) => Self::Diagnostic(true),
+            None | Some(FailureCause::Other) if diagnostic(has_connection_failure_marker) => {
+                Self::Recorded(FailureCause::Connection)
+            }
+            Some(cause) => Self::Recorded(cause),
+            None => Self::Diagnostic(false),
         }
     }
 
@@ -91,11 +97,10 @@ pub(crate) fn claude_failure(row: &Value) -> Option<FailureEvidence> {
                 || (row["isApiErrorMessage"].is_null()
                     && row["error"].as_str().is_some_and(|code| !code.is_empty())) =>
         {
-            Some(FailureEvidence::from_record(row, || {
+            Some(FailureEvidence::from_record(row, |has| {
                 row["message"]["content"].as_array().is_some_and(|blocks| {
                     blocks.iter().any(|block| {
-                        block["type"] == "text"
-                            && block["text"].as_str().is_some_and(has_account_quota_marker)
+                        block["type"] == "text" && block["text"].as_str().is_some_and(has)
                     })
                 })
             }))
@@ -193,6 +198,17 @@ pub(crate) fn task_complete_error(payload: &Value) -> Option<(String, String)> {
         ),
         code.to_owned(),
     ))
+}
+
+pub(crate) fn has_connection_failure_marker(diagnostic: &str) -> bool {
+    let diagnostic = diagnostic.to_ascii_lowercase();
+    [
+        "econnrefused",
+        "connection refused",
+        "connection failed: error sending request",
+    ]
+    .into_iter()
+    .any(|marker| diagnostic.contains(marker))
 }
 
 const TEMPORARY_USAGE_LIMIT_MARKER: &str = "not your usage limit";
