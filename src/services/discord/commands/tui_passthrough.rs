@@ -24,14 +24,20 @@ pub(super) async fn effort_save_notice(
     if super::super::e2e_control::is_e2e_channel(channel_id) {
         return "E2E 채널의 effort는 채널 설정 파일에서 지정합니다.".into();
     }
+    let method = match provider.session_feature(|f| f.effort) {
+        Ok(method) => method,
+        Err(reason) => return reason.into(),
+    };
+    let command = match method {
+        AcpOption => None,
+        #[cfg(unix)]
+        Hosted(RelaunchTui) => None,
+        Hosted(_) => Some(herdr_settings::Command::begin(shared, channel_id).await),
+    };
     let validated = super::config::validate_effort_entry(shared, provider, channel_id, level);
     let level = match validated.await {
         Ok(level) => level,
         Err(reason) => return format!("effort를 바꾸지 않았습니다: {reason}"),
-    };
-    let method = match provider.session_feature(|f| f.effort) {
-        Ok(method) => method,
-        Err(reason) => return reason.into(),
     };
     #[cfg(unix)]
     if method == Hosted(RelaunchTui) {
@@ -44,23 +50,23 @@ pub(super) async fn effort_save_notice(
         Hosted(LiveTui) if level == "ultra" => Some("다음 Claude TUI 기동부터 적용합니다."),
         Hosted(LiveTui | RelaunchTui) => None,
     };
-    if let Some(applies) = applies {
-        let save = super::config::update_channel_effort;
-        return match save(shared, token, channel_id, provider, level).await {
-            Ok(true) => format!("effort를 `{level}`로 저장했습니다. {applies}"),
-            Ok(false) => {
-                format!("effort는 이미 `{level}`로 저장돼 있습니다. 바꾼 설정이 없습니다.")
-            }
-            Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
+    if applies.is_none()
+        && let Some(command) = command
+    {
+        return match save_dormant_effort(shared, token, channel_id, level).await {
+            Some(Ok(_)) => format!("effort를 `{level}`로 저장했습니다. 다음 글부터 적용됩니다."),
+            Some(Err(error)) => format!("effort 설정을 저장하지 못했습니다: {error}"),
+            None => match command.effort(token, level).await {
+                Ok(()) => format!("effort를 `{level}`로 적용했습니다."),
+                Err(error) => format!("effort 적용 미확인: {error}"),
+            },
         };
     }
-    match save_dormant_effort(shared, token, channel_id, level).await {
-        Some(Ok(_)) => format!("effort를 `{level}`로 저장했습니다. 다음 글부터 적용됩니다."),
-        Some(Err(error)) => format!("effort 설정을 저장하지 못했습니다: {error}"),
-        None => match herdr_settings::effort(shared, token, channel_id, level).await {
-            Ok(()) => format!("effort를 `{level}`로 적용했습니다."),
-            Err(error) => format!("effort 적용 미확인: {error}"),
-        },
+    let applies = applies.unwrap_or_default();
+    match super::config::update_channel_effort(shared, token, channel_id, provider, level).await {
+        Ok(true) => format!("effort를 `{level}`로 저장했습니다. {applies}"),
+        Ok(false) => format!("effort는 이미 `{level}`로 저장돼 있습니다. 바꾼 설정이 없습니다."),
+        Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
     }
 }
 
