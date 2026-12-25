@@ -18,14 +18,8 @@ pub fn register_launched_tmux_runtime_binding_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     binding: TuiRuntimeBinding,
 ) -> bool {
-    publish_runtime_binding(
-        authority,
-        binding,
-        None,
-        CauseSource::Launch,
-        Record::Launched,
-    )
-    .is_some_and(Persisted::published)
+    publish_runtime_binding(authority, binding, None, CauseSource::Launch, Record::Stat)
+        .is_some_and(Persisted::published)
 }
 
 /// A Herdr Codex pane before its first prompt: the hook that records its source finds a Codex pane

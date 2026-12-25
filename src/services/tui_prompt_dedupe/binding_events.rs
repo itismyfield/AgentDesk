@@ -234,7 +234,7 @@ struct PaneState {
 /// How a proposal is written. Only `Stat` reads the file; the others record the caller's judgment.
 #[derive(Clone, Copy)]
 enum Plan<'a> {
-    Stat,
+    Stat(Option<&'a SourceId>),
     ForcePending,
     Verified(&'a SourceId),
     Rejected(&'a str),
@@ -495,7 +495,27 @@ enum Planned {
 
 /// Appends what `proposal`'s stat changes for its pane, if anything, as the pane's pin admits it.
 pub fn record_source(proposal: &Proposal) -> io::Result<Committed> {
-    commit(proposal, Plan::Stat)
+    commit(proposal, Plan::Stat(None))
+}
+
+pub(crate) fn record_claude_launch(proposal: &Proposal) -> io::Result<Committed> {
+    let Some(session) = proposal.session() else {
+        return Ok(Committed::Anomaly);
+    };
+    let pin = pinned_source_at(proposal.channel_id, proposal.tmux_session)?;
+    let path = Path::new(proposal.path);
+    let opened = observe_transcript(path);
+    let seen = Observation::Opened(opened.as_ref());
+    let (source, at) = pin.unzip();
+    match judge_pin(source.as_ref(), at.flatten(), session, path, seen) {
+        PinJudgment::Verified(source) => commit(proposal, Plan::Stat(Some(&source))),
+        PinJudgment::Pending => record_pending(proposal).map(|pending| match pending {
+            PendingRecord::Recorded => Committed::Appended,
+            PendingRecord::AlreadyPending => Committed::Unchanged,
+        }),
+        PinJudgment::Recheck => Ok(Committed::Recheck),
+        _ => Ok(Committed::Anomaly),
+    }
 }
 
 /// How a Pending judgment stands in the log once `record_pending` returns.
@@ -886,13 +906,18 @@ impl Writer {
             mode => mode,
         };
         let stat =
-            matches!(mode, Plan::Stat).then(|| stat::path(p.path).map(|m| file_identity(&m)));
+            matches!(mode, Plan::Stat(_)).then(|| stat::path(p.path).map(|m| file_identity(&m)));
         // Only a stat reads the file; a Pending judgment has none and a verified one brings its own.
         let file = match mode {
-            Plan::Stat => stat.as_ref().and_then(|stat| stat.as_ref().ok().copied()),
+            Plan::Stat(_) => stat.as_ref().and_then(|stat| stat.as_ref().ok().copied()),
             Plan::Verified(source) | Plan::Reclaim(source) => Some((source.dev, source.ino)),
             Plan::ForcePending | Plan::Rejected(_) => None,
         };
+        if let Plan::Stat(Some(expected)) = mode
+            && file != Some((expected.dev, expected.ino))
+        {
+            return Planned::Keep(Committed::Recheck);
+        }
         let seen = match (mode, stat) {
             (Plan::Verified(source), _) => Some(Observation::Checked(source)),
             (_, Some(stat)) => Some(Observation::Stat(stat)),
