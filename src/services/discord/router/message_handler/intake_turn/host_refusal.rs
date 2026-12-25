@@ -15,7 +15,6 @@ pub(super) async fn admitted_owner_uploads(
     use super::super::headless_turn::planned_session_key;
     use crate::services::discord::session_runtime::is_actual_thread_kind;
     use crate::services::turn_host::HerdrRefusal;
-    let agy_ready = agy_ready.filter(|_| owner.is_none());
     let refusal = if agy_ready == Some(false) {
         Some(HerdrRefusal::OWriterNotReady)
     } else {

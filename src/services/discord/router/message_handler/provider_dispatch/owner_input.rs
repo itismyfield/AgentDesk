@@ -20,7 +20,9 @@ use crate::services::discord::queue_io::input_owner::drive::{
 use crate::services::discord::queue_io::input_owner::effect::{
     self, BusyClaude, BusyCodexHerdr, Clock, CodexInput, PreparedPayload,
 };
-use crate::services::discord::queue_io::input_owner::origin::{Execution, InputOrigin};
+use crate::services::discord::queue_io::input_owner::origin::{
+    Execution, InputOrigin, channel_input,
+};
 use crate::services::discord::queue_io::input_owner::refusal::{
     Attempt, Cause, Failure, NoKey, Refusal,
 };
@@ -36,6 +38,7 @@ use serde_json::{Value, json};
 mod native_input;
 use native_input::submit;
 
+mod acp_input;
 mod busy_source;
 mod busy_turn;
 pub(super) mod held_effects;
@@ -236,12 +239,24 @@ pub(in crate::services::discord) fn owner_drive(
                 _ => Ok(()),
             };
             let handed = |front| {
-                decision_drain::hand_front(pool.as_ref(), &mailbox, kept.as_ref(), front, |front| {
-                    idle(front)
-                })
+                let hand = |front| async {
+                    #[cfg(unix)]
+                    if provider == ProviderKind::Antigravity
+                        && let Some(shared) = shared
+                    {
+                        let (id, kept) = (ChannelId::new(channel), kept.as_ref());
+                        let settle = acp_input::settle_running;
+                        if settle(shared, &mailbox, id, &front, kept).await?.is_some() {
+                            return Ok(());
+                        }
+                    }
+                    idle(front).await
+                };
+                decision_drain::hand_front(pool.as_ref(), &mailbox, kept.as_ref(), front, hand)
             };
             let result = match handoff {
                 Err(error) => Err(error),
+                Ok(_) if provider == ProviderKind::Antigravity => handed(front).await,
                 Ok(_) => match mailbox.has_active_turn().await {
                     Ok(active) => {
                         let running = if active {
@@ -455,12 +470,6 @@ async fn busy_target(
         key,
         token: Some(token),
     })
-}
-
-fn channel_input(origin: InputOrigin, context: Option<&Value>) -> bool {
-    !origin.requires_restart_boundary()
-        && origin != InputOrigin::Routine
-        && !context.is_some_and(|c| c["metadata"]["routine_id"].is_string())
 }
 
 async fn hand_running(
@@ -991,12 +1000,15 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     let owner_name = crate::services::discord::queue_dispatch::kickoff::queued_owner_name;
     let name = owner_name(deps.http, intervention.author_id).await;
     let at = (shared.provider.clone(), channel);
+    let input = acp_input::imessage_claim(&shared, channel, &owner.front().1).await?;
+    let with_claim = crate::services::imsg_reply::agy_input::with_claim;
     let started = match (&kept, deps.ctx_for_chained_dispatch) {
         // Its session key, role, workspace and fresh boundary resolve as its legacy start's do.
         (Some(context), Some(ctx)) => {
             let start = super::super::headless_turn::start_owner_headless;
             let at = (ctx, &shared, deps.token);
-            let started = start(at, channel, (&intervention.text, context), owner).await;
+            let start = start(at, channel, (&intervention.text, context), owner);
+            let started = with_claim(input, start).await;
             started
                 .map(drop)
                 .map_err(|error| Failure::from(error.to_string()))

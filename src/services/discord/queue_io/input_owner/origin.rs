@@ -19,6 +19,7 @@ pub enum Execution {
     LocalTui,
     /// A TUI on another node: placement hands it to that node's owner.
     RemoteTui,
+    Acp,
     Process,
     NonTuiProvider,
 }
@@ -147,18 +148,44 @@ impl InputOrigin {
 
 impl Execution {
     #[cfg(any(test, feature = "test-support"))]
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::LocalTui,
         Self::RemoteTui,
+        Self::Acp,
         Self::Process,
         Self::NonTuiProvider,
     ];
 
-    /// Any TUI target goes to a TUI owner whatever the origin, a remote one to its own node's
-    /// through placement; a process or non-TUI provider keeps its own path.
     pub fn owner_takes(self, _origin: InputOrigin) -> bool {
-        matches!(self, Self::LocalTui | Self::RemoteTui)
+        matches!(self, Self::LocalTui | Self::RemoteTui | Self::Acp)
     }
+}
+
+#[cfg(unix)]
+pub fn channel_input(origin: InputOrigin, context: Option<&serde_json::Value>) -> bool {
+    !origin.requires_restart_boundary()
+        && origin != InputOrigin::Routine
+        && !context.is_some_and(|c| c["metadata"]["routine_id"].is_string())
+}
+
+#[cfg(unix)]
+pub fn joins_acp_turn(
+    item: &crate::services::turn_orchestrator::PendingQueueItem,
+    kept: Option<&serde_json::Value>,
+) -> bool {
+    use crate::domain::agent_handoff::InterruptPolicy;
+    use crate::services::agy_acp::plan::independent_task;
+    let metadata = kept.and_then(|context| context.get("metadata"));
+    !independent_task(
+        &crate::services::provider::ProviderKind::Antigravity,
+        &item.text,
+    ) && channel_input(InputOrigin::from_context(kept), kept)
+        && !InterruptPolicy::waits_for_turn(metadata)
+        && !metadata.is_some_and(|fields| {
+            fields["silent"] == true
+                || !fields["delivery_bot"].is_null()
+                || !fields["routine_run_id"].is_null()
+        })
 }
 
 #[cfg(test)]

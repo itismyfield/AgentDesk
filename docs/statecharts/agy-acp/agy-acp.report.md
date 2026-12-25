@@ -385,8 +385,9 @@ historical direct-child design above.
 TLC 1.7.4 checked these three configurations without errors. These checks are
 model evidence, not Rust or production runs.
 
-The Discord offer enters `src/services/discord/router/intake_gate/busy_inject/acp_steer.rs`
-before the native pane gate. `src/services/agy_acp/actor/recorded_steering.rs`
+The V2 input owner offers its front to the running turn in
+`src/services/discord/router/message_handler/provider_dispatch/owner_input/acp_input.rs`
+(`settle_running`). `src/services/agy_acp/actor/recorded_steering.rs`
 serializes live closure with its offer. `src/services/agy_acp/steering.rs`
 persists B before any relay write under the same channel fence used by
 `src/services/queue/cancel_effects.rs` for waiting receipts. The bounded relay

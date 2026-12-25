@@ -1,7 +1,6 @@
 //! Exact registered-runtime receipts; an invalid historical row never proves foreign ownership.
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::services::discord::adk_session;
 use crate::services::provider::{ProviderKind, parse_provider_and_channel_from_tmux_name};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +67,7 @@ pub(super) async fn routine_turn_evidence(
     runtimes: &[ReceiptRuntime],
     names: &[String],
     thread: u64,
+    session_key: fn(&str, &ProviderKind, &str) -> String,
 ) -> Result<RoutineEvidence, String> {
     let mut keys = BTreeMap::new();
     for name in names {
@@ -81,8 +81,7 @@ pub(super) async fn routine_turn_evidence(
             if runtime.token_hash.trim().is_empty() {
                 return Err("registered runtime token identity unavailable".into());
             }
-            let key =
-                adk_session::build_namespaced_session_key(&runtime.token_hash, &provider, name);
+            let key = session_key(&runtime.token_hash, &provider, name);
             keys.entry(key).or_insert_with(|| KeyReceipts {
                 name: name.clone(),
                 rows: Vec::new(),
