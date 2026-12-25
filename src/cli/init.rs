@@ -787,10 +787,7 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
     println!("  {} (agents)", agents_root.display());
     println!("\n다음 단계:");
     println!("  1. 프롬프트 파일을 편집하여 에이전트 성격을 정의하세요");
-    println!(
-        "  2. agentdesk.yaml의 해당 에이전트 channels.{provider}.id에 Discord 채널 ID를 연결하고 agentdesk restart-dcserver를 실행하세요"
-    );
-    println!("  3. Discord에서 봇에게 메시지를 보내 동작을 확인하세요");
+    println!("  2. Discord에서 봇에게 메시지를 보내 동작을 확인하세요");
     Ok(())
 }
 
@@ -912,6 +909,109 @@ mod tests {
 
             assert_eq!(persisted, Some(expected.as_str()));
             assert_ne!(persisted, Some(labels[index]));
+        }
+    }
+
+    #[test]
+    fn cli_init_binds_the_selected_provider_and_preserves_existing_channel_settings() {
+        use crate::services::discord::agentdesk_config::agent_bot_names;
+
+        for provider in ["claude", "codex", "antigravity"] {
+            let root = tempfile::tempdir().unwrap();
+            let setup = init::PrimaryBot {
+                guild_id: "12345678901234567",
+                token: "test-token",
+                provider,
+                owner_id: None,
+            };
+            let mut channels = [
+                init::InitChannel {
+                    id: "101".into(),
+                    name: "primary".into(),
+                    role: "assistant".into(),
+                },
+                init::InitChannel {
+                    id: "102".into(),
+                    name: "secondary".into(),
+                    role: "assistant".into(),
+                },
+            ];
+            let kinds = BTreeMap::from([("assistant".into(), None)]);
+            let write = |channels: &[init::InitChannel], reconfigure| {
+                setup
+                    .write_config(
+                        root.path(),
+                        channels,
+                        &kinds,
+                        &crate::config::DatabaseConfig::default(),
+                        reconfigure,
+                    )
+                    .unwrap()
+            };
+            let path = write(&channels, false);
+            let mut saved = crate::config::load_from_path(&path).unwrap();
+            assert!(agent_bot_names(&saved).contains("provider"), "{provider}");
+            let mut binding = saved.agents[0].channels.get(provider).unwrap().clone();
+            assert_eq!(binding.id.as_deref(), Some("101"));
+            assert_eq!(binding.name.as_deref(), Some("primary"));
+            assert_eq!(binding.provider.as_deref(), Some(provider));
+            assert_eq!(
+                crate::utils::format::expand_tilde_path(binding.workspace.as_deref().unwrap()),
+                root.path().join("workspaces").join("assistant")
+            );
+            assert_eq!(
+                saved.discord.bots["provider"].auth.allowed_channel_ids,
+                Some(vec![101, 102])
+            );
+            assert_eq!(saved.agy_acp.enabled, provider == "antigravity");
+
+            let workspace = root.path().join("custom-workspace");
+            binding.workspace = Some(workspace.to_string_lossy().into_owned());
+            binding.aliases = vec!["custom-alias".into()];
+            saved.agents[0].channels.insert(provider, binding.clone());
+            if cfg!(unix) && provider == "antigravity" {
+                saved.session_hosts = serde_json::from_value(serde_json::json!({"herdr": {
+                    "default_endpoint": "local",
+                    "endpoints": {"local": {
+                        "mode": "user_default", "execution_node": "node-a",
+                        "socket_path": "/example/herdr.sock", "herdr_home": "/example/herdr",
+                        "herdr_session": "agentdesk"
+                    }}
+                }}))
+                .unwrap();
+            }
+            crate::config::save_to_path(&path, &saved).unwrap();
+            channels[0].name = "renamed-primary".into();
+            binding.name = Some(channels[0].name.clone());
+            channels.reverse();
+            let path = write(&channels, true);
+            let configured = crate::config::load_from_path(&path).unwrap();
+            assert_eq!(configured.agents[0].channels.get(provider), Some(&binding));
+            assert!(
+                agent_bot_names(&configured).contains("provider"),
+                "{provider}"
+            );
+            if cfg!(unix) && provider == "antigravity" {
+                assert_eq!(
+                    configured.session_hosts.herdr.channels,
+                    BTreeMap::from([("101".into(), "local".into())])
+                );
+            }
+            let bytes = fs::read(&path).unwrap();
+            assert_eq!(fs::read(write(&channels, true)).unwrap(), bytes);
+
+            let existing_unselected =
+                crate::config::load_from_path(&write(&channels[..1], true)).unwrap();
+            assert_eq!(
+                existing_unselected.agents[0].channels.get(provider),
+                Some(&binding)
+            );
+            assert_eq!(
+                existing_unselected.discord.bots["provider"]
+                    .auth
+                    .allowed_channel_ids,
+                Some(vec![102])
+            );
         }
     }
 

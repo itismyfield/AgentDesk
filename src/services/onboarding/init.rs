@@ -142,7 +142,28 @@ impl PrimaryBot<'_> {
             (!allowed.is_empty()).then_some(allowed);
         config.database = database.clone();
         for (role, kind) in role_kinds {
-            onboarding_agent(&mut config, role, self.provider, *kind)?;
+            let agent = onboarding_agent(&mut config, role, self.provider, *kind)?;
+            let binding = agent
+                .channels
+                .get(self.provider)
+                .cloned()
+                .unwrap_or_default();
+            let mut channel_id = binding.channel_id();
+            if let Some(channel) = channels.iter().find(|channel| {
+                &channel.role == role && channel_id.as_deref().is_none_or(|id| id == channel.id)
+            }) {
+                let mut binding = bind_channel(binding, &channel.id, &channel.name, self.provider);
+                binding
+                    .workspace
+                    .get_or_insert_with(|| tilde_display_path(&root.join("workspaces").join(role)));
+                agent.channels.insert(self.provider, binding);
+                channel_id = Some(channel.id.clone());
+            }
+            if self.provider == crate::domain::provider::ProviderKind::Antigravity.as_str()
+                && let Some(id) = channel_id
+            {
+                connect_agy_channel(&mut config, &id);
+            }
         }
         let rendered = crate::config::render_config_for_path(&path, &config)
             .map_err(|e| format!("Failed to render config {}: {e:#}", path.display()))?;
@@ -151,6 +172,41 @@ impl PrimaryBot<'_> {
             .map_err(|e| format!("Failed to write config {}: {e}", path.display()))?;
 
         Ok(path)
+    }
+}
+
+pub(super) fn tilde_display_path(path: &Path) -> String {
+    dirs::home_dir()
+        .and_then(|home| {
+            path.strip_prefix(&home)
+                .ok()
+                .map(|relative| format!("~/{}", relative.display()))
+        })
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+pub(super) fn bind_channel(
+    mut channel: crate::config::AgentChannelConfig,
+    id: &str,
+    name: &str,
+    provider: &str,
+) -> crate::config::AgentChannelConfig {
+    channel.name = Some(name.to_string());
+    channel.id = Some(id.to_string());
+    channel.provider = Some(provider.to_string());
+    channel
+}
+
+pub(super) fn connect_agy_channel(config: &mut crate::config::Config, channel_id: &str) {
+    config.agy_acp.enabled = true;
+    let herdr = &mut config.session_hosts.herdr;
+    if cfg!(unix)
+        && let Some(endpoint) = &herdr.default_endpoint
+    {
+        herdr
+            .channels
+            .entry(channel_id.to_string())
+            .or_insert_with(|| endpoint.clone());
     }
 }
 
