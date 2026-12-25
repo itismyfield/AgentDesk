@@ -101,21 +101,30 @@ pub(in crate::services::discord) async fn fast_save_notice(
     effective_provider: &ProviderKind,
     settings_channel: impl std::future::Future<Output = poise::serenity_prelude::ChannelId>,
 ) -> std::io::Result<String> {
+    use super::tui_passthrough::herdr_settings;
+    let method = effective_provider
+        .session_feature(|f| f.fast)
+        .map_err(std::io::Error::other)?;
+    let command = match method {
+        crate::domain::provider::TuiSetting::LiveTui => {
+            Some(herdr_settings::Command::begin(shared, channel_id).await)
+        }
+        _ => None,
+    };
     shared
         .check_settings_owner(effective_provider, channel_id)
         .await?;
     let endpoint = super::config::session_endpoint(shared, effective_provider, channel_id).await;
-    let method = effective_provider
-        .session_feature(|f| f.fast)
-        .map_err(std::io::Error::other)?;
-    if method == crate::domain::provider::TuiSetting::LiveTui && endpoint.is_some() {
-        use super::tui_passthrough::herdr_settings;
+    if let Some(command) = command
+        && endpoint.is_some()
+    {
         let store = settings_store_channel(channel_id, settings_channel).await;
         if !herdr_settings::dormant(shared, channel_id).await {
-            let applied = herdr_settings::fast(shared, token, (channel_id, store), None).await;
+            let applied = command.fast(token, store, None).await;
             let (enabled, _) = applied.map_err(std::io::Error::other)?;
             return Ok(format!("fast mode를 `{enabled}`로 적용했습니다."));
         }
+        drop(command);
         let next = !channel_fast_mode_setting(shared, store)
             .await
             .unwrap_or(false);

@@ -31,9 +31,9 @@ pub fn try_with_composer_mutation_lock<R>(
 #[cfg(not(unix))]
 pub fn try_with_composer_mutation_lock<R>(
     _tmux_session_name: &str,
-    _operation: impl FnOnce() -> R,
+    operation: impl FnOnce() -> R,
 ) -> Option<R> {
-    None
+    Some(operation())
 }
 
 #[cfg(all(test, unix))]

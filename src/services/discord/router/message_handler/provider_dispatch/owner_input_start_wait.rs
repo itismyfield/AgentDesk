@@ -79,39 +79,19 @@ async fn routine_provider_mismatch(
     })
 }
 
-pub(super) fn keyed_to_channel(origin: super::InputOrigin) -> Option<bool> {
-    use super::InputOrigin::{EffortContinue, HttpStart, Routine};
-    match origin {
-        Routine => None,
-        origin => Some(origin.is_person() || origin == HttpStart || origin == EffortContinue),
-    }
-}
-
 pub(super) async fn recover_dead(
     shared: &Shared,
     channel: ChannelId,
     context: &Value,
     recovery: &super::super::start_failure::MissingRecovery,
-) -> Result<(), String> {
-    let origin = super::InputOrigin::from_context(Some(context));
+) -> Result<(), dead_bound::DeadBound> {
+    use dead_bound::DeadBound::{Refused, Retry};
+    if super::InputOrigin::from_context(Some(context)) == super::InputOrigin::RestartSeed {
+        return Ok(());
+    }
     let provider = &shared.provider;
-    let (key, verified_thread) = match keyed_to_channel(origin) {
-        Some(false) => return Ok(()),
-        Some(true) => (
-            crate::services::discord::adk_session::turn_session_key(shared, channel, provider)
-                .await,
-            false,
-        ),
-        None => match super::super::super::headless_turn::owner_channel_start_key(
-            shared, channel, context,
-        )
-        .await
-        {
-            Some((None, true)) => return Err("channel execution unavailable".into()),
-            Some(target) => target,
-            None => return Ok(()),
-        },
-    };
+    let key =
+        crate::services::discord::adk_session::turn_session_key(shared, channel, provider).await;
     let host = crate::services::turn_host::for_observation(
         shared.pg_pool.as_ref(),
         provider,
@@ -129,21 +109,15 @@ pub(super) async fn recover_dead(
     };
     if tokio::task::spawn_blocking(alive)
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| Retry(e.to_string()))?
     {
         return Ok(());
     }
-    let logical = if verified_thread {
-        key.as_deref()
-            .and_then(crate::services::discord::session_identity::tmux_name_from_session_key)
-    } else {
+    let (logical, _) =
         super::super::super::headless_turn::owner_start_pane(shared, channel, context)
             .await
-            .ok()
-            .flatten()
-            .map(|(logical, _)| logical)
-    }
-    .ok_or("channel execution unavailable")?;
+            .map_err(|_| Retry("channel name unavailable".into()))?
+            .ok_or_else(|| Refused("channel execution unavailable".into()))?;
     let mailbox = shared.mailbox(channel);
     let at = (provider, channel, key.as_deref(), logical.as_str());
     dead_bound::recover(
@@ -155,12 +129,8 @@ pub(super) async fn recover_dead(
         || recovery.mark(),
     )
     .await
-    .map_err(|e| match e {
-        dead_bound::DeadBound::Refused(s)
-        | dead_bound::DeadBound::Retry(s)
-        | dead_bound::DeadBound::Reobserve(s) => s,
-    })
 }
+
 pub(super) async fn reject(
     shared: &Shared,
     channel: ChannelId,
