@@ -94,6 +94,7 @@ impl Ingress {
         set_discovery_pending_for_tests(false);
         let root = tempfile::tempdir().unwrap();
         set_test_root(Some(root.path()));
+        let log_root = root.path().to_path_buf();
         let state = HookServerState::new();
         Self {
             _root: root,
@@ -103,6 +104,7 @@ impl Ingress {
             pins: Default::default(),
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_all()
+                .on_thread_start(move || set_test_root(Some(&log_root)))
                 .build()
                 .unwrap(),
             _rotations: rotations,
