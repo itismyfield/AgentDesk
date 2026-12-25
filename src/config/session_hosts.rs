@@ -65,13 +65,7 @@ pub fn configure_onboarding_core(config: &mut Config, provider: &str) -> bool {
     {
         return true;
     }
-    let hosts = &mut config.session_hosts;
-    if hosts.herdr.default_endpoint.is_some()
-        || hosts
-            .cores()
-            .iter()
-            .any(|(_, core)| core.default_endpoint.is_some())
-    {
+    if configured_assignments(&config.session_hosts).map_or(true, |hosts| hosts.default.is_some()) {
         return true;
     }
     let Some((kind, socket_path)) = crate::services::session_host::registry::onboarding_core()
@@ -86,7 +80,8 @@ pub fn configure_onboarding_core(config: &mut Config, provider: &str) -> bool {
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty())
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let Some((_, core)) = hosts
+    let Some((_, core)) = config
+        .session_hosts
         .cores_mut()
         .into_iter()
         .find(|(host, _)| *host == kind)
@@ -96,19 +91,12 @@ pub fn configure_onboarding_core(config: &mut Config, provider: &str) -> bool {
     let key = core
         .endpoints
         .iter()
-        .find(|(_, endpoint)| endpoint.execution_node.trim() == node)
-        .map(|(key, _)| key.clone())
-        .unwrap_or_else(|| {
-            let key = uuid::Uuid::new_v4().to_string();
-            core.endpoints.insert(
-                key.clone(),
-                CoreConfig {
-                    execution_node: node.clone(),
-                    socket_path,
-                },
-            );
-            key
-        });
+        .find_map(|(key, endpoint)| (endpoint.execution_node.trim() == node).then(|| key.clone()))
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    core.endpoints.entry(key.clone()).or_insert(CoreConfig {
+        execution_node: node.clone(),
+        socket_path,
+    });
     core.default_endpoint = Some(key);
     config.cluster.instance_id = Some(node);
     true

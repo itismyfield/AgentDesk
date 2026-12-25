@@ -38,7 +38,6 @@ type Opened = Result<Option<Box<dyn InteractiveSessionHost>>, String>;
 
 struct Registered {
     kind: HostKind,
-    #[cfg(unix)]
     default_socket: Option<fn() -> Option<PathBuf>>,
     open: fn(&Path) -> Opened,
     takes_turns: fn(&ProviderKind) -> bool,
@@ -48,7 +47,6 @@ struct Registered {
 const HOSTS: [Registered; 3] = [
     Registered {
         kind: HostKind::Herdr,
-        #[cfg(unix)]
         default_socket: None,
         open: |_| Ok(None),
         takes_turns: herdr_turn_switched_on_for,
@@ -56,7 +54,6 @@ const HOSTS: [Registered; 3] = [
     },
     Registered {
         kind: HostKind::HerdrCore,
-        #[cfg(unix)]
         default_socket: Some(hc_socket),
         open: herdr_core,
         takes_turns: |_| true,
@@ -64,7 +61,6 @@ const HOSTS: [Registered; 3] = [
     },
     Registered {
         kind: HostKind::Rex,
-        #[cfg(unix)]
         default_socket: Some(rex_socket),
         open: rex,
         takes_turns: |_| true,
@@ -133,7 +129,6 @@ fn fake_binary(socket: &Path) -> Option<PathBuf> {
     fake.map(|(_, binary)| binary.clone())
 }
 
-#[cfg(unix)]
 fn core_binary(name: &str, _socket: &Path) -> Option<PathBuf> {
     #[cfg(any(test, feature = "test-support"))]
     let fake = fake_binary(_socket)?;
@@ -143,61 +138,51 @@ fn core_binary(name: &str, _socket: &Path) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-#[cfg(unix)]
 pub fn onboarding_core() -> Option<(HostKind, PathBuf)> {
+    if !cfg!(unix) {
+        return None;
+    }
     let mut installed = HOSTS.iter().filter_map(|host| {
         let socket = (host.default_socket?)().filter(|path| path.is_absolute());
-        core_binary(
-            host.kind.label(),
-            socket.as_deref().unwrap_or(Path::new("")),
-        )?;
+        let path = socket.as_deref().unwrap_or(Path::new(""));
+        core_binary(host.kind.label(), path)?;
         Some((host.kind, socket))
     });
     let (kind, socket) = installed.next()?;
-    if installed.next().is_some() {
-        return None;
-    }
-    Some((kind, socket?))
+    installed.next().is_none().then_some((kind, socket?))
 }
 
-#[cfg(not(unix))]
-pub fn onboarding_core() -> Option<(HostKind, PathBuf)> {
-    None
-}
-
-#[cfg(unix)]
 fn env_path(key: &str) -> Option<PathBuf> {
     std::env::var_os(key).map(PathBuf::from)
 }
 
-#[cfg(unix)]
 fn xdg_home(key: &str, fallback: &str) -> Option<PathBuf> {
     env_path(key).or_else(|| dirs::home_dir().map(|home| home.join(fallback)))
 }
 
-#[cfg(unix)]
 fn xdg_runtime() -> Option<PathBuf> {
-    env_path("XDG_RUNTIME_DIR").or_else(|| {
+    let runtime = env_path("XDG_RUNTIME_DIR");
+    #[cfg(unix)]
+    let runtime = runtime.or_else(|| {
         let path = PathBuf::from(format!("/run/user/{}", unsafe { libc::geteuid() }));
         path.is_dir().then_some(path)
-    })
+    });
+    runtime
 }
 
-#[cfg(unix)]
 fn hc_socket() -> Option<PathBuf> {
     if let Some(socket) = env_path("HC_SOCKET") {
         return Some(socket);
     }
     let config = xdg_home("XDG_CONFIG_HOME", ".config")?.join("herdr-core/config.toml");
-    match std::fs::read_to_string(config) {
-        Ok(text) => {
-            let config = text.parse::<toml_edit::DocumentMut>().ok()?;
-            if let Some(socket) = config.get("socket") {
-                return Some(socket.as_str()?.into());
-            }
+    if config.try_exists().ok()? {
+        let doc = std::fs::read_to_string(config)
+            .ok()?
+            .parse::<toml_edit::DocumentMut>()
+            .ok()?;
+        if let Some(socket) = doc.get("socket") {
+            return socket.as_str().map(PathBuf::from);
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return None,
     }
     let session = std::env::var("HC_SESSION").unwrap_or_else(|_| "default".into());
     if session.is_empty() || session.contains('/') || matches!(session.as_str(), "." | "..") {
@@ -212,17 +197,14 @@ fn hc_socket() -> Option<PathBuf> {
     Some(dir.join(format!("{session}.sock")))
 }
 
-#[cfg(unix)]
 fn rex_socket() -> Option<PathBuf> {
     if let Some(server) = env_path("REX_SERVER") {
         if server.is_absolute() {
             return Some(server);
         }
         let path = server.to_str()?.strip_prefix("unix://")?;
-        return url::Url::parse(&format!("file://{path}"))
-            .ok()?
-            .to_file_path()
-            .ok();
+        let url = url::Url::parse(&format!("file://{path}")).ok()?;
+        return url.to_file_path().ok();
     }
     let dir = env_path("REX_RUNTIME_DIR")
         .or_else(|| xdg_runtime().map(|dir| dir.join("rex")))
