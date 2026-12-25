@@ -170,6 +170,9 @@ mod tests {
                 "\x1b[31mBearer fixture-1\x1b[0mBearer \x1b[1mfixture-2,Bearer fixture-3",
                 "\x1b[31mBearer ***",
             ),
+            ("Bearer \x1b[0m fixture-1", "Bearer ***"),
+            ("Bearer fixture-1\x1b[0m expired", "Bearer *** expired"),
+            ("password: Bearer \x1b[0m fixture-1", "password: ***"),
             (
                 r#"Bearer "fixture-1" Bearer \"fixture-2\" Bearer fix\/ture\u002B3"#,
                 "Bearer *** Bearer *** Bearer ***",

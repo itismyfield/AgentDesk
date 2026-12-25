@@ -958,6 +958,20 @@ curl --cookie 'session='adjacent-four https://four.test"#,
             ),
             (r#"PASSWORD=ab"cd"ef\gh\u002Bij"#, "PASSWORD=***"),
             ("token: \x1b[31mone\x1b[0m", "token: ***"),
+            (
+                "postgres://agent@srv:fixture-secret@db.example/agentdesk",
+                "postgres://agent@srv:***@db.example/agentdesk",
+            ),
+            ("postgres://u@h:5432/d", "postgres://u@h:5432/d"),
+            (
+                "바뀐 max_tokens:\n\n| 항목 | 값 |",
+                "바뀐 max_tokens:\n\n| 항목 | 값 |",
+            ),
+            (
+                "GITHUB_TOKEN:\n- 이 값을 어디에 두나요?",
+                "GITHUB_TOKEN:\n- 이 값을 어디에 두나요?",
+            ),
+            ("password:\r\n  -fixture-1", "password:\r\n  ***"),
         ] {
             assert_eq!(redact_known_secrets(input), expected);
         }
