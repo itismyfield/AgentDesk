@@ -13,19 +13,16 @@ use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CodexHerdrLaunchRefused {
     CliMissing,
-    SourceModeInvalid(&'static str),
     /// Without hooks no Source of the launch is ever recorded, so its first prompt has no commit.
     HooksUnavailable,
     /// Without `--no-daemon` a shared app-server keeps the first launch's binding context.
     DaemonIsolationUnavailable,
 }
 
-/// What an admitted Codex Herdr launch runs: the binary, its source mode and its hook endpoint.
 #[cfg(unix)]
 pub struct CodexHerdrLaunchable {
     codex_bin: String,
     resolution: crate::services::platform::BinaryResolution,
-    policy: &'static str,
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -34,12 +31,10 @@ impl CodexHerdrLaunchable {
     pub fn from_parts_for_test(
         codex_bin: String,
         resolution: crate::services::platform::BinaryResolution,
-        policy: &'static str,
     ) -> Self {
         Self {
             codex_bin,
             resolution,
-            policy,
         }
     }
 }
@@ -58,7 +53,6 @@ impl CodexHerdrLaunchable {
                 failure_kind: None,
                 exec_path: None,
             },
-            policy: "legacy",
         }
     }
 }
@@ -66,9 +60,6 @@ impl CodexHerdrLaunchable {
 #[cfg(unix)]
 pub(super) fn codex_herdr_launch_admissible()
 -> Result<CodexHerdrLaunchable, CodexHerdrLaunchRefused> {
-    let policy = codex_source_mode_snapshot()
-        .herdr_launch_policy()
-        .map_err(CodexHerdrLaunchRefused::SourceModeInvalid)?;
     let resolution = resolve_codex_binary();
     let codex_bin = resolution.resolved_path.clone();
     let codex_bin = codex_bin.ok_or(CodexHerdrLaunchRefused::CliMissing)?;
@@ -85,7 +76,6 @@ pub(super) fn codex_herdr_launch_admissible()
     Ok(CodexHerdrLaunchable {
         codex_bin,
         resolution,
-        policy,
     })
 }
 
@@ -193,10 +183,6 @@ mod tests {
             "AGENTDESK_CODEX_DIRECT_TUI_HOOKS",
             std::ffi::OsStr::new("1"),
         );
-        let _mode = Guard::set_value_after_shared_test_env_lock(
-            "AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE",
-            std::ffi::OsStr::new("legacy"),
-        );
         let server_home = dir.join("server");
         let profile_home = dir.join("profile");
         std::fs::create_dir_all(&server_home).unwrap();
@@ -284,57 +270,6 @@ mod tests {
                     .contains(home.to_str().unwrap())
             );
             assert_eq!(std::fs::read(&prepared.path).unwrap(), context_before);
-        }
-    }
-
-    #[test]
-    fn source_mode_snapshot_is_immutable_and_invalid_launches_write_nothing() {
-        use crate::config::TestEnvVarGuard as Guard;
-        use crate::services::codex_tui::session::source_observation::{
-            CodexSourceMode, SOURCE_MODE_TEST, codex_source_mode_snapshot,
-        };
-
-        if std::env::var_os("ADK_SOURCE_SNAPSHOT_CHILD").is_some() {
-            assert_eq!(codex_source_mode_snapshot(), CodexSourceMode::Shadow);
-            let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-            let _mode = Guard::set_value_after_shared_test_env_lock(
-                "AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE",
-                std::ffi::OsStr::new("legacy"),
-            );
-            assert_eq!(codex_source_mode_snapshot(), CodexSourceMode::Shadow);
-            return;
-        }
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "services::codex::tui_session_launch::tests::source_mode_snapshot_is_immutable_and_invalid_launches_write_nothing"])
-            .env("ADK_SOURCE_SNAPSHOT_CHILD", "1")
-            .env("AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE", "shadow")
-            .output().unwrap();
-        assert!(
-            child.status.success(),
-            "{}",
-            String::from_utf8_lossy(&child.stdout)
-        );
-        assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
-
-        struct Restore(Option<CodexSourceMode>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                SOURCE_MODE_TEST.set(self.0);
-            }
-        }
-        let _mode = Restore(SOURCE_MODE_TEST.get());
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let (root, _env) =
-            crate::services::tui_prompt_dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
-        for text in ["typo", "", "SHADOW"] {
-            SOURCE_MODE_TEST.set(Some(CodexSourceMode::parse(Some(text))));
-            assert!(matches!(
-                codex_herdr_launch_admissible(),
-                Err(CodexHerdrLaunchRefused::SourceModeInvalid(
-                    "SourceModeInvalid"
-                ))
-            ));
-            assert!(!root.path().join("runtime/binding_contexts").exists());
         }
     }
 

@@ -76,10 +76,6 @@ fn extract_codex_rollout_entry_id(json: &Value, payload: &Value) -> Option<Strin
         .map(str::to_string)
 }
 
-pub fn extract_claude_transcript_user_prompt(json: &Value) -> Option<String> {
-    extract_claude_transcript_user_prompt_with_entry_id(json).map(|(prompt, _)| prompt)
-}
-
 /// A scheduled-task fire's own row marks, which the hook and the writer both read. `turnOrigin`
 /// belongs to the whole turn, so a typed input and a compact summary of that turn carry it too.
 pub fn carries_scheduled_fire_marks(json: &Value) -> bool {
@@ -94,9 +90,6 @@ fn has_scheduled_fire_marks(json: &Value) -> bool {
         )
 }
 
-/// #3540: same extraction as [`extract_claude_transcript_user_prompt`], but also
-/// returns the JSONL entry's STABLE identity (`uuid`) when present.
-///
 /// Claude Code stamps every transcript `user` entry with a content-stable
 /// top-level `uuid` (measured: ~18k user uuids across ~3.8k transcript files
 /// with ZERO cross-file collisions — it is a genuine per-entry identity, not a

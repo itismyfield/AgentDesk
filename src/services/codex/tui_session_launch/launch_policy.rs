@@ -209,8 +209,7 @@ pub fn prepare_codex_herdr_launch(
         .push_str(&crate::services::provider_auth_profile::overlay_shell_env_lines(auth_overlay)?);
     env_lines.push_str(&prepared.env_lines());
     env_lines.push_str(&format!(
-        "export AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE={}\nexport CODEX_HOME={}\n",
-        shell_escape(launchable.policy),
+        "export CODEX_HOME={}\n",
         shell_escape(&home.to_string_lossy())
     ));
     env_lines.push_str("printf '\\033]0;\\007'\n");

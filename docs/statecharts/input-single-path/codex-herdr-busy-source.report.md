@@ -19,7 +19,7 @@ clear 뒤 바쁜 턴에 들어온 사람 입력은 다음 둘 중 하나로 끝�
 | 턴 뒤에만 경로 stamp | `codex/herdr_turn.rs:836-850` → `turn_bridge/runtime_handoff_loop/guarded_save.rs:122` | 턴 도중에는 행 경로가 비어 있다. |
 | `binding` stays `Old` after `Clear` | `herdr_terminate.rs:228-238`(withhold만), `commands/control/managed_reset.rs`(temp 파일만), `tui_prompt_dedupe.rs:32`(TTL 24h) | clear는 runtime binding을 지우지 않는다. |
 | Legacy 정책은 binding을 검사 없이 읽음 | [삭제 전 codex_verified L453-491](https://github.com/itismyfield/AgentDesk/blob/3ff3cd9e3c346ed1bbde46b285a226433c966f71/src/services/tui_prompt_dedupe/runtime_binding/codex_verified.rs#L453-L491) | `consumer_allowed`는 Legacy에서 Permitted다. |
-| `Prove`: binding=Current, Herdr bound | `tui_prompt_relay/herdr_source.rs:211-224`, `runtime_binding/codex_hook.rs:303-` | 새 hook이 원천을 발행한다. attach는 live binding이 새 Source와 같을 때만 admit하고 Bound로 만든다. |
+| `Prove`: binding=Current, Herdr bound | `tui_prompt_relay/herdr_source.rs:211-224`, `runtime_binding/codex_hook.rs` (`observe_codex_herdr_hook`) | 새 hook이 원천을 발행한다. attach는 live binding이 새 Source와 같을 때만 admit하고 Bound로 만든다. |
 | `HerdrGate` (not Bound → refused) | `owner_input.rs:82-140`(`read_as`, `:94`), `queue_io/input_owner/claude_handoff.rs`(`bound_herdr`), `owner_input.rs:442-444` | Pending 행은 Absent → `busy_turn_unobserved`. |
 | `Request` | `owner_input/busy_source.rs`(`live_source`, `bound_codex_herdr`) | Now = 행 경로. FixHerdr(D1) = Herdr+Bound+CodexTui binding(경로·native)이면 binding, 아니면 행. FixAnyHost = 브리프 원안(호스트 무관 binding 먼저). |
 | `Submit` | `owner_input.rs`(CodexBusy\|CodexHerdrBusy `read_turn`) | 빈 경로는 `NotSent("busy_turn: transcript unavailable")`다. |
