@@ -38,7 +38,10 @@ use super::native_terminal::{stamp as capture_stamp, still_holds};
 
 #[path = "writer_completion.rs"]
 mod writer_completion;
-pub use writer_completion::{post_terminal_idle, turn_role};
+pub use writer_completion::{
+    measure_completion, note_last_turn, post_terminal_idle, record_completion, record_effects,
+    turn_role,
+};
 
 pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
     owner: &Attempt,
