@@ -56,7 +56,7 @@ where
             tracing::warn!(
                 "[dispatched-sessions] gc_stale_thread_sessions_pg: failed to delete stale sessions: {error}"
             );
-            Vec::new()
+            return Vec::new();
         }
     };
     let mut deleted = Vec::new();

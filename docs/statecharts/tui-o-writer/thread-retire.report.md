@@ -13,14 +13,16 @@ Values come only from the entry table below. `Observe` is the pin taken before t
 | Row delete | `src/db/dispatched_sessions/thread_gc.rs` (`delete_stale_thread_cleanup_row_pg`) |
 | Request after the judgement, successor read | `thread_gc.rs:94` (`retire_child_store`), `src/db/dispatched_sessions/thread_gc.rs:47` (`child_retirement_is_current_pg`) |
 | Production GC caller | `src/services/discord/runtime_bootstrap/session_gc.rs:10` |
-| Handle kept instead of detached | `src/services/tui_o/writer/host/child_retirement.rs:24` (`keep_stoppable`), callers `writer/host.rs:425`, `runtime_bootstrap/o_writer_host.rs:812,878` |
-| Transition, debt read, stop and join | `writer/host/child_retirement.rs:100` (`retire_child`), `writer/host.rs:492` (`stop_and_join`) |
+| Handle kept instead of detached | `src/services/tui_o/writer/host/child_retirement.rs:24` (`keep_stoppable`), callers `writer/host.rs:539`, `runtime_bootstrap/o_writer_host.rs:817,845` |
+| Transition, debt read, stop and join | `writer/host/child_retirement.rs:100` (`retire_child`), `writer/host.rs:606` (`stop_and_join`) |
 | Generation and epoch compare, mark publish | `src/services/tui_o/channel_policy/children/lifecycle.rs:139,166` |
 | Mark write and read | `src/services/tui_o/store/thread_children/lifecycle.rs:31,46` |
 | Boot rehydration | `channel_policy/children/lifecycle.rs:52`, called from `children.rs` `seeded_from_store` |
-| Input: placement, claimed row (`Arrive`, `Replay`) | `src/services/tui_o/cutover.rs:279,330`, `cutover/intake_route.rs:30`, `cutover/intake_route/input.rs:36`, `src/services/cluster/intake_worker/o_input.rs:53` |
+| Input: placement, claimed row (`Arrive`, `Replay`) | `src/services/tui_o/cutover.rs:279` (`claimed_child_input`), `:330` (`claim_for_placement`), `cutover/intake_route.rs:71` (`routed_home_ready`), `:177` (`route_claimed`), `cutover/intake_route/input.rs:80,100`, `src/services/cluster/intake_worker/o_input.rs:76,78` |
+| Input: thread start by a routine, handoff worker, HTTP `turn/start` or requester wake (`Arrive`) | `src/services/discord/health/thread_turn.rs:173` (`wait_start_ready`), callers `health/routine_delivery.rs:141`, `agent_handoff/thread_worker.rs:77`, `src/server/routes/agents_turn_target.rs:434` |
+| Input: Decision and A2UI cold delivery (`Arrive`) | `src/services/discord/health/turn_deliver/prepared.rs:118` |
 | Supersede | `channel_policy/children/lifecycle.rs:197,220` |
-| Writer and refresh candidacy | `cutover.rs:44`, `runtime_bootstrap/owner_execution.rs:80,159`, read-only hold `cutover/intake_route.rs:101` |
+| Writer and refresh candidacy | `cutover.rs:48`, `runtime_bootstrap/owner_execution.rs:107,470`, read-only hold `cutover/intake_route.rs:264` |
 
 ## Rules
 
