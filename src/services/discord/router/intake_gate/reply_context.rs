@@ -44,7 +44,11 @@ pub(in crate::services::discord::router) async fn thread_starter_context(
     } else {
         "unavailable"
     });
-    message_context(&message.ok()?, &[])
+    let message = message.ok()?;
+    if message.kind == serenity::model::channel::MessageType::ThreadCreated {
+        return None;
+    }
+    message_context(&message, &[])
 }
 
 fn message_context(
@@ -263,6 +267,15 @@ mod tests {
         );
         let unanswered = mock.unhandled.lock().unwrap().clone();
         assert!(unanswered.is_empty(), "{unanswered:?}");
+        let titled = serenity::ChannelId::new(parent.get() + 1_001);
+        let mut created =
+            discord_mock::history_message_json(titled.get(), "the thread title", false);
+        created["type"] = 18.into();
+        mock.seed_history_message(created);
+        assert_eq!(
+            thread_starter_context(&ctx.http, parent, titled, input).await,
+            None
+        );
         mock.seed_history_message(discord_mock::history_message_json(
             thread.get(),
             "the login page is broken",

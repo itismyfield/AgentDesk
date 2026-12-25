@@ -90,10 +90,11 @@ fn codex_control_notice(routed: &PreAdmissionRoute) -> Option<(&'static str, Str
             let mut notice = format!(
                 "`{name}` 은 로컬에서 끝나는 Codex 컨트롤이라 provider 턴을 만들지 않았습니다."
             );
-            if !args.is_empty() {
-                notice.push_str(&format!(
-                    "\n모델 변경은 지원하지 않습니다(읽기 전용). 요청한 값 `{args}` 은 적용되지 않았습니다."
-                ));
+            if name == "/model" {
+                notice.push_str("\n모델을 바꾸려면 Discord의 슬래시 명령 `/model`을 쓰세요.");
+                if !args.is_empty() {
+                    notice.push_str(" 입력한 값은 적용되지 않았습니다.");
+                }
             }
             Some(("codex_local_control", notice))
         }
@@ -205,6 +206,11 @@ pub(super) mod pre_admission_control_tests {
         };
         let carried = |text: &str| route(&ProviderKind::Codex, true, text);
         assert_eq!(codex("/model"), model(""));
+        for args in ["", "example-model"] {
+            let (reason, notice) = codex_control_notice(&model(args)).unwrap();
+            assert_eq!(reason, "codex_local_control");
+            assert!(notice.contains("슬래시 명령 `/model`"));
+        }
         assert_eq!(codex("/model gpt-5.6-codex"), model("gpt-5.6-codex"));
         assert_eq!(codex("/tmp 용량을 설명해줘"), cont());
         assert_eq!(codex("/model\n실제 요청"), cont());

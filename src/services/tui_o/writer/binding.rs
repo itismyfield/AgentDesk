@@ -110,7 +110,7 @@ impl BindingEvent {
     pub(super) fn supersedes_pending(&self, pending: &Self) -> bool {
         if self.seq <= pending.seq
             || self.tmux_session != pending.tmux_session
-            || self.provider != ShadowProvider::Claude
+            || self.provider != pending.provider
         {
             return false;
         }
@@ -120,6 +120,9 @@ impl BindingEvent {
         else {
             return false;
         };
+        if self.provider == ShadowProvider::Codex {
+            return p5::codex_supersedes_pending(&self.execution_nonce, &pending.execution_nonce);
+        }
         match new {
             BindingTarget::Pending { .. } => true,
             BindingTarget::Source(source) => {

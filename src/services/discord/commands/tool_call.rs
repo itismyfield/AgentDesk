@@ -58,12 +58,7 @@ fn status_text(
             Err(_) => "설정 파일 오류",
         }
     };
-    let provider = match kind {
-        ProviderKind::Claude => "Claude",
-        ProviderKind::Codex => "Codex",
-        ProviderKind::Antigravity => "Antigravity",
-        _ => "기타",
-    };
+    let provider = kind.display_name();
     let mut text = format!(
         "{label}: {} · 근거: {basis} · 채널: {provider}",
         if enabled { "켬" } else { "끔" }
@@ -103,6 +98,11 @@ async fn run(
             )
             .await;
     };
+    if display == Display::Thinking
+        && let Err(reason) = kind.session_feature(|f| f.thinking)
+    {
+        return ctx.reply(reason.to_string(), enabled.is_none()).await;
+    }
     let Some(root) = ctx.root() else {
         return ctx
             .reply(

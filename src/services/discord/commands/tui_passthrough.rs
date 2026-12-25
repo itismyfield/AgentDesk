@@ -1,3 +1,6 @@
+#[cfg(unix)]
+use crate::domain::provider::ProviderCompactionAdapter;
+use crate::domain::provider::{SettingMethod::*, TuiSetting::*};
 use crate::services::discord::text_reply;
 use crate::services::provider::ProviderKind;
 
@@ -9,14 +12,6 @@ use super::super::{Context, Error, SharedData, check_auth};
 use super::config::{effective_provider_for_channel, fallback_channel_name_for_feature_toggle};
 
 const COMPACT: &str = "/compact";
-
-fn unsupported_notice(provider: &ProviderKind) -> String {
-    format!(
-        "{} is available for Claude, Codex or Antigravity channels. Current provider: {}.",
-        COMPACT,
-        provider.display_name(),
-    )
-}
 
 pub(super) async fn effort_save_notice(
     shared: &std::sync::Arc<SharedData>,
@@ -33,15 +28,19 @@ pub(super) async fn effort_save_notice(
         Ok(level) => level,
         Err(reason) => return format!("effort를 바꾸지 않았습니다: {reason}"),
     };
+    let method = match provider.session_feature(|f| f.effort) {
+        Ok(method) => method,
+        Err(reason) => return reason.into(),
+    };
     #[cfg(unix)]
-    if matches!(provider, ProviderKind::Codex) {
+    if method == Hosted(RelaunchTui) {
         let restart = super::effort_restart::herdr_notice;
         return restart(shared, token, channel_id, provider, level).await;
     }
-    let applies = match provider {
-        ProviderKind::Antigravity => Some("다음 턴부터 적용됩니다."),
-        ProviderKind::Claude if level == "ultra" => Some("다음 Claude TUI 기동부터 적용합니다."),
-        _ => None,
+    let applies = match method {
+        AcpOption => Some("다음 턴부터 적용됩니다."),
+        Hosted(LiveTui) if level == "ultra" => Some("다음 Claude TUI 기동부터 적용합니다."),
+        Hosted(LiveTui | RelaunchTui) => None,
     };
     if let Some(applies) = applies {
         let save = super::config::update_channel_effort;
@@ -142,28 +141,11 @@ fn live_session_required_notice(provider: &ProviderKind) -> String {
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CompactAdapter {
-    Claude,
-    Codex,
-    Agy,
-}
-
-impl CompactAdapter {
-    fn for_provider(provider: &ProviderKind) -> Option<Self> {
-        use crate::domain::provider::ProviderCompactionAdapter::*;
-        match provider.compaction_adapter()? {
-            ClaudeEnvironment => Some(Self::Claude),
-            CodexCli => Some(Self::Codex),
-            AgyRecorded => Some(Self::Agy),
-        }
-    }
-}
-
 fn provider_preflight_notice(provider: &ProviderKind) -> Option<String> {
-    CompactAdapter::for_provider(provider)
-        .is_none()
-        .then(|| unsupported_notice(provider))
+    provider
+        .session_feature(|f| f.compact)
+        .err()
+        .map(str::to_owned)
 }
 
 async fn resolve_effective_provider_and_tmux_name(
@@ -191,7 +173,7 @@ async fn resolve_effective_provider_and_tmux_name(
     (effective_provider, tmux_name)
 }
 
-#[doc = "/compact — pass through the native /compact command to the live TUI."]
+#[doc = "/compact — Compact the conversation in the current provider session."]
 #[poise::command(slash_command, rename = "compact")]
 pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Result<(), Error> {
     let user_id = ctx.author().id;
@@ -209,7 +191,7 @@ pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Resul
     }
 
     #[cfg(unix)]
-    if CompactAdapter::for_provider(&effective_provider) == Some(CompactAdapter::Agy) {
+    if effective_provider.compaction_adapter() == Some(ProviderCompactionAdapter::AgyRecorded) {
         ctx.defer_ephemeral().await?;
         text_reply::say(ctx, compact::agy_notice(ctx).await).await?;
         return Ok(());

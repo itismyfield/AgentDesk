@@ -1,5 +1,6 @@
 use super::SelectorFileActivity;
 use crate::db::dispatched_sessions::ProviderSessionIds;
+use crate::domain::provider::{SessionFile, provider_catalog};
 use crate::services::agy_acp::session_files;
 use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
 use std::{
@@ -203,19 +204,12 @@ pub fn agy_transcript(id: &str) -> std::io::Result<Option<(PathBuf, bool)>> {
     Ok(evidence.map(|(_, _, expired)| (path, expired)))
 }
 
-#[derive(Clone, Copy)]
-enum ExpiryProvider {
-    Claude,
-    Codex,
-    Antigravity,
-}
-
 type CodexProof =
     fn(Option<&str>, Option<&str>, Option<&Path>) -> Result<PathBuf, serde_json::Value>;
 
 #[derive(Clone)]
 pub struct Probe {
-    provider: ExpiryProvider,
+    provider: SessionFile,
     cwd: PathBuf,
     fallback_cwds: Vec<PathBuf>,
     id: String,
@@ -255,12 +249,12 @@ impl Probe {
             return None;
         }
         Some(Self {
-            provider: match provider {
-                "claude" => ExpiryProvider::Claude,
-                "codex" => ExpiryProvider::Codex,
-                "antigravity" => ExpiryProvider::Antigravity,
-                _ => return None,
-            },
+            provider: provider_catalog()
+                .iter()
+                .find(|entry| entry.id == provider)?
+                .session_features
+                .transcript
+                .ok()?,
             cwd,
             fallback_cwds: Vec::new(),
             id,
@@ -297,10 +291,10 @@ impl Probe {
 
     fn read_age_evidence(&self, now: SystemTime) -> Result<Option<Expired>, ()> {
         match self.provider {
-            ExpiryProvider::Claude | ExpiryProvider::Antigravity => {
+            SessionFile::Projects | SessionFile::Conversations => {
                 use crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates;
                 let mut paths = BTreeSet::new();
-                if matches!(self.provider, ExpiryProvider::Antigravity) {
+                if matches!(self.provider, SessionFile::Conversations) {
                     let profile = agy_profile().ok_or(())?;
                     paths.insert(session_files::transcript_path(&profile, &self.id).ok_or(())?);
                 } else {
@@ -324,7 +318,7 @@ impl Probe {
                 }
                 Ok(found)
             }
-            ExpiryProvider::Codex => self.codex(now),
+            SessionFile::Rollouts => self.codex(now),
         }
     }
 
