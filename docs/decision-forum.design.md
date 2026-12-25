@@ -300,7 +300,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E49 | 기존 src/services/discord/router/intake_gate.rs:165, :179, :227 | MessageCreate의 60초 메모리 dedup/일반 thread 승격 전에 decision ingress로 분기·소비 |
 | E50 | 기존 src/services/discord/runtime_bootstrap.rs:103, src/services/discord/runtime_bootstrap/gateway_runtime.rs:81 | GUILD_MESSAGES/MESSAGE_CONTENT 코드 경로. 앱의 실제 승인 상태는 별도이며 REST도 우회 아님 |
 | E51 | 기존 src/services/discord/catch_up/phase1_sweep.rs:302, :315, :398 | after/before 페이지 조회 재사용 형태. decision은 별도 PG cursor로 전체 구간 증거를 보존 |
-| E52 | 기존 src/services/discord/catch_up/phase2.rs:134, :171 | 기존 checkpoint/봉인 개념 대조. gateway high ID만으로 decision scan cursor를 올리지 않음 |
+| E52 | 기존 `src/services/discord/catch_up/settled_frontier.rs` `SettledFrontier::settle`, `SettledFrontier::seal` | 기존 checkpoint/봉인 개념 대조. gateway high ID만으로 decision scan cursor를 올리지 않음 |
 | E53 | 기존 src/server/routes/auth.rs:228, :260 | HumanInputCaller는 host/server 인증이며 requester ownership 증거는 아님 |
 | E54 | 기존 src/services/tui_prompt_dedupe/binding_context.rs:113, :207, :272 | CLI 현재 agent/channel namespace 선택에 사용. base64 context만으로 후속 API 권한 부여 금지 |
 | E55 | 기존 src/services/discord/http.rs:174, src/services/discord/outbound/transport.rs:22 | 동일 후속 메시지 nonce 재사용. recent nonce만으로 재시작 후 영구 중복 방지를 주장하지 않음 |
