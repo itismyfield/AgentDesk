@@ -162,6 +162,8 @@ fn settled_replay_preserves_codex_context_and_bodyless_turn_until_terminal_error
 fn codex_model_and_login_terminal_errors_name_the_cause_and_action() {
     let model = "⚠️ 잠시 모델을 부르지 못했어요. 같은 글을 다시 보내 주세요. 계속되면 `/model`에서 모델을 확인해 주세요.";
     let login = "⚠️ 계정 인증에 실패했어요. 계정에 다시 로그인한 뒤 같은 요청을 보내 주세요.";
+    let safety =
+        "⚠️ Codex 안전 검토로 응답이 차단되었어요. 요청 내용을 검토한 뒤 다시 보내 주세요.";
     let other = "⚠️ provider가 응답을 완료하지 못했어요.";
     let source = crate::services::tui_o::shadow::SourceId {
         session_id: "codex-cause-test".into(),
@@ -172,6 +174,12 @@ fn codex_model_and_login_terminal_errors_name_the_cause_and_action() {
     for (info, expected) in [
         (json!("model_not_found"), model),
         (json!("unauthorized"), login),
+        (json!("cyberPolicy"), safety),
+        (json!("cyber_policy"), safety),
+        (json!({"type":"bioPolicy"}), safety),
+        (json!({"bio_policy":{}}), safety),
+        (json!({"code":"misalignmentPolicyViolation"}), safety),
+        (json!("misalignment_policy_violation"), safety),
         (
             json!({"http_connection_failed":{"http_status_code":401}}),
             login,
@@ -188,6 +196,7 @@ fn codex_model_and_login_terminal_errors_name_the_cause_and_action() {
             "type":"task_complete","turn_id":"ours",
             "error":{"message":"request failed"},"codex_error_info":info
         }})));
+        assert_eq!(work.len(), 1, "{info}");
         assert_eq!(pieces(&work)[0].payload, expected, "{info}");
     }
 }
