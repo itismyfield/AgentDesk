@@ -4,8 +4,8 @@ mod provider;
 pub mod secretary;
 
 use init::{
-    OnboardingAgentKind, load_onboarding_config, onboarding_agent, onboarding_agent_index,
-    onboarding_config_path,
+    OnboardingAgentKind, bind_channel, connect_agy_channel, load_onboarding_config,
+    onboarding_agent, onboarding_agent_index, onboarding_config_path, tilde_display_path,
 };
 
 pub use channel::{
@@ -1310,28 +1310,6 @@ fn apply_discord_config(
     Ok(())
 }
 
-fn tilde_display_path(path: &Path) -> String {
-    dirs::home_dir()
-        .and_then(|home| {
-            path.strip_prefix(&home)
-                .ok()
-                .map(|relative| format!("~/{}", relative.display()))
-        })
-        .unwrap_or_else(|| path.display().to_string())
-}
-
-fn push_channel_alias(config: &mut crate::config::AgentChannelConfig, alias: String) {
-    let trimmed = alias.trim();
-    if trimmed.is_empty() || config.name.as_deref() == Some(trimmed) {
-        return;
-    }
-    if !config.aliases.iter().any(|existing| existing == trimmed) {
-        config.aliases.push(trimmed.to_string());
-        config.aliases.sort();
-        config.aliases.dedup();
-    }
-}
-
 fn validate_unique_roles<'a>(roles: impl Iterator<Item = &'a str>) -> Result<(), String> {
     let mut seen = std::collections::BTreeSet::new();
     for role in roles {
@@ -1520,19 +1498,6 @@ async fn collect_onboarding_conflicts_pg(
     Ok(conflicts)
 }
 
-fn connect_agy_channel(config: &mut crate::config::Config, channel_id: &str) {
-    config.agy_acp.enabled = true;
-    let herdr = &mut config.session_hosts.herdr;
-    if cfg!(unix)
-        && let Some(endpoint) = &herdr.default_endpoint
-    {
-        herdr
-            .channels
-            .entry(channel_id.to_string())
-            .or_insert_with(|| endpoint.clone());
-    }
-}
-
 fn write_agentdesk_config(
     runtime_root: &Path,
     body: &CompleteBody,
@@ -1551,23 +1516,20 @@ fn write_agentdesk_config(
         let agent = onboarding_agent(&mut config, &mapping.role_id, provider, mapping.kind)?;
         agent.provider = provider.to_string();
 
-        let mut channel = agent.channels.get(provider).cloned().unwrap_or_default();
-        if let Some(existing_name) = channel
-            .name
-            .clone()
-            .filter(|existing| existing != &mapping.channel_name)
-        {
-            push_channel_alias(&mut channel, existing_name);
-        }
-        channel.id = Some(mapping.channel_id.clone());
-        channel.name = Some(mapping.channel_name.clone());
+        let mut channel = bind_channel(
+            agent.channels.get(provider).cloned().unwrap_or_default(),
+            &mapping.channel_id,
+            &mapping.channel_name,
+            provider,
+        );
         channel.workspace = Some(workspace);
-        channel.provider = Some(provider.to_string());
-        if let (Some(OnboardingAgentKind::Secretary), Some(answers)) =
-            (mapping.kind, &mapping.secretary_answers)
-        {
+        let prompt = mapping.system_prompt.as_deref().unwrap_or_default();
+        let answers = match (mapping.kind, &mapping.secretary_answers) {
+            (Some(OnboardingAgentKind::Secretary), Some(answers)) => answers.as_slice(),
+            _ => &[],
+        };
+        if !prompt.trim().is_empty() || !answers.is_empty() {
             let role = role_projection_from_channel(agent, provider, &channel);
-            let prompt = mapping.system_prompt.as_deref().unwrap_or_default();
             secretary::save(Path::new(&role.prompt_file), prompt, answers)?;
         }
         agent.channels.insert(provider, channel);
@@ -2178,7 +2140,24 @@ mod role_map_retirement_tests {
         let chosen = (Some("secretary"), Some(AgentKind::Secretary));
         let named = |name| json!([name, "", "한국어", "", ""]);
         for ((choice, expected), answers, before, after) in [
-            ((None, None), named("대장"), None, None),
+            (
+                (None, None),
+                named("대장"),
+                None,
+                Some("새 역할".to_owned()),
+            ),
+            (
+                (Some("general"), None),
+                named("대장"),
+                None,
+                Some("새 역할".to_owned()),
+            ),
+            (
+                chosen,
+                json!(["", "", "", "", ""]),
+                None,
+                Some("새 역할".to_owned()),
+            ),
             (
                 chosen,
                 named("대장"),
@@ -2215,6 +2194,8 @@ mod role_map_retirement_tests {
             channel["secretary_answers"] = answers;
             if let Some(before) = before {
                 std::fs::write(&role_prompt, before).unwrap();
+            } else if role_prompt.exists() {
+                std::fs::remove_file(&role_prompt).unwrap();
             }
             if let Some(kind) = choice {
                 channel["kind"] = json!(kind);

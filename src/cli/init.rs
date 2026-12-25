@@ -913,6 +913,109 @@ mod tests {
     }
 
     #[test]
+    fn cli_init_binds_the_selected_provider_and_preserves_existing_channel_settings() {
+        use crate::services::discord::agentdesk_config::agent_bot_names;
+
+        for provider in ["claude", "codex", "antigravity"] {
+            let root = tempfile::tempdir().unwrap();
+            let setup = init::PrimaryBot {
+                guild_id: "12345678901234567",
+                token: "test-token",
+                provider,
+                owner_id: None,
+            };
+            let mut channels = [
+                init::InitChannel {
+                    id: "101".into(),
+                    name: "primary".into(),
+                    role: "assistant".into(),
+                },
+                init::InitChannel {
+                    id: "102".into(),
+                    name: "secondary".into(),
+                    role: "assistant".into(),
+                },
+            ];
+            let kinds = BTreeMap::from([("assistant".into(), None)]);
+            let write = |channels: &[init::InitChannel], reconfigure| {
+                setup
+                    .write_config(
+                        root.path(),
+                        channels,
+                        &kinds,
+                        &crate::config::DatabaseConfig::default(),
+                        reconfigure,
+                    )
+                    .unwrap()
+            };
+            let path = write(&channels, false);
+            let mut saved = crate::config::load_from_path(&path).unwrap();
+            assert!(agent_bot_names(&saved).contains("provider"), "{provider}");
+            let mut binding = saved.agents[0].channels.get(provider).unwrap().clone();
+            assert_eq!(binding.id.as_deref(), Some("101"));
+            assert_eq!(binding.name.as_deref(), Some("primary"));
+            assert_eq!(binding.provider.as_deref(), Some(provider));
+            assert_eq!(
+                crate::utils::format::expand_tilde_path(binding.workspace.as_deref().unwrap()),
+                root.path().join("workspaces").join("assistant")
+            );
+            assert_eq!(
+                saved.discord.bots["provider"].auth.allowed_channel_ids,
+                Some(vec![101, 102])
+            );
+            assert_eq!(saved.agy_acp.enabled, provider == "antigravity");
+
+            let workspace = root.path().join("custom-workspace");
+            binding.workspace = Some(workspace.to_string_lossy().into_owned());
+            binding.aliases = vec!["custom-alias".into()];
+            saved.agents[0].channels.insert(provider, binding.clone());
+            if cfg!(unix) && provider == "antigravity" {
+                saved.session_hosts = serde_json::from_value(serde_json::json!({"herdr": {
+                    "default_endpoint": "local",
+                    "endpoints": {"local": {
+                        "mode": "user_default", "execution_node": "node-a",
+                        "socket_path": "/example/herdr.sock", "herdr_home": "/example/herdr",
+                        "herdr_session": "agentdesk"
+                    }}
+                }}))
+                .unwrap();
+            }
+            crate::config::save_to_path(&path, &saved).unwrap();
+            channels[0].name = "renamed-primary".into();
+            binding.name = Some(channels[0].name.clone());
+            channels.reverse();
+            let path = write(&channels, true);
+            let configured = crate::config::load_from_path(&path).unwrap();
+            assert_eq!(configured.agents[0].channels.get(provider), Some(&binding));
+            assert!(
+                agent_bot_names(&configured).contains("provider"),
+                "{provider}"
+            );
+            if cfg!(unix) && provider == "antigravity" {
+                assert_eq!(
+                    configured.session_hosts.herdr.channels,
+                    BTreeMap::from([("101".into(), "local".into())])
+                );
+            }
+            let bytes = fs::read(&path).unwrap();
+            assert_eq!(fs::read(write(&channels, true)).unwrap(), bytes);
+
+            let existing_unselected =
+                crate::config::load_from_path(&write(&channels[..1], true)).unwrap();
+            assert_eq!(
+                existing_unselected.agents[0].channels.get(provider),
+                Some(&binding)
+            );
+            assert_eq!(
+                existing_unselected.discord.bots["provider"]
+                    .auth
+                    .allowed_channel_ids,
+                Some(vec![102])
+            );
+        }
+    }
+
+    #[test]
     fn cli_init_reconfigure_preserves_and_explicitly_clears_agent_kind() {
         use crate::config::AgentKind;
 
@@ -1012,19 +1115,7 @@ mod tests {
         use crate::services::discord::prompt_builder::{DispatchProfile, build_system_prompt};
         use poise::serenity_prelude::ChannelId;
 
-        for (answers, lines) in [
-            (
-                ["대장", "존댓말", "한국어", "Asia/Seoul", "낮음"],
-                &[
-                    "- 사용자를 부르는 호칭은 “대장”입니다.",
-                    "- 말투는 “존댓말”입니다.",
-                    "- 답할 때 쓰는 언어는 “한국어”입니다.",
-                    "- 날짜와 시간의 기준 시간대는 “Asia/Seoul”입니다.",
-                    "- 먼저 제안하는 강도는 “낮음”입니다.",
-                ][..],
-            ),
-            ([""; 5], &[][..]),
-        ] {
+        for kind in [OnboardingAgentKind::General, OnboardingAgentKind::Secretary] {
             let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
             init::PrimaryBot {
                 guild_id: "123",
@@ -1039,7 +1130,7 @@ mod tests {
                     name: "help".into(),
                     role: "assistant".into(),
                 }],
-                &BTreeMap::from([("assistant".into(), Some(OnboardingAgentKind::Secretary))]),
+                &BTreeMap::from([("assistant".into(), Some(kind))]),
                 "test",
                 &crate::config::DatabaseConfig::default(),
                 false,
@@ -1047,15 +1138,25 @@ mod tests {
             .unwrap();
             let channel = ChannelId::new(101);
             let settings = SettingsChannel::of(channel, Some("help"));
-            let binding = crate::services::discord::settings::resolve_role_binding(&settings);
-            let binding = binding.expect("the new channel is bound");
+            let binding = crate::services::discord::settings::resolve_role_binding(&settings)
+                .expect("the new channel is bound");
             let path = crate::services::agent_prompt::resolve_agent_prompt_path(
                 "assistant",
                 Some("claude"),
             )
             .unwrap();
             assert_eq!(Path::new(&binding.prompt_file), path);
-            write_prompt_if_missing(&path, &default_agent_prompt("assistant")).unwrap();
+            let base = default_agent_prompt("assistant");
+            let blank: [Option<String>; 5] = std::array::from_fn(|_| Some(String::new()));
+            let changes = if kind == OnboardingAgentKind::Secretary {
+                &blank[..]
+            } else {
+                &[]
+            };
+            assert!(!path.exists());
+            secretary::save(&path, &base, changes).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), base);
+
             let assembled = || {
                 build_system_prompt(
                     "ctx",
@@ -1074,11 +1175,34 @@ mod tests {
             };
             let before = assembled();
             assert!(before.contains("- role: assistant"), "{before}");
-            let answers = answers.map(|answer| Some(answer.to_owned()));
-            secretary::save(&path, "", &answers).unwrap();
-            let after = assembled();
-            assert_eq!(after == before, lines.is_empty());
-            assert!(after.contains(&lines.join("\n")), "{after}");
+            assert!(!before.contains("## 비서 응대 설정"), "{before}");
+            if kind == OnboardingAgentKind::Secretary {
+                let filled = ["대장", "존댓말", "한국어", "Asia/Seoul", "낮음"]
+                    .map(|answer| Some(answer.to_owned()));
+                secretary::save(&path, &base, &filled).unwrap();
+                let after = assembled();
+                for line in [
+                    "- 사용자를 부르는 호칭은 “대장”입니다.",
+                    "- 말투는 “존댓말”입니다.",
+                    "- 답할 때 쓰는 언어는 “한국어”입니다.",
+                    "- 날짜와 시간의 기준 시간대는 “Asia/Seoul”입니다.",
+                    "- 먼저 제안하는 강도는 “낮음”입니다.",
+                ] {
+                    assert!(after.contains(line), "{after}");
+                }
+                assert_ne!(after, before);
+                secretary::save(&path, &base, &blank).unwrap();
+                assert_eq!(fs::read_to_string(&path).unwrap(), base);
+                assert_eq!(assembled(), before);
+            }
+
+            let edited = format!("{base}\n- hand-edited fixture instruction\n");
+            fs::write(&path, &edited).unwrap();
+            let edited_prompt = assembled();
+            assert!(edited_prompt.contains("hand-edited fixture instruction"));
+            secretary::save(&path, "another nonblank base", changes).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+            assert_eq!(assembled(), edited_prompt);
         }
     }
 
