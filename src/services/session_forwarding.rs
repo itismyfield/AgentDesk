@@ -1144,7 +1144,7 @@ mod tests {
         let key = "host:AgentDesk-claude-a";
         match operation {
             "force-kill" => {
-                super::forward_force_kill(state, target, key, "test", Default::default()).await
+                super::forward_force_kill(state, target, key, "test", &Default::default()).await
             }
             "idle-cleanup" => super::forward_idle_cleanup(state, target, key, "test", None).await,
             "resume-previous" => {
