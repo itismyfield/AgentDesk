@@ -28,6 +28,7 @@ use crate::services::discord::queue_io::input_owner::restart_seed::{
     self as seed, Admitted, Seed, SeedStatus,
 };
 use crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs;
+use crate::services::discord::turn_finalizer::active_supply::restart_ended;
 use crate::services::herdr_launch::clear_epoch::{self, Epoch};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::terminal_switch::Switch;
@@ -82,6 +83,7 @@ where
     let settled = match Seed::prior(&mailbox, &operation).await {
         Ok(SeedStatus::Absent) | Err(_) => match select(&shared, &provider, channel).await {
             Selected::Refused(response) => Err(response),
+            Selected::Unread => Err(REFUSED.into()),
             Selected::Vacant => Ok(None),
             Selected::Target(target) => Ok(Some(target)),
         },
@@ -184,6 +186,7 @@ struct Request {
 
 /// The canonical row a restart acts on.
 pub(in crate::services::discord::commands) enum Selected {
+    Unread,
     /// No execution to end: the greeting's own turn launches the session.
     Vacant,
     Refused(String),
@@ -231,7 +234,8 @@ pub(in crate::services::discord::commands) async fn select(
     {
         HostedLookup::Found(row) => row,
         HostedLookup::Missing => return Selected::Vacant,
-        _ => return Selected::Refused(REFUSED.into()),
+        HostedLookup::Unknown(_) => return Selected::Unread,
+        HostedLookup::Conflict(_) => return Selected::Refused(REFUSED.into()),
     };
     let record = match &row.record {
         HostedRecord::Known(record) if record.external().is_some() => {
@@ -266,12 +270,12 @@ pub(in crate::services::discord::commands) async fn select(
             .await
         {
             Ok(key) => key,
-            Err(_) => return Selected::Refused(REFUSED.into()),
+            Err(_) => return Selected::Unread,
         };
     let dispatch =
         match hosted_execution::http_force::active_dispatch_pg(&pool, row.session_id()).await {
             Ok(dispatch) => dispatch,
-            Err(_) => return Selected::Refused(REFUSED.into()),
+            Err(_) => return Selected::Unread,
         };
     let record = record.clone();
     Selected::Target(Box::new(Target {
@@ -402,7 +406,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     if let Some(moving) = moving {
         let ended = matches!(
             &ended,
-            Ok(Applied::Vacant | Applied::Retired | Applied::Ended)
+            Ok(Applied::Vacant | Applied::Retired | Applied::Ended | Applied::Pending)
         );
         moving.settle(ended).await;
     }
@@ -448,8 +452,9 @@ async fn terminate(
 ) -> Result<Applied, String> {
     let id = target.row.session_id();
     let pool = target.pool.clone();
+    let runtime = shared.clone();
     let applied = end_exact(shared, target, expected, ("restart", None), move |held| {
-        async move { apply(held, &pool, id, &epoch).await }.boxed()
+        async move { apply(&runtime, held, &pool, id, &epoch).await }.boxed()
     })
     .await
     .map_err(failure)?;
@@ -1068,17 +1073,24 @@ fn verify_resume_target(target: &OperatorTarget) -> Result<(), HostedResumeError
     observed.map_err(HostedResumeError::TargetTranscriptMissing)
 }
 
+pub(in crate::services::discord) enum SeedBlocked {
+    Refused(String),
+    Unsettled(String),
+}
+
 /// The greeting starts only once the execution it was queued against is retired and detached;
 /// after a daemon death the permit finishes that itself and never sends a close.
 pub(in crate::services::discord) async fn seed_permit(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     context: &serde_json::Value,
-) -> Result<(), String> {
+) -> Result<(), SeedBlocked> {
+    use SeedBlocked::{Refused, Unsettled};
     let against = seed::target(context);
     let target = match select(shared, &shared.provider, channel).await {
         Selected::Vacant => return Ok(()),
-        Selected::Refused(_) => return Err("현재 세션을 확인할 수 없습니다".into()),
+        Selected::Unread => return Err(Unsettled("현재 세션을 읽지 못했습니다".into())),
+        Selected::Refused(_) => return Err(Refused("현재 세션을 확인할 수 없습니다".into())),
         Selected::Target(target) => target,
     };
     let retired = target.record.state == HostedState::Retired;
@@ -1086,11 +1098,15 @@ pub(in crate::services::discord) async fn seed_permit(
     if Some(nonce) != against.nonce {
         return match other_execution_admits(context, nonce, retired) {
             true => Ok(()),
-            false => Err("재시작 대상이 아닌 세션이 실행 중입니다".into()),
+            false => Err(Refused("재시작 대상이 아닌 세션이 실행 중입니다".into())),
         };
     }
-    if retired && (target.dispatch.is_none() || target.dispatch.as_deref() != against.dispatch) {
-        return Ok(());
+    if retired {
+        let settled = restart_ended(shared, channel, nonce).await;
+        settled.map_err(Unsettled)?;
+        if target.dispatch.is_none() || target.dispatch.as_deref() != against.dispatch {
+            return Ok(());
+        }
     }
     let epoch = clear_epoch::snapshot(shared.provider.as_str(), &shared.token_hash, channel.get());
     let Target {
@@ -1122,15 +1138,18 @@ pub(in crate::services::discord) async fn seed_permit(
         "restart greeting permit recovery"
     );
     match recovered {
-        Ok(Some(held)) => match apply(&held, &pool, row.session_id(), &epoch).await {
-            Applied::Failed => Err("기존 세션 정리를 마치지 못했습니다".into()),
+        Ok(Some(held)) => match apply(shared, &held, &pool, row.session_id(), &epoch).await {
+            Applied::Pending => Err(Unsettled("답변 중 받은 글을 정리하고 있습니다".into())),
+            Applied::Failed => Err(Refused("기존 세션 정리를 마치지 못했습니다".into())),
             _ => Ok(()),
         },
-        Ok(None) => Err("재시작이 끝나지 않아 기존 세션이 계속 실행 중입니다".into()),
-        Err(result) => Err(format!(
+        Ok(None) => Err(Refused(
+            "재시작이 끝나지 않아 기존 세션이 계속 실행 중입니다".into(),
+        )),
+        Err(result) => Err(Refused(format!(
             "기존 세션의 종료를 확인하지 못했습니다: {}",
             result.outcome().1
-        )),
+        ))),
     }
 }
 
@@ -1148,6 +1167,7 @@ enum Applied {
     Vacant,
     Retired,
     Ended,
+    Pending,
     Cleared,
     Failed,
 }
@@ -1157,6 +1177,7 @@ impl Applied {
             Self::Vacant => "종료할 활성 세션이 없어 새 세션으로 시작합니다.",
             Self::Retired => "기존 세션은 이미 종료되어 있습니다.",
             Self::Ended => "기존 세션 종료를 확인했습니다.",
+            Self::Pending => "기존 세션을 종료했습니다. 답변 중 받은 글을 정리하고 있습니다.",
             Self::Cleared => "겹친 비우기 요청으로 재시작을 중단했습니다.",
             Self::Failed => {
                 "기존 세션 종료를 확인했습니다.\n세션 정리를 마치지 못했습니다. 인사말 turn은 시작하지 못했습니다."
@@ -1185,18 +1206,32 @@ pub(in crate::services::discord) fn probe_restart_seed_admitted_for_tests(probe:
 pub(in crate::services::discord) fn probe_restart_seed_for_tests(probe: DisconnectProbe) {
     PROBES.with(|slot| slot.borrow_mut().before_seed = Some(probe));
 }
-async fn apply(held: &RetiredExclusion, pool: &PgPool, id: i64, epoch: &Epoch) -> Applied {
+async fn apply(
+    shared: &Arc<SharedData>,
+    held: &RetiredExclusion,
+    pool: &PgPool,
+    id: i64,
+    epoch: &Epoch,
+) -> Applied {
     if !epoch.unchanged() {
         return clear_selector(held, pool, id).await;
     }
-    match held.disconnect_session_keeping_provider(pool).await {
-        Ok(_) if epoch.unchanged() => Applied::Ended,
-        Ok(_) => clear_selector(held, pool, id).await,
-        Err(error) => {
-            tracing::warn!(%error, "restart disconnect failed");
-            Applied::Failed
-        }
+    let settled = match held.execution() {
+        Some(record) => restart_ended(shared, held.channel(), &record.execution_nonce).await,
+        None => Ok(()),
+    };
+    if let Err(error) = held.disconnect_session_keeping_provider(pool).await {
+        tracing::warn!(%error, "restart disconnect failed");
+        return Applied::Failed;
     }
+    if !epoch.unchanged() {
+        return clear_selector(held, pool, id).await;
+    }
+    if let Err(error) = settled {
+        tracing::warn!(%error, "restart input settlement pending");
+        return Applied::Pending;
+    }
+    Applied::Ended
 }
 async fn clear_selector(held: &RetiredExclusion, pool: &PgPool, id: i64) -> Applied {
     let Some(record) = held.execution() else {

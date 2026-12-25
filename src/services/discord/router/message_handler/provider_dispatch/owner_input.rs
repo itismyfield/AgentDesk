@@ -876,6 +876,9 @@ pub(in crate::services::discord) fn start_idle(
 async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -> Attempt {
     use crate::services::discord::queue_io::transport::QueueTransport;
     use crate::services::discord::recovery_engine::herdr_reader::first_input_hold;
+    use crate::services::discord::turn_finalizer::{
+        active_supply::settle_switched, native_prepare,
+    };
     let transport = QueueTransport::from_runtime(&shared);
     let deps = transport
         .as_ref()
@@ -903,28 +906,29 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     }
     preclaim_wait::before_claim(&shared, channel, &front).await?;
     let origin = InputOrigin::from_context(kept.as_ref());
+    let seed = kept.as_ref().filter(|_| origin == InputOrigin::RestartSeed);
+    if seed.is_none()
+        && let Err(reason) = settle_switched(&shared, channel).await
+    {
+        hold_start(&mailbox, channel, &front).await;
+        return Err(Failure::veto(NoKey::new(Cause::RestartRecovery, reason)));
+    }
     let recovery = super::start_failure::MissingRecovery::default();
-    let refusal_reason =
-        if !crate::services::discord::turn_finalizer::native_prepare::ingress_ready(
-            &shared, channel,
-        )
-        .await
-        {
-            Some("native input ownership unavailable or clearing".into())
-        } else if let Some(context) = kept.as_ref()
-            && let Err(reason) =
-                start_wait::recover_dead(&shared, channel, context, &recovery).await
-        {
-            Some(reason)
-        } else if origin != InputOrigin::RestartSeed
-            && first_input_hold(&shared, &shared.provider, channel, None)
-                .await
-                .is_some()
-        {
-            Some("channel execution unavailable".into())
-        } else {
-            None
-        };
+    let refusal_reason = if !native_prepare::ingress_ready(&shared, channel).await {
+        Some("native input ownership unavailable or clearing".into())
+    } else if let Some(context) = kept.as_ref()
+        && let Err(reason) = start_wait::recover_dead(&shared, channel, context, &recovery).await
+    {
+        Some(reason)
+    } else if seed.is_none()
+        && first_input_hold(&shared, &shared.provider, channel, None)
+            .await
+            .is_some()
+    {
+        Some("channel execution unavailable".into())
+    } else {
+        None
+    };
     let (held, holder) = (front.clone(), mailbox.clone());
     let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
     let claim =
@@ -935,8 +939,9 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     let (settled, answer) = tokio::sync::oneshot::channel();
     let failed =
         super::start_failure::Failure::claimed(&mailbox, &claim).with_recovery(recovery.clone());
-    let permit = super::start_failure::greeting_permit;
-    let failed = permit(&shared, channel, kept.as_ref(), failed).await?;
+    if let Some(context) = seed {
+        failed.greeting_permit(&shared, channel, context).await?;
+    }
     // The claim is held and no turn of it is published yet: a never-started pane ends here.
     crate::services::discord::queue_io::input_owner::pending_recovery::recover(
         &shared, channel, &claim,
@@ -1152,7 +1157,7 @@ fn writer_probe(
 }
 
 /// Marks the start's front held so the drive watches the read a hold armed.
-async fn hold_start(mailbox: &ChannelMailboxHandle, channel: ChannelId, front: &Front) {
+pub(super) async fn hold_start(mailbox: &ChannelMailboxHandle, channel: ChannelId, front: &Front) {
     let held = front.clone();
     let held =
         mailbox.v2_request(move |slot| slot.as_mut().ok_or("V2 not adopted")?.hold_front(&held));

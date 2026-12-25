@@ -8,7 +8,7 @@ use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim};
 use crate::services::discord::queue_io::input_owner::held_watch;
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 use crate::services::discord::queue_io::input_owner::refusal::{
-    Attempt, Cause, Failure as EffectFailure, Refusal,
+    Attempt, Cause, Failure as EffectFailure, NoKey, Refusal,
 };
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
@@ -68,28 +68,6 @@ impl MissingRecovery {
     }
 }
 
-/// A restart's greeting starts only under its permit; a refusal retains it with its notice.
-pub(super) async fn greeting_permit(
-    shared: &Shared,
-    channel: poise::serenity_prelude::ChannelId,
-    kept: Option<&serde_json::Value>,
-    failed: Failure,
-) -> Result<Failure, EffectFailure> {
-    let Some(context) =
-        kept.filter(|kept| InputOrigin::from_context(Some(kept)) == InputOrigin::RestartSeed)
-    else {
-        return Ok(failed);
-    };
-    let permit = crate::services::discord::commands::herdr_seed_permit;
-    let Err(reason) = permit(shared, channel, context).await else {
-        return Ok(failed);
-    };
-    let detail = format!("restart greeting refused: {reason}");
-    let (kind, shared) = (Kind::ExecutorNotWired, Some(shared.clone()));
-    failed.commit(kind, detail, shared, channel, None).await?;
-    Err(EffectFailure::start_failed())
-}
-
 #[derive(Clone)]
 pub(super) struct Failure {
     mailbox: ChannelMailboxHandle,
@@ -118,6 +96,30 @@ impl Failure {
     pub(super) fn with_recovery(mut self, recovery: MissingRecovery) -> Self {
         self.recovery = recovery;
         self
+    }
+
+    pub(super) async fn greeting_permit(
+        &self,
+        shared: &Shared,
+        channel: poise::serenity_prelude::ChannelId,
+        context: &serde_json::Value,
+    ) -> Attempt {
+        use crate::services::discord::commands::{SeedBlocked, herdr_seed_permit};
+        let reason = match herdr_seed_permit(shared, channel, context).await {
+            Ok(()) => return Ok(()),
+            Err(SeedBlocked::Unsettled(reason)) => {
+                super::owner_input::hold_start(&self.mailbox, channel, &self.front).await;
+                let held = NoKey::new(Cause::RestartRecovery, reason);
+                return Err(EffectFailure::veto(held));
+            }
+            Err(SeedBlocked::Refused(reason)) => reason,
+        };
+        let detail = format!("restart greeting refused: {reason}");
+        let (kind, shared) = (Kind::ExecutorNotWired, Some(shared.clone()));
+        self.clone()
+            .commit(kind, detail, shared, channel, None)
+            .await?;
+        Err(EffectFailure::start_failed())
     }
 
     pub(super) async fn discard_recovered(

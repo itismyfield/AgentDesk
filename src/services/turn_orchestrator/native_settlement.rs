@@ -332,11 +332,7 @@ impl ChannelSettlement {
             #[cfg(unix)]
             SettlementEvent::ConfirmNativeRefusal(NativeRefusal { attempt, debt }) => {
                 let current = next.attempts.get(&attempt).ok_or(Refusal::UnknownAttempt)?;
-                let live = current
-                    .attribution
-                    .as_ref()
-                    .filter(|a| a.channel.is_some())
-                    .ok_or(Refusal::UnknownAttempt)?;
+                let live = current.live().ok_or(Refusal::UnknownAttempt)?;
                 if let Some(old) = &live.queue_refusal {
                     return if old == &debt {
                         Ok(None)
@@ -344,16 +340,19 @@ impl ChannelSettlement {
                         Err(Refusal::OutcomeFixed)
                     };
                 }
-                let changed = if let AttemptPhase::Keyed { frame, .. } = &current.phase {
+                let restart = debt == phase::NoKeyQueueDebt::Restart;
+                let changed = if let AttemptPhase::Keyed { frame, .. }
+                | AttemptPhase::Receipted { frame, .. } = &current.phase
+                {
+                    if !restart && !matches!(current.phase, AttemptPhase::Keyed { .. }) {
+                        return Err(Refusal::ReceiptConflict);
+                    }
                     if next.clear.as_ref().is_some_and(|clear| {
                         !clear.confirmed()
                             && (clear.covers(&attempt)
                                 || current.originals().any(|input| clear.protects_input(input)))
                     }) {
                         return Err(Refusal::ControlMismatch);
-                    }
-                    if current.phase.effect().is_some() {
-                        return Err(Refusal::EffectMismatch);
                     }
                     let originals: Vec<_> = current.originals().collect();
                     let frame_hash = frame.hash;
@@ -364,17 +363,25 @@ impl ChannelSettlement {
                                 && old.originals().any(|old| old == input)
                         });
                         let record = next.inputs.get_mut(&input).ok_or(Refusal::UnknownAttempt)?;
+                        if restart && record.delivered.as_ref() == Some(&attempt) {
+                            record.delivered = None;
+                        }
                         if record.delivered.is_some() {
                             return Err(Refusal::ReceiptConflict);
                         }
                         record.may_have_sent = may_have_sent;
                         record.no_key += 1;
-                        record.not_sent = true;
+                        record.not_sent |= !restart;
                     }
-                    next.attempts
+                    let row = next
+                        .attempts
                         .get_mut(&attempt)
-                        .ok_or(Refusal::UnknownAttempt)?
-                        .phase = AttemptPhase::NotSent { frame_hash };
+                        .ok_or(Refusal::UnknownAttempt)?;
+                    row.phase = if restart {
+                        AttemptPhase::Abandoned { frame_hash }
+                    } else {
+                        AttemptPhase::NotSent { frame_hash }
+                    };
                     true
                 } else {
                     self.transition(&mut next, &attempt, &Command::MarkNotSent, Origin::Live)?
@@ -388,22 +395,9 @@ impl ChannelSettlement {
             #[cfg(unix)]
             SettlementEvent::AbandonNativeUnkeyed(NativeUnissued { attempt, restored }) => {
                 let current = next.attempts.get(&attempt).ok_or(Refusal::UnknownAttempt)?;
-                let live = current
-                    .attribution
-                    .as_ref()
-                    .filter(|a| a.channel.is_some())
-                    .ok_or(Refusal::UnknownAttempt)?;
+                let live = current.live().ok_or(Refusal::UnknownAttempt)?;
                 let previous_epoch = live.planned_epoch != 0 && live.planned_epoch < epoch;
-                if previous_epoch != restored
-                    || next.clear.as_ref().is_some_and(|clear| {
-                        clear.withholds_wake(&attempt)
-                            || current.originals().any(|input| clear.protects_input(input))
-                    })
-                    || next.controls.has_intent(&attempt)
-                    || current
-                        .originals()
-                        .any(|input| next.controls.cancelled(input))
-                {
+                if previous_epoch != restored || self.control_holds_input(&attempt, current) {
                     return Err(Refusal::ControlMismatch);
                 }
                 let changed =
@@ -416,24 +410,12 @@ impl ChannelSettlement {
             }
             #[cfg(unix)]
             SettlementEvent::AckNativeRefusal(attempt) => {
-                let current = next
-                    .attempts
-                    .get_mut(&attempt)
-                    .ok_or(Refusal::UnknownAttempt)?;
-                if !matches!(
-                    current.phase,
-                    AttemptPhase::NotSent { .. } | AttemptPhase::Abandoned { .. }
-                ) {
+                let current = next.attempts.get(&attempt).ok_or(Refusal::UnknownAttempt)?;
+                if current.phase.may_have_sent() || current.phase.unresolved() {
                     return Err(Refusal::EffectMismatch);
                 }
-                current
-                    .attribution
-                    .as_mut()
-                    .filter(|a| a.channel.is_some())
-                    .ok_or(Refusal::UnknownAttempt)?
-                    .queue_refusal
-                    .take()
-                    .is_some()
+                let live = next.live_mut(&attempt).ok_or(Refusal::UnknownAttempt)?;
+                live.queue_refusal.take().is_some()
             }
             #[cfg(unix)]
             SettlementEvent::StageSourceGrant { attempt, grant } => {
@@ -487,11 +469,7 @@ impl ChannelSettlement {
                 authority,
             } => {
                 let current = next.attempts.get(&attempt).ok_or(Refusal::UnknownAttempt)?;
-                let live = current
-                    .attribution
-                    .as_ref()
-                    .filter(|a| a.channel.is_some())
-                    .ok_or(Refusal::ForeignSource)?;
+                let live = current.live().ok_or(Refusal::ForeignSource)?;
                 source
                     .validate_stored_identity(
                         &serde_json::to_value(&live.key)
@@ -584,11 +562,7 @@ impl ChannelSettlement {
                     return Err(Refusal::ReceiptConflict);
                 }
                 let current = next.attempts.get(&attempt).ok_or(Refusal::UnknownAttempt)?;
-                let live = current
-                    .attribution
-                    .as_ref()
-                    .filter(|a| a.channel.is_some())
-                    .ok_or(Refusal::ForeignSource)?;
+                let live = current.live().ok_or(Refusal::ForeignSource)?;
                 if live.source.is_none()
                     || live
                         .receipts
@@ -956,6 +930,10 @@ enum Origin {
 }
 
 impl Attempt {
+    fn live(&self) -> Option<&Attribution> {
+        self.attribution.as_deref().filter(|a| a.channel.is_some())
+    }
+
     fn originals(&self) -> impl Iterator<Item = u64> + '_ {
         std::iter::once(self.ticket.input).chain(
             self.attribution
