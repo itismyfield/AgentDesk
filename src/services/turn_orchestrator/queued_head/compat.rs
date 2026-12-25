@@ -42,9 +42,6 @@ pub enum SnapshotRead {
 }
 
 impl SnapshotRead {
-    pub(crate) fn unfinished_claude_handoff(&self) -> bool {
-        matches!(self, Self::ReadOnlyV2(v2) if v2.unfinished_handoff.is_some())
-    }
     /// Whether a V2 file still owes a pre-key source pin its history ACK.
     #[cfg(unix)]
     pub(crate) fn v2_owes_source_ack(&self) -> bool {
@@ -95,9 +92,6 @@ impl SnapshotV2 {
             || self.admission_binds.iter().any(|bind| {
                 matches!(&bind.at, BindAt::Attempt { identity, attempt }
                     if names(identity) && !self.retained_inputs.iter().any(|entry| entry.closes_bind(identity, attempt)))
-            })
-            || self.unfinished_handoff.as_ref().is_some_and(|handoff| {
-                names(&handoff.original) || handoff.spender.as_ref().is_some_and(names)
             })
             || self.source_bindings.iter().any(|binding| {
                 serde_json::from_value::<QueueIdentity>(binding.ticket.key.identity())

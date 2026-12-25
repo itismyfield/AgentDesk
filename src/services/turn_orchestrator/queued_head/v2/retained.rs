@@ -581,9 +581,6 @@ impl Owner {
             &mut next,
             super::effort_continue::Dropped::Only(&dropped),
         );
-        for item in &dropped {
-            next.handoff_input_left(&sources::identity(item));
-        }
         self.commit(next)?;
         self.revoke_front();
         Ok(())
