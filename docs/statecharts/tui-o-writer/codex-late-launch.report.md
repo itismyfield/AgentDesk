@@ -68,7 +68,7 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 | 다른 턴 | 두 번째 opener, ID 불일치 end/output, 첫 end 뒤 새 assistant/autonomous activity는 Refuse | 초기와 final 모두 거절. 첫 턴 출력만 잘라 채택하는 별도 알고리즘은 제안하지 않음 |
 | 부분 줄/IO 오류/한도 초과/파일 교체 | 기존처럼 부분 줄·일시 IO는 Wait; 한도·교체·malformed는 Refuse | 완전한 prefix가 길어졌으면 Again, 이미 판단한 prefix 바이트 변경은 Refuse |
 
-`RecordFact`는 turn association 정보를 모두 보존하지 않는다. 구현 시 `classify`의 결과만 보고 허용하지 말고 **원래 raw record의 turn ID와 순서/경계를 보조 검사**한다. response_item 자체에 turn ID가 없는 지원 형식은 하나의 named opener 이후, 다른 입력/opener/end가 없다는 순차 증거로 연결한다. 같은 첫 턴임을 입증할 수 없는 구형 형식은 Wait/Refuse로 남긴다. 분류 근거는 `shadow/identity.rs:32-46`, `:268-337`, `late_adopt/codex/prefix.rs:110-212`다. 이 설계는 native ID 없는 output을 정상 output으로 승격하지 않는다.
+`RecordFact`는 turn association 정보를 모두 보존하지 않는다. 구현 시 `classify`의 결과만 보고 허용하지 말고 **원래 raw record의 turn ID와 순서/경계를 보조 검사**한다. response_item 자체에 turn ID가 없는 지원 형식은 하나의 named opener 이후, 다른 입력/opener/end가 없다는 순차 증거로 연결한다. 같은 첫 턴임을 입증할 수 없는 구형 형식은 Wait/Refuse로 남긴다. 분류 근거는 `shadow/identity.rs:32-46`, `:268-337`, `late_adopt/codex/prefix.rs`다. 이 설계는 native ID 없는 output을 정상 output으로 승격하지 않는다.
 
 ## 대안 B: launch/input handshake
 
@@ -120,7 +120,7 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 | rehydrate / manual rebind | `runtime_binding.rs:350-428`, `runtime_binding/pane_registration.rs:88`, `:249`, `discord/recovery_engine/manual_rebind/episode_handoff.rs:135`, `discord/tui_prompt_relay/herdr_source.rs:314` | restarted→restore. init 복원과 새 commit 구분 |
 | Codex dead/orphan eviction / explicit remove | `discord/tui_prompt_relay/rehydration.rs` , , , `runtime_binding.rs` (`evict_dead_tmux_mirror`, `remove_tmux_mirror`, `with_runtime_binding_authority`), `session_resume.rs` (`clear_resume_runtime_binding`) | `LateInvalidate`의 rebound/evicted; source authority와 init 직렬화 요구 |
 | output classification / emission | `tui_o/shadow/identity.rs:268-337`, `codex_tui/rollout_tail/parser.rs`(`rollout_messages`, `accept_next_record`, `emit_herdr_terminal`), `rollout_tail/following_source.rs`(`tail_with_clock`) | clean/announced/identified/unidentified/turnEnd/secondInput/otherTurn. native record와 send를 분리 |
-| first judge | `tui_o/writer/late_adopt/codex.rs:203-230`, `codex/prefix.rs:110-212` | waiting→checked/skipped |
+| first judge | `tui_o/writer/late_adopt/codex.rs:203-230`, `codex/prefix.rs` | waiting→checked/skipped |
 | fence / final recheck | `late_adopt/codex.rs:255-286`, `:314-347`, `writer/activation.rs:195-246` | checked 뒤 output 증가; 전송 0/1, unsafe commit 여부 |
 | body claim | `tui_o/channel_policy/adoption.rs:294-343` | Legacy sends 0/1. 1은 첫 send 시작 사실이며 무제한 운영 counter를 1로 제한했다는 뜻 아님 |
 | lifecycle 경로 (전 행은 위 표) | `judged_stop.rs:174`, `native_stop.rs:58`, `control.rs:510`, `clear_teardown.rs:61`, [T3 이전 provider teardown](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/provider_teardown.rs#L75), `host/recover.rs:47` | live/restarted/cancelled/terminated/cleared/stopped. 환경이 한 번 무효화. current/old nonce를 문자열 숫자로 invent하지 않음 |
