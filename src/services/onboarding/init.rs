@@ -241,6 +241,11 @@ pub(super) fn onboarding_channel(
     channel.id = Some(id.to_string());
     channel.name = Some(name.to_string());
     channel.provider = Some(provider.to_string());
+    for moved in agent.channels.take_moved(provider, id) {
+        channel.workspace = channel.workspace.or(moved.workspace);
+        channel.prompt_file = channel.prompt_file.or(moved.prompt_file);
+        channel.aliases.extend(moved.aliases);
+    }
     channel
 }
 
