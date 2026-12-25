@@ -190,6 +190,35 @@ mod tests {
             .unwrap(),
         );
         let _owned = test_override::force_channels(&[(CELL, ClaudeTui), (LIVE, ClaudeTui)]);
+        let read = |channel_id| {
+            stall::resolve_transcript_binding_stall(
+                "claude",
+                None,
+                None,
+                None,
+                E2eCells::is_configured_cell,
+                Some(true),
+                stall::TurnFacts {
+                    channel_id,
+                    relay_attached: false,
+                    turn_open: true,
+                    turn_age_secs: Some(900),
+                },
+            )
+        };
+        let _writers = [CELL, LIVE].map(|channel_id| {
+            let writer = Publisher::new(channel_id);
+            writer.publish(ChannelProgress {
+                debt: 1,
+                serial: 10,
+                ..Default::default()
+            });
+            assert_eq!(read(channel_id), stall::TranscriptBindingStall::None);
+            writer
+        });
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(400)).await;
+        tokio::time::resume();
         let registry = HealthRegistry::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
         shared
@@ -205,26 +234,9 @@ mod tests {
         crate::logging::test_capture::pin_callsite_interest();
         let _logs = tracing::subscriber::set_default(subscriber);
         for channel_id in [CELL, LIVE] {
-            let writer = Publisher::new(channel_id);
-            writer.publish(ChannelProgress {
-                debt: 1,
-                serial: 10,
-                ..Default::default()
-            });
-            stall::o_witness_backdate_for_tests(channel_id, 10, 400);
-            stall::resolve_transcript_binding_stall(
-                "claude",
-                None,
-                None,
-                None,
-                E2eCells::is_configured_cell,
-                Some(true),
-                stall::TurnFacts {
-                    channel_id,
-                    relay_attached: false,
-                    turn_open: true,
-                    turn_age_secs: Some(900),
-                },
+            assert_eq!(
+                read(channel_id),
+                stall::TranscriptBindingStall::ODeliveryStalled
             );
             let node = serde_json::to_value(build_health_snapshot(&registry).await).unwrap();
             let reasons = &node["degraded_reasons"];

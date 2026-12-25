@@ -292,9 +292,8 @@ pub mod services {
         pub use crate::services::turn_orchestrator::load_pending_queues;
         use crate::services::turn_orchestrator::{
             ActiveTurnKind, CancelActiveTurnResult, CancelQueuedMessageResult,
-            ChannelMailboxSnapshot, HydratePendingQueueResult,
-            PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER, QueueExitEvent, QueueExitKind,
-            VALVE_CLEARED_DISPATCH_MARKER_GRACE, load_channel_pending_dispatch_marker,
+            ChannelMailboxSnapshot, HydratePendingQueueResult, QueueExitEvent, QueueExitKind,
+            load_channel_pending_dispatch_marker,
         };
         pub(super) use crate::services::turn_orchestrator::{Intervention, InterventionMode};
         #[cfg(any(test, feature = "test-support"))]

@@ -2,7 +2,7 @@ use super::tui_session_launch::launch_policy::render_codex_tui_launch_script;
 use super::*;
 
 #[test]
-fn startup_update_check_is_disabled_for_fresh_resume_and_readonly_tui() {
+fn tui_launch_disables_update_checks_and_requests_reasoning_summaries() {
     for resume in [None, Some("session-123")] {
         for readonly in [false, true] {
             let args = codex_tui_option_args(
@@ -16,6 +16,7 @@ fn startup_update_check_is_disabled_for_fresh_resume_and_readonly_tui() {
                 .map(|pair| pair[1].as_str())
                 .collect();
             assert!(overrides.contains(&"check_for_update_on_startup=false"));
+            assert!(overrides.contains(&"model_reasoning_summary=detailed"));
             let script = render_codex_tui_launch_script("", "/opt/bin/codex", &args);
             assert!(script.contains("'-c' 'check_for_update_on_startup=false'"));
         }

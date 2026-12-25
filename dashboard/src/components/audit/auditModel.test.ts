@@ -13,6 +13,9 @@ describe("audit bindings", () => {
     expect(auditProviders(agent("b", "codex", { discord_channel_alt: "2" }))).toEqual(["codex"]);
     expect(auditProviders(agent("c", "codex", { discord_channel_id: "3" }))).toEqual(["codex"]);
     expect(auditProviders(agent("d", "claude", { discord_channel_id: "4" }))).toEqual(["claude"]);
+    expect(auditProviders(agent("ag", "antigravity", { discord_channel_id: "5", discord_channel_cc: "1" }))).toEqual(["claude", "antigravity"]);
+    expect(defaultAuditProvider(agent("ag", "antigravity", { discord_channel_id: "5", discord_channel_cc: "1" }))).toBe("antigravity");
+    expect(auditProviders(agent("ag", "antigravity", { discord_channel_id: "1", discord_channel_cc: "1" }))).toEqual(["claude"]);
     expect(auditProviders(agent("e", "claude", { discord_channel_cc: "  " }))).toEqual([]);
   });
 

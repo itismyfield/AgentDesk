@@ -628,9 +628,19 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     let claude = |text, index| Some((text, "claude_terminal_result", "result_event_index", index));
     let agy = Some((agy_answer, "agy_terminal_result", "result_event_index", 1));
     let codex = Some((answer, "codex_terminal_message", "assistant_event_index", 2));
+    let claude_reply = Some((
+        answer,
+        "claude_terminal_message",
+        "assistant_event_index",
+        2,
+    ));
+    let said = |text: &str| json!({"kind":"assistant", "status":"success", "content":text});
     #[rustfmt::skip]
     let cases = [
         ("claude-boundary", "claude", Completed, json!([commentary, tool, result(answer)]), claude(answer, 2), "success"),
+        ("claude-without-result", "claude", Completed, json!([said("progress"), tool, said(answer)]), claude_reply, "success"),
+        ("claude-cut-before-reply", "claude", Completed, json!([said("progress"), tool]), None, "partial"),
+        ("claude-without-result-no-reply", "claude", Completed, json!([said("NO_REPLY")]), None, "partial"),
         ("codex-boundary", "codex", Completed, json!([commentary, tool, assistant(&codex_final), result(&codex_done)]), codex, "success"),
         ("agy-compatibility", "antigravity", Completed, json!([commentary, result(agy_answer)]), agy, "success"),
         ("archive-single", "antigravity", Completed, json!([commentary, result(agy_answer)]), agy, "success"),
