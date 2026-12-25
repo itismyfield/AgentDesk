@@ -11,6 +11,7 @@ use crate::services::tui_o::writer::{
     input_notices::NoticeOrigin,
 };
 use crate::services::turn_orchestrator::native_settlement as settlement;
+use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
 use std::fs::{self, File};
 use std::future::Future;
 use std::io::{self, Write};
@@ -255,7 +256,6 @@ async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
         .unwrap()
         .write_all(b"\n")
         .unwrap();
-    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
     capture
         .sources
         .capture(&mut capture.writer, &mut capture.deriver, &mut capture.owed)
@@ -288,7 +288,7 @@ pub(super) async fn bound_herdr_session(
     }
 }
 
-async fn ended_fixture(
+pub(super) async fn ended_fixture(
     pool: &sqlx::PgPool,
     shared: &SharedData,
     rig: &HerdrRig,
@@ -604,6 +604,16 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
 }
 
 #[tokio::test]
+async fn a_claude_pane_closed_mid_turn_ends_its_turn_and_posts_one_notice_pg() {
+    claude_exit_mid_turn(RowAtNotice::PaneClosed).await;
+}
+
+#[tokio::test]
+async fn a_claude_exit_whose_notice_failed_once_settles_and_posts_one_notice_pg() {
+    claude_exit_mid_turn(RowAtNotice::SaveFailedOnce).await;
+}
+
+#[tokio::test]
 async fn a_claude_exit_across_a_restart_posts_one_exit_notice_and_no_repeat_pg() {
     claude_exit_mid_turn(RowAtNotice::Bound).await;
 }
@@ -621,6 +631,8 @@ async fn a_claude_exit_whose_row_the_next_input_replaced_posts_one_notice_pg() {
 #[derive(Clone, Copy, PartialEq)]
 enum RowAtNotice {
     NoRestart,
+    PaneClosed,
+    SaveFailedOnce,
     Bound,
     Retired,
     Replaced,
@@ -714,11 +726,14 @@ pub(super) fn serve_writer(
 
 async fn claude_exit_mid_turn(row: RowAtNotice) {
     use super::native_redesign_red::{r3_boot, r3_channel, r3_keyed, r3_reserve, stop_shared};
-    use crate::services::discord::turn_finalizer::active_supply::retry_channels;
     use serde_json::json;
     use std::os::unix::fs::MetadataExt;
 
-    let restarted = row != RowAtNotice::NoRestart;
+    let restarted = matches!(
+        row,
+        RowAtNotice::Bound | RowAtNotice::Retired | RowAtNotice::Replaced
+    );
+    let row_ended_first = matches!(row, RowAtNotice::Retired | RowAtNotice::Replaced);
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
     let dir = root.join("runtime");
@@ -778,13 +793,12 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     capture.poll(&shared).await;
 
-    let finish_writer = serve_writer(
-        channel,
-        &shared,
-        ShadowProvider::Claude,
-        capture.writer,
-        capture.bindings,
-    );
+    let writer = (capture.writer, capture.bindings);
+    let served = shared.clone();
+    let serve = move || {
+        let (writer, bindings) = writer;
+        serve_writer(channel, &served, ShadowProvider::Claude, writer, bindings)
+    };
 
     let notices = async || -> Vec<String> {
         sqlx::query_scalar("SELECT content FROM message_outbox WHERE target=$1 ORDER BY id")
@@ -801,18 +815,55 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
             .with_writer(move || writer.try_clone().unwrap())
             .finish(),
     );
-    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
+    let (mut serve, mut finish_writer) = (Some(serve), None);
+    if !row_ended_first {
+        finish_writer = serve.take().map(|serve| serve());
+        crate::services::tui_o::writer::host::drained(channel, WAIT_CAP)
+            .await
+            .unwrap();
+    }
     assert!(notices().await.is_empty(), "a live provider ends no turn");
 
     let path = &f.ticket.source.as_ref().unwrap().transcript;
     let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
     write!(file, "{answer}\n{{\"type\":\"").unwrap();
     file.write_all(&"한".as_bytes()[..2]).unwrap();
-    exit_provider("claude", &nonce, &dir, &rig);
-    if !restarted {
-        released_by_its_writer(&shared, turn.channel_id).await;
+    if row == RowAtNotice::SaveFailedOnce {
+        sqlx::raw_sql(
+            "CREATE FUNCTION i9054_down() RETURNS trigger LANGUAGE plpgsql AS
+                $$ BEGIN RAISE EXCEPTION 'pg down'; END $$;
+             CREATE TRIGGER i9054_down BEFORE INSERT ON message_outbox
+                FOR EACH ROW EXECUTE FUNCTION i9054_down();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
     }
-    if matches!(row, RowAtNotice::Retired | RowAtNotice::Replaced) {
+    if row == RowAtNotice::PaneClosed {
+        rig.exists(
+            crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
+            false,
+        );
+    } else {
+        exit_provider("claude", &nonce, &dir, &rig);
+    }
+    if row == RowAtNotice::SaveFailedOnce {
+        poll_within(
+            async || {
+                let log = fs::read_to_string(log.path()).unwrap();
+                log.contains("pg down").then_some(()).ok_or(log)
+            },
+            WAIT_CAP,
+            "the exit notice fails to save",
+        )
+        .await
+        .unwrap();
+        sqlx::raw_sql("DROP TRIGGER i9054_down ON message_outbox")
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    if row_ended_first {
         use crate::services::{herdr_launch::retire::Scope, session_host::registry::retire};
         let ended = hosted_row(&shared, &pool, channel).await;
         retire(&pool, &ended, Scope::Missing).await.unwrap();
@@ -820,10 +871,24 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
     if row == RowAtNotice::Replaced {
         install_next_execution(&shared, &pool, channel).await;
     }
-    retry_channels(&shared).await;
-    retry_channels(&shared).await;
+    if let Some(serve) = serve.take() {
+        finish_writer = Some(serve());
+    }
+    settled_by_its_writer(&owner, &id).await;
+    poll_within(
+        async || {
+            let posts = capture.posts.to(channel);
+            (!posts.is_empty())
+                .then_some(())
+                .ok_or_else(|| "no output posted".to_owned())
+        },
+        WAIT_CAP,
+        "the ended turn's output is posted",
+    )
+    .await
+    .unwrap();
     drop(logged);
-    finish_writer().await;
+    finish_writer.unwrap()().await;
 
     let posts = capture.posts.to(channel);
     let shown = notices().await;
@@ -833,7 +898,21 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
         drop(owner);
         stop_shared(shared).await;
         shared = r3_boot(&root, &authority, &pool, 3);
-        retry_channels(&shared).await;
+        r3_channel(&shared, channel).await;
+        let bindings = Arc::new(
+            crate::services::tui_o::writer::binding::ChannelBindingLog::new(
+                channel,
+                ShadowProvider::Claude,
+            ),
+        );
+        crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+            channel,
+            shared.clone(),
+            bindings,
+        )
+        .inner
+        .retry()
+        .await;
     }
     let notices = notices().await;
     let log = fs::read_to_string(log.path()).unwrap();
@@ -845,8 +924,9 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
         .filter(|line| line.contains("herdr_provider_exit"))
         .collect();
     assert_eq!(exits.len(), 1, "{log}");
-    assert!(exits[0].contains("exit_code=37"), "{}", exits[0]);
-    if matches!(row, RowAtNotice::NoRestart | RowAtNotice::Bound) {
+    let status = exits[0].contains("exit_code=37");
+    assert_eq!(status, row != RowAtNotice::PaneClosed, "{}", exits[0]);
+    if !row_ended_first {
         for field in [
             "herdr_event=\"pane_missing\"",
             "provider_pid=",
@@ -886,8 +966,23 @@ fn exit_provider(provider: &str, nonce: &str, cwd: &Path, rig: &HerdrRig) {
     );
 }
 
+pub(super) async fn settled_by_its_writer(owner: &EffectOwner, id: &settlement::AttemptId) {
+    poll_within(
+        async || {
+            let store = owner.lock().await;
+            let phase = &store.settlement().attempt(id).unwrap().phase;
+            matches!(phase, settlement::AttemptPhase::Retired { .. })
+                .then_some(())
+                .ok_or_else(|| format!("unsettled turn: {phase:?}"))
+        },
+        WAIT_CAP,
+        "the ended execution's turn settles without a periodic pass",
+    )
+    .await
+    .unwrap();
+}
+
 async fn released_by_its_writer(shared: &Arc<SharedData>, channel: ChannelId) {
-    use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
     poll_within(
         async || match shared.mailbox(channel).has_active_turn().await {
             Ok(false) => Ok(()),
@@ -1003,6 +1098,15 @@ fn started_codex(root: &Path, channel: u64) -> (String, String, PathBuf) {
 
 #[tokio::test]
 async fn a_codex_exit_mid_turn_resumes_its_thread_for_the_next_message_pg() {
+    codex_exit_mid_turn(true).await;
+}
+
+#[tokio::test]
+async fn a_codex_pane_closed_mid_turn_resumes_its_thread_for_the_next_message_pg() {
+    codex_exit_mid_turn(false).await;
+}
+
+async fn codex_exit_mid_turn(status_written: bool) {
     use super::native_redesign_red::{r3_channel, r3_keyed, r3_reserve};
     use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
     use crate::services::codex::herdr_turn::{CodexHerdrTurn, launch_of_for_test};
@@ -1078,7 +1182,14 @@ async fn a_codex_exit_mid_turn_resumes_its_thread_for_the_next_message_pg() {
         capture.bindings,
     );
 
-    exit_provider("codex", &nonce, &root, &rig);
+    if status_written {
+        exit_provider("codex", &nonce, &root, &rig);
+    } else {
+        rig.exists(
+            crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
+            false,
+        );
+    }
     released_by_its_writer(&shared, turn.channel_id).await;
     finish_writer().await;
 
@@ -1130,6 +1241,7 @@ struct PollCalls {
     terminals: Vec<Terminal>,
     offers: Vec<Result<bool, String>>,
     proofs: Vec<Evidence>,
+    receipts: Vec<Result<ReceiptReply, String>>,
 }
 
 struct PollProbe {
@@ -1206,7 +1318,11 @@ impl EvidencePort for PollProbe {
         current: Observation,
         origin: NoticeOrigin,
     ) -> PortReply<'_, Result<ReceiptReply, String>> {
-        self.port.receipt(observed, current, origin)
+        Box::pin(async move {
+            let result = self.port.receipt(observed, current, origin).await;
+            self.calls.lock().unwrap().receipts.push(result.clone());
+            result
+        })
     }
 
     fn abstain(
@@ -1402,7 +1518,7 @@ async fn under_terminal_latch_after<W, F: Future<Output = ()>>(
     submit: impl Fn(W) -> tokio::task::JoinHandle<Result<bool, String>>,
     at_latch: impl FnOnce() -> F,
 ) -> Result<(), String> {
-    use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    use adk_test_support::test_support::wait::await_within;
     let turn =
         |key: &TurnKey| crate::db::turns::discord_turn_id(key.channel_id.get(), key.user_msg_id);
     let mut latch = pool.begin().await.unwrap();
@@ -2278,8 +2394,8 @@ async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
 }
 
 #[tokio::test]
-async fn an_ended_input_stops_its_receipt_retry_once_the_channel_moves_to_another_source_pg() {
-    use super::native_redesign_red::{r3_boot, r3_poll};
+async fn an_ended_input_offers_no_receipt_and_never_holds_the_next_one_pg() {
+    use super::native_redesign_red::{r3_boot, r3_keyed, r3_reserve_at, stop_shared};
     use crate::services::tui_o::writer::binding::{BindingRecord, BindingTarget};
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
@@ -2290,32 +2406,71 @@ async fn an_ended_input_stops_its_receipt_retry_once_the_channel_moves_to_anothe
     let channel = 84_680_047;
     let frames = root.join("runtime/moved.json");
     let target = effect_target(&root);
-    let (f, id, _owner) = effect_fixture(&shared, &frames, channel, false, target).await;
+    bound_herdr_session(&shared, channel, &target).await;
+    let (f, ended, owner) = effect_fixture(&shared, &frames, channel, false, target).await;
     let row = |id: &str, text: &str| {
         format!(
             "{}\n",
             serde_json::json!({"type":"user","uuid":id,"message":{"content":text}})
         )
     };
-    let transcript = &f.ticket.source.as_ref().unwrap().transcript;
-    fs::write(transcript, row("own", "한국어 원본 입력")).unwrap();
-    commit_cancel(&shared, channel, &id).await;
-    let mut capture = SupplyCapture::new(&f, &root.join("moved-store"), true);
-    r3_poll(&mut capture, &shared).await;
-    r3_poll(&mut capture, &shared).await;
-    assert!(capture.sources.native_state().1, "same source");
+    let mut source = f.ticket.source.clone().unwrap();
+    let own = row("own", "한국어 원본 입력");
+    fs::write(&source.transcript, &own).unwrap();
+    source.offset = own.len() as u64;
+    let input = (channel + 2, "next input", None);
+    let (next, key) = r3_reserve_at(&shared, channel, input, "next", &source, false, true).await;
+    let owners = shared.restart.native_channel_owners.get().unwrap();
+    owners
+        .bind_source_for_tests(channel, &next, source.clone(), 1)
+        .await
+        .unwrap();
+    r3_keyed(&shared, channel, &next, &key).await;
+    commit_cancel(&shared, channel, &ended).await;
+    fs::write(&source.transcript, own + &row("next", "next input")).unwrap();
 
-    let next = root.join("runtime/next.jsonl");
-    fs::write(&next, row("next", "next input")).unwrap();
-    let next =
-        crate::services::tui_o::shadow::binding_reader::source_id_for("next", &next).unwrap();
+    let offered = async |capture: &mut SupplyCapture, shared: &Arc<SharedData>| {
+        let (port, calls) = recording_port(&f, shared, capture, None, false);
+        for _ in 0..2 {
+            capture.sources.follow(&mut capture.writer).unwrap();
+            capture
+                .sources
+                .capture(&mut capture.writer, &mut capture.deriver, &mut capture.owed)
+                .unwrap();
+            capture.sources.tend(&mut capture.writer).unwrap();
+            capture.sources.offer_native(&port).await;
+        }
+        std::mem::take(&mut calls.lock().unwrap().receipts)
+    };
+    let mut capture = SupplyCapture::new(&f, &root.join("moved-store"), true);
+    assert_eq!(
+        offered(&mut capture, &shared).await,
+        [Ok(ReceiptReply::Recorded)],
+        "only the next input's receipt is offered"
+    );
+    assert!(matches!(
+        owner
+            .lock()
+            .await
+            .settlement()
+            .attempt(&next)
+            .unwrap()
+            .phase,
+        settlement::AttemptPhase::Receipted { .. }
+    ));
+    commit_cancel(&shared, channel, &next).await;
+
+    let moved = root.join("runtime/next.jsonl");
+    fs::write(&moved, row("moved", "moved input")).unwrap();
+    let moved =
+        crate::services::tui_o::shadow::binding_reader::source_id_for("next", &moved).unwrap();
     let mut pending = capture.bindings.events.lock().unwrap()[0].clone();
     let BindingRecord::Bound { old, new, .. } = &mut pending.record else {
         panic!("the first event binds the old source");
     };
     let waiting = BindingTarget::Pending {
-        payload_session_id: next.session_id.clone(),
-        payload_transcript_path: next.path.clone(),
+        payload_session_id: moved.session_id.clone(),
+        payload_transcript_path: moved.path.clone(),
     };
     let BindingTarget::Source(left) = std::mem::replace(new, waiting) else {
         panic!("the first event names the old source");
@@ -2326,16 +2481,87 @@ async fn an_ended_input_stops_its_receipt_retry_once_the_channel_moves_to_anothe
     resolved.seq = 3;
     resolved.record = BindingRecord::Resolved {
         resolves_seq: 2,
-        source: next,
+        source: moved,
     };
-    for (event, retrying) in [(pending, true), (resolved, false)] {
+    for event in [pending, resolved] {
         let seq = event.seq;
         capture.bindings.events.lock().unwrap().push(event);
         capture.bindings.notice.send_replace(seq);
-        r3_poll(&mut capture, &shared).await;
-        r3_poll(&mut capture, &shared).await;
-        assert_eq!(capture.sources.native_state().1, retrying, "binding {seq}");
+        let replies = offered(&mut capture, &shared).await;
+        assert!(replies.is_empty(), "binding {seq}: {replies:?}");
     }
+    assert!(
+        !capture.sources.native_state().1,
+        "the left source is quiet"
+    );
+    let events = capture.bindings.events.lock().unwrap().clone();
+    drop((capture, owner));
+    stop_shared(shared).await;
+
+    let shared = r3_boot(&root, &authority, &pool, 2);
+    let mut capture = SupplyCapture::new(&f, &root.join("booted-store"), true);
+    *capture.bindings.events.lock().unwrap() = events;
+    capture.bindings.notice.send_replace(3);
+    let replies = offered(&mut capture, &shared).await;
+    let retrying = capture.sources.native_state().1;
+    assert_eq!((replies, retrying), (Vec::new(), false), "after a reboot");
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_stopped_input_seen_twice_never_holds_the_next_one_pg() {
+    use super::native_redesign_red::{r3_boot, r3_keyed, r3_reserve_at};
+    use serde_json::json;
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    let channel = 84_680_049;
+    let frames = root.join("runtime/stopped.json");
+    let target = effect_target(&root);
+    bound_herdr_session(&shared, channel, &target).await;
+    let (f, stopped, owner) = effect_fixture(&shared, &frames, channel, true, target).await;
+    b2b_active(&f, &shared).await;
+    let mut source = f.ticket.source.clone().unwrap();
+    let user = |id: &str, text: &str| json!({"type":"user","uuid":id,"sessionId":"native","message":{"content":text}});
+    let prompts = format!("{OWN_ROW}\n{}\n", user("foreign", "외부 입력"));
+    fs::write(&source.transcript, &prompts).unwrap();
+    let through = prompts.len() as u64;
+    exact_member(&owner, &stopped, &f, OWN_ROW.len() as u64 + 1, through).await;
+    let mut capture = SupplyCapture::new(&f, &root.join("stopped-store"), true);
+    capture.poll(&shared).await;
+    let phase = async |id: &settlement::AttemptId| {
+        let store = owner.lock().await;
+        store.settlement().attempt(id).unwrap().phase.clone()
+    };
+    assert!(phase(&stopped).await.barrier().is_some());
+
+    source.offset = through;
+    let input = (channel + 2, "next input", None);
+    let (next, key) = r3_reserve_at(&shared, channel, input, "next", &source, false, true).await;
+    let owners = shared.restart.native_channel_owners.get().unwrap();
+    owners
+        .bind_source_for_tests(channel, &next, source.clone(), 1)
+        .await
+        .unwrap();
+    r3_keyed(&shared, channel, &next, &key).await;
+    let again = json!({"type":"attachment","uuid":"own-command","sessionId":"native","attachment":{
+        "type":"queued_command","prompt":"한국어 원본 입력","commandMode":"prompt","origin":{"kind":"human"}
+    }});
+    let mut transcript = File::options()
+        .append(true)
+        .open(&source.transcript)
+        .unwrap();
+    writeln!(transcript, "{again}\n{}", user("next", "next input")).unwrap();
+    capture.poll(&shared).await;
+    let phase = phase(&next).await;
+    assert!(
+        matches!(phase, settlement::AttemptPhase::Receipted { .. }),
+        "the next input is received: {phase:?}"
+    );
     pool.close().await;
     db.drop().await;
 }
