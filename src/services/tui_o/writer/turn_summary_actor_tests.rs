@@ -432,7 +432,7 @@ async fn boot_excludes_the_stale_progress_of_a_failed_turn_and_posts_its_cause()
             error: Some("rate_limit".into()),
         }),
     );
-    let error = "API Error: limit reached";
+    let error = "You've hit your weekly limit · resets 2pm (Asia/Seoul) · out of usage credits";
     append(
         &path,
         &native(serde_json::json!({
@@ -455,6 +455,7 @@ async fn boot_excludes_the_stale_progress_of_a_failed_turn_and_posts_its_cause()
         "second answer",
         error,
         "계정 사용량 한도에 도달했어요.",
+        "재설정 시각은 2026-11-02 14:00:00 KST입니다.",
         "진행 표시 4건을 생략",
     ] {
         let shown = posts.iter().filter(|post| post.contains(text)).count();

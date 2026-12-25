@@ -21,13 +21,12 @@ pub(in crate::services::discord::commands) fn inherited_launch_role(
     channel_name: Option<&str>,
     parent: Option<ResumeParent>,
 ) -> Option<crate::services::channel_roles::RoleProjection> {
-    let inherited = parent
-        .as_ref()
-        .map(|(id, name)| (*id, name.as_deref()))
-        .filter(|(id, name)| {
-            crate::services::discord::agentdesk_config::thread_inheritance_enabled(*id, *name)
-        });
-    crate::services::discord::org_schema::launch_role(channel, channel_name, inherited)
+    use crate::services::channel_roles::{SettingsChannel, resolve_role_binding};
+    resolve_role_binding(&SettingsChannel::under(
+        channel,
+        channel_name,
+        parent.as_ref(),
+    ))
 }
 
 pub(in crate::services::discord::commands) async fn resume_channel_labels(

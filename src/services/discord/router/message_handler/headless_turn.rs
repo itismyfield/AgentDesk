@@ -136,7 +136,7 @@ async fn start_reserved_headless_turn_admitted(
     );
     if resolved_role_binding.role_binding.is_none() && early_thread_parent.is_none() {
         resolved_role_binding.role_binding = metadata_parent_channel_id(metadata.as_ref())
-            .and_then(|parent_id| resolve_role_binding(parent_id, None));
+            .and_then(|parent_id| direct_role_binding(parent_id, None));
     }
     let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
     let role_binding = resolved_role_binding.role_binding.take();
@@ -387,8 +387,12 @@ async fn start_reserved_headless_turn_admitted(
             .sessions
             .get(&channel_id)
             .and_then(|session| session.channel_name.as_deref());
-        settings::resolve_dispatch_profile(channel_id, channel_name)
-            .unwrap_or(DispatchProfile::Full)
+        settings::resolve_dispatch_profile(&settings::SettingsChannel::under(
+            channel_id,
+            channel_name,
+            early_thread_parent.as_ref(),
+        ))
+        .unwrap_or(DispatchProfile::Full)
     };
 
     let fast_mode_channel_id = feature_key(shared, channel_id, early_thread_parent.as_ref()).await;
@@ -775,6 +779,7 @@ async fn start_reserved_headless_turn_admitted(
                 prompt: &context_prompt,
                 system: &system_prompt_owned,
                 model: model_for_turn.as_deref(),
+                effort: effort_for_turn.as_deref(),
                 cwd: &current_path,
                 allowed_tools: &allowed_tools,
                 cancel: &cancel_token,

@@ -312,7 +312,7 @@ fn live_command_token() -> Option<String> {
 }
 
 fn live_role_mapped(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
-    crate::services::discord::resolve_channel_role_binding(channel_id, channel_name).is_some()
+    crate::services::discord::direct_channel_role_binding(channel_id, channel_name).is_some()
 }
 
 /// One deadline spans the role-map lookups and the message read, so no stage restarts the clock.

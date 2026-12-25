@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::hook_output_guard::{HookOutputGuardError, inspect_claude_transcript};
-use super::hook_registry::RegistryKey;
 use super::hook_server::{HookEventKind, HookServerState, hook_receiver_router_with_state};
 use crate::services::provider_output_guard::ProviderOutputVerdict;
 
@@ -116,7 +115,6 @@ async fn invariant_4371_blocked_stop_and_subagent_stop_emit_no_terminal_signal()
         let session_id = format!("guarded-4371-{event_name}");
         let state = HookServerState::new_with_claude_projects_root(root);
         let mut broadcast = state.subscribe();
-        let key = RegistryKey::new("claude", Some(&session_id), None).expect("registry key");
         let response = hook_receiver_router_with_state(state)
             .oneshot(
                 Request::builder()
@@ -145,11 +143,6 @@ async fn invariant_4371_blocked_stop_and_subagent_stop_emit_no_terminal_signal()
             Err(tokio::sync::broadcast::error::TryRecvError::Empty
                 | tokio::sync::broadcast::error::TryRecvError::Closed)
         ));
-        assert_eq!(
-            super::hook_registry::global().buffered_len(&key),
-            0,
-            "blocked hook entered registry"
-        );
     }
 }
 

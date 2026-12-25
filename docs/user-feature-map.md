@@ -131,6 +131,7 @@ needs_live: `false`
 
 needs_live: `true`
 
+- 기존 시험 정의: `src/services/agy_acp/relay/recorded_turn.rs::agy_turns_run_on_the_requested_or_opening_model_and_effort`
 - 기존 시험 정의: `src/services/claude_tui/session/effort_launch_tests.rs::ultra_persists_and_normal_effort_turns_ultracode_off`
 - 기존 시험 정의: `src/services/discord/commands/config/effort_settings_tests.rs::codex_effort_persists_and_restores_on_its_channel`
 - 기존 시험 정의: `src/services/discord/router/message_handler/pre_admission_control.rs::route_branch_table_is_pinned`

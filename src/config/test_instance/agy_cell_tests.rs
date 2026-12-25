@@ -31,6 +31,7 @@ fn spawn_agy() -> Result<(), String> {
         system_prompt: None,
         tool_policy: Default::default(),
         model: None,
+        effort: None,
         working_directory: current()?.unwrap().root.join("tmp"),
         timeout: std::time::Duration::from_secs(10),
         auth_overlay: overlay,

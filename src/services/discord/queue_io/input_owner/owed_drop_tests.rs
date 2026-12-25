@@ -468,7 +468,7 @@ async fn an_input_waiting_in_a_channel_is_not_answered_by_its_threads_receipt_pg
         outcome: TerminalOutcome::Completed,
         confirmed_at: Utc::now(),
     };
-    record_native_turn_receipt(&pool, &finished, Some(thread))
+    record_native_turn_receipt(&pool, &finished, None, Some(thread))
         .await
         .unwrap();
     let ask = async |channel_id| {

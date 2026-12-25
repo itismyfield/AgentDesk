@@ -63,6 +63,7 @@ pub struct CoreSession {
     pub env: Value,
     pub labels: Value,
     pub live: bool,
+    pub ended_in_open_block: bool,
     pub status: Option<&'static str>,
     pub turn: u64,
     pub typed: Vec<String>,
@@ -128,6 +129,7 @@ impl World {
             env: spec["env"].clone(),
             labels: spec["labels"].clone(),
             live: true,
+            ended_in_open_block: false,
             status: None,
             turn: 0,
             typed: Vec::new(),
@@ -286,6 +288,11 @@ impl World {
                 if earlier.is_none() {
                     self.sessions[index].labels =
                         input["initial_windows"][0]["window_label"].clone();
+                    let closes = json!({"on_completion": true, "quick_exit_threshold_ms": 0});
+                    let session = &mut self.sessions[index];
+                    if !session.live && options["exit"] != closes {
+                        (session.live, session.ended_in_open_block) = (true, true);
+                    }
                 }
                 let session = json!({"session_id": format!("session:{index}")});
                 Ok(json!({"session": session, "initial_windows": window(index)}))
@@ -322,6 +329,10 @@ impl World {
             }
             "com.superlogical.terminal.process" => {
                 let index = block(field("block_id"))?;
+                if self.sessions[index].ended_in_open_block {
+                    let exit = json!({"exit_code": 1, "error": "exit status 1"});
+                    return Ok(json!({"last_exit": exit}));
+                }
                 let process = json!({"pid": self.pid(index), "cwd": self.sessions[index].cwd});
                 Ok(json!({"child": process, "foreground": process}))
             }
