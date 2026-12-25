@@ -20,7 +20,7 @@ pub fn read_host_kind_marker(session_name: &str) -> HostKindMarker {
     }
 }
 
-pub(super) fn stored_host_kind(session_name: &str) -> HostKindMarker {
+pub fn stored_host_kind(session_name: &str) -> HostKindMarker {
     let path = session_temp_path_read_only(session_name, HOST_KIND_TEMP_EXT);
     match std::fs::read_to_string(&path) {
         Ok(raw) => match HostKind::from_persisted(raw.trim()) {
@@ -50,7 +50,7 @@ mod tests {
         for (written, expected) in [
             ("tmux", HostKindMarker::Unrecognized("tmux".into())),
             ("herdr\n", HostKindMarker::Known(HostKind::Herdr)),
-            ("process", HostKindMarker::Known(HostKind::Process)),
+            ("process", HostKindMarker::Unrecognized("process".into())),
             ("zellij", HostKindMarker::Unrecognized("zellij".to_string())),
             ("Herdr", HostKindMarker::Unrecognized("Herdr".to_string())),
             ("herd", HostKindMarker::Unrecognized("herd".to_string())),

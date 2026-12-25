@@ -4,7 +4,7 @@ use std::time::Duration;
 use futures::future::join_all;
 use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::Instant;
 
 use super::super::mailbox::{MailboxHealthSnapshot, PersistedQueues, queue_holds_input};
 use super::super::redaction;
@@ -120,7 +120,6 @@ pub(super) fn degrade_on_read_failures(
 pub(super) struct ChannelPass<'a> {
     pub(super) entry: &'a ProviderEntry,
     pub(super) provider_kind: &'a Option<ProviderKind>,
-    pub(super) deadline: Instant,
 }
 
 pub(super) struct Sinks<'a> {
@@ -136,7 +135,6 @@ pub(super) async fn channel_entries<'s>(
     let ChannelPass {
         entry,
         provider_kind,
-        deadline,
     } = pass;
     let Sinks {
         mailbox_entries,
@@ -157,7 +155,7 @@ pub(super) async fn channel_entries<'s>(
         let mailbox_has_cancel_token = snapshot.cancel_token.is_some();
         let mailbox_active_user_msg_id =
             redaction::visible_serenity_message_id(snapshot.active_user_message_id);
-        let mut relay_health = channel_relay_health(
+        let relay_health = channel_relay_health(
             &entry.name,
             channel,
             snapshot,
@@ -176,20 +174,6 @@ pub(super) async fn channel_entries<'s>(
             coord_observation: session.coord_observation,
             counterpart_coord_observation: None,
         };
-        let can_be_desynced = session.desynced;
-        if can_be_desynced
-            && !binding_stall::o_owns(channel.get())
-            && let Some(name) = relay_health.tmux_session.as_deref()
-            && Instant::now() < deadline
-        {
-            relay_health.tmux_alive = timeout_at(
-                deadline,
-                SessionEnrichment::probe_tmux_session_alive(Some(name)),
-            )
-            .await
-            .ok()
-            .flatten();
-        }
         let relay_stall_state = binding_stall::classify_relay_stall(&relay_health);
         trace_relay_health_classification(&relay_health, relay_stall_state);
         mailbox_entries.push(MailboxHealthSnapshot {

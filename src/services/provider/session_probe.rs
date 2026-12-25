@@ -1,5 +1,3 @@
-use crate::services::session_host::HostLiveness;
-
 pub struct SessionProbe {
     pub is_alive: Box<dyn Fn() -> bool + Send>,
     pub is_ready_for_input: Box<dyn Fn() -> bool + Send>,
@@ -27,14 +25,4 @@ pub enum SessionLiveness {
     Missing,
     Unknown,
     ProbeFailed,
-}
-
-impl From<HostLiveness> for SessionLiveness {
-    fn from(value: HostLiveness) -> Self {
-        match value {
-            HostLiveness::Live => Self::Alive,
-            HostLiveness::DeadOrAbsent => Self::Missing,
-            HostLiveness::ProbeError => Self::ProbeFailed,
-        }
-    }
 }

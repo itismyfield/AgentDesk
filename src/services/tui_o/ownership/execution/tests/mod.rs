@@ -58,7 +58,7 @@ async fn admit(
 fn retired_host_cannot_be_adopted_from_a_stored_native_receipt() {
     let binding = serde_json::json!({"host":"tmux","owner":"retired-owner","execution_nonce":"retired-incarnation"});
     assert!(matches!(
-        validate_local("claude", 8486011, "mac-a", &binding),
+        validate_stored("claude", 8486011, "mac-a", &binding),
         Err(NativeRefFailure::Malformed)
     ));
 }
