@@ -131,11 +131,16 @@ impl Hub {
 
     #[cfg(unix)]
     fn release_native(&self, channel: Option<u64>) {
-        self.native.lock().unwrap_or_else(|e| e.into_inner()).retain(|weak| {
-            let Some(listener) = weak.upgrade() else { return false };
-            listener(channel);
-            true
-        });
+        self.native
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|weak| {
+                let Some(listener) = weak.upgrade() else {
+                    return false;
+                };
+                listener(channel);
+                true
+            });
     }
 
     fn wake_all(&self) {
@@ -275,9 +280,15 @@ pub fn subscribe_queue_release(pool: &PgPool, provider: &str, channel: &str) -> 
 }
 
 #[cfg(unix)]
-pub(super) fn watch_native_releases(pool: &PgPool, listener: Arc<ReleaseListener>) -> NativeReleaseWatch {
+pub(super) fn watch_native_releases(
+    pool: &PgPool,
+    listener: Arc<ReleaseListener>,
+) -> NativeReleaseWatch {
     let hub = hub(pool);
-    hub.native.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&listener));
+    hub.native
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(Arc::downgrade(&listener));
     (hub, listener)
 }
 
@@ -440,7 +451,9 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
                     if let Ok(key) = serde_json::from_str::<IntakeKey>(notice.payload()) {
                         connected.wake_intake(Some(&key));
                         #[cfg(unix)]
-                        if key.0 == "queue-release" && let Ok(channel) = key.1.parse() {
+                        if key.0 == "queue-release"
+                            && let Ok(channel) = key.1.parse()
+                        {
                             connected.release_native(Some(channel));
                         }
                     }

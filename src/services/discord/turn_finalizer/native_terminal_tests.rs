@@ -819,11 +819,21 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
     if row == RowAtNotice::Replaced {
         install_next_execution(&shared, &pool, channel).await;
     }
-    adk_test_support::test_support::wait::poll_within(async || {
-        let state = owner.lock().await;
-        matches!(state.settlement().attempt(&id).unwrap().phase, settlement::AttemptPhase::Retired { .. })
-            .then_some(()).ok_or_else(|| "execution event has not retired its original".to_owned())
-    }, adk_test_support::test_support::wait::WAIT_CAP, "execution end settles without a periodic scan").await.unwrap();
+    adk_test_support::test_support::wait::poll_within(
+        async || {
+            let state = owner.lock().await;
+            matches!(
+                state.settlement().attempt(&id).unwrap().phase,
+                settlement::AttemptPhase::Retired { .. }
+            )
+            .then_some(())
+            .ok_or_else(|| "execution event has not retired its original".to_owned())
+        },
+        adk_test_support::test_support::wait::WAIT_CAP,
+        "execution end settles without a periodic scan",
+    )
+    .await
+    .unwrap();
     drop(logged);
     finish_writer().await;
 

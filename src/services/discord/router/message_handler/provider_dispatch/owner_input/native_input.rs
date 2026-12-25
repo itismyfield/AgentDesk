@@ -132,7 +132,10 @@ impl Producer {
                 .channel(producer.key.channel_id.get())
                 .await
                 .map_err(Failure::before_key)?;
-            crate::services::discord::turn_finalizer::active_supply::watch_execution(&producer.shared, producer.key.channel_id.get());
+            crate::services::discord::turn_finalizer::active_supply::watch_execution(
+                &producer.shared,
+                producer.key.channel_id.get(),
+            );
             pump::submit_channel_front(
                 mailbox,
                 front,

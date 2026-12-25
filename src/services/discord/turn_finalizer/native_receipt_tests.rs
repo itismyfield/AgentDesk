@@ -130,8 +130,19 @@ async fn active_owner(shared: &SharedData, channel: u64) -> EffectOwner {
 }
 
 async fn reactions_committed(owner: &EffectOwner) {
-    poll_within(async || if owner.lock().await.has_pending_reactions() { Err("reaction not acknowledged".to_owned()) } else { Ok(()) },
-        WAIT_CAP, "receipt acknowledges the original reactions").await.unwrap();
+    poll_within(
+        async || {
+            if owner.lock().await.has_pending_reactions() {
+                Err("reaction not acknowledged".to_owned())
+            } else {
+                Ok(())
+            }
+        },
+        WAIT_CAP,
+        "receipt acknowledges the original reactions",
+    )
+    .await
+    .unwrap();
 }
 
 async fn retired(owner: &EffectOwner, id: &AttemptId, expected: ResultKind) {
@@ -1899,11 +1910,23 @@ async fn a_codex_exit_whose_row_the_next_input_replaced_posts_one_notice_pg() {
         Ok(HostedCasOutcome::Written)
     );
     install_next_execution(&shared, &pool, channel).await;
-    poll_within(async || {
-        let store = owner.lock().await;
-        matches!(store.settlement().attempt(&id).unwrap().phase, AttemptPhase::Retired { .. })
-            .then_some(()).ok_or_else(|| "replacement notification did not settle the retired execution".to_owned())
-    }, WAIT_CAP, "retire and replacement settle without a periodic scan").await.unwrap();
+    poll_within(
+        async || {
+            let store = owner.lock().await;
+            matches!(
+                store.settlement().attempt(&id).unwrap().phase,
+                AttemptPhase::Retired { .. }
+            )
+            .then_some(())
+            .ok_or_else(|| {
+                "replacement notification did not settle the retired execution".to_owned()
+            })
+        },
+        WAIT_CAP,
+        "retire and replacement settle without a periodic scan",
+    )
+    .await
+    .unwrap();
     finish_writer().await;
     let notices = notices().await;
     assert_eq!(notices.len(), 1, "{notices:?}");

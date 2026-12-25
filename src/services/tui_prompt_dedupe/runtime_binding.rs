@@ -22,7 +22,8 @@ pub use codex_hook::codex_delivery_start;
 pub use codex_hook::{
     codex_tui_binding_is_subagent, observe_codex_herdr_hook, observe_codex_hook,
     register_codex_herdr_placeholder, register_launched_tmux_runtime_binding,
-    register_launched_tmux_runtime_binding_under_source_authority,
+    register_launched_tmux_runtime_binding_under_source_authority, resolve_pending_codex_sources,
+    restore_pending_codex_herdr_source,
 };
 pub mod pane_registration;
 pub use adopt_skip::*;

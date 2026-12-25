@@ -68,7 +68,9 @@ pub(super) fn transcript_submission(
 ) -> Option<bool> {
     let handle = same_file::Handle::from_path(path).ok()?;
     let mut file = handle.as_file();
-    if file.metadata().ok()?.len() < offset || !history::v2::matches_prepared_frame(nonce, path, expected) {
+    if file.metadata().ok()?.len() < offset
+        || !history::v2::matches_prepared_frame(nonce, path, expected)
+    {
         return None;
     }
     file.seek(SeekFrom::Start(offset)).ok()?;

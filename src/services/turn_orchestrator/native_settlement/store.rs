@@ -335,8 +335,18 @@ impl ChannelStore {
         Ok(Some(revision))
     }
 
-    pub fn after_next_publication(&mut self, observed: u64, id: Option<AttemptId>, ended: bool, notify: impl FnOnce() + Send + Sync + 'static) {
-        if !self.on_publication.get(&id).is_some_and(|(existing_end, _)| *existing_end) {
+    pub fn after_next_publication(
+        &mut self,
+        observed: u64,
+        id: Option<AttemptId>,
+        ended: bool,
+        notify: impl FnOnce() + Send + Sync + 'static,
+    ) {
+        if !self
+            .on_publication
+            .get(&id)
+            .is_some_and(|(existing_end, _)| *existing_end)
+        {
             if self.settlement.revision() == observed {
                 self.on_publication.insert(id, (ended, Box::new(notify)));
             } else {

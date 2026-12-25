@@ -6,6 +6,9 @@ use super::{
     lock_channel_transcript_clear_fence,
 };
 
+pub const SESSION_ROTATION_PREFIX: &str = "session-rotation:";
+pub const SESSION_ROTATION_ATTEMPTS: u8 = 3;
+
 tokio::task_local! {
     static FRESH_CHANNEL: String;
 }
@@ -108,6 +111,17 @@ async fn persist_context_boundary_tx(
         .unwrap_or(false)
     {
         context["skip_restore"] = serde_json::Value::Bool(true);
+    } else if context["kind"] == "cleared" {
+        sqlx::query(
+            "DELETE FROM kv_meta
+             WHERE CASE WHEN starts_with(key, $1)
+                        THEN (value::jsonb->>'attempts')::int < $2 ELSE FALSE END",
+        )
+        .bind(format!("{SESSION_ROTATION_PREFIX}{channel_id}:"))
+        .bind(i32::from(SESSION_ROTATION_ATTEMPTS))
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| anyhow!("discard waiting session rotations failed: {error}"))?;
     }
     sqlx::query(concat!(
         "WITH frontier AS (

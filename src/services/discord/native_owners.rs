@@ -68,7 +68,8 @@ pub struct ChannelOwners<C> {
     channels: dashmap::DashMap<u64, Arc<tokio::sync::OnceCell<Channel>>>,
     recovered: std::collections::BTreeSet<u64>,
     pub(in crate::services::discord) unwitnessed: std::sync::Mutex<std::collections::BTreeSet<u64>>,
-    pub(in crate::services::discord) release_watch: std::sync::OnceLock<super::pg_wakeup::NativeReleaseWatch>,
+    pub(in crate::services::discord) release_watch:
+        std::sync::OnceLock<super::pg_wakeup::NativeReleaseWatch>,
     clear_ports: Option<NativeClearPorts<C>>,
     effects: Effects<C>,
 }

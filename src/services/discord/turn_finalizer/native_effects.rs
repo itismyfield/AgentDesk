@@ -372,7 +372,13 @@ impl<'a> NativeEffectPorts<'a> {
         result
     }
 
-    async fn drive_claims(&self, channel: &ChannelOwner, id: &AttemptId, ended: bool, observed: &mut u64) -> Result<bool, String> {
+    async fn drive_claims(
+        &self,
+        channel: &ChannelOwner,
+        id: &AttemptId,
+        ended: bool,
+        observed: &mut u64,
+    ) -> Result<bool, String> {
         loop {
             let (claim, original, channel_id) = {
                 let mut owner = channel.lock().await;
@@ -761,7 +767,13 @@ impl ChannelOwner {
     }
 }
 
-async fn retry_after_publication(shared: &Arc<SharedData>, owner: &ChannelOwner, observed: u64, id: Option<AttemptId>, ended: bool) {
+async fn retry_after_publication(
+    shared: &Arc<SharedData>,
+    owner: &ChannelOwner,
+    observed: u64,
+    id: Option<AttemptId>,
+    ended: bool,
+) {
     let mut store = owner.lock().await;
     let channel = store.settlement().channel();
     super::active_supply::watch_execution(shared, channel);
@@ -775,9 +787,19 @@ async fn retry_after_publication(shared: &Arc<SharedData>, owner: &ChannelOwner,
 
 fn retry_committed_debt(shared: Arc<SharedData>, channel: u64, id: Option<AttemptId>, ended: bool) {
     tokio::spawn(async move {
-        let Some(owner) = shared.restart.native_channel_owners.get().and_then(|owners| owners.opened(channel)) else { return };
+        let Some(owner) = shared
+            .restart
+            .native_channel_owners
+            .get()
+            .and_then(|owners| owners.opened(channel))
+        else {
+            return;
+        };
         if let Some(id) = id {
-            if let Err(detail) = NativeEffectPorts::new(&shared).drive_execution(&owner, &id, ended).await {
+            if let Err(detail) = NativeEffectPorts::new(&shared)
+                .drive_execution(&owner, &id, ended)
+                .await
+            {
                 tracing::debug!(channel, %detail, "native committed effect pending");
             }
         } else {
@@ -804,7 +826,10 @@ pub(super) async fn drain_reactions(shared: &Arc<SharedData>, owner: &ChannelOwn
             view.confirm_consumed(shared, channel, message).await
         };
         match marked {
-            TurnViewDelivery::Failed => { retry_after_publication(shared, owner, observed, None, false).await; continue },
+            TurnViewDelivery::Failed => {
+                retry_after_publication(shared, owner, observed, None, false).await;
+                continue;
+            }
             TurnViewDelivery::FailedPermanent => {
                 retry_after_publication(shared, owner, observed, None, false).await;
                 tracing::warn!(
@@ -816,7 +841,11 @@ pub(super) async fn drain_reactions(shared: &Arc<SharedData>, owner: &ChannelOwn
             }
             TurnViewDelivery::Delivered => {}
         }
-        let acknowledged = owner.lock().await.delivery_event(DeliveryEvent::Ack(delivery, id)).await;
+        let acknowledged = owner
+            .lock()
+            .await
+            .delivery_event(DeliveryEvent::Ack(delivery, id))
+            .await;
         if let Err(error) = acknowledged {
             retry_after_publication(shared, owner, observed, None, false).await;
             tracing::warn!(

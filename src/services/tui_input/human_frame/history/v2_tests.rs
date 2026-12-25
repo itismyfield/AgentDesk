@@ -280,22 +280,12 @@ fn history_v2_scope_validates_the_prepared_frame_and_is_removed_after_unwind() {
             frame,
             || {
                 assert!(
-                    validate_prepared_frame(
-                        ("codex", "history-pane", "nonce700"),
-                        &path,
-                        0,
-                        frame
-                    )
-                    .is_ok()
+                    validate_prepared_frame(("codex", "history-pane", "nonce700"), &path, 0, frame)
+                        .is_ok()
                 );
                 assert!(
-                    validate_prepared_frame(
-                        ("codex", "history-pane", "other"),
-                        &path,
-                        0,
-                        frame
-                    )
-                    .is_err()
+                    validate_prepared_frame(("codex", "history-pane", "other"), &path, 0, frame)
+                        .is_err()
                 );
                 assert!(
                     validate_prepared_frame(
