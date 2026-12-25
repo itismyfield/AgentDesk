@@ -251,8 +251,18 @@ impl MaintenanceJobStore for PgPool {
         Box::pin(async move {
             let (keys, values): (Vec<_>, Vec<_>) = metrics
                 .iter()
-                .map(|(key, value)| (key.as_str(), value.as_str()))
+                .filter_map(|(key, value)| {
+                    if key.contains('\0') || value.contains('\0') {
+                        warn_write_failure([key], "PostgreSQL text cannot contain NUL");
+                        None
+                    } else {
+                        Some((key.as_str(), value.as_str()))
+                    }
+                })
                 .unzip();
+            if keys.is_empty() {
+                return Ok(());
+            }
             sqlx::query(
                 "INSERT INTO kv_meta (key, value)
                  SELECT * FROM UNNEST($1::text[], $2::text[])
@@ -422,8 +432,12 @@ async fn write_metrics(store: &dyn MaintenanceJobStore, metrics: MetricBatch) {
     if !metrics.is_empty()
         && let Err(error) = store.upsert(&metrics).await
     {
-        tracing::warn!(keys = ?metrics.keys(), "[maintenance] failed to write job records: {error}");
+        warn_write_failure(metrics.keys(), &error);
     }
+}
+
+fn warn_write_failure(keys: impl std::fmt::Debug, error: &str) {
+    tracing::warn!(?keys, "[maintenance] failed to write job records: {error}");
 }
 
 fn startup_next_run(
@@ -681,6 +695,10 @@ mod registry_membership_tests {
             anyhow::bail!("probe failure")
         });
         run_job_once(&pool, &failure, &record, &pool).await;
+        let bad_error = job("probe", DAY, 0, WorkerLocal, |_| async {
+            anyhow::bail!("probe\0failure")
+        });
+        run_job_once(&pool, &bad_error, &record, &pool).await;
         run_job_once(&pool, &table[0], &record, &pool).await;
 
         let states: Vec<serde_json::Value> =
@@ -690,8 +708,8 @@ mod registry_membership_tests {
                 .unwrap();
         assert_eq!(
             states.len(),
-            8,
-            "boot + 3 scheduled + 2 failed + 2 successful writes"
+            10,
+            "boot + 3 scheduled + 4 failed + 2 successful writes"
         );
         let field = |i: usize, name: &str| states[i][kv_key(&record, name)].as_str();
         let number = |i, name| field(i, name).unwrap().parse::<i64>().unwrap();
@@ -715,10 +733,15 @@ mod registry_membership_tests {
         assert_eq!(number(5, "run_count"), 2);
         assert_eq!(number(5, "failure_count"), 1);
         assert_eq!(field(6, "last_status"), Some("running"));
-        assert_eq!(field(7, "last_status"), Some("ok"));
-        assert_eq!(field(7, "last_error"), Some(""));
+        assert_eq!(field(7, "last_status"), Some("error"));
+        assert_eq!(field(7, "last_error"), Some("probe failure"));
         assert_eq!(number(7, "run_count"), 3);
-        assert_eq!(number(7, "failure_count"), 1);
+        assert_eq!(number(7, "failure_count"), 2);
+        assert_eq!(field(8, "last_status"), Some("running"));
+        assert_eq!(field(9, "last_status"), Some("ok"));
+        assert_eq!(field(9, "last_error"), Some(""));
+        assert_eq!(number(9, "run_count"), 4);
+        assert_eq!(number(9, "failure_count"), 2);
         pool.close().await;
         db.drop().await;
     }
