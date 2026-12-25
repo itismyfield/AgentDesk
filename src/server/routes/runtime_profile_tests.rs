@@ -179,6 +179,8 @@ async fn rate_limit_ingest_requires_bearer_and_a_fresh_measured_account() {
     for (field, value) in [
         ("provider", serde_json::json!("agy")),
         ("profile_id", serde_json::json!("../work")),
+        ("source_profile_id", serde_json::json!("default")),
+        ("source_profile_id", serde_json::json!("../work")),
         ("captured_at_millis", serde_json::json!(now - 1_800_001)),
         ("captured_at_millis", serde_json::json!(now + 1)),
         ("observed_at_millis", serde_json::json!(now + 60000)),
@@ -209,6 +211,13 @@ async fn rate_limit_ingest_requires_bearer_and_a_fresh_measured_account() {
         body[field] = value;
         invalid.push(body);
     }
+    invalid.push(serde_json::json!({
+        "provider": "claude",
+        "profile_id": "default",
+        "source_profile_id": "work",
+        "observed_at_millis": now,
+        "available": false
+    }));
     for (token, bearer, body, expected) in [
         (None, false, valid.clone(), StatusCode::UNAUTHORIZED),
         (
@@ -409,6 +418,53 @@ async fn rate_limit_ingest_serves_four_accounts_without_direct_login_pg() {
         } else {
             assert_eq!(row["buckets"][0]["utilization"], 17);
         }
+    }
+    for (step, (sample, available, captured, remaining)) in [
+        (Some(("account-1", 0, 40.0)), true, 0, 40.0),
+        (Some(("account-1", -1000, 90.0)), true, 0, 40.0),
+        (Some(("account-1", 0, 90.0)), true, 0, 40.0),
+        (Some(("account-3", -1000, 80.0)), true, -1000, 80.0),
+        (None, false, -1000, 80.0),
+        (Some(("account-3", -1000, 80.0)), true, -1000, 80.0),
+        (None, false, -1000, 80.0),
+        (Some(("account-1", -2000, 30.0)), true, -2000, 30.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut body = serde_json::json!({
+            "provider": "claude",
+            "profile_id": "personal",
+            "observed_at_millis": now + 10 + step as i64,
+            "available": sample.is_some()
+        });
+        if let Some((source, offset, remaining)) = sample {
+            body["source_profile_id"] = source.into();
+            body["captured_at_millis"] = (now + offset).into();
+            body["windows"] = serde_json::json!([
+                {"key": "session", "remaining_pct": remaining, "resets_at_millis": now + 60000}
+            ]);
+        }
+        let response = app.clone().oneshot(post(body)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "step={step}");
+        let response = app
+            .clone()
+            .oneshot(request("GET", "/rate-limits", true))
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 16384)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let row = body["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["provider"] == "claude" && row["profile_id"] == "personal")
+            .unwrap();
+        assert_eq!(row["available"], available, "step={step} {row}");
+        assert_eq!(row["captured_at_millis"], now + captured, "step={step}");
+        assert_eq!(row["buckets"][0]["remaining_pct"], remaining, "step={step}");
     }
     assert_ingest_callers(&state, &report(now + 6, false, 0.0)).await;
     pool.close().await;
