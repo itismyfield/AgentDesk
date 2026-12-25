@@ -1063,3 +1063,70 @@ async fn s1_read_now_unbound_invalidates_the_same_bound_watch_before_core_await(
     assert!(next.publish_if_current(|| ()).await.is_some());
     jobs.next().unwrap()();
 }
+
+#[test]
+fn osc7501_supervisor_reads_quiet_work_and_completion_without_settling_input_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
+    };
+    use crate::services::discord::turn_presence::activity::tests::companion_age_open_watch;
+    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+    use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+
+    let mut seen = Vec::new();
+    for (id, kind, provider) in [
+        (71_341_801, HostKind::HerdrCore, ProviderKind::Codex),
+        (71_341_802, HostKind::Rex, ProviderKind::Claude),
+    ] {
+        let core = FakeCore::start(kind);
+        let install = core.thread_installer(("test-node", &id.to_string(), &provider), &[]);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(install)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let make = crate::services::discord::make_shared_data_for_tests_with_storage;
+            let rig = Rig::new_on(make, id, true, false).await;
+            let path = rig.root.path().join("parent.jsonl");
+            if provider == ProviderKind::Codex {
+                write(&path, &[json!({"type":"session_meta","payload":{"id":"parent","source":"cli","originator":"codex-tui","cwd":rig.root.path()}}), codex("task_started", "a")]);
+            } else {
+                write(&path, &[prompt("a")]);
+            }
+            let _turn = rig.bind_transcript(&provider, &path).await;
+            let name = provider.build_tmux_session_name(&format!("s1e-{id}"));
+            let key = crate::services::discord::adk_session::build_namespaced_session_key(&rig.shared.token_hash, &provider, &name);
+            let HostedLookup::Found(row) = load_hosted_execution_pg(rig.pool(), HostedLookupKey::SessionKey(&key)).await else { panic!("missing fixture") };
+            let HostedRecord::Known(mut record) = row.record else { panic!("missing execution") };
+            let _hosts = core.take_over_stored(rig.pool(), &mut record, &[]).await;
+            assert_eq!(settled_reason(&rig.shared, &provider, id).await, "open");
+            let supervisor = LiveSupervisor::new(rig.shared.clone(), provider.clone(), id);
+            let mut now = tokio::time::Instant::now();
+            if provider == ProviderKind::Codex {
+                companion_age_open_watch(id, STALE_OPEN_AFTER + Duration::from_secs(1));
+            }
+            for report in ["working", "blocked", "done", "error", "idle"] {
+                core.world().sessions[0].report(report);
+                supervisor.tick_at(now).await;
+                let state = supervisor.state();
+                seen.push(json!([state["activity"], state["reason"]]));
+                now += LiveSupervisor::SUPERVISOR_TICK;
+            }
+            let evidence = reading_now(&rig.shared, &provider, rig.channel).await;
+            assert!(evidence.closed_boundary().is_err());
+            assert_ne!(evidence.observed.activity, Activity::Idle);
+            assert!(core.world().calls.iter().all(|call| !call.contains("capture") && !call.contains("screen")));
+            drop(supervisor);
+            rig.close().await;
+        });
+    }
+    let expected = [
+        json!(["busy", "osc_working"]),
+        json!(["busy", "osc_blocked"]),
+        json!(["idle", "osc_done"]),
+        json!(["idle", "osc_error"]),
+        json!(["idle", "osc_idle"]),
+    ];
+    assert_eq!(seen, [expected.clone(), expected].concat());
+}
