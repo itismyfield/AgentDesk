@@ -157,8 +157,8 @@ async fn expiry_preparation_expires_only_old_native_sessions() {
             .unwrap();
         }
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        for age_days in [Some(6), Some(8), None] {
-            if let Some(days) = age_days {
+        for age_hours in [Some(47), Some(49), None] {
+            if let Some(hours) = age_hours {
                 let start = serde_json::json!({
                     "type": "session_meta",
                     "payload": {"id": id, "cwd": cwd}
@@ -166,19 +166,19 @@ async fn expiry_preparation_expires_only_old_native_sessions() {
                 fs::write(&path, format!("{start}\n")).unwrap();
                 File::open(&path)
                     .unwrap()
-                    .set_modified(now - Duration::from_secs(days * 86_400))
+                    .set_modified(now - Duration::from_secs(hours * 3600))
                     .unwrap();
             } else {
                 fs::remove_file(&path).unwrap();
             }
-            if provider == ProviderKind::Codex && age_days == Some(6) {
+            if provider == ProviderKind::Codex && age_hours == Some(47) {
                 fs::rename(
                     &path,
                     backup.join("sessions").join(path.file_name().unwrap()),
                 )
                 .unwrap();
             }
-            if provider == ProviderKind::Codex && age_days == Some(8) {
+            if provider == ProviderKind::Codex && age_hours == Some(49) {
                 fs::remove_file(backup.join("sessions").join(path.file_name().unwrap())).unwrap();
             }
             let (mut session, mut memento, mut reason) = (Some(id.clone()), true, "fixture");
@@ -198,14 +198,14 @@ async fn expiry_preparation_expires_only_old_native_sessions() {
                 (&mut session, &mut memento, &mut reason),
             )
             .await;
-            if age_days != Some(8) {
+            if age_hours != Some(49) {
                 assert_eq!(result, Ok(false), "{provider:?}");
                 assert_eq!(
                     (session.as_deref(), memento, reason),
                     (Some(id.as_str()), true, "fixture")
                 );
             } else {
-                assert_eq!(result, Ok(true), "{provider:?} {age_days:?}");
+                assert_eq!(result, Ok(true), "{provider:?} {age_hours:?}");
                 assert_eq!((session, memento, reason), (None, false, EXPIRED));
             }
         }
@@ -563,7 +563,7 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
             let meta = serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":cwd}});
             std::fs::write(&path, format!("{meta}\n"))?;
             std::fs::File::open(&path)?
-                .set_modified(SystemTime::now() - Duration::from_secs(8 * 86_400))?;
+                .set_modified(SystemTime::now() - Duration::from_secs(49 * 3600))?;
             let path = path.canonicalize()?;
             let turn = |turn_id, question, started| PersistSessionTranscript {
                 turn_id,
