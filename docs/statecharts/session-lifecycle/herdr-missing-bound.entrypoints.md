@@ -88,7 +88,7 @@ The frozen 61 rows above remain the exhaustive pre-change census. These seven ro
 | 63 | `src/services/discord/recovery_engine/herdr_reader.rs:598` Missing reconnect | `Reconnect`, `Retire` | Existing transition lease/current-row check precedes the common Missing-only proof |
 | 64 | `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:172` idle repair | `Read`, `Retire`, `Launch`, `Reject` | Human origin and no active mailbox turn; same Retired row must be re-judged before normal launch |
 | 65 | `src/services/discord/router/message_handler/provider_dispatch/start_failure.rs:87` exact claim disposal | `Reject`, `NoticeOnce` | Commit once for that claim and its captured merged originals; then one channel reason; a repeated failure cannot discard the next front |
-| 66 | `src/services/herdr_launch/retire.rs:113` restart repair outcome | `Reconnect`, `Restored`, `LaunchFails` | Keeps only exact owner/retired nonce in memory; no input is stored; a new incarnation clears the old outcome |
+| 66 | `src/services/herdr_launch/retire.rs` (`MISSING`) restart repair outcome | `Reconnect`, `Restored`, `LaunchFails` | Keeps only exact owner/retired nonce in memory; no input is stored; a new incarnation clears the old outcome |
 | 67 | `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:461` working probe | `HeldWatch`, `Boundary` | No watch for an observation without context; complete Missing ends a working watch, preserving its front until the actual boundary |
 | 68 | `src/services/claude/herdr_turn/handoff.rs:83`, `:223` proven retired native resume | `Launch` / `Reject` refinement | Only the verified native binding of this exact retired owner/nonce skips legacy close; all resume, cursor and readiness checks remain |
 

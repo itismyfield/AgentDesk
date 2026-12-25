@@ -31,6 +31,9 @@ def keeper_fixture(test, root, record):
     return stub.start()
 
 
+NO_TOOL_REPLY = r'\ADo not use any tools\. Reply directly in this chat with only this exact text: ADK_\w+\Z'
+
+
 def lifecycle_fixture(channel, mid, provider, ids, prompt):
     sent = dict(id=mid, channel_id=channel, author={'id': ids['notify_bot_token']}, content=prompt,
                 reactions=[{'count': 1, 'emoji': {'name': '✅', 'id': None}}])
@@ -101,6 +104,22 @@ class DriverTests(unittest.TestCase):
         driver, _, _ = self.modules()
         return driver.run(self.fixture.base,self.root.name,'claude',10,
                           identity_request=self.request, **kwargs)
+
+    def test_channel_and_thread_inputs_forbid_tools_after_the_dispatch_line(self):
+        parent = self.manifest['profile']['channels'][0]
+        for target, turns in (('channel', 1), ('thread', 3)):
+            with self.subTest(target=target):
+                client, posted = self.client(None, None), []
+                send = client.send_prompt
+                client.select_parent = lambda provider: parent
+                client.send_prompt = lambda channel, text: posted.append(text) or send(channel, text)
+                result = self.execute(rest_factory=lambda *_: client, input_target=target)
+                self.assertEqual(result['status'], 'OBSERVED', result)
+                prompts = [text.split('\n', 1) for text in posted if not text.startswith('!')]
+                self.assertEqual(len(prompts), turns)
+                for dispatch, instruction in prompts:
+                    self.assertEqual(dispatch, f'DISPATCH:{self.root.name}')
+                    self.assertRegex(instruction, NO_TOOL_REPLY)
 
     def test_second_admission_requires_fresh_keeper_witness_for_new_pane_socket(self):
         import os

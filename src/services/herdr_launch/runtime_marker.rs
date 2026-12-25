@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner, HostedState};
-use crate::services::session_host::{self, HostKind};
+use crate::services::session_host;
 use crate::services::tmux_common as tc;
 use tc::runtime_hint_fence::RuntimeHintFence;
 
@@ -90,8 +90,7 @@ fn clear_owned(
     }
     let owned = || {
         !nonce.is_empty()
-            && session_host::read_host_kind_marker(logical)
-                == session_host::HostKindMarker::Known(HostKind::Herdr)
+            && session_host::read_host_kind_marker(logical).names_a_session_host()
             && std::fs::read_to_string(session_host::session_temp_path(logical, "spawn_nonce"))
                 .is_ok_and(|stored| stored.trim() == nonce)
     };

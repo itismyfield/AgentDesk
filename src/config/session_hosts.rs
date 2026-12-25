@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 use anyhow::{Result, ensure};
 
 use super::Config;
+use crate::domain::host_observation::HostKind;
 use crate::services::provider_hosting::{channel_effective_tui_request, tui_binding_ids};
 
 const CHANNELS_KEY: &str = "session_hosts.herdr.channels";
@@ -28,8 +29,9 @@ pub(crate) use boot::configured_channel_ids;
 #[cfg(unix)]
 pub(crate) use boot::recorded_channel_endpoint;
 pub use boot::{
-    BootSessionHosts, ChannelEndpoint, EndpointConfig, EndpointMode, HerdrSection,
-    SessionHostsConfig, has_herdr_endpoint, herdr_endpoint, local_node, with_boot,
+    BootSessionHosts, ChannelEndpoint, CoreConfig, CoreSection, EndpointConfig, EndpointMode,
+    HerdrSection, SessionHostsConfig, core_endpoint, has_herdr_endpoint, herdr_endpoint,
+    local_cores, local_node, with_boot,
 };
 pub use idle_cleanup::{IdleCleanupThreshold, idle_cleanup_threshold};
 
@@ -46,11 +48,12 @@ fn normalized(config: &Config) -> Result<Config> {
 impl BootSessionHosts {
     pub fn from_config(config: &Config) -> Result<Self> {
         let effective = normalized(config)?;
-        let channels = validate_effective(&effective)?;
+        let assigned = validate_effective(&effective)?;
         let local_node = effective.cluster.instance_id.as_deref().map(str::trim);
         Ok(Self {
             config: effective.session_hosts.clone(),
-            channels,
+            channels: assigned.herdr,
+            cores: assigned.cores,
             local_node: local_node.filter(|id| !id.is_empty()).map(str::to_owned),
         })
     }
@@ -58,10 +61,10 @@ impl BootSessionHosts {
 
 /// Every endpoint complete with absolute paths, every channel a registered TUI on a known endpoint.
 pub(crate) fn validate(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>> {
-    validate_effective(&normalized(config)?)
+    Ok(validate_effective(&normalized(config)?)?.herdr)
 }
 
-fn validate_effective(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>> {
+fn validate_effective(config: &Config) -> Result<HostAssignments> {
     let mut assignments = configured_assignments(&config.session_hosts)?;
     let adapter = crate::services::session_host::policy::peer::SUPPORTED;
     user_default_platform(config, adapter)?;
@@ -73,21 +76,29 @@ fn validate_effective(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>>
     for &channel in assignments.herdr.keys() {
         bound_as_tui(config, CHANNELS_KEY, channel, explicit)?;
     }
-    if let Some(endpoint) = &assignments.default {
+    for (&channel, core) in &assignments.cores {
+        let key = format!("session_hosts.{}.channels", core.host.as_str());
+        bound_as_tui(config, &key, channel, &["claude", "codex"])?;
+    }
+    if let Some(default) = assignments.default.clone() {
         for channel in assignments.unassigned_tui_channels(config) {
             bound_as_tui(config, DEFAULT_KEY, channel, &["claude", "codex"])?;
-            assignments.herdr.insert(channel, endpoint.clone());
+            let assigned = match default.host {
+                HostKind::Herdr => &mut assignments.herdr,
+                _ => &mut assignments.cores,
+            };
+            assigned.insert(channel, default.clone());
         }
     }
-    Ok(assignments.herdr)
+    Ok(assignments)
 }
 
 /// The explicit config audit requires every Claude or Codex TUI channel to have a host policy.
 pub fn audit_tui_hosts(config: &Config) -> Result<()> {
-    if config.session_hosts.herdr.default_endpoint.is_none() {
-        let effective = normalized(config)?;
-        let unassigned =
-            configured_assignments(&effective.session_hosts)?.unassigned_tui_channels(&effective);
+    let effective = normalized(config)?;
+    let assignments = configured_assignments(&effective.session_hosts)?;
+    if assignments.default.is_none() {
+        let unassigned = assignments.unassigned_tui_channels(&effective);
         ensure!(
             unassigned.is_empty(),
             "{DEFAULT_KEY} is required for unassigned Claude or Codex TUI channels: {unassigned:?}"
@@ -119,6 +130,7 @@ fn user_default_platform(config: &Config, adapter: bool) -> Result<()> {
 
 struct HostAssignments {
     herdr: BTreeMap<u64, ChannelEndpoint>,
+    cores: BTreeMap<u64, ChannelEndpoint>,
     default: Option<ChannelEndpoint>,
 }
 
@@ -126,7 +138,7 @@ impl HostAssignments {
     fn unassigned_tui_channels(&self, config: &Config) -> BTreeSet<u64> {
         tui_binding_ids(config)
             .flatten()
-            .filter(|id| !self.herdr.contains_key(id))
+            .filter(|id| !self.herdr.contains_key(id) && !self.cores.contains_key(id))
             .collect()
     }
 }
@@ -144,6 +156,7 @@ fn resolve_endpoint(herdr: &HerdrSection, key: &str, at: &str) -> Result<Channel
         .get(key)
         .ok_or_else(|| anyhow::anyhow!("{at} names unknown endpoint {key:?}"))?;
     Ok(ChannelEndpoint {
+        host: HostKind::Herdr,
         key: key.to_owned(),
         execution_node: endpoint.execution_node.trim().to_owned(),
         socket_path: endpoint.socket_path.clone(),
@@ -174,7 +187,7 @@ fn configured_assignments(hosts: &SessionHostsConfig) -> Result<HostAssignments>
             "{at}.socket_path is not absolute"
         );
     }
-    let default = herdr
+    let mut default = herdr
         .default_endpoint
         .as_deref()
         .map(|key| resolve_endpoint(herdr, key, DEFAULT_KEY))
@@ -192,8 +205,60 @@ fn configured_assignments(hosts: &SessionHostsConfig) -> Result<HostAssignments>
         hosts.tmux_channels.is_empty(),
         "{TMUX_KEY}: tmux session hosting has been retired"
     );
+    let mut cores = BTreeMap::new();
+    let mut nodes = BTreeSet::new();
+    let configured: Vec<_> = hosts.core_endpoints().collect();
+    for core in &configured {
+        let at = format!(
+            "session_hosts.{}.endpoints.{}",
+            core.host.as_str(),
+            core.key
+        );
+        ensure!(!core.key.trim().is_empty(), "{at}: empty key");
+        ensure!(
+            !core.execution_node.is_empty(),
+            "{at}.execution_node is empty"
+        );
+        ensure!(
+            core.socket_path.is_absolute(),
+            "{at}.socket_path is not absolute"
+        );
+        ensure!(
+            nodes.insert((core.host.as_str(), &core.execution_node)),
+            "{at}: node {} already has one",
+            core.execution_node
+        );
+    }
+    for (host, section) in hosts.cores() {
+        let at = format!("session_hosts.{}", host.as_str());
+        let named = |key: &str, at: &str| {
+            let core = configured
+                .iter()
+                .find(|it| it.host == host && it.key == key);
+            core.cloned()
+                .ok_or_else(|| anyhow::anyhow!("{at} names unknown endpoint {key:?}"))
+        };
+        if let Some(key) = &section.default_endpoint {
+            let at = format!("{at}.default_endpoint");
+            ensure!(
+                default.is_none(),
+                "{at}: another host is the default already"
+            );
+            default = Some(named(key, &at)?);
+        }
+        for (raw, key) in &section.channels {
+            let at = format!("{at}.channels");
+            let channel = parse_channel_id(raw, &at)?;
+            ensure!(
+                !channels.contains_key(&channel)
+                    && cores.insert(channel, named(key, &at)?).is_none(),
+                "{at}: channel {channel} is listed twice"
+            );
+        }
+    }
     Ok(HostAssignments {
         herdr: channels,
+        cores,
         default,
     })
 }
@@ -236,9 +301,11 @@ impl BootMigration {
     pub fn restart_required(&self, config: &Config) -> bool {
         normalized(config).map_or(true, |effective| {
             self.candidate.config != effective.session_hosts
-                || (effective.session_hosts.herdr.default_endpoint.is_some()
-                    && validate_effective(&effective)
-                        .map_or(true, |channels| channels != self.candidate.channels))
+                || validate_effective(&effective).map_or(true, |assigned| {
+                    assigned.default.is_some()
+                        && (assigned.herdr != self.candidate.channels
+                            || assigned.cores != self.candidate.cores)
+                })
         })
     }
 
@@ -313,6 +380,7 @@ pub fn force_at_for_test(
     key: Option<&str>,
 ) -> ForcedSessionHosts {
     let endpoint = |execution_node: &str| ChannelEndpoint {
+        host: HostKind::Herdr,
         key: key.map_or_else(|| format!("{execution_node}-endpoint"), str::to_owned),
         execution_node: execution_node.to_owned(),
         socket_path: socket.as_ref().into(),
@@ -341,6 +409,7 @@ pub fn force_at_for_test(
     let boot = BootSessionHosts {
         config,
         channels,
+        cores: BTreeMap::new(),
         local_node: local_node.map(str::to_owned),
     };
     ForcedSessionHosts(
@@ -390,13 +459,33 @@ mod tests;
 mod user_default_validator_tests;
 
 pub(crate) mod test_instance_validation {
+    use std::path::{Component, Path};
+
     use super::Config;
 
     pub(crate) fn validate_session_hosts(config: &Config) -> Result<(), String> {
         let Some(instance) = crate::config::test_instance::current()? else {
             return Ok(());
         };
+        validate_cores(config, &instance.instance_id, &instance.root)?;
         validate_hosts(config, &instance.instance_id, &instance.herdr)
+    }
+
+    pub(crate) fn validate_cores(
+        config: &Config,
+        instance: &str,
+        root: &Path,
+    ) -> Result<(), String> {
+        let leaves = |path: &Path| path.components().any(|part| part == Component::ParentDir);
+        let mut cores = config.session_hosts.core_endpoints();
+        if cores.any(|core| {
+            core.execution_node != instance
+                || !core.socket_path.starts_with(root)
+                || leaves(&core.socket_path)
+        }) {
+            return Err("a test session core needs its own socket under the test root".into());
+        }
+        Ok(())
     }
 
     pub(crate) fn validate_hosts(

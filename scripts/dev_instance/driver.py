@@ -35,6 +35,11 @@ def load_assertions(bots):
     finally:module.OUR_BOT_ID, module.PROVIDER_BOT_IDS = previous
 
 
+def reply_prompt(marker, instance_id):
+    return (f'DISPATCH:{instance_id}\nDo not use any tools. '
+            f'Reply directly in this chat with only this exact text: {marker}')
+
+
 def observation_seconds(manifest, provider='claude', *, lifecycle=False):
     if lifecycle and provider in ('claude', 'codex'):
         return MAX_OBSERVE_SECONDS
@@ -362,7 +367,7 @@ def finish_thread_lifecycle(summary, client, assertions, manifest, provider, tar
             prompt = '!' + name
         else:
             marker = 'ADK_INSTANCE_' + uuid.uuid4().hex
-            prompt = f"DISPATCH:{manifest['instance_id']}\nReply with exactly: {marker}"
+            prompt = reply_prompt(marker, manifest['instance_id'])
             step['api_session_key'] = None
             if name == 'followup_turn':
                 step['same_session'] = None
@@ -466,14 +471,14 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
                 target = client.create_thread(parent)
                 summary.update(thread_id=target, transmissions=1)
             marker = 'ADK_INSTANCE_'+uuid.uuid4().hex
-            prompt = f'Reply with exactly: {marker}'
+            prompt = reply_prompt(marker, instance_id)
             if busy_wake:
-                prompt = f'Post {marker} as a progress update, then run a 20 second timer with a tool before finishing.'
+                prompt = f'DISPATCH:{instance_id}\nPost {marker} as a progress update, then run a 20 second timer with a tool before finishing.'
                 second = 'ADK_WAKE_'+uuid.uuid4().hex
             offset = log.seek(0, os.SEEK_END) if log else log_end(manifest)
             start = datetime.now(timezone.utc)
             summary['transmission_attempts'] += 1
-            message = client.send_prompt(target, f'DISPATCH:{instance_id}\n{prompt}')
+            message = client.send_prompt(target, prompt)
             summary.update(message_id=message, transmissions=summary['transmission_attempts'])
             if first is not None:
                 first['in'] = message

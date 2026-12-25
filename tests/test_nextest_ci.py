@@ -284,7 +284,7 @@ class SweepReuse(Fixture):
         name = "nextest-reuse-" + self.TREE
         artifact = {"id": 8, "name": name, "expired": False, "workflow_run": {"id": 7},
                     "size_in_bytes": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
-        doc = self.write("event.json", {"pull_request": self.pr, "before": self.NEW_BASE})
+        doc = self.write("event.json", {"pull_request": self.pr} if mode == "pr" else {"inputs": {"cold_build": "false"}})
         github = {
             f"actions/artifacts?name={name}&per_page=30": {"artifacts": [artifact]},
             "actions/runs/7": self.run,
@@ -308,7 +308,7 @@ class SweepReuse(Fixture):
             ("rev-parse", "HEAD^{tree}", f"{self.NEW_BASE}^{{tree}}", f"{self.HEAD}^{{tree}}"):
                 f"{self.TREE}\n{self.BASE_TREE}\n{self.HEAD_TREE}",
             ("merge-base", self.NEW_BASE, self.HEAD): self.NEW_BASE,
-            ("rev-parse", "HEAD", "HEAD^1"): f"{self.LANDED}\n{self.NEW_BASE}",
+            ("rev-parse", "HEAD"): self.LANDED,
             ("rev-parse", "HEAD^{tree}", "HEAD^1^{tree}"): f"{self.TREE}\n{self.BASE_TREE}",
         }
 
@@ -1522,8 +1522,9 @@ if os.environ.get("GH_LOG"):
     with open(os.environ["GH_LOG"], "a") as log:
         log.write(" ".join(args) + "\\n")
 opt = lambda name: args[args.index(name) + 1] if name in args else None
-if args[:2] == ["run", "list"] and opt("--workflow") == "ci-main.yml":
-    runs = [r for r in json.loads(os.environ["GH_RUNS"]) if r["headSha"] == opt("--commit")]
+if args[:2] == ["run", "list"] and opt("--workflow") in ("ci-main.yml", "ci-main-build.yml"):
+    runs = [r for r in json.loads(os.environ["GH_RUNS"]) if r["headSha"] == opt("--commit")
+            and r["workflow"] == opt("--workflow")]
     runs = [r for r in runs if opt("--status") in (None, r["status"], r["conclusion"])][:int(opt("--limit") or 20)]
     doc = json.dumps([{f: r[f] for f in opt("--json").split(",")} for r in runs])
     sys.stdout.write(subprocess.run(["jq", "-r", opt("--jq")], input=doc, capture_output=True, text=True,
@@ -1596,14 +1597,14 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
         self.plan_ok(names, workers=1, out=out, sha=kw.pop("sha", self.base_sha), **kw)
         return self.dir / out / "plan.json"
 
-    def main_runs(self, *runs):
+    def main_runs(self, *runs, workflow="ci-main.yml"):
         """gh env for CI Main runs, newest first: (id, event, status, conclusion, baseline plan or None,
         download fails after writing the plan[, head SHA, default the base])."""
         import shutil
         rows = []
         for run_id, event, status, conclusion, plan, partial, *sha in runs:
             rows.append({"databaseId": int(run_id), "headSha": sha[0] if sha else self.base_sha, "event": event,
-                         "status": status, "conclusion": conclusion})
+                         "status": status, "conclusion": conclusion, "workflow": workflow})
             if plan:
                 (self.dir / "artifacts" / run_id).mkdir(parents=True, exist_ok=True)
                 shutil.copy(plan, self.dir / "artifacts" / run_id / "plan.json")
@@ -1688,6 +1689,14 @@ class BaseDiffScript(ScriptRepo):
                 self.assertIn("::warning title=nextest baseline fallback::", out)
                 self.assertIn("no comparable baseline was found within 30 first-parent ancestors", summary)
                 self.assertNotIn("archive", cargo)
+
+    def test_build_only_workflow_supplies_the_exact_baseline(self):
+        head = self.head_plan(["m::b"])
+        rc, out, summary, _ = self.run_script(head, **self.main_runs(
+            ("5", "push", "completed", "success", self.baseline(["m::a"]), False), workflow="ci-main-build.yml"))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("from run 5 (completed/success)", summary)
+        self.assertIn(f"lost without a justification row: {BIN} m::a | removed", out)
 
     def test_loss_fails_on_an_exact_baseline(self):
         head = self.head_plan(["m::b"])

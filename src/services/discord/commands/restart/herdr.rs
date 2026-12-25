@@ -13,6 +13,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
     resume_plan::{self, OperatorSource, OperatorTarget},
 };
+use crate::services::codex::herdr_turn::restart_intent::moved_conversation;
 use crate::services::discord::external_adopt::EXTERNAL_OWNED_NOTICE;
 use crate::services::discord::health::health_port::{
     HostedResumeError, HostedResumeRequest, HostedResumeResult,
@@ -27,9 +28,14 @@ use crate::services::discord::queue_io::input_owner::restart_seed::{
 };
 use crate::services::herdr_launch::clear_epoch::{self, Epoch};
 use crate::services::provider::ProviderKind;
+use crate::services::session_host::terminal_switch::Begin;
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
 const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.\n인사말 turn은 시작하지 못했습니다.";
+const UNMOVED: &str =
+    "터미널 엔진을 바꾸지 않았습니다. 이어 갈 대화를 확인하지 못해 현재 세션을 그대로 둡니다.";
+const UNSAVED: &str =
+    "터미널 엔진을 바꾸지 않았습니다. 전환 기록을 저장하지 못해 현재 세션을 그대로 둡니다.";
 const REFUSED: &str = "세션을 재시작하지 않았습니다. 현재 세션을 안전하게 확인할 수 없습니다.";
 
 pub(super) async fn run<Warn, WarnFut, Say, SayFut>(
@@ -37,6 +43,7 @@ pub(super) async fn run<Warn, WarnFut, Say, SayFut>(
     provider: ProviderKind,
     channel: ChannelId,
     (id, command, requester): (&str, &'static str, &str),
+    switch: Option<Begin>,
     warn: Warn,
     say: Say,
 ) -> Result<(), super::Error>
@@ -83,7 +90,7 @@ where
         Ok(target) => target,
         Err(response) => {
             restart_gate::remember(&operation, response.clone());
-            report(&provider, channel, (command, requester), "refused");
+            report(&provider, channel, (command, requester, ""), "refused");
             drop(gate);
             return say(response).await;
         }
@@ -92,6 +99,8 @@ where
         warn().await?;
     }
     let requester = requester.to_string();
+    let at = target.as_ref().and_then(|it| it.record.location.as_ref());
+    let host = at.map(|at| at.host.clone()).unwrap_or_default();
     let (answer, answered) = tokio::sync::oneshot::channel::<()>();
     let (result, finished) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
@@ -102,6 +111,7 @@ where
             operation: operation.clone(),
             by: (command, requester.clone()),
             target,
+            switch,
         };
         let (response, failed) = std::panic::AssertUnwindSafe(restart(request))
             .catch_unwind()
@@ -114,7 +124,7 @@ where
         } else {
             "answered"
         };
-        report(&provider, channel, (command, requester.as_str()), outcome);
+        report(&provider, channel, (command, &requester, &host), outcome);
         let _ = result.send(response);
         // A failed restart answers first and withdraws its greeting after: a crash in between
         // leaves the greeting to its permit's refusal, never to a silent end.
@@ -139,14 +149,14 @@ fn busy(held: Option<std::time::Duration>) -> String {
     }
 }
 
-fn report(provider: &ProviderKind, channel: ChannelId, by: (&str, &str), outcome: &str) {
+fn report(provider: &ProviderKind, channel: ChannelId, by: (&str, &str, &str), outcome: &str) {
     tracing::info!(
         event = "discord_restart_triggered",
         channel_id = channel.get(),
         user_name = %by.1,
         command = %by.0,
         provider = provider.as_str(),
-        host = "herdr",
+        host = %by.2,
         outcome,
     );
 }
@@ -158,6 +168,7 @@ struct Request {
     operation: Operation,
     by: (&'static str, String),
     target: Option<Box<Target>>,
+    switch: Option<Begin>,
 }
 
 /// The canonical row a restart acts on.
@@ -270,6 +281,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         operation,
         by,
         target,
+        switch,
     } = request;
     let epoch = Arc::new(epoch);
     let mailbox = shared.mailbox(channel);
@@ -310,6 +322,28 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
             (None, false, Some(false))
         }
     };
+    let moved = match (&switch, &target) {
+        (Some(_), _) if absent.is_some() => Err("no greeting carries the conversation".into()),
+        (Some(_), Some(target)) => {
+            let (record, id) = (target.record.clone(), operation.seed_identity().1);
+            tokio::task::spawn_blocking(move || moved_conversation(&record, id))
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()))
+        }
+        _ => Ok(None),
+    };
+    let moving = match (moved, switch) {
+        (Ok(resume), Some(begin)) => begin(resume).await.map(Some).map_err(|why| (UNSAVED, why)),
+        (Ok(_), None) => Ok(None),
+        (Err(why), _) => Err((UNMOVED, why)),
+    };
+    let moving = match moving {
+        Ok(moving) => moving,
+        Err((said, why)) => {
+            tracing::warn!(%why, channel_id = channel.get(), "terminal switch refused");
+            return (said.into(), seed.filter(|_| own));
+        }
+    };
     let ended = match target {
         None => Ok(Applied::Vacant),
         // Already retired: nothing is ended again; the greeting's permit detaches what is left.
@@ -347,6 +381,13 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
             Applied::Cleared
         }
     });
+    if let Some(moving) = moving {
+        let ended = matches!(
+            &ended,
+            Ok(Applied::Vacant | Applied::Retired | Applied::Ended)
+        );
+        moving.settle(ended).await;
+    }
     match ended {
         Ok(Applied::Cleared) => {
             if let Some(seed) = seed.take().filter(|_| own) {
@@ -505,8 +546,7 @@ async fn resume_inner(
         return Err(HostedResumeError::ActiveTurn);
     }
     let placed = target.record.location.as_ref().is_some_and(|location| {
-        location.host == "herdr"
-            && location.execution_node == request.execution_node
+        location.execution_node == request.execution_node
             && location.endpoint_config_key == request.endpoint_key
     });
     if target.row.session_id() != request.row_id
@@ -537,10 +577,10 @@ async fn resume_inner(
     let logical = target.record.owner.logical_key.clone();
     let expected_logical = logical.clone();
     let host_clear = tokio::task::spawn_blocking(move || {
-        use crate::services::session_host::{HostKind, HostKindMarker, read_host_kind_marker};
+        use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
         matches!(
             read_host_kind_marker(&logical),
-            HostKindMarker::Absent | HostKindMarker::Known(HostKind::Herdr)
+            HostKindMarker::Absent | HostKindMarker::Known(_)
         )
     })
     .await
@@ -643,34 +683,56 @@ async fn resume_agy(
     epoch: &Epoch,
 ) -> Result<HostedResumeResult, HostedResumeError> {
     use crate::services::{agy_acp::session_files, tui_o::writer::agy_delivery};
+    use adk_engine::services::session_selector_validity::agy_transcript;
     let database = |error: anyhow::Error| HostedResumeError::Database(error.to_string());
     let clear = resume_plan::operator_clear_pg(&target.pool, &target.record.owner, request.row_id)
         .await
         .map_err(database)?;
-    let record = target.record.clone();
-    let (native, cwd) =
-        tokio::task::spawn_blocking(move || agy_delivery::recorded_conversation(&record))
-            .await
-            .map_err(|error| HostedResumeError::Filesystem(error.to_string()))?
-            .ok_or(HostedResumeError::NoPreviousSession)?;
     let requested = request
         .requested_id
         .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty());
-    let real = |cwd: &str| std::fs::canonicalize(cwd).ok().filter(|cwd| cwd.is_dir());
-    if requested.is_some_and(|id| id != native)
-        || (request.requested_cwd.as_deref()).is_some_and(|wanted| real(wanted) != real(&cwd))
-    {
-        return Err(HostedResumeError::TargetTranscriptMissing(format!(
-            "this agy channel can only resume its recorded conversation {native} in {cwd}"
-        )));
-    }
-    if !session_files::is_native_session_id(&native) || real(&cwd).is_none() {
-        return Err(HostedResumeError::TargetTranscriptMissing(format!(
-            "the recorded agy conversation or its worktree is missing: {cwd}"
-        )));
-    }
+    let (record, picked) = (target.record.clone(), requested.map(str::to_owned));
+    let wanted = request.requested_cwd.clone();
+    let channel_folder = request.current_cwd.clone();
+    let (native, cwd, transcript) = tokio::task::spawn_blocking(move || {
+        let real = |cwd: &str| std::fs::canonicalize(cwd).ok().filter(|cwd| cwd.is_dir());
+        let recorded = agy_delivery::recorded_conversation(&record);
+        let folder = recorded
+            .as_ref()
+            .map(|(_, cwd)| cwd.clone())
+            .filter(|cwd| real(cwd).is_some())
+            .or(channel_folder);
+        let found = match picked {
+            Some(id) if recorded.as_ref().is_none_or(|(native, _)| *native != id) => {
+                past_agy_conversation(&id)?
+            }
+            _ => recorded.ok_or(HostedResumeError::NoPreviousSession)?,
+        };
+        let folder = folder.ok_or(HostedResumeError::MissingCwd)?;
+        let place = real(&found.1);
+        if !session_files::is_native_session_id(&found.0)
+            || place.is_none()
+            || real(&folder) != place
+            || wanted.is_some_and(|wanted| real(&wanted) != place)
+        {
+            return Err(HostedResumeError::TargetTranscriptMissing(format!(
+                "agy conversation {} belongs to another or missing worktree: {}",
+                found.0, found.1
+            )));
+        }
+        let transcript = agy_transcript(&found.0)
+            .map_err(|error| HostedResumeError::Filesystem(error.to_string()))?;
+        if transcript.as_ref().is_some_and(|(_, expired)| *expired) {
+            return Err(HostedResumeError::TargetTranscriptMissing(
+                "세션 기록이 만료되었습니다.".into(),
+            ));
+        }
+        Ok((found.0, folder, transcript))
+    })
+    .await
+    .map_err(|error| HostedResumeError::Filesystem(error.to_string()))??;
     if requested.is_none()
         && request.current_session.as_ref() == Some(&native)
         && request.current_cwd.as_ref() == Some(&cwd)
@@ -694,12 +756,37 @@ async fn resume_agy(
             "the stored agy session changed or another session holds its conversation".into(),
         ));
     }
+    if let Some((path, _)) = transcript
+        && let Err(error) = std::fs::File::open(&path)
+            .and_then(|file| file.set_modified(std::time::SystemTime::now()))
+    {
+        tracing::warn!(%error, path = %path.display(), "resumed agy transcript was not renewed");
+    }
     crate::services::discord::rebind_channel_session(shared, request.channel, &cwd, &native).await;
     Ok(HostedResumeResult {
         cwd,
         native,
         auto_selected: requested.is_none(),
     })
+}
+
+fn past_agy_conversation(id: &str) -> Result<(String, String), HostedResumeError> {
+    use crate::services::agy_acp::session_files;
+    let missing = || {
+        HostedResumeError::TargetTranscriptMissing(format!("no agy conversation {id} on this host"))
+    };
+    let profile =
+        adk_engine::services::session_selector_validity::agy_profile().ok_or_else(missing)?;
+    let found = session_files::conversations(&profile)
+        .map_err(|error| HostedResumeError::Filesystem(error.to_string()))?
+        .into_iter()
+        .find(|conversation| conversation.id == id)
+        .ok_or_else(missing)?;
+    let transcript = session_files::transcript_path(&profile, id).ok_or_else(missing)?;
+    if !transcript.is_file() {
+        return Err(missing());
+    }
+    Ok((found.id, found.cwd))
 }
 
 async fn prepare_resume_target(

@@ -44,8 +44,11 @@ fn a_followup_is_typed_only_outside_an_approval_and_held_until_recorded() {
         }
         let nonce = idle.row.execution_nonce.as_str();
         let written = followup_write(
-            &idle.row.owner.logical_key,
-            nonce,
+            (
+                &idle.row.owner.logical_key,
+                idle.row.owner.channel_id.parse().unwrap(),
+                nonce,
+            ),
             None,
             (
                 &idle.rollout,
@@ -339,8 +342,11 @@ fn bound_native_codex_writes_large_multiline_once_without_geometry_replay() {
     let path = &idle.rollout;
     let at = std::fs::metadata(path).unwrap().len();
     let written = followup_write(
-        &idle.row.owner.logical_key,
-        &idle.row.execution_nonce,
+        (
+            &idle.row.owner.logical_key,
+            idle.row.owner.channel_id.parse().unwrap(),
+            &idle.row.execution_nonce,
+        ),
         None,
         (path, at),
         &target,
@@ -486,8 +492,11 @@ fn native_followup_enters_once_under_a_two_row_status_line() {
     let path = &idle.rollout;
     let at = std::fs::metadata(path).unwrap().len();
     let written = followup_write(
-        &idle.row.owner.logical_key,
-        &idle.row.execution_nonce,
+        (
+            &idle.row.owner.logical_key,
+            idle.row.owner.channel_id.parse().unwrap(),
+            &idle.row.execution_nonce,
+        ),
         None,
         (path, at),
         &target,
@@ -673,7 +682,7 @@ async fn native_warm_owner_effect_is_single_use_and_does_not_seal_clear_evidence
     let (sender, receiver) = std::sync::mpsc::channel();
     followup(
         &turn,
-        &target,
+        Arc::new(target.clone()),
         &idle.row,
         plan_prompt_submit(turn.prompt).unwrap(),
         sender,

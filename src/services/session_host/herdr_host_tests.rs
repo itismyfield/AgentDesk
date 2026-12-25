@@ -11,8 +11,10 @@ use super::*;
 use crate::services::session_host::herdr::contract::{
     HerdrTransportError, ServerWitness, Witnessed,
 };
+use crate::services::session_host::herdr::model::ENDPOINT_MISSING;
 use crate::services::session_host::herdr::model::{HerdrReply, HerdrResult};
 use crate::services::session_host::herdr::provenance::StartIdentity;
+use crate::services::session_host::model::{HostKey, HostMutation, HostRefusal};
 
 const PANE: &str = "w1-1";
 
@@ -151,20 +153,22 @@ fn herdr_probe_failures_never_read_as_missing_or_dead() {
 #[test]
 fn herdr_read_only_host_refuses_input_before_any_transport_call() {
     let herdr = host(Vec::new());
-    let capabilities = herdr.capabilities();
-    assert!(!capabilities.send_text && !capabilities.send_keys && !capabilities.interrupt);
-    for outcome in [
-        herdr.send_text(pane(), "x"),
-        herdr.send_keys(pane(), &["Enter"]),
-        herdr.interrupt(pane()),
-    ] {
-        assert_eq!(
-            outcome,
-            Ok(HostMutation::Refused(HostRefusal::Precondition(
-                INPUT_GATED.into(),
-            )))
-        );
-    }
+    assert!(!herdr.capabilities().create);
+    assert_eq!(
+        herdr.submit_input(pane(), "x"),
+        Err(HostError::Unsupported(HostKind::Herdr, "submit_input"))
+    );
+    assert_eq!(
+        herdr.send_keys(pane(), &[HostKey::Enter]),
+        Ok(HostMutation::Refused(HostRefusal::Unsupported {
+            kind: HostKind::Herdr,
+            op: "send_keys",
+        }))
+    );
+    assert_eq!(
+        herdr.interrupt(pane(), std::time::Duration::from_secs(1)),
+        Err(HostError::Unsupported(HostKind::Herdr, "interrupt"))
+    );
     assert!(calls(&herdr).is_empty());
 }
 

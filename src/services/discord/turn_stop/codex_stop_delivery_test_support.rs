@@ -117,6 +117,7 @@ impl Case {
         expected.binding_provider = provider.as_str().into();
         let record = HostedExecution {
             ownership: Default::default(),
+            launch: None,
             schema: HOSTED_EXECUTION_SCHEMA,
             state: HostedState::Bound,
             execution_nonce: nonce.clone(),

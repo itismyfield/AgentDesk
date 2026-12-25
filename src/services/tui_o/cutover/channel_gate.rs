@@ -32,78 +32,30 @@ pub fn peek_o_owns_tui_output_for_channel(
     channel_id: u64,
     kind: Option<RuntimeHandoffKind>,
 ) -> Result<bool, IdentityError> {
-    BodyClaim::new(channel_id, kind).peek()
-}
-
-/// Where a Legacy body goes, with how the destination's runtime kind is found.
-#[derive(Clone, Copy)]
-pub struct BodyClaim<'a> {
-    channel_id: u64,
-    kind: KindOf<'a>,
-}
-
-#[derive(Clone, Copy)]
-enum KindOf<'a> {
-    Known(Option<RuntimeHandoffKind>),
-    Tmux(Option<&'a str>),
-}
-
-impl<'a> BodyClaim<'a> {
-    pub fn new(channel_id: u64, kind: Option<RuntimeHandoffKind>) -> Self {
-        let kind = KindOf::Known(kind);
-        Self { channel_id, kind }
-    }
-
-    pub fn tmux(channel_id: u64, session: Option<&'a str>) -> Self {
-        let kind = KindOf::Tmux(session);
-        Self { channel_id, kind }
-    }
-
-    pub fn peek(self) -> Result<bool, IdentityError> {
-        super::test_override::with_channels(|snapshot| {
-            let result = decide_with_snapshot(snapshot, self);
-            let error = result.as_ref().err().copied();
-            let pending = error == Some(IdentityError::ChildHeld);
-            let due =
-                snapshot.is_some_and(|boot| child_alarm_due(boot, self.channel_id, pending, None));
-            if let Some(error) = error
-                && (!pending || due)
-            {
-                error.hold(self.channel_id);
-            }
-            result
-        })
-    }
-
-    /// Resolve the execution kind with the same evidence used for the ownership claim.
-    pub fn runtime_kind(self) -> Option<RuntimeHandoffKind> {
-        match self.kind {
-            KindOf::Known(kind) => kind,
-            KindOf::Tmux(session) => session_kind(self.channel_id, session),
-        }
-    }
-
-    fn quiet_peek(self, snapshot: Option<&BootChannels>) -> Result<bool, IdentityError> {
-        let peek = decide_with_snapshot(snapshot, self);
-        if peek.is_ok()
-            && let Some(boot) = snapshot
+    super::test_override::with_channels(|snapshot| {
+        let result = decide_with_snapshot(snapshot, channel_id, kind);
+        let error = result.as_ref().err().copied();
+        let pending = error == Some(IdentityError::ChildHeld);
+        let due = snapshot.is_some_and(|boot| child_alarm_due(boot, channel_id, pending, None));
+        if let Some(error) = error
+            && (!pending || due)
         {
-            boot.with_child_alarm(self.channel_id, |wait| *wait = None);
+            error.hold(channel_id);
         }
-        peek
-    }
+        result
+    })
 }
 
-fn session_kind(channel: u64, session: Option<&str>) -> Option<RuntimeHandoffKind> {
-    session.and_then(|session| {
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(session)
-            .map(|binding| binding.runtime_kind)
-            .or_else(|| crate::services::tmux_common::resolve_tmux_runtime_kind_marker(session))
-            .or_else(|| {
-                super::claude_thread::held_runtime_context(channel, session)
-                    .then_some(RuntimeHandoffKind::ClaudeTui)
-            })
-    })
+fn quiet_peek(
+    snapshot: &BootChannels,
+    channel_id: u64,
+    kind: Option<RuntimeHandoffKind>,
+) -> Result<bool, IdentityError> {
+    let peek = decide_with_snapshot(Some(snapshot), channel_id, kind);
+    if peek.is_ok() {
+        snapshot.with_child_alarm(channel_id, |wait| *wait = None);
+    }
+    peek
 }
 
 const CHILD_POLICY_GRACE: Duration = Duration::from_secs(5);
@@ -141,9 +93,8 @@ fn child_alarm_due(boot: &BootChannels, channel: u64, held: bool, timer: Option<
         let boot = boot.clone();
         clock.spawn(async move {
             tokio::time::sleep_until(at).await;
-            let claim = BodyClaim::new(channel, boot.kind(channel));
-            let held =
-                decide_with_snapshot(Some(&boot), claim).err() == Some(IdentityError::ChildHeld);
+            let held = decide_with_snapshot(Some(&boot), channel, boot.kind(channel)).err()
+                == Some(IdentityError::ChildHeld);
             if child_alarm_due(&boot, channel, held, Some(at)) {
                 IdentityError::ChildHeld.hold(channel);
             }
@@ -175,13 +126,9 @@ fn outside_selection(snapshot: &BootChannels, channel_id: u64) -> Result<bool, I
 
 fn decide_with_snapshot(
     snapshot: Option<&BootChannels>,
-    claim: BodyClaim<'_>,
+    channel_id: u64,
+    kind: Option<RuntimeHandoffKind>,
 ) -> Result<bool, IdentityError> {
-    let channel_id = claim.channel_id;
-    let session = match claim.kind {
-        KindOf::Known(_) => None,
-        KindOf::Tmux(session) => session,
-    };
     let snapshot = snapshot.ok_or(IdentityError::MissingSnapshot)?;
     // A verified empty list is O off: decided before any destination or kind is resolved.
     if snapshot.channels().is_empty() {
@@ -198,12 +145,6 @@ fn decide_with_snapshot(
         Some(child) => Some(child.map_err(|_| IdentityError::ChildHeld)?),
         None => {
             // Membership comes before runtime lookup so unrelated Legacy channels stay independent.
-            if !snapshot.channels().contains(&channel_id)
-                && session.is_some()
-                && super::claude_thread::holds_body(snapshot, channel_id, session)
-            {
-                return Err(IdentityError::ChildDeliveryHeld);
-            }
             if !snapshot.channels().contains(&channel_id) {
                 return outside_selection(snapshot, channel_id);
             }
@@ -214,7 +155,7 @@ fn decide_with_snapshot(
     if expected == Some(RuntimeHandoffKind::ClaudeTui)
         && let Some(child) = child.as_ref()
         && !child.candidate.peek().owned()
-        && super::claude_thread::holds_body(snapshot, channel_id, session)
+        && super::claude_thread::holds_body(snapshot, channel_id)
     {
         return Err(IdentityError::ChildDeliveryHeld);
     }
@@ -222,7 +163,7 @@ fn decide_with_snapshot(
     if expected.is_none() {
         return Ok(true);
     }
-    let kind = claim.runtime_kind().ok_or(IdentityError::UnknownKind)?;
+    let kind = kind.ok_or(IdentityError::UnknownKind)?;
     if expected != Some(kind) {
         return Err(IdentityError::KindMismatch {
             expected,

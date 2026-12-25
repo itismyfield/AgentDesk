@@ -1,7 +1,9 @@
 #[cfg(test)]
 use super::*;
 #[cfg(test)]
-use crate::config::session_hosts::test_instance_validation::validate_hosts;
+use crate::config::session_hosts::CoreConfig;
+#[cfg(test)]
+use crate::config::session_hosts::test_instance_validation::{validate_cores, validate_hosts};
 #[cfg(test)]
 use serde_json::json;
 
@@ -183,6 +185,29 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
     config.session_hosts.herdr.default_endpoint = None;
     config.cluster.instance_id = Some(format!("test-{id}"));
     assert!(validate_hosts(&config, id, &host).is_err());
+}
+
+#[test]
+fn a_test_instance_runs_session_cores_only_on_its_own_socket() {
+    let id = "c48f4954-32b9-4d48-b2eb-bcf7eb2a35a1";
+    let admitted = |execution_node: &str, socket_path: &str| {
+        let mut config = super::super::Config::default();
+        let core = CoreConfig {
+            execution_node: execution_node.into(),
+            socket_path: socket_path.into(),
+        };
+        let cores = &mut config.session_hosts.rex.endpoints;
+        cores.insert("own".into(), core);
+        validate_cores(&config, id, std::path::Path::new("/instance")).is_ok()
+    };
+    assert!(admitted(id, "/instance/runtime/rex/socket"));
+    for (node, socket) in [
+        ("release", "/instance/runtime/rex/socket"),
+        (id, "/release/rex.sock"),
+        (id, "/instance/../release/rex.sock"),
+    ] {
+        assert!(!admitted(node, socket), "{node} {socket}");
+    }
 }
 
 #[cfg(unix)]

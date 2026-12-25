@@ -14,7 +14,7 @@
 | **PostgreSQL tests** | 같은 N의 PG 시험 | 같은 N의 PG 시험 | 같은 N + `postgres_full`(e2e) | N에 PG 시험이 들어 있다. nightly `postgres_full`은 PostgreSQL이 필요한 e2e smoke만 경계 진단과 함께 돈다. PR은 이에 더해 `pg15_owner_proof`가 PostgreSQL 15를 따로 확인한다. |
 | **High-risk recovery** | 같은 N (조건 없음) | N (선택자는 `scripts/ci/targeted-test-selectors.txt`) | 같은 N | Main은 경로 필터 없이 전체 스윕을 실행하거나 검증된 스윕을 사용한다. Nightly는 전체 스윕을 실행한다. PR은 `rust_tests`와 `high_risk_recovery` 중 하나라도 켜지면 N을 요구한다. |
 
-**시험 삭제·ignore 대조.** PR `base_compare` job의 `Compare tests with the comparison base` 단계(`scripts/ci/nextest-base-diff.sh`)가 `rust_build`가 올린 plan을 받아 head 계획을 comparison base(merge ref의 첫 부모)의 계획과 비교한다. head 계획의 SHA·run ID가 이 run의 `GITHUB_SHA`·`GITHUB_RUN_ID`와 다르면 비교 없이 실패한다. 기준 SHA의 CI Main run(push·dispatch)을 최신순으로 확인한다. `rust_build`가 계획 직후 올리는 `nextest-baseline`은 진행 중이거나 이후 실패·취소된 run에서도 받을 수 있다. `nextest-reused`는 성공으로 끝난 run에서만 받는다. SHA·scope·build identity가 일치하는 첫 계획으로 비교하고 손실 판정도 그대로 반환한다.
+**시험 삭제·ignore 대조.** PR `base_compare` job의 `Compare tests with the comparison base` 단계(`scripts/ci/nextest-base-diff.sh`)가 `rust_build`가 올린 plan을 받아 head 계획을 comparison base(merge ref의 첫 부모)의 계획과 비교한다. head 계획의 SHA·run ID가 이 run의 `GITHUB_SHA`·`GITHUB_RUN_ID`와 다르면 비교 없이 실패한다. 기준 SHA의 `ci-main-build.yml` run을 먼저, 이어서 `ci-main.yml` run을 최신순으로 확인한다. `rust_build`가 계획 직후 올리는 `nextest-baseline`은 진행 중이거나 이후 실패·취소된 run에서도 받을 수 있다. `nextest-reused`는 성공으로 끝난 run에서만 받는다. SHA·scope·build identity가 일치하는 첫 계획으로 비교하고 손실 판정도 그대로 반환한다.
 
 기준 SHA의 후보를 소진하면 재컴파일 없이 첫 부모를 따라 최대 30개 조상을 살핀다. 처음 다운로드한 조상 계획으로 한 번만 비교한다. 그 계획이 호환되지 않거나 아티팩트를 하나도 받지 못하면 실패한다. 경고와 단계 요약에 조상 SHA와 거리를 기록하고 요약에 run ID와 비교 시간을 남긴다.
 
@@ -201,7 +201,7 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 
 ### Always-on (필터 없음)
 
-- **Full tests** / **PostgreSQL tests** / **High-risk recovery** 는 CI Main에서 경로 필터 없이 실행한다. `reuse_pr_sweep`가 검증한 증거를 발행하면 이를 사용하고, 그 외에는 `Rust tests build and plan`(`rust_build`)이 계획한 뒤 `rust_tests`와 `test_evidence`가 이어 실행된다. 수동 dispatch는 전체 스윕을 실행한다.
+- **Full tests** / **PostgreSQL tests** / **High-risk recovery** 는 CI Main에서 경로 필터 없이 실행한다. `reuse_pr_sweep`가 검증한 증거를 발행하면 이를 사용하고, 그 외에는 `Rust tests build and plan`(`rust_build`)이 계획한 뒤 `rust_tests`와 `test_evidence`가 이어 실행된다. 재실행과 `cold_build` dispatch는 전체 스윕을 실행한다. main push는 `ci-main-build.yml`의 `rust_build`만 실행하며 배포 근거가 아니다.
 - 커밋 경로가 gate를 닫지 않는다. 실패·취소·skip된 worker는 `test_evidence`와 run 결론에서 success로 바뀌지 않는다.
 - main/nightly job 이름은 PR 필수 check `CI required`와 겹치지 않는다. 워크플로 이름은 check 이름을 구분하지 않아 같은 SHA에 경쟁 게시가 생기므로, `check-ci-runner-hardening.sh`가 트리거와 무관하게 유효 이름(job ID·matrix 접미사 포함)으로 강제한다(#5083).
 
@@ -253,7 +253,7 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 - 러너는 선택된 검사를 동시에 최대 4개(`SCRIPT_CHECK_JOBS`) 실행한다. 검사마다 임시 폴더·stdout·stderr·실패 기록이 따로 있고, 로그(건너뛴 검사 포함)와 `FAILED_CHECKS`는 파일 이름 순서로 나온다. 앞 검사가 아직 도는 동안 뒤 검사가 실패하면 그 로그를 stderr에 먼저 한 번 더 남긴다. 같은 포트·생성 문서·cargo target을 쓰는 검사는 파일 블록 안에 `# serial-group: <이름> …`을 선언하며, 같은 이름끼리는 파일 순서대로 하나씩 돈다. 여러 검사를 함께 돌릴 때 검사 안쪽 병렬 수(`SCRIPT_CHECK_INNER_JOBS`) 기본값은 2다.
 - 샤드가 없는 검사(`banner`만 연 검사)와 모르는 샤드 이름은 모든 샤드·목록 실행에서 실패한다. `run_check` 블록 밖 최상위 명령은 DEBUG trap이 실행 전에 막지만, 바로 앞 블록을 소유한 샤드에서는 그 블록 안으로 간주돼 실행된다. 다른 샤드와 목록 실행은 실패하므로 보장은 `CI required`의 `Script checks` 하위 판정이 FAIL이 되는 것이다. `SCRIPT_CHECK_LIST=1`은 `shard<TAB>title` 목록만 출력하고, `--shard <name>` 또는 `SCRIPT_CHECK_SHARD`로 선택하며, 둘 다 미설정인 로컬 실행은 전 검사를 돈다.
 - 이 가드가 `Script checks` 하위 판정(곧 `CI required`)을 FAIL로 만드는 것은 배정 누락·미등록 banner·목록 밖 추가 명령이다. 등록된 검사 본문을 조건으로 건너뛰는 형태(`if run_check … && false; then`, 본문 안 `if false`)는 기계로 막지 않으며 리뷰 대상이다.
-- main push CI(`ci-main.yml`)도 같은 네 샤드를 별도 잡에서 병렬 실행한다. 네 잡은 main 전용 env(`GFP_EVENT_NAME`·`GFP_REPOSITORY`·`GFP_CANDIDATE_SHA`, `TEST_LANE_BASELINE_REF=HEAD^1`)를 공유한다. 생성한 statechart index와 user feature map은 두 워크플로 모두 `contracts` 잡이 업로드한다. main의 배포 게이트는 run 전체 결론을 읽으므로 모든 샤드가 통과해야 한다. `check-ci-runner-hardening.sh`가 잡 집합·env·업로드 위치를 검사한다.
+- 배포 후보 CI(`ci-main.yml`, `workflow_dispatch`)도 같은 네 샤드를 별도 잡에서 병렬 실행한다. 네 잡은 main 전용 env(`GFP_EVENT_NAME`·`GFP_REPOSITORY`·`GFP_CANDIDATE_SHA`, `TEST_LANE_BASELINE_REF=HEAD^1`)를 공유한다. 생성한 statechart index와 user feature map은 두 워크플로 모두 `contracts` 잡이 업로드한다. main의 배포 게이트는 run 전체 결론을 읽으므로 모든 샤드가 통과해야 한다. `check-ci-runner-hardening.sh`가 잡 집합·env·업로드 위치를 검사한다.
 - `CI required`의 `Script checks` 하위 판정은 네 샤드 잡에서 모두 success를 요구한다. `tests/test_ci_script_check_shards.py`가 샤드별 검사 목록의 합집합과 관문 집계를 검증한다.
 - 로컬에서 `python3` 이 3.10 이하이면 `PYTHON=/path/to/python3.11 ./scripts/ci-script-checks.sh` 로 같은 정책을 재현한다. 지원하지 않는 Python 은 check 본문 실행 전에 명확한 오류로 실패해야 한다.
 
