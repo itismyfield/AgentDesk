@@ -244,7 +244,8 @@ pub(super) async fn complete_text_stop(
     after_native_publish(shared, provider, channel, source, expected).await;
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::services::process::reaping::CommandReapExt;
@@ -284,11 +285,11 @@ mod tests {
             .spawn_reaping()
             .unwrap();
         token.store_child_pid(child.id());
+        child.track_cancel_token(Some(&token));
         complete_text_stop(&shared, &provider, channel, "!stop", true, &token).await;
         let held = mailbox.snapshot().await.cancel_token;
         assert!(held.is_some_and(|held| Arc::ptr_eq(&held, &token)));
-        drop(child.stdin.take());
-        assert!(child.wait().unwrap().success());
+        drop(child);
         tokio::time::timeout(Duration::from_secs(5), async {
             while mailbox.snapshot().await.cancel_token.is_some() {
                 tokio::time::sleep(Duration::from_millis(10)).await;

@@ -2101,7 +2101,8 @@ mod tests {
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn held_input_wakes_when_its_agy_setup_hold_ends() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let cases: [(&str, SetupError, bool); 3] = [
+        let cases: [(&str, SetupError, bool); 4] = [
+            ("writer", "agy recorded writer is not ready".into(), true),
             (
                 "transition",
                 "agy recorded channel transition busy".into(),
@@ -2133,10 +2134,20 @@ mod tests {
             )
             .await
             .unwrap();
-            assert!(held.is_none() || kicks.try_recv().is_err(), "{case}: early");
+            let gate = (case == "writer").then(|| ownership::gate("antigravity"));
+            if gate.is_some() || held.is_some() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert!(kicks.try_recv().is_err(), "{case}: early");
+            }
             drop(held);
+            if let Some(gate) = &gate {
+                gate.acquired();
+            }
             let woke = tokio::time::timeout(Duration::from_secs(61), kicks.recv()).await;
             assert_eq!(woke.is_ok(), wakes, "{case}");
+            if let Some(gate) = gate {
+                gate.close();
+            }
         }
     }
 
@@ -2190,7 +2201,73 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn held_input_waits_for_its_unbound_session_row_pg() {
+        use crate::db::dispatched_sessions::hosted_execution::{
+            HostedOwner, HostedState, test_support,
+        };
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        for (index, stored) in [false, true].into_iter().enumerate() {
+            let channel = ChannelId::new(10_196_941 + index as u64);
+            let message = MessageId::new(10_196_951 + index as u64);
+            let (shared, state, cancel) =
+                unsettled_input(channel, message, None, Some(pool.clone())).await;
+            let owner = HostedOwner {
+                provider: ProviderKind::Antigravity.as_str().into(),
+                discord_token_hash: shared.token_hash.clone(),
+                ..test_support::owner(&channel.to_string())
+            };
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            let pending = test_support::record(&owner, &nonce, HostedState::Pending);
+            if stored {
+                test_support::insert_session(&pool, &pending).await;
+            }
+            let (mut kicks, _hook) = kicks_at(channel);
+            super::super::intake_turn::replay_start::hand_back_setup(
+                &shared,
+                &state,
+                &cancel,
+                Duration::ZERO,
+                "setup_incomplete".into(),
+                |_, _, _| std::future::ready(Ok(MessageId::new(1))),
+            )
+            .await
+            .unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(500), kicks.recv())
+                    .await
+                    .is_err(),
+                "stored={stored}: nothing changed yet"
+            );
+            if stored {
+                sqlx::query("UPDATE sessions SET hosted_execution = NULL WHERE channel_id = $1")
+                    .bind(channel.to_string())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            } else {
+                test_support::insert_session(&pool, &pending).await;
+            }
+            tokio::time::timeout(Duration::from_secs(5), kicks.recv())
+                .await
+                .expect("the session row change wakes the held input");
+        }
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn held_input_wakes_when_its_resident_relay_goes_quiet_pg() {
+        check_resident_release(false).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn held_input_wakes_when_its_resident_relay_dies_pg() {
+        check_resident_release(true).await;
+    }
+
+    async fn check_resident_release(dies: bool) {
         use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
         use crate::db::dispatched_sessions::hosted_execution::{
             HostedOwner, HostedState, test_support,
@@ -2302,10 +2379,15 @@ mod tests {
                 .is_err(),
             "the relay is still busy"
         );
-        std::fs::write(work.path().join("release"), b"").unwrap();
+        if dies {
+            serving.abort();
+        } else {
+            std::fs::write(work.path().join("release"), b"").unwrap();
+        }
         tokio::time::timeout(Duration::from_secs(5), kicks.recv())
             .await
-            .expect("the relay's own quiet state wakes the held input");
+            .expect("the relay's own quiet state or end wakes the held input");
+        std::fs::write(work.path().join("release"), b"").unwrap();
         serving.abort();
         drop(shared);
         pool.close().await;
