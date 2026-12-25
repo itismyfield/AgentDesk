@@ -838,7 +838,7 @@ impl crate::services::codex::herdr_turn::CodexHerdrPorts for NextCodexLaunch {
         _: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
         _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
         _: &crate::services::tui_prompt_dedupe::binding_events::SourceId,
-        _: &crate::services::session_host::HerdrTarget,
+        _: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<bool, String> {
         Err("no attach".into())
     }
@@ -847,7 +847,7 @@ impl crate::services::codex::herdr_turn::CodexHerdrPorts for NextCodexLaunch {
         &self,
         _: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
         _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-        _: &crate::services::session_host::HerdrTarget,
+        _: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<(), String> {
         Err("no bound".into())
     }
