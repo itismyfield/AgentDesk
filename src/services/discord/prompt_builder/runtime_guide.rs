@@ -128,9 +128,6 @@ pub(super) fn append(
     profile: SharedPromptProfile,
     view_model: &PromptViewModel<'_>,
 ) {
-    if profile == SharedPromptProfile::Headless {
-        return;
-    }
     let Some(root) = crate::config::runtime_root() else {
         return;
     };
