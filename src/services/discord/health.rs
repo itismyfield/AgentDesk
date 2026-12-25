@@ -76,9 +76,6 @@ pub use mailbox::purge_idle_channel_mailbox_registry_entry;
 pub(crate) use presence_unknown::attach_turn_presence_unknown;
 #[cfg(all(test, unix))]
 pub(crate) use transcript_binding_stall::o_verdict_for_tests;
-#[cfg(test)]
-#[cfg(unix)]
-pub(crate) use turn_deliver::inject::first_input::v2_cold_bootstrap;
 #[cfg(all(test, unix))]
 pub(crate) use turn_deliver::inject_tests::{
     BusyChannel, HerdrReadyChannel, claim_kinded, end_turn, hold_busy_channel, inject_hook,
