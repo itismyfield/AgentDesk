@@ -35,6 +35,12 @@ export type AuditLogsResponse = { logs: Array<AuditLogView>, daily_counts?: Arra
 export type AutoClosedFrom = { status: NodeStatus, stage: string, updated_at: string, to_status: NodeStatus, to_stage: string, issue_url: string, issue_closed_at: string | null, synced_at: string, manually_changed: boolean, wait: NodeWait | null, due_at: string | null, };
 export type BotProviders = { provider: string | null, provider2: string | null, };
 export type BrowserUser = { id: string, name: string, role: string, color: string, };
+export type CalendarEntry = { id: string, source: CalendarSourceName, editable: boolean, revision: number | null, updated_at: string, title: string, description: string, all_day: boolean, starts_at: string | null, ends_at: string | null, start_date: string | null, end_date: string | null, time_zone: string | null, workspace_id: string | null, project_id: string | null, url: string | null, };
+export type CalendarEntryDeleted = { deleted: string, };
+export type CalendarEntryPage = { entries: Array<CalendarEntry>, next_cursor: string | null, sources: CalendarSources, };
+export type CalendarEntryResponse = { entry: CalendarEntry, };
+export type CalendarSourceName = "manual" | "google" | "release_note";
+export type CalendarSources = { manual: PersonalSource, release_note: PersonalSource, google: PersonalSource, };
 export type Campaign = { id: string, title: string, description: string, status: CampaignStatus, round: number, revision: number, auto_queue: boolean, nodes: Array<Node>, created_at: string, updated_at: string, };
 export type CampaignDeleteResponse = { deleted: string, deleted_revisions: number, };
 export type CampaignDetailResponse = { campaign: Campaign, live: { [key in string]: NodeLiveStatus }, issue_drift: Array<DriftEntry>, stale: Array<StaleNode>, launch_order: Array<LaunchEntry>, priority_stall: Array<StallEntry>, gates: Array<GateEntry>, };
@@ -91,6 +97,12 @@ export type ManagedAgent = { id: string, name: string, name_ko: string | null, p
 export type MementoConnection = { status: MementoConnectionStatus, checked_at: string | null, };
 export type MementoConnectionStatus = "unconfigured" | "unknown" | "connected" | "disconnected";
 export type ModelLineItem = { model: string, display_name: string, input_tokens: number, output_tokens: number, cache_read_tokens: number, cache_creation_tokens: number, total_tokens: number, cost: number | null, cost_without_cache: number | null, provider: string, };
+export type MyTask = { id: string, completed_at: string | null, revision: number, sync_state: "synced" | "pending" | "failed", sync_error: MyTaskSyncFailure | null, updated_at: string, list_id: string, title: string, notes: string, due_at: string | null, completed: boolean, };
+export type MyTaskList = { id: string, name: string, };
+export type MyTaskPage = { tasks: Array<MyTask>, lists: Array<MyTaskList>, sources: MyTaskSources, next_cursor: string | null, };
+export type MyTaskResponse = { task: MyTask, };
+export type MyTaskSources = { reminders: PersonalSource, };
+export type MyTaskSyncFailure = "changed_on_device" | "unconfirmed_device_change";
 export type Node = { updated_at: string, phase_entered_at: string | null, attempts: number | null, auto_closed_from?: AutoClosedFrom | null, issue_drift?: IssueDrift | null, deploy_verification?: Verification | null, id: string, title: string, status: NodeStatus, stage: string, phase: NodePhase | null, group: string | null, round: number, assignee: string | null, session_id: string | null, provider: string | null, dependencies: Array<string>, issue_url: string | null, pr_url: string | null, head_sha: string | null, evidence: Array<string>, next_action: string | null, blocker: string | null, summary: string | null, benefit: string | null, post_merge_hold: string | null, details: string, acceptance: Array<string>, findings: Array<string>, evidence_records: Array<EvidenceRecord>, wait: NodeWait | null, due_at: string | null, checks: Array<DeployCheck>, deploy_target?: string | null, priority?: Slot | null, roi?: number | null, };
 export type NodeLiveStatus = { card_id: string, card_status: string, dispatch_id: string | null, dispatch_type: string | null, dispatch_status: string | null, session_status: string | null, session_seen_at: string | null, running: boolean, working_dispatch_id: string | null, working_dispatch_type: string | null, working_session_id: string | null, working_session_status: string | null, working_session_seen_at: string | null, queue_status: string | null, };
 export type NodePhase = "design" | "implement" | "review" | "repair" | "landing_prep" | "ci" | "deploy_check";
@@ -134,6 +146,9 @@ export type OptionalConnectorsResponse = { connectors: Array<OptionalConnectorSt
 export type Pairing = { pairing_id: string, display_code: string, state: PairingState, dm_state: DmState, expires_at: string, };
 export type PairingResponse = { pairing: Pairing, };
 export type PairingState = "pending" | "approved" | "rejected" | "expired" | "consumed";
+export type PersonalSource = { status: PersonalSourceStatus, as_of: string | null, error: PersonalSourceError | null, };
+export type PersonalSourceError = { reason: string, message: string, };
+export type PersonalSourceStatus = "ok" | "stale" | "unavailable" | "disabled" | "restricted";
 export type PipelinePrice = { usd: number, per: string | null, };
 export type PipelineResponse = { pipeline: PipelineRevision, };
 export type PipelineRevision = { id: string, project_id: string, revision: number, definition?: JsonValue, actor: string, reason: string, created_at: string, };
@@ -387,6 +402,11 @@ export interface DashboardResponses {
   UserSessionResponse: UserSessionResponse;
   PairingResponse: PairingResponse;
   SessionRevokedResponse: SessionRevokedResponse;
+  CalendarEntryPage: CalendarEntryPage;
+  CalendarEntryResponse: CalendarEntryResponse;
+  CalendarEntryDeleted: CalendarEntryDeleted;
+  MyTaskPage: MyTaskPage;
+  MyTaskResponse: MyTaskResponse;
   UserListResponse: UserListResponse;
   UserResponse: UserResponse;
   CampaignSummaryList: CampaignSummaryList;

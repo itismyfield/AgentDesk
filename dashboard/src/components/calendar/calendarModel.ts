@@ -1,14 +1,10 @@
-import type { ReleaseNoteSummary } from "../../api/releaseNotes";
+import type { CalendarEntry, CalendarSourceName } from "../../api/personal";
+import { addDays, seoulDate, seoulTime } from "../../lib/seoulTime";
 
-export type CalendarSource = "release" | "google" | "record";
+export const SOURCES: CalendarSourceName[] = ["manual", "google", "release_note"];
 
-export interface CalendarEntry {
-  id: string;
-  day: string;
-  source: CalendarSource;
-  title: string;
-  noteId?: string;
-}
+const RELEASE_ID = "release_note:";
+export const noteIdOf = (entry: CalendarEntry) => entry.source === "release_note" ? entry.id.slice(RELEASE_ID.length) : null;
 
 export interface MonthCursor {
   year: number;
@@ -19,7 +15,7 @@ const pad = (value: number) => String(value).padStart(2, "0");
 export const dayKey = (year: number, month: number, day: number) => `${year}-${pad(month)}-${pad(day)}`;
 
 export function todayKey(now = new Date()): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+  return seoulDate(now);
 }
 
 export function monthOf(day: string): MonthCursor {
@@ -46,12 +42,24 @@ export function monthDays({ year, month }: MonthCursor): Array<{ key: string; da
   });
 }
 
-export function releaseEntries(notes: readonly ReleaseNoteSummary[]): CalendarEntry[] {
-  return notes.map((note) => ({ id: `release:${note.id}`, day: note.period_end, source: "release", title: note.title, noteId: note.id }));
+export function entryDays(entry: CalendarEntry): { first: string; last: string } | null {
+  if (entry.start_date && entry.end_date) return { first: entry.start_date, last: addDays(entry.end_date, -1) };
+  if (!entry.starts_at || !entry.ends_at) return null;
+  const start = Date.parse(entry.starts_at);
+  return { first: seoulDate(start), last: seoulDate(Math.max(start, Date.parse(entry.ends_at) - 1)) };
 }
 
-export function entriesByDay(entries: readonly CalendarEntry[]): Map<string, CalendarEntry[]> {
+export const startTime = (entry: CalendarEntry) => entry.starts_at ? seoulTime(entry.starts_at) : null;
+
+export function entriesByDay(entries: readonly CalendarEntry[], from: string, to: string): Map<string, CalendarEntry[]> {
   const days = new Map<string, CalendarEntry[]>();
-  for (const entry of entries) days.set(entry.day, [...(days.get(entry.day) ?? []), entry]);
+  const ordered = [...entries].sort((a, b) => (a.starts_at ?? "").localeCompare(b.starts_at ?? "") || a.id.localeCompare(b.id));
+  for (const entry of ordered) {
+    const span = entryDays(entry);
+    if (!span) continue;
+    for (let day = span.first < from ? from : span.first; day <= span.last && day < to; day = addDays(day, 1)) {
+      days.set(day, [...(days.get(day) ?? []), entry]);
+    }
+  }
   return days;
 }

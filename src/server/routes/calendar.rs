@@ -8,8 +8,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, NaiveDate, Utc};
-use serde::{Deserialize, Deserializer};
-use serde_json::{Value, json};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::json;
 
 use super::personal_site::{Site, revalidated};
 use super::request_actor::{OriginRule, RequestActor, SignedIn, resolve, same_origin, signed_in};
@@ -17,8 +17,37 @@ use super::respond::{
     cursor_position, database_unavailable, default_limit, next_cursor, page_limit, refusal,
     strict_body, strict_query,
 };
-use crate::db::calendar::{self, Actor, Failure, Fields, Position, Range, Selection};
+use crate::db::calendar::{self, Actor, Entry, Failure, Fields, Position, Range, Selection};
+use crate::db::integration_sync::{Source as SourceState, SourceStatus};
 use crate::error::{AppError, AppResult, ErrorCode};
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct CalendarEntryPage {
+    entries: Vec<Entry>,
+    next_cursor: Option<String>,
+    sources: CalendarSources,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct CalendarSources {
+    manual: SourceState,
+    release_note: SourceState,
+    google: SourceState,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct CalendarEntryResponse {
+    entry: Entry,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct CalendarEntryDeleted {
+    deleted: String,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,10 +84,6 @@ fn date(raw: &str) -> AppResult<NaiveDate> {
         .ok()
         .filter(|value| raw.len() == 10 && value.format("%Y-%m-%d").to_string() == raw)
         .ok_or_else(|| invalid("invalid_time_range"))
-}
-
-fn source_status(status: &str) -> Value {
-    json!({"status":status,"as_of":null,"error":null})
 }
 
 pub(super) async fn list(
@@ -148,13 +173,13 @@ pub(super) async fn list(
     let (google_status, needs_sync) = if !is_owner
         || (config.integrations.google_calendar.is_some() && google.is_none())
     {
-        (source_status("restricted"), false)
+        (SourceStatus::Restricted.into(), false)
     } else if let Some(google) = google {
         crate::db::integration_sync::inspect_source(&mut *tx, &google.owner_id, &google.calendar_id)
             .await
             .map_err(database_unavailable)?
     } else {
-        (source_status("disabled"), false)
+        (SourceStatus::Disabled.into(), false)
     };
     tx.commit().await.map_err(database_unavailable)?;
     if let Some(google) = google.filter(|_| read_google && needs_sync)
@@ -175,15 +200,15 @@ pub(super) async fn list(
     let entries: Vec<_> = rows.into_iter().map(|row| row.entry).collect();
     let response = revalidated(
         &headers,
-        json!({
-            "entries": entries,
-            "next_cursor": next_cursor,
-            "sources": {
-                "manual": source_status("ok"),
-                "release_note": source_status("ok"),
-                "google": google_status,
-            }
-        }),
+        CalendarEntryPage {
+            entries,
+            next_cursor,
+            sources: CalendarSources {
+                manual: SourceStatus::Ok.into(),
+                release_note: SourceStatus::Ok.into(),
+                google: google_status,
+            },
+        },
     )?;
     Ok(match user {
         Some(session) => session.answer(response),
@@ -407,7 +432,7 @@ fn id(raw: &str) -> AppResult<i64> {
         .ok_or_else(missing)
 }
 
-fn response(status: StatusCode, value: Value, user: Option<Box<SignedIn>>) -> Response {
+fn response(status: StatusCode, value: impl Serialize, user: Option<Box<SignedIn>>) -> Response {
     let response = (status, Json(value)).into_response();
     match user {
         Some(session) => (*session).answer(response),
@@ -442,7 +467,11 @@ pub(super) async fn create(
     let entry = calendar::create(site.dashboard.pool()?, fields, &key, &actor)
         .await
         .map_err(refused)?;
-    Ok(response(StatusCode::CREATED, json!({"entry":entry}), user))
+    Ok(response(
+        StatusCode::CREATED,
+        CalendarEntryResponse { entry },
+        user,
+    ))
 }
 
 pub(super) async fn patch(
@@ -472,7 +501,11 @@ pub(super) async fn patch(
     )
     .await
     .map_err(refused)??;
-    Ok(response(StatusCode::OK, json!({"entry":entry}), user))
+    Ok(response(
+        StatusCode::OK,
+        CalendarEntryResponse { entry },
+        user,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -496,5 +529,9 @@ pub(super) async fn delete(
     let deleted = calendar::delete(site.dashboard.pool()?, id(&raw)?, expected, &actor)
         .await
         .map_err(refused)?;
-    Ok(response(StatusCode::OK, json!({"deleted":deleted}), user))
+    Ok(response(
+        StatusCode::OK,
+        CalendarEntryDeleted { deleted },
+        user,
+    ))
 }

@@ -906,7 +906,7 @@ mod tests {
                         .await
                         .unwrap()
                         .0;
-                    assert_eq!(status["status"], "stale");
+                    assert_eq!(status.status, store::SourceStatus::Stale);
                     let held: Vec<String> = sqlx::query_scalar(
                         "SELECT event_id FROM google_calendar_events WHERE owner_id='owner' AND calendar_id='calendar' ORDER BY event_id",
                     ).fetch_all(&self.pool).await.unwrap();
@@ -971,7 +971,7 @@ mod tests {
             .await
             .unwrap();
         assert!(ready);
-        assert_eq!(initial_status["status"], "unavailable");
+        assert_eq!(initial_status.status, store::SourceStatus::Unavailable);
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM google_calendar_sync")
                 .fetch_one(&pool)
@@ -1104,8 +1104,9 @@ mod tests {
             store::inspect_source(&pool, "owner", "calendar")
                 .await
                 .unwrap()
-                .0["status"],
-            "stale"
+                .0
+                .status,
+            store::SourceStatus::Stale
         );
 
         let lease = due().await;
@@ -1127,8 +1128,9 @@ mod tests {
             store::inspect_source(&pool, "owner", "calendar")
                 .await
                 .unwrap()
-                .0["status"],
-            "ok"
+                .0
+                .status,
+            store::SourceStatus::Ok
         );
 
         let lease = due().await;
@@ -1209,8 +1211,9 @@ mod tests {
             store::inspect_source(&pool, "other", "calendar")
                 .await
                 .unwrap()
-                .0["status"],
-            "unavailable"
+                .0
+                .status,
+            store::SourceStatus::Unavailable
         );
         assert!(script.steps.lock().unwrap().is_empty());
         sqlx::query("UPDATE user_sessions SET revoked_at=now() WHERE token_hash=$1")
