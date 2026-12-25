@@ -40,13 +40,5 @@ fn transcript_profile(command: &Command) -> Option<PathBuf> {
         None if crate::config::test_instance::requested() => None,
         None => std::env::var_os(key),
     };
-    if ["GEMINI_HOME", "GEMINI_CLI_HOME"]
-        .into_iter()
-        .any(|key| child_env(key).is_some_and(|value| !value.is_empty()))
-    {
-        return None;
-    }
-    let home_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    let home = PathBuf::from(child_env(home_key)?);
-    home.is_absolute().then(|| home.join(".gemini"))
+    super::session_files::profile_dir(child_env)
 }
