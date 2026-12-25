@@ -550,3 +550,23 @@ Non-vacuity probes on temporary copies of the same model:
 
 These probes are not added to CI configurations. Rust regression and E2E
 execution are separate evidence from TLC and were not run in this lane.
+
+## Confirmed restart with retained followers (#7583)
+
+The held case covers a follower and its successor. A confirmed restart owns the
+decision for the old execution. A primary, an already committed outcome, a live
+successor and an explicit stop or clear keep their existing settlement paths.
+The queue model starts its recovery case at the durable return decision.
+
+| Transition | Entrances and code locations under `src/services/` |
+|---|---|
+| HeldEnter | `discord/commands/restart.rs:306,346,367,392,405,448` handles slash and text restart and terminal moves. `discord/commands/restart/herdr.rs:352,434,478,490,1173` runs the same postlude on recovered and newly confirmed ends. |
+| HeldEnter on greeting recovery | `discord/router/message_handler/provider_dispatch/start_failure.rs:83` enters `discord/commands/restart/herdr.rs:1056,1076,1108` for detached or still attached retired executions. |
+| HeldRecover | `discord/turn_finalizer/active_supply.rs:145,170,371` and `turn_orchestrator/native_settlement/state.rs:2032` select untold followers by execution nonce before ordinary cleanup. The live gate and `turn_orchestrator/queued_head/v2/source_admission/restart_seed.rs:53` protect the handoff during recovery. Explicit clear still owns its cancellation. |
+| Returning or posted | `discord/turn_finalizer/native_terminal.rs:24` reads through verified EOF. Absence or silence permits return. Output or failed verification leads to a referenced reply and `discord/turn_finalizer/native_control.rs:15` cancels the old attempt. |
+| BootRequeues | `turn_orchestrator/native_settlement.rs:333` records the return before moving the original. `turn_orchestrator/native_settlement/state.rs:2046,2060,2183` finishes it immediately, after worker failure at `discord/queue_io/input_owner/effect.rs:93`, or at boot from `discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:321`. `turn_orchestrator/queued_head/v2/retained.rs:589,856` preserves the protected unit and greeting and recognizes an already queued copy. |
+
+`ChannelSettlementHeldAfter.cfg` checks that only a silent restart can queue once
+and that only the remaining restart cases post. Eventual cleanup requires one of
+these outcomes for every eligible follower. `InputOwnershipC.cfg` checks the
+returned original with the existing duplicate and silent loss invariants.

@@ -26,6 +26,7 @@ use crate::services::discord::queue_io::input_owner::restart_gate::{self, Gate};
 use crate::services::discord::queue_io::input_owner::restart_seed::{
     self as seed, Admitted, Seed, SeedStatus,
 };
+use crate::services::discord::turn_finalizer::active_supply::restart_ended;
 use crate::services::herdr_launch::clear_epoch::{self, Epoch};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::terminal_switch::Begin;
@@ -384,7 +385,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     if let Some(moving) = moving {
         let ended = matches!(
             &ended,
-            Ok(Applied::Vacant | Applied::Retired | Applied::Ended)
+            Ok(Applied::Vacant | Applied::Retired | Applied::Ended | Applied::Pending)
         );
         moving.settle(ended).await;
     }
@@ -429,8 +430,9 @@ async fn terminate(
 ) -> Result<Applied, String> {
     let id = target.row.session_id();
     let pool = target.pool.clone();
+    let runtime = shared.clone();
     let applied = end_exact(shared, target, expected, ("restart", None), move |held| {
-        async move { apply(held, &pool, id, &epoch).await }.boxed()
+        async move { apply(&runtime, held, &pool, id, &epoch).await }.boxed()
     })
     .await
     .map_err(failure)?;
@@ -1071,7 +1073,7 @@ pub(in crate::services::discord) async fn seed_permit(
         };
     }
     if retired && (target.dispatch.is_none() || target.dispatch.as_deref() != against.dispatch) {
-        return Ok(());
+        return restart_ended(shared, channel, nonce).await;
     }
     let epoch = clear_epoch::snapshot(shared.provider.as_str(), &shared.token_hash, channel.get());
     let Target {
@@ -1103,8 +1105,8 @@ pub(in crate::services::discord) async fn seed_permit(
         "restart greeting permit recovery"
     );
     match recovered {
-        Ok(Some(held)) => match apply(&held, &pool, row.session_id(), &epoch).await {
-            Applied::Failed => Err("기존 세션 정리를 마치지 못했습니다".into()),
+        Ok(Some(held)) => match apply(shared, &held, &pool, row.session_id(), &epoch).await {
+            Applied::Pending | Applied::Failed => Err("기존 세션 정리를 마치지 못했습니다".into()),
             _ => Ok(()),
         },
         Ok(None) => Err("재시작이 끝나지 않아 기존 세션이 계속 실행 중입니다".into()),
@@ -1129,6 +1131,7 @@ enum Applied {
     Vacant,
     Retired,
     Ended,
+    Pending,
     Cleared,
     Failed,
 }
@@ -1138,6 +1141,7 @@ impl Applied {
             Self::Vacant => "종료할 활성 세션이 없어 새 세션으로 시작합니다.",
             Self::Retired => "기존 세션은 이미 종료되어 있습니다.",
             Self::Ended => "기존 세션 종료를 확인했습니다.",
+            Self::Pending => "기존 세션을 종료했습니다. 답변 중 받은 글을 정리하고 있습니다.",
             Self::Cleared => "겹친 비우기 요청으로 재시작을 중단했습니다.",
             Self::Failed => {
                 "기존 세션 종료를 확인했습니다.\n세션 정리를 마치지 못했습니다. 인사말 turn은 시작하지 못했습니다."
@@ -1166,9 +1170,21 @@ pub(in crate::services::discord) fn probe_restart_seed_admitted_for_tests(probe:
 pub(in crate::services::discord) fn probe_restart_seed_for_tests(probe: DisconnectProbe) {
     PROBES.with(|slot| slot.borrow_mut().before_seed = Some(probe));
 }
-async fn apply(held: &RetiredExclusion, pool: &PgPool, id: i64, epoch: &Epoch) -> Applied {
+async fn apply(
+    shared: &Arc<SharedData>,
+    held: &RetiredExclusion,
+    pool: &PgPool,
+    id: i64,
+    epoch: &Epoch,
+) -> Applied {
     if !epoch.unchanged() {
         return clear_selector(held, pool, id).await;
+    }
+    if let Some(record) = held.execution()
+        && let Err(error) = restart_ended(shared, held.channel(), &record.execution_nonce).await
+    {
+        tracing::warn!(%error,"restart input settlement pending");
+        return Applied::Pending;
     }
     match held.disconnect_session_keeping_provider(pool).await {
         Ok(_) if epoch.unchanged() => Applied::Ended,
