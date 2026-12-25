@@ -104,6 +104,13 @@ pub(super) fn serves_herdr() -> bool {
     !registry().is_empty()
 }
 
+#[cfg(unix)]
+pub(super) fn listed_workspaces() -> Option<Vec<super::herdr::model::HerdrWorkspace>> {
+    let endpoints = registry().endpoints.iter();
+    let listed = endpoints.map(|entry| entry.host.listed_workspaces());
+    listed.collect::<Option<Vec<_>>>().map(|all| all.concat())
+}
+
 pub(super) struct HerdrExecution {
     registry: &'static HerdrRegistry,
     record: HostedExecution,
