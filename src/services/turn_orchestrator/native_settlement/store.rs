@@ -558,40 +558,6 @@ pub(super) fn any_projected_attempt(
     Ok(envelope.state.attempts.values().any(matches))
 }
 
-#[cfg(unix)]
-pub(super) fn protected_projection(
-    root: &OwnedRuntimeRoot,
-    runtime_root: &Path,
-    namespace: &str,
-    channel: u64,
-    lineage: uuid::Uuid,
-    stamp: &BootStamp,
-) -> Result<bool, StoreError> {
-    let (_runtime, slot) = reserve_slot(root, runtime_root, namespace, channel)?;
-    let (envelope, size) = load_existing(&slot.0, namespace, channel)?
-        .ok_or_else(|| StoreError::Corrupt("active native channel snapshot missing".into()))?;
-    if envelope.lineage != Some(lineage)
-        || !stamp.accepts(envelope.epoch, envelope.state.revision, &envelope.digest)
-    {
-        return Err(StoreError::Corrupt("native boot lineage mismatch".into()));
-    }
-    envelope
-        .state
-        .validate_boot(namespace, channel, envelope.epoch, size)?;
-    let state = envelope.state;
-    Ok(state.clear.as_ref().is_some_and(|clear| !clear.confirmed())
-        || state.attempts.values().any(|attempt| {
-            attempt.attribution.is_some()
-                && !matches!(
-                    attempt.phase,
-                    super::AttemptPhase::NotSent { .. }
-                        | super::AttemptPhase::Abandoned { .. }
-                        | super::AttemptPhase::Retired { .. }
-                )
-        })
-        || state.effects().any(|(_, debt)| debt.next().is_some()))
-}
-
 fn publish(root: PathBuf, path: PathBuf, bytes: String) -> Result<Worker, String> {
     let (ready, done) = tokio::sync::oneshot::channel();
     let thread = std::thread::Builder::new()

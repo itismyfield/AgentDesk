@@ -1,6 +1,5 @@
 use chrono::{DateTime, Utc};
 use chrono_tz::Asia::Seoul;
-use std::fmt::Write;
 
 use crate::domain::provider::ProviderKind;
 use crate::domain::provider_error::{
@@ -29,6 +28,11 @@ pub(super) fn cause_and_action(cause: FailureCause) -> Option<(&'static str, &'s
     }
 }
 
+pub(crate) fn reset_notice(reset: DateTime<Utc>) -> String {
+    let reset = reset.with_timezone(&Seoul).format("%Y-%m-%d %H:%M:%S KST");
+    format!("\n재설정 시각은 {reset}입니다.")
+}
+
 fn codex_account_limit(diagnostic: &str) -> bool {
     diagnostic
         .split(|value: char| !(value.is_ascii_alphanumeric() || value == '_'))
@@ -53,8 +57,7 @@ fn quota_summary(
         .find_map(|err| quota_reset::from_error(err, observed))
         .or_else(fallback);
     if let Some(reset) = reset {
-        let reset = reset.with_timezone(&Seoul).format("%Y-%m-%d %H:%M:%S KST");
-        let _ = write!(summary, "\n재설정 시각은 {reset}입니다.");
+        summary.push_str(&reset_notice(reset));
     }
     Some(summary)
 }

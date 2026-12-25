@@ -47,19 +47,26 @@ pub async fn load_stale_thread_cleanup_rows_pg(
 pub async fn child_retirement_is_current_pg(
     pool: &PgPool,
     thread: &str,
-    row: &CleanupRow,
-    retained: bool,
+    retained: Option<&CleanupRow>,
 ) -> Result<bool, sqlx::Error> {
+    let Some(row) = retained else {
+        return sqlx::query_scalar(
+            "SELECT NOT EXISTS (
+                 SELECT 1 FROM sessions WHERE thread_channel_id = $1 OR channel_id = $1
+             )",
+        )
+        .bind(thread)
+        .fetch_one(pool)
+        .await;
+    };
     let query = format!(
-        "SELECT CASE WHEN $9 THEN COUNT(*) = 1 AND bool_and(({STALE} AND {UNOCCUPIED} AND {EXACT} AND {}) IS TRUE)
-                     ELSE COUNT(*) = 0 END
+        "SELECT COUNT(*) = 1 AND bool_and(({STALE} AND {UNOCCUPIED} AND {EXACT} AND {}) IS TRUE)
          FROM sessions s WHERE s.thread_channel_id = $8",
         retain_resume_selector(),
     );
     let read = sqlx::query(sqlx::AssertSqlSafe(query)).bind(row.id);
     row.bind_recheck(read)
         .bind(thread)
-        .bind(retained)
         .fetch_one(pool)
         .await?
         .try_get(0)

@@ -884,6 +884,23 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         .ok_or_else(|| Failure::veto(NoKey::new(Cause::PaneUnavailable, "discord_unavailable")))?;
     let mailbox = shared.mailbox(channel);
     let kept = start_wait::checked_context(&shared, (channel, deps.http), &mailbox, &front).await?;
+    if crate::services::tui_o::cutover::claimed_child_input(channel.get()).is_err() {
+        let (runtime, provider) = (Some(&shared), &shared.provider);
+        hold_writer_boot(
+            &mailbox,
+            channel,
+            &front,
+            runtime,
+            provider,
+            kept.as_ref(),
+            || {},
+        )
+        .await;
+        return Err(Failure::veto(NoKey::new(
+            Cause::WriterBoot,
+            "writer_boot_held",
+        )));
+    }
     preclaim_wait::before_claim(&shared, channel, &front).await?;
     let origin = InputOrigin::from_context(kept.as_ref());
     let recovery = super::start_failure::MissingRecovery::default();

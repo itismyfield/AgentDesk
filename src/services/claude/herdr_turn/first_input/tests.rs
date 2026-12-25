@@ -2,7 +2,7 @@ use crate::services::agent_protocol::StreamMessage;
 use crate::services::claude::herdr_turn::{
     Attached, HerdrTurn, not_held, submit_for_test, submit_owned_for_test,
 };
-use crate::services::discord::health::v2_cold_bootstrap;
+use crate::services::discord::queue_io::input_owner::cold::v2_cold_observed;
 use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
 use crate::services::krx_claude_tests::claude_herdr_first_input::{NONCE, bound_target};
@@ -76,8 +76,8 @@ fn run_case(refuse_commit: bool, worker_clear: bool, clear_checked: bool) {
         .join("runtime/discord_pending_queue/cold-matrix/727398-herdr-owner.json");
     let effect_mailbox = mailbox.clone();
     let install_worker = rig.thread_installer(NODE, KEY, SESSION);
-    let (_, result) = runtime
-        .block_on(v2_cold_bootstrap(
+    let (_, outcome) = runtime
+        .block_on(v2_cold_observed(
             &mailbox,
             1,
             std::sync::Arc::new(|| 10000),
@@ -168,6 +168,7 @@ fn run_case(refuse_commit: bool, worker_clear: bool, clear_checked: bool) {
             },
         ))
         .unwrap();
+    let result = outcome.result;
     let owner_snapshot = runtime
         .block_on(mailbox.v2_request(|s| s.as_ref().unwrap().json()))
         .unwrap();

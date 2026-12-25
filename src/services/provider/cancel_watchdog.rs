@@ -4,19 +4,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
-impl crate::services::process::reaping::ReapingChild {
-    pub fn track_cancel_token(&mut self, token: Option<&Arc<CancelToken>>) {
-        self.track_reap(token.map(|token| {
-            let generation = token.child_reap_generation();
-            let token = Arc::downgrade(token);
-            move |child: &mut std::process::Child| match token.upgrade() {
-                Some(token) => token.try_reap_child(child, generation),
-                None => child.try_wait(),
-            }
-        }));
-    }
-}
-
 pub(crate) fn poll_cancel_watchdog(token: &CancelToken, label: &'static str) -> bool {
     if token.is_completion_cleanup() {
         tracing::debug!(
@@ -238,8 +225,7 @@ mod tests {
         with_executor_dispatch_seam(|| {
             let token = CancelToken::new();
             token.store_child_pid(std::process::id());
-            token.set_cancel_source("explicit_stop");
-            token.cancelled.store(true, Ordering::Relaxed);
+            token.publish_cancel("explicit_stop");
 
             assert!(poll_cancel_watchdog(&token, "test-watchdog"));
             assert_eq!(token.cancel_source().as_deref(), Some("explicit_stop"));

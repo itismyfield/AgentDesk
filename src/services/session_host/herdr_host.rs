@@ -58,6 +58,12 @@ impl<T: HerdrTransport> HerdrHost<T> {
         (call, outcome, witness)
     }
 
+    #[cfg(unix)]
+    pub(super) fn listed_workspaces(&self) -> Option<Vec<super::herdr::model::HerdrWorkspace>> {
+        let (call, outcome, _) = self.call(HerdrRequest::SessionSnapshot {});
+        contract::labeled_snapshot(&call, outcome).ok()?.workspaces
+    }
+
     fn exchange<R>(
         &self,
         session: HostSessionRef<'_>,

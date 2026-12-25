@@ -78,25 +78,58 @@ impl AgentCall {
 }
 
 #[derive(Clone, Default)]
-struct ToolTimes(BTreeMap<String, (Option<DateTime<Utc>>, Option<u64>)>);
+struct ToolTime {
+    order: usize,
+    runs_alone: bool,
+    called: Option<DateTime<Utc>>,
+    ended: Option<DateTime<Utc>>,
+    ran: Option<u64>,
+}
+
+#[derive(Clone, Default)]
+struct ToolTimes(BTreeMap<String, ToolTime>);
 
 impl ToolTimes {
     fn observe(&mut self, record: &Value) {
+        let at = claude_transcript_line_timestamp(record);
         if record["type"] == "assistant" {
-            let called =
-                claude_transcript_line_timestamp(record).filter(|_| record["isVirtual"] != true);
+            let called = at.filter(|_| record["isVirtual"] != true);
             for block in blocks(record).filter(|block| block["type"] == "tool_use") {
                 if let Some(span) = tool_id(&block["id"]) {
+                    let order = self.0.len();
+                    let name = block["name"].as_str();
                     self.0
                         .entry(span.to_owned())
-                        .and_modify(|times| *times = (None, None))
-                        .or_insert((called, None));
+                        .and_modify(|time| *time = ToolTime::default())
+                        .or_insert(ToolTime {
+                            order,
+                            runs_alone: matches!(
+                                name,
+                                Some("Bash" | "Edit" | "Write" | "NotebookEdit")
+                            ),
+                            called,
+                            ..ToolTime::default()
+                        });
                 }
             }
         } else if record["type"] == "user" {
             for (span, _) in tool_results(record) {
-                if let Some((called @ Some(_), ran)) = self.0.get_mut(span) {
-                    *ran = offset_ms(called.take(), record).and_then(|ms| u64::try_from(ms).ok());
+                let Some((order, called @ Some(_))) =
+                    self.0.get(span).map(|time| (time.order, time.called))
+                else {
+                    continue;
+                };
+                let freed = self
+                    .0
+                    .values()
+                    .filter(|time| time.runs_alone && time.order < order && time.ended < at)
+                    .filter_map(|time| time.ended)
+                    .max();
+                if let Some(time) = self.0.get_mut(span) {
+                    time.called = None;
+                    time.ended = at;
+                    time.ran =
+                        offset_ms(called.max(freed), record).and_then(|ms| u64::try_from(ms).ok());
                 }
             }
         }
@@ -105,9 +138,9 @@ impl ToolTimes {
     fn apply(&self, events: &mut [SessionTranscriptEvent]) {
         for event in events {
             if !matches!(event.tool_name.as_deref(), Some("Agent" | "Task"))
-                && let Some((_, ran)) = event.span_id.as_ref().and_then(|span| self.0.get(span))
+                && let Some(time) = event.span_id.as_ref().and_then(|span| self.0.get(span))
             {
-                event.exec_ms = *ran;
+                event.exec_ms = time.ran;
             }
         }
     }
@@ -671,14 +704,6 @@ impl WatcherToolState {
         let name = block.get("name").and_then(Value::as_str).unwrap_or("Tool");
         let input = block.get("input").map(Value::to_string).unwrap_or_default();
         let summary = format_tool_input(name, &input);
-        let display = if summary.is_empty() {
-            format!("⚙ {name}")
-        } else {
-            let truncated: String = summary.chars().take(500).collect();
-            format!("⚙ {name}: {truncated}")
-        };
-        self.set_current_tool_line(Some(display));
-
         let mut event = SessionTranscriptEvent {
             tool_name: Some(name.to_string()),
             summary: (!summary.is_empty()).then_some(summary),
