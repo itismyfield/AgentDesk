@@ -18,7 +18,7 @@ async fn a_renumbered_source_legacy_stays_behind_is_given_up_only_after_the_stal
     append(&path, &debt);
     let _reboot = renumber::shift(&path, REBOOT);
     harness.gate.acquired();
-    let _selected = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
+    let _selected = test_override::reserve_channels(&[(CHANNEL, ClaudeTui)]);
     let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
     let tasks = start_host(&harness, &io, &ready);
     polls(3).await;

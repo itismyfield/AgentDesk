@@ -1,6 +1,3 @@
-//! A reserved store-less Claude channel through the real host: a transcript bound after the floor
-//! commits before its first output; a moved source rebases on proof the old one was delivered.
-
 use super::*;
 use crate::config::Config;
 use crate::services::session_host;
@@ -35,7 +32,7 @@ fn boot_for(selected: u64) -> BootChannels {
         "server": {},
         "agents": [{"id": "c", "name": "C",
             "channels": {"claude": {"id": selected.to_string(), "runtime": "tui"}}}],
-        "tui_o": {"writer": {"channels": [selected], "late_adopt": true},
+        "tui_o": {"writer": {"channels": [selected]},
             "turn": {"channels": [selected]}}
     }))
     .unwrap();
@@ -288,7 +285,6 @@ fn reservation(
     let path = before(&harness, &binds);
     let io = TestIo::over(&harness);
     *io.custody.lock().unwrap() = Ok(custody);
-    io.late_enabled.store(true, Ordering::SeqCst);
     Reserved {
         harness,
         io,
@@ -670,7 +666,6 @@ async fn prelaunched(
     let binds = Binds::new(channel);
     let old = history(harness._runtime.path(), &binds);
     let io = TestIo::over(&harness);
-    io.late_enabled.store(true, Ordering::SeqCst);
     let path = harness._runtime.path().join("prelaunch.jsonl");
     setup(&io, &harness.gate);
     let mut fixture = Reserved {
@@ -1181,5 +1176,5 @@ async fn a_prelaunch_root_holds_its_input_for_its_writer() {
             .contains(&CH.to_string())
     );
     drop(hosts);
-    assert_eq!(intake_route::route("claude", CH), IntakeRoute::Unselected);
+    assert_eq!(intake_route::route("claude", CH), route);
 }

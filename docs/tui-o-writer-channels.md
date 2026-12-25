@@ -8,7 +8,7 @@ tui_o:
     channels: []
 ```
 
-An omitted or empty `channels` list defaults to `all_tui: true`. A non-empty list selects only the listed IDs. Each ID must be a nonzero unsigned integer registered in `agents[].channels`. Duplicates count once. Both modes select Claude and Codex bindings whose runtime resolves to TUI, plus `agy` or `antigravity` bindings regardless of runtime. `late_adopt` defaults to true.
+An omitted or empty `channels` list defaults to `all_tui: true`. A non-empty list selects only the listed IDs. Each ID must be a nonzero unsigned integer registered in `agents[].channels`. Duplicates count once. Both modes select Claude and Codex bindings whose runtime resolves to TUI, plus `agy` or `antigravity` bindings regardless of runtime. A selected Claude root waits for writer initialization before its first launch.
 
 With clustering enabled, a non-empty selection needs a local `cluster.instance_id`. Resolve each channel's O home using the first nonblank value in this order:
 
@@ -23,8 +23,7 @@ If the implicit default cannot resolve a selected channel's home, lacks the requ
 Only the O writer posts the body of a TUI binding: the older relay (called Legacy in code and log lines) was removed in #7651. An explicit setting that would leave a TUI binding without the writer refuses startup. A TUI binding is an `agents[].channels` binding whose Claude or Codex runtime resolves to TUI (`tui_binding_ids` in `src/services/provider_hosting.rs`). The check runs at boot install after the O store is read (`refuse_explicit_off` in `src/services/tui_o/channel_policy.rs`), for these settings:
 
 - `all_tui: false` with no list, while any TUI binding exists, whatever the store holds;
-- a non-empty `channels` list that leaves out a TUI binding, unless the node retains its committed store (see below),
-- `late_adopt: false`, while any TUI binding exists, whatever the store holds.
+- a non-empty `channels` list that leaves out a TUI binding, unless the node retains its committed store (see below).
 
 The error names the setting and the channels: `<setting> leaves TUI-bound channels [<ids>] without the O writer, and Legacy no longer posts TUI bodies; remove the setting`. To start the node, remove the setting or list every TUI binding. `tui_hosting: false` on a Claude or Codex binding also passes this check, but the channel then takes no turns: its input is refused with `host_unconfigured`.
 
@@ -32,7 +31,7 @@ Explicit `all_tui: true` skips bindings outside the supported kinds. It rejects 
 
 The process validates and captures this membership at boot. Reloading the file reports `tui_o.writer.channels` as restart-required whenever the selection changes, in either mode, and keeps the applied membership unchanged, including when the pending file is saved again. Reverting the file to the applied list clears that pending change. The snapshot is the shared policy input for output ownership and for the gateway writer host, which creates a new channel's first store only when the checks in the [canary runbook](tui-o-writer-canary-runbook.md) pass.
 
-For Claude and Codex, output responsibility is `channels.contains(destination) && TUI(kind) && adopted(destination)`. The destination is the actual Discord channel. Only its O home adopts it. A channel whose store exists at boot is adopted, and a new one is adopted by its first `init` unless a placement reached it first in that process. A selected channel moves to O only through the checks in the canary runbook.
+For Claude and Codex, output responsibility is `channels.contains(destination) && TUI(kind) && adopted(destination)`. The destination is the actual Discord channel. Only its O home adopts it. A channel whose store exists at boot is adopted, and a new root is reserved at boot and adopted by its first `init`. A selected channel moves to O only through the checks in the canary runbook.
 
 If a non-empty selection omits a committed channel (`o_store/<channel>/init` exists or `o_era` names it), only the preferred node retains it on restart, or every node without clustering. A per-channel home override cannot protect an omitted channel. If still registered, the channel must have a TUI or agy binding or startup fails. A retained TUI binding logs `[tui_o] committed channel missing from writer selection` and raises `tui_o:selection_missing:<channel>`. Without a TUI binding it gets no writer and raises `tui_o:binding_missing:<channel>`, except that an unregistered channel with a readable `init` is only counted in the startup log. Keep the channel selected on every node (see the runbook, §2).
 

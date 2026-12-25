@@ -52,9 +52,6 @@ impl<I: HostIo> HostIo for Paused<I> {
     fn bindings(&self, channel: u64, provider: ShadowProvider) -> Arc<Self::Bindings> {
         self.io.bindings(channel, provider)
     }
-    fn late_adopt_enabled(&self) -> bool {
-        self.io.late_adopt_enabled()
-    }
     fn activation_facts(
         &self,
         channel: u64,

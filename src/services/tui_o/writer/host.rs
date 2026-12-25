@@ -97,10 +97,6 @@ pub trait HostIo: Send + Sync + 'static {
     }
     fn alarms(&self) -> Self::Alarms;
     fn bindings(&self, channel: u64, provider: ShadowProvider) -> Arc<Self::Bindings>;
-    /// Enables new late-adoption attempts; a reserved channel stays Legacy while off.
-    fn late_adopt_enabled(&self) -> bool {
-        false
-    }
     /// Asked only for a channel with no store yet, before its first `init`, while the gate is Owned.
     fn activation_facts(
         &self,
