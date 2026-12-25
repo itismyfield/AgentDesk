@@ -2076,6 +2076,32 @@
   },
   {
     "category": "agents",
+    "description": "Read the agent's running Claude and Codex turns from the provider transcript, before they are stored. turns is empty when nothing runs. Each item has the completed transcript shape plus status=running, revision and partial; id is 0, turn_id equals the stored turn_id after the turn ends, and tool durations and subagent tools appear only in the stored turn. revision grows when the turn's answer or events change. after=<revision> returns only the events added since then with partial=true; an unknown revision returns every event with partial=false. assistant_message is always complete. after without channel_id returns 400 with context.reason=after_requires_channel; missing agents return 404 agent_not_found. sources.session_node.status is ok, or unavailable with an error code when a session node or its transcript cannot be read within 3 seconds. ETag and Cache-Control: no-cache support If-None-Match (304).",
+    "method": "GET",
+    "params": {
+      "after": {
+        "description": "Revision the caller already holds; requires channel_id",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
+      "channel_id": {
+        "description": "Restrict turns to this channel or thread",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "id": {
+        "description": "Agent id",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/agents/{id}/transcripts/live"
+  },
+  {
+    "category": "agents",
     "description": "Get one completed turn transcript owned by this agent, in the full list item shape. Missing agents return 404 agent_not_found; missing or other-agent turns return 404 transcript_not_found (context.reason). ETag and Cache-Control: no-cache support If-None-Match (304).",
     "method": "GET",
     "params": {
@@ -3115,6 +3141,175 @@
   },
   {
     "category": "routines",
+    "description": "List watches, schedules, routines, delegations, running turns and queued inputs of every node in one answer. Prompts, check inputs, webhook tokens and input text are never returned. complete=false means a node listed as unavailable in sources did not answer; every registered node is asked. A delegation without a recorded end is listed as unconfirmed for seven days, or until its pending next check has passed. requester is null when nobody was recorded. With caller_channel_id the answer is limited to what the requester of the turn running there may see.",
+    "example": {
+      "request": {
+        "query": {
+          "caller_channel_id": "123",
+          "requester": "me"
+        }
+      },
+      "response": {
+        "complete": true,
+        "items": [
+          {
+            "id": "routine:routine-1",
+            "kind": "watch",
+            "name": "Notice watch",
+            "agent_id": "codex",
+            "channel_id": "123",
+            "requester": {
+              "user_id": "456",
+              "agent_id": "codex"
+            },
+            "state": "waiting",
+            "target": "example.com",
+            "one_shot": true,
+            "next_check_at": "2027-01-02T03:05:00Z",
+            "expires_at": null,
+            "allowed_actions": [
+              "stop"
+            ]
+          }
+        ],
+        "sources": [
+          {
+            "node": "node-a",
+            "status": "ok"
+          }
+        ]
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "agent_id": {
+        "description": "Only items of this agent",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "caller_channel_id": {
+        "description": "Channel of the calling agent turn; narrows the answer to its requester. 403 when no requester can be derived",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "channel_id": {
+        "description": "Only items of this channel",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "include_ended": {
+        "description": "Also list ended items, default false",
+        "location": "query",
+        "required": false,
+        "type": "boolean"
+      },
+      "kind": {
+        "description": "watch, schedule, routine, delegation, turn or queued_input",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "requester": {
+        "description": "me with caller_channel_id, or a Discord user id",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/automations"
+  },
+  {
+    "category": "routines",
+    "description": "Stop one item with the turn it opened, or everything one requester started. Watches and schedules end, recurring routines pause, queued inputs are cancelled and running turns are interrupted without a retry. The turn that makes the call is kept and reported as caller_turn. 200 means every result is confirmed; Stopping a delegation also drops its next check; it stays unconfirmed (delegation_execution_unconfirmed) until its end is recorded. 207 means some are failed or unconfirmed and the same request can be sent again. An item the caller may not see is 404.",
+    "example": {
+      "request": {
+        "body": {
+          "action": "stop",
+          "caller_channel_id": "123",
+          "scope": "requester"
+        }
+      },
+      "response": {
+        "action": "stop",
+        "ok": true,
+        "results": [
+          {
+            "id": "routine:routine-1",
+            "result": "stopped"
+          }
+        ],
+        "scope": "requester",
+        "summary": {
+          "stopped": 1
+        }
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "action": {
+        "description": "stop",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "caller_channel_id": {
+        "description": "Channel of the calling agent turn; limits the call to its requester",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "id": {
+        "description": "Item id from GET /api/automations; required for scope item",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "requester_user_id": {
+        "description": "Discord user id for scope requester when an operator calls without caller_channel_id",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "scope": {
+        "description": "item or requester",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/automations/control"
+  },
+  {
+    "category": "routines",
+    "description": "Report the running turns and queued inputs this node holds, without their text. Other nodes read this route to build GET /api/automations; clients should use that route.",
+    "example": {
+      "request": {},
+      "response": [
+        {
+          "channel_id": 123,
+          "kind": "turn",
+          "message_id": 456,
+          "origins": [],
+          "provider": "claude",
+          "user_id": "789"
+        }
+      ],
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {},
+    "path": "/api/automations/inputs"
+  },
+  {
+    "category": "routines",
     "description": "List durable routines with optional agent/status filters. Each routine includes its configured `post_prompt` and carries `last_run`: its newest run in the `/api/routines/{id}/runs` record shape, or null before the first run.",
     "example": {
       "request": {
@@ -3460,6 +3655,12 @@
         "location": "body",
         "required": false,
         "type": "boolean"
+      },
+      "requester_channel_id": {
+        "description": "Channel of agent_id the request came from. The server records the person whose turn is running there as the requester; without such a turn the requester stays unknown",
+        "location": "body",
+        "required": false,
+        "type": "string"
       },
       "runner": {
         "description": "Optional QuickJS runner; requires execution_mode. Its script_ref, if supplied, must match the top-level script_ref",
@@ -3961,6 +4162,12 @@
       },
       "expected_execution_id": {
         "description": "Delegation stop fence. The execution_id input-result reported; omit it for a delegation still waiting. 409 delegation_execution_changed or delegation_already_ended when the state moved on.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "expected_message_id": {
+        "description": "Cancel only while this Discord message id is the running turn; otherwise 409. Cannot be combined with force",
         "location": "body",
         "required": false,
         "type": "string"

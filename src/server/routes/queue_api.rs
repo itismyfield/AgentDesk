@@ -101,12 +101,14 @@ pub async fn cancel_turn(
     CANCEL_SERVICE_ENTRIES.with(|count| count.set(count.get() + 1));
     let force = resolve_cancel_force(query.force, &body);
     let fence = StopFence::from_body(&body).map_err(AppError::bad_request)?;
-    if force && fence.is_some() {
+    let expected = expected_message(&body)?;
+    if force && (fence.is_some() || expected.is_some()) {
         return Err(AppError::bad_request("delegation_stop_cannot_force"));
     }
-    let settled = match &fence {
-        Some(fence) => settle_fence(&state, &headers, &channel_id, fence).await?,
-        None => FenceSettled::Unverified,
+    let settled = match (&fence, expected) {
+        (Some(fence), _) => settle_fence(&state, &headers, &channel_id, fence).await?,
+        (None, Some(message)) => FenceSettled::Running(message),
+        (None, None) => FenceSettled::Unverified,
     };
     let forward_context = crate::services::session_forwarding::ForwardCallerContext::from(&state);
     let service = state.queue_service();
@@ -124,6 +126,17 @@ pub async fn cancel_turn(
         FenceSettled::Unverified => cancel.await?,
     };
     Ok(ok(response))
+}
+
+fn expected_message(body: &[u8]) -> AppResult<Option<MessageId>> {
+    let body = serde_json::from_slice::<Value>(body).unwrap_or_default();
+    let Some(raw) = body.get("expected_message_id") else {
+        return Ok(None);
+    };
+    (raw.as_str().and_then(|id| id.parse::<u64>().ok()))
+        .filter(|id| *id != 0)
+        .map(|id| Some(MessageId::new(id)))
+        .ok_or_else(|| AppError::bad_request("invalid_expected_message_id"))
 }
 
 enum FenceSettled {

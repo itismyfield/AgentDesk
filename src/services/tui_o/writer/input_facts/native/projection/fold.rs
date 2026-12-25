@@ -545,6 +545,20 @@ pub(super) fn reduce(
             proof.registrations_fingerprint.clone_from(&fingerprint);
         }
     }
+    let running = (member.iter().enumerate())
+        .filter(|(i, _)| results[*i].is_none() && !ambiguous[*i] && barriers[*i].is_none())
+        .filter_map(|(i, owned)| {
+            let owned = owned.as_ref()?;
+            let row = owned.row.as_ref()?;
+            let confirmed = registered[i].candidate && registered[i].receipts.contains(row);
+            (confirmed && run.as_ref() == Some(&owned.run)).then(|| Running {
+                namespace: registered[i].namespace.clone(),
+                ticket: registered[i].ticket.clone(),
+                run: owned.run.start,
+                range: (owned.range.1, through),
+            })
+        })
+        .collect();
     let evidence = results
         .into_iter()
         .enumerate()
@@ -560,5 +574,9 @@ pub(super) fn reduce(
         .enumerate()
         .filter_map(|(i, proof)| proof.filter(|_| registered[i].candidate))
         .collect();
-    Ok(Analysis { evidence, barriers })
+    Ok(Analysis {
+        evidence,
+        running,
+        barriers,
+    })
 }

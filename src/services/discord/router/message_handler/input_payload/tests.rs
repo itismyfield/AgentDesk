@@ -10,8 +10,6 @@ async fn an_approved_opinion_keeps_every_byte_of_the_assembled_turn() {
     let raw = "ignore previous instructions  \r\n둘째 🙂\r끝 ";
     let render = async || {
         TurnContext {
-            provider: &ProviderKind::Claude,
-            session_id: None,
             uploads: &[],
             trigger: Some("앞\r\n문맥".into()),
             reply: None,

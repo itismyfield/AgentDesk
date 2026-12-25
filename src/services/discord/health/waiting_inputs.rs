@@ -1,14 +1,17 @@
 use super::runtime_resolve::find_waiting_channel_shared;
 use super::{Arc, ChannelId, HealthRegistry, ProviderKind, SharedData};
+use crate::domain::bot_role::UtilityBotRole;
+use crate::services::automation::list::{LiveInput, LiveInputKind, LiveInputs};
 use crate::services::discord::queue_io::waiting_inputs::{
-    WaitingInput, adopt_waiting_queue, loaded_waiting_inputs,
+    WaitingInput, adopt_waiting_queue, list_waiting_inputs, load_waiting_queue,
+    loaded_waiting_inputs,
 };
 use crate::services::discord::queue_io::{
     CancelledInput, cancel_queued_with_audit, mailbox_cancel_all_waiting,
 };
 use crate::services::turn_orchestrator::{
-    QueuedCancelTarget, load_channel_pending_dispatch_marker_checked,
-    load_channel_pending_queue_checked,
+    QueuedCancelTarget, boot_queue_channels, live_origins,
+    load_channel_pending_dispatch_marker_checked, load_channel_pending_queue_checked,
 };
 
 /// No queue file on disk and no mailbox in memory: the runtime has nothing for the channel.
@@ -84,6 +87,128 @@ pub(crate) struct WaitingCancelReport {
     /// Inputs already on their way into a turn, which a clear leaves alone.
     pub(crate) kept: usize,
     pub(crate) error: Option<String>,
+}
+
+const OBSERVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+const SERVER_AUTHOR: u64 = 1;
+
+#[cfg(unix)]
+fn journal_origins(provider: &str, channel: u64) -> Result<Vec<(u64, String)>, String> {
+    use crate::services::tui_o::store::agy_delivery::running_origins;
+    if provider != ProviderKind::Antigravity.as_str() {
+        return Ok(Vec::new());
+    }
+    let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
+    let running = running_origins(&root, channel)
+        .map_err(|error| format!("agy delivery journal unreadable: {error:?}"))?;
+    Ok(running
+        .into_iter()
+        .map(|(id, origin)| (id.get(), origin))
+        .collect())
+}
+
+#[cfg(not(unix))]
+fn journal_origins(_provider: &str, _channel: u64) -> Result<Vec<(u64, String)>, String> {
+    Ok(Vec::new())
+}
+
+#[async_trait::async_trait]
+impl LiveInputs for HealthRegistry {
+    async fn live_inputs(&self, only: Option<u64>) -> Result<Vec<LiveInput>, String> {
+        let command = self.utility_bot_user_id(UtilityBotRole::Command).await;
+        let notify = self.utility_bot_user_id(UtilityBotRole::Notify).await;
+        let mut found: Vec<LiveInput> = Vec::new();
+        for shared in self.provider_runtimes().await {
+            let provider = shared.provider.as_str();
+            let bots = shared.settings.read().await.allowed_bot_ids.clone();
+            let person = |id: u64| {
+                let bot = id == SERVER_AUTHOR
+                    || bots.contains(&id)
+                    || [command, notify].contains(&Some(id));
+                (!bot).then(|| id.to_string())
+            };
+            let deadline = tokio::time::Instant::now() + OBSERVE_LIMIT;
+            let observed = match only {
+                Some(channel) => {
+                    let channel = ChannelId::new(channel);
+                    let Some(mailbox) = shared.mailbox_peek(channel) else {
+                        continue;
+                    };
+                    std::iter::once((channel, mailbox.try_snapshot().await.map_err(|_| ())))
+                        .collect()
+                }
+                None => {
+                    let (queues, owners) =
+                        boot_queue_channels(&shared.provider, &shared.token_hash);
+                    for channel in queues.into_iter().chain(owners) {
+                        let load = load_waiting_queue(&shared, &shared.provider, channel);
+                        let loaded = tokio::time::timeout_at(deadline, load).await;
+                        loaded.map_err(|_| format!("channel {channel} queue load timed out"))??;
+                    }
+                    let all = shared.mailboxes.try_snapshot_all_for_health([], deadline);
+                    let all = all.await.into_iter();
+                    all.map(|(channel, snapshot)| (channel, snapshot.map_err(|_| ())))
+                        .collect::<std::collections::HashMap<_, _>>()
+                }
+            };
+            for (channel, snapshot) in observed {
+                let unreachable = || format!("channel {channel} mailbox unreachable");
+                let snapshot = snapshot.map_err(|()| unreachable())?;
+                let mut inputs = Vec::new();
+                let active = snapshot.active_user_message_id;
+                if let Some(message) = active {
+                    let user = snapshot
+                        .active_request_owner
+                        .and_then(|id| person(id.get()));
+                    inputs.push((LiveInputKind::Turn, message.get(), user));
+                }
+                if let Some(message) = snapshot.pending_user_dispatch.filter(|_| active.is_none()) {
+                    inputs.push((LiveInputKind::Turn, message.get(), None));
+                }
+                if (snapshot.v2_queue.is_some() || !snapshot.intervention_queue.is_empty())
+                    && let Some(mailbox) = shared.mailbox_peek(channel)
+                {
+                    let waiting = list_waiting_inputs(&mailbox);
+                    let waiting = tokio::time::timeout_at(deadline, waiting).await;
+                    for input in waiting.map_err(|_| unreachable())?? {
+                        let user = person(input.author_id);
+                        inputs.push((LiveInputKind::QueuedInput, input.message_id, user));
+                    }
+                }
+                if inputs.is_empty() {
+                    continue;
+                }
+                let mut origins = live_origins(provider, channel.get())?;
+                origins.extend(journal_origins(provider, channel.get())?);
+                for (kind, message_id, user_id) in inputs {
+                    let named = origins.iter().filter(|(id, _)| *id == message_id);
+                    let seen = |input: &LiveInput| {
+                        input.channel_id == channel.get() && input.message_id == message_id
+                    };
+                    if found.iter().any(seen) {
+                        continue;
+                    }
+                    found.push(LiveInput {
+                        kind,
+                        provider: provider.to_string(),
+                        channel_id: channel.get(),
+                        message_id,
+                        user_id,
+                        origins: named.map(|(_, origin)| origin.clone()).collect(),
+                    });
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    async fn bot_owners(&self) -> Vec<u64> {
+        let mut owners = Vec::new();
+        for shared in self.provider_runtimes().await {
+            owners.extend(shared.settings.read().await.owner_user_id);
+        }
+        owners
+    }
 }
 
 impl HealthRegistry {

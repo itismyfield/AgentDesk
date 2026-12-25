@@ -264,18 +264,36 @@ pub(crate) async fn run_leader_intake_retry_maintenance_once(
     super::attachment_transfer::store::cleanup(pool)
         .await
         .map_err(|e| format!("attachment cleanup: {e}"))?;
-    let Some((max_attempts, retry_authorization_secs)) = retry() else {
-        return Ok(None);
+    let stale_claim_secs =
+        super::intake_routing_config::effective_intake_routing_config().stale_claim_recovery_secs;
+    let recovered =
+        crate::db::intake_outbox::sweep_stale_pre_accept_claims(pool, stale_claim_secs as i64)
+            .await
+            .map_err(|error| format!("recover stale intake claims: {error}"))?;
+    if recovered > 0 {
+        tracing::warn!(
+            recovered,
+            "[cluster] returned stale intake claims to pending"
+        );
+    }
+    let retry = retry();
+    let outcome = match retry {
+        Some((max_attempts, retry_authorization_secs)) => Some(
+            super::pre_accept_sweep::sweep_failed_pre_accept_once(
+                pool,
+                max_attempts,
+                lease_ttl_secs,
+                Some(retry_authorization_secs),
+            )
+            .await
+            .map_err(|error| format!("sweep failed pre-accept intake routes: {error}"))?,
+        ),
+        None => None,
     };
-    super::pre_accept_sweep::sweep_failed_pre_accept_once(
-        pool,
-        max_attempts,
-        lease_ttl_secs,
-        Some(retry_authorization_secs),
-    )
-    .await
-    .map(Some)
-    .map_err(|error| format!("sweep failed pre-accept intake routes: {error}"))
+    super::pre_accept_sweep::notify_exhausted_once(pool, retry)
+        .await
+        .map_err(|error| format!("notify exhausted intake routes: {error}"))?;
+    Ok(outcome)
 }
 
 fn current_intake_retry_config() -> Option<(u32, u64)> {

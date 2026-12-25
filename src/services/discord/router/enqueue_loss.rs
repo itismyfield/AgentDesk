@@ -6,8 +6,7 @@ use poise::serenity_prelude as serenity;
 use crate::services::discord::{MailboxEnqueueOutcome, SharedData};
 use crate::services::turn_orchestrator::EnqueueRefusalReason;
 
-const LOST_NOTICE: &str =
-    "⚠️ 이 메시지는 큐에 넣지 못해 처리되지 않을 수 있어요. 필요하면 다시 보내 주세요.";
+const LOST_NOTICE: &str = "⚠️ 이 메시지는 큐에 넣지 못해 아직 실행하지 않았어요. 서버가 놓친 글을 다시 확인하니, 몇 분 뒤에도 시작되지 않을 때만 다시 보내 주세요.";
 
 /// What a refused or unconfirmed enqueue left of the input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

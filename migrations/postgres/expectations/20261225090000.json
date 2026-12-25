@@ -1,0 +1,5 @@
+[
+  "column:routines.requester_user_id",
+  "column:routines.requester_agent_id",
+  "column:routines.requester_channel_id"
+]

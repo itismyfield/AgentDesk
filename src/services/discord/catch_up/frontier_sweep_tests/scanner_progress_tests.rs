@@ -385,3 +385,95 @@ async fn i10742_guild_and_forum_lists_wait_for_a_discord_request_slot_pg() {
     assert_eq!(sent_past_the_cap, 0);
     db.drop().await;
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
+    use crate::services::cluster::intake_turn::{IntakePromptOrigin, TurnKind};
+    use crate::services::discord::router::{self, boot_probe};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let fx = Fixture::new().await;
+    let channel = ChannelId::new(7_651_400);
+    let (old, input) = (id(1, 700), human(channel, id(2, 30)));
+    fx.seed_checkpoint(channel, old);
+    let (http, server, posts) = recording_agy_thread(7_651_401, channel).await;
+    let deps = router::IntakeDeps {
+        http: &http,
+        cache: None,
+        ctx_for_chained_dispatch: None,
+        shared: &fx.shared,
+        token: "fixture",
+    };
+    let request = router::IntakeRequest {
+        intake_outbox_id: None,
+        channel_id: channel,
+        user_msg_id: input.id,
+        source_message_ids: Vec::new(),
+        busy_followup_retry_user_msg_id: input.id,
+        request_owner: input.author.id,
+        request_owner_name: "requester".into(),
+        user_text: input.content.clone(),
+        reply_to_user_message: false,
+        defer_watcher_resume: false,
+        wait_for_completion: false,
+        merge_consecutive: false,
+        reply_context: None,
+        has_reply_boundary: false,
+        dm_hint: Some(false),
+        turn_kind: TurnKind::Foreground,
+        prompt_origin: IntakePromptOrigin::DiscordHuman,
+        preserve_on_cancel: false,
+    };
+    let _blocked = fx.root.set_value("ADK_INTAKE_ROUTING_MODE", "enforce");
+    boot_probe::dispatch_boot_live_for_tests(&deps, request, || {})
+        .await
+        .unwrap();
+    let notices = posts.lock().unwrap().clone();
+    let refusals: Vec<_> = notices.iter().filter(|t| t.starts_with("⛔")).collect();
+    assert_eq!(refusals.len(), 1, "{notices:?}");
+    assert!(
+        refusals[0].contains("다시 보내지 않으셔도 됩니다"),
+        "the server runs this input itself: {notices:?}"
+    );
+
+    let api = StrictApi::new(&fx.shared)
+        .with_history(channel, vec![own_reply(channel, old), input.clone()]);
+    fx.sweep(&api).await;
+    let queued = discord::mailbox_snapshot(&fx.shared, channel).await;
+    assert_eq!(queued.intervention_queue.len(), 1);
+
+    let _open = fx.root.set_value("ADK_INTAKE_ROUTING_MODE", "disabled");
+    let runs = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(tokio::sync::Notify::new());
+    let _probe = boot_probe::boot_input_effect_probe_for_tests(runs.clone(), done);
+    let take = || discord::mailbox_take_next_soft_intervention(&fx.shared, &fx.provider, channel);
+    let taken = take().await;
+    let head = taken.intervention.expect("the blocked input was kept");
+    assert_eq!(head.message_id, input.id);
+    let disposition = router::admit_queued_intake(
+        &deps,
+        fx.provider.clone(),
+        channel,
+        &head,
+        head.author_id,
+        "requester".into(),
+        false,
+        false,
+        "blocked_input_test",
+        taken.dispatch_lease,
+    )
+    .await;
+    let router::QueuedAdmissionDisposition::Admitted(admitted) = disposition else {
+        panic!("the unblocked input must be admitted");
+    };
+    router::finish_admitted_queued_intake(&deps, admitted)
+        .await
+        .unwrap();
+    server.abort();
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert!(
+        take().await.intervention.is_none(),
+        "it is queued only once"
+    );
+}

@@ -508,6 +508,34 @@ impl HealthRegistry {
         consumer_ports::provider_runtimes_named(&self.providers, provider).await
     }
 
+    pub async fn live_turns(
+        &self,
+        provider: &ProviderKind,
+        channel: u64,
+        after: Option<u64>,
+    ) -> (
+        Vec<adk_runtime::services::transcript_view::LiveTranscriptView>,
+        Option<String>,
+    ) {
+        #[cfg(unix)]
+        {
+            use crate::services::discord::turn_finalizer::live_turn;
+            let (mut turns, mut unreadable) = (Vec::new(), None);
+            for shared in self.all_shared_for_provider(provider).await {
+                match live_turn::read(&shared, channel, after).await {
+                    Ok(live) => turns.extend(live),
+                    Err(detail) => unreadable = Some(detail),
+                }
+            }
+            (turns, unreadable)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (provider, channel, after);
+            (Vec::new(), None)
+        }
+    }
+
     /// Bot token hashes of the runtimes registered under `provider`, sorted and deduplicated.
     pub(crate) async fn registered_token_hashes(&self, provider: &ProviderKind) -> Vec<String> {
         let mut hashes: Vec<String> = self
