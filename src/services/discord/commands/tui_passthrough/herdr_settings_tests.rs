@@ -61,6 +61,7 @@ struct Fixture {
     bound: HostedExecution,
     db: crate::db::test_postgres_db::TestPostgresDb,
     source_root: tempfile::TempDir,
+    claude_home: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -84,7 +85,9 @@ impl Fixture {
         )
         .unwrap();
         let nonce = uuid::Uuid::new_v4().simple().to_string();
-        let source_root = tempfile::tempdir().unwrap();
+        let claude_home = tempfile::tempdir().unwrap();
+        std::fs::write(claude_home.path().join("settings.json"), "{}").unwrap();
+        let source_root = tempfile::tempdir_in(claude_home.path()).unwrap();
         use crate::services::tui_prompt_dedupe::binding_context::{
             BindingContext, PreparedIncarnation,
         };
@@ -158,6 +161,7 @@ impl Fixture {
             bound,
             db,
             source_root,
+            claude_home,
         }
     }
 
@@ -1245,6 +1249,140 @@ fn settings_follow_a_finished_setting_command_without_a_turn_or_a_new_status_lin
                 .filter(|sent| sent.starts_with('/'))
                 .collect();
             assert_eq!(commands, ["/effort medium", "/fast on", "/fast off"]);
+            fx.finish().await;
+        })
+    });
+}
+
+impl Fixture {
+    fn answer_as_claude(&self, rig: &HerdrRig, effort: &'static str, models: [&'static str; 2]) {
+        let file = self.claude_home.path().join("settings.json");
+        let record = self.record.clone();
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let status = move |fast: bool, model: &str| {
+            json!({"session_id":native(),"written_at":now(),"model":{"id":model},
+                "effort":{"level":"high"},"fast_mode":fast})
+            .to_string()
+        };
+        std::fs::write(&record, status(false, models[0])).unwrap();
+        let mut command = String::new();
+        rig.on_send(move |params| {
+            if let Some(text) = params["text"].as_str() {
+                command = text
+                    .trim_start_matches("\x1b[200~")
+                    .trim_end_matches("\x1b[201~")
+                    .to_owned();
+            }
+            if params["keys"] != json!(["enter"]) {
+                return;
+            }
+            let mut cells: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            cells["theme"] = json!("light");
+            match command.as_str() {
+                "/effort high" => cells["modelSettings"][models[1]]["effortLevel"] = json!(effort),
+                "/fast on" => cells["fastMode"] = json!(true),
+                _ => drop(cells.as_object_mut().unwrap().remove("fastMode")),
+            }
+            std::fs::write(&file, cells.to_string()).unwrap();
+            std::fs::write(&record, status(command == "/fast on", models[1])).unwrap();
+        });
+    }
+
+    async fn toggle_fast(&self) -> String {
+        let channel = ChannelId::new(CHANNEL);
+        super::super::fast_mode::fast_save_notice(
+            &self.shared,
+            "test-token",
+            channel,
+            &ProviderKind::Claude,
+            async { channel },
+        )
+        .await
+        .unwrap_or_else(|error| error.to_string())
+    }
+
+    fn channel_model(&self, model: &str) {
+        let models = &self.shared.overrides.model_overrides;
+        models.insert(ChannelId::new(CHANNEL), model.into());
+    }
+}
+
+fn commands(rig: &HerdrRig) -> Vec<String> {
+    let sends = rig.sends();
+    let typed = typed(&sends).into_iter();
+    typed
+        .filter(|sent| sent.starts_with('/'))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn setting_commands_put_back_only_the_shared_cell_they_wrote_pg() {
+    with_fast_rig(|rig, rt| {
+        rt.block_on(async {
+            let fx = Fixture::new(rig).await;
+            let file = fx.claude_home.path().join("settings.json");
+            let shared =
+                || -> Value { serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap() };
+            let model = "claude-opus-5-5";
+            fx.channel_model("claude-opus-5-5[1m]");
+            for before in [
+                json!({"theme":"dark"}),
+                json!({"theme":"dark","fastMode":true,"modelSettings":{
+                    "claude-opus-5-5":{"effortLevel":"low"},
+                    "claude-sonnet-5-6":{"effortLevel":"max"}}}),
+            ] {
+                let sent = commands(rig).len();
+                std::fs::write(&file, before.to_string()).unwrap();
+                fx.answer_as_claude(rig, "high", [model, model]);
+                let mut expected = before.clone();
+                expected["theme"] = json!("light");
+                assert_eq!(fx.command().await, "effort 설정을 적용했습니다: `high`.");
+                assert_eq!(shared(), expected, "effort");
+                for enabled in [true, false] {
+                    let notice = fx.toggle_fast().await;
+                    assert_eq!(notice, format!("fast mode를 `{enabled}`로 적용했습니다."));
+                    assert_eq!(shared(), expected, "fast {enabled}");
+                }
+                assert_eq!(
+                    commands(rig)[sent..],
+                    ["/effort high", "/fast on", "/fast off"]
+                );
+            }
+            fx.answer_as_claude(rig, "medium", [model, model]);
+            fx.command().await;
+            assert_eq!(
+                shared()["modelSettings"][model]["effortLevel"],
+                "medium",
+                "a level a person chose meanwhile stays"
+            );
+            fx.finish().await;
+        })
+    });
+}
+
+#[test]
+fn fast_off_relaunches_on_the_channel_model_when_fast_moved_it_pg() {
+    with_fast_rig(|rig, rt| {
+        rt.block_on(async {
+            let fx = Fixture::new(rig).await;
+            fx.channel_model("claude-opus-5-6");
+            fx.answer_as_claude(rig, "high", ["claude-opus-5-6", "claude-opus-5-5"]);
+            assert_eq!(
+                fx.toggle_fast().await,
+                "fast mode를 `true`로 적용했습니다. 모델이 바뀌었습니다: `claude-opus-5-5`."
+            );
+            let notice = fx.toggle_fast().await;
+            assert!(
+                notice.contains("`claude-opus-5-6` 모델로 돌아가려고 세션을 다시 띄웁니다."),
+                "{notice}"
+            );
+            assert_eq!(
+                commands(rig),
+                ["/fast on"],
+                "the relaunch needs no /fast off"
+            );
+            assert_eq!(fx.next_launch().await.1, Some(false));
             fx.finish().await;
         })
     });
