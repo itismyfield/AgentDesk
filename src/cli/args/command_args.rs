@@ -126,6 +126,14 @@ pub(crate) struct ForceKillArgs {
 }
 
 #[derive(Args)]
+pub(crate) struct GlobalStopArgs {
+    #[arg(long, help = "Clear the stop and let waiting inputs start")]
+    pub(crate) resume: bool,
+    #[arg(long, conflicts_with = "resume", help = "Why everything is stopped")]
+    pub(crate) reason: Option<String>,
+}
+
+#[derive(Args)]
 pub(crate) struct ClaudeHookRelayArgs {
     /// Hook receiver base endpoint, e.g. http://127.0.0.1:49152
     #[arg(long)]

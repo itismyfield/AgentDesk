@@ -1,6 +1,7 @@
 import { routineDefaults } from "../../../tests/routineDefaults";
 // @vitest-environment happy-dom
 
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -96,6 +97,39 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     await flush();
   }
 
+  async function mountPage() {
+    await act(async () => root.render(<QueryClientProvider client={new QueryClient()}><ToastProvider><RoutinesPageView /></ToastProvider></QueryClientProvider>));
+    await flush();
+  }
+
+  it("stops everything only after a confirmation and resumes it from the same place", async () => {
+    api.getRoutines.mockResolvedValue([]);
+    const sent: unknown[] = [];
+    let global_stop: { stopped_at: string; reason: string | null } | null = null;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        sent.push([path, body]);
+        global_stop = body.action === "stop" ? { stopped_at: "2026-12-25T07:00:00Z", reason: null } : null;
+      }
+      return Response.json({ global_stop });
+    });
+    await mountPage();
+    const labelled = (label: string) => Array.from(document.querySelectorAll("button")).filter((el) => el.textContent === label);
+    const press = async (label: string) => {
+      await act(async () => labelled(label).at(-1)!.click());
+      await flush();
+    };
+    await press("전체 멈춤");
+    expect(sent).toEqual([]);
+    await press("전체 멈춤");
+    await vi.waitFor(() => expect(labelled("전체 재개")).toHaveLength(1));
+    await press("전체 재개");
+    await vi.waitFor(() => expect(labelled("전체 멈춤")).toHaveLength(1));
+    const control = "/api/automations/control";
+    expect(sent).toEqual([[control, { action: "stop", scope: "all" }], [control, { action: "resume", scope: "all" }]]);
+  });
+
   it("drills into KST archive days across a month boundary without stale runs or lost focus", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-12-31T15:05:30Z"));
@@ -121,14 +155,14 @@ describe("RoutinesTimelineWidget pause and resume", () => {
       return Response.json({ timezone: "Asia/Seoul", from, to, date, days, limit: date === early ? 1 : 20,
         runs: date === late ? runs.slice(0, 2) : date === early ? runs.slice(2) : [] });
     });
-    vi.stubGlobal("fetch", fetchArchive);
+    vi.stubGlobal("fetch", async (path: string) => path === "/api/automations" ? Response.json({ global_stop: null }) : fetchArchive(path));
     const button = (label: string) => Array.from(container.querySelectorAll("button"))
       .find((el) => el.textContent === label || el.getAttribute("aria-label") === label);
     const archiveRun = (name: string) => Array.from(container.querySelectorAll<HTMLButtonElement>("li button"))
       .find((el) => el.querySelector("time") && el.textContent?.includes(name));
     const day = (key: string) => container.querySelector<HTMLButtonElement>(`button[aria-label^="${key}"]`)!;
     const click = async (el: HTMLButtonElement) => { await act(async () => el.click()); await flush(); };
-    await act(async () => root.render(<ToastProvider><RoutinesPageView /></ToastProvider>));
+    await mountPage();
     expect(container.querySelector("[data-testid='routines-run-window']")).toBeTruthy();
     expect(button("실행 기록")).toBeDefined();
     await click(button("활성")!);
