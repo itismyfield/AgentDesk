@@ -100,7 +100,9 @@ async fn live(
     use super::super::restart::herdr::{Selected, select};
     let target = match select(shared, provider, channel).await {
         Selected::Vacant => return Ok(None),
-        Selected::Refused(_) => return Err("현재 Herdr 세션을 안전하게 확인할 수 없습니다".into()),
+        Selected::Refused(_) | Selected::Unread => {
+            return Err("현재 Herdr 세션을 안전하게 확인할 수 없습니다".into());
+        }
         Selected::Target(target) => target,
     };
     match target.record.state {
@@ -267,6 +269,6 @@ pub(super) async fn ended(
             target.record.execution_nonce == nonce && target.record.state == HostedState::Retired,
         ),
         Selected::Vacant => Some(false),
-        Selected::Refused(_) => None,
+        Selected::Refused(_) | Selected::Unread => None,
     }
 }
