@@ -336,6 +336,7 @@ pub mod projection {
                 persist_native_completion_cas_db,
             };
             use crate::services::discord::metrics::recovered_turn_duration_ms;
+            use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::turn_role;
             let channel = lease.key.destination.get();
             let id = lease.key.id.get();
             let pool = self
@@ -389,10 +390,13 @@ pub mod projection {
             if let Some(row) = source
                 && let Some(events) = metadata.events(outcome, body)
             {
-                let binding = crate::services::channel_roles::resolve_role_binding(
+                let role = turn_role(
+                    Some(pool),
                     ChannelId::new(channel),
                     row.channel_name.as_deref(),
-                );
+                    Some(&row.session_key),
+                )
+                .await;
                 let channel_text = channel.to_string();
                 let expected = capture_native_transcript_revision(pool, &turn, &channel_text)
                     .await
@@ -403,7 +407,7 @@ pub mod projection {
                         turn_id: &turn,
                         session_key: Some(&row.session_key),
                         channel_id: Some(&channel_text),
-                        agent_id: binding.as_ref().map(|binding| binding.role_id.as_str()),
+                        agent_id: role.agent_id.as_deref(),
                         provider: Some(ProviderKind::Antigravity.as_str()),
                         user_message: &row.user_text,
                         assistant_message: body.unwrap_or_default(),

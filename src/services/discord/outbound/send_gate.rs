@@ -295,7 +295,7 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
     // If the target is a thread, resolve its parent channel and check that instead.
     // Pass channel name so byChannelName-style configs can match.
     let mut preview_parent = None;
-    if crate::services::discord::settings::resolve_role_binding(channel_id, None).is_none() {
+    if crate::services::discord::settings::direct_role_binding(channel_id, None).is_none() {
         let routine_parent_hint = routine_thread_parent_hint(pg_pool, channel_id).await;
         let mut authorized = false;
         let mut target_channel_accessible = false;
@@ -311,7 +311,7 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
         //
         // Issue #2047 Finding 10 — also use the fetched channel name to retry
         // the byChannelName fallback for the target channel itself. The first
-        // `resolve_role_binding(channel_id, None)` above can only match
+        // `direct_role_binding(channel_id, None)` above can only match
         // `byChannelId` entries; a channel registered with `byChannelName`
         // only was previously blocked even though it is legitimately mapped.
         let http = resolve_manual_bot_http(registry, bot, channel_id, &options).await;
@@ -342,7 +342,7 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
                 }
                 target_channel_accessible = true;
                 let guild = channel.guild();
-                authorized = crate::services::discord::settings::resolve_role_binding(
+                authorized = crate::services::discord::settings::direct_role_binding(
                     channel_id,
                     guild.as_ref().map(|target| target.name.as_str()),
                 )
@@ -372,7 +372,7 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
             _ => None,
         };
         if let Some(parent) = discord_parent {
-            authorized |= crate::services::discord::settings::resolve_role_binding(
+            authorized |= crate::services::discord::settings::direct_role_binding(
                 parent,
                 parent_name.as_deref(),
             )
@@ -456,7 +456,7 @@ fn routine_hint_authorizes(
 ) -> bool {
     discord_parent.is_none()
         && routine_parent_hint.is_some_and(|parent| {
-            crate::services::discord::settings::resolve_role_binding(parent, hint_name).is_some()
+            crate::services::discord::settings::direct_role_binding(parent, hint_name).is_some()
         })
 }
 

@@ -40,7 +40,7 @@ pub(super) async fn turn_binding(
     let Some(role) = route.role else {
         return Some(target());
     };
-    let alternate = resolve_role_binding(role, None);
+    let alternate = direct_role_binding(role, None);
     if crate::services::discord::e2e_control::is_e2e_channel(channel) {
         let pinned = target();
         let compatible = pinned

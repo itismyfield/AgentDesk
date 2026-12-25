@@ -42,17 +42,17 @@ pub use read::{
     load_discord_bot_launch_configs, resolve_discord_bot_provider, resolve_discord_token_by_hash,
 };
 pub use validation::list_registered_channel_bindings;
-// #2047 Finding 5 — `resolve_role_binding` is exposed crate-wide so the HTTP
+// #2047 Finding 5 — `direct_role_binding` is exposed crate-wide so the HTTP
 // routes layer (`src/server/routes/discord.rs`) can deny `/api/discord/channels/*`
 // proxy lookups for channels that are not registered with this AgentDesk
 // instance. All other validation helpers remain super-scoped.
-pub use crate::services::channel_roles::resolve_workspace;
-pub use validation::resolve_role_binding;
+pub use crate::services::channel_roles::{SettingsChannel, resolve_workspace};
 pub use validation::{
     BotChannelRoutingGuardFailure, bot_settings_allow_channel, channel_supports_provider,
     has_configured_channel_binding, resolve_dispatch_profile, validate_bot_channel_routing,
     validate_bot_channel_routing_with_provider_channel,
 };
+pub use validation::{direct_role_binding, resolve_role_binding};
 pub use write::save_bot_settings;
 
 fn find_bot_settings_entry<'a>(

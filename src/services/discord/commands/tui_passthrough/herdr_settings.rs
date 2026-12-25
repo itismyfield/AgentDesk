@@ -178,7 +178,7 @@ pub(super) async fn target_at(
         .role_overrides
         .get(&channel)
         .map_or(channel, |v| *v);
-    let agent = crate::services::discord::settings::resolve_role_binding(role, Some(&name))
+    let agent = crate::services::discord::settings::direct_role_binding(role, Some(&name))
         .map(|b| b.role_id);
     let agent = match agent {
         Some(agent) => Some(agent),
