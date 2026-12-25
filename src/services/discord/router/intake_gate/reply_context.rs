@@ -254,12 +254,15 @@ mod tests {
         let thread = serenity::ChannelId::new(parent.get() + 1_000);
         let input = serenity::MessageId::new(parent.get() + 2_000);
         let mock = discord_mock::DiscordMockState::new();
+        mock.add_thread(thread.get(), parent.get());
         let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
         assert_eq!(
             thread_starter_context(&ctx.http, parent, thread, input).await,
             None
         );
+        let unanswered = mock.unhandled.lock().unwrap().clone();
+        assert!(unanswered.is_empty(), "{unanswered:?}");
         mock.seed_history_message(discord_mock::history_message_json(
             thread.get(),
             "the login page is broken",
