@@ -454,21 +454,6 @@ pub enum Barrier {
 
 impl Barrier {
     #[cfg(unix)]
-    pub fn from_stored(
-        namespace: &str,
-        saved: &crate::services::tui_input::human_frame::history::v2::native::Settlement,
-    ) -> Result<Option<Self>, String> {
-        let Some((b, digest)) = saved.stored_barrier(namespace)? else {
-            return Ok(None);
-        };
-        let witness = Self::foreign_witness(b, digest);
-        Ok(Some(match saved.outcome {
-            None => Self::ForeignPrompt(witness),
-            Some(_) => Self::Superseded(Supersession::ForeignInterrupt(VerifiedInterrupt(witness))),
-        }))
-    }
-
-    #[cfg(unix)]
     pub fn foreign(
         b: crate::services::tui_o::writer::input_facts::native::Barrier,
     ) -> Result<Self, String> {
@@ -1970,28 +1955,6 @@ impl ChannelStore {
             },
         )
         .await
-    }
-
-    #[cfg(unix)]
-    pub fn has_pending_recovery(&self) -> bool {
-        let state = self.settlement();
-        state.clear_fence().is_some_and(|clear| !clear.confirmed())
-            || state.attempts().any(|(_, attempt)| {
-                let Some(live) = attempt
-                    .attribution
-                    .as_ref()
-                    .filter(|attr| attr.channel.is_some())
-                else {
-                    return false;
-                };
-                live.planned_epoch < state.epoch()
-                    && !matches!(
-                        attempt.phase,
-                        AttemptPhase::NotSent { .. }
-                            | AttemptPhase::Abandoned { .. }
-                            | AttemptPhase::Retired { .. }
-                    )
-            })
     }
 
     #[cfg(unix)]
