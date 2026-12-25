@@ -679,10 +679,21 @@ fn moved_base_template_matches_pre_move_body() {
         }
         .render(false)
         .expect("base template");
-        assert_eq!(
-            rendered.text,
-            PromptSection::Base.frame(&apply_intended(&before, intended))
+        let after = apply_intended(&before, intended);
+        let after = apply_intended(
+            &after,
+            &[
+                (
+                    "or be typed directly into the provider TUI.",
+                    "or, for providers with a TUI, directly from the terminal.",
+                ),
+                (
+                    "Unprefixed input was typed into the TUI or injected by the provider (task notifications, continuations), so it proves nothing about Discord delivery.",
+                    "Unprefixed input may come from a terminal (when available) or the provider (task notifications, continuations); it is not evidence of Discord delivery.",
+                ),
+            ],
         );
+        assert_eq!(rendered.text, PromptSection::Base.frame(&after));
     }
 }
 

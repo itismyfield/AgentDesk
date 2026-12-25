@@ -32,6 +32,29 @@ fn slash_help_line(path: &str, description: Option<&str>) -> String {
     }
 }
 
+fn session_command_scope(name: &str) -> Option<String> {
+    use crate::domain::provider::{SessionFeatures, provider_catalog};
+    let supported: fn(&SessionFeatures) -> bool = match name {
+        "effort" => |f| f.effort.is_ok(),
+        "compact" => |f| f.compact.is_ok(),
+        "resume" => |f| f.resume.is_ok(),
+        "fast" => |f| f.fast.is_ok(),
+        "usage" => |f| f.usage.is_ok(),
+        "thinking" => |f| f.thinking.is_ok(),
+        _ => return None,
+    };
+    let catalog = provider_catalog();
+    let providers: Vec<_> = catalog
+        .iter()
+        .filter(|p| supported(&p.session_features))
+        .map(|p| p.display_name)
+        .collect();
+    if providers.is_empty() {
+        return Some(" (지원하는 provider 없음)".into());
+    }
+    (providers.len() < catalog.len()).then(|| format!(" ({}만)", providers.join("·")))
+}
+
 /// `/help` messages generated from the registered slash commands, each under
 /// Discord's message limit. The risk-tier block is sent separately.
 fn build_slash_help_messages(
@@ -48,7 +71,11 @@ fn build_slash_help_messages(
     ];
     for command in commands {
         let path = format!("/{}", command.name);
-        lines.push(slash_help_line(&path, command.description.as_deref()));
+        let mut line = slash_help_line(&path, command.description.as_deref());
+        if let Some(scope) = session_command_scope(&command.name) {
+            line.push_str(&scope);
+        }
+        lines.push(line);
         for sub in &command.subcommands {
             let sub_path = format!("{path} {}", sub.name);
             lines.push(slash_help_line(&sub_path, sub.description.as_deref()));

@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
-use super::{COMPACT, CompactAdapter, ProviderKind, SharedData, herdr_settings};
+use super::{COMPACT, ProviderKind, SharedData, herdr_settings};
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
+use crate::domain::provider::ProviderCompactionAdapter as Compact;
 use crate::services::claude_tui::input::compact::Outcome;
 use crate::services::session_host::host_decision::HostDecision;
 use crate::services::session_host::hosted_run;
@@ -82,13 +83,18 @@ impl Approved {
                     .block_on(prepare(&shared, &self.provider, channel, &self.logical))
                     .is_ok_and(|target| target == self)
             };
-            let Some(adapter) = CompactAdapter::for_provider(&self.provider) else {
-                return Outcome::Refused(super::unsupported_notice(&self.provider));
+            let claude = match self.provider.session_feature(|f| f.compact) {
+                Ok(Compact::ClaudeEnvironment) => true,
+                Ok(Compact::CodexCli) => false,
+                Ok(Compact::AgyRecorded) => {
+                    return Outcome::Refused("이 세션은 TUI에서 압축하지 않습니다.".into());
+                }
+                Err(reason) => return Outcome::Refused(reason.into()),
             };
             let Some(run) = hosted_run::of(&self.record) else {
                 return Outcome::Refused("pane endpoint 미확인".into());
             };
-            run.compact(adapter == CompactAdapter::Claude, &self.logical, &current)
+            run.compact(claude, &self.logical, &current)
         })
         .await
         .unwrap_or_else(|error| Outcome::Indeterminate(error.to_string()))

@@ -294,7 +294,7 @@ impl Custody {
             return Err(AdmitError::SourceAlreadyKnown);
         };
         next.bind_admitted(&receipt, outcome, &digest(&canonical(&self.original)));
-        let moved = history && outcome == Admitted::Queued && owner.place_recovered(&mut next);
+        let moved = outcome == Admitted::Queued && owner.place_by_message(&mut next, history);
         let result = owner.admit_commit(next, Some(receipt.clone()));
         if moved && matches!(result, Ok(()) | Err(AdmitError::Pending)) {
             owner.revoke_front();

@@ -835,6 +835,20 @@ mod stop_contract {
             self.committed.controls.active.get(id)?.result
         }
 
+        pub fn native_control_ends(&self, id: &AttemptId) -> bool {
+            self.committed
+                .controls
+                .active
+                .get(id)
+                .is_some_and(|held| match held.result {
+                    Some(result) => result == NativeControlResult::Ended,
+                    None => {
+                        held.kind == NativeControlKind::Terminate
+                            && held.claim.is_some_and(|(epoch, _)| epoch == self.epoch())
+                    }
+                })
+        }
+
         pub(in crate::services::turn_orchestrator::native_settlement) fn apply_native_control(
             &self,
             next: &mut State,
