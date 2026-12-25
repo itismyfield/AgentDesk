@@ -376,6 +376,24 @@ fn owner_ready_refusal_pins_the_physical_pane_and_sends_nothing() {
     assert!(pane.ledger_free());
 }
 
+#[test]
+fn a_busy_codex_input_outside_a_channel_attempt_sends_no_key() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let pane = Pane::start(7_272_553);
+    let _registry = pane.rig.registry_on_this_thread();
+    open();
+    let completion = pane.leaf(T)(pane.frame());
+    assert!(
+        matches!(
+            completion,
+            Ok(Completion::Held(_) | Completion::NotSent(_) | Completion::Refused(_))
+        ),
+        "{completion:?}"
+    );
+    assert!(pane.rig.sends().is_empty(), "{:?}", pane.rig.sends());
+    assert!(pane.ledger_free());
+}
+
 /// A real Codex Modal veto holds the same admission with no timer; the next wake retries the
 /// actual adapter.
 #[test]
