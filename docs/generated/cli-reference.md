@@ -96,7 +96,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk project artifact put`](#agentdesk-project-artifact-put) | Upload a file and print its hash |  |
 | [`agentdesk project item`](#agentdesk-project-item) | Change one item |  |
 | [`agentdesk project item redo`](#agentdesk-project-item-redo) | Send one finished stage back to be made again |  |
-| [`agentdesk project item wait`](#agentdesk-project-item-wait) | Say why an item is blocked or failed, or clear it |  |
+| [`agentdesk project item wait`](#agentdesk-project-item-wait) | Hold an item until a condition is met, or clear the hold |  |
 | [`agentdesk project ask`](#agentdesk-project-ask) | Ask the operator before a stage starts |  |
 | [`agentdesk o`](#agentdesk-o) | Read-only checks of the O writer against local transcripts |  |
 | [`agentdesk o replay`](#agentdesk-o-replay) | Re-derive recent transcripts through the writer's parser, seals and block rules |  |
@@ -855,7 +855,7 @@ Usage: `agentdesk project item <COMMAND>`
 Subcommands:
 
 - `redo` — Send one finished stage back to be made again
-- `wait` — Say why an item is blocked or failed, or clear it
+- `wait` — Hold an item until a condition is met, or clear the hold
 
 #### `agentdesk project item redo`
 
@@ -874,7 +874,7 @@ Usage: `agentdesk project item redo [OPTIONS] <PROJECT> <ITEM>`
 
 #### `agentdesk project item wait`
 
-Say why an item is blocked or failed, or clear it
+Hold an item until a condition is met, or clear the hold
 
 Usage: `agentdesk project item wait [OPTIONS] <PROJECT> <ITEM>`
 
@@ -884,7 +884,8 @@ Usage: `agentdesk project item wait [OPTIONS] <PROJECT> <ITEM>`
 | `<ITEM>` | `String` |  |  |
 | `--reason <REASON>` | `String` |  | conflicts with `clear` |
 | `--text <TEXT>` | `String` |  | 1 to 300 characters |
-| `--clear` | flag |  | Remove the reason |
+| `--condition <CONDITION>` | `Value` |  | JSON: {kind: after, at}, {kind: item_released, uid}, {kind: deployment, run_id} or {kind: decision, request_id, option}; without it the operator is asked instead |
+| `--clear` | flag |  | Remove the hold |
 | `--agent <AGENT>` (required) | `String` |  | Your agent ID |
 
 ### `agentdesk project ask`

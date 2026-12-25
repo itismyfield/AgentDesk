@@ -200,7 +200,7 @@ impl Project {
         Ok(())
     }
 
-    fn live(&self) -> bool {
+    pub fn live(&self) -> bool {
         self.status == ProjectStatus::Active && self.control == Control::Running
     }
 
