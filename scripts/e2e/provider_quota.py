@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+from pathlib import Path
 import time
 import urllib.parse
 import urllib.request
@@ -13,6 +14,15 @@ KST = dt.timezone(dt.timedelta(hours=9))
 
 
 def exhausted(base_url, provider, channel_id, now=None, *, format_reset=dt.datetime.isoformat):
+    try:
+        path = Path.home() / ".adk/e2e-continuous/provider-pause.json"
+        pause = json.loads(path.read_text(encoding="utf-8"))[provider]
+        until = dt.datetime.fromisoformat(pause["until"].replace("Z", "+00:00"))
+        reason = " ".join(pause["reason"].split())
+        if until.tzinfo is not None and reason and until.timestamp() > (time.time() if now is None else now):
+            return f"{provider} paused: {reason} reset={format_reset(until.astimezone(KST))}"
+    except (AttributeError, KeyError, OSError, OverflowError, RuntimeError, TypeError, ValueError):
+        pass
     query = urllib.parse.urlencode({"channel_id": channel_id})
     try:
         request = urllib.request.Request(base_url.rstrip("/") + "/api/rate-limits?" + query,
