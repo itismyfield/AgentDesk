@@ -13,32 +13,8 @@ mod native_codex;
 pub use native_codex::BackgroundCommandTail;
 use native_codex::process_native_codex_messages;
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct WatcherLineOutcome {
-    pub found_result: bool,
-    pub terminal_kind: Option<WatcherTerminalKind>,
-    pub terminal_evidence_offset: Option<u64>,
-    pub pre_turn_bytes_skipped: usize,
-    pub soft_terminal_candidate: bool,
-    pub is_prompt_too_long: bool,
-    pub assistant_text_seen: bool,
-}
-
-enum_labels!(
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum WatcherTerminalKind {
-        HardResult => "hard_result",
-        SoftStopHookSummary => "soft_stop_hook_summary",
-        SoftUserBoundary => "soft_user_boundary",
-    }
-    pub(in crate::services::discord) fn as_str(self) -> &'static str
-);
-
 #[derive(Clone)]
 pub struct WatcherToolState {
-    pub current_tool_line: Option<String>,
-    pub prev_tool_status: Option<String>,
-    pub in_thinking: bool,
     pub any_tool_used: bool,
     pub has_post_tool_text: bool,
     pub transcript_events: Vec<SessionTranscriptEvent>,
@@ -51,9 +27,6 @@ pub struct WatcherToolState {
 impl WatcherToolState {
     pub fn new() -> Self {
         Self {
-            current_tool_line: None,
-            prev_tool_status: None,
-            in_thinking: false,
             any_tool_used: false,
             has_post_tool_text: false,
             transcript_events: Vec::new(),
@@ -66,26 +39,6 @@ impl WatcherToolState {
 
     pub fn set_provider(&mut self, provider: &ProviderKind) {
         self.native_codex_enabled = *provider == ProviderKind::Codex;
-    }
-
-    fn set_current_tool_line(&mut self, next_tool_line: Option<String>) {
-        let current_tool_line = self.current_tool_line.clone();
-        crate::services::discord::formatting::preserve_previous_tool_status(
-            &mut self.prev_tool_status,
-            current_tool_line.as_deref(),
-            next_tool_line.as_deref(),
-        );
-        self.current_tool_line = next_tool_line;
-    }
-
-    fn clear_current_tool_line(&mut self) {
-        let current_tool_line = self.current_tool_line.clone();
-        crate::services::discord::formatting::preserve_previous_tool_status(
-            &mut self.prev_tool_status,
-            current_tool_line.as_deref(),
-            None,
-        );
-        self.current_tool_line = None;
     }
 
     fn record_provider_prose_diagnostic(&mut self, diagnostic: ProviderProseDiagnostic) {
@@ -119,125 +72,31 @@ impl WatcherToolState {
         if self.any_tool_used {
             self.has_post_tool_text = true;
         }
-        self.clear_current_tool_line();
-    }
-
-    fn mark_thinking(&mut self) {
-        if self.current_tool_line.as_deref() != Some(REDACTED_THINKING_STATUS_LINE) {
-            self.set_current_tool_line(Some(REDACTED_THINKING_STATUS_LINE.to_string()));
-        }
     }
 }
 
 pub fn process_watcher_lines(
-    buffer: &mut String,
+    lines: &str,
     state: &mut StreamLineState,
     full_response: &mut String,
     tool_state: &mut WatcherToolState,
-) -> WatcherLineOutcome {
-    process_watcher_lines_for_turn(buffer, state, full_response, tool_state, None, None)
-}
-
-pub fn process_watcher_lines_for_turn(
-    buffer: &mut String,
-    state: &mut StreamLineState,
-    full_response: &mut String,
-    tool_state: &mut WatcherToolState,
-    buffer_start_offset: Option<u64>,
-    turn_start_offset: Option<u64>,
-) -> WatcherLineOutcome {
-    let (outcome, consumed) = scan_watcher_lines_for_turn(
-        buffer,
-        state,
-        full_response,
-        tool_state,
-        buffer_start_offset,
-        turn_start_offset,
-    );
-    buffer.drain(..consumed);
-    outcome
-}
-
-fn scan_watcher_lines_for_turn(
-    buffer: &str,
-    state: &mut StreamLineState,
-    full_response: &mut String,
-    tool_state: &mut WatcherToolState,
-    buffer_start_offset: Option<u64>,
-    turn_start_offset: Option<u64>,
-) -> (WatcherLineOutcome, usize) {
-    let mut outcome = WatcherLineOutcome::default();
-    let mut next_line_offset = buffer_start_offset;
-    let mut consumed = 0usize;
-
-    while let Some(pos) = buffer[consumed..].find('\n') {
-        let line_start_offset = next_line_offset;
-        let line_start = consumed;
-        let line_len = pos + 1;
-        if let Some(offset) = next_line_offset.as_mut() {
-            *offset = offset.saturating_add(line_len as u64);
-        }
-        let line = &buffer[line_start..line_start + line_len];
-        consumed += line_len;
+) {
+    for line in lines.lines() {
         let trimmed = line.trim();
-        let pre_turn_line = should_skip_pre_turn_line(turn_start_offset, line_start_offset);
         if trimmed.is_empty() {
-            if pre_turn_line {
-                outcome.pre_turn_bytes_skipped =
-                    outcome.pre_turn_bytes_skipped.saturating_add(line_len);
-            }
             continue;
         }
 
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
             let event_type = val.get("type").and_then(|t| t.as_str()).unwrap_or("");
-            if let Some(skip) = pre_turn_line_skip(
-                turn_start_offset,
-                line_start_offset,
-                terminal_kind_for_json_evidence(&val),
-            ) {
-                tracing::info!(
-                    terminal_kind = skip.terminal_kind.as_str(),
-                    evidence_offset = skip.evidence_offset,
-                    turn_start_offset = skip.turn_start_offset,
-                    "tmux watcher skipped terminal evidence before this turn's start offset"
-                );
-                outcome.pre_turn_bytes_skipped =
-                    outcome.pre_turn_bytes_skipped.saturating_add(line_len);
-                continue;
-            }
-            if pre_turn_line {
-                outcome.pre_turn_bytes_skipped =
-                    outcome.pre_turn_bytes_skipped.saturating_add(line_len);
-                continue;
-            }
             if tool_state.native_codex_enabled
                 && let Some(messages) = tool_state.codex_rollout.decode(&val)
             {
-                let native =
-                    process_native_codex_messages(&val, messages, state, full_response, tool_state);
-                outcome.assistant_text_seen |= native.assistant_text_seen;
-                if native.found_result {
-                    outcome.found_result = true;
-                    outcome.terminal_kind = native.terminal_kind;
-                    outcome.terminal_evidence_offset = line_start_offset;
-                    break;
-                }
+                process_native_codex_messages(&val, messages, state, full_response, tool_state);
                 continue;
             }
             if tool_state.observe_native_claude_record(&val) {
                 continue;
-            }
-            if event_type == "user" && watcher_user_event_is_prompt_boundary(&val) {
-                if outcome.soft_terminal_candidate || !full_response.trim().is_empty() {
-                    if !outcome.soft_terminal_candidate {
-                        outcome.soft_terminal_candidate = true;
-                        outcome.terminal_kind = Some(WatcherTerminalKind::SoftUserBoundary);
-                        outcome.terminal_evidence_offset = line_start_offset;
-                    }
-                    consumed = line_start;
-                    break;
-                }
             }
             match event_type {
                 "assistant" => {
@@ -263,7 +122,6 @@ fn scan_watcher_lines_for_turn(
                                                 full_response.push_str("\n\n");
                                             }
                                             full_response.push_str(text);
-                                            outcome.assistant_text_seen = true;
                                             tool_state.record_assistant_text(
                                                 text,
                                                 message["model"].as_str(),
@@ -272,7 +130,6 @@ fn scan_watcher_lines_for_turn(
                                     } else if block_type == Some("tool_use") {
                                         tool_state.record_tool_use(&val, block);
                                     } else if block_type == Some("thinking") {
-                                        tool_state.mark_thinking();
                                         SessionTranscriptEvent::append(
                                             &mut tool_state.transcript_events,
                                             SessionTranscriptEvent::redacted_thinking(),
@@ -283,53 +140,15 @@ fn scan_watcher_lines_for_turn(
                         }
                     }
                 }
-                "content_block_start" => {
-                    if let Some(cb) = val.get("content_block") {
-                        let cb_type = cb.get("type").and_then(|t| t.as_str());
-                        if cb_type == Some("thinking") {
-                            tool_state.in_thinking = true;
-                            tool_state.mark_thinking();
-                        } else if cb_type == Some("tool_use") {
-                            tool_state.any_tool_used = true;
-                            tool_state.has_post_tool_text = false;
-                            let name = cb.get("name").and_then(|n| n.as_str()).unwrap_or("Tool");
-                            tool_state.set_current_tool_line(Some(format!("⚙ {}", name)));
-                        }
-                    }
-                }
                 "content_block_delta" => {
-                    if let Some(delta) = val.get("delta") {
-                        if delta.get("thinking").and_then(|t| t.as_str()).is_some() {
-                            tool_state.mark_thinking();
-                        } else if let Some(text) = delta.get("text").and_then(|t| t.as_str()) {
-                            full_response.push_str(text);
-                            outcome.assistant_text_seen = true;
-                            if tool_state.any_tool_used {
-                                tool_state.has_post_tool_text = true;
-                            }
-                            tool_state.clear_current_tool_line();
-                        }
-                    }
-                }
-                "content_block_stop" => {
-                    if tool_state.in_thinking {
-                        tool_state.in_thinking = false;
-                        tool_state.mark_thinking();
-                        SessionTranscriptEvent::append(
-                            &mut tool_state.transcript_events,
-                            SessionTranscriptEvent::redacted_thinking(),
-                        );
-                    } else if let Some(line) = tool_state.current_tool_line.clone() {
-                        if line.starts_with("⚙") {
-                            tool_state.set_current_tool_line(Some(line.replacen("⚙", "✓", 1)));
+                    if let Some(text) = val["delta"]["text"].as_str() {
+                        full_response.push_str(text);
+                        if tool_state.any_tool_used {
+                            tool_state.has_post_tool_text = true;
                         }
                     }
                 }
                 "result" => {
-                    if let Some(session_id) = val.get("session_id").and_then(|value| value.as_str())
-                    {
-                        state.last_session_id = Some(session_id.to_string());
-                    }
                     let is_error = val
                         .get("is_error")
                         .and_then(|v| v.as_bool())
@@ -365,11 +184,8 @@ fn scan_watcher_lines_for_turn(
                         },
                     );
 
-                    if is_error && is_prompt_too_long_message(&result_str) {
-                        outcome.is_prompt_too_long = true;
-                    }
-
-                    if !outcome.is_prompt_too_long && !result_str.is_empty() {
+                    let is_prompt_too_long = is_error && is_prompt_too_long_message(&result_str);
+                    if !is_prompt_too_long && !result_str.is_empty() {
                         if full_response.trim().is_empty() {
                             full_response.clear();
                             full_response.push_str(&result_str);
@@ -393,140 +209,26 @@ fn scan_watcher_lines_for_turn(
                     crate::services::session_backend::adopt_terminal_result_usage(&val, state);
 
                     state.final_result = Some(String::new());
-                    strip_leading_tui_response_chrome_in_place(full_response, &mut outcome);
-                    outcome.found_result = true;
-                    outcome.terminal_kind = Some(WatcherTerminalKind::HardResult);
-                    outcome.terminal_evidence_offset = line_start_offset;
-                    break;
+                    strip_leading_tui_response_chrome_in_place(full_response);
                 }
-                "system" => {
-                    if val.get("subtype").and_then(|s| s.as_str()) == Some("init")
-                        && let Some(session_id) = val
-                            .get("session_id")
-                            .or_else(|| val.get("sessionId"))
-                            .and_then(|value| value.as_str())
-                    {
-                        state.last_session_id = Some(session_id.to_string());
-                    }
-                    if val.get("subtype").and_then(|s| s.as_str()) == Some("stop_hook_summary") {
-                        if let Some(session_id) = val
-                            .get("session_id")
-                            .or_else(|| val.get("sessionId"))
-                            .and_then(|value| value.as_str())
-                        {
-                            state.last_session_id = Some(session_id.to_string());
-                        }
-                        strip_leading_tui_response_chrome_in_place(full_response, &mut outcome);
-                        outcome.soft_terminal_candidate = true;
-                        outcome.terminal_kind = Some(WatcherTerminalKind::SoftStopHookSummary);
-                        outcome.terminal_evidence_offset = line_start_offset;
-                    }
+                "system" if val["subtype"] == "stop_hook_summary" => {
+                    strip_leading_tui_response_chrome_in_place(full_response);
                 }
                 _ => {}
             }
-        } else if pre_turn_line {
-            outcome.pre_turn_bytes_skipped =
-                outcome.pre_turn_bytes_skipped.saturating_add(line_len);
         } else if let Some(diagnostic) = classify_provider_prose_diagnostic(trimmed) {
             tool_state.record_provider_prose_diagnostic(diagnostic);
         }
     }
-
-    (outcome, consumed)
 }
 
-#[derive(Debug, Clone, Copy)]
-struct PreTurnTerminalSkip {
-    evidence_offset: u64,
-    turn_start_offset: u64,
-    terminal_kind: WatcherTerminalKind,
-}
-
-fn pre_turn_line_skip(
-    turn_start_offset: Option<u64>,
-    line_start_offset: Option<u64>,
-    terminal_kind: Option<WatcherTerminalKind>,
-) -> Option<PreTurnTerminalSkip> {
-    let terminal_kind = terminal_kind?;
-    let evidence_offset = line_start_offset?;
-    let turn_start_offset = turn_start_offset?;
-    (evidence_offset < turn_start_offset).then_some(PreTurnTerminalSkip {
-        evidence_offset,
-        turn_start_offset,
-        terminal_kind,
-    })
-}
-
-fn should_skip_pre_turn_line(
-    turn_start_offset: Option<u64>,
-    line_start_offset: Option<u64>,
-) -> bool {
-    matches!(
-        (line_start_offset, turn_start_offset),
-        (Some(line), Some(turn_start)) if line < turn_start
-    )
-}
-
-fn terminal_kind_for_json_evidence(value: &serde_json::Value) -> Option<WatcherTerminalKind> {
-    match value.get("type").and_then(|t| t.as_str()) {
-        Some("result") => Some(WatcherTerminalKind::HardResult),
-        Some("system")
-            if value.get("subtype").and_then(|s| s.as_str()) == Some("stop_hook_summary") =>
-        {
-            Some(WatcherTerminalKind::SoftStopHookSummary)
-        }
-        _ => None,
-    }
-}
-
-fn watcher_user_event_is_prompt_boundary(value: &serde_json::Value) -> bool {
-    if value
-        .get("isMeta")
-        .and_then(serde_json::Value::as_bool)
-        .is_some_and(|is_meta| is_meta)
-        || crate::services::tui_prompt_dedupe::is_claude_compact_summary(value)
-    {
-        return false;
-    }
-    let Some(message) = value.get("message") else {
-        return false;
-    };
-    if message
-        .get("role")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|role| role != "user")
-    {
-        return false;
-    }
-    message_content_has_user_prompt_text(message)
-}
-
-fn message_content_has_user_prompt_text(message: &serde_json::Value) -> bool {
-    match message.get("content") {
-        Some(serde_json::Value::String(text)) => !text.trim().is_empty(),
-        Some(serde_json::Value::Array(items)) => items.iter().any(|item| {
-            item.get("text")
-                .or_else(|| item.get("input_text"))
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|text| !text.trim().is_empty())
-        }),
-        _ => false,
-    }
-}
-
-fn strip_leading_tui_response_chrome_in_place(
-    full_response: &mut String,
-    outcome: &mut WatcherLineOutcome,
-) {
+fn strip_leading_tui_response_chrome_in_place(full_response: &mut String) {
     let cleaned = crate::services::discord::response_sanitizer::strip_leading_tui_response_chrome(
         full_response,
     );
     if cleaned != *full_response {
         full_response.clear();
         full_response.push_str(&cleaned);
-        if full_response.trim().is_empty() {
-            outcome.assistant_text_seen = false;
-        }
     }
 }
 
@@ -537,8 +239,6 @@ mod compact_summary_tests;
 #[cfg(test)]
 #[path = "transcript_lines/tests.rs"]
 mod tests;
-
-const REDACTED_THINKING_STATUS_LINE: &str = "💭 Thinking...";
 
 fn extract_result_error_text(value: &serde_json::Value) -> String {
     let errors = value

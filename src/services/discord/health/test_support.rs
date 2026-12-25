@@ -255,13 +255,14 @@ impl FollowUp {
                         .await;
                 }
                 Self::FinishEpisode => {
-                    discord::mailbox_finish_turn_if_matches_episode_started_before(
+                    discord::mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
                         shared,
                         provider,
                         channel,
                         message,
                         nonce,
                         std::time::Instant::now(),
+                        None,
                     )
                     .await;
                 }
