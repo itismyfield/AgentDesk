@@ -197,7 +197,7 @@ The wizard checks whether Claude Code or Codex CLI is installed and authenticate
 #### Claude TUI Hosting Security Note
 When AgentDesk hosts Claude Code through the Claude TUI session path, it starts the CLI with `--dangerously-skip-permissions` so the Discord relay can drive the interactive TUI without repeated local permission prompts. Treat the configured working directory as the security boundary for that hosted process: use a dedicated worktree or workspace for each task, and do not point hosted sessions at broad home, credential, or operator directories.
 
-Prompt submission also rejects terminal control characters before it writes to the TUI. Newline, carriage return, and tab are allowed for normal prompt text, but escape sequences such as bracketed paste markers (`\x1b[200~` / `\x1b[201~`), DEL, and C1 controls are blocked before literal send or tmux paste-buffer paths can relay them.
+Prompt submission also rejects terminal control characters before it writes to the TUI. Newline, carriage return, and tab are allowed for normal prompt text, but escape sequences such as bracketed paste markers (`\x1b[200~` / `\x1b[201~`), DEL, and C1 controls are blocked before any text reaches the TUI.
 
 ### Step 3: Agent Selection
 Choose from three built-in role presets or compose a custom team:
@@ -236,7 +236,7 @@ Each bot identity has a distinct role so message intent stays unambiguous:
 ### Hosted Terminal Sessions
 Claude Code and Codex channels run as interactive terminal sessions (`providers.<provider>.runtime: tui`, the default). A channel turn without a managed terminal is refused before it starts; only one-shot calls run the provider CLI directly.
 
-- **New managed TUI channels** — Configure a Herdr endpoint for the execution node in `session_hosts` and enable `runtime.herdr_turn_enabled` (Claude) or `runtime.herdr_codex_turn_enabled` (Codex). Use `agentdesk herdr status` to inspect Herdr sessions. The legacy tmux adapter has been removed.
+- **New managed TUI channels** — Configure a Herdr endpoint for the execution node in `session_hosts` and enable `runtime.herdr_turn_enabled` (Claude) or `runtime.herdr_codex_turn_enabled` (Codex). Use `agentdesk herdr status` to inspect Herdr sessions.
 - **Terminal input in Discord** — Supported TUI paths relay input typed in the terminal and its output to the bound channel. [#8128](https://github.com/itismyfield/AgentDesk/issues/8128) tracks the remaining differences between hosts.
 - **Output relay** — The `tui_o` relay (`src/services/tui_o/`) writes session output to the channel. Its optional `tui_o:` config section covers writer channels, tool cards, turn mode, and an alert channel.
 - **After a `dcserver` restart** — AgentDesk can reattach to a surviving Herdr pane only when the recorded endpoint, pane binding and process identity match. Where the provider supports resume, a new CLI process can continue the conversation using its saved provider session ID.
@@ -287,7 +287,7 @@ AgentDesk is planned in the open: goals and decisions are recorded in this repos
 
 ### 2. One Session Host
 - **Herdr everywhere** — One managed host for threads, API turns, routines, Windows, and `agy` is the goal, not the current coverage ([#8963](https://github.com/itismyfield/AgentDesk/issues/8963)).
-- **Host retirement** — The old pipe driver, the `ProcessBackend` session fallback and the tmux host have been removed. Herdr still has to close the gaps tracked in [#8128](https://github.com/itismyfield/AgentDesk/issues/8128) and [#8709](https://github.com/itismyfield/AgentDesk/issues/8709). Other hosts can implement the same contract ([#7583](https://github.com/itismyfield/AgentDesk/issues/7583)).
+- **Host retirement** — The old pipe driver and the `ProcessBackend` session fallback have been removed. Herdr still has to close the gaps tracked in [#8128](https://github.com/itismyfield/AgentDesk/issues/8128) and [#8709](https://github.com/itismyfield/AgentDesk/issues/8709). Other hosts can implement the same contract ([#7583](https://github.com/itismyfield/AgentDesk/issues/7583)).
 - **State from hooks, not from the screen** — Busy, stopped, and idle are judged from provider hooks and transcripts instead of reading the terminal screen ([#8081](https://github.com/itismyfield/AgentDesk/issues/8081)).
 - **Antigravity over ACP** — `agy` channels move to `agy acp` so they survive restarts ([#8339](https://github.com/itismyfield/AgentDesk/issues/8339)).
 - **Structured streams later** — Driving Claude and Codex over structured streams may be added as another host implementation. It is not rushed, and interactive TUI mode stays ([#8834](https://github.com/itismyfield/AgentDesk/issues/8834)).

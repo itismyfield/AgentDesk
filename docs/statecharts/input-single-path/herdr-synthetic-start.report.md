@@ -84,3 +84,17 @@ Charts: [before](herdr-synthetic-start.before.chart.mmd), [fixed](herdr-syntheti
 Not modelled: a tmux pane dying during an Event wait (acceptance test T8 fixes the watcher → unbound Idle → WakeOwner
 order), the audit's per-call proofs (design 8.2), pane naming waits,
 transient row read failures, restart-gate holds, receipt persistence across restart (acceptance test T7).
+
+### #10926 설정 중에 도착한 입력
+
+기준 커밋은 `6189bab266d70089c2455043da68c088f446ece9`이다. [현재 차트](herdr-synthetic-start.chart.mmd)는 입력 한 건에 대해 기존 모델의 `queued`, `held`, `retiring`을 대기로 묶었다. `claimed`에서 `refusing`이 참인 경우는 복구 불가 확정으로 표시했다.
+
+| 시작 전 판정 | 원문과 다음 동작 |
+|---|---|
+| 앞 설정 명령이 진행 중 | 대기열에 두고 이 채널의 명령이 끝나면 다시 본다. |
+| `/compact`를 보냈고 끝난 기록이 아직 없음 | 첫 키 전에 멈추고 대기열에 둔다. 압축 결과 기록이나 새 턴의 종료가 나오면 다시 본다. |
+| `FirstInputHold`, `DeadBound::Retry`, `DeadBound::Reobserve` | 시작 권한만 반납한다. 전환 잠금 해제, 재연결, 턴 종료와 기존 큐 재관측이 다시 판단할 기회를 준다. |
+| 실행 준비 또는 복구 성공 | 같은 입력을 한 번 시작한다. |
+| `DeadBound::Refused` | 미전송으로 끝내고 사유를 안내한다. |
+
+모델에는 명령 순서와 디스크 복구가 없다. `setting_wait_keeps_input_after_compact_effort_and_fast_pg`는 명령과 글의 순서를, `setting_wait_keeps_input_through_transition_and_restart_pg`는 잠금 해제와 재시작 뒤 원문 인계를 검사한다.
