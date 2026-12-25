@@ -18,7 +18,6 @@ macro_rules! claim_columns {
 mod decision_wait;
 mod definition_reads;
 mod scheduled_claim;
-pub use scheduled_claim::PlacementCandidate;
 mod screen_wait;
 pub use screen_wait::ScreenWaitRef;
 mod terminal_outcomes;
@@ -267,12 +266,14 @@ impl RoutineStore {
             {
                 channel = crate::db::agents::load_agent_channel_bindings_on(&mut *tx, agent)
                     .await?
-                    .and_then(|bindings| {
-                        super::provider_choice::AgentProviderChannels::with_bindings(bindings)
-                            .route(agent, &placement.choice)
-                            .ok()
+                    .and_then(|bindings| match placement.choice.provider.as_deref() {
+                        Some(name) => crate::domain::provider::ProviderKind::from_str(name)
+                            .filter(|kind| kind.is_supported())
+                            .and_then(|kind| bindings.bound_parent_channel(&kind)),
+                        None => bindings.primary_channel(),
                     })
-                    .and_then(|route| snowflake(&route.channel));
+                    .as_deref()
+                    .and_then(snowflake);
             }
             let mut detail = json!({"routine_id":routine_id, "run_id":run.run_id});
             let (entity, key) = if let Some(channel) = channel {

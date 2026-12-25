@@ -291,6 +291,7 @@ pub async fn insert_admission_savepoint(
     target_instance_id: &str,
     idempotency_key: &str,
     attempt_no: i32,
+    owner_generation: Option<i64>,
 ) -> Result<AdmissionOutcome, sqlx::Error> {
     sqlx::query("SAVEPOINT admission")
         .execute(&mut **tx)
@@ -316,11 +317,14 @@ pub async fn insert_admission_savepoint(
         .bind(payload.preserve_on_cancel)
         .bind(&payload.agent_id)
         .bind(&payload.provider)
-        .bind(None::<&str>)
-        .bind(None::<i64>)
+        .bind(owner_generation.map(|_| target_instance_id))
+        .bind(owner_generation)
         .bind("forwarded")
         .bind(idempotency_key)
-        .bind(IntakeOutboxStatus::Unknown)
+        .bind(match owner_generation {
+            Some(_) => IntakeOutboxStatus::Pending,
+            None => IntakeOutboxStatus::Unknown,
+        })
         .bind(attempt_no)
         .bind(None::<i64>)
         .bind(&payload.execution_requirements)
@@ -923,7 +927,7 @@ mod tests {
 
         let mut tx = pool.begin().await.unwrap();
         let payload = admission_payload("chanK2", "msg-2", "claude");
-        let out = insert_admission_savepoint(&mut tx, &payload, "node-A", &idem, 1)
+        let out = insert_admission_savepoint(&mut tx, &payload, "node-A", &idem, 1, None)
             .await
             .unwrap();
         assert_eq!(out, AdmissionOutcome::IdempotentHit { outbox_id: prior });

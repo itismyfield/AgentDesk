@@ -354,7 +354,7 @@ pub(super) async fn is_local_routine(
     store: &crate::services::routines::RoutineStore,
     cluster: &crate::services::cluster::node_registry::ClusterRuntime,
     registry: Option<&HealthRegistry>,
-    (id, agent, mode, provider): crate::services::routines::store::PlacementCandidate,
+    (id, agent, mode, provider): (String, Option<String>, Option<String>, Option<String>),
 ) -> anyhow::Result<bool> {
     let choice = crate::services::routines::provider_choice::ProviderChoice {
         provider,

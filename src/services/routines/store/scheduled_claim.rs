@@ -4,7 +4,7 @@ use sqlx::{Postgres, Transaction};
 
 use super::{ClaimedRoutineRun, RoutineStore, next_due_on};
 
-pub type PlacementCandidate = (String, Option<String>, Option<String>, Option<String>);
+type PlacementCandidate = (String, Option<String>, Option<String>, Option<String>);
 type DueRow = (
     String,
     Option<String>,

@@ -36,29 +36,7 @@ impl AgentProviderChannels {
                 ProviderRouteError::Database(format!("load agent bindings for {agent_id}: {error}"))
             })?
             .ok_or_else(|| ProviderRouteError::AgentNotFound(agent_id.into()))?;
-        Ok(Self::with_bindings(bindings))
-    }
-
-    pub(super) fn with_bindings(bindings: AgentChannelBindings) -> Self {
-        Self { bindings }
-    }
-
-    fn channel(&self, provider: &ProviderKind) -> Option<String> {
-        let owned = self
-            .bindings
-            .provider_specific_channel(provider)
-            .filter(|channel| {
-                self.bindings
-                    .provider_for_channel(|candidate| candidate == channel)
-                    .as_ref()
-                    == Some(provider)
-            });
-        owned.or_else(|| {
-            self.bindings
-                .provider_channels
-                .get(provider.as_str())
-                .cloned()
-        })
+        Ok(Self { bindings })
     }
 
     pub(super) fn primary_provider(&self) -> Option<ProviderKind> {
@@ -128,7 +106,9 @@ impl AgentProviderChannels {
             .into_iter()
             .chain(configured)
         {
-            if !owners.contains(&provider) && self.channel(&provider).is_some() {
+            if !owners.contains(&provider)
+                && self.bindings.bound_parent_channel(&provider).is_some()
+            {
                 owners.push(provider);
             }
         }
@@ -147,12 +127,15 @@ impl AgentProviderChannels {
         };
         let provider = match chosen {
             Some(provider) if primary.as_ref() != Some(&provider) => {
-                let channel = self.channel(&provider).ok_or_else(|| {
-                    ProviderRouteError::MissingProviderChannel(format!(
-                        "agent {agent_id} has no {} provider channel for this routine",
-                        provider.as_str()
-                    ))
-                })?;
+                let channel = self
+                    .bindings
+                    .bound_parent_channel(&provider)
+                    .ok_or_else(|| {
+                        ProviderRouteError::MissingProviderChannel(format!(
+                            "agent {agent_id} has no {} provider channel for this routine",
+                            provider.as_str()
+                        ))
+                    })?;
                 return Ok(ProviderRoute {
                     provider,
                     channel,
@@ -176,6 +159,23 @@ impl AgentProviderChannels {
             model: choice.model.clone(),
         })
     }
+}
+
+pub(super) async fn routine_thread_route(
+    pool: &PgPool,
+    routine_id: &str,
+    agent_id: &str,
+) -> anyhow::Result<(ProviderChoice, ProviderRoute, AgentProviderChannels)> {
+    let choice: ProviderChoice =
+        sqlx::query_as("SELECT provider, model FROM routines WHERE id = $1")
+            .bind(routine_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| anyhow::anyhow!("load routine {routine_id} provider choice: {error}"))?
+            .unwrap_or_default();
+    let channels = AgentProviderChannels::load(pool, agent_id).await?;
+    let route = channels.route(agent_id, &choice)?;
+    Ok((choice, route, channels))
 }
 
 pub async fn read_thread_parent(
@@ -217,7 +217,7 @@ mod tests {
             discord_channel_cc: cc.map(str::to_string),
             ..AgentChannelBindings::default()
         };
-        AgentProviderChannels::with_bindings(bindings)
+        AgentProviderChannels { bindings }
     }
 
     #[test]

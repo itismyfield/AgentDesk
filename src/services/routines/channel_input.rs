@@ -4,13 +4,12 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
 
-use super::discord_log::routine_thread_route;
 use super::discord_port::{
     RoutineBotHttpPort, RoutineInputClaim, RoutineInputTarget, RoutineTurnStartOutcome,
     RoutineTurnStartRequest,
 };
 use super::execution_mode::RoutineExecutionMode;
-use super::provider_choice::{ProviderRoute, channel_snowflake};
+use super::provider_choice::{ProviderRoute, channel_snowflake, routine_thread_route};
 use super::store::{ClaimedRoutineRun, RoutineStore};
 use super::text::compact_multiline;
 use crate::domain::message_split::{
