@@ -35,30 +35,6 @@ const CLAUDE_SESSION_AUTH_TEMP_EXT: &str = "auth_session";
 /// Idempotent — missing files are not errors. Hits both the new persistent
 /// location and the legacy `/tmp/` location so cleanup is total regardless
 /// of where the wrapper originally wrote.
-pub fn cleanup_session_temp_files(session_name: &str) {
-    #[cfg(unix)]
-    let result = runtime_hint_fence::RuntimeHintFence::acquire(session_name)
-        .and_then(|fence| cleanup_session_temp_files_under_fence(&fence, session_name));
-    #[cfg(not(unix))]
-    let result = with_tmux_source_authority(session_name, |authority| {
-        cleanup_session_temp_files_under_source_authority(authority, session_name)
-    });
-    if let Err(error) = result {
-        tracing::warn!(session_name, %error, "session temp cleanup fence refused");
-    }
-}
-
-#[cfg(unix)]
-pub fn cleanup_session_temp_files_under_fence(
-    fence: &runtime_hint_fence::RuntimeHintFence,
-    session_name: &str,
-) -> Result<(), String> {
-    fence.validate(session_name)?;
-    with_tmux_source_authority(session_name, |authority| {
-        cleanup_session_temp_files_under_source_authority(authority, session_name, fence)
-    })
-}
-
 pub fn cleanup_session_temp_files_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     session_name: &str,
@@ -104,11 +80,6 @@ pub fn cleanup_session_temp_files_under_source_authority(
         CODEX_TUI_HOME_TEMP_EXT,
     ));
     Ok(())
-}
-
-/// Path to the owner marker file for a tmux session.
-pub fn tmux_owner_path(tmux_session_name: &str) -> String {
-    session_temp_path(tmux_session_name, "owner")
 }
 
 /// Path to the durable Discord channel binding for a tmux session.
@@ -181,6 +152,20 @@ pub(crate) fn rotation_target_was_swapped(_file: &File, _path: &Path) -> std::io
 mod channel_binding_tests {
     use super::*;
 
+    fn cleanup(session: &str) {
+        #[cfg(unix)]
+        let fence = runtime_hint_fence::RuntimeHintFence::acquire(session).unwrap();
+        with_tmux_source_authority(session, |authority| {
+            cleanup_session_temp_files_under_source_authority(
+                authority,
+                session,
+                #[cfg(unix)]
+                &fence,
+            )
+        })
+        .unwrap();
+    }
+
     #[test]
     fn channel_binding_round_trips_for_restart_recovery() {
         // `set_agentdesk_root_for_test` holds `shared_test_env_lock` for the
@@ -193,13 +178,13 @@ mod channel_binding_tests {
         let _root_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
 
         let session = "AgentDesk-claude-dm-4145-test";
-        cleanup_session_temp_files(session);
+        cleanup(session);
         write_tmux_channel_binding(session, 1_479_235_289_540_000_000).unwrap();
         assert_eq!(
             read_tmux_channel_binding(session),
             Some(1_479_235_289_540_000_000)
         );
-        cleanup_session_temp_files(session);
+        cleanup(session);
         assert_eq!(read_tmux_channel_binding(session), None);
     }
 }
