@@ -27,6 +27,16 @@ use self::completion_scan::{is_interactive_mode_housekeeping_type, is_torn_trail
 mod tool_open;
 pub use self::tool_open::latest_provider_record_unix_nanos;
 
+pub fn compact_observer() -> Box<dyn FnMut(&Value) -> Option<bool> + Send + Sync> {
+    let mut state = IdleCompaction::default();
+    Box::new(move |value| {
+        let compact = |state| matches!(state, &IdleCompaction::Command { compact: true, .. });
+        let before = compact(&state);
+        let closed = state.step(ClaudeRecord::new(value)) == CompactionStep::ManualClosed && before;
+        (closed || compact(&state)).then_some(closed)
+    })
+}
+
 enum_labels!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum TuiTurnState {

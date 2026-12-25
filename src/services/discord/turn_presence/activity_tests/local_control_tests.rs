@@ -149,3 +149,76 @@ fn local_command_cannot_close_a_prompt_or_running_tool() {
         assert_eq!(probe.settle(), (Activity::Busy, "open"));
     }
 }
+
+fn manual_compact_rows() -> [serde_json::Value; 7] {
+    [
+        json!({"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"manual"},"sessionId":"parent","timestamp":"2026-12-26T17:36:10.960Z"}),
+        json!({"type":"attachment","attachment":{"type":"agent_listing_delta"},"sessionId":"parent","timestamp":"2026-12-26T17:36:10.848Z"}),
+        json!({"type":"user","uuid":"summary","isCompactSummary":true,"isVisibleInTranscriptOnly":true,"message":{"role":"user","content":"This session is being continued from a previous conversation."},"sessionId":"parent","timestamp":"2026-12-26T17:36:10.844Z"}),
+        json!({"type":"user","uuid":"caveat","isMeta":true,"message":{"content":"<local-command-caveat>Local command</local-command-caveat>"},"sessionId":"parent","timestamp":"2026-12-26T17:36:01.606Z"}),
+        json!({"type":"user","uuid":"compact-command","promptId":"compact","message":{"content":"<command-name>/compact</command-name><command-message>compact</command-message>"},"sessionId":"parent","timestamp":"2026-12-26T17:36:01.606Z"}),
+        json!({"type":"user","uuid":"compact-out","promptId":"compact","message":{"content":"<local-command-stdout>\u{1b}[2mCompacted (fixture)\u{1b}[22m</local-command-stdout>"},"sessionId":"parent","timestamp":"2026-12-26T17:36:11.059Z"}),
+        json!({"type":"attachment","attachment":{"type":"deferred_tools_delta"},"sessionId":"parent","timestamp":"2026-12-26T17:36:10.848Z"}),
+    ]
+}
+
+fn native_open(probe: &Probe) -> Option<Option<String>> {
+    let watch = lock(&probe.watch);
+    let Outcome::Source { facts, .. } = &watch.outcome else {
+        panic!("expected a complete source reader");
+    };
+    facts.open_window().map(|(_, id)| id)
+}
+
+#[test]
+fn completed_manual_compact_has_no_open_presence_window() {
+    let root = tempfile::tempdir().unwrap();
+    let rows = manual_compact_rows();
+    let (probe, path) = claude(&root.path().join("incremental"), &[prompt("old"), end()]);
+    assert_eq!(probe.settle(), (Activity::Idle, "closed"));
+    for row in &rows {
+        write(&path, std::slice::from_ref(row));
+        probe.settle();
+    }
+    assert_eq!(probe.settle(), (Activity::Idle, "closed"));
+    assert_eq!(native_open(&probe), None);
+    probe.age(STALE_OPEN_AFTER + Duration::from_secs(1));
+    assert_eq!(probe.ask_presence(), (Activity::Idle, "closed"));
+
+    let (probe, _) = claude(&root.path().join("rebuilt"), &rows);
+    assert_eq!(probe.settle(), (Activity::Idle, "closed"));
+    assert_eq!(native_open(&probe), None);
+}
+
+#[test]
+fn auto_compact_keeps_the_original_active_presence_window() {
+    let root = tempfile::tempdir().unwrap();
+    let (probe, path) = claude(root.path(), &[prompt("active")]);
+    assert_eq!(probe.settle(), (Activity::Busy, "open"));
+    let mut rows = manual_compact_rows();
+    rows[0]["compactMetadata"]["trigger"] = json!("auto");
+    write(&path, &rows[..3]);
+    write(
+        &path,
+        &[
+            json!({"type":"system","subtype":"informational","content":"{\"idleCompaction\":true}","sessionId":"parent"}),
+        ],
+    );
+    assert_eq!(probe.settle(), (Activity::Busy, "open"));
+    assert_eq!(native_open(&probe), Some(Some("active".into())));
+    write(&path, &manual_compact_rows());
+    assert_eq!(probe.settle(), (Activity::Busy, "open"));
+    assert_eq!(native_open(&probe), Some(Some("active".into())));
+}
+
+#[test]
+fn real_input_after_manual_compact_opens_its_own_presence_window() {
+    let root = tempfile::tempdir().unwrap();
+    let (probe, path) = claude(root.path(), &manual_compact_rows());
+    assert_eq!(probe.settle(), (Activity::Idle, "closed"));
+    write(&path, &[prompt("real-next")]);
+    assert_eq!(probe.settle(), (Activity::Busy, "open"));
+    assert_eq!(native_open(&probe), Some(Some("real-next".into())));
+    write(&path, &[end()]);
+    assert_eq!(probe.settle(), (Activity::Idle, "closed"));
+}

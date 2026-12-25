@@ -96,11 +96,14 @@ impl PreparedPhysicalEnd {
     }
 }
 
+pub type CompactObserver = Box<dyn FnMut(&Value) -> Option<bool> + Send + Sync>;
+
 pub struct InputFacts {
     binding: SourceBinding,
     capture: Capture,
     boundaries: Vec<Boundary>,
     local_command: LocalCommand,
+    pub compact_observer: Option<CompactObserver>,
     tracker: TurnTracker,
     prompts: OpenPrompts,
     state: TurnState,
@@ -182,6 +185,7 @@ impl InputFacts {
             capture,
             boundaries: Vec::new(),
             local_command: LocalCommand::default(),
+            compact_observer: None,
             tracker: TurnTracker::starting_at(offset),
             prompts: OpenPrompts::default(),
             state: TurnState::Unknown,
@@ -662,7 +666,17 @@ impl InputFacts {
             if value.get("isSidechain") == Some(&Value::Bool(true)) {
                 return Err("sidechain record in parent transcript".into());
             }
-            if ClaudeRecord::new(&value).root_prompt() {
+            let (claude, sid) = (ClaudeRecord::new(&value), &self.binding.source.session_id);
+            if let Some(observe) = &mut self.compact_observer
+                && claude.session_id().is_none_or(|id| id == sid)
+                && let Some(closed) = observe(&value)
+            {
+                if closed && self.open_turn().is_none() {
+                    self.state = TurnState::Idle;
+                }
+                continue;
+            }
+            if claude.root_prompt() {
                 self.close_failed(true);
                 self.latest_prompt = Some((record.start, record.end));
             }
@@ -682,7 +696,7 @@ impl InputFacts {
             .0;
             if !facts.is_empty() {
                 let session = &self.binding.source.session_id;
-                self.failure = (ClaudeRecord::new(&value).failed_reply(session)).then_some(range);
+                self.failure = claude.failed_reply(session).then_some(range);
             }
             for fact in facts {
                 if self
@@ -781,7 +795,7 @@ impl InputFacts {
             if let Some(records) = &mut self.native_records
                 && (classify_queued_record(&value).is_some()
                     || self.events.len() > event_start
-                    || ClaudeRecord::new(&value).assistant_reply())
+                    || claude.assistant_reply())
             {
                 records.push(native::Record {
                     range,
