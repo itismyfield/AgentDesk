@@ -404,6 +404,7 @@ fn durable_native_controls_upgrade_and_retire_without_freezing_admission() {
                     Err(StoreError::Refused(Refusal::ForeignSource))
                 ));
             }
+            let mut superseded = None;
             if let Some(result) = result {
                 let permit = store.claim_native_control(&fence, &current).await.unwrap();
                 let event = permit
@@ -418,11 +419,15 @@ fn durable_native_controls_upgrade_and_retire_without_freezing_admission() {
                         },
                     )
                     .unwrap();
-                assert!(commit(&mut store, event).is_some());
+                assert!(commit(&mut store, event.clone()).is_some());
                 assert_eq!(
                     store.settlement().native_control_result(&attempt),
                     Some(result)
                 );
+                if result == Unconfirmed {
+                    drop(store.claim_native_control(&fence, &current).await.unwrap());
+                    superseded = Some(event);
+                }
             }
             assert!(matches!(
                 store.apply(
@@ -436,6 +441,12 @@ fn durable_native_controls_upgrade_and_retire_without_freezing_admission() {
                 Command::CommitControl(Control::Cancelled { row: None }),
             );
             apply(&mut store, Command::AckCleanup);
+            if let Some(event) = superseded {
+                assert!(matches!(
+                    store.apply(store.settlement().epoch(), event),
+                    Err(StoreError::Refused(Refusal::ForeignSource))
+                ));
+            }
             assert_eq!(
                 snapshot()["state"]["controls"]["active"]
                     .as_array()

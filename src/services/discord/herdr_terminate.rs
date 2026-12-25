@@ -740,15 +740,15 @@ async fn terminate_with_scope(
     let clearing = native_provider
         && pending_native_clear(&shared, channel, &row, record, turn.as_ref()).await?;
     #[cfg(unix)]
+    let mut turn = turn;
+    #[cfg(unix)]
     let native_claim = if native_provider && proof != ExplicitProof::Clear && !clearing {
         use super::native_owners::control::{self, Authority};
+        let owners = shared.restart.native_channel_owners.get();
         match turn.as_ref() {
-            Some(turn) => match control::begin_end(
-                shared.restart.native_channel_owners.get(),
-                channel.get(),
-                &turn.token,
-                || shared.mailbox_peek(channel),
-            )
+            Some(live) => match control::begin_end(owners, channel.get(), &live.token, || {
+                shared.mailbox_peek(channel)
+            })
             .await
             {
                 Ok(Authority::Claimed(claim)) => {
@@ -762,8 +762,16 @@ async fn terminate_with_scope(
                     Some(claim)
                 }
                 Ok(Authority::Ordinary) => None,
-                Ok(Authority::AlreadyRequested | Authority::Settled) => {
-                    return Err(Refused("native terminate already settled".into()));
+                Ok(Authority::Settled(owner, id)) => {
+                    let owners = owners.ok_or(Refused("native owners missing".into()))?;
+                    if (owners.effects().drive)(&shared, &owner, &id).await != Ok(true) {
+                        return Err(Refused("native turn is still settling".into()));
+                    }
+                    turn = None;
+                    None
+                }
+                Ok(Authority::AlreadyRequested) => {
+                    return Err(Refused("native terminate already requested".into()));
                 }
                 Err(detail) => return Err(Refused(detail)),
             },
@@ -803,6 +811,8 @@ async fn terminate_with_scope(
                     require_resume_idle(&shared, channel, nonce).await?;
                 }
                 end_core(*core, unsent).await?;
+                #[cfg(any(test, feature = "test-support"))]
+                run_probe(&AFTER_CLOSE).await;
                 retire_confirmed(pool, &row, record).await?;
             }
             CloseTarget::Recorded(target) => {

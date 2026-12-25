@@ -947,7 +947,7 @@ HeldRuns == {"old", "current"}
 HeldInit ==
     /\ BaseInit
     /\ \E phases \in [HeldRuns -> HeldPhases],
-          evidence \in IF After THEN {"Absent", "Silent", "Output", "Unreadable"} ELSE {"Absent"} :
+          evidence \in IF After THEN {"Absent", "Silent", "Output", "Answered", "Unreadable"} ELSE {"Absent"} :
          caseState = [initial |-> phases, phase |-> phases, held |-> HeldRuns,
                       terminal |-> {}, selector |-> "old", entry |-> "Idle",
                       evidence |-> evidence, queued |-> 0, posted |-> {}, cleared |-> FALSE]
@@ -959,6 +959,7 @@ HeldEnter ==
 
 HeldRestart(c) == c.entry = "Restart" /\ c.initial["old"] \in {"Keyed", "Receipted"}
 HeldSilent(c) == c.evidence \in {"Absent", "Silent"}
+HeldTold(c) == ~HeldSilent(c) /\ c.evidence # "Answered"
 
 HeldRecover(run) ==
     LET c == caseState IN
@@ -971,7 +972,7 @@ HeldRecover(run) ==
               caseState' = [c EXCEPT !.phase[run] = "CleanupDone", !.held = @ \ {run},
                                      !.terminal = @ \cup {run},
                                      !.queued = IF HeldSilent(c) THEN @ + 1 ELSE @,
-                                     !.posted = IF HeldSilent(c) THEN @ ELSE @ \cup {run}]
+                                     !.posted = IF HeldTold(c) THEN @ \cup {run} ELSE @]
          [] After /\ ~HeldRestart(c) ->
               caseState' = [c EXCEPT !.phase[run] = IF @ = "Keyed" THEN "OutcomeCommitted" ELSE "CleanupDone",
                                      !.held = IF c.phase[run] = "Keyed" THEN @ ELSE @ \ {run},
@@ -1012,7 +1013,7 @@ HeldNoReinjection ==
 
 HeldNoNewNotice ==
     LET c == caseState IN
-       c.posted = IF HeldRestart(c) /\ ~HeldSilent(c) /\ "old" \in c.terminal THEN {"old"} ELSE {}
+       c.posted = IF HeldRestart(c) /\ HeldTold(c) /\ "old" \in c.terminal THEN {"old"} ELSE {}
 
 EndedHeldEventuallyClears ==
     caseState.selector = "current" ~>
