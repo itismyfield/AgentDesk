@@ -218,6 +218,8 @@ impl Hold {
             | Cause::DecisionStoreUnavailable
             | Cause::FrameMismatch
             | Cause::LaunchNotOwned
+            | Cause::TurnRunning
+            | Cause::AcpSetup
             | Cause::Other => None,
         }
     }
@@ -425,6 +427,9 @@ pub fn execution(provider: &ProviderKind, channel: u64) -> super::origin::Execut
     };
     match select(provider, true, Some(channel)).driver {
         ProviderSessionDriver::TuiHosting => super::origin::Execution::LocalTui,
+        ProviderSessionDriver::LegacyPrompt if *provider == ProviderKind::Antigravity => {
+            super::origin::Execution::Acp
+        }
         ProviderSessionDriver::LegacyPrompt => super::origin::Execution::NonTuiProvider,
     }
 }
@@ -453,12 +458,20 @@ async fn adopt_on(
     channel: ChannelId,
     handle: &ChannelMailboxHandle,
 ) -> Result<bool, String> {
-    let local = execution(provider, channel.get()) == super::origin::Execution::LocalTui;
-    if cfg!(unix) && adopts() && local {
-        let persistence = shared.queue_persistence_context(provider);
-        handle.v2_ensure_channel(&persistence, channel).await?;
+    use super::origin::Execution::{Acp, LocalTui};
+    let execution = execution(provider, channel.get());
+    if !matches!(execution, LocalTui | Acp) {
+        return Ok(false);
     }
-    Ok(local && installed(handle).await?)
+    if cfg!(unix) && adopts() {
+        let persistence = shared.queue_persistence_context(provider);
+        if execution == Acp {
+            handle.v2_ensure_drained(&persistence, channel).await?;
+        } else {
+            handle.v2_ensure_channel(&persistence, channel).await?;
+        }
+    }
+    installed(handle).await
 }
 
 pub(crate) async fn owner_will_take(

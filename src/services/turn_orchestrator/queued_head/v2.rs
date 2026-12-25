@@ -1,6 +1,7 @@
 //! The V2 input owner the mailbox actor holds for a channel's queue file.
 use super::v2_types::*;
 use super::{HeadPhase, PendingQueueItem, QueueIdentity};
+use crate::services::provider::ProviderKind;
 #[cfg(any(test, feature = "test-support"))]
 use sha2::Digest;
 use std::path::PathBuf;
@@ -178,6 +179,14 @@ impl Owner {
                 _ => None,
             });
         contexts.all(ChannelMailboxHandle::person_input)
+    }
+
+    pub fn is_for(&self, provider: &ProviderKind) -> bool {
+        self.snapshot
+            .namespace
+            .as_deref()
+            .and_then(|namespace| namespace.split_once('/'))
+            .is_some_and(|(name, _)| name == provider.as_str())
     }
 
     /// Moves the earliest person ahead of waiting machine starts, with every queued bind in one commit.
