@@ -27,6 +27,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         ttl_retired_channels,
         open_barriers,
         phase1_read_through,
+        fully_read_channels,
     } = state;
     let channel_id = candidate.channel_id;
     if unowned_channels.contains(&channel_id)
@@ -59,6 +60,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         {
             Ok(msgs) => msgs,
             Err(e) => {
+                fully_read_channels.remove(&channel_id);
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::warn!(target: "agentdesk::services::discord::catch_up",
                     "  [{ts}] ⚠ catch-up phase2: failed to fetch recent messages for channel {channel_id}: {e}"
@@ -74,6 +76,10 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         },
     };
 
+    let newest = recent.first().map(|message| message.id.get());
+    if newest > scan_progress::read(provider, channel_id) {
+        fully_read_channels.remove(&channel_id);
+    }
     if recent.is_empty() {
         return 0;
     }
