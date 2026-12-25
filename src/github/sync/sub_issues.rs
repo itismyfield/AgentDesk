@@ -14,13 +14,15 @@ use crate::db::projects::control::{self, Action};
 use crate::db::projects::items::{self, Item, ItemInput, Priority};
 use crate::db::projects::{Cause, Project, ProjectError, Workspaces, pipelines, runs};
 use crate::domain::pipeline::{Criterion, ItemStatus, Stage};
-use crate::github::GitHubAdapter;
+use crate::github::{GitHubAdapter, issue_format};
 use crate::utils::github_links::pull_request;
 
 const ACTOR: &str = "github-sync";
 const CLOSED: &str = "GitHub 이슈가 닫혔습니다.";
 const REOPENED: &str = "GitHub 이슈가 다시 열렸습니다.";
-const UNLISTED: &str = "다시 열린 이슈에 남은 완료 기준이 없습니다. 이슈의 `## DoD`에 \
+const UNLISTED: &str = "다시 열린 이슈에 남은 완료 기준이 없습니다. 이슈의 `## 완료 기준`에 \
+    체크하지 않은 기준을 적으면 그 기준으로 다시 시작합니다. 그대로 진행하면 이전 기준으로 다시 확인합니다.";
+const OLD_UNLISTED: &str = "다시 열린 이슈에 남은 완료 기준이 없습니다. 이슈의 `## DoD`에 \
     체크하지 않은 기준을 적으면 그 기준으로 다시 시작합니다. 그대로 진행하면 이전 기준으로 다시 확인합니다.";
 const CALL_LIMIT: Duration = Duration::from_secs(30);
 const WITH_REOPENING: TimeDelta = TimeDelta::seconds(60);
@@ -119,6 +121,8 @@ struct Child {
     number: i64,
     title: String,
     body: String,
+    #[serde(skip)]
+    acceptance: Option<Vec<Criterion>>,
     state: String,
     repository: Value,
     labels: Nodes<Value>,
@@ -211,27 +215,12 @@ impl Child {
         })
     }
 
-    fn acceptance(&self) -> Option<Vec<Criterion>> {
-        let mut lines = self.body.lines().map(str::trim);
-        lines.find(|line| line.starts_with("## DoD"))?;
-        let listed = lines.take_while(|line| !line.starts_with("## "));
-        let texts = listed.filter_map(|line| line.strip_prefix("- [")?.split_once("] "));
-        let left =
-            |(_, (mark, text)): &(usize, (&str, &str))| *mark == " " && !text.trim().is_empty();
-        let rules = texts.enumerate().filter(left);
-        let rules = rules.map(|(index, (_, text))| Criterion {
-            id: format!("dod-{}", index + 1),
-            text: text.to_owned(),
-        });
-        Some(rules.collect())
-    }
-
     fn trusted_since(&self, since: DateTime<Utc>) -> Option<&Event> {
-        self.comments
-            .nodes
-            .iter()
-            .rev()
-            .find(|by| by.created_at >= since && by.trusted_author())
+        self.comments.nodes.iter().rev().find(|by| {
+            by.created_at >= since
+                && by.trusted_author()
+                && !issue_format::progress_comment(&by.body)
+        })
     }
 
     async fn read_reopening(&mut self, adapter: &dyn GitHubAdapter, query: &str) -> Result<()> {
@@ -359,8 +348,12 @@ pub(super) async fn save_project(
     workspaces: &Workspaces,
     project: &Project,
     read_at: DateTime<Utc>,
-    (Umbrella(umbrella, children), pulls): (Umbrella, Value),
+    (Umbrella(umbrella, mut children), pulls): (Umbrella, Value),
 ) -> Result<()> {
+    for child in &mut children {
+        child.acceptance = issue_format::acceptance(&child.body)
+            .map_err(|e| anyhow::anyhow!("GitHub #{} 완료 기준 · {e}", child.number))?;
+    }
     let mut tx = pool.begin().await?;
     let current: Option<Json<Project>> = sqlx::query_scalar(
         "SELECT to_jsonb(p) FROM projects p WHERE id = $1 AND COALESCE(github_synced_at < $2, true)
@@ -458,7 +451,7 @@ async fn follow(
             id: format!("issue-{}", child.number),
             title: child.title.clone(),
             body: child.body.clone(),
-            acceptance: child.acceptance().unwrap_or_default(),
+            acceptance: child.acceptance.clone().unwrap_or_default(),
             repo: Some(repo),
             issue_number: Some(child.number),
             closes_issue: true,
@@ -495,9 +488,11 @@ async fn follow(
             }
             ItemStatus::NeedsDecision if open && own && item.closes_issue => {
                 adopt(conn, workspaces, &item, child).await?;
-                let go = (UNLISTED, "go");
                 if !unlisted(&item, child, own)
-                    && control::answer(conn, workspaces, item.uid, go, ACTOR).await?
+                    && (control::answer(conn, workspaces, item.uid, (UNLISTED, "go"), ACTOR)
+                        .await?
+                        || control::answer(conn, workspaces, item.uid, (OLD_UNLISTED, "go"), ACTOR)
+                            .await?)
                 {
                     control::repin_synced(&mut *conn, workspaces, at, None, ACTOR, REOPENED)
                         .await?;
@@ -535,7 +530,11 @@ fn changes(item: &Item, child: &Child) -> Map<String, Value> {
     if item.spec.body != child.body {
         changes.insert("body".to_owned(), json!(child.body));
     }
-    if let Some(listed) = child.acceptance().filter(|by| *by != item.spec.acceptance) {
+    if let Some(listed) = child
+        .acceptance
+        .as_ref()
+        .filter(|by| **by != item.spec.acceptance)
+    {
         changes.insert("acceptance".to_owned(), json!(listed));
     }
     if let Some(priority) = child.priority().filter(|_| item.priority.is_none()) {
@@ -608,8 +607,8 @@ async fn returned(conn: &mut PgConnection, item: &Item, child: &Child) -> Result
 }
 
 fn unlisted(item: &Item, child: &Child, own: bool) -> bool {
-    let listed = child.acceptance().filter(|_| own);
-    listed.as_ref().unwrap_or(&item.spec.acceptance).is_empty()
+    let listed = child.acceptance.as_ref().filter(|_| own);
+    listed.unwrap_or(&item.spec.acceptance).is_empty()
 }
 
 async fn restart(

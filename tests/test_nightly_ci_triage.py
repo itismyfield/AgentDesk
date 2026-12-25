@@ -42,8 +42,8 @@ if "main_runs" in s:
     if a == ["api", f"/repos/{repo}/actions/workflows/1/runs?branch=main&status=completed&per_page=5"]:
         finish(json.dumps({"workflow_runs": s["main_runs"]}))
     if a == ["issue", "list", "--repo", repo, "--label", "ci-red", "--state", "open",
-             "--limit", "200", "--json", "number,title"]:
-        finish(json.dumps([{"number": i["number"], "title": i["title"]} for i in s["issues"] if i["state"] == "open"]))
+             "--limit", "200", "--json", "number,title,body"]:
+        finish(json.dumps([{"number": i["number"], "title": i["title"], "body": i["body"]} for i in s["issues"] if i["state"] == "open"]))
     for run in s["main_runs"]:
         run_id = run["id"]
         job_id = run_id + 400
@@ -88,7 +88,7 @@ assert a[0] == "issue", a
 kind = a[1]
 if s.get("fail_before") == kind: finish(code=1)
 if kind == "create":
-    assert a[:6] == ["issue", "create", "--repo", repo, "--title", "[ci-red] CI Nightly 실패(main)"], a
+    assert a[:6] == ["issue", "create", "--repo", repo, "--title", "야간 검사에서 발견한 실패를 해결한다"], a
     label = os.getenv("AGENTDESK_CI_TRIAGE_AGENT_ID")
     assert a[6] == "--body-file" and a[8:] == ["--label", "ci-red"] + (["--label", "agent:" + label] if label else []), a
     s["issues"].append(dict(number=7, state="open", title=a[5], body=pathlib.Path(a[7]).read_text(), comments=[]))
@@ -176,7 +176,14 @@ class NightlyTriage(unittest.TestCase):
                 self.save({"issues": [], "calls": [], "writes": []})
                 self.payload["workflow_run"]["event"] = upstream
                 self.assertEqual(self.run_entry(sync=True), ["label", "label", "create", "sync"])
-                self.assertIn(marker(), self.load()["issues"][0]["body"].splitlines())
+                visible, details = self.load()["issues"][0]["body"].split("<details>")
+                self.assertIn("## 완료 기준", visible)
+                self.assertNotIn("<!--", visible)
+                self.assertIn(marker(), details.splitlines())
+                self.assertTrue(details.rstrip().endswith("</details>"))
+                data = self.load()
+                data["issues"][0]["body"] = data["issues"][0]["body"].replace("\n", "\r\n")
+                self.save(data)
                 self.assertEqual(self.run_entry(sync=True), [])
 
     def test_optional_routing_does_not_disable_nightly_recording(self):
@@ -363,7 +370,7 @@ class NightlyTriage(unittest.TestCase):
         self.passing(201)
         self.assertEqual(self.run_entry(sync=True), ["edit"])
         issue = self.load()["issues"][0]
-        self.assertEqual(issue["body"].splitlines(), [NS, marker(198), green(201)])
+        self.assertEqual(issue["body"].splitlines(), ["<details>", "<summary>자세한 내용</summary>", "", NS, green(201), marker(198), "", "</details>"])
         self.assertEqual((issue["state"], len(issue["comments"])), ("closed", 2))
         for older in ((201, 1), (200, 1), (199, 2)):  # A replay or an older pass never rewinds it.
             self.passing(*older)
@@ -401,7 +408,7 @@ class NightlyTriage(unittest.TestCase):
                     self.save({"issues": [], "calls": [], "writes": [], fault: "edit"})
                     self.seed(state="closed", body=original_body, comments=original_comments)
                     self.passing(*passed)
-                    expected_body = "\n".join([NS, marker(198), green(*passed)])
+                    expected_body = "\n".join(["<details>", "<summary>자세한 내용</summary>", "", NS, green(*passed), marker(198), "", "</details>"])
                     self.assertEqual(self.run_entry(success=False, sync=True),
                         [] if fault == "fail_before" else ["edit"])
                     data = self.load()

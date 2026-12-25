@@ -71,10 +71,9 @@ triage_job_identity() {
   printf '%s' "${job_name% (main)}"
 }
 
-identifier_title() {
-  local identifier="$1"
-  printf '[ci-red] %s 실패 (main)' "$identifier"
-}
+MAIN_TITLE='기본 브랜치에서 반복해서 실패한 검사를 복구한다'
+NIGHTLY_TITLE='야간 검사에서 발견한 실패를 해결한다'
+OLD_NIGHTLY_TITLE='[ci-red] CI Nightly 실패(main)'
 
 extract_identifier_from_title() {
   local title="$1"
@@ -107,11 +106,6 @@ append_unique_line() {
   fi
 }
 
-lookup_open_issue_by_title() {
-  local title="$1"
-  awk -F '\t' -v title="$title" '$3 == title { print $2; exit }' "$OPEN_ISSUES_FILE"
-}
-
 lookup_open_issue_by_identifier() {
   local identifier="$1"
   awk -F '\t' -v identifier="$identifier" '$1 == identifier { print $2; exit }' "$OPEN_ISSUES_FILE"
@@ -130,18 +124,33 @@ lookup_current_meta_field() {
 
 load_open_issues() {
   local repo="$1"
-  local line number title identifier
-
+  local line number title identifier issues
+  issues="$(gh issue list --repo "$repo" --label ci-red --state open --limit 200 --json number,title,body)"
+  jq -e 'type=="array" and length<200 and all(.[];
+      (.number|type=="number" and .>0 and .==floor) and (.title|type=="string" and length>0)
+      and has("body") and (.body==null or (.body|type=="string")))' <<<"$issues" >/dev/null || return 1
   : >"$OPEN_ISSUES_FILE"
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
     number="$(jq -r '.number' <<<"$line")"
     title="$(jq -r '.title' <<<"$line")"
-    identifier="$(extract_identifier_from_title "$title" || true)"
+    [[ "$title" != "$NIGHTLY_TITLE" && "$title" != "$OLD_NIGHTLY_TITLE" ]] || continue
+    if jq -e '(.body // "") | contains("<!-- agentdesk:ci-nightly:main -->")' <<<"$line" >/dev/null; then continue; fi
+    identifier="$(jq -r '(.body // "" | split("\n") | map(rtrimstr("\r"))) as $lines |
+      [$lines[] | select(startswith("CI Main ID: ")) | ltrimstr("CI Main ID: ")] |
+      if length == 0 then "" elif length==1 and (.[0]|length>0) and
+        (.[0] as $id | ($lines|index("CI Main ID: "+$id)) as $pos |
+          ($lines|index("<details>")) != null and ($lines|index("<details>")) < $pos and ($lines|index("</details>")) > $pos) then .[0]
+      else error("invalid CI Main ID") end' <<<"$line")"
+    if [[ -z "$identifier" ]]; then
+      [[ "$title" != "$MAIN_TITLE" ]] || return 1
+      identifier="$(extract_identifier_from_title "$title")"
+    fi
     if [[ -n "$identifier" ]]; then
+      [[ -z "$(lookup_open_issue_by_identifier "$identifier")" ]] || return 1
       printf '%s\t%s\t%s\n' "$identifier" "$number" "$title" >>"$OPEN_ISSUES_FILE"
     fi
-  done < <(gh issue list --repo "$repo" --label ci-red --state open --limit 200 --json number,title | jq -c '.[]')
+  done < <(jq -c '.[]' <<<"$issues")
 }
 
 fetch_job_log() {
@@ -409,9 +418,11 @@ build_issue_body() {
   local head_sha="$3"
   local job_url="$4"
   local log_path="$5"
-  local snippet repro background
+  local snippet repro background fence
 
   snippet="$(render_log_snippet "$identifier" "$log_path")"
+  fence='```'
+  while [[ "$snippet" == *"$fence"* ]]; do fence+='`'; done
   if [[ "$identifier" == infra::job::* ]]; then
     # #4245: persistent infra termination — not a test assertion, so there is no
     # cargo repro; point the investigation at runner resources instead.
@@ -426,13 +437,24 @@ build_issue_body() {
   fi
 
   cat <<EOF
-## 배경
+같은 검사가 여러 번 실패해 변경의 안전성을 확인할 수 없습니다.
+
+## 왜 하나요
+기본 브랜치에서 실패가 이어지면 새 변경의 영향을 구분하기 어렵습니다.
+
+## 무엇이 달라지나요
+- 실패 원인을 해결하고 검사를 다시 실행합니다.
+
+## 완료 기준
+- [ ] 해당 검사가 두 번 연속 통과합니다.
+
+<details>
+<summary>자세한 내용</summary>
+
+CI Main ID: $identifier
 
 $background
 
-## 내용
-
-- 식별자: \`$identifier\`
 - 최근 red run: $run_url
 - 실패 job: ${job_url:-_job url unavailable_}
 - 최근 red 후보 커밋: \`$head_sha\`
@@ -440,9 +462,11 @@ $background
 
 ## 실패 로그 head
 
-\`\`\`text
+${fence}text
 $snippet
-\`\`\`
+$fence
+
+</details>
 EOF
 }
 
@@ -518,10 +542,9 @@ create_ci_issue() {
 
 create_or_comment_issue() {
   local repo="$1" identifier="$2" run_url="$3" head_sha="$4"
-  local title number job_url log_path body
+  local number job_url log_path body
 
-  title="$(identifier_title "$identifier")"
-  number="$(lookup_open_issue_by_title "$title")"
+  number="$(lookup_open_issue_by_identifier "$identifier")"
   if [[ -n "$number" ]]; then
     gh issue comment "$number" --repo "$repo" --body "$(comment_for_repeat_failure "$run_url" "$head_sha")" >/dev/null
     sync_issue_card_now "$repo"
@@ -532,7 +555,7 @@ create_or_comment_issue() {
   log_path="$(lookup_current_meta_field "$identifier" 5)"
   body="$(build_issue_body "$identifier" "$run_url" "$head_sha" "$job_url" "$log_path")"
 
-  create_ci_issue main "$repo" --title "$title" --body "$body"
+  create_ci_issue main "$repo" --title "$MAIN_TITLE" --body "$body"
   sync_issue_card_now "$repo"
 }
 
@@ -676,7 +699,18 @@ nightly_note_pass() {
   done
   jq -nr --arg body "$body" --arg prefix '<!-- agentdesk:ci-nightly:main:green:' \
     --arg green "<!-- agentdesk:ci-nightly:main:green:${repo}:${run_id}:${attempt} -->" '
-    [$body | split("\n")[] | select(startswith($prefix) | not)] + [$green] | join("\n")
+    "<!-- agentdesk:ci-nightly:main -->" as $ns |
+    [$body | split("\n")[] | select(startswith($prefix) | not)] as $lines |
+    ($lines|index($ns)) as $pos |
+    if ($lines[:$pos] | map(select(.=="<details>" or .=="</details>")) | last) == "<details>" then
+      if ($lines[$pos:] | index("</details>")) == null then error("unclosed details") else
+        $lines[:$pos+1] + [$green] + $lines[$pos+1:] end
+    else
+      ($lines | map(select(startswith("<!-- agentdesk:ci-nightly:main") | not))) +
+      ["<details>","<summary>자세한 내용</summary>",""] +
+      [$ns,$green] + ($lines | map(select(startswith("<!-- agentdesk:ci-nightly:main:")))) +
+      ["","</details>"]
+    end | join("\n")
   ' >"$TMP_DIR/nightly-closed-body.md"
   gh issue edit "$number" --repo "$repo" --body-file "$TMP_DIR/nightly-closed-body.md" >/dev/null
 }
@@ -685,14 +719,14 @@ nightly_triage() {
   local repo="$1" event_path="$2" issues candidates count number state body comments marker run_id attempt
   local conclusion docs='[]' newer_green=0 green green_run green_attempt
   local namespace='<!-- agentdesk:ci-nightly:main -->'
-  local title='[ci-red] CI Nightly 실패(main)'
+  local title="$NIGHTLY_TITLE"
   run_id="$(jq -r '.workflow_run.id' "$event_path")"
   attempt="$(jq -r '.workflow_run.run_attempt' "$event_path")"
   conclusion="$(jq -r '.workflow_run.conclusion' "$event_path")"
   marker="<!-- agentdesk:ci-nightly:main:${repo}:${run_id}:${attempt} -->"
   # Capture every page before inspecting it: a partial/failed read must not create an issue.
   issues="$(gh api "/repos/$repo/issues?state=all&per_page=100" --paginate)"
-  candidates="$(jq -sce --arg title "$title" --arg ns "$namespace" '
+  candidates="$(jq -sce --arg title "$title" --arg old "$OLD_NIGHTLY_TITLE" --arg ns "$namespace" '
     def valid_issue:
       type == "object" and
       (.number | type == "number" and . > 0 and . == floor) and
@@ -702,7 +736,8 @@ nightly_triage() {
       ((has("pull_request") | not) or (.pull_request | type == "object"));
     if length > 0 and all(.[]; type == "array") then add else error("invalid issue pages") end |
     if all(.[]; valid_issue) then . else error("invalid issue record") end |
-    map(select(has("pull_request") | not) | select(.title == $title or
+    map(select(has("pull_request") | not) | .body |= ((. // "") | gsub("\r\n"; "\n")) |
+      select(.title == $title or .title == $old or
       ((.body // "" | split("\n")) | index($ns))))
   ' <<<"$issues")"
   count="$(jq length <<<"$candidates")"
@@ -711,8 +746,8 @@ nightly_triage() {
     return 1
   fi
   if (( count == 1 )); then
-    if ! jq -e --arg title "$title" --arg ns "$namespace" '
-      .[0] | .title == $title and ((.body // "" | split("\n")) | index($ns) != null)
+    if ! jq -e --arg title "$title" --arg old "$OLD_NIGHTLY_TITLE" --arg ns "$namespace" '
+      .[0] | (.title == $title or .title == $old) and ((.body // "" | split("\n")) | map(select(. == $ns)) | length == 1)
     ' <<<"$candidates" >/dev/null; then
       echo 'incomplete canonical nightly identity; reconcile manually' >&2
       return 1
@@ -726,7 +761,7 @@ nightly_triage() {
     comments="$(jq -sce 'if length > 0 and all(.[]; type == "array") then add
       else error("invalid comment pages") end |
       if all(.[]; .body | type == "string") then . else error("invalid comment") end' <<<"$comments")"
-    docs="$(jq -c --arg body "$body" '[$body, .[].body]' <<<"$comments")"
+    docs="$(jq -c --arg body "$body" '[$body, (.[].body | gsub("\r\n"; "\n"))]' <<<"$comments")"
   fi
   if [[ "$conclusion" == success ]]; then
     if (( count == 1 )) && [[ "$state" == open ]]; then
@@ -747,6 +782,24 @@ nightly_triage() {
     newer_green=1
   fi
   {
+    if (( count == 0 )); then
+      cat <<'EOF'
+야간 검사에서 실패한 작업을 다시 확인합니다.
+
+## 왜 하나요
+평소에 실행하지 않는 검사에서 문제가 발견됐습니다.
+
+## 무엇이 달라지나요
+- 실패한 작업의 원인을 해결합니다.
+
+## 완료 기준
+- [ ] 새 야간 검사가 끝까지 통과합니다.
+
+<details>
+<summary>자세한 내용</summary>
+
+EOF
+    fi
     printf '%s\n%s\n\n' "$namespace" "$marker"
     printf 'CI Nightly completed with failure on main. Runner shutdowns are included without a streak threshold.\n\n'
     printf '%s\n' "- Run: https://github.com/$repo/actions/runs/$run_id/attempts/$attempt"
@@ -758,6 +811,7 @@ nightly_triage() {
       printf '%s\n' '- A newer nightly run already passed, so this record does not reopen the issue.'
     fi
     printf '\nGitHub records the failure; AgentDesk immediate sync is best-effort.\n'
+    if (( count == 0 )); then printf '\n</details>\n'; fi
   } >"$TMP_DIR/nightly-body.md"
   if (( count == 0 )); then
     create_ci_issue nightly "$repo" --title "$title" --body-file "$TMP_DIR/nightly-body.md"
@@ -1146,7 +1200,8 @@ EOF
     GH_TOKEN="test-token" \
     bash "$0"
 
-  assert_contains "issue create --repo test/repo --title [ci-red] server::routes::routes_tests::postgres_force_transition_to_ready_cleans_up_live_state 실패 (main)" "$scenario_dir/issue-create.txt"
+  assert_contains "--title $MAIN_TITLE" "$scenario_dir/issue-create.txt"
+  assert_contains "CI Main ID: server::routes::routes_tests::postgres_force_transition_to_ready_cleans_up_live_state" "$scenario_dir/issue-create.txt"
   assert_contains "--label ci-red" "$scenario_dir/issue-create.txt"
   assert_contains "--label agent:fixture-ci-agent" "$scenario_dir/issue-create.txt"
 }
@@ -1206,7 +1261,7 @@ EOF
 test server::routes::routes_tests::transition_to_done_records_true_negative_in_postgres_review_tuning ... FAILED
 EOF
   cat >"$scenario_dir/open-issues.json" <<'EOF'
-[{"number":9461,"title":"[ci-red] server::routes::routes_tests::transition_to_done_records_true_negative_in_postgres_review_tuning 실패 (main)"}]
+[{"number":9461,"title":"검사를 복구한다","body":"<details>\n<summary>자세한 내용</summary>\n\nCI Main ID: server::routes::routes_tests::transition_to_done_records_true_negative_in_postgres_review_tuning\n\n</details>"}]
 EOF
 
   PATH="$scenario_dir:$PATH" \
@@ -1244,7 +1299,7 @@ EOF
 test server::routes::routes_tests::transition_to_done_records_true_negative_in_postgres_review_tuning ... FAILED
 EOF
   cat >"$scenario_dir/open-issues.json" <<'EOF'
-[{"number":9461,"title":"[ci-red] server::routes::routes_tests::transition_to_done_records_true_negative_in_postgres_review_tuning 실패 (main)"}]
+[{"number":9461,"title":"검사를 복구한다","body":"<details>\n<summary>자세한 내용</summary>\n\nCI Main ID: server::routes::routes_tests::transition_to_done_records_true_negative_in_postgres_review_tuning\n\n</details>"}]
 EOF
 
   PATH="$scenario_dir:$PATH" \
@@ -1278,7 +1333,7 @@ EOF
 test server::routes::routes_tests::force_transition_to_ready_cancels_live_dispatches_and_skips_auto_queue_entries ... ok
 EOF
   cat >"$scenario_dir/open-issues.json" <<'EOF'
-[{"number":9462,"title":"[ci-red] server::routes::routes_tests::force_transition_to_ready_cancels_live_dispatches_and_skips_auto_queue_entries 실패 (main)"}]
+[{"number":9462,"title":"[ci-red] server::routes::routes_tests::force_transition_to_ready_cancels_live_dispatches_and_skips_auto_queue_entries 실패 (main)","body":""}]
 EOF
 
   PATH="$scenario_dir:$PATH" \
@@ -1319,7 +1374,7 @@ EOF
     Finished test profile in 236s
 EOF
   cat >"$scenario_dir/open-issues.json" <<'EOF'
-[{"number":9471,"title":"[ci-red] infra::job::Full tests (ubuntu-latest) 실패 (main)"}]
+[{"number":9471,"title":"[ci-red] infra::job::Full tests (ubuntu-latest) 실패 (main)","body":""}]
 EOF
 
   PATH="$scenario_dir:$PATH" \
@@ -1351,7 +1406,7 @@ EOF
   echo 'error: could not compile agentdesk (lib) due to 1 previous error' >"$scenario_dir/log-200-661.txt"
   cp "$scenario_dir/log-200-661.txt" "$scenario_dir/log-199-662.txt"
   cat >"$scenario_dir/open-issues.json" <<'EOF'
-[{"number":9480,"title":"[ci-red] job::High-risk recovery 실패 (main)"}]
+[{"number":9480,"title":"[ci-red] job::High-risk recovery 실패 (main)","body":""}]
 EOF
 
   PATH="$scenario_dir:$PATH" \
@@ -1385,7 +1440,7 @@ EOF
   echo '    Finished test profile in 200s' >"$scenario_dir/log-200-671.txt"
   cp "$scenario_dir/log-200-671.txt" "$scenario_dir/log-199-672.txt"
   cat >"$scenario_dir/open-issues.json" <<'EOF'
-[{"number":9481,"title":"[ci-red] job::High-risk recovery 실패 (main)"},{"number":9482,"title":"[ci-red] infra::job::High-risk recovery 실패 (main)"}]
+[{"number":9481,"title":"[ci-red] job::High-risk recovery 실패 (main)","body":""},{"number":9482,"title":"[ci-red] infra::job::High-risk recovery 실패 (main)","body":""}]
 EOF
 
   PATH="$scenario_dir:$PATH" \
@@ -1419,7 +1474,7 @@ EOF
 test server::routes::routes_tests::force_transition_to_ready_cancels_live_dispatches_and_skips_auto_queue_entries ... ok
 EOF
   cat >"$scenario_dir/open-issues.json" <<'EOF'
-[{"number":9463,"title":"[ci-red] server::routes::routes_tests::force_transition_to_ready_cancels_live_dispatches_and_skips_auto_queue_entries 실패 (main)"}]
+[{"number":9463,"title":"[ci-red] server::routes::routes_tests::force_transition_to_ready_cancels_live_dispatches_and_skips_auto_queue_entries 실패 (main)","body":""}]
 EOF
 
   PATH="$scenario_dir:$PATH" \
@@ -1445,7 +1500,7 @@ EOF
   echo '{"jobs":[]}' >"$scenario_dir/current-jobs.json"
   echo '{"jobs":[]}' >"$scenario_dir/previous-jobs.json"
   cat >"$scenario_dir/open-issues.json" <<'EOF'
-[{"number":9464,"title":"[ci-red] job::High-risk recovery 실패 (main)"}]
+[{"number":9464,"title":"[ci-red] job::High-risk recovery 실패 (main)","body":""}]
 EOF
 
   PATH="$scenario_dir:$PATH" \
@@ -1605,7 +1660,6 @@ EOF
     exit 1
   fi
 
-  # Each gate has a distinct identifier in title + distinct repro in body
   assert_contains "pipeline::tests::full_suite_regression" "$scenario_dir/issue-create.log"
   assert_contains "postgres_force_transition_to_ready_cleans_up_live_state" "$scenario_dir/issue-create.log"
   assert_contains "scenario_160_1_outbox_batch_delivers_exactly_once" "$scenario_dir/issue-create.log"
@@ -1725,7 +1779,8 @@ EOF
     GH_TOKEN="test-token" \
     bash "$0"
 
-  assert_contains "issue create --repo test/repo --title [ci-red] infra::job::Full tests (ubuntu-latest) 실패 (main)" "$scenario_dir/issue-create.txt"
+  assert_contains "--title $MAIN_TITLE" "$scenario_dir/issue-create.txt"
+  assert_contains "CI Main ID: infra::job::Full tests (ubuntu-latest)" "$scenario_dir/issue-create.txt"
   assert_contains "--label ci-red" "$scenario_dir/issue-create.txt"
   assert_contains "--label agent:fixture-ci-agent" "$scenario_dir/issue-create.txt"
 }
@@ -1821,7 +1876,8 @@ EOF
     bash "$0"
 
   # Normal 2-consecutive real-failure promotion is unaffected by the cost guard.
-  assert_contains "issue create --repo test/repo --title [ci-red] server::routes::routes_tests::postgres_force_transition_to_ready_cleans_up_live_state 실패 (main)" "$scenario_dir/issue-create.txt"
+  assert_contains "--title $MAIN_TITLE" "$scenario_dir/issue-create.txt"
+  assert_contains "CI Main ID: server::routes::routes_tests::postgres_force_transition_to_ready_cleans_up_live_state" "$scenario_dir/issue-create.txt"
 
   # The older run (198) must never be queried — neither its jobs listing nor logs.
   if grep -F -q -- "/repos/test/repo/actions/runs/198/jobs" "$scenario_dir/gh.log"; then
@@ -1876,7 +1932,8 @@ EOF
     GH_TOKEN="test-token" \
     bash "$0"
 
-  assert_contains "issue create --repo test/repo --title [ci-red] pipeline::tests::sigterm_noise_regression 실패 (main)" "$scenario_dir/issue-create.txt"
+  assert_contains "--title $MAIN_TITLE" "$scenario_dir/issue-create.txt"
+  assert_contains "CI Main ID: pipeline::tests::sigterm_noise_regression" "$scenario_dir/issue-create.txt"
 }
 
 scenario_compile_error_with_sigterm_noise_still_creates_issue() {
@@ -1932,7 +1989,8 @@ EOF
     GH_TOKEN="test-token" \
     bash "$0"
 
-  assert_contains "issue create --repo test/repo --title [ci-red] job::Full tests (ubuntu-latest) 실패 (main)" "$scenario_dir/issue-create.txt"
+  assert_contains "--title $MAIN_TITLE" "$scenario_dir/issue-create.txt"
+  assert_contains "CI Main ID: job::Full tests (ubuntu-latest)" "$scenario_dir/issue-create.txt"
 }
 
 scenario_aggregate_failure() {
@@ -1976,7 +2034,8 @@ scenario_aggregate_failure() {
     [[ "$issue_count" == "0" ]] || { echo "assertion failed: two infra failures plus aggregates must create no issue" >&2; exit 1; }
   else
     [[ "$issue_count" == "1" ]] || { echo "assertion failed: aggregate scenario $mode must create exactly one issue, got $issue_count" >&2; exit 1; }
-    assert_contains "--title [ci-red] $expected 실패 (main)" "$scenario_dir/issue-create.txt"
+    assert_contains "--title $MAIN_TITLE" "$scenario_dir/issue-create.txt"
+  assert_contains "CI Main ID: $expected" "$scenario_dir/issue-create.txt"
   fi
 }
 

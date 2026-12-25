@@ -240,7 +240,28 @@ async fn synced_issue_reserves_only_unchecked_completion_criteria_pg() {
         )
         .await;
     rejected.refused(409, "stage_not_ready");
-    first["body"] = json!("## DoD\n- [x] 끝남\n- [x] 남음");
+    let body = "요약\n\n진행 10개 중 9개 끝남\n\n## 왜 하나요\n이유\n\n## 무엇이 달라지나요\n- 변화\n\n## 완료 기준\n- [x] 끝남\n- [ ] 남음\n\n<details>\n<summary>자세한 내용</summary>\n\n### 기준 2 원문\n```text\n남은 조건을 모두 지킨다\n```\n\n</details>";
+    first["body"] = json!(body);
+    site.synced(&[first.clone(), second.clone()]).await;
+    let changed = body.replace("9개 끝남", "10개 끝남");
+    first["body"] = json!(changed);
+    site.synced(&[first.clone(), second.clone()]).await;
+    let item = site.item("issue-7").await;
+    assert_eq!(item["body"], changed);
+    assert_eq!(
+        item["acceptance"],
+        json!([{"id":"dod-2","text":"남은 조건을 모두 지킨다"}])
+    );
+    site.synced(&[first.clone(), second.clone()]).await;
+    assert_eq!(site.item("issue-7").await["revision"], item["revision"]);
+    first["body"] = json!(changed.replace("기준 2 원문", "기준 9 원문"));
+    site.synced(&[first.clone(), second.clone()]).await;
+    assert_eq!(site.item("issue-7").await["acceptance"], item["acceptance"]);
+    assert_eq!(
+        site.get("/projects/code/items").await["sources"]["github"]["error"]["reason"],
+        "github_sync_failed"
+    );
+    first["body"] = json!(changed.replace("[ ]", "[X]"));
     site.synced(&[first, second]).await;
     assert_eq!(site.item("issue-7").await["status"], "draft");
     assert_eq!(site.item("issue-7").await["acceptance"], json!([]));

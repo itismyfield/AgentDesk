@@ -867,7 +867,11 @@ _report_post_deploy_smoke_failure() {
     node_name=$(hostname 2>/dev/null || printf 'unknown')
 
     if ! {
-        printf '# Post-deploy functional smoke regression\n\n'
+        printf '배포 후 기능 검사에서 문제가 나타났습니다.\n\n'
+        printf '## 왜 하나요\n서비스가 응답해도 일부 기능이 동작하지 않을 수 있습니다.\n\n'
+        printf '## 무엇이 달라지나요\n- 검사에서 실패한 기능을 복구합니다.\n\n'
+        printf '## 완료 기준\n- [ ] 같은 범위로 기능 검사를 다시 실행하면 실패한 항목이 모두 통과합니다.\n\n'
+        printf '<details>\n<summary>자세한 내용</summary>\n\n'
         printf -- '- Detected: `%s`\n' "$POST_DEPLOY_SMOKE_STAMP"
         printf -- '- Node: `%s`\n' "$node_name"
         printf -- '- Commit: `%s`\n' "$commit_sha"
@@ -881,7 +885,7 @@ _report_post_deploy_smoke_failure() {
             printf -- '- %s\n' "$finding"
         done
         printf '\n## Deploy disposition\n\n'
-        printf 'Fail-open: the health-confirmed release was not rolled back and peer propagation/source-manifest work continued.\n'
+        printf 'Fail-open: the health-confirmed release was not rolled back and peer propagation/source-manifest work continued.\n\n</details>\n'
     } > "$draft_path"; then
         echo "⚠ Post-deploy smoke issue draft write FAILED: $draft_path"
         draft_path="unavailable"
@@ -909,7 +913,7 @@ turn scenarios: ${POST_DEPLOY_SMOKE_TURN_COVERAGE:-not run: turn scenarios did n
                 && tmp_issue_stderr=$(mktemp "${TMPDIR:-/tmp}/agentdesk-issue-stderr.XXXXXX"); then
                 if python3 "$SCRIPT_DIR/ci-timeout.py" 10 gh issue create \
                     --repo itismyfield/AgentDesk \
-                    --title "ops: post-deploy functional smoke regression (${node_name})" \
+                    --title "배포 후 검사에서 실패한 기능을 복구한다" \
                     --body-file "$draft_path" > "$tmp_issue_stdout" 2> "$tmp_issue_stderr"; then
                     rc=0
                 else

@@ -123,14 +123,26 @@ def build_draft_body(
             "| --- | --- | --- | ---: | ---: | --- |"]
     for event in recent_events[-RECENT_EVENT_LIMIT:]:
         issue = f"#{event.issue}" if event.issue is not None else "—"
-        note = event.note.replace("|", "\\|").replace("\n", " ")
+        note = event.note.replace("<", "&lt;").replace("|", "\\|").replace("\n", " ")
         rows.append(
             f"| {event.timestamp} | {event.node} | {event.type} | "
             f"{event.count} | {issue} | {note} |"
         )
     return "\n".join(
         [
-            f"# ops: repeated manual intervention — {type}",
+            f"같은 수동 복구가 {count}번 필요했습니다.",
+            "",
+            "## 왜 하나요",
+            "사람이 매번 복구해야 작업을 계속할 수 있습니다.",
+            "",
+            "## 무엇이 달라지나요",
+            "- 반복되는 복구를 자동화할 수 있는지 검토합니다.",
+            "",
+            "## 완료 기준",
+            "- [ ] 기록된 사례별로 자동 복구 가능 여부와 사람의 판단이 필요한 조건을 확인합니다.",
+            "",
+            "<details>",
+            "<summary>자세한 내용</summary>",
             "",
             f"- Intervention type: `{type}`",
             f"- Per-type recurrence count: **{count}**",
@@ -145,6 +157,8 @@ def build_draft_body(
             "**판정 모델 재설계 후보**로 검토한다. agentdesk-issue-pipeline §0의 "
             '"첫 사고 때 판정 모델 재설계" 원칙에 따라 반복 수동 복구를 자동 판정·복구 '
             "모델로 대체할 수 있는지 분석한다.",
+            "",
+            "</details>",
             "",
         ]
     )
@@ -255,7 +269,7 @@ def record_intervention(
                     "gh", "issue", "create",
                     "--repo", "itismyfield/AgentDesk",
                     "--title",
-                    f"ops: repeated manual intervention ({type}, count {event.count})",
+                    "반복되는 수동 복구를 줄일 방법을 검토한다",
                     "--body-file", str(draft_path),
                 ],
                 check=False,
