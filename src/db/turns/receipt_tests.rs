@@ -405,7 +405,7 @@ async fn native_cancel_keeps_a_completed_row_that_consumed_origins_pg() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_thread_receipt_is_found_by_its_thread_and_its_parent_pg() {
+async fn a_thread_receipt_is_found_by_its_thread_and_its_parents_agent_pg() {
     let (db, pool) = database("turn_receipt_thread").await;
     let ids = origins(&["G-thread"]);
     let mut ran = receipt("discord:7341:1", &ids, TerminalOutcome::Completed, now_us());
@@ -414,14 +414,20 @@ async fn a_thread_receipt_is_found_by_its_thread_and_its_parent_pg() {
     record_native_turn_receipt(&pool, &ran, Some(7341))
         .await
         .unwrap();
-    for (channel, expected) in [("7341", true), ("7340", true), ("7342", false)] {
-        let found = find_agent_input_receipt(&pool, "G-thread", "", &[channel.into()])
+    for (agent, channel, expected) in [
+        ("receipt-agent", "7341", true),
+        ("receipt-agent", "7340", true),
+        ("receipt-agent", "7342", false),
+        ("", "7341", true),
+        ("", "7340", false),
+    ] {
+        let found = find_agent_input_receipt(&pool, "G-thread", agent, &[channel.into()])
             .await
             .unwrap();
         assert_eq!(
             found.map(|found| found.channel_id),
             expected.then(|| "7341".to_string()),
-            "{channel}"
+            "{agent} {channel}"
         );
     }
     pool.close().await;
