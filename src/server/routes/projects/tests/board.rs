@@ -691,6 +691,33 @@ async fn pages_count_every_item_once_while_items_move_pg() {
 }
 
 #[tokio::test]
+async fn only_handed_over_campaign_nodes_join_the_project_board_pg() {
+    let site = Site::open().await;
+    site.project("code", "checked").await;
+    site.add("native").await;
+    let campaign = json!({"id": "old", "title": "기존", "status": "active", "round": 1, "nodes": [
+        {"id": "moved", "title": "인계", "status": "pending", "stage": "implement", "round": 1},
+        {"id": "left", "title": "유지", "status": "pending", "stage": "review", "round": 1}
+    ]});
+    site.done("POST", "/campaigns", campaign).await;
+    let path = "/campaigns?view=summary";
+    let nodes = &site.get(path).await["campaigns"][0]["nodes"];
+    assert_eq!(seqs(nodes), ["moved", "left"]);
+    let items = "/projects/code/items";
+    assert_eq!(seqs(&site.get(items).await["items"]), ["native"]);
+
+    let item = json!({"id": nodes[0]["id"], "title": nodes[0]["title"]});
+    site.done("POST", items, item).await;
+    let page = site.get(items).await;
+    assert_eq!(seqs(&page["items"]), ["moved", "native"]);
+    assert_eq!(page["items"][0]["title"], "인계");
+    let projects = site.get("/projects").await;
+    assert_eq!(projects["projects"][0]["counts"]["total"], 2);
+    assert_eq!(site.get(path).await["campaigns"][0]["nodes"][1], nodes[1]);
+    site.close().await;
+}
+
+#[tokio::test]
 async fn lists_stay_within_three_queries_on_one_connection_pg() {
     let site = Site::open().await;
     site.project("code", "checked").await;
@@ -700,22 +727,26 @@ async fn lists_stay_within_three_queries_on_one_connection_pg() {
     )
     .await;
     site.sql(
-        "INSERT INTO project_items (uid, project_id, id, title, status, labels)
-         SELECT gen_random_uuid(), p.id, 'n' || n, 'n', 'running', '{agent:lab-agent}'
+        "INSERT INTO project_items (uid, project_id, id, title, status, board_stage, labels)
+         SELECT gen_random_uuid(), p.id, 'n' || n, 'n', 'running', 'make', '{agent:lab-agent}'
          FROM projects p, generate_series(1, 50) n",
     )
     .await;
-    let proxy = PgWireProxy::start(&site.db.database_url, Duration::ZERO).await;
-    let state = AppState {
-        pg_pool: Some(proxy.pool(1)),
-        ..site.state.clone()
-    };
-    let app = domains::admin::router(state.clone()).with_state(state);
+    site.sql(
+        "INSERT INTO sessions (session_key, agent_id, status, last_heartbeat)
+         VALUES ('one', 'lab-agent', 'turn_active', NOW())",
+    )
+    .await;
+    site.sql("ALTER TABLE campaigns RENAME TO legacy_campaigns")
+        .await;
     for (path, rows) in [
         ("/projects?limit=200", "projects"),
         ("/projects/code/items", "items"),
     ] {
-        proxy.reset_executions();
+        let proxy = PgWireProxy::start(&site.db.database_url, Duration::ZERO).await;
+        let mut state = site.state.clone();
+        state.pg_pool = Some(proxy.pool(4));
+        let app = domains::admin::router(state.clone()).with_state(state);
         let request = Request::builder().uri(path);
         let request = request.header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
         let request = request.body(Body::empty()).unwrap();
@@ -723,12 +754,20 @@ async fn lists_stay_within_three_queries_on_one_connection_pg() {
         let tag = response.headers()[header::ETAG].clone();
         let body = to_bytes(response.into_body(), 1 << 24).await.unwrap();
         let body: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(
-            body[rows].as_array().unwrap().len(),
-            if rows == "items" { 50 } else { 200 }
-        );
+        let cards = body[rows].as_array().unwrap();
+        assert_eq!(cards.len(), if rows == "items" { 50 } else { 200 });
+        if rows == "items" {
+            assert!(cards.iter().all(|card| card["agent"]["working"] == true));
+        } else {
+            assert!(cards.iter().all(|card| card["counts"]["total"] == 50));
+        }
+        assert_eq!(proxy.accepted(), 1, "{path}");
         let mut asked = proxy.executions();
-        asked.retain(|sql| sql.starts_with("SELECT") || sql.starts_with("WITH"));
+        asked.retain(|sql| {
+            let verb = sql.split_whitespace().next().unwrap_or_default();
+            let verb = verb.trim_end_matches(';').to_ascii_uppercase();
+            !matches!(verb.as_str(), "" | "BEGIN" | "ROLLBACK" | "COMMIT" | "SET")
+        });
         assert!((1..=3).contains(&asked.len()), "{asked:#?}");
         let request = Request::builder()
             .uri(path)
