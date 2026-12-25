@@ -1,5 +1,6 @@
-"""Close-only kernel leases: one fixed file per instance pool and one per test bot set, shared across hosts."""
+"""Close-only kernel leases: one fixed file per channel seat and one per channel, shared across hosts."""
 
+import contextlib
 import errno
 import fcntl
 import hashlib
@@ -12,6 +13,7 @@ import socket
 import stat
 import subprocess
 import sys
+import time
 import uuid
 
 from .files import InstanceError, _open_dir, instance_root, read_regular_text
@@ -22,23 +24,53 @@ HOST_ENV = "AGENTDESK_TEST_LEASE_HOST"
 HOST_FILE = ".lease-host"
 SHARED_POOL = "~/.adk/dev/instances"
 HOLDER_READY_S = 20
+SECOND_SEAT_FREE_BYTES = 8 << 30
+MEMORY_INFO = Path("/proc/meminfo")
 HOLDER = """
-import fcntl, os, select, sys
+import fcntl, os, select, sys, time
 pool = os.path.expanduser(sys.argv[1])
 os.makedirs(pool, mode=0o700, exist_ok=True)
-fd = os.open(os.path.join(pool, sys.argv[2]), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+def opened(name):
+    return os.open(os.path.join(pool, name), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
 try:
-    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    for name in sys.argv[2].split(","):
+        fcntl.flock(opened(name), fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
     os.write(1, b"BUSY\\n")
     sys.exit()
 os.write(1, b"HELD\\n")
+ready = lambda seconds: select.select([0], [], [], seconds)[0]
 while True:
-    if not select.select([0], [], [], 15)[0]:
+    if not ready(15):
         os.write(1, b".")
-    elif not os.read(0, 1):
+        continue
+    request = os.read(0, 1)
+    if not request:
         break
+    if request != b"S":
+        continue
+    starts = [opened(name) for name in sys.argv[3].split(",")]
+    for start in starts:
+        fcntl.flock(start, fcntl.LOCK_EX)
+    last = max(float(os.pread(start, 32, 0) or 0) for start in starts)
+    if ready(min(5, max(0, last + 5 - time.time()))):
+        break
+    os.write(1, b"S")
+    ready(5)
+    for start in starts:
+        os.pwrite(start, b"%.6f" % time.time(), 0)
+        os.close(start)
 """
+
+
+def seat_key(channels):
+    return "" if sys.platform == "darwin" else hashlib.sha256(",".join(sorted(channels)).encode()).hexdigest()[:16]
+
+
+def seat_file(name, channels):
+    stem, kind = name.rsplit(".", 1)
+    key = seat_key(channels)
+    return f"{stem}.seat-{key}.{kind}" if key else name
 
 
 class LeaseBusy(InstanceError):
@@ -53,8 +85,8 @@ def _private_file(metadata):
 
 
 class LeaseHandle:
-    def __init__(self, root, instance_id, parent_fd, fd):
-        self.root, self.instance_id = root, instance_id
+    def __init__(self, root, instance_id, name, parent_fd, fd):
+        self.root, self.instance_id, self.name = root, instance_id, name
         self.parent_fd, self.fd = parent_fd, fd
         self.parent_identity = os.fstat(parent_fd)
         self.identity = os.fstat(fd)
@@ -71,7 +103,7 @@ class LeaseHandle:
             raise InstanceError("lease is closed")
         parent = os.stat(self.root.parent, follow_symlinks=False)
         descriptor = os.fstat(self.fd)
-        leaf = os.stat(LEASE_NAME, dir_fd=self.parent_fd, follow_symlinks=False)
+        leaf = os.stat(self.name, dir_fd=self.parent_fd, follow_symlinks=False)
         if (not stat.S_ISDIR(parent.st_mode) or stat.S_IMODE(parent.st_mode) != 0o700
                 or parent.st_uid != os.geteuid()
                 or (parent.st_dev, parent.st_ino) != (self.parent_identity.st_dev, self.parent_identity.st_ino)
@@ -125,8 +157,8 @@ class LeaseHandle:
         self.close()
 
 
-def open_candidate(root, instance_id):
-    root = Path(root)
+def open_candidate(root, instance_id, channels):
+    root, name = Path(root), seat_file(LEASE_NAME, channels)
     if root != instance_root(root.parent, instance_id):
         raise InstanceError("lease instance root mismatch")
     parent_fd = _open_dir(root.parent)
@@ -135,11 +167,11 @@ def open_candidate(root, instance_id):
         parent = os.fstat(parent_fd)
         if stat.S_IMODE(parent.st_mode) != 0o700 or parent.st_uid != os.geteuid():
             raise InstanceError("instance pool must be private")
-        fd = os.open(LEASE_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+        fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
                      0o600, dir_fd=parent_fd)
         if fd < 3 or not _private_file(os.fstat(fd)):
             raise InstanceError("invalid fixed lease file")
-        handle = LeaseHandle(root, instance_id, parent_fd, fd)
+        handle = LeaseHandle(root, instance_id, name, parent_fd, fd)
         handle._verify_path()
         return handle
     except BaseException:
@@ -149,13 +181,46 @@ def open_candidate(root, instance_id):
         raise
 
 
-def acquire(root, instance_id):
-    handle = open_candidate(root, instance_id)
+def acquire(root, instance_id, channels):
+    handle = open_candidate(root, instance_id, channels)
     try:
         return handle.lock()
     except BaseException:
         handle.close()
         raise
+
+
+def _held(path):
+    with open(path, "rb") as other:
+        try:
+            fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def holds_seat(pool, instance_id):
+    for name in os.listdir(pool):
+        if re.fullmatch(r"\.gateway(\.seat-[0-9a-f]{16})?\.lease", name):
+            path = Path(pool) / name
+            try:
+                owner = json.loads(path.read_bytes())["instance_id"]
+            except (ValueError, KeyError, TypeError):
+                owner = instance_id
+            if owner == instance_id and _held(path):
+                return True
+    return False
+
+
+def admit_memory(owner):
+    if not sys.platform.startswith("linux"):
+        return
+    available = re.search(r"^MemAvailable:\s+(\d+) kB$", MEMORY_INFO.read_text(), re.M)
+    if available and int(available[1]) << 10 > SECOND_SEAT_FREE_BYTES:
+        return
+    for path in owner.root.parent.glob(".gateway.seat-*.lease"):
+        if path.name != owner.name and _held(path):
+            raise LeaseBusy(errno.ENOMEM)
 
 
 def lease_host(pool, ambient):
@@ -184,6 +249,24 @@ class BotLease:
             pass
         return False
 
+    def staggered(self, spawn, deadline):
+        def start(*args, **kwargs):
+            self.link.settimeout(max(.01, min(HOLDER_READY_S, deadline - time.monotonic())))
+            try:
+                self.link.sendall(b"S")
+                while (answer := self.link.recv(1)) == b".":
+                    pass
+            except OSError:
+                answer = b""
+            self.link.setblocking(False)
+            if answer != b"S":
+                raise InstanceError("test bot start was not granted")
+            child = spawn(*args, **kwargs)
+            with contextlib.suppress(OSError):
+                self.link.sendall(b"D")
+            return child
+        return start
+
     def close(self):
         self.link.close()
         try:
@@ -198,15 +281,16 @@ class BotLease:
         self.close()
 
 
-def acquire_bots(pool, bots, ambient):
-    digest = hashlib.sha256(json.dumps(bots, sort_keys=True).encode()).hexdigest()[:16]
-    name, host = f".gateway.{digest}.lease", lease_host(pool, ambient)
+def acquire_bots(pool, bots, channels, ambient):
+    names = (",".join(f".gateway.channel-{channel}.lease" for channel in sorted(channels)),
+             ",".join(f".gateway.bot-{bot}.start" for bot in sorted(id for role, id in bots.items() if role != "driver")))
+    host = lease_host(pool, ambient)
     if host is None:
-        command = [sys.executable, "-I", "-c", HOLDER, str(pool), name]
+        command = [sys.executable, "-I", "-c", HOLDER, str(pool), *names]
     else:
         command = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ControlPath=none",
                    "-o", "ServerAliveInterval=15", host,
-                   shlex.join(["python3", "-I", "-c", HOLDER, SHARED_POOL, name])]
+                   shlex.join(["python3", "-I", "-c", HOLDER, SHARED_POOL, *names])]
     link, remote = socket.socketpair()
     with remote:
         try:
