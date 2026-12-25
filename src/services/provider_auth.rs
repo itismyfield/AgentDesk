@@ -7,6 +7,14 @@ pub struct ProviderAuthSpec {
     pub auth_check_argv: Option<&'static [&'static str]>,
 }
 
+impl ProviderAuthSpec {
+    pub fn has_credential_detector(&self) -> bool {
+        !self.credential_paths.is_empty()
+            || !self.env_keys.is_empty()
+            || self.auth_check_argv.is_some()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderCredentialStatus {
     pub credential_present: bool,
