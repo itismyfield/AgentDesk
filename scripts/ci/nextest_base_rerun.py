@@ -87,6 +87,18 @@ def download(repo, sha, temp):
     raise PlanError(f"no downloadable CI Main nextest-plan for base {sha}")
 
 
+def place(commit, env):
+    subprocess.run(["git", "checkout", "--quiet", "--force", "--detach", commit], env=env, check=True)
+    subprocess.run(["git", "diff", "--quiet", commit], env=env, check=True)
+
+
+def verify_embedded_root(extract, archives):
+    for archive in archives:
+        metadata = extract / archive["file"].removesuffix(".tar.zst") / "target/nextest/cargo-metadata.json"
+        if json.loads(metadata.read_text())["workspace_root"] != str(Path.cwd()):
+            raise PlanError("base archive was built outside this checkout path")
+
+
 def run(index):
     import nextest_ci as ci
     from nextest_base_config import base_config
@@ -121,22 +133,24 @@ def run(index):
             if (not re.fullmatch(r"lib-tests(?:-[\w.-]+)?\.tar\.zst", archive["file"])
                     or ci._sha256_file(plan_path.parent.parent / archive["file"]) != archive["sha256"]):
                 raise PlanError("base archive digest or name mismatch")
-        src = temp / "src"
+        scripts = temp / "ci"
+        shutil.copytree(Path(ci.__file__).parent, scripts)
         env = {k: v for k, v in os.environ.items() if k != "GH_TOKEN"}
-        subprocess.run(["git", "worktree", "add", "--detach", str(src), sha], env=env, check=True)
         try:
-            config, _, _ = base_config((src / ".config/nextest.toml").read_text(), wanted)
+            place(sha, env)
+            config, _, _ = base_config(Path(".config/nextest.toml").read_text(), wanted)
             cfg = temp / "replay.toml"
             cfg.write_text(ci.worker_config(config, wanted, []))
-            output = temp / "results"
-            code = subprocess.run([sys.executable, str(Path(ci.__file__).resolve()), "run-worker", "--plan", str(plan_path),
-                                   "--config", str(cfg), "--record", str(output), "--extract-to", str(temp / "extract")],
-                                  cwd=src, env={**env, "GITHUB_SHA": sha, "GITHUB_WORKSPACE": str(src)}).returncode
+            output, extract = temp / "results", temp / "extract"
+            code = subprocess.run([sys.executable, str(scripts / "nextest_ci.py"), "run-worker", "--plan", str(plan_path),
+                                   "--config", str(cfg), "--record", str(output), "--extract-to", str(extract)],
+                                  env={**env, "GITHUB_SHA": sha}).returncode
+            verify_embedded_root(extract, archives)
             failed = reproduced(output / "junit.xml", ci._reported_cases, wanted, code)
             shutil.copyfile(output / "junit.xml", record / "base-junit.xml")
             shutil.copyfile(plan_path, record / "base-plan.json")
         finally:
-            subprocess.run(["git", "worktree", "remove", "--force", str(src)], env=env, check=True)
+            place(head, env)
         proof = {"base_sha": sha, "base_run_id": rid, "tests": failed, "exit_code": code,
                  "head_worker": meta}
         (record / RECEIPT).write_text(json.dumps(proof, sort_keys=True) + "\n")

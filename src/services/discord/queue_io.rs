@@ -113,7 +113,7 @@ fn settle_cancelled(
         })
         .map(MessageId::get);
     if let Err(reason) =
-        outbound::completed_turn_ledger::settle_agy_cancellations(channel.get(), ids)
+        outbound::completed_turn_ledger::settle_without_turn(provider, channel.get(), ids)
     {
         error.get_or_insert(reason);
     }

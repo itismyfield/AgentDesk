@@ -43,6 +43,7 @@ struct Entry {
     #[cfg(unix)]
     launch_start: Option<HookSignal>,
     pending: Option<(u64, u64)>,
+    compact: Option<u64>,
     submitted: bool,
     recovery: Option<(u64, DateTime<Utc>)>,
     file: Option<(u64, u64)>,
@@ -254,6 +255,9 @@ fn evidence(
     let restart_ok = origin == Some(ProofOrigin::RestoredHard);
     let source = Source::current(session, path)?;
     let clear = clear::current(&source)?;
+    if !terminal_only && compact_open(&source) {
+        return None;
+    }
     let mut tail = evidence::read(&source.path);
     if tail.as_ref().is_some_and(|tail| {
         tail.native
@@ -481,6 +485,42 @@ fn evidence(
         && clear::current(&proof.source) == Some(proof.clear.clone()))
     .then_some(proof)
 }
+pub fn compacting<R>(session: &str, send: impl FnOnce() -> R, sent: impl FnOnce(&R) -> bool) -> R {
+    let source = Source::current(session, None);
+    let floor = source
+        .as_ref()
+        .and_then(|source| Stamp::read(&source.path))
+        .map_or(0, |stamp| stamp.len);
+    let run = send();
+    if sent(&run)
+        && let Some(source) = source
+    {
+        let mut state = ledger();
+        let entry = state.entries.entry(source).or_default();
+        entry.compact = Some(floor);
+        entry.revision += 1;
+        changed(&mut state);
+    }
+    run
+}
+
+fn compact_open(source: &Source) -> bool {
+    let compact = || ledger().entries.get(source)?.compact;
+    let Some(floor) = compact() else {
+        return false;
+    };
+    let ended = evidence::read(&source.path).is_some_and(|tail| {
+        tail.stamp.len < floor
+            || tail.from > floor
+            || tail.activity.min(tail.terminal) > floor
+            || tail.control_end > floor
+    });
+    if ended && let Some(entry) = ledger().entries.get_mut(source) {
+        entry.compact = entry.compact.filter(|&newer| newer > floor);
+    }
+    !ended
+}
+
 pub fn reserve(proof: Proof) -> Option<Reservation> {
     let current = evidence(
         &proof.source.session,
@@ -516,7 +556,7 @@ fn followup_source(session: &str, path: Option<&Path>) -> Option<Source> {
     {
         return None;
     }
-    Some(source)
+    (!compact_open(&source)).then_some(source)
 }
 
 #[cfg(unix)]

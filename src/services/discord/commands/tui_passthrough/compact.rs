@@ -107,6 +107,7 @@ pub(super) async fn notice(
     channel: ChannelId,
     logical: &str,
 ) -> String {
+    let _order = herdr_settings::Command::begin(shared, channel).await;
     let name = COMPACT;
     let approved = match prepare(shared, provider, channel, logical).await {
         Ok(approved) => approved,

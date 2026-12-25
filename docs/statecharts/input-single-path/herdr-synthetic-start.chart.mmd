@@ -1,15 +1,16 @@
 ---
-title: "8422: 죽은 Bound 실행과 synthetic start (rev2)"
+title: "Bound 실행에서 입력 한 건을 시작하기까지 (#8422, #10926)"
 ---
 stateDiagram-v2
-  s0: start front 도착(claim 전)
-  s1: retire 뒤 재판정 대기
-  s2: transition lease 아래 retire 진행
-  s3: claim 됨
-  s4: 새 실행(Cold)으로 전달
-  [*] --> s0
-  s0 --> s1: 운영자 terminate(retired wake)
-  s0 --> s2: start_waits 판정
-  s1 --> s3: start_waits 판정
-  s2 --> s3: retire CAS
-  s3 --> s4: claim 뒤 실행
+  queued: 입력 대기
+  claimed: 시작
+  delivered: 전달
+  refused: 복구 불가 확정
+  failed: 사유를 안내하고 종료
+  [*] --> queued
+  queued --> queued: 앞 설정 처리 중 또는 잠시 관측 불가
+  queued --> queued: 잠금 해제, 재연결, 턴 종료 또는 재시작 뒤 원문 재확인
+  queued --> claimed: 기존 실행 준비 또는 종료 증명과 retire 성공
+  claimed --> delivered: 같은 입력 한 번 전달
+  queued --> refused: 복구 판정이 Refused
+  refused --> failed: 미전송 처리와 안내
