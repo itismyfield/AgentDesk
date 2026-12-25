@@ -2,47 +2,29 @@ pub mod stream_queue;
 
 use std::io;
 use std::process::{Child, ExitStatus};
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::time::Duration;
 
 pub use super::child_group::EXIT_DRAIN;
 #[cfg(unix)]
 use super::child_group::UnreapedChild;
-use crate::services::provider::{CancelToken, CancelWatchdog, cancel_requested};
 
 pub const EXIT_POLL: Duration = Duration::from_millis(100);
 pub struct StreamChild {
-    pid: u32,
     #[cfg(unix)]
     group: UnreapedChild,
     status: Option<ExitStatus>,
-    token: Option<Arc<CancelToken>>,
-    watchdog: Option<CancelWatchdog>,
 }
 
 impl StreamChild {
-    pub fn new(
-        child: &Child,
-        token: Option<Arc<CancelToken>>,
-        watchdog: Option<CancelWatchdog>,
-    ) -> Self {
+    pub fn new(child: &Child) -> Self {
         let pid = child.id();
         #[cfg(all(any(test, feature = "test-support"), unix))]
         stream_queue::test_delay::register_pid(pid);
         Self {
-            pid,
             #[cfg(unix)]
             group: UnreapedChild::new(pid, false),
             status: None,
-            token,
-            watchdog,
-        }
-    }
-
-    fn detach(&mut self) {
-        drop(self.watchdog.take());
-        if let Some(token) = &self.token {
-            token.clear_child_pid_if_matches(self.pid);
         }
     }
 
@@ -55,7 +37,6 @@ impl StreamChild {
             if !self.group.exited()? {
                 return Ok(());
             }
-            self.detach();
             if self.group.owned_group {
                 let _ = self.group.signal_group(false);
                 std::thread::sleep(Duration::from_millis(200));
@@ -72,7 +53,6 @@ impl StreamChild {
             }
             match unsafe { WaitForSingleObject(child.as_raw_handle(), 0) } {
                 0 => {
-                    self.detach();
                     self.status = Some(child.wait()?);
                 }
                 258 => return Ok(()),
@@ -98,7 +78,6 @@ impl StreamChild {
             let _ = self.group.signal_group(false);
             std::thread::sleep(Duration::from_millis(200));
             let _ = self.group.signal_group(true);
-            self.detach();
             self.status = Some(child.wait()?);
         }
         self.terminate(child);
@@ -111,33 +90,8 @@ impl StreamChild {
             return;
         }
         if self.status.is_none() {
-            self.detach();
             super::kill_child_tree(child);
             self.status = child.wait().ok();
-        }
-    }
-
-    pub fn wait(&mut self, child: &mut Child) -> io::Result<ExitStatus> {
-        self.wait_with_cancel(child, |lifecycle, child| {
-            lifecycle.terminate(child);
-            Ok(())
-        })
-    }
-
-    pub(crate) fn wait_with_cancel(
-        &mut self,
-        child: &mut Child,
-        mut cancel: impl FnMut(&mut Self, &mut Child) -> io::Result<()>,
-    ) -> io::Result<ExitStatus> {
-        loop {
-            self.observe_exit(child)?;
-            if let Some(status) = self.status {
-                return Ok(status);
-            }
-            if cancel_requested(self.token.as_deref()) {
-                cancel(self, child)?;
-            }
-            std::thread::sleep(EXIT_POLL);
         }
     }
 }

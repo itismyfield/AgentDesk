@@ -19,7 +19,6 @@ fn stored_payload(f: &Fixture) -> PendingQueueItem {
 async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_pg() {
     scenario("race_tests::payload_tests::writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_pg",
         73_369_537, "mac-a", |f| Box::pin(async move {
-            let done = KickoffCompletion::install(channel(f));
             let root = crate::config::runtime_root().unwrap();
             let local_path = root.join("prepared-boot-attachment.bin");
             let local_bytes: Vec<u8> = (0..=u8::MAX).collect();
@@ -76,7 +75,7 @@ async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_p
             crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
                 &http, &f.shared, &ProviderKind::Claude).await;
             assert!(!f.shared.channel_restart_recovery_pending(channel(f)));
-            assert_eq!(done.started_requests(), 0);
+            assert_eq!(f.effects.load(Ordering::SeqCst), 0);
             let restored = stored_payload(f);
             for field in ["message_id", "queued_generation", "source_message_ids",
                 "source_message_queued_generations", "source_text_segments", "text", "reply_context",
@@ -108,7 +107,7 @@ async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_p
                 Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
             });
             f.release.add_permits(1);
-            one_effect(f, &done, 1).await;
+            one_effect(f).await;
             drop(effect_override);
         })).await;
 }

@@ -221,7 +221,7 @@ fn an_orphaned_reservation_with_its_marker_settles_with_its_input_queued() {
 }
 
 #[test]
-fn a_settle_kicks_and_arms_the_backstop_when_nothing_starts() {
+fn a_settle_kicks_and_preserves_held_input_when_nothing_starts() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let root = root(&[]);
     let shared = root.shared.clone();
@@ -245,7 +245,7 @@ fn a_settle_kicks_and_arms_the_backstop_when_nothing_starts() {
         );
         assert_eq!(kicked.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(report.kick.is_some_and(|outcome| !outcome.started));
-        assert!(report.backstop, "the queued Q arms the backstop");
+        assert_eq!(queued(&shared, c).await, [q]);
     });
 }
 

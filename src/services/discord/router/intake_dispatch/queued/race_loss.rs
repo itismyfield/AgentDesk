@@ -1,9 +1,15 @@
 use super::*;
 use crate::services::discord::queue_io;
 
-#[derive(Debug)]
 pub(in crate::services::discord::router) struct RaceLostReturn {
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+    release: Option<QueueReleaseWatch>,
+}
+
+impl std::fmt::Debug for RaceLostReturn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
 }
 
 impl std::fmt::Display for RaceLostReturn {
@@ -17,13 +23,15 @@ impl std::error::Error for RaceLostReturn {}
 pub(in crate::services::discord::router) fn hand_back_race_lost(
     legacy_queued: bool,
     uploads: &mut crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-) -> Result<(), crate::services::discord::Error> {
-    if legacy_queued {
-        return Err(Box::new(RaceLostReturn {
-            uploads: std::mem::take(uploads),
-        }));
+    release: Option<QueueReleaseWatch>,
+) -> Result<Option<QueueReleaseWatch>, crate::services::discord::Error> {
+    if !legacy_queued {
+        return Ok(release);
     }
-    Ok(())
+    Err(Box::new(RaceLostReturn {
+        uploads: std::mem::take(uploads),
+        release,
+    }))
 }
 
 impl QueuedRestoreOwner {
@@ -61,11 +69,15 @@ impl QueuedRestoreOwner {
             )
             .into());
         }
-        queue_io::schedule_race_loss_requeue_post_enqueue_idle_recheck(
-            deps.shared.clone(),
-            self.provider,
-            self.channel_id,
-        );
+        if let Some(release) = handoff.release {
+            release.arm("session_expiry_released");
+        } else {
+            queue_io::schedule_race_loss_requeue_post_enqueue_idle_recheck(
+                deps.shared.clone(),
+                self.provider,
+                self.channel_id,
+            );
+        }
         Ok(super::super::super::IntakeExecution::Deferred)
     }
 }

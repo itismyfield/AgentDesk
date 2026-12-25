@@ -1,338 +1,15 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
-use crate::services::discord::bot_runtime::saturating_decrement_global_active;
-use crate::services::discord::queue_io::{BackstopSlotForTests as BackstopSlot, *};
-use crate::services::discord::{
-    IdleQueueKickoffChannelOutcome, SharedData, increment_global_active,
-    make_shared_data_for_tests, queue_persistence_context,
+use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::queue_io::{
+    mailbox_cancel_all_waiting, mailbox_cancel_queued_primary_message,
 };
+use crate::services::discord::{SharedData, queue_persistence_context};
 use crate::services::provider::ProviderKind;
-
-use crate::services::discord::health::{HealthRegistry, schedule_pending_queue_drain_after_cancel};
-use crate::services::discord::turn_finalizer::test_support::{
-    end_process, register_ended_process, register_running_process,
-};
-use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::QueuedCancelTarget;
-use crate::services::turn_orchestrator::{Intervention, InterventionMode};
-
-fn queued(message: MessageId) -> Intervention {
-    Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id: message,
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![message],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: "preserved source after cancellation".into(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    }
-}
-
-async fn yield_tasks() {
-    for _ in 0..32 {
-        tokio::task::yield_now().await;
-    }
-}
-
-fn capture_dispatch(
-    channel: ChannelId,
-) -> (
-    tokio::sync::mpsc::UnboundedReceiver<MessageId>,
-    IdleQueueKickHookResetForTests,
-) {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let hook = set_idle_queue_kick_hook_for_tests(Arc::new(move |shared, provider, at, _| {
-        let tx = tx.clone();
-        Box::pin(async move {
-            if at != channel {
-                return None;
-            }
-            let taken = crate::services::discord::idle_queue_take_next_soft_if_ready(
-                &shared, &provider, at,
-            )
-            .await;
-            let started = taken.intervention.is_some();
-            if let Some(input) = taken.intervention {
-                tx.send(input.message_id).unwrap();
-            }
-            Some(IdleQueueKickoffChannelOutcome { started })
-        })
-    }));
-    (rx, hook)
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
-    let root = tempfile::tempdir().expect("isolated runtime root");
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let channel = ChannelId::new(6_016_201_000);
-    let _hosts =
-        crate::config::session_hosts::force_for_test(Some("node-a"), &[(channel.get(), "node-a")]);
-    let shared = make_shared_data_for_tests();
-    let registry = HealthRegistry::new();
-    registry.register("claude".into(), shared.clone()).await;
-    let token = anchor_fixture(&shared, channel, true).await;
-    let process = register_running_process(&token);
-    let (mut dispatched, _hook) = capture_dispatch(channel);
-    let drain = schedule_pending_queue_drain_after_cancel(
-        &registry,
-        "claude",
-        channel,
-        "cancel_backstop_fixture",
-    )
-    .await;
-    assert_eq!(drain.queue_depth_after, Some(1));
-    yield_tasks().await;
-    tokio::time::advance(DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY).await;
-    wait_observation("the real initial cancellation kickoff completed", || {
-        support::backstop_waiting(channel)
-    })
-    .await;
-    fire(channel).await;
-    let held = shared.mailbox(channel).snapshot().await;
-    assert!(
-        held.cancel_token
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(active, &token)),
-        "the first slow cycle cannot bypass the live process"
-    );
-    let original = MessageId::new(channel.get() + 2);
-    assert_eq!(held.intervention_queue.len(), 1);
-    assert_eq!(held.intervention_queue[0].message_id, original);
-    assert!(dispatched.is_empty());
-    end_process(process);
-    fire(channel).await;
-    let after = shared.mailbox(channel).snapshot().await;
-    assert!(
-        after.cancel_token.is_none(),
-        "a later slow cycle must re-evaluate and release the cancelled anchor after its process ends"
-    );
-    assert_eq!(dispatched.try_recv().unwrap(), original);
-    assert!(dispatched.is_empty());
-    assert!(after.intervention_queue.is_empty());
-}
-
-use crate::services::discord::queue_io::cancel_backstop_test_support as support;
-use std::time::Duration;
-
-async fn wait_observation(label: &str, mut ready: impl FnMut() -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !ready() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out waiting for {label}"
-        );
-        tokio::task::yield_now().await;
-    }
-}
-
-async fn anchor_fixture(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-    cancelled: bool,
-) -> Arc<CancelToken> {
-    let token = Arc::new(CancelToken::new());
-    register_ended_process(&token);
-    assert!(
-        shared
-            .mailbox(channel)
-            .try_start_turn(
-                token.clone(),
-                UserId::new(7),
-                MessageId::new(channel.get() + 1)
-            )
-            .await
-    );
-    token.cancelled.store(cancelled, Ordering::Relaxed);
-    increment_global_active(shared, "cancel_backstop_unit_fixture");
-    shared
-        .mailbox(channel)
-        .replace_queue(
-            vec![queued(MessageId::new(channel.get() + 2))],
-            queue_persistence_context(shared, &ProviderKind::Claude, channel),
-        )
-        .await;
-    token
-}
-
-async fn arm(shared: &Arc<SharedData>, channel: ChannelId) -> Arc<BackstopSlot> {
-    assert!(
-        arm_slow_idle_queue_backstop_if_queue_nonempty(
-            shared,
-            &ProviderKind::Claude,
-            channel,
-            "cancel_backstop_unit_fixture"
-        )
-        .await
-    );
-    wait_observation("backstop sleep registration", || {
-        support::backstop_waiting(channel)
-    })
-    .await;
-    shared
-        .restart
-        .deferred_hook_channels
-        .get(&channel)
-        .expect("one armed slot")
-        .clone()
-}
-
-async fn fire(channel: ChannelId) {
-    let before = support::completed_fires(channel);
-    tokio::time::advance(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY).await;
-    wait_observation("actual slow cycle completion", || {
-        support::completed_fires(channel) > before
-    })
-    .await;
-}
-
-async fn assert_owner_kept(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-    token: &Arc<CancelToken>,
-    queue: &str,
-) {
-    let snapshot = shared.mailbox(channel).snapshot().await;
-    assert!(
-        snapshot
-            .cancel_token
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(active, token))
-    );
-    assert_eq!(
-        snapshot.active_user_message_id,
-        Some(MessageId::new(channel.get() + 1))
-    );
-    assert_eq!(format!("{:?}", snapshot.intervention_queue), queue);
-    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
-}
-
-fn record_kicks(channel: ChannelId) -> (Arc<AtomicUsize>, IdleQueueKickHookResetForTests) {
-    let count = Arc::new(AtomicUsize::new(0));
-    let captured = count.clone();
-    let hook = set_idle_queue_kick_hook_for_tests(Arc::new(move |_, _, candidate, _| {
-        let count = captured.clone();
-        Box::pin(async move {
-            if candidate == channel {
-                count.fetch_add(1, Ordering::SeqCst);
-            }
-            None
-        })
-    }));
-    (count, hook)
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn cancelled_live_process_is_preserved_for_five_actual_slow_cycles() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let shared = make_shared_data_for_tests();
-    let channel = ChannelId::new(6_016_202_200);
-    let token = anchor_fixture(&shared, channel, true).await;
-    let process = register_running_process(&token);
-    let queue_before = format!(
-        "{:?}",
-        shared.mailbox(channel).snapshot().await.intervention_queue
-    );
-    let (kicks, _hook) = record_kicks(channel);
-    let slot = arm(&shared, channel).await;
-    let before = support::completed_fires(channel);
-    for index in 1..=5 {
-        fire(channel).await;
-        wait_observation("held source owner retained its slow retry", || {
-            support::backstop_waiting(channel)
-        })
-        .await;
-        assert_eq!(support::completed_fires(channel), before + index);
-        assert_owner_kept(&shared, channel, &token, &queue_before).await;
-        assert!(Arc::ptr_eq(
-            shared
-                .restart
-                .deferred_hook_channels
-                .get(&channel)
-                .unwrap()
-                .value(),
-            &slot
-        ));
-        assert_eq!(
-            shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
-            1
-        );
-        assert_eq!(
-            kicks.load(Ordering::SeqCst),
-            0,
-            "a live process cannot reach kickoff"
-        );
-    }
-    end_process(process);
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn external_arm_at_shutdown_is_inherited_by_the_original_backstop_task() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let shared = make_shared_data_for_tests();
-    let channel = ChannelId::new(6_016_215_000);
-    let _hosts =
-        crate::config::session_hosts::force_for_test(Some("node-a"), &[(channel.get(), "node-a")]);
-    let token = anchor_fixture(&shared, channel, false).await;
-    let (mut dispatched, _hook) = capture_dispatch(channel);
-    let barrier = support::ShutdownRace::install(channel);
-    arm(&shared, channel).await;
-    tokio::time::advance(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY).await;
-    assert!(
-        barrier.wait(Duration::from_secs(10)).await,
-        "the live-owner cycle reached its actual shutdown boundary"
-    );
-    let finished = crate::services::discord::mailbox_finish::mailbox_finish_judged_turn(
-        &shared,
-        &ProviderKind::Claude,
-        channel,
-        Some(&token),
-        crate::services::discord::mailbox_finish::MailboxLookup::Peek,
-    )
-    .await;
-    assert!(matches!(
-        finished,
-        crate::services::turn_orchestrator::TokenFinish::Finished(_)
-    ));
-    saturating_decrement_global_active(&shared);
-    arm_slow_idle_queue_backstop_if_queue_nonempty(
-        &shared,
-        &ProviderKind::Claude,
-        channel,
-        "external_shutdown_arm_fixture",
-    )
-    .await;
-    barrier.release();
-    wait_observation("queued input dispatched without another slow cycle", || {
-        !dispatched.is_empty()
-    })
-    .await;
-    assert_eq!(
-        dispatched.try_recv().unwrap(),
-        MessageId::new(channel.get() + 2)
-    );
-    assert!(dispatched.is_empty());
-    assert!(
-        shared
-            .mailbox(channel)
-            .snapshot()
-            .await
-            .intervention_queue
-            .is_empty()
-    );
-}
 
 /// The HTTP queued-input cancel against the `/cancel-queued` functions on a busy V2 mailbox.
 mod waiting_input_cancel {
@@ -1251,23 +928,24 @@ mod waiting_input_cancel {
         let (rig, lease) = reserved_rig(7_849_844, Some(pool.clone())).await;
         let marker = dispatch_marker_path(&rig);
         assert!(marker.is_file());
-        drop(lease);
         let mailbox = rig.shared.mailbox(rig.channel);
-        mailbox
-            .age_inbound_waits_for_test(Duration::from_secs(60))
-            .await;
-        for id in 1..=5 {
-            let attempt = mailbox_try_start_turn_kinded_with_feedback(
-                &rig.shared,
-                rig.channel,
-                Arc::new(CancelToken::new()),
+        let persistence =
+            queue_persistence_context(&rig.shared, &ProviderKind::Claude, rig.channel);
+        let claim = || {
+            mailbox.try_start_turn_kinded_with_persistence(
+                rig.token.clone(),
                 UserId::new(7),
-                MessageId::new(id),
-                ActiveTurnKind::Background,
+                MessageId::new(ACTIVE),
+                ActiveTurnKind::UserOrAgent,
+                TurnAdmissionOrder::BehindQueue,
+                persistence.clone(),
             )
+        };
+        assert!(!claim().await.started, "the reserved input goes first");
+        mailbox
+            .age_inbound_waits_for_test(Duration::from_secs(4 * 60))
             .await;
-            assert!(!attempt);
-        }
+        assert!(claim().await.started, "a stalled reservation yields");
         assert!(mailbox.snapshot().await.pending_user_dispatch.is_none());
         assert!(marker.is_file());
         let (status, body) = rig.post(&pool, "{}").await;
@@ -1275,6 +953,8 @@ mod waiting_input_cancel {
         assert_eq!(removed_ids(&body), [RESERVED]);
         assert!(!marker.exists());
         assert_eq!(rig.discarded_rows(&pool).await, [RESERVED]);
+        rig.assert_turn_runs().await;
+        drop(lease);
         pool.close().await;
         db.drop().await;
     }
