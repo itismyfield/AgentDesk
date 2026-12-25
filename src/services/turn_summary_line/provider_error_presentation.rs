@@ -2,9 +2,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Asia::Seoul;
 
 use crate::domain::provider::ProviderKind;
-use crate::domain::provider_error::{
-    FailureCause, has_account_quota_marker, is_codex_quota_code, is_codex_safety_block,
-};
+use crate::domain::provider_error::{FailureCause, has_account_quota_marker, is_codex_quota_code};
 
 mod quota_reset;
 
@@ -28,6 +26,10 @@ pub(super) fn cause_and_action(cause: FailureCause) -> Option<(&'static str, &'s
             "이어 온 대화를 모델에 더 보낼 수 없어요.",
             "`/clear`로 새 대화를 시작한 뒤 다시 보내 주세요.",
         )),
+        FailureCause::Safety => Some((
+            "안전 검토로 응답이 차단되었어요.",
+            "요청 내용을 검토한 뒤 다시 보내 주세요.",
+        )),
         FailureCause::Other => None,
     }
 }
@@ -40,6 +42,9 @@ pub(crate) fn failure_notice(
     match cause_and_action(cause) {
         Some((_, action)) if cause == FailureCause::Limit => {
             format!("{}\n{action}", quota_summary(provider, reset))
+        }
+        Some((summary, action)) if cause == FailureCause::Safety => {
+            format!("{} {summary} {action}", provider.display_name())
         }
         Some((cause, action)) => format!("{cause} {action}"),
         None => PROVIDER_FAILURE_SUMMARY.to_owned(),
@@ -90,22 +95,12 @@ pub(crate) fn codex_terminal_notice(
     observed: Option<DateTime<Utc>>,
     fallback: impl FnOnce() -> Option<DateTime<Utc>>,
 ) -> String {
-    if is_codex_safety_block(code) {
-        return "⚠️ Codex 안전 검토로 응답이 차단되었어요. 요청 내용을 검토한 뒤 다시 보내 주세요."
-            .to_owned();
-    }
     let summary = match FailureCause::from_code(code) {
-        cause @ (FailureCause::Model
-        | FailureCause::Authentication
-        | FailureCause::Conversation) => {
-            cause_and_action(cause).map(|(cause, action)| format!("{cause} {action}"))
-        }
         FailureCause::Limit | FailureCause::Other => {
             codex_quota_summary(message, code, observed, fallback)
+                .unwrap_or_else(|| PROVIDER_FAILURE_SUMMARY.to_owned())
         }
+        cause => failure_notice(&ProviderKind::Codex, cause, None),
     };
-    format!(
-        "⚠️ {}",
-        summary.as_deref().unwrap_or(PROVIDER_FAILURE_SUMMARY)
-    )
+    format!("⚠️ {summary}")
 }
