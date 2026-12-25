@@ -301,6 +301,7 @@ fn codex_model_and_login_terminal_errors_name_the_cause_and_action() {
     let safety =
         "⚠️ Codex 안전 검토로 응답이 차단되었어요. 요청 내용을 검토한 뒤 다시 보내 주세요.";
     let other = "⚠️ provider가 응답을 완료하지 못했어요.";
+    let connection = "⚠️ 모델 서버에 연결하지 못했어요. 잠시 뒤 같은 요청을 다시 보내 주세요.";
     let source = crate::services::tui_o::shadow::SourceId {
         session_id: "codex-cause-test".into(),
         path: "/fixture/rollout.jsonl".into(),
@@ -324,13 +325,22 @@ fn codex_model_and_login_terminal_errors_name_the_cause_and_action() {
             json!({"http_connection_failed":{"http_status_code":503}}),
             other,
         ),
+        (
+            json!({"http_connection_failed":{"http_status_code":null}}),
+            connection,
+        ),
     ] {
+        let message = if expected == connection {
+            "Connection failed: error sending request"
+        } else {
+            "request failed"
+        };
         let mut derive = enabled(ShadowProvider::Codex, inputs(None));
         derive.enter_source(&source);
         derive.derive(&event("task_started", Some("ours"), None));
         let work = derive.derive(&record(json!({"type":"event_msg","payload":{
             "type":"task_complete","turn_id":"ours",
-            "error":{"message":"request failed"},"codex_error_info":info
+            "error":{"message":message},"codex_error_info":info
         }})));
         assert_eq!((work.len(), summaries(&work).len()), (2, 1), "{info}");
         assert_eq!(pieces(&work)[0].payload, expected, "{info}");
