@@ -295,8 +295,6 @@ runtime:
   session_context_recent_pairs: null
   followup_prompt_ready_timeout_secs: null
   queue_owner_pre_key_hold_enabled: null
-  tui_hook_buffer_ttl_secs: null
-  tui_unclaimed_stop_delay_ms: null
   dispatch_rate_limit_gate_enabled: null
   dispatch_rate_limit_gate_danger_pct: null
   herdr_turn_enabled: null

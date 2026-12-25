@@ -195,9 +195,9 @@ pub fn resolve_worktree_isolation_policy(
 }
 
 pub(crate) fn resolve_dispatch_profile(
-    channel_id: ChannelId,
-    channel_name: Option<&str>,
+    settings: &crate::services::channel_roles::SettingsChannel,
 ) -> Option<DispatchProfile> {
+    let (channel_id, channel_name) = settings.key();
     let config = load_agentdesk_config()?;
     let (_agent, _provider_key, channel) = find_channel_binding(&config, channel_id, channel_name)?;
     match channel.dispatch_profile().as_deref() {

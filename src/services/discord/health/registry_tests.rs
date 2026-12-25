@@ -1981,3 +1981,37 @@ mod subagent_card_regressions {
         }
     }
 }
+
+#[tokio::test]
+async fn clearing_a_thread_without_a_provider_uses_its_parents_binding() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    let parent = ChannelId::new(1_489_000_000_010_926_410);
+    let mut config = crate::config::Config::default();
+    config.agents = serde_json::from_value(serde_json::json!([{
+        "id": "parent-agent", "name": "Parent", "provider": "claude",
+        "channels": {"claude": {"id": parent.to_string()}}
+    }]))
+    .unwrap();
+    crate::config_live_reload::install(config);
+    let registry = HealthRegistry::new();
+    let clear = async |thread: u64| {
+        let thread = ChannelId::new(thread);
+        registry
+            .clear_channel(thread, None, "api:test", "test".into())
+            .await
+    };
+    let thread = parent.get() + 1;
+    crate::services::channel_roles::config_projection::remember_thread_parent(
+        ChannelId::new(thread),
+        parent,
+    );
+    assert!(matches!(
+        clear(thread).await,
+        Err(ChannelClearError::Runtime(_))
+    ));
+    assert!(matches!(
+        clear(parent.get() + 2).await,
+        Err(ChannelClearError::ProviderUnknown)
+    ));
+}
