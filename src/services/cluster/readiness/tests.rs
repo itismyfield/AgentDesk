@@ -85,7 +85,7 @@ fn only_notification_workers_have_the_slow_sweep_readiness_window() {
         "capabilities": { "intake_poller": { "claude": now - POLLER_TTL_MS - 1 } }
     });
     let poller_stale = |node: &Value| {
-        evaluate(node, "claude", "default", now)
+        evaluate(node, "claude", Some("default"), now)
             .reasons
             .iter()
             .any(|reason| reason == "intake_poller_stale")
@@ -155,7 +155,7 @@ fn parallel_collect_isolates_slow_provider_without_misclassifying_healthy_provid
             "execution_readiness":probe, "intake_poller":pollers
         }});
         for id in providers {
-            let report = evaluate(&node, id, "default", now);
+            let report = evaluate(&node, id, Some("default"), now);
             if stall_claude && id == "claude" {
                 assert_eq!(report.reasons, ["provider_probe_timeout"]);
                 assert!(
@@ -224,10 +224,10 @@ fn undetectable_agy_credentials_do_not_hold_the_node() {
         "execution_readiness": probe,
         "intake_poller": {"antigravity": now, "claude": now}
     }});
-    let agy = evaluate(&node, "antigravity", "default", now);
+    let agy = evaluate(&node, "antigravity", Some("default"), now);
     assert!(agy.eligible, "{:?}", agy.reasons);
     assert_eq!(
-        evaluate(&node, "claude", "default", now).reasons,
+        evaluate(&node, "claude", Some("default"), now).reasons,
         ["provider_credentials_missing"]
     );
 }
