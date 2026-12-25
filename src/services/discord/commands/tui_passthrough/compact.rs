@@ -116,7 +116,7 @@ pub(super) async fn notice(
     let logical = approved.logical.clone();
     match approved.send(shared, channel).await {
         Outcome::Sent => format!(
-            "{name}를 live {0} session `{logical}`에 전달했습니다. {0} 응답은 채널에 이어서 올라옵니다.",
+            "{name} 압축 시작 명령을 live {0} session `{logical}`에 전달했습니다.",
             provider.display_name()
         ),
         Outcome::TimedOut => super::prompt_ready_timeout_notice(provider),
