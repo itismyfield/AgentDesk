@@ -30,10 +30,10 @@ pub use self::tool_open::latest_provider_record_unix_nanos;
 pub fn compact_observer() -> Box<dyn FnMut(&Value) -> Option<bool> + Send + Sync> {
     let mut state = IdleCompaction::default();
     Box::new(move |value| {
-        let compact = |state| matches!(state, &IdleCompaction::Command { compact: true, .. });
-        let before = compact(&state);
+        let cmd = |s: &IdleCompaction| matches!(s, &IdleCompaction::Command { compact: true, .. });
+        let before = cmd(&state);
         let closed = state.step(ClaudeRecord::new(value)) == CompactionStep::ManualClosed && before;
-        (closed || compact(&state)).then_some(closed)
+        (closed || cmd(&state)).then_some(closed)
     })
 }
 
