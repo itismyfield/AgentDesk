@@ -169,6 +169,7 @@ pub(super) async fn clear(
                     pool,
                     row.session_id(),
                     &current,
+                    None,
                 )
                 .await
             }
