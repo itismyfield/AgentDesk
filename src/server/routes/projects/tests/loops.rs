@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use tokio::sync::watch;
 
 use super::world::{
@@ -621,6 +621,88 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
             .await;
         world.steps("code", "issue-7").await;
     }
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn reopening_one_issue_does_not_wait_for_another_live_worker_pg() {
+    let mut world = World::open().await;
+    world.channels(json!({"codex":"4343"})).await;
+    world
+        .project("code", json!({"agent":"lab-agent","provider":"codex"}))
+        .await;
+    let server = world.serve(SOON);
+    world.sync("OPEN", "", "").await;
+    let first = world.turn().await;
+    world.write(&first).await;
+    assert_eq!(world.steps("code", "issue-7").await, PASSED);
+    world.sync("CLOSED", "ClosedEvent", "").await;
+    world.status("code", "issue-7", "done").await;
+
+    world.add("code", "other", "다른 일감").await;
+    let other = world.turn().await;
+    let before = world
+        .until(&other.run(), "run", |run| run["state"] == "started")
+        .await;
+    world
+        .site
+        .send(
+            "POST",
+            "/projects/code/items/issue-7/repin",
+            json!({"reason":"manual"}),
+        )
+        .await
+        .refused(409, "project_session_live");
+
+    world.body = "## DoD\n- [x] 눌린다\n- [ ] 저장된다";
+    world.event_at = Some(Utc::now());
+    world
+        .sync("OPEN", "ReopenedEvent", "아직 저장되지 않습니다")
+        .await;
+    assert!(world.site.get("/projects/code/items").await["sources"]["github"]["error"].is_null());
+    let reopened = world.turn().await;
+    assert_ne!(reopened.run(), other.run());
+    let work = world.write(&reopened).await;
+    assert_eq!(work["criteria"][0]["text"], "저장된다");
+    let after = world.site.get(&other.run()).await["run"].clone();
+    assert_eq!(
+        (&after["id"], &after["state"]),
+        (&before["id"], &before["state"])
+    );
+    assert_eq!(after["state"], "started");
+    world.write(&other).await;
+    assert_eq!(world.steps("code", "other").await, PASSED);
+    assert_eq!(world.steps("code", "issue-7").await[4..], PASSED);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn an_issue_reopened_before_the_last_run_settles_starts_over_once_pg() {
+    let mut world = World::open().await;
+    world.project("code", thread()).await;
+    let server = world.serve(SOON);
+    world.sync("OPEN", "", "").await;
+    let first = world.turn().await;
+    world.write(&first).await;
+    assert_eq!(world.steps("code", "issue-7").await, PASSED);
+    let item = world.status("code", "issue-7", "done").await;
+    let last = world.runs(&item).await.pop().unwrap();
+    let time = |name: &str| last[name].as_str().unwrap().parse::<DateTime<Utc>>();
+    let (reserved, settled) = (time("reserved_at").unwrap(), time("settled_at").unwrap());
+    world.event_at = Some(reserved + (settled - reserved) / 2);
+    for _ in 0..2 {
+        world
+            .sync("OPEN", "ReopenedEvent", "아직 저장되지 않습니다")
+            .await;
+    }
+    let again = world.turn().await;
+    world.write(&again).await;
+    let steps = world.steps("code", "issue-7").await;
+    assert_eq!(steps[4..], PASSED);
+    world
+        .sync("OPEN", "ReopenedEvent", "아직 저장되지 않습니다")
+        .await;
+    assert_eq!(world.steps("code", "issue-7").await, steps);
     world.close(server).await;
 }
 

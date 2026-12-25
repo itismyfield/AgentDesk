@@ -270,15 +270,33 @@ impl Case {
     }
 
     fn starts(&self, board: &Board, desk: &Desk, plan: &mut Plan) -> Vec<Run> {
+        let mut asked = self.runs.iter().rev();
+        let held = asked
+            .find(|run| run.evidence["waiting_condition"] == true)
+            .filter(|run| match run.outcome {
+                None => true,
+                Some(Outcome::Granted | Outcome::Superseded) => false,
+                Some(Outcome::Stopped) if run.chose("stop") => false,
+                Some(_) => board
+                    .slot(&run.stage_id, &run.instance_key)
+                    .is_some_and(|slot| slot.input.is_some() && slot.made.is_none()),
+            });
         let question = self.budget(board);
         let mut runs = Vec::new();
         for stage in &self.definition.stages {
             let owner = desk.owners.get(&stage.id).copied().unwrap_or_default();
             for (key, slot) in board.slots(&stage.id).into_iter().flatten() {
                 let place = (&*stage.id, &**key);
+                if held.is_some_and(|run| !run.at(place.0, place.1)) {
+                    continue;
+                }
                 let Some(step) = self.next(board, stage, key, slot, plan) else {
                     continue;
                 };
+                if held.is_some_and(|run| step.kind != Kind::Ask || step.ask != run.input.ask) {
+                    continue;
+                }
+                let owner = if held.is_some() { Owner::Server } else { owner };
                 if owner != desk.owner || desk.only.is_some_and(|only| only != place) {
                     plan.shadow.push((stage.id.clone(), key.clone()));
                     continue;
@@ -289,7 +307,12 @@ impl Case {
                     false => self.begin(stage, key, slot, step, desk),
                 };
                 match run {
-                    Ok(run) => runs.push(run),
+                    Ok(mut run) => {
+                        if held.is_some() {
+                            run.evidence["waiting_condition"] = json!(true);
+                        }
+                        runs.push(run);
+                    }
                     Err(reason) => plan.wait(place, reason, None),
                 }
             }
@@ -298,7 +321,7 @@ impl Case {
         let asked = self.runs.iter().filter(|run| run.at(BUDGET_STAGE, ""));
         let asked: Vec<_> = asked.collect();
         let unfunded = plan.waiting.iter().any(|by| by.reason == "budget");
-        if unfunded && !asked.iter().any(|run| run.open()) {
+        if held.is_none() && unfunded && !asked.iter().any(|run| run.open()) {
             let step = self.pace(place, &asked, Kind::Ask, question, plan);
             let ask = |step| self.reserve(place, step, "", Input::default(), Executor::Decision);
             runs.extend(step.map(ask));

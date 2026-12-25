@@ -1329,3 +1329,47 @@ fn only_the_owner_reserves_a_stage() {
     case.release(|_| false);
     assert!(case.runs[0].ended(Outcome::NotStarted));
 }
+
+#[test]
+fn a_dead_hold_question_does_not_outlive_its_stage() {
+    for cancelled in [false, true] {
+        let mut flow = Flow::new("code", 0);
+        let id = flow
+            .case
+            .ask_next("선행이 취소됐습니다".to_owned())
+            .unwrap();
+        let asked = flow.case.runs.iter_mut().find(|run| run.id == id).unwrap();
+        assert_eq!(asked.stage_id, "design");
+        asked.evidence["waiting_condition"] = json!(true);
+        flow.plan();
+        if cancelled {
+            flow.case.halt(false);
+        }
+        flow.case.spec.skip = vec!["design".to_owned()];
+        flow.plan();
+        assert!(!flow.run(id).open());
+        flow.only("implement");
+    }
+}
+
+#[test]
+fn a_dead_hold_question_asked_again_still_stops_parallel_work() {
+    let mut source = yaml(FLOWS[0].2);
+    source["stages"].as_array_mut().unwrap().push(json!({
+        "id": "extra", "name": "별도 작업", "outputs": {"extra": "file"},
+        "run": {"agent": "designer", "brief": "따로 한다."}}));
+    let mut flow = Flow::of(source, FLOWS[0].1, 0);
+    let id = flow
+        .case
+        .ask_next("선행이 취소됐습니다".to_owned())
+        .unwrap();
+    let asked = flow.case.runs.iter_mut().find(|run| run.id == id).unwrap();
+    asked.evidence["waiting_condition"] = json!(true);
+    flow.case.halt(false);
+    for _ in 0..2 {
+        flow.plan();
+        assert_eq!(flow.open(), [flow.only("design")]);
+    }
+    flow.choose("design", "go");
+    flow.only("extra");
+}
