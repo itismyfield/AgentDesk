@@ -263,6 +263,15 @@ mod tests {
         );
         let unanswered = mock.unhandled.lock().unwrap().clone();
         assert!(unanswered.is_empty(), "{unanswered:?}");
+        let titled = serenity::ChannelId::new(parent.get() + 1_001);
+        let mut created =
+            discord_mock::history_message_json(titled.get(), "the thread title", false);
+        created["type"] = 18.into();
+        mock.seed_history_message(created);
+        assert_eq!(
+            thread_starter_context(&ctx.http, parent, titled, input).await,
+            None
+        );
         mock.seed_history_message(discord_mock::history_message_json(
             thread.get(),
             "the login page is broken",
