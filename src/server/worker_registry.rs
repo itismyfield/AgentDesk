@@ -569,6 +569,7 @@ mod leader_takeover_tests {
         assert_eq!(registry.running.len(), 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_idle_mailbox_sleeps_until_a_request_or_its_expiry_pg() {
         use crate::services::discord::herdr_terminate::route_tests;
