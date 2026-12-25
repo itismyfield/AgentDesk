@@ -3,22 +3,23 @@ use crate::services::tui_o::repost::identity::piece_of;
 use crate::services::tui_o::repost::io::probe::evidence::{FIRST_PASS_AFTER, SECOND_PASS_AFTER};
 use crate::services::tui_o::repost::o_piece_attempts::AttemptResult;
 use crate::services::tui_o::repost::o_piece_delivery::{
-    Receipt, ReceiptMethod, ReceiptOutcome, record_receipt,
+    Failure, Receipt, ReceiptMethod, ReceiptOutcome, record_receipt,
 };
 use crate::services::tui_o::repost::runner::ChannelTurn;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::ledger::confirmed_post;
-use crate::services::tui_o::writer::actor::Actor;
-use crate::services::tui_o::writer::binding::{BindingCause, BindingTarget};
+use crate::services::tui_o::writer::actor::{Actor, POLL_INTERVAL, run_projecting};
+use crate::services::tui_o::writer::binding::{BindingCause, BindingEvent, BindingTarget};
 use crate::services::tui_o::writer::pieces::UnitDeriver;
 use crate::services::tui_o::writer::rotation::Sources;
 use crate::services::tui_o::writer::test_support::transition::{started, transcript};
 use crate::services::tui_o::writer::test_support::{
-    FakeBindings, Reply, Writer, append, bound, ledger_path, row,
+    FakeBindings, Reply, Writer, append, append_restart_end, bound, ledger_path, row,
 };
 use std::collections::VecDeque;
 use std::fs;
 use std::time::Duration;
+use tokio::sync::watch;
 
 fn sidecar(harness: &Harness) -> std::path::PathBuf {
     harness._runtime.path().join("repost").join("7.jsonl")
@@ -334,9 +335,7 @@ async fn seven_day_cleanup_then_restart_reposts_missing_piece_once_from_ledger_p
 #[tokio::test]
 async fn idle_repost_shares_30s_refresh_discovers_remote_admission_and_wakes_on_signal_pg() {
     use crate::logging::pg_census::test_access as census;
-    use crate::services::tui_o::writer::actor::run_projecting;
     use crate::services::tui_o::writer::binding::ChannelBindingLog;
-    use tokio::sync::watch;
     use tracing::instrument::WithSubscriber;
 
     let db = TestPostgresDb::create().await;
@@ -492,8 +491,52 @@ enum Thought {
     Ended,
     UnlabelledV8,
     EndedInUncapturedTail,
+    ProcessDied,
     SharesAnAnswersKey,
     HandedOver,
+}
+
+async fn end_process_as_the_second_confirmation_falls_due(
+    harness: &Harness,
+    writer: Writer,
+    bindings: &Arc<FakeBindings>,
+    pool: &PgPool,
+    io: &Arc<Io>,
+    path: &std::path::Path,
+    binding: &BindingEvent,
+) {
+    let (stop, stopped) = watch::channel(false);
+    let (resumed, mut resumption) = watch::channel(false);
+    let actor = tokio::spawn(run_projecting(
+        writer,
+        ShadowProvider::Claude,
+        bindings.clone(),
+        stopped,
+        resumed,
+        watch::channel(None).0,
+    ));
+    resumption.wait_for(|resumed| *resumed).await.unwrap();
+    append_restart_end(harness, path, binding, None);
+    tokio::time::advance(SECOND_PASS_AFTER).await;
+    let started = std::time::Instant::now();
+    while io.wire() == 0
+        && load(pool, &key("thought:0"))
+            .await
+            .unwrap()
+            .unwrap()
+            .failure
+            != Some(Failure::Excluded)
+    {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert!(!actor.is_finished());
+        tokio::time::advance(POLL_INTERVAL).await;
+    }
+    stop.send_replace(true);
+    while !actor.is_finished() {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        tokio::time::advance(POLL_INTERVAL).await;
+    }
+    assert!(actor.await.unwrap().is_none());
 }
 
 async fn unconfirmed_thought_case(case: Thought) {
@@ -524,11 +567,19 @@ async fn unconfirmed_thought_case(case: Thought) {
     .unwrap();
     thinking.push(b'\n');
     let mut rows = vec![row("proof", "read permission")];
+    if case == Thought::ProcessDied {
+        let mut prompt = serde_json::to_vec(&serde_json::json!({
+            "type": "user", "uuid": "prompt", "message": {"role": "user", "content": "질문"},
+        }))
+        .unwrap();
+        prompt.push(b'\n');
+        rows.insert(0, prompt);
+    }
     if case == Thought::SharesAnAnswersKey {
         rows.push(row("thought", "-# 💭 생각\n생각"));
     }
     rows.extend([thinking, row("answer", "one answer")]);
-    if case != Thought::EndedInUncapturedTail {
+    if !matches!(case, Thought::EndedInUncapturedTail | Thought::ProcessDied) {
         rows.push(TURN_END.to_vec());
     }
     let (mut writer, mut sources, mut deriver, mut owed) = resumed();
@@ -568,8 +619,19 @@ async fn unconfirmed_thought_case(case: Thought) {
     if case == Thought::EndedInUncapturedTail {
         append(&path, TURN_END);
     }
-    tokio::time::advance(SECOND_PASS_AFTER).await;
-    writer.repost_turn_for_test().await;
+    if case == Thought::ProcessDied {
+        let mut binding = bindings.events.lock().unwrap()[0].clone();
+        binding.execution_nonce = "e".repeat(32);
+        bindings.events.lock().unwrap()[0] = binding.clone();
+        end_process_as_the_second_confirmation_falls_due(
+            &harness, writer, &bindings, &pool, &io, &path, &binding,
+        )
+        .await;
+        writer = hooked(&harness);
+    } else {
+        tokio::time::advance(SECOND_PASS_AFTER).await;
+        writer.repost_turn_for_test().await;
+    }
     assert!(load(&pool, &key("thought:0")).await.unwrap().is_some());
     assert!(io.reads.load(Ordering::SeqCst) > 0);
     let excluded = writer
@@ -619,6 +681,11 @@ async fn restart_excludes_unlabelled_v8_thought_pg() {
 #[tokio::test]
 async fn restart_excludes_thought_ended_in_uncaptured_tail_pg() {
     unconfirmed_thought_case(Thought::EndedInUncapturedTail).await;
+}
+
+#[tokio::test]
+async fn restart_excludes_thought_whose_process_died_before_capture_pg() {
+    unconfirmed_thought_case(Thought::ProcessDied).await;
 }
 
 #[tokio::test]

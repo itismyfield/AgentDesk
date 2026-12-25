@@ -401,51 +401,6 @@ async fn boot_posts_two_ended_answers_and_only_the_last_footer() {
     stale_backlog_case(8_801_101, BacklogCase::FirstBoot).await;
 }
 
-fn append_restart_end(
-    harness: &Harness,
-    path: &Path,
-    binding: &crate::services::tui_o::writer::binding::BindingEvent,
-    failure: Option<crate::services::tui_o::store::restart_end::TurnFailure>,
-) {
-    use crate::services::tui_o::shadow::SourceBinding;
-    use crate::services::tui_o::store::restart_end::{self, RestartEnd};
-    use crate::services::tui_o::writer::input_facts::InputFacts;
-
-    let source = harness.channel().cursors().next().unwrap().source.clone();
-    let bytes = std::fs::read(path).unwrap();
-    let mut facts = InputFacts::open(SourceBinding {
-        channel_id: binding.channel_id,
-        provider: ShadowProvider::Claude,
-        source: source.clone(),
-    })
-    .unwrap();
-    facts.read_through(bytes.len() as u64).unwrap();
-    let (open_after, native_turn_id) = facts.open_window().unwrap();
-    let cutoff = if failure.is_some() {
-        open_after
-    } else {
-        bytes.len() as u64
-    };
-    restart_end::append(
-        harness._runtime.path(),
-        &RestartEnd {
-            end_id: "ended-turn".into(),
-            channel: binding.channel_id,
-            provider: ShadowProvider::Claude,
-            source,
-            tmux_session: binding.tmux_session.clone(),
-            execution_nonce: binding.execution_nonce.clone(),
-            binding_seq: binding.seq,
-            cutoff,
-            prefix_hash: hex::encode(Sha256::digest(&bytes[..cutoff as usize])),
-            open_after,
-            native_turn_id,
-            failure,
-        },
-    )
-    .unwrap();
-}
-
 #[tokio::test(start_paused = true)]
 async fn boot_excludes_the_stale_progress_of_a_failed_turn_and_posts_its_cause() {
     use crate::services::tui_o::store::restart_end::TurnFailure;
@@ -687,7 +642,7 @@ async fn released_confirmation_case(channel: u64, rebound: bool) {
         .push_back(Reply::Unsent);
     append(&path, &row("blocked", "blocked answer"));
     wait_posts(&harness, &task, 1).await;
-    append_backlog_stop(&path, 0, None);
+    append_backlog_stop(&path, if rebound { 5 } else { 0 }, None);
     if rebound {
         path = path.with_file_name("next.jsonl");
         std::fs::write(&path, b"").unwrap();
@@ -766,6 +721,7 @@ async fn released_confirmation_excludes_progress_of_a_turn_whose_process_died() 
         .unwrap()
         .push_back(Reply::Unsent);
     append(&path, &row("blocked", "blocked answer"));
+    wait_posts(&harness, &task, 1).await;
     append_backlog_stop(&path, 0, None);
     append_backlog_turn(&path, 1, "answer before the process died", None);
     append_restart_end(&harness, &path, &binding, None);
