@@ -1020,8 +1020,8 @@ for line in sys.stdin:
         if mode.startswith("quota"):
             with sqlite3.connect(folder / (session + ".db")) as db:
                 db.execute("CREATE TABLE steps (idx INTEGER, step_type INTEGER, step_payload BLOB)")
-                db.execute("INSERT INTO steps VALUES (0, 17, ?)", (b"RESOURCE_EXHAUSTED (code 429): limit"
-                    b' {"reason": "QUOTA_EXHAUSTED", "quotaResetTimeStamp": "2026-12-08T00:01:30Z"}',))
+                db.execute("INSERT INTO steps VALUES (0, 17, ?)",
+                    (b"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 145h16m40s",))
         print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=session,
             update=dict(sessionUpdate="tool_call", toolCallId="exec", kind="execute", title="ls", status="completed")
                 if mode == "quota-tool" else
@@ -1094,10 +1094,16 @@ for line in sys.stdin:
                 crate::services::tui_o::store::agy_delivery::survey(root.path(), channel).unwrap();
             let footer = states[0].restore_plan().unwrap().footer.payload;
             assert!(footer.starts_with("-# ⚠️ 오류"), "{footer}");
-            assert!(
-                footer.contains("재설정 시각은 2026-12-08 09:01:30 KST입니다."),
-                "{footer}"
-            );
+            let prompt = output::recorded_prompt(dir, header, relay.key)
+                .unwrap()
+                .unwrap();
+            let reset = prompt.terminal_at.unwrap() + chrono::Duration::seconds(523_000);
+            let reset = reset
+                .with_timezone(&chrono_tz::Asia::Seoul)
+                .format("재설정 시각은 %Y-%m-%d %H:%M:%S KST입니다.")
+                .to_string();
+            assert!(footer.contains(&reset), "{reset}: {footer}");
+            assert!(!footer.contains("clear"), "{footer}");
             let sealed = serde_json::to_value(&states[0]).unwrap();
             let body = sealed["recorded"]["terminal"]["Done"]["body"].as_str();
             assert_eq!(body, answered.then_some("answer"));

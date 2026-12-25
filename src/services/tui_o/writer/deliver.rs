@@ -186,7 +186,8 @@ impl<H> Drop for LeaseReturn<H> {
 pub(super) struct StaleProgress {
     pub(super) suspension: super::suspension::Suspension,
     pub(super) closed_through: HashMap<SourceId, u64>,
-    pub(super) progress: [HashMap<String, Option<SettledCoord>>; 4],
+    pub(super) progress: [HashMap<String, Option<SettledCoord>>; 3],
+    pub(super) excluded: usize,
 }
 
 pub(super) type StaleJudge = Box<
@@ -352,17 +353,21 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             .is_some_and(|boot| boot.caught_up(&self.store))
     }
 
-    pub(super) fn record_stale_piece(
-        &mut self,
-        piece: &PieceWork,
-        coord: Option<SettledCoord>,
-    ) -> Step {
+    pub(super) fn record_stale(&mut self, unit: &UnitKey, coord: Option<SettledCoord>) -> Step {
         self.record(LedgerEntry::Excluded {
-            unit_key: piece.unit_key.clone(),
+            unit_key: unit.clone(),
             reason: crate::services::tui_o::store::ledger::exclusion_reason::STALE_BACKLOG.into(),
             settled_coord: coord,
         })
-        .map_or_else(|step| step, |()| Step::Done)
+        .map_or_else(
+            |step| step,
+            |()| {
+                if let Some(boot) = &mut self.stale_backlog {
+                    boot.excluded += 1;
+                }
+                Step::Done
+            },
+        )
     }
 
     pub fn store(&mut self) -> &mut ChannelStore {
