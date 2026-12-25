@@ -4,6 +4,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::db::normalized_opt;
 use crate::db::session_agent_resolution::resolve_agent_id_for_session_pg;
+use crate::db::turns::{TurnTokenUsage, u64_to_i64};
 
 pub const TRANSCRIPT_RETENTION_DAYS: i32 = 90;
 
@@ -244,6 +245,7 @@ pub async fn persist_ticketless_run_pg(
     entry: PersistSessionTranscript<'_>,
     record_id: &str,
     closed_at: chrono::DateTime<chrono::Utc>,
+    usage: TurnTokenUsage,
 ) -> Result<()> {
     let Some(mut prepared) = prepare_persist_entry_pg(pool, &entry).await? else {
         return Ok(());
@@ -272,8 +274,46 @@ pub async fn persist_ticketless_run_pg(
             .bind(closed_at)
             .execute(&mut *tx)
             .await?;
+        record_ticketless_usage(&mut tx, &prepared, closed_at, usage).await?;
     }
     tx.commit().await?;
+    Ok(())
+}
+
+async fn record_ticketless_usage(
+    tx: &mut Transaction<'_, Postgres>,
+    entry: &PreparedSessionTranscript,
+    closed_at: chrono::DateTime<chrono::Utc>,
+    usage: TurnTokenUsage,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO turns (
+            turn_id, session_key, channel_id, agent_id, provider, started_at, finished_at,
+            duration_ms, input_tokens, cache_create_tokens, cache_read_tokens, output_tokens
+         ) SELECT $1, $2, $3, $4, $5,
+                  $6::timestamptz - GREATEST($7::bigint, 0) * INTERVAL '1 millisecond', $6,
+                  $7, $8, $9, $10, $11
+         WHERE $1 LIKE 'claude-run:%' OR EXISTS (SELECT 1 FROM turns WHERE turn_id = $1)
+         ON CONFLICT (turn_id) DO UPDATE SET
+            input_tokens = EXCLUDED.input_tokens,
+            cache_create_tokens = EXCLUDED.cache_create_tokens,
+            cache_read_tokens = EXCLUDED.cache_read_tokens,
+            output_tokens = EXCLUDED.output_tokens
+         WHERE turns.output_tokens = 0",
+    )
+    .bind(&entry.turn_id)
+    .bind(&entry.session_key)
+    .bind(&entry.channel_id)
+    .bind(&entry.agent_id)
+    .bind(&entry.provider)
+    .bind(closed_at)
+    .bind(entry.duration_ms)
+    .bind(u64_to_i64(usage.input_tokens))
+    .bind(u64_to_i64(usage.cache_create_tokens))
+    .bind(u64_to_i64(usage.cache_read_tokens))
+    .bind(u64_to_i64(usage.output_tokens))
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -456,8 +496,11 @@ async fn persist_transcript(
     };
     if committed && !record_ids.is_empty() {
         sqlx::query(
-            "DELETE FROM session_transcripts
-             WHERE record_ids && $1::text[] AND turn_id LIKE 'claude-run:%'",
+            "WITH replaced AS (
+                 DELETE FROM session_transcripts
+                 WHERE record_ids && $1::text[] AND turn_id LIKE 'claude-run:%'
+                 RETURNING turn_id
+             ) DELETE FROM turns USING replaced WHERE turns.turn_id = replaced.turn_id",
         )
         .bind(record_ids)
         .execute(&mut *tx)
@@ -916,9 +959,10 @@ mod tests {
         let (db, pool) = create_pool().await;
         let now = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp(), 0).unwrap();
         let ago = |minutes: i64| now - chrono::Duration::minutes(minutes);
+        let usage = TurnTokenUsage::default();
         let run = async |id: &str, minutes: i64| {
             let turn = format!("claude-run:1:{id}");
-            persist_ticketless_run_pg(&pool, entry(&turn, "1", 0), id, ago(minutes)).await
+            persist_ticketless_run_pg(&pool, entry(&turn, "1", 0), id, ago(minutes), usage).await
         };
         let registered = async |turn: &str, channel: &str, ids: &[&str]| {
             let expected = capture_native_transcript_revision(&pool, turn, channel).await?;
@@ -981,6 +1025,11 @@ mod tests {
         .fetch_all(&pool)
         .await?;
         assert_eq!(raced, [true; 20]);
+        let counted: Vec<String> =
+            sqlx::query_scalar("SELECT turn_id FROM turns ORDER BY finished_at")
+                .fetch_all(&pool)
+                .await?;
+        assert_eq!(counted, ["claude-run:1:kept", "claude-run:1:notice"]);
         pool.close().await;
         db.drop().await;
         Ok(())
@@ -993,7 +1042,14 @@ mod tests {
         let (db, pool) = create_pool().await;
         let (turn, other) = ("discord:1:own", "claude-run:2:other");
         let closed = chrono::Utc::now();
-        persist_ticketless_run_pg(&pool, entry(other, "2", 0), "other", closed).await?;
+        persist_ticketless_run_pg(
+            &pool,
+            entry(other, "2", 0),
+            "other",
+            closed,
+            TurnTokenUsage::default(),
+        )
+        .await?;
         let expected = capture_native_transcript_revision(&pool, turn, "1").await?;
         let save = async |id: &str| {
             let ids = [id.to_owned()];
