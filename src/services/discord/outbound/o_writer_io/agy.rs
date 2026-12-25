@@ -1068,7 +1068,7 @@ mod tests {
                     &clean,
                     format!("partial\n{}", marker(940_000_000_008_203)),
                 ),
-                (retired, done, &clean, "plain".to_string()),
+                (retired, done, &workspace, "plain".to_string()),
             ] {
                 let lease = TurnLease {
                     key: TurnKey {
@@ -1148,6 +1148,7 @@ mod tests {
                         "retention archives the turn while its completion runs",
                     )
                     .await;
+                    cut.push(recorded(&turn).await);
                 } else {
                     tokio::select! {
                         done = confirm() => done.unwrap(),
@@ -1244,7 +1245,7 @@ mod tests {
         assert_eq!(
             (cut, measured),
             (
-                vec![(1, 1), (1, 1), (0, 0), (1, 1)],
+                vec![(1, 1), (1, 1), (0, 0), (1, 1), (1, 1)],
                 vec![
                     (1, 1, 1, true),
                     (2, 1, 2, true),
