@@ -257,9 +257,7 @@ def publish_baseline(destination, sha, tree, plan, results):
 
 
 def lookup_main(repo, sha, destination):
-    before = event_data()["before"]
-    require(valid_sha(before) and git("rev-parse", "HEAD", "HEAD^1").splitlines() == [sha, before],
-            "push does not match the checkout and its first parent")
+    require(git("rev-parse", "HEAD") == sha, "dispatched commit does not match the checkout")
     pulls = api(repo, f"commits/{sha}/pulls?per_page=100")
     landed = [pr for pr in pulls if pr["merged_at"] and pr["merge_commit_sha"] == sha
               and pr["base"]["ref"] == "main" and pr["base"]["repo"]["full_name"] == repo

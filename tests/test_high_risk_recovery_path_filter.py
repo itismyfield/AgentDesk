@@ -157,8 +157,7 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         """High-risk recovery runs whenever verified evidence is unavailable."""
         workflow = self.workflow(WORKFLOW_DIR / "ci-main.yml")
         main = yaml.load(workflow.text, Loader=yaml.BaseLoader)
-        self.assertIn("main", main["on"]["push"]["branches"])
-        self.assertIn("workflow_dispatch", main["on"])
+        self.assertEqual(set(main["on"]), {"workflow_dispatch"})
         self.assertEqual(main["jobs"]["rust_build"]["needs"], "reuse_pr_sweep")
         self.assertEqual(main["jobs"]["rust_build"]["if"], "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}")
         for name in ("rust_tests", "test_evidence"):
