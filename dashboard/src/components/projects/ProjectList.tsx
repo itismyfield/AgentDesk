@@ -4,6 +4,7 @@ import type { Project } from "../../api/projects";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { Cap, KitCard, MeterBar, ROW_HOVER_CLASS, StatusDot, cn } from "../common/KitPrimitives";
 import { NotConnected } from "../common/NotConnected";
+import ProjectCreate from "./ProjectCreate";
 import { countsLine, isOpenProject, percent, progressOf, projectPath, projectStatusLabel, projectTone, type Tr } from "./projectView";
 
 const GROUPS: Array<{ id: string; label: [string, string]; has: (project: Project) => boolean }> = [
@@ -38,15 +39,14 @@ function ProjectRow({ project, isKo, tr }: { project: Project; isKo: boolean; tr
 }
 
 export default function ProjectList({ projects, workspaceName, isKo, tr }: { projects: Project[]; workspaceName: string; isKo: boolean; tr: Tr }) {
-  if (projects.length === 0) {
-    return (
-      <NotConnected icon={FolderKanban} title={tr(`${workspaceName}에는 아직 프로젝트가 없어요`, `No projects in ${workspaceName} yet`)}>
-        {tr("프로젝트는 엄브렐라 이슈 하나와 그 아래 이슈들로 이루어져요.", "A project is one umbrella issue and the issues under it.")}
-      </NotConnected>
-    );
-  }
   return (
-    <div data-testid="project-list" className="grid min-w-0 gap-5">
+    <div data-testid="project-list" className="grid min-w-0 gap-5 [overflow-wrap:anywhere]">
+      <ProjectCreate tr={tr} />
+      {projects.length === 0 ? (
+        <NotConnected icon={FolderKanban} title={tr(`${workspaceName}에는 아직 프로젝트가 없어요`, `No projects in ${workspaceName} yet`)}>
+          {tr("프로젝트는 엄브렐라 이슈 하나와 그 아래 이슈들로 이루어져요.", "A project is one umbrella issue and the issues under it.")}
+        </NotConnected>
+      ) : null}
       {GROUPS.map(({ id, label, has }) => {
         const rows = projects.filter(has);
         return rows.length ? (
