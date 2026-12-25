@@ -931,7 +931,7 @@ mod tests {
         use crate::db::turns::{TerminalOutcome, discord_turn_id};
         use crate::services::discord::shared_state::ChannelOwners;
         use crate::services::discord::turn_end_wip_warning::{stash_key, store};
-        use crate::services::observability::events::test_capture::capture_async;
+        use crate::services::maintenance::jobs::db_retention::db_retention_job;
         use crate::services::observability::retention::prune_quality_events_with_turn_rollup;
         use crate::services::tui_o::writer::agy_delivery::TranscriptSource;
         use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
@@ -1025,8 +1025,29 @@ mod tests {
             held
         };
         const HOLD_RECEIPT: &str = "LOCK TABLE agy_acp_steering IN SHARE MODE";
-        let ((seen, measured), events) = capture_async(async {
-            let (mut seen, mut measured) = (Vec::new(), Vec::new());
+        let recorded = async |turn: &str| {
+            sqlx::query_as::<_, (i64, i64)>(
+                "SELECT (SELECT count(*) FROM agent_quality_event
+                          WHERE source_event_id=$1 AND event_type='turn_complete'),
+                        (SELECT count(*) FROM observability_events
+                          WHERE turn_id=$1 AND event_type='turn_finished')",
+            )
+            .bind(turn)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let metric_lines = || {
+            std::fs::read_dir(root.path().join("metrics")).map_or(0, |files| {
+                files
+                    .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())
+                    .map(|text| text.lines().count())
+                    .sum::<usize>()
+            })
+        };
+        let retired = 940_000_000_008_204;
+        let (seen, cut, measured) = async {
+            let (mut seen, mut cut, mut measured) = (Vec::new(), Vec::new(), Vec::new());
             let (done, stopped) = (TerminalOutcome::Completed, TerminalOutcome::Cancelled);
             for (id, outcome, cwd, body) in [
                 (
@@ -1047,7 +1068,7 @@ mod tests {
                     &clean,
                     format!("partial\n{}", marker(940_000_000_008_203)),
                 ),
-                (940_000_000_008_204, done, &clean, "plain".to_string()),
+                (retired, done, &clean, "plain".to_string()),
             ] {
                 let lease = TurnLease {
                     key: TurnKey {
@@ -1100,13 +1121,40 @@ mod tests {
                     done = confirm() => panic!("the completion was not cut: {done:?}"),
                     store = receipt_only => drop(store),
                 }
+                cut.push(recorded(&turn).await);
                 let reactions = owner.reactions.lock().await;
                 let stalled = hold("LOCK TABLE kv_meta IN ACCESS EXCLUSIVE MODE").await;
-                tokio::select! {
-                    done = confirm() => done.unwrap(),
-                    () = blocked("kv_meta") => {}
+                if id == retired {
+                    sqlx::query(
+                        "UPDATE turns SET started_at=started_at - INTERVAL '91 days',
+                                finished_at=finished_at - INTERVAL '91 days',
+                                terminal_confirmed_at=terminal_confirmed_at - INTERVAL '91 days'
+                          WHERE turn_id=$1",
+                    )
+                    .bind(&turn)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                    let retention = async {
+                        blocked("kv_meta").await;
+                        db_retention_job(&pool).await.unwrap();
+                        stalled.rollback().await.unwrap();
+                    };
+                    let (done, ()) = tokio::join!(confirm(), retention);
+                    done.unwrap();
+                    holds(
+                        "SELECT EXISTS(SELECT 1 FROM turns_archive WHERE turn_id=$1)",
+                        turn.clone(),
+                        "retention archives the turn while its completion runs",
+                    )
+                    .await;
+                } else {
+                    tokio::select! {
+                        done = confirm() => done.unwrap(),
+                        () = blocked("kv_meta") => {}
+                    }
+                    stalled.rollback().await.unwrap();
                 }
-                stalled.rollback().await.unwrap();
                 let held = hold(HOLD_RECEIPT).await;
                 let reactions_finish = async {
                     blocked("agy_acp_steering").await;
@@ -1183,18 +1231,27 @@ mod tests {
                     .unwrap();
                 let last = projection.0.last_turn_at.lock().unwrap().clone();
                 let last = last.map(|at| at.parse::<chrono::DateTime<chrono::Utc>>().unwrap());
-                measured.push((counted, last == finished));
+                measured.push((
+                    counted,
+                    recorded(&turn).await.1,
+                    metric_lines(),
+                    id == retired || last == finished,
+                ));
             }
-            (seen, measured)
-        })
+            (seen, cut, measured)
+        }
         .await;
-        let finished = events
-            .iter()
-            .filter(|event| event.event_type == "turn_finished")
-            .count();
         assert_eq!(
-            (measured, finished),
-            (vec![(1, true), (2, true), (2, true), (3, true)], 3)
+            (cut, measured),
+            (
+                vec![(1, 1), (1, 1), (0, 0), (1, 1)],
+                vec![
+                    (1, 1, 1, true),
+                    (2, 1, 2, true),
+                    (2, 0, 2, true),
+                    (3, 1, 3, true)
+                ]
+            )
         );
         let expected = [
             ("answer", 1, 1, 1, true),
