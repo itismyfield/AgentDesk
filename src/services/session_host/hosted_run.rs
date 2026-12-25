@@ -185,7 +185,11 @@ impl HostedRun for CoreExecution {
         let ready = || !claude || readiness::control_ready(logical, Some(self.nonce()));
         let send = |command: &str| {
             composer_lock::with_composer_mutation_lock(logical, || match claude {
-                true => readiness::compacting(logical, || self.enter(command)),
+                true => readiness::compacting(
+                    logical,
+                    || self.enter(command),
+                    |run| *run == InputRun::Applied,
+                ),
                 false => typed(self.submit(command)),
             })
         };

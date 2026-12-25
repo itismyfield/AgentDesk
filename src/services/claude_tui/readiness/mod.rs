@@ -19,7 +19,6 @@ mod watched;
 pub use watched::{Expiry, Unproven, WINDOW, WaitCause, watched};
 
 use super::hook_server::HookEventKind;
-use super::host_input::InputRun;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
 #[cfg(unix)]
 use crate::services::tui_prompt_dedupe::binding_events::HookSignal;
@@ -486,14 +485,14 @@ fn evidence(
         && clear::current(&proof.source) == Some(proof.clear.clone()))
     .then_some(proof)
 }
-pub fn compacting(session: &str, send: impl FnOnce() -> InputRun) -> InputRun {
+pub fn compacting<R>(session: &str, send: impl FnOnce() -> R, sent: impl FnOnce(&R) -> bool) -> R {
     let source = Source::current(session, None);
     let floor = source
         .as_ref()
         .and_then(|source| Stamp::read(&source.path))
         .map_or(0, |stamp| stamp.len);
     let run = send();
-    if run == InputRun::Applied
+    if sent(&run)
         && let Some(source) = source
     {
         let mut state = ledger();
