@@ -1149,6 +1149,11 @@ mod pg_less_contracts {
         }
         for (broken, reason) in [
             ("{".to_string(), "summary_malformed"),
+            ("[]".into(), "summary_malformed"),
+            (
+                r#"{"schema_version":1,"occurrences":[1]}"#.into(),
+                "summary_malformed",
+            ),
             (
                 r#"{"schema_version":2}"#.into(),
                 "summary_unsupported_schema",
@@ -1162,6 +1167,10 @@ mod pg_less_contracts {
             });
             assert_eq!((status, &body["deploy"]), (StatusCode::OK, &unknown));
         }
+        std::fs::create_dir(state.join("agy/summary.json")).unwrap();
+        let (_, body) = call(&app.router, "GET", path, "").await;
+        assert_eq!(body["agy"]["data"], "unknown");
+        assert_eq!(body["agy"]["data_reason"], "summary_unreadable");
     }
 
     #[tokio::test]
