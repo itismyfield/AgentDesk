@@ -1,8 +1,46 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
-use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "PersonalSourceStatus"))]
+pub enum SourceStatus {
+    Ok,
+    Stale,
+    Unavailable,
+    Disabled,
+    Restricted,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "PersonalSourceError"))]
+pub struct SourceError {
+    pub reason: &'static str,
+    pub message: &'static str,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "PersonalSource"))]
+pub struct Source {
+    pub status: SourceStatus,
+    pub as_of: Option<DateTime<Utc>>,
+    pub error: Option<SourceError>,
+}
+
+impl From<SourceStatus> for Source {
+    fn from(status: SourceStatus) -> Self {
+        Self {
+            status,
+            as_of: None,
+            error: None,
+        }
+    }
+}
 
 #[derive(Clone, Serialize, PartialEq, Eq)]
 pub struct GoogleEvent {
@@ -174,7 +212,7 @@ pub async fn inspect_source<'e>(
     executor: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
     owner: &str,
     calendar: &str,
-) -> Result<(Value, bool), sqlx::Error> {
+) -> Result<(Source, bool), sqlx::Error> {
     let row = sqlx::query_as::<_, (Option<DateTime<Utc>>, Option<String>, bool)>(
         "SELECT synced_at,
          CASE WHEN lease_until <= clock_timestamp() THEN 'google_unreachable'
@@ -192,9 +230,9 @@ pub async fn inspect_source<'e>(
         .as_deref()
         .or_else(|| as_of.is_none().then_some("google_not_synced"));
     let status = match (reason, as_of.is_some()) {
-        (Some(_), true) => "stale",
-        (Some(_), false) => "unavailable",
-        (None, _) => "ok",
+        (Some(_), true) => SourceStatus::Stale,
+        (Some(_), false) => SourceStatus::Unavailable,
+        (None, _) => SourceStatus::Ok,
     };
     let error = reason.map(|reason| {
         let (reason, message) = match reason {
@@ -213,7 +251,14 @@ pub async fn inspect_source<'e>(
             "google_not_synced" => ("google_not_synced", "Google Calendar has not synced yet"),
             _ => ("google_unreachable", "Google Calendar unavailable"),
         };
-        json!({"reason":reason,"message":message})
+        SourceError { reason, message }
     });
-    Ok((json!({"status":status,"as_of":as_of,"error":error}), due))
+    Ok((
+        Source {
+            status,
+            as_of,
+            error,
+        },
+        due,
+    ))
 }
