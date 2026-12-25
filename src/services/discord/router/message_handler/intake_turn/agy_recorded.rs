@@ -1641,7 +1641,7 @@ mod tests {
             if spawn_failed {
                 let spec = launch.dir().parent().unwrap().join("spec.json");
                 assert!(
-                    crate::services::agy_acp::relay::launch::serve(&spec)
+                    crate::services::agy_acp::relay::launch::serve(&spec, |_, _| {})
                         .await
                         .is_err()
                 );

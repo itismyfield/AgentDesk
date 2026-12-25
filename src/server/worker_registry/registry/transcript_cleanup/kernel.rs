@@ -1199,7 +1199,7 @@ mod relay_retention_tests {
 
     async fn ended(root: &Path, channel: u64) -> RelayLaunch {
         let launch = prepare(root, channel);
-        serve(&launch.dir().parent().unwrap().join("spec.json"))
+        serve(&launch.dir().parent().unwrap().join("spec.json"), |_, _| {})
             .await
             .unwrap();
         launch
