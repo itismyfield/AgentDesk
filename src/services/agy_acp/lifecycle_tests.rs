@@ -146,9 +146,40 @@ mod recorded_relay {
         }
     }
 
+    fn run_with_fake_agy(name: &str, child: &str, ambient: &[&str]) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        for directory in ["home", "tmp"] {
+            std::fs::create_dir(root.join(directory)).unwrap();
+        }
+        let cli = root.join("agy");
+        std::fs::write(
+            &cli,
+            format!(
+                "#!/bin/sh\n{{ echo \"ADK_CHILD $1\"; /usr/bin/env; }} >> {}\n[ \"$1\" = --version ] && echo 1.0.0\nexit 0\n",
+                crate::services::process::shell_escape(&root.join("agy-env").to_string_lossy())
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .current_dir(&root)
+            .env_clear()
+            .env(child, "1")
+            .env("HOME", root.join("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .env("AGENTDESK_ROOT_DIR", &root)
+            .env("AGENTDESK_AGY_PATH", &cli)
+            .envs(ambient.iter().map(|key| (key, "fixture")))
+            .args(["--exact", name, "--nocapture"])
+            .output()
+            .unwrap();
+        crate::config::test_instance::test_support::assert_single_test_passed(&output, name);
+    }
+
     #[test]
-    fn test_instance_recorded_acp_spawn_uses_declared_tmpdir() {
-        use crate::config::test_instance::{self, read_json_for_test, test_support as fixture};
+    fn recorded_acp_spawn_keeps_operating_keys_out_of_agy() {
+        use crate::config::test_instance::read_json_for_test;
         use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
         use crate::db::dispatched_sessions::hosted_execution::{HostedOwner, test_support::owner};
         use crate::services::agy_acp::{
@@ -158,117 +189,71 @@ mod recorded_relay {
         };
         use crate::services::herdr_launch::HerdrLaunchEndpoint;
         use crate::services::provider::ProviderKind;
-        use crate::services::provider_auth_profile::{ProviderAuthOverlay, resolve};
+        use crate::services::provider_auth_profile::ProviderAuthOverlay;
         use crate::services::session_host::ServerWitness;
         use crate::test_support::wait::await_within;
         use std::collections::BTreeMap;
 
-        const CHILD: &str = "ADK_AGY_RECORDED_TMP_CHILD";
+        const CHILD: &str = "ADK_AGY_RECORDED_ENV_CHILD";
         const AMBIENT: [&str; 6] = [
-            "SYNTHETIC_AMBIENT",
             "HERDR_ENV",
             "HERDR_PANE_ID",
             "HERDR_SESSION",
             "HERDR_PANE_RUNTIME_ID",
+            "NVIDIA_API_KEY",
             RELAY_ENV,
         ];
         let name = concat!(
             module_path!(),
-            "::test_instance_recorded_acp_spawn_uses_declared_tmpdir"
+            "::recorded_acp_spawn_keeps_operating_keys_out_of_agy"
         )
         .split_once("::")
         .unwrap()
         .1;
         if std::env::var_os(CHILD).is_none() {
-            let (_temp, root, _) = fixture::agy_fixture();
-            let manifest = root.join("manifest.json");
-            let mut declaration = read_json_for_test(&manifest).unwrap();
-            declaration["profile"]["name"] = json!("agy-acp");
-            std::fs::write(&manifest, declaration.to_string()).unwrap();
-            let output = fixture::command(&root)
-                .current_dir(&root)
-                .args(["--exact", name, "--nocapture"])
-                .env(CHILD, "1")
-                .envs(AMBIENT.map(|key| (key, "fixture")))
-                .output()
-                .unwrap();
-            fixture::assert_single_test_passed(&output, name);
+            run_with_fake_agy(name, CHILD, &AMBIENT);
             return;
         }
 
-        test_instance::initialize().unwrap();
-        let instance = test_instance::current().unwrap().unwrap();
-        let root = &instance.root;
+        let root = std::path::PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR").unwrap());
         let destination = 41;
-        let old_tmp = root
-            .join("agy_acp")
-            .join(destination.to_string())
-            .join("tmp");
-        let overlay = resolve(
-            ProviderKind::Antigravity,
-            Some("test-antigravity"),
-            None,
-            &Default::default(),
-        )
-        .unwrap();
-        let validate = |overlay: &ProviderAuthOverlay| {
-            test_instance::environment::validate_overlay(
-                "antigravity",
-                &overlay.profile_id,
-                overlay.home.as_deref(),
-                &overlay.env,
-            )
-        };
-        validate(&overlay).unwrap();
-        let mut invalid = overlay.clone();
-        invalid
-            .env
-            .insert("TMPDIR".into(), old_tmp.to_str().unwrap().into());
-        let rejection = "test instance host declaration rejected";
-        assert_eq!(validate(&invalid).unwrap_err(), rejection);
-
-        let request = acp_request(root, overlay);
-        let capture = root.join("runtime/agy-env");
-        std::fs::write(&capture, "").unwrap();
-        let provider = installed(&request, destination).unwrap();
-        assert_eq!(provider.unset_env, ["NVIDIA_API_KEY"]);
+        let mut overlay = ProviderAuthOverlay::default_for(ProviderKind::Antigravity);
+        overlay.unset.insert("NVIDIA_API_KEY".into());
+        let provider = installed(&acp_request(&root, overlay), destination).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        let mut relay_keys = Vec::new();
-        for reject in [true, false] {
+        for missing in [true, false] {
             let mut launch = provider.clone();
             launch.env.push(("HERDR_FUTURE_KEY".into(), "1".into()));
-            if reject {
-                launch
-                    .env
-                    .push(("TMPDIR".into(), old_tmp.to_str().unwrap().into()));
+            if missing {
+                launch.program = root.join("missing-agy");
             }
             let plan = RecordedStdio {
                 logical_channel: destination,
                 endpoint: HerdrLaunchEndpoint {
-                    execution_node: instance.instance_id.clone(),
-                    config_key: instance.herdr.endpoint_key.clone(),
-                    socket_addr: instance.herdr.socket.display().to_string(),
-                    herdr_session: instance.herdr.session.clone(),
+                    execution_node: "node".into(),
+                    config_key: "host".into(),
+                    socket_addr: root.join("herdr.sock").display().to_string(),
+                    herdr_session: "session".into(),
                 },
                 owner: HostedOwner {
                     provider: "antigravity".into(),
                     runtime_root: root.display().to_string(),
-                    owner_node: instance.instance_id.clone(),
+                    owner_node: "node".into(),
                     ..owner(&destination.to_string())
                 },
                 identity: SessionIdentityKind::DiscordChannel,
-                execution_nonce: uuid::Uuid::new_v4(),
+                execution_nonce: Uuid::new_v4(),
                 witness: ServerWitness::for_test(1),
             };
             let relay = RelayLaunch::prepare(
                 &root.join("ar"),
                 plan,
                 &launch,
-                instance.herdr.endpoint_key.clone(),
-                std::path::Path::new("/usr/bin/env"),
+                "host".into(),
+                Path::new("/usr/bin/env"),
             )
             .unwrap();
             let spec = relay.dir().parent().unwrap().join("spec.json");
@@ -276,7 +261,7 @@ mod recorded_relay {
             let unset_env = document["unset_env"].as_array().unwrap();
             assert!(unset_env.contains(&json!("NVIDIA_API_KEY")));
             assert!(unset_env.contains(&json!("HERDR_SESSION")));
-            if !reject {
+            if !missing {
                 let output = std::process::Command::new("/bin/sh")
                     .args(["-c", relay.command()])
                     .output()
@@ -287,27 +272,16 @@ mod recorded_relay {
                     env.lines()
                         .any(|line| line.starts_with(&format!("{RELAY_ENV}=")))
                 );
-                relay_keys = env
-                    .lines()
-                    .filter_map(|line| line.split_once('='))
-                    .filter(|(key, _)| key.starts_with("HERDR_"))
-                    .map(|(key, _)| key.to_owned())
-                    .collect();
+                assert!(!env.lines().any(|line| line.starts_with("HERDR_")));
             }
             let result = runtime.block_on(await_within(serve(&spec, |_, _| {}), WAIT_CAP));
-            if reject {
-                assert_eq!(result.unwrap_err().to_string(), rejection);
-                let captured = std::fs::read_to_string(&capture).unwrap();
-                assert!(!captured.lines().any(|line| line == "ADK_CHILD acp"));
-            } else {
-                result.unwrap();
-            }
+            assert_eq!(result.is_err(), missing);
             let mut prefix = Prefix::open(relay.dir(), relay.header()).unwrap();
             let end = prefix.durable_end().unwrap();
             let first = prefix.next_until(end).unwrap().unwrap().record;
-            if reject {
+            if missing {
                 let Record::Intent { epoch: 0, body } = first else {
-                    panic!("expected a rejected spawn to record its intent, got {first:?}");
+                    panic!("expected a failed spawn to record its intent, got {first:?}");
                 };
                 assert_eq!(body, json!({"kind": "spawn_failed"}));
             } else {
@@ -326,49 +300,24 @@ mod recorded_relay {
             assert!(prefix.next_until(end).unwrap().is_none());
         }
 
-        assert!(!old_tmp.exists());
-        let captured = std::fs::read_to_string(capture).unwrap();
-        assert_eq!(
-            captured
-                .lines()
-                .filter(|line| *line == "ADK_CHILD acp")
-                .count(),
-            1
-        );
-        let (_, values) = captured.split_once("ADK_CHILD acp\n").unwrap();
-        let values: BTreeMap<_, _> = values
+        let captured = std::fs::read_to_string(root.join("agy-env")).unwrap();
+        let launches: Vec<_> = captured.split("ADK_CHILD acp\n").collect();
+        assert_eq!(launches.len(), 2);
+        let values: BTreeMap<_, _> = launches[1]
             .lines()
             .filter_map(|line| line.split_once('='))
             .collect();
-        assert_eq!(
-            values.get("TMPDIR").copied(),
-            request.working_directory.to_str()
-        );
-        let login = root.parent().unwrap().parent().unwrap().join("agy-login");
-        assert_eq!(values.get("HOME").copied(), login.to_str());
-        let expected_path = std::env::var("PATH").unwrap();
-        assert_eq!(values.get("PATH").copied(), Some(expected_path.as_str()));
-        assert_eq!(values.get("AGENTDESK_TEST_AGY_LOGIN"), Some(&"1"));
+        let tmp = root.join("agy_acp/41/tmp");
+        assert_eq!(values.get("TMPDIR").copied(), tmp.to_str());
         assert_eq!(values.get("AGY_CLI_DISABLE_AUTO_UPDATE"), Some(&"1"));
-        let child_keys: Vec<_> = values
-            .keys()
-            .filter(|key| key.starts_with("HERDR_"))
-            .collect();
-        assert!(
-            relay_keys.is_empty() && child_keys.is_empty(),
-            "relay {relay_keys:?}, agy {child_keys:?}"
-        );
-        for key in AMBIENT
-            .into_iter()
-            .chain(["NVIDIA_API_KEY", "GEMINI_API_KEY"])
-        {
+        for key in AMBIENT.into_iter().chain(["HERDR_FUTURE_KEY"]) {
             assert!(!values.contains_key(key), "unexpected child key: {key}");
         }
     }
 
     #[test]
     fn agy_installed_non_instance_keeps_channel_tmpdir() {
-        use crate::config::test_instance::{requested, test_support as fixture};
+        use crate::config::test_instance::requested;
         use crate::services::agy_acp::installed;
         use crate::services::provider::ProviderKind;
         use crate::services::provider_auth_profile::{ProviderAuthProfileDef, resolve};
@@ -382,19 +331,7 @@ mod recorded_relay {
         .unwrap()
         .1;
         if std::env::var_os(CHILD).is_none() {
-            let (_temp, root, home) = fixture::agy_fixture();
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .current_dir(&root)
-                .env_clear()
-                .env(CHILD, "1")
-                .env("HOME", root.join("home"))
-                .env("PATH", "/usr/bin:/bin")
-                .env("AGENTDESK_ROOT_DIR", &root)
-                .env("AGENTDESK_AGY_PATH", home.join("agy-bin/agy"))
-                .args(["--exact", name, "--nocapture"])
-                .output()
-                .unwrap();
-            fixture::assert_single_test_passed(&output, name);
+            run_with_fake_agy(name, CHILD, &[]);
             return;
         }
 

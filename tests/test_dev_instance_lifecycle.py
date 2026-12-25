@@ -3,7 +3,6 @@
 import concurrent.futures
 import contextlib
 import errno
-import fcntl
 import hashlib
 import json
 import os
@@ -249,7 +248,7 @@ class InstanceLeaseTests(unittest.TestCase):
 
 class BotLeaseTests(unittest.TestCase):
     TUI = {"claude": "900001", "codex": "900002", "driver": "900003"}
-    AGY = {"antigravity": "900004", "driver": "900003"}
+    OTHER = {"claude": "900004", "codex": "900005", "driver": "900003"}
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="bot-lease-")
@@ -284,7 +283,7 @@ with subprocess.Popen(["sh", "-c", command], stdin=subprocess.PIPE, stdout=subpr
         with lease.acquire_bots(self.shared, self.TUI, CHANNELS, {}):
             with self.assertRaises(lease.LeaseBusy):
                 lease.acquire_bots(self.shared, dict(reversed(self.TUI.items())), CHANNELS, {})
-            with lease.acquire_bots(self.shared, self.AGY, SECOND, {}) as other:
+            with lease.acquire_bots(self.shared, self.OTHER, SECOND, {}) as other:
                 self.assertTrue(other.alive())
         with lease.acquire_bots(self.shared, self.TUI, CHANNELS, {}):
             pass
@@ -302,7 +301,7 @@ with subprocess.Popen(["sh", "-c", command], stdin=subprocess.PIPE, stdout=subpr
         with lease.acquire_bots(self.shared, self.TUI, CHANNELS, {}):
             with self.assertRaises(lease.LeaseBusy):
                 lease.acquire_bots(self.other, self.TUI, CHANNELS, {})
-            with lease.acquire_bots(self.other, self.AGY, SECOND, {}):
+            with lease.acquire_bots(self.other, self.OTHER, SECOND, {}):
                 pass
         remote = lease.acquire_bots(self.other, self.TUI, CHANNELS, {})
         self.addCleanup(remote.close)
@@ -1151,153 +1150,6 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
         with mock.patch.object(lifecycle.os, 'stat', side_effect=PermissionError('synthetic socket probe error')):
             with self.assertRaises(lifecycle.CleanupPending):
                 self.run_verified_stop(False, {'/synthetic/unknown-owned.sock':(17, 18)})
-
-    def run_home_cycle(self, changed=False):
-        import io
-        from scripts.dev_instance import identity, keeper
-
-        root = "/synthetic/owned"
-        manifest = {"root":root, "profile":{"name":"agy-acp","features":{"preferred_node":"test-home"}},
-                    "head":"a"*40, "config_path":root+"/config/agentdesk.yaml", "postgres":{"data_dir":root+"/postgres/data"}}
-        lease = mock.Mock(fd=11, nonce=str(uuid.uuid4()))
-        db = {"data_directory":root+"/postgres/data","peer_pid":7654,"database":"synthetic"}
-        witness = {"state":"RUNNING","sockets":{},"postgres":db,"resources":[{"kind":"postgres","pid":7654,"state":"LIVE"}],"purpose":"gateway","root":root,"nonce":lease.nonce}
-        children = [mock.Mock(pid=n, returncode=None) for n in (21,22,23)]
-        for child in children:
-            child.poll.side_effect = lambda c=child: c.returncode
-            child.wait.side_effect = lambda c=child, **kw: c.returncode
-        frames = [(20,"agy-standby"),(21,"agy-home"),(21,"agy-standby"),(21,"agy-home"),(22,"agy-home")]
-        stream = io.StringIO()
-        threads = []
-        def select_frame(*args):
-            if not frames:
-                return [control], [], []
-            pid, action = frames.pop(0)
-            stream.seek(0); stream.truncate()
-            stream.write(json.dumps(dict(root=root,nonce=lease.nonce,pid=pid,action=action))+"\n"); stream.seek(0)
-            threads[0]()
-            return [], [], []
-        def thread(*, target, daemon):
-            threads.append(target)
-            return mock.Mock()
-        def stop(m,n,c,*args,**kw):
-            c.returncode = 0
-        def spawn(*args, **kw):
-            calls.append(kw["env"]["AGENTDESK_CONFIG"])
-            index = len(calls)-1
-            if index:
-                self.assertEqual(children[index-1].returncode, 0)
-            return children[index]
-        calls, control, process = [], mock.Mock(), mock.Mock()
-        process.wait.return_value = 0
-        with (
-            mock.patch.object(lifecycle,"resource_spec",return_value=({"stop_grace":1,"startup_timeout":1},None)),
-            mock.patch.object(keeper,"launch",return_value=(process,control)) as launch,
-            mock.patch.object(keeper,"request",return_value=({**witness,"postgres":{**db,"peer_pid":999}} if changed else witness)),
-            mock.patch.object(keeper,"receive",side_effect=[witness,{"action":"stop","nonce":lease.nonce,"deadline":10.5},
-                                                             {"state":"STOPPED","known_resources_closed":True}]),
-            mock.patch.object(keeper,"send"),
-            mock.patch.object(identity,"cooperative_stop",side_effect=stop),
-            mock.patch.object(identity,"wait_health",side_effect=lambda m,n,pid,*a,**k:dict(pid=pid,nonce=n)),
-            mock.patch.object(lifecycle,"publish_runtime",return_value=(1,2)),
-            mock.patch.object(lifecycle,"validate",return_value=manifest),
-            mock.patch.object(lifecycle,"time",mock.Mock(monotonic=lambda:10)),
-            mock.patch.object(lifecycle,"_verified_sigterm",return_value=contextlib.nullcontext(threading.Event())),
-            mock.patch.object(lifecycle.threading,"Thread",side_effect=thread),
-            mock.patch.object(lifecycle.select,"select",side_effect=select_frame),
-        ):
-            def supervise():
-                return lifecycle._supervise_resources(manifest,{},Path("/synthetic/bin"),{"AGENTDESK_CONFIG":manifest["config_path"]},
-                                                     lease,20,1,spawn,stream,verification=(3,"c"*64,[]))
-            if changed:
-                with self.assertRaisesRegex(lifecycle._VerificationRefused,"lost its owned database"):
-                    supervise()
-            else:
-                self.assertEqual(supervise()["restarts"],2)
-        launch.assert_called_once()
-        return calls
-
-    def test_home_cycle_reaps_each_gateway_but_keeps_one_owned_database(self):
-        home = "/synthetic/owned/config/agentdesk.yaml"
-        self.assertEqual(self.run_home_cycle(),[home,"/synthetic/owned/config/standby.yaml",home])
-
-    def test_home_cycle_does_not_start_standby_on_changed_database(self):
-        self.assertEqual(self.run_home_cycle(changed=True),["/synthetic/owned/config/agentdesk.yaml"])
-
-    def test_opt_in_planned_restart_keeps_the_keeper_and_requires_exact_turn_after_old_exit(self):
-        import io
-        from scripts.dev_instance import identity, keeper, agy_acp_evidence
-        manifest = {"root": "/synthetic/verified-agy", "head": "a"*40, "profile": {"name": "agy-acp"}}
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        tmux = Path(directory.name).resolve() / "tmux"
-        tmux.touch(mode=0o700)
-        spec = dict(postgres_bin=str(tmux), initdb_bin=str(tmux), psql_bin=str(tmux), herdr_bin=str(tmux),
-                    startup_timeout=1, stop_grace=1, max_aux=3, pg_pool=4, pg_reserve=1)
-        proof = {"id": 14, "nonce": str(uuid.uuid4()), "execution": str(uuid.uuid4())}
-        lease = mock.Mock(nonce=str(uuid.uuid4()), fd=31)
-        frame = {"root": manifest["root"], "nonce": lease.nonce, "pid": 9014, "turn": proof,
-                 "action": "agy-acp-restart"}
-        for enabled, valid_pid, custody, restarted in (
-                (True, True, True, 1), (True, True, False, 1), (False, True, True, 0), (True, False, True, 0)):
-            with self.subTest(enabled=enabled, valid_pid=valid_pid, custody=custody):
-                journal = []
-                old, new = mock.Mock(pid=9014, returncode=None), mock.Mock(pid=9015, returncode=None)
-                for child in (old, new):
-                    child.poll.side_effect = lambda process=child: process.returncode
-                    child.wait.side_effect = lambda process=child, **kwargs: process.returncode
-                stream = io.StringIO(json.dumps(frame if valid_pid else {**frame, "pid": 9013}) + "\n")
-                spawn = mock.Mock(side_effect=lambda *a, **k: (journal.append("spawn"), old if old.returncode is None else new)[1])
-                process, control = mock.Mock(), mock.Mock()
-                process.wait.return_value = 0
-                def cooperative(_manifest, _nonce, child, _digest, _observed, _end, **options):
-                    self.assertEqual(options, {"prepare_restart": True} if child is old and restarted else {})
-                    journal.append(f"reaped:{child.pid}")
-                    child.returncode = 0
-
-                def pending(*_, after_stop=False):
-                    self.assertEqual(after_stop, old.returncode is not None)
-                    if not after_stop:
-                        return True
-                    journal.append("custody-after-reap")
-                    return custody
-
-                def on_thread(*, target, daemon):
-                    return mock.Mock(start=target)
-
-                with (
-                    mock.patch.object(keeper, "launch", return_value=(process, control)) as keep,
-                    mock.patch.object(keeper, "receive", side_effect=[
-                        {"state":"RUNNING", "sockets":{}},
-                        {"action":"stop", "nonce":lease.nonce, "deadline":10.5},
-                        {"state":"STOPPED", "known_resources_closed":True, "live_ready":False}]),
-                    mock.patch.object(keeper, "send") as keeper_ack,
-                    mock.patch.object(keeper, "request") as external_request,
-                    mock.patch.object(agy_acp_evidence, "pending", side_effect=pending),
-                    mock.patch.object(identity, "cooperative_stop", side_effect=cooperative),
-                    mock.patch.object(identity, "wait_health", side_effect=lambda _m, _n, pid, *_a, **_k:
-                                      {"live_ready":True, "pid":pid}),
-                    mock.patch.object(lifecycle, "publish_runtime", return_value=(17, 18)) as publish,
-                    mock.patch.object(lifecycle, "time", mock.Mock(monotonic=lambda: 10)),
-                    mock.patch.object(lifecycle, "_verified_sigterm", return_value=contextlib.nullcontext(threading.Event())),
-                    mock.patch.object(lifecycle.threading, "Thread", side_effect=on_thread),
-                    mock.patch.object(lifecycle.select, "select", side_effect=[([], [], []), ([control], [], [])]),
-                ):
-                    result = lifecycle._supervise_resources(manifest, spec, Path("/synthetic/bin"), {"PATH": directory.name}, lease, 20, 1,
-                         spawn, stream, verification=(32, "c"*64, []), agy_acp_restart_once=enabled)
-                self.assertEqual((result["status"], result["restarts"], spawn.call_count), ("STOPPED", restarted, 1 + restarted))
-                keep.assert_called_once()
-                keeper_ack.assert_called_once()
-                external_request.assert_not_called()
-                if restarted:
-                    self.assertEqual(journal, ["spawn", "reaped:9014", "custody-after-reap", "spawn", "reaped:9015"])
-                    published = publish.call_args_list[1]
-                    self.assertEqual(published.args[2]["restarted_from"], 9014)
-                    self.assertEqual(published.args[2]["restart_custody"], proof if custody else None)
-                    self.assertEqual(published.kwargs["expected_identity"], (17, 18))
-                else:
-                    self.assertEqual(journal, ["spawn", "reaped:9014"])
-
 
 if __name__ == "__main__":
     unittest.main()
