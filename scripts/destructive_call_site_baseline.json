@@ -120,7 +120,6 @@
         "src/server/routes/e2e_control.rs": 1,
         "src/services/discord/e2e_control.rs": 2,
         "src/services/discord/http.rs": 2,
-        "src/services/discord/monitoring_status.rs": 1,
         "src/services/discord/router/intake_dispatch/boot_custody.rs": 1,
         "src/services/discord/session_idle_cleanup.rs": 1
       }
@@ -131,7 +130,6 @@
         "src/domain/outbound/port.rs": 1,
         "src/services/discord/gateway/outbound_messages.rs": 2,
         "src/services/discord/http.rs": 2,
-        "src/services/discord/monitoring_status.rs": 1,
         "src/services/discord/outbound/delivery.rs": 1,
         "src/services/discord/outbound/transport.rs": 4,
         "src/services/discord/status_panel_orphan_store.rs": 1,
