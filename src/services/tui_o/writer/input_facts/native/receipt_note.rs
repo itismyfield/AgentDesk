@@ -3,7 +3,7 @@ use super::{Registration, SourceBinding, Ticket};
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-pub(crate) fn held(
+pub fn held(
     channel: u64,
     (ticket, binding_seq): (Option<&Ticket>, u64),
     step: &'static str,
