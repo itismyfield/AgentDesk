@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::claude_tui::activity::BashDurations;
+use crate::services::claude_tui::activity::ToolDurations;
 use crate::services::session_backend::StreamLineState;
 
 fn parse_lines(
@@ -202,12 +202,12 @@ fn assert_native_claude_child_spans(first_file_count: usize, inline_only: bool) 
 }
 
 fn native_claude_events(records: &[serde_json::Value]) -> Vec<SessionTranscriptEvent> {
-    native_claude_events_with_durations(records, &BashDurations::default())
+    native_claude_events_with_durations(records, &ToolDurations::default())
 }
 
 fn native_claude_events_with_durations(
     records: &[serde_json::Value],
-    measured: &BashDurations,
+    measured: &ToolDurations,
 ) -> Vec<SessionTranscriptEvent> {
     let mut buffer: String = records.iter().map(|row| format!("{row}\n")).collect();
     let mut tools = WatcherToolState::for_native_claude_run(
@@ -221,8 +221,8 @@ fn native_claude_events_with_durations(
         &mut tools,
     );
     let temp = tempfile::tempdir().unwrap();
-    let windows = tools.attach_native_claude_tools(&temp.path().join("native.jsonl"));
-    windows.apply(&mut tools.transcript_events, measured);
+    tools.attach_native_claude_tools(&temp.path().join("native.jsonl"));
+    super::apply_measured_durations(&mut tools.transcript_events, measured);
     tools.transcript_events
 }
 
@@ -251,8 +251,8 @@ fn native_claude_request_blobs_keep_tool_times_and_agent_usage() {
         native_claude_row("assistant", 100, call("agent", "Agent")),
         native_claude_row("assistant", 110, call("before", "Bash")),
         native_claude_row("user", 260, done("before")),
-        native_claude_row("assistant", 270, call("after", "Bash")),
         agent_done,
+        native_claude_row("assistant", 310, call("after", "Bash")),
         blob.clone(),
         native_claude_row("user", 520, done("after")),
         blob,
@@ -266,7 +266,7 @@ fn native_claude_request_blobs_keep_tool_times_and_agent_usage() {
         [
             (Some("agent"), Some(415), Some(23)),
             (Some("before"), Some(150), None),
-            (Some("after"), Some(250), None),
+            (Some("after"), Some(210), None),
         ]
     );
 }
@@ -383,7 +383,7 @@ fn native_claude_bash_exec_excludes_queued_siblings_without_serializing_parallel
         json!({"hook_event_name":"PostToolUse","tool_name":"Bash",
         "tool_use_id":id,"duration_ms":ms,"tool_input":{}, "tool_response":{}})
     };
-    let mut measured = BashDurations::default();
+    let mut measured = ToolDurations::default();
     for (id, ms) in [
         ("short", 1100),
         ("long", 4000),
@@ -392,42 +392,37 @@ fn native_claude_bash_exec_excludes_queued_siblings_without_serializing_parallel
         ("one", 1000),
         ("three", 3000),
     ] {
-        measured.observe_post(&measurement(id, ms));
+        measured.record(&measurement(id, ms));
     }
     let expected = [
-        ("nine", 2562, 9000),
-        ("two", 2757, 2000),
-        ("three", 16000, 3000),
-        ("one", 16213, 1000),
-        ("long", 30000, 4000),
-        ("short", 30010, 1100),
-        ("control-a", 35000, 50),
-        ("control-b", 35100, 100),
+        ("nine", 2562, Some(9000), Some(9799)),
+        ("two", 2757, Some(2000), None),
+        ("three", 16000, Some(3000), Some(3149)),
+        ("one", 16213, Some(1000), None),
+        ("long", 30000, Some(4000), Some(4200)),
+        ("short", 30010, Some(1100), Some(1190)),
+        ("control-a", 35000, Some(50), Some(50)),
+        ("control-b", 35100, Some(100), Some(100)),
+        ("uncertain-a", 36000, None, None),
+        ("uncertain-b", 36100, Some(200), Some(200)),
+        ("clock-a", 37000, Some(300), Some(300)),
+        ("clock-b", 37100, None, None),
     ];
-    let projection = |records: &[Value], durations: &BashDurations| {
+    let projection = |records: &[Value], durations: &ToolDurations| {
         native_claude_events_with_durations(records, durations)
             .into_iter()
             .map(|e| (e.span_id.unwrap(), e.offset_ms, e.exec_ms))
             .collect::<Vec<_>>()
     };
-    for (receipts, present) in [(&measured, true), (&BashDurations::default(), false)] {
-        let actual = projection(&rows, receipts);
-        assert_eq!(actual.len(), expected.len() + 4);
-        assert!(
-            actual[expected.len()..]
-                .iter()
-                .all(|(_, _, ran)| ran.is_none())
-        );
-        for ((id, offset, ran), (want, issued, measured_ms)) in actual.iter().zip(expected) {
-            assert_eq!((id.as_str(), *offset), (want, Some(issued)));
-            assert_eq!(
-                *ran,
-                (present || want.starts_with("control-")).then_some(measured_ms),
-                "{id}"
-            );
-        }
-    }
-    measured.observe_post(&measurement("two", 2001));
+    assert_eq!(
+        projection(&rows, &measured),
+        expected.map(|(id, at, hooked, _)| (id.to_owned(), Some(at), hooked))
+    );
+    assert_eq!(
+        projection(&rows, &ToolDurations::default()),
+        expected.map(|(id, at, _, transcript)| (id.to_owned(), Some(at), transcript))
+    );
+    measured.record(&measurement("two", 2001));
     let mut wrong_origin = rows[2].clone();
     wrong_origin["sourceToolAssistantUUID"] = json!("unrelated-record");
     wrong_origin["timestamp"] = json!(start);

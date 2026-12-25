@@ -155,7 +155,7 @@ fn tool_durations_survive_joined_prompts_child_agents_and_failures() {
         );
     }
     let file = fs::metadata(&r.path).unwrap();
-    let measured = collector::BashDurations::for_run(native, &r.path, [file.dev(), file.ino()], 0);
+    let measured = collector::ToolDurations::for_source(native, &r.path, [file.dev(), file.ino()]);
     assert_eq!(
         ["joined", "in-child", "failed"].map(|id| measured.get(id)),
         [Some(Some(2000)), Some(Some(30)), Some(Some(9000))]

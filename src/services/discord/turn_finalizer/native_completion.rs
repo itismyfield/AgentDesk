@@ -11,7 +11,7 @@ use crate::services::discord::session_locator::channel_key;
 use crate::services::discord::settings::resolve_role_binding;
 use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
 use crate::services::discord::turn_finalizer::transcript_lines::{
-    BashWindows, WatcherToolState, process_watcher_lines,
+    WatcherToolState, apply_measured_durations, process_watcher_lines,
 };
 use crate::services::discord::{ChannelId, SharedData};
 use crate::services::tui_input::human_frame::history::v2::Source;
@@ -152,9 +152,8 @@ fn read_run(
     let mut fold = RunFold::open(source, run, (start, end), file)?;
     fold.read((start, end), file)?;
     let closed_at = fold.tools.native_claude_through().or(fold.codex_time);
-    let bash_windows = fold.tools.attach_native_claude_tools(&source.transcript);
+    fold.tools.attach_native_claude_tools(&source.transcript);
     Ok(CompletionPayload {
-        bash_windows,
         body: fold.body,
         closed_at,
         record_ids: fold.record_ids,
@@ -332,7 +331,7 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
         let opener = read_opener(&mut BufReader::new(&file), range.0, range.1)
             .ok_or("ticketless run opener unavailable")?;
         let mut payload = CompletionPayload::capture_range(&source, Some(save.run), range)?;
-        payload.apply_bash_durations(&source, save.run);
+        payload.apply_tool_durations(&source);
         Ok::<_, String>((opener, payload))
     });
     let (opener, payload) = read.await.map_err(|e| e.to_string())??;
@@ -476,8 +475,6 @@ fn transcript_entry<'a>(
 
 #[derive(Default, serde::Serialize)]
 pub(in crate::services::discord::turn_finalizer) struct CompletionPayload {
-    #[serde(skip)]
-    bash_windows: BashWindows,
     body: String,
     events: Vec<SessionTranscriptEvent>,
     #[serde(skip)]
@@ -489,15 +486,14 @@ pub(in crate::services::discord::turn_finalizer) struct CompletionPayload {
 }
 
 impl CompletionPayload {
-    fn apply_bash_durations(&mut self, source: &Source, run: u64) {
+    fn apply_tool_durations(&mut self, source: &Source) {
         if source.provider == "claude" {
-            let measured = crate::services::claude_tui::activity::BashDurations::for_run(
+            let measured = crate::services::claude_tui::activity::ToolDurations::for_source(
                 &source.session_id,
                 &source.transcript,
                 source.file,
-                run,
             );
-            self.bash_windows.apply(&mut self.events, &measured);
+            apply_measured_durations(&mut self.events, &measured);
         }
     }
 
@@ -559,10 +555,8 @@ impl CompletionPayload {
             if transcript.digest()? != digest {
                 return Err("native completion transcript changed".into());
             }
-            if let (Some(source), Some(run)) =
-                (evidence.ticket.source.as_ref(), evidence.run.as_ref())
-            {
-                transcript.apply_bash_durations(source, run.start);
+            if let Some(source) = &evidence.ticket.source {
+                transcript.apply_tool_durations(source);
             }
             Ok(transcript)
         })

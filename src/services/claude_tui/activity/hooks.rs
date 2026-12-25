@@ -9,60 +9,67 @@ use crate::services::tui_prompt_dedupe::{
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct BashDurations(Arc<BTreeMap<String, Option<u64>>>);
+const DURATION_LIMIT: usize = 2048;
 
-impl BashDurations {
-    pub fn observe_post(&mut self, payload: &Value) {
-        if payload["hook_event_name"] != "PostToolUse"
-            || payload["tool_name"] != "Bash"
-            || payload["tool_input"]["run_in_background"] == true
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ToolDurations(Arc<VecDeque<(String, Option<u64>)>>);
+
+impl ToolDurations {
+    pub fn record(&mut self, payload: &Value) {
+        if payload["tool_input"]["run_in_background"] == true
             || !payload["tool_response"]["backgroundTaskId"].is_null()
         {
             return;
         }
-        let Some(id) = payload["tool_use_id"]
-            .as_str()
-            .filter(|id| !id.is_empty() && id.len() <= 128)
-        else {
+        let (Some(id), Some(ms)) = (
+            payload["tool_use_id"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 128),
+            payload["duration_ms"].as_u64(),
+        ) else {
             return;
         };
-        let Some(ms) = payload["duration_ms"].as_u64() else {
+        let known = Arc::make_mut(&mut self.0);
+        if let Some((_, old)) = known.iter_mut().find(|(old, _)| old == id) {
+            *old = old.filter(|old| *old == ms);
             return;
-        };
-        if self.0.len() < 512 || self.0.contains_key(id) {
-            Arc::make_mut(&mut self.0)
-                .entry(id.into())
-                .and_modify(|old| {
-                    if *old != Some(ms) {
-                        *old = None;
-                    }
-                })
-                .or_insert(Some(ms));
         }
+        if known.len() == DURATION_LIMIT {
+            known.pop_front();
+        }
+        known.push_back((id.into(), Some(ms)));
     }
 
     pub fn get(&self, id: &str) -> Option<Option<u64>> {
-        self.0.get(id).copied()
+        self.0
+            .iter()
+            .find_map(|(known, ms)| (known == id).then_some(*ms))
     }
 
-    pub fn for_run(session: &str, path: &Path, file: [u64; 2], run: u64) -> Self {
-        let state = ledger();
-        let mut owners = state.entries.iter().filter(|(pinned, _)| {
-            pinned.native == session
-                && pinned.path == path
-                && [pinned.file.0, pinned.file.1] == file
-        });
-        match (owners.next(), owners.next()) {
-            (Some((_, entry)), None) if !entry.tainted => {
-                entry.bash_durations.get(&run).cloned().unwrap_or_default()
-            }
-            _ => Self::default(),
-        }
+    pub fn for_source(session: &str, path: &Path, file: [u64; 2]) -> Self {
+        ledger()
+            .entries
+            .iter()
+            .find(|(pinned, _)| {
+                pinned.native == session
+                    && pinned.path == path
+                    && [pinned.file.0, pinned.file.1] == file
+            })
+            .map(|(_, entry)| entry.tool_durations.clone())
+            .unwrap_or_default()
+    }
+}
+
+fn record_duration(source: &Source, payload: &Value) {
+    let mut state = ledger();
+    if Source::current(&source.session).as_ref() == Some(source)
+        && let Some(entry) = entry(&mut state.entries, source)
+    {
+        entry.tool_durations.record(payload);
     }
 }
 
@@ -144,8 +151,18 @@ pub(in crate::services::claude_tui) fn observe_hook<'a>(
             || at < source.visit
             || native != source.native
             || path != source.path.as_path()
-    }) || ((payload["agent_id"].is_string() || payload["agent_transcript_path"].is_string())
-        && *kind != HookEventKind::SubagentStop)
+    }) {
+        return None;
+    }
+    if matches!(
+        kind,
+        HookEventKind::PostToolUse | HookEventKind::PostToolUseFailure
+    ) && let Some(source) = &source
+    {
+        record_duration(source, payload);
+    }
+    if (payload["agent_id"].is_string() || payload["agent_transcript_path"].is_string())
+        && *kind != HookEventKind::SubagentStop
     {
         return None;
     }
@@ -245,24 +262,6 @@ pub(in crate::services::claude_tui) fn observe_hook<'a>(
     if *entry != before {
         entry.revision += 1;
         super::poll::CHANGED.notify_one();
-    }
-    if !entry.tainted
-        && *kind == HookEventKind::PostToolUse
-        && frame.caught_up()
-        && let Some(turn) = &frame.turn
-        && at >= turn.at
-        && prompt_id.is_some()
-        && prompt_id == turn.prompt.as_deref()
-        && payload["tool_name"] == "Bash"
-    {
-        entry
-            .bash_durations
-            .entry(turn.floor)
-            .or_default()
-            .observe_post(payload);
-        if entry.bash_durations.len() > 2 {
-            entry.bash_durations.pop_first();
-        }
     }
     None
 }

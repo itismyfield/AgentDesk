@@ -12,7 +12,7 @@ mod transcript;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::session_host::{self, TmuxSourceAuthority};
 use chrono::{DateTime, Utc};
-pub use hooks::BashDurations;
+pub use hooks::ToolDurations;
 pub(super) use hooks::observe_hook;
 #[cfg(any(test, feature = "test-support"))]
 pub use hooks::{
@@ -41,7 +41,7 @@ struct Entry {
     revision: u64,
     turn: Option<Turn>,
     tools: tools::Tools,
-    bash_durations: std::collections::BTreeMap<u64, BashDurations>,
+    tool_durations: ToolDurations,
     continuation: u64,
     prompted: Option<Turn>,
     stopped_prompt: Option<(String, DateTime<Utc>)>,

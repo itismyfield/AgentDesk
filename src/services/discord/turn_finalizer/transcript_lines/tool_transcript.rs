@@ -2,7 +2,7 @@ use super::{
     SessionTranscriptEvent, SessionTranscriptEventKind, WatcherToolState, format_tool_input,
 };
 use crate::domain::provider::ProviderKind;
-use crate::services::claude_tui::activity::BashDurations;
+use crate::services::claude_tui::activity::ToolDurations;
 use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
 use crate::services::tui_o::writer::ReplCalls;
 use chrono::{DateTime, Utc};
@@ -78,161 +78,87 @@ impl AgentCall {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct CallTime {
+    position: usize,
     requested: Option<DateTime<Utc>>,
-    origin: Option<String>,
     finished: Option<DateTime<Utc>>,
-    bash: bool,
-    overlaps: bool,
+    repeated: bool,
+}
+
+impl CallTime {
+    fn window(&self) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+        self.requested
+            .zip(self.finished)
+            .filter(|(requested, finished)| requested <= finished)
+    }
+
+    fn may_have_waited_for(&self, earlier: &Self) -> bool {
+        self.window().zip(earlier.window()).is_some_and(
+            |((requested, finished), (began, released))| {
+                (began, earlier.position) < (requested, self.position)
+                    && requested < released
+                    && released <= finished
+            },
+        )
+    }
 }
 
 #[derive(Clone, Default)]
-struct ToolTimes {
-    calls: BTreeMap<String, CallTime>,
-    pending_bash: BTreeSet<String>,
-}
+struct ToolTimes(BTreeMap<String, CallTime>);
 
-#[derive(Default)]
-pub(in crate::services::discord::turn_finalizer) struct BashWindows(BTreeMap<String, u64>);
-
-impl BashWindows {
-    pub(in crate::services::discord::turn_finalizer) fn apply(
-        &self,
-        events: &mut [SessionTranscriptEvent],
-        measured: &BashDurations,
-    ) {
-        for event in events {
-            if event.tool_name.as_deref() == Some("Bash")
-                && event.parent_span_id.is_none()
-                && let Some(id) = event.span_id.as_deref()
-                && let Some(window) = self.0.get(id)
-                && let Some(ms) = measured.get(id)
-            {
-                event.exec_ms = ms.filter(|ms| ms <= window);
-            }
+pub(in crate::services::discord::turn_finalizer) fn apply_measured_durations(
+    events: &mut [SessionTranscriptEvent],
+    measured: &ToolDurations,
+) {
+    for event in events {
+        if !matches!(event.tool_name.as_deref(), Some("Agent" | "Task"))
+            && let Some(ms) = event.span_id.as_deref().and_then(|id| measured.get(id))
+        {
+            event.exec_ms = ms;
         }
     }
 }
 
 impl ToolTimes {
     fn observe(&mut self, record: &Value) {
+        let at = claude_transcript_line_timestamp(record);
         if record["type"] == "assistant" {
-            let real = record["isVirtual"] != true;
-            let requested = claude_transcript_line_timestamp(record).filter(|_| real);
             for block in blocks(record).filter(|block| block["type"] == "tool_use") {
-                let Some(span) = tool_id(&block["id"]) else {
-                    continue;
-                };
-                if let Some(old) = self.calls.get_mut(span) {
-                    old.requested = None;
-                    old.finished = None;
-                    continue;
+                if let Some(span) = tool_id(&block["id"]) {
+                    let position = self.0.len();
+                    self.0
+                        .entry(span.to_owned())
+                        .and_modify(|call| call.repeated = true)
+                        .or_insert(CallTime {
+                            position,
+                            requested: at.filter(|_| record["isVirtual"] != true),
+                            finished: None,
+                            repeated: false,
+                        });
                 }
-                let bash = real && block["name"] == "Bash";
-                let overlaps = bash && !self.pending_bash.is_empty();
-                if bash {
-                    if self.pending_bash.len() == 1
-                        && let Some(old) = self
-                            .pending_bash
-                            .first()
-                            .and_then(|id| self.calls.get_mut(id))
-                    {
-                        old.overlaps = true;
-                    }
-                    self.pending_bash.insert(span.into());
-                }
-                self.calls.insert(
-                    span.into(),
-                    CallTime {
-                        requested,
-                        origin: bash
-                            .then(|| tool_id(&record["uuid"]))
-                            .flatten()
-                            .map(str::to_owned),
-                        finished: None,
-                        bash,
-                        overlaps,
-                    },
-                );
             }
-        } else if record["type"] == "user" && record["isVirtual"] != true {
-            let single = tool_results(record).nth(1).is_none();
-            for (span, block) in tool_results(record) {
-                let Some(call) = self.calls.get_mut(span) else {
-                    continue;
-                };
-                if self.pending_bash.contains(span)
-                    && [
-                        block.get("sourceToolAssistantUUID"),
-                        single
-                            .then(|| record.get("sourceToolAssistantUUID"))
-                            .flatten(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .filter(|id| !id.is_null())
-                    .any(|id| tool_id(id).is_none_or(|id| Some(id) != call.origin.as_deref()))
-                {
-                    continue;
-                }
-                if call.finished.is_none()
-                    && let (Some(start), Some(end)) =
-                        (call.requested, claude_transcript_line_timestamp(record))
-                    && end >= start
-                {
-                    call.finished = Some(end);
-                    self.pending_bash.remove(span);
+        } else if record["type"] == "user" {
+            for (span, _) in tool_results(record) {
+                if let Some(call) = self.0.get_mut(span) {
+                    call.finished = call.finished.or(at);
                 }
             }
         }
     }
 
-    fn apply(&self, events: &mut [SessionTranscriptEvent]) -> BashWindows {
-        let mut by_time: Vec<_> = self
-            .calls
-            .iter()
-            .filter_map(|(span, call)| {
-                call.bash
-                    .then_some((call.requested?, call.finished?, span.as_str()))
-            })
-            .collect();
-        by_time.sort_unstable();
-        let mut out_of_order = BTreeSet::new();
-        let mut furthest = None;
-        for (start, end, span) in by_time {
-            if let Some((latest, earlier)) = furthest {
-                if start < latest {
-                    out_of_order.insert(earlier);
-                    out_of_order.insert(span);
-                }
-                if end <= latest {
-                    continue;
-                }
-            }
-            furthest = Some((end, span));
-        }
-        let mut windows = BashWindows::default();
+    fn apply(&self, events: &mut [SessionTranscriptEvent]) {
         for event in events {
             if !matches!(event.tool_name.as_deref(), Some("Agent" | "Task"))
-                && let Some(span) = event.span_id.as_ref()
-                && let Some(call) = self.calls.get(span)
+                && let Some(call) = event.span_id.as_ref().and_then(|span| self.0.get(span))
             {
-                let elapsed = call
-                    .requested
-                    .zip(call.finished)
+                let waited = || self.0.values().any(|other| call.may_have_waited_for(other));
+                event.exec_ms = call
+                    .window()
+                    .filter(|_| !call.repeated && !waited())
                     .and_then(|(start, end)| u64::try_from((end - start).num_milliseconds()).ok());
-                event.exec_ms =
-                    elapsed.filter(|_| !call.overlaps && !out_of_order.contains(span.as_str()));
-                if event.tool_name.as_deref() == Some("Bash")
-                    && event.parent_span_id.is_none()
-                    && let Some(elapsed) = elapsed
-                {
-                    windows.0.insert(span.clone(), elapsed);
-                }
             }
         }
-        windows
     }
 }
 
@@ -576,14 +502,10 @@ impl ClaudeTools {
         .then_some(events)
     }
 
-    fn attach(
-        mut self,
-        transcript: &Path,
-        events: &mut Vec<SessionTranscriptEvent>,
-    ) -> BashWindows {
-        let windows = self.times.apply(events);
+    fn attach(mut self, transcript: &Path, events: &mut Vec<SessionTranscriptEvent>) {
+        self.times.apply(events);
         if self.calls.is_empty() {
-            return windows;
+            return;
         }
         let mut remaining = TURN_CHILD_BYTES;
         let mut agents = BTreeMap::new();
@@ -673,7 +595,6 @@ impl ClaudeTools {
                 drop(events.splice(i + 1..i + 1, nested));
             }
         }
-        windows
     }
 }
 
@@ -770,15 +691,10 @@ impl WatcherToolState {
         self.native_run.as_ref()?.claude.as_ref()?.through
     }
 
-    pub(in crate::services::discord::turn_finalizer) fn attach_native_claude_tools(
-        &mut self,
-        transcript: &Path,
-    ) -> BashWindows {
-        self.native_run
-            .as_mut()
-            .and_then(|run| run.claude.take())
-            .map(|tools| tools.attach(transcript, &mut self.transcript_events))
-            .unwrap_or_default()
+    pub(in crate::services::discord) fn attach_native_claude_tools(&mut self, transcript: &Path) {
+        if let Some(tools) = self.native_run.as_mut().and_then(|run| run.claude.take()) {
+            tools.attach(transcript, &mut self.transcript_events);
+        }
     }
 
     pub(super) fn observe_native_codex_run(&mut self, record: &Value) {

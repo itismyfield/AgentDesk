@@ -56,7 +56,7 @@ fn checked(source: &Source, stamp: &Stamp) -> Option<()> {
         let starts_work = ["hookEvent", "hookName"].iter().any(|key| {
             matches!(
                 attachment[key].as_str(),
-                Some("UserPromptSubmit" | "PreToolUse" | "PostToolUse")
+                Some("UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "PostToolUseFailure")
             )
         });
         let has_output = !attachment["stdout"].is_null()

@@ -7,7 +7,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_backend::StreamLineState;
 #[path = "transcript_lines/tool_transcript.rs"]
 mod tool_transcript;
-pub(super) use tool_transcript::BashWindows;
+pub(super) use tool_transcript::apply_measured_durations;
 use tool_transcript::{NativeRun, tool_id};
 #[path = "transcript_lines/native_codex.rs"]
 mod native_codex;
