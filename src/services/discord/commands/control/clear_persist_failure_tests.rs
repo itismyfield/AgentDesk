@@ -406,7 +406,7 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_pg() {
         let report = clear(shared.clone()).await.expect("a clear always commits");
         assert_eq!(
             report.reply(),
-            format!("세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.\n{RETRY_LANDED}")
+            format!("세션을 초기화했어요.\n{RETRY_LANDED}")
         );
         assert_eq!(
             (report.retried, report.failed),
