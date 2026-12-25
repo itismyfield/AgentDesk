@@ -28,13 +28,7 @@ enum Hook {
     /// #6035: the given primary's merged head absorbs the id and claims its
     /// turn between the scan snapshot and the enqueue.
     AbsorbInto(MessageId),
-    /// Like `AbsorbInto`, then the turn ends (delivered or not)
-    /// before the enqueue lands.
-    AbsorbAndEnd {
-        primary: MessageId,
-        delivered: bool,
-    },
-    AbsorbAndDeliverEpisode(MessageId),
+    AbsorbAndEnd(MessageId),
 }
 
 #[derive(Debug)]
@@ -246,28 +240,11 @@ impl CatchUpDiscordApi for StrictApi {
                     .await;
                     enqueue(intervention).await
                 }
-                Some(Hook::AbsorbAndEnd { primary, delivered }) => {
-                    let end = claim_cas_tests::absorb_and_end;
-                    end(shared, provider, channel_id, message_id, primary, delivered).await;
-                    enqueue(intervention).await
-                }
-                Some(Hook::AbsorbAndDeliverEpisode(primary)) => {
-                    let nonce = absorbed_active_tests::absorb_and_claim(
-                        shared,
-                        provider,
-                        channel_id,
-                        &[message_id],
-                        primary,
+                Some(Hook::AbsorbAndEnd(primary)) => {
+                    claim_cas_tests::absorb_and_end(
+                        shared, provider, channel_id, message_id, primary,
                     )
                     .await;
-                    completed_turn_ledger::append_completed_episode(
-                        provider,
-                        channel_id.get(),
-                        primary.get(),
-                        Some(&nonce),
-                    )
-                    .unwrap();
-                    discord::mailbox_finish_turn(shared, provider, channel_id).await;
                     enqueue(intervention).await
                 }
                 None => enqueue(intervention).await,

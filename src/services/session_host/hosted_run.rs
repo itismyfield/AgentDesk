@@ -183,17 +183,32 @@ impl HostedRun for CoreExecution {
     fn compact(&self, claude: bool, logical: &str, current: &dyn Fn() -> bool) -> Outcome {
         let observe = || self.host().observe_status(self.session());
         let ready = || !claude || readiness::control_ready(logical, Some(self.nonce()));
-        let send = |command: &str| {
-            composer_lock::with_composer_mutation_lock(logical, || match claude {
-                true => readiness::compacting(
-                    logical,
-                    || self.enter(command),
-                    |run| *run == InputRun::Applied,
-                ),
-                false => typed(self.submit(command)),
-            })
+        let send = |command: &str, current: &dyn Fn() -> bool| {
+            let refused = || InputRun::Refused(InputRefusal::IdentityMismatch);
+            if !current() {
+                return refused();
+            }
+            if !claude {
+                return typed(self.submit(command));
+            }
+            readiness::compacting(
+                logical,
+                || match taken(self.press(&[HostKey::CtrlS])) {
+                    InputRun::Applied if current() => typed(self.submit(command)),
+                    InputRun::Applied => refused(),
+                    kept => kept,
+                },
+                |run| *run == InputRun::Applied,
+            )
         };
-        compact::submit(observe, ready, send, current)
+        compact::submit(
+            logical,
+            observe,
+            ready,
+            send,
+            current,
+            Duration::from_millis(500),
+        )
     }
 }
 
@@ -302,7 +317,7 @@ fn wait<T>(timeout: Duration, mut observe: impl FnMut() -> Result<T, String>) ->
 
 const BUSY: &str = "앞 작업이 아직 끝나지 않아 입력 준비를 확인하지 못했습니다";
 
-fn ready_pane(pane: &dyn HostedRun, logical: &str) -> Result<(), String> {
+pub(super) fn ready_pane(pane: &dyn HostedRun, logical: &str) -> Result<(), String> {
     (pane.rests() && readiness::control_ready(logical, Some(pane.nonce())))
         .then_some(())
         .ok_or_else(|| BUSY.into())
