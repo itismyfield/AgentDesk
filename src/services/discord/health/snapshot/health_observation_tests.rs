@@ -17,6 +17,9 @@ use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+use crate::services::turn_orchestrator::native_settlement::{
+    AttemptId, Frame, FrameHash, SettlementEvent, Ticket,
+};
 
 const BUDGET: Duration = Duration::from_secs(2);
 
@@ -295,15 +298,20 @@ fn health_detail_reports_persisted_queue_holds_input() {
 /// entries, the stalled ones are named and never read as idle, and the build ends in time.
 #[test]
 fn health_snapshot_parallel_actors_keep_other_channels() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::new();
     let main = main_runtime();
     let parked = parked_runtime();
     let registry = HealthRegistry::new();
-    let (claude, codex) = main.block_on(async {
-        (
-            provider(&registry, "claude").await,
-            provider(&registry, "codex").await,
-        )
+    let mut codex = discord::make_shared_data_for_tests();
+    Arc::get_mut(&mut codex).unwrap().provider = ProviderKind::Codex;
+    let stored = discord::runtime_bootstrap::test_fixture::StoredRuntime::at(root.path());
+    stored.attach(&codex);
+    let claude = main.block_on(async {
+        let running = channel(6_871_310_000, 6);
+        let (_, plan) = planned_attempt(&ProviderKind::Codex, &codex, running);
+        store_event(&codex, running, plan).await;
+        registry.register("codex".into(), codex.clone()).await;
+        provider(&registry, "claude").await
     });
     let stalled = [channel(6_871_310_000, 1), channel(6_871_310_000, 2)];
     for stalled in stalled {
@@ -342,10 +350,9 @@ fn health_snapshot_parallel_actors_keep_other_channels() {
             claude["active_turns"], 2,
             "only answered actors are counted"
         );
-        assert_eq!(
-            provider_entry(&json, "codex")["runtime_state_complete"],
-            true
-        );
+        let codex = provider_entry(&json, "codex");
+        assert_eq!(codex["runtime_state_complete"], true);
+        assert_eq!(codex["active_turns"], 2, "the stored turn is counted too");
         assert!(reasons(&json).contains(&"mailbox_snapshot_unavailable".to_string()));
         assert_ne!(json["status"], "healthy");
         assert_eq!(json["fully_recovered"], false);
@@ -563,4 +570,97 @@ fn health_reports_a_queue_of_only_capped_inputs_as_parked_not_blocked() {
         |channel| mailbox(&json, "antigravity", channel).unwrap()["relay_stall_state"].clone();
     assert_eq!(state(parked), "queue_parked");
     assert_eq!(state(waiting), "queue_blocked");
+}
+
+fn planned_attempt(
+    provider: &ProviderKind,
+    shared: &SharedData,
+    channel: ChannelId,
+) -> (AttemptId, SettlementEvent) {
+    let attempt = AttemptId {
+        namespace: format!("{}/{}", provider.as_str(), shared.token_hash),
+        key: channel.to_string(),
+    };
+    let plan = SettlementEvent::Plan {
+        attempt: attempt.clone(),
+        ticket: Ticket {
+            input: channel.get(),
+            generation: 1,
+        },
+        frame: Frame {
+            hash: FrameHash::Sha256([1; 32]),
+            offset: 0,
+        },
+        attribution: None,
+    };
+    (attempt, plan)
+}
+
+async fn store_event(shared: &SharedData, channel: ChannelId, event: SettlementEvent) {
+    let owners = shared.restart.native_channel_owners.get().unwrap();
+    let owner = owners.channel(channel.get()).await.unwrap();
+    let mut store = owner.lock().await;
+    let epoch = store.settlement().epoch();
+    store.apply(epoch, event).unwrap();
+    store.wait_commit().unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_restarted_runtime_counts_its_stored_turn_until_it_settles() {
+    use crate::services::discord::commands::{build_health_report, build_status_report};
+    use crate::services::discord::health::channel_has_active_turn;
+    use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
+    use crate::services::turn_orchestrator::native_settlement::Command;
+
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let stored = StoredRuntime::at(root.path());
+        let mut shared = discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+        stored.attach(&shared);
+        let running = channel(6_871_320_000, 1);
+        let (attempt, plan) = planned_attempt(&provider, &shared, running);
+        let settle = SettlementEvent::Attempt {
+            attempt,
+            command: Command::MarkNotSent,
+        };
+        for (event, turns) in [(plan, 1), (settle, 0)] {
+            store_event(&shared, running, event).await;
+            shared = stored.restart(shared);
+            let registry = HealthRegistry::new();
+            registry
+                .register(provider.as_str().to_string(), shared.clone())
+                .await;
+            let (json, _) = detail(&registry).await;
+            assert_eq!(
+                provider_entry(&json, provider.as_str())["active_turns"],
+                turns
+            );
+            assert_eq!(
+                channel_has_active_turn(&registry, provider.as_str(), running).await,
+                turns == 1
+            );
+            if turns == 1 {
+                let file = root
+                    .path()
+                    .join("runtime/native-settlement")
+                    .join(format!("{}~{}", provider.as_str(), shared.token_hash))
+                    .join(format!("{running}.json"));
+                let hidden = file.with_extension("hidden");
+                std::fs::rename(&file, &hidden).unwrap();
+                let (json, _) = detail(&registry).await;
+                let guarded = channel_has_active_turn(&registry, provider.as_str(), running).await;
+                let health = build_health_report(&shared, &provider, running).await;
+                let status = build_status_report(&shared, &provider, running).await;
+                std::fs::rename(&hidden, &file).unwrap();
+                for report in [health, status] {
+                    assert!(report.contains("- state: `unknown`"), "{report}");
+                }
+                let complete =
+                    provider_entry(&json, provider.as_str())["runtime_state_complete"].as_bool();
+                assert_eq!((complete, guarded), (Some(false), true));
+            }
+        }
+    }
 }

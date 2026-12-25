@@ -46,7 +46,8 @@ impl RexHost {
     }
 
     fn process(&self, handle: &str) -> Result<Option<Value>, HostError> {
-        found(Terminal::of(handle).and_then(|target| self.cli.terminal(target, "process")))
+        let read = Terminal::of(handle).and_then(|target| self.cli.terminal(target, "process"));
+        Ok(found(read)?.filter(|it| it["last_exit"].is_null() && !it["child"].is_null()))
     }
 
     fn press(&self, session: HostSessionRef<'_>, keys: &[&str]) -> Result<(), CallFailure> {
@@ -65,6 +66,7 @@ impl RexHost {
                 "options": {
                     "shell": "none", "login": false, "command": spec.argv,
                     "cwd": spec.cwd, "env": env,
+                    "exit": {"on_completion": true, "quick_exit_threshold_ms": 0},
                 },
             }}}],
         });

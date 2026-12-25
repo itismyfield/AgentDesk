@@ -36,7 +36,8 @@ impl StopReply {
             |outcome: &str| serde_json::json!({"outcome": outcome, "effect_started": false});
         match &self.stop {
             CommandStop::Observed(sent) => {
-                serde_json::json!({"outcome": if *sent {"native_pending"} else {"unconfirmed"}, "effect_started": sent})
+                serde_json::json!({"outcome": if *sent {"native_pending"} else {"unconfirmed"},
+                    "intent": if *sent {"recorded"} else {"refused"}, "effect_started": sent})
             }
             CommandStop::Stop(_) => {
                 serde_json::json!({"outcome": "stopping", "effect_started": true})

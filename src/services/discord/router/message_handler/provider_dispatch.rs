@@ -310,10 +310,19 @@ mod herdr {
             return hosted_turn_launch::codex(codex, plan.host, child, &ports, sender);
         }
         let herdr = claude_turn(turn, plan, pool, owner(turn.provider, turn.channel_id)?);
-        let key = crate::services::platform::active_provider_context(turn.provider.as_str())
+        execute_claude(herdr, plan, &ports, sender)
+    }
+
+    pub(super) fn execute_claude(
+        herdr: HerdrTurn<'_>,
+        plan: &HerdrTurnPlan,
+        ports: &dyn HerdrTurnPorts,
+        sender: Sender<StreamMessage>,
+    ) -> Result<(), String> {
+        let key = crate::services::platform::active_provider_context(&herdr.owner.provider)
             .and_then(|context| context.session_key);
         let child = herdr.plan_child(plan.row.as_ref(), key.as_deref())?;
-        hosted_turn_launch::claude(herdr, plan.host, child, &ports, sender)
+        hosted_turn_launch::claude(herdr, plan.host, child, ports, sender)
     }
 
     pub(super) fn claude_turn<'a>(

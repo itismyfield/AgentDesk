@@ -139,6 +139,7 @@ mod recorded_relay {
             system_prompt: None,
             tool_policy: Default::default(),
             model: None,
+            effort: None,
             working_directory: root.join("tmp"),
             timeout: std::time::Duration::from_secs(10),
             auth_overlay,
