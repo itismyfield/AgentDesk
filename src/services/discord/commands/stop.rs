@@ -286,10 +286,14 @@ mod tests {
             .unwrap();
         token.store_child_pid(child.id());
         child.track_cancel_token(Some(&token));
-        complete_text_stop(&shared, &provider, channel, "!stop", true, &token).await;
-        let held = mailbox.snapshot().await.cancel_token;
-        assert!(held.is_some_and(|held| Arc::ptr_eq(&held, &token)));
+        let (generation, mut exited) = token.child_exit_watch().unwrap();
         drop(child);
+        tokio::time::timeout(Duration::from_secs(5), exited.wait_for(|seen| *seen == generation))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(token.child_exit_matches(generation));
+        complete_text_stop(&shared, &provider, channel, "!stop", true, &token).await;
         tokio::time::timeout(Duration::from_secs(5), async {
             while mailbox.snapshot().await.cancel_token.is_some() {
                 tokio::time::sleep(Duration::from_millis(10)).await;

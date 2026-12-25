@@ -259,6 +259,7 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease_pg() {
             .unwrap()
             .pending_uploads
             .push("U2".into());
+        crate::services::turn_orchestrator::test_support::fail_queue_saves(f.channel, 1);
         release.send(()).unwrap();
     };
     let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
@@ -266,6 +267,8 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease_pg() {
     })
     .await
     .expect("busy must finish");
+    let previous = Arc::downgrade(taken.dispatch_lease.as_ref().unwrap());
+    drop(taken);
     assert_eq!(
         f.ids().await,
         [8_001_002, 8_001_003],
@@ -395,10 +398,7 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease_pg() {
     drop(held);
     let next = f.take().await;
     assert_eq!(next.intervention.unwrap().message_id, original.message_id);
-    assert!(!Arc::ptr_eq(
-        taken.dispatch_lease.as_ref().unwrap(),
-        next.dispatch_lease.as_ref().unwrap()
-    ));
+    assert!(!previous.ptr_eq(&Arc::downgrade(next.dispatch_lease.as_ref().unwrap())));
     f.shared.mailboxes.remove_fixture_for_test(f.channel);
 }
 
