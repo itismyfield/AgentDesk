@@ -591,7 +591,11 @@ pub async fn expire_before_resume(
     if !turn.cached_selector_matches().await {
         return Err("expired_session_selector_changed");
     }
-    if pool.is_some() {
+    if let Some(pool) = pool {
+        #[cfg(unix)]
+        crate::services::session_host::terminal_switch::forget_conversation(pool, channel.get())
+            .await
+            .map_err(|_| "expired_session_move_unsaved")?;
         record_boundary(
             shared,
             channel,

@@ -268,18 +268,6 @@ pub(in crate::services::discord) async fn clear_channel_session_state(
         .await
 }
 
-#[cfg(unix)]
-fn native_clear_endpoint(
-    shared: &SharedData,
-    channel: serenity::ChannelId,
-) -> adk_discord::services::discord::shared_state::PortFuture<'_, Option<String>> {
-    Box::pin(async move {
-        host_decision_of(shared, &ProviderKind::Claude, channel.get())
-            .await
-            .endpoint()
-    })
-}
-
 async fn clear_channel_session_state_with_audit(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -288,6 +276,8 @@ async fn clear_channel_session_state_with_audit(
     clear_source: &str,
     mut audit: Option<&mut clear_audit::ClearAudit<'_>>,
 ) -> anyhow::Result<ClearReport> {
+    #[cfg(unix)]
+    let _order = crate::services::session_host::thread_host::order(channel_id.get()).await;
     #[cfg(unix)]
     if let Some(refusal) = super::super::external_adopt::external_refusal(shared, channel_id).await
     {
@@ -303,7 +293,7 @@ async fn clear_channel_session_state_with_audit(
         audit
             .as_deref_mut()
             .map(|audit| audit as &mut dyn native::settlement::Checkpoint),
-        native::CLEAR_ACTIONS,
+        native::APPLY,
     )
     .await
     {
@@ -395,8 +385,9 @@ async fn clear_channel_session_state_with_audit(
     )
     .await;
     clear_teardown::write_boundary(shared, channel_id, previous, &mut report).await;
-    native::clear_session_memory(shared, channel_id).await;
-    native::clear_process_reset_pending(shared, channel_id).await;
+    if let Err(error) = native::clear_session_memory(shared, channel_id).await {
+        report.fail("terminal_move", &error);
+    }
     let captured_turn = cleared.removed_token.is_some();
     let stopped = stop_released_turn(provider, cleared.removed_token, clear_source).await;
     report.stop_unconfirmed = !stopped;
