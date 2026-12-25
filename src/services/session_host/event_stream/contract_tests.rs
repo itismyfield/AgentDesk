@@ -245,7 +245,7 @@ fn a_core_that_answers_nothing_does_not_hold_its_reader_past_the_deadline() {
     std::fs::write(&rex, "#!/bin/sh\nexec sleep 3\n").unwrap();
     std::fs::set_permissions(&rex, PermissionsExt::from_mode(0o755)).unwrap();
     let hosts: [Box<dyn InteractiveSessionHost>; 2] = [
-        Box::new(HerdrCoreHost::new(socket.clone())),
+        Box::new(HerdrCoreHost::new(socket.clone(), |_| None)),
         Box::new(RexHost::new(rex, socket)),
     ];
     for host in hosts {
@@ -274,7 +274,7 @@ fn a_core_that_answers_byte_by_byte_does_not_hold_its_caller_past_the_deadline()
             std::thread::sleep(Duration::from_millis(50));
         }
     });
-    let host = HerdrCoreHost::new(socket);
+    let host = HerdrCoreHost::new(socket, |_| None);
     let session = HostSessionRef {
         kind: host.kind(),
         name: "t0",
@@ -284,6 +284,18 @@ fn a_core_that_answers_byte_by_byte_does_not_hold_its_caller_past_the_deadline()
     let held = asked.elapsed();
     assert!(held < Duration::from_secs(4), "held for {held:?}");
     join_within(core, WAIT_CAP);
+}
+
+#[test]
+fn an_hc_core_that_is_not_running_is_woken_once_and_then_answers() {
+    for leftover in [false, true] {
+        let core = FakeCore::start(HostKind::HerdrCore);
+        let wakes = core.woken_by_hc(leftover);
+        assert_eq!(core.host().answers(), Ok(()), "leftover={leftover}");
+        let woken = std::fs::read_to_string(wakes).unwrap();
+        assert_eq!(woken, format!("{} ls\n", core.socket().display()));
+        assert_eq!(core.world().calls, ["terminal.list"]);
+    }
 }
 
 fn waits(ready: u64, start: u64) -> FirstInputWaits {
