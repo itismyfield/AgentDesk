@@ -1,8 +1,8 @@
 #[path = "recorded_turn.rs"]
 mod recorded_turn;
 pub use recorded_turn::{
-    PromptFailure, RecordedObserver, RecordedRequest, last_model_options, prompt_recorded,
-    recorded_state, recover_prompt,
+    PromptFailure, RecordedObserver, RecordedRequest, TurnDisplay, last_model_options,
+    prompt_recorded, recorded_state, recover_prompt,
 };
 
 use std::fs;

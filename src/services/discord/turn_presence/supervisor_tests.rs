@@ -770,6 +770,21 @@ for line in sys.stdin:
             });
             assert_eq!(status(parent).unwrap()["reason"], "error");
             assert_eq!(busy(parent), Some(false));
+            for (stop, expected) in [("end_turn", Some("done")), ("unrecognized", None)] {
+                let (next, task, cancel, mut seen) = start(child, stop);
+                let running = seen.0.clone();
+                tokio::join!(run(&next, &cancel, &mut seen), async {
+                    running.notified().await;
+                    cancel.publish_cancel("explicit_stop");
+                });
+                assert_eq!(
+                    status(child)
+                        .as_ref()
+                        .map(|s| s["reason"].as_str().unwrap()),
+                    expected
+                );
+                task.abort();
+            }
         },
         WAIT_CAP,
     )

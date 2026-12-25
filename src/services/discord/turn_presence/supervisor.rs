@@ -183,10 +183,27 @@ fn query<T>(channel: u64, read: impl FnOnce(&Presence) -> T) -> Option<T> {
         let presence = lock(&PRESENCE).get(&channel)?.clone();
         return Some(read(&lock(&presence)));
     }
-    let (state, since) = adk_runtime::services::agy_acp::relay::launch::recorded_state(channel)?;
+    use adk_runtime::services::agy_acp::relay::{
+        launch::recorded_state,
+        output::{RecordedTerminal::Stop, StopReason},
+    };
+    let turn = recorded_state(channel)?;
+    if adk_runtime::services::session_host::execution_closing(&turn.execution.simple().to_string())
+    {
+        return None;
+    }
+    let state = match &turn.terminal {
+        None if turn.permission_pending() => Blocked,
+        None => Working,
+        Some(Stop(StopReason::Cancelled)) => Idle,
+        Some(Stop(StopReason::Other(_))) => return None,
+        Some(Stop(StopReason::Refusal)) => Error,
+        Some(Stop(_)) if !turn.failed => Done,
+        Some(_) => Error,
+    };
     let mut presence = Presence::new();
-    presence.activity_since = since;
-    presence.observed_at = Some(since);
+    presence.activity_since = turn.since?;
+    presence.observed_at = turn.since;
     (presence.activity, presence.reason) = match state {
         Working => (Activity::Busy, "working"),
         Blocked => (Activity::Busy, "permission_pending"),

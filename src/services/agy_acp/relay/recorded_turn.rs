@@ -28,7 +28,6 @@ use crate::services::agy_acp::{
     wire,
 };
 use crate::services::provider::{CancelSource, CancelToken, cancel_requested};
-use crate::services::session_host::Osc7501State;
 use crate::services::tui_o::ownership::{GatewayObservation, OwnershipGate};
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 
@@ -169,29 +168,31 @@ type Source<'a> = (&'a Path, &'a Header, TurnKey);
 type Authority<'a> = (&'a OwnershipGate, u64);
 
 #[derive(Clone)]
-struct TurnDisplay {
-    owner: (TurnKey, uuid::Uuid),
+pub struct TurnDisplay {
+    key: TurnKey,
+    pub execution: uuid::Uuid,
     gateway: watch::Receiver<GatewayObservation>,
     epoch: u64,
     log: std::path::PathBuf,
-    state: Option<Osc7501State>,
-    since: chrono::DateTime<chrono::Utc>,
+    pub terminal: Option<output::RecordedTerminal>,
+    pub failed: bool,
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
     permission: Weak<()>,
 }
 
 static DISPLAYS: LazyLock<Mutex<BTreeMap<u64, TurnDisplay>>> = LazyLock::new(Default::default);
 
-pub fn recorded_state(channel: u64) -> Option<(Osc7501State, chrono::DateTime<chrono::Utc>)> {
+impl TurnDisplay {
+    pub fn permission_pending(&self) -> bool {
+        self.permission.strong_count() != 0
+    }
+}
+
+pub fn recorded_state(channel: u64) -> Option<TurnDisplay> {
     let current = DISPLAYS.lock().ok()?.get(&channel)?.clone();
     current.gateway.has_changed().ok()?;
-    if current.gateway.borrow().epoch() != Some(current.epoch)
-        || !current.log.is_file()
-        || crate::services::session_host::execution_closing(&current.owner.1.simple().to_string())
-    {
-        return None;
-    }
-    let pending = current.permission.upgrade().map(|_| Osc7501State::Blocked);
-    Some((pending.or(current.state)?, current.since))
+    let owned = current.gateway.borrow().epoch() == Some(current.epoch);
+    (owned && current.since.is_some() && current.log.is_file()).then_some(current)
 }
 
 fn begin_display((dir, header, key): Source<'_>, (gate, epoch): Authority<'_>, fresh: bool) {
@@ -202,17 +203,19 @@ fn begin_display((dir, header, key): Source<'_>, (gate, epoch): Authority<'_>, f
         || !fresh
             && entries
                 .get(&header.destination)
-                .is_some_and(|old| old.owner != owner || old.epoch == epoch)
+                .is_some_and(|old| (old.key, old.execution) != owner || old.epoch == epoch)
     {
         return;
     }
     let display = TurnDisplay {
-        owner,
+        key,
+        execution: header.execution_nonce,
         gateway,
         epoch,
         log: dir.join(LOG),
-        state: None,
-        since: chrono::Utc::now(),
+        terminal: None,
+        failed: false,
+        since: None,
         permission: Weak::new(),
     };
     entries.insert(header.destination, display);
@@ -230,14 +233,14 @@ impl output::RecordedPrompt {
         let (key, execution) = self.ownership();
         let mut entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(current) = entries.get_mut(&key.destination.get())
-            && current.owner == (key, execution)
+            && (current.key, current.execution) == (key, execution)
             && current.epoch == epoch
-            && current.state.is_none_or(|s| s == Osc7501State::Working)
+            && current.terminal.is_none()
         {
-            let state = self.display_state();
-            if current.state != state {
-                current.since = chrono::Utc::now();
-                current.state = state;
+            if current.since.is_none() || self.terminal.is_some() {
+                current.since = Some(chrono::Utc::now());
+                current.terminal = self.terminal.as_ref().map(|(_, end)| end.clone());
+                current.failed = self.failure.is_some();
             }
             current.permission = permission;
         }
@@ -2327,7 +2330,7 @@ done"#,
     async fn recovered_prompt_after_authority_change_forwards_mailbox_stop_and_denies_permission() {
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let cancel = Arc::new(CancelToken::new());
-        let state = || recorded_state(808101).map(|v| v.0);
+        let state = || recorded_state(808101).map(|v| v.terminal);
         let mut relay = TestRelay::scripted_on(
             808101,
             root.path(),
@@ -2365,7 +2368,7 @@ done"#,
             stopped = drive.as_mut() => panic!("original drive stopped early: {stopped:?}"),
             () = await_within(written.notified(), WAIT_CAP) => {}
         }
-        assert_eq!(state(), Some(Osc7501State::Working));
+        assert_eq!(state(), Some(None));
         gate.lost();
         assert_eq!(state(), None);
         assert!(matches!(
@@ -2393,9 +2396,7 @@ done"#,
                         &open,
                         Some(&cancel),
                         (&gate, epoch),
-                        &mut Seen(|_: &output::RecordedPrompt| {
-                            assert_eq!(state(), Some(Osc7501State::Working))
-                        }),
+                        &mut Seen(|_: &output::RecordedPrompt| assert_eq!(state(), Some(None))),
                     )
                     .await
                     .unwrap()
@@ -2408,7 +2409,7 @@ done"#,
             WAIT_CAP,
         )
         .await;
-        assert_eq!(state(), Some(Osc7501State::Idle));
+        assert_eq!(state().unwrap(), done.terminal.clone().map(|v| v.1));
         assert!(matches!(
             done.terminal,
             Some((
@@ -2627,18 +2628,16 @@ done
                 )
                 .await
                 .unwrap();
-                use Osc7501State::{Done, Error, Idle};
-                let expected_state = match prompt {
-                    "reject-this" => Error,
-                    "cancel-this" => Idle,
-                    _ => Done,
-                };
                 if prompt == "reject-this" {
                     rejected = Some(snapshot(&relay, key));
                 } else if let Some(old) = rejected.take() {
                     old.recover_display(relay.launch.dir(), relay.launch.header(), (&gate, epoch));
+                    use output::{RecordedTerminal::Stop, StopReason::EndTurn};
+                    assert_eq!(
+                        recorded_state(808102).unwrap().terminal,
+                        Some(Stop(EndTurn))
+                    );
                 }
-                assert_eq!(recorded_state(808102).unwrap().0, expected_state);
                 let expected = if envelope {
                     crate::services::agy_acp::compose_envelope(system, prompt)
                 } else {
