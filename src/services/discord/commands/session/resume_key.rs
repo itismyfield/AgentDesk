@@ -25,7 +25,7 @@ async fn hosted_resume_key(
         channel.get(),
     )
     .await;
-    host.is_herdr().then_some(key)
+    host.endpoint().map(|_| key)
 }
 
 pub(super) async fn resume_key(

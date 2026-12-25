@@ -4095,8 +4095,8 @@ mod pending {
     };
     use crate::services::session_host::policy::permit::create_for_test;
     use crate::services::session_host::{
-        EvidenceGap, HerdrEndpoint, HerdrRegistry, HostKind, HostRecover, HostRecovery,
-        RestoreUnverified, ServerWitness, SocketHerdrReader,
+        EvidenceGap, HerdrEndpoint, HerdrRegistry, HostRecovery, RestoreUnverified, ServerWitness,
+        SocketHerdrReader,
         herdr_for_test::{
             contract::{HerdrOutcome, HerdrTransport, ServerHello, Witnessed, WriteAdmission},
             model::{HERDR_PROTOCOL, HerdrCall, HerdrRequest, HerdrResult},
@@ -4104,7 +4104,7 @@ mod pending {
             provenance::ProcessStart,
         },
         herdr_registry_for_test::force_for_test,
-        host_for,
+        recover,
     };
     use crate::services::tui_o::ownership::OwnershipGate;
     use crate::services::tui_prompt_dedupe::binding_context::context_path;
@@ -5085,7 +5085,7 @@ IFS= read -r stop
                     let read_host = async |record: HostedExecution| {
                         tokio::task::spawn_blocking(move || {
                             let reader = SocketHerdrReader::of(&record).unwrap();
-                            host_for(HostKind::Herdr).recover(HostRecover::herdr(&record, &reader))
+                            recover(&record, &reader)
                         }).await.unwrap()
                     };
                     let closes = placed.closes.load(SeqCst);

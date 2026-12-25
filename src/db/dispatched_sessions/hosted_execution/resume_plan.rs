@@ -333,6 +333,21 @@ pub(crate) async fn clear_generation_pg(pool: &PgPool, owner: &HostedOwner) -> a
     Ok(clear.generation)
 }
 
+pub(crate) async fn cleared_since_pg(
+    pool: &PgPool,
+    owner: &HostedOwner,
+    at: chrono::DateTime<chrono::Utc>,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM channel_session_clear_boundaries
+                        WHERE channel_id = $1 AND cleared_at >= $2)",
+    )
+    .bind(&owner.channel_id)
+    .bind(at)
+    .fetch_one(pool)
+    .await
+}
+
 pub(crate) async fn install_pg(
     pool: &PgPool,
     observed: &HostedObservation,
