@@ -37,6 +37,12 @@ impl OwnerTurn {
         match *self {}
     }
 }
+#[cfg(not(unix))]
+impl super::intake_turn::replay_start::OwnedInput for OwnerTurn {
+    async fn settle(self, _: super::intake_turn::replay_start::OwnedEnd) {
+        match self {}
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct StreamingTurn<'a> {

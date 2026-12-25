@@ -1,12 +1,17 @@
 use super::super::{ChannelMailboxHandle, ChannelMailboxMsg, HeadMsg};
 use super::*;
 
-type Action = Box<dyn FnOnce(&mut Option<Owner>, bool) + Send>;
+#[derive(Clone, Copy)]
+pub(crate) struct V1Load {
+    pub(crate) waiting: bool,
+    pub(crate) running: bool,
+}
+
+type Action = Box<dyn FnOnce(&mut Option<Owner>, V1Load) + Send>;
 pub struct Message(Action);
 impl Message {
-    /// `v1_holds`: the legacy queue or its dispatch reservation still holds an input.
-    pub(crate) fn run(self, owner: &mut Option<Owner>, v1_holds: bool) {
-        (self.0)(owner, v1_holds);
+    pub(crate) fn run(self, owner: &mut Option<Owner>, v1: V1Load) {
+        (self.0)(owner, v1);
     }
     pub(crate) fn refuse(self) {
         drop(self);
@@ -75,19 +80,37 @@ impl ChannelMailboxHandle {
     /// Adopts the channel's queue file in one actor turn unless its owner already holds it; an
     /// owner of another file or namespace refuses, and a legacy backlog is left to drain first.
     pub async fn v2_ensure(&self, path: PathBuf, namespace: String) -> Result<(), String> {
-        self.v2_turn(move |slot, v1_holds| match slot {
-            Some(owner)
-                if owner.path == path
-                    && owner.snapshot.namespace.as_deref() == Some(namespace.as_str()) =>
-            {
-                Ok(())
+        self.v2_turn(move |slot, v1| ensure(slot, v1.waiting, path, namespace))
+            .await
+    }
+
+    pub async fn v2_ensure_drained(
+        &self,
+        persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
+        channel: poise::serenity_prelude::ChannelId,
+    ) -> Result<(), String> {
+        use super::super::compat::{SnapshotRead, read};
+        use crate::services::turn_orchestrator::load_channel_pending_dispatch_marker_checked;
+        let (path, namespace) = v2_queue(persistence, channel)?;
+        let persistence = persistence.clone();
+        self.v2_turn(move |slot, v1| {
+            let mut holds = v1.waiting;
+            if slot.is_none() && !holds {
+                holds = match read(&path)? {
+                    Some(SnapshotRead::ReadOnlyV2(_)) => false,
+                    kept => {
+                        v1.running
+                            || kept.is_some_and(|kept| kept.holds_input())
+                            || load_channel_pending_dispatch_marker_checked(
+                                &persistence.provider,
+                                &persistence.token_hash,
+                                channel,
+                            )?
+                            .is_some()
+                    }
+                };
             }
-            Some(_) => Err("another queue file's owner holds this channel".into()),
-            None if v1_holds => Ok(()),
-            None => {
-                *slot = Some(Owner::adopt(path, namespace)?);
-                Ok(())
-            }
+            ensure(slot, holds, path, namespace)
         })
         .await
     }
@@ -119,18 +142,13 @@ impl ChannelMailboxHandle {
         channel: poise::serenity_prelude::ChannelId,
         check: impl FnOnce(&mut Owner) -> Result<bool, String> + Send + 'static,
     ) -> Result<bool, String> {
-        if !adk_runtime::services::provider_hosting::provider_tui_hosting_driver_available(
-            &persistence.provider,
-        ) {
-            return Ok(false);
-        }
         let (path, namespace) = v2_queue(persistence, channel)?;
-        self.v2_turn(move |slot, v1_holds| {
+        self.v2_turn(move |slot, v1| {
             if let Some(owner) = slot {
                 return check(owner);
             }
             let raw = match std::fs::read_to_string(&path) {
-                _ if v1_holds => return Ok(false),
+                _ if v1.waiting => return Ok(false),
                 Ok(raw) => raw,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
                 Err(error) => return Err(error.to_string()),
@@ -169,11 +187,11 @@ impl ChannelMailboxHandle {
 
     pub(super) async fn v2_turn<T: Send + 'static>(
         &self,
-        f: impl FnOnce(&mut Option<Owner>, bool) -> Result<T, String> + Send + 'static,
+        f: impl FnOnce(&mut Option<Owner>, V1Load) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
         self.request(move |reply| {
-            let msg = Message(Box::new(move |owner, v1_holds| {
-                let _ = reply.send(f(owner, v1_holds));
+            let msg = Message(Box::new(move |owner, v1| {
+                let _ = reply.send(f(owner, v1));
             }));
             ChannelMailboxMsg::Injection(super::super::super::injected_inputs::InjectionMsg::Head(
                 HeadMsg::V2(msg),
@@ -185,6 +203,23 @@ impl ChannelMailboxHandle {
 }
 
 /// The channel's own queue file and its bot's namespace, as the owner adopts them.
+fn ensure(
+    slot: &mut Option<Owner>,
+    v1_holds: bool,
+    path: PathBuf,
+    namespace: String,
+) -> Result<(), String> {
+    match slot {
+        Some(owner)
+            if owner.path == path
+                && owner.snapshot.namespace.as_deref() == Some(namespace.as_str()) => {}
+        Some(_) => return Err("another queue file's owner holds this channel".into()),
+        None if v1_holds => {}
+        None => *slot = Some(Owner::adopt(path, namespace)?),
+    }
+    Ok(())
+}
+
 pub fn v2_queue(
     persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
     channel: poise::serenity_prelude::ChannelId,

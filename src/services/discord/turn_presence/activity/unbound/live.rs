@@ -154,22 +154,6 @@ impl Files {
             })
         })
     }
-    fn include_legacy(&mut self, proof: &legacy_divergence::Proof) -> Result<(), String> {
-        let candidates = self.candidates.as_mut().map_err(|error| error.clone())?;
-        if !candidates
-            .names
-            .iter()
-            .any(|candidate| candidate.name == proof.name)
-        {
-            candidates.names.push(Candidate {
-                name: proof.name.clone(),
-                origin: Origin::Canonical,
-            });
-        }
-        self.traces
-            .insert(proof.name.clone(), local_trace(&proof.name));
-        Ok(())
-    }
     pub fn same(&self, other: &Self) -> bool {
         self.context_changed(other).is_none()
     }
@@ -300,7 +284,6 @@ pub struct Snapshot {
     pub files: Files,
     pub exact: HostedLookup,
     pub canonical: HostedLookup,
-    legacy_absence: Option<Result<Box<legacy_divergence::Proof>, String>>,
     canonical_target: Option<Result<canonical_target::CanonicalTarget, String>>,
     pub owners: BTreeMap<String, Option<u64>>,
     pub ownership: Option<ownership::OwnerInputs>,
@@ -447,30 +430,6 @@ impl Snapshot {
                 canonical_target::collect(pool, provider, &shared.token_hash, channel.get()).await,
             );
         }
-        let legacy_absence = match name {
-            Some(name)
-                if exact != canonical
-                    && local_registration(&config, channel.get(), effective, provider) =>
-            {
-                Some(
-                    Box::pin(legacy_divergence::collect(
-                        pool,
-                        provider,
-                        &shared.token_hash,
-                        channel.get(),
-                        name,
-                        &exact,
-                        &canonical,
-                    ))
-                    .await
-                    .map(Box::new),
-                )
-            }
-            _ => None,
-        };
-        if let Some(Ok(proof)) = &legacy_absence {
-            files.include_legacy(proof)?;
-        }
         Ok(Self {
             shared: Arc::downgrade(shared),
             provider: provider.clone(),
@@ -486,7 +445,6 @@ impl Snapshot {
             files,
             exact,
             canonical,
-            legacy_absence,
             canonical_target,
             owners: BTreeMap::new(),
             ownership: None,
@@ -550,7 +508,6 @@ impl Snapshot {
             && self.files.same(&other.files)
             && self.exact == other.exact
             && self.canonical == other.canonical
-            && self.legacy_absence == other.legacy_absence
             && self.canonical_target == other.canonical_target
             && match (&self.ownership, &other.ownership) {
                 (Some(old), Some(new)) => old.changed_field(new).is_none(),
@@ -565,7 +522,7 @@ impl Snapshot {
             &self.owners,
         );
         if matches!(verdict, Verdict::Absent(_))
-            && (self.files.recovered.is_some() || matches!(self.legacy_absence, Some(Ok(_))))
+            && self.files.recovered.is_some()
             && !self.ownership.as_ref().is_some_and(|owners| {
                 self.files.candidates.as_ref().is_ok_and(|c| {
                     owners.recovery_reads_valid(c.names.iter().map(|c| c.name.as_str()))
@@ -670,9 +627,6 @@ impl Snapshot {
         if let Some(name) = &self.files.recovered {
             let effective = files.effective_registration(self.channel, self.registration);
             files.recover(name, &self.config, effective).ok()?;
-        }
-        if let Some(Ok(proof)) = &self.legacy_absence {
-            files.include_legacy(proof).ok()?;
         }
         Some(files)
     }
@@ -906,8 +860,6 @@ impl Quiet {
 
 #[path = "canonical_target.rs"]
 mod canonical_target;
-#[path = "legacy_divergence.rs"]
-mod legacy_divergence;
 #[path = "live_ownership.rs"]
 mod ownership;
 #[path = "live_publication.rs"]

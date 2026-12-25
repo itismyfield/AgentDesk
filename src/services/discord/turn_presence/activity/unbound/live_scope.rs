@@ -232,7 +232,6 @@ impl Snapshot {
             exact_key: &key,
             exact: &self.exact,
             canonical: &self.canonical,
-            legacy_absence: matches!(self.legacy_absence, Some(Ok(_))),
             ended_legacy,
             evidence: Ok(raw_evidence(
                 Some(key.clone()),

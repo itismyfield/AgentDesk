@@ -1126,13 +1126,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             assert_eq!(t.count(refusal), 0);
             assert_eq!(t.count("relay9901"), 1);
             t.assert_inputs(&["wake9901"]);
-            let stage = format!("intake_stage msg_id={id} stage=owner_actor ");
-            t.until("receipt for ACP rather than the native input owner", || {
-                t.runtime_log()
-                    .lines()
-                    .any(|line| line.contains(&stage) && line.contains("result=not_owned"))
-            })
-            .await;
         }
 
         pub(crate) async fn idle_first_http_input() {

@@ -55,7 +55,7 @@ impl SnapshotRead {
     pub(crate) fn v2_holds_input(&self) -> bool {
         matches!(self, Self::ReadOnlyV2(v2) if v2.holds_input())
     }
-    pub(crate) fn holds_input(&self) -> bool {
+    pub fn holds_input(&self) -> bool {
         match self {
             Self::Legacy(items, meta) => {
                 !items.is_empty()
@@ -101,7 +101,7 @@ impl SnapshotV2 {
 
     /// Whether the queue holds input, including a continuation awaiting ready/admission.
     /// Settled binds and terminal identities are delivered history.
-    pub(crate) fn holds_input(&self) -> bool {
+    pub fn holds_input(&self) -> bool {
         !self.items.is_empty()
             || self
                 .effort_restart
@@ -214,12 +214,4 @@ pub(in crate::services::turn_orchestrator) fn read(
     path: &Path,
 ) -> Result<Option<SnapshotRead>, String> {
     super::super::pending_queue_persistence::queue_store::read(path, inspect)
-}
-
-pub(crate) fn ownerless(provider: &ProviderKind) -> bool {
-    !adk_runtime::services::provider_hosting::provider_tui_hosting_driver_available(provider)
-}
-
-pub(crate) fn ownerless_v2_writable(provider: &ProviderKind, v2: &SnapshotV2) -> bool {
-    ownerless(provider) && v2.head_injection.is_none()
 }

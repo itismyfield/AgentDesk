@@ -340,13 +340,16 @@ pub(in crate::services::discord) async fn assert_bot_recovery(
         let mut fresh = message.clone();
         fresh.id = MessageId::new(id.get() + 1);
         fresh.content = "next bot update".into();
-        expected.push(fresh.id);
+        expected.push(fresh.id.get());
         history.insert(0, fresh);
     }
     let newest = history[0].id;
     let api = TestCatchUpApi::new(history);
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider).with_clock(&clock)).await;
-    assert_eq!(queued_sources(&shared, channel).await, expected);
+    let sweep = run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider).with_clock(&clock));
+    discord::OWNER_ADOPTS_FOR_TEST.scope(true, sweep).await;
+    let held =
+        crate::services::turn_orchestrator::v2_held_sources(&provider, &shared.token_hash, channel);
+    assert_eq!(held.owed, expected);
     assert_eq!(checkpoint(&shared, channel), Some(newest.get()));
 }
 

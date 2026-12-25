@@ -116,8 +116,7 @@ pub(super) fn clear_channel_state(
         && value.get("version").and_then(serde_json::Value::as_u64) != Some(1)
         && !matches!(
             queued_head::compat::inspect(&raw),
-            Ok(queued_head::compat::SnapshotRead::ReadOnlyV2(snapshot))
-                if !queued_head::compat::ownerless(&persistence.provider) || snapshot.head_injection.is_none()
+            Ok(queued_head::compat::SnapshotRead::ReadOnlyV2(_))
         )
     {
         return refused("queue_read_only");

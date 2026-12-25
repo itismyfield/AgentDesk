@@ -15,6 +15,7 @@ pub enum InputOrigin {
 pub enum Execution {
     LocalTui,
     RemoteTui,
+    Acp,
     Process,
     NonTuiProvider,
 }
@@ -137,15 +138,16 @@ impl InputOrigin {
 
 impl Execution {
     #[cfg(any(test, feature = "test-support"))]
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::LocalTui,
         Self::RemoteTui,
+        Self::Acp,
         Self::Process,
         Self::NonTuiProvider,
     ];
 
     pub fn owner_takes(self, _origin: InputOrigin) -> bool {
-        matches!(self, Self::LocalTui | Self::RemoteTui)
+        matches!(self, Self::LocalTui | Self::RemoteTui | Self::Acp)
     }
 }
 
