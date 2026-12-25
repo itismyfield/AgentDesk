@@ -65,13 +65,7 @@ pub(super) async fn build(
         } else {
             None
         };
-    let context = ChannelContext::new(
-        name.as_deref(),
-        category.as_deref(),
-        provider,
-        is_dm,
-        is_thread,
-    );
+    let context = ChannelContext::new(name.as_deref(), category.as_deref(), provider, is_dm);
     let built = build_system_prompt_with_manifest(
         context,
         &shared.channel_roster(channel, ctx.author().id, &ctx.author().name),

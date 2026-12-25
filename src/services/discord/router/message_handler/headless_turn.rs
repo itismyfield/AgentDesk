@@ -616,7 +616,6 @@ async fn start_reserved_headless_turn_admitted(
             category_name.as_deref(),
             &provider,
             is_dm,
-            early_thread_parent.is_some(),
         );
 
         let sak_for_system = memory_injection_plan.sak_for_system_prompt();

@@ -797,7 +797,6 @@ pub(super) async fn handle_text_message(
                 session.and_then(|s| s.category_name.as_deref()),
                 &provider,
                 false,
-                final_thread_parent.is_some(),
             )
         };
         // Claude keeps SAK in the system prompt for prefix-cache stability.
