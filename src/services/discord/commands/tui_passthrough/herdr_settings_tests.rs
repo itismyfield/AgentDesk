@@ -451,6 +451,89 @@ fn herdr_settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
     }
 }
 
+#[test]
+fn herdr_settings_apply_on_a_thread_whose_row_names_the_parent_agent_pg() {
+    const PARENT: u64 = 1_489_000_000_007_940_001;
+    with_fast_rig(|rig, rt| {
+        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        let mut config = crate::config::Config::default();
+        config.agents = serde_json::from_value(json!([{
+            "id":"parent-agent","name":"Parent","provider":"claude",
+            "channels":{"claude":{"id":PARENT.to_string()}}
+        }]))
+        .unwrap();
+        crate::config_live_reload::install(config);
+        rt.block_on(async {
+            use crate::db::session_agent_resolution::{
+                SessionAgentEvidence, resolve_session_agent_pg,
+            };
+            use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
+            let fx = Fixture::new(rig).await;
+            fx.shared.settings.write().await.agent = None;
+            remember_thread_parent_for_tests(ChannelId::new(CHANNEL), ChannelId::new(PARENT));
+            let pool = fx.shared.pg_pool.as_ref().unwrap();
+            let parent = PARENT.to_string();
+            crate::db::agents::insert_agent_channels_for_tests(
+                pool,
+                "parent-agent",
+                Some(&parent),
+                None,
+            )
+            .await;
+            let evidence = SessionAgentEvidence {
+                parent_channel_id: Some(&parent),
+                ..Default::default()
+            };
+            let agent = resolve_session_agent_pg(pool, evidence).await;
+            assert_eq!(agent.as_deref(), Some("parent-agent"));
+            sqlx::query("UPDATE sessions SET agent_id=$1")
+                .bind(agent)
+                .execute(pool)
+                .await
+                .unwrap();
+
+            let endpoint = configured_endpoint();
+            let compact = herdr_settings::target_at(
+                &fx.shared,
+                &ProviderKind::Claude,
+                ChannelId::new(CHANNEL),
+                Some((&endpoint.config_key, &endpoint.execution_node)),
+            )
+            .await;
+            assert_eq!(
+                compact.map(|(_, _, session)| session).as_deref(),
+                Ok(native())
+            );
+
+            fx.record_on_confirm(
+                rig,
+                json!({"session_id":native(),"written_at":"fresh","effort":{"level":"high"}}),
+            );
+            let notice = fx.command().await;
+            assert!(
+                notice.contains("effort를 `high`로 적용했습니다"),
+                "{notice}"
+            );
+
+            let _ = std::fs::remove_file(&fx.record);
+            let notice = fx
+                .fast(
+                    rig,
+                    CHANNEL,
+                    CHANNEL,
+                    Some(json!({"session_id":native(),"written_at":"fresh","fast_mode":false})),
+                    Some(json!({"session_id":native(),"written_at":"fresh","fast_mode":true})),
+                )
+                .await;
+            assert!(
+                notice.contains("fast mode를 `true`로 적용했습니다"),
+                "{notice}"
+            );
+            fx.finish().await;
+        });
+    });
+}
+
 impl Fixture {
     async fn fast(
         &self,
