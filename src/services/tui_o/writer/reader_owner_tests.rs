@@ -154,6 +154,46 @@ fn codex_same_execution_pending_keeps_both_readers_counted() {
 }
 
 #[test]
+fn codex_channel_reset_five_times_counts_one_reader_on_every_restart() {
+    let (harness, ids, bindings) = fixture(6);
+    for (seq, pair) in (2..).zip(ids.windows(2)) {
+        bindings.commit(hop(seq, &pair[0], &pair[1]));
+    }
+    for event in bindings.events.lock().unwrap().iter_mut() {
+        event.provider = ShadowProvider::Codex;
+        event.execution_nonce = format!("execution-{}", event.seq);
+    }
+    for source in &ids {
+        append(&source.path, &body(&source.session_id, "captured"));
+    }
+    {
+        let (mut sources, mut writer, mut deriver, mut owed) =
+            resume_codex(&harness, bindings.clone());
+        for _ in &ids {
+            sources
+                .capture(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
+        }
+        let mut unproven = writer.store().rotation().unwrap();
+        for next in unproven.successors.values_mut() {
+            next.replaced_by = None;
+        }
+        writer.store().write_rotation(&unproven).unwrap();
+    }
+    for restart in 1..=3 {
+        let (sources, (_, health, counts), _) =
+            restarted_as(&harness, bindings.clone(), ShadowProvider::Codex, None);
+        let reading = crate::services::tui_o::writer::rotation::probe::reading_count(&sources);
+        assert_eq!(reading, ids.len(), "restart {restart}");
+        let counts = counts.lock().unwrap();
+        assert!(!counts.is_empty(), "restart {restart}");
+        assert!(counts.iter().all(|count| *count == 1), "{counts:?}");
+        let alarm = format!("tui_o:too_many_readers:{CHANNEL}");
+        assert!(!active(&health).contains(&alarm), "restart {restart}");
+    }
+}
+
+#[test]
 fn restart_counts_only_sources_an_unreplaced_execution_may_still_write() {
     let each_hop_new = restart_count(|seq| ("tmux", format!("execution-{seq}")));
     assert_eq!(each_hop_new, (1, false), "each hop from a new execution");
