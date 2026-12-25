@@ -2360,7 +2360,8 @@ fn a_refused_terminal_says_the_engine_stays_and_moves_when_asked_again_pg() {
 
 #[test]
 fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
-    use adk_discord::services::discord::{global_stop, internal_api};
+    use crate::services::discord::internal_api;
+    use adk_discord::services::discord::global_stop;
     use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::{
         RunningTurn, steered_group,
     };
