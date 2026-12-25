@@ -640,7 +640,7 @@
     },
     "E-66": {
       "path": "tests/e2e/tui_relay/scenarios/E-66-agy-stop-and-steer.yaml",
-      "sha256": "9adb1828256008284e3614778d3cad6ddfc676612b674e415a3d0b2a064a37d7",
+      "sha256": "1d664256140f61ecfc5a906a2d3a892b148f328420d38f32c09bd3a8ebeda345",
       "coverage_class": "live",
       "cells": [
         "antigravity-acp"
