@@ -1,7 +1,14 @@
 use super::super::super::turn_view_reconciler::note_intake_turn_started_current_with_attempt as tv_start_current_with_attempt;
 use super::provider_dispatch::producer_panic;
 use super::*;
+use crate::services::cluster::attachment_transfer::{materialize, uploads::Upload};
+use crate::services::discord::commands::{
+    ResetStart, channel_fast_mode_setting, reset_provider_session_if_pending, turn_launch_settings,
+};
+use crate::services::discord::previous_provider_session::{self, ExpiryTarget};
+use crate::services::discord::{adk_session, session_identity, session_locator};
 use crate::services::provider::session_prompt;
+use crate::services::turn_host::{ExecutionMode, TurnHost};
 
 mod adk_thread;
 #[cfg(unix)]
@@ -12,6 +19,8 @@ mod placeholder_handoff;
 pub(super) mod race_loss;
 pub(super) mod replay_start;
 mod retry_prompt;
+#[cfg(unix)]
+use replay_start::SetupError;
 mod runtime_transition;
 pub(in crate::services::discord) mod session_preparation;
 mod worker_entry;
@@ -403,18 +412,13 @@ pub(super) async fn handle_text_message(
         else {
             return Ok(IntakeExecution::Executed);
         };
-        let (mut session_id, mut memento_context_loaded, mut current_path) =
-            intake_runtime_transition.state.clone();
-        let mut session_strategy_reason = if session_id.is_some() {
+        let reason = if intake_runtime_transition.state.0.is_some() {
             "runtime_cached_provider_session"
         } else if auto_start_provider_isolated {
             "provider_channel_worktree_isolated"
         } else {
             "no_runtime_provider_session"
         };
-
-        // Sanitize input
-        let sanitized_input = crate::services::discord::decision_drain::turn_input(user_text);
 
         let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
         let role_binding = resolved_role_binding.role_binding;
@@ -428,74 +432,14 @@ pub(super) async fn handle_text_message(
             provider
         };
 
-        {
-            let channel_name_for_isolation = {
-                let data = shared.core.lock().await;
-                data.sessions
-                    .get(&channel_id)
-                    .and_then(|session| session.channel_name.clone())
-            };
-            let isolation_outcome = ensure_provider_worktree_isolation(
-                shared,
-                channel_id,
-                &mut current_path,
-                &provider,
-                channel_name_for_isolation.as_deref(),
-            )
-            .await;
-            reset_provider_session_after_worktree_isolation(
-                shared,
-                channel_id,
-                &provider,
-                isolation_outcome,
-                &mut session_id,
-                &mut memento_context_loaded,
-                &mut session_strategy_reason,
-            )
-            .await;
-        }
-
-        let dispatch_profile = {
-            let data = shared.core.lock().await;
-            let channel_name = data
-                .sessions
-                .get(&channel_id)
-                .and_then(|session| session.channel_name.as_deref());
-            settings::resolve_dispatch_profile(&settings::SettingsChannel::under(
-                channel_id,
-                channel_name,
-                final_thread_parent.as_ref(),
-            ))
-            .unwrap_or(DispatchProfile::Full)
-        };
-
-        let fast_mode_channel_id =
-            feature_key(shared, channel_id, final_thread_parent.as_ref()).await;
-        super::super::super::commands::reset_provider_session_if_pending(
-            http,
-            shared,
-            &provider,
-            channel_id,
-            fast_mode_channel_id,
+        let mut session = Selection::settle(
+            (http, shared, &provider),
+            (channel_id, final_thread_parent.as_ref()),
+            intake_runtime_transition.state.clone(),
+            reason,
             Some((intake_runtime_transition.guard(), None)),
         )
         .await;
-        let prompt_prep_started = std::time::Instant::now();
-
-        let state = (
-            current_path,
-            session_id,
-            memento_context_loaded,
-            session_strategy_reason,
-        );
-        let runtime = resolve_channel_runtime_for_launch(shared, &provider, channel_id, state).await;
-        current_path = runtime.0;
-        session_id = runtime.1;
-        memento_context_loaded = runtime.2;
-        session_strategy_reason = runtime.3;
-        let (channel_name, tmux_session_name, mut selector_generation) = (runtime.4, runtime.5, runtime.6);
-        let adk_session_key = super::super::super::adk_session::turn_session_key;
-        let adk_session_key = adk_session_key(shared, channel_id, &provider).await;
         let pre_admission_control::PreAdmission::Continue =
             pre_admission_control::resolve(
                 (http, shared, &provider, !pending_uploads.is_empty()),
@@ -516,85 +460,45 @@ pub(super) async fn handle_text_message(
             pending_uploads.splice(0..0, taken_uploads);
             (count, cleared)
         };
-        let session_was_cleared = taken_cleared;
-        super::input_payload::restore_session(
-            shared, &provider, channel_id,
-            super::input_payload::SessionRestore {
-                selector_generation,
-                session_id: &mut session_id,
-                memento_context_loaded: &mut memento_context_loaded,
-                reason: &mut session_strategy_reason,
-                cleared: session_was_cleared,
-                session_key: adk_session_key.as_deref(),
-                tmux: tmux_session_name.as_deref(),
-            },
-        ).await;
-        use crate::services::discord::previous_provider_session;
-        let expired_provider_session = if !session_was_cleared {
-            let release = owner.is_none().then(|| crate::services::discord::queue_io::QueueReleaseWatch::observe(
-                shared, &provider, channel_id,
-            ));
-            let expires = Box::pin(previous_provider_session::expire_before_resume(
-                shared, &provider, channel_id,
-                previous_provider_session::ExpiryTarget {
-                    mode: crate::services::turn_host::ExecutionMode::for_request(&provider, channel_id.get(), tmux_session_name.as_deref()),
-                    cwd: &current_path,
-                    key: adk_session_key.as_deref(),
-                    logical: tmux_session_name.as_deref(),
-                    transition: intake_runtime_transition.guard(),
-                    current: None,
-                    queued: (_queued_drain && owner.is_none())
-                        .then_some((user_msg_id, source_message_ids.as_slice())),
-                },
-                (&mut session_id, &mut memento_context_loaded, &mut session_strategy_reason),
-            )).await;
-            match expires {
-                Ok(expired) => expired,
-                Err(reason) => {
-                    #[cfg(unix)]
-                    if let Some(owner) = owner {
-                        pending_uploads.truncate(taken_upload_count);
-                        host_refusal::restore_expiry_uploads(shared, channel_id, pending_uploads).await;
-                        drop(intake_runtime_transition);
-                        owner.defer_expiry(reason).await;
-                        return Ok(IntakeExecution::Executed);
-                    }
-                    drop(intake_runtime_transition);
-                    #[cfg(not(unix))]
-                    let _ = (reason, taken_upload_count);
-                    let release = super::super::intake_dispatch::hand_back_race_lost(_queued_drain, &mut pending_uploads, release)?;
-                    race_loss::handle_race_loss_enqueue(
-                        http, shared, token, &provider, channel_id,
-                        request_owner, user_msg_id, user_text, &reply_context,
-                        has_reply_boundary, merge_consecutive, &pending_uploads,
-                        preserve_on_cancel, verified_single_human_origin, race_loss::QueuedIntakeCause::ExpiryDeferred,
-                        route,
-                    ).await?;
-                    if let Some(release) = release {
-                        release.arm("session_expiry_released");
-                    }
-                    return Ok(IntakeExecution::Executed);
-                }
+        session.cleared = taken_cleared;
+        let release = owner.is_none().then(|| {
+            crate::services::discord::queue_io::QueueReleaseWatch::observe(shared, &provider, channel_id)
+        });
+        let queued = (_queued_drain && owner.is_none())
+            .then_some((user_msg_id, source_message_ids.as_slice()));
+        let resumed = session
+            .resume((shared, &provider, channel_id), intake_runtime_transition.guard(), None, queued)
+            .await;
+        if let Err(reason) = resumed {
+            #[cfg(unix)]
+            if let Some(owner) = owner {
+                pending_uploads.truncate(taken_upload_count);
+                host_refusal::restore_expiry_uploads(shared, channel_id, pending_uploads).await;
+                drop(intake_runtime_transition);
+                owner.defer_expiry(reason).await;
+                return Ok(IntakeExecution::Executed);
             }
-        } else {
-            false
-        };
-        if !expired_provider_session {
-            super::unverified_thread_resume::apply(
-                shared, &provider, channel_id,
-                (tmux_session_name.as_deref(), adk_session_key.as_deref()),
-                super::unverified_thread_resume::Selected {
-                    session_id: &mut session_id,
-                    memento_context_loaded: &mut memento_context_loaded,
-                    reason: &mut session_strategy_reason,
-                },
-            ).await;
+            drop(intake_runtime_transition);
+            #[cfg(not(unix))]
+            let _ = (reason, taken_upload_count);
+            let release = super::super::intake_dispatch::hand_back_race_lost(_queued_drain, &mut pending_uploads, release)?;
+            race_loss::handle_race_loss_enqueue(
+                http, shared, token, &provider, channel_id,
+                request_owner, user_msg_id, user_text, &reply_context,
+                has_reply_boundary, merge_consecutive, &pending_uploads,
+                preserve_on_cancel, verified_single_human_origin, race_loss::QueuedIntakeCause::ExpiryDeferred,
+                route,
+            ).await?;
+            if let Some(release) = release {
+                release.arm("session_expiry_released");
+            }
+            return Ok(IntakeExecution::Executed);
         }
         #[cfg(unix)]
         let (owner, _) = match super::provider_dispatch::OwnerTurn::early(
-            shared, &provider, channel_id, tmux_session_name.as_deref(),
-            adk_session_key.as_deref(), owner,
-            (expired_provider_session, intake_runtime_transition.guard()),
+            shared, &provider, channel_id, session.tmux.as_deref(),
+            session.key.as_deref(), owner,
+            (session.expired, intake_runtime_transition.guard()),
         ).await {
             Ok(owner) => owner,
             Err(()) => {
@@ -604,18 +508,12 @@ pub(super) async fn handle_text_message(
 
         #[cfg(unix)]
         let owner = owner.map(|mut owner| {
-            if expired_provider_session {
+            if session.expired {
                 owner.guard_expired_start();
             }
             owner
         });
 
-        let turn_id = format!("discord:{}:{}", channel_id.get(), user_msg_id.get());
-
-        // Create cancel token — with second check to close the TOCTOU race window.
-        // Multiple messages can pass the initial cancel_tokens check (line 169) concurrently
-        // because the async gap between check and insert allows interleaving.
-        // If another message won the race, queue ourselves and clean up.
         let cancel_token = Arc::new(CancelToken::for_input(created_at));
         cancel_token.native_stop.first_key().arm();
         let claim_stage = crate::logging::intake_stage::Span::start(user_msg_id.get(), "claim");
@@ -626,21 +524,13 @@ pub(super) async fn handle_text_message(
                 cancel_token.clone(),
                 request_owner,
                 user_msg_id,
-                (adk_session_key.as_deref(), &provider, LaunchState {
-                    path: &mut current_path,
-                    session_id: &mut session_id,
-                    loaded: &mut memento_context_loaded,
-                    reason: &mut session_strategy_reason,
-                    selector_generation: &mut selector_generation,
-                }),
+                &mut session,
                 owner.as_ref().map(|owner| owner.front().clone()),
             ))
             .await;
         claim_stage.finish(if started { "claimed" } else { "not_claimed" });
-        if expired_provider_session {
-            session_id = None;
-            memento_context_loaded = false;
-            session_strategy_reason = previous_provider_session::EXPIRED;
+        if session.expired {
+            session.mark_expired();
         }
         // #3813 Phase 1a: intake latency span anchor (turn claimed; observation-only
         // — see latency_spans.rs). Never `.log()`'d on the early returns below.
@@ -698,7 +588,7 @@ pub(super) async fn handle_text_message(
         )
         .await;
         #[cfg(unix)]
-        let mut recorded_candidate = owner.is_none().then(|| {
+        let recorded_candidate = owner.is_none().then(|| {
             agy_recorded::candidate(shared, &provider, (channel_id, user_msg_id))
         }).flatten();
         #[cfg(unix)]
@@ -706,198 +596,8 @@ pub(super) async fn handle_text_message(
         #[cfg(not(unix))]
         let recorded_selected = false;
         let prepared_prompt = retry_prompt::prepare(shared, &provider, channel_id, retry_prompt_context).await;
-        let reply_context = prepared_prompt.rendered.clone();
-
         crate::services::discord::increment_global_active(shared, "intake_after_mailbox_slot");
-        log_session_strategy_diagnostic(
-            channel_id,
-            &provider,
-            dispatch_profile,
-            session_strategy_reason,
-            session_id.as_deref(),
-            adk_session_key.as_deref(),
-            tmux_session_name.as_deref(),
-            memento_context_loaded,
-        )
-        .await;
-        // General recall stays model-owned; session anchors use the native instruction layer.
-        let memory_settings = settings::memory_settings_for_binding(role_binding.as_ref());
-        // Prepend pending file uploads
-        let memory_injection_plan =
-            build_memory_injection_plan(&provider, session_id.is_some(), dispatch_profile);
-        #[cfg(unix)]
-        let agy_resume = match recorded_candidate.as_mut() {
-            Some(candidate)
-                if !expired_provider_session && !session_was_cleared =>
-            {
-                candidate.prompt_selector(shared, adk_session_key.as_deref()).await
-            }
-            _ => None,
-        };
-        #[cfg(not(unix))]
-        let agy_resume: Option<String> = None;
-        let thread_starter = match final_thread_parent.as_ref() {
-            Some((parent, _))
-                if session_id.is_none() && agy_resume.is_none() && !has_reply_boundary =>
-            {
-                super::super::intake_gate::thread_starter_context(
-                    http, *parent, channel_id, user_msg_id,
-                )
-                .await
-            }
-            _ => None,
-        };
-        let reply_context = match (reply_context, thread_starter) {
-            (Some(reminder), Some(starter)) => Some(format!("{reminder}\n\n{starter}")),
-            (reminder, starter) => reminder.or(starter),
-        };
-        let codex_fallback = provider == ProviderKind::Codex && session_id.is_some();
-        let channel_recent_context = load_channel_recent_context(
-            shared.pg_pool.as_ref(),
-            channel_id,
-            agy_resume.as_deref().or(session_id.as_deref()),
-            expired_provider_session,
-            session_was_cleared,
-            // #4658: intake (live user) turns are never scheduled-snapshot turns.
-            false,
-            dispatch_profile,
-            codex_fallback || agy_resume.is_some(),
-        )
-        .await;
-        let selected_strategy = super::turn_context::panel_strategy(
-            session_id.clone(), session_strategy_reason,
-            channel_recent_context.as_ref(),
-        );
-        let materialized_uploads = match super::input_payload::prepare_uploads(&pending_uploads, shared.pg_pool.as_ref()).await {
-            Ok(uploads) => uploads,
-            Err(error) => {
-                use crate::services::discord::mailbox_finish::{release_unstarted_turn, unwind_unstarted_turn};
-                if _queued_drain && owner.is_none() {
-                    release_unstarted_turn(shared, channel_id, &cancel_token).await;
-                } else {
-                    unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
-                }
-                crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_current_if_attempt_matches(
-                    shared, http, channel_id, user_msg_id, _turn_start_attempt, "attachment_prepare_failed",
-                ).await;
-                return Err(error.into());
-            }
-        };
-        let context_prompt = TurnContext {
-            uploads: &materialized_uploads.records,
-            trigger: None,
-            reply: reply_context.as_deref(),
-            recent: channel_recent_context.as_ref(),
-            knowledge: memory_injection_plan
-                .shared_knowledge_for_context
-                .as_deref(),
-            author_name: request_owner_name,
-            author_id: request_owner,
-            user_input: sanitized_input,
-        }
-        .build();
-        // Build Discord context info
-        let discord_context = {
-            let data = shared.core.lock().await;
-            let session = data.sessions.get(&channel_id);
-            build_system_discord_context(
-                session.and_then(|s| s.channel_name.as_deref()),
-                session.and_then(|s| s.category_name.as_deref()),
-                &provider,
-                false,
-            )
-        };
-        // Claude keeps SAK in the system prompt for prefix-cache stability.
-        // Non-Claude providers receive SAK in the user context instead.
-        let sak_for_system = memory_injection_plan.sak_for_system_prompt();
-        let built_system_prompt = build_system_prompt_with_manifest(
-            discord_context,
-            &shared.channel_roster(channel_id, request_owner, request_owner_name),
-            &current_path,
-            channel_id,
-            memory_scope_channel_id,
-            token,
-            role_binding.as_ref(),
-            PromptProfiles::for_intake(dispatch_profile, user_msg_id, verified_human_origin)
-                .in_thread(shared.pg_pool.as_ref(), final_thread_parent.as_ref().map(|_| channel_id))
-                .await,
-            sak_for_system,
-            None,
-            Some(&memory_settings),
-            crate::services::mcp_config::provider_has_memento_mcp(&provider),
-            matches!(&provider, ProviderKind::Claude),
-            channel_recent_context.as_ref(),
-            Some(&turn_id),
-        );
-        let built_system_prompt = built_system_prompt
-            .with_session_anchors(crate::services::memory::SessionAnchorRequest {
-                settings: &memory_settings,
-                provider: &provider,
-                current_path: &current_path,
-                channel_id: channel_id.get(),
-                memory_scope_channel_id: memory_scope_channel_id.get(),
-                role_id: role_binding.as_ref().map(|binding| binding.role_id.as_str()),
-                session_id: session_id.as_deref(),
-                fresh: expired_provider_session || session_was_cleared,
-            })
-            .await;
-        let system_prompt_owned = built_system_prompt.for_launch(
-            (shared, &provider, channel_id, &turn_id), Some((&cancel_token, sak_for_system)), channel_recent_context,
-        );
-        let prompt_prep_duration_ms = prompt_prep_started.elapsed().as_millis();
-        // #3813 Phase 1a: prompt prep complete — this mark sits INSIDE the
-        // `[prompt-prep]` window below (overlaps it; do not sum — see latency_spans.rs).
-        intake_latency.mark_prep_done();
-        let provider_label = provider.as_str();
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] [prompt-prep] channel={} provider={} dispatch={} memory_backend={} reused_session={} duration_ms={}",
-            channel_id.get(),
-            provider_label,
-            dispatch_profile_label(dispatch_profile),
-            memory_settings.backend.as_str(),
-            session_id.is_some(),
-            prompt_prep_duration_ms
-        );
-        // #1085: track provider-session reuse rate so we can monitor whether the
-        // idle-timeout extension and reset removals are actually translating into
-        // reused sessions (vs. falling back to fresh sessions every turn).
-        crate::services::observability::metrics::record_session_entry(
-            channel_id.get(),
-            provider_label,
-            session_id.is_some(),
-        );
-        let prelaunch_runtime_kind =
-            prelaunch_runtime_kind(&provider, channel_id.get(), tmux_session_name.as_deref());
-
-        let launch = super::super::super::commands::turn_launch_settings(
-            shared, channel_id, role_binding.as_ref(),
-        ).await;
-        let (model_for_turn, effort_for_turn) = launch.model_and_effort(&provider).await;
-        let adk_session_name = channel_name.clone();
-        let adk_session_info = derive_adk_session_info(
-            Some(user_text),
-            channel_name.as_deref(),
-            Some(&current_path),
-        );
-        let adk_thread_channel_id =
-            adk_session_name.as_deref().and_then(super::super::super::adk_session::parse_thread_channel_id_from_name)
-            .or_else(|| final_thread_parent.as_ref().map(|_| channel_id.get()));
-        post_adk_session_status_for_channel(
-            shared,
-            channel_id,
-            adk_session_key.as_deref(),
-            adk_session_name.as_deref(),
-            model_for_turn.as_deref(),
-            &provider,
-            &adk_session_info,
-            &current_path,
-            if recorded_selected { "idle" } else { "working" },
-            adk_thread_channel_id,
-            role_binding.as_ref(),
-        )
-        .await;
-
+        let owned = owner.is_some();
         let mut turn = ExecutionContext::new(
             provider.clone(),
             channel_id.get(),
@@ -912,226 +612,788 @@ pub(super) async fn handle_text_message(
             .extend(crate::services::discord::decision_drain::approved_origin(user_text));
         turn.source_message_ids = source_message_ids.into_iter().map(MessageId::get).collect();
         turn.busy_followup_retry_user_msg_id = busy_followup_retry_user_msg_id.get();
-        turn.turn_nonce = cancel_token.turn_nonce().map(str::to_owned);
-        #[cfg(unix)]
-        {
-            turn.agent_id = crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::turn_role(shared.pg_pool.as_ref(), channel_id, channel_name.as_deref(), adk_session_key.as_deref()).await.agent_id;
-        }
-        turn.channel_name = channel_name.clone();
-        turn.session_id = session_id.clone();
-        turn.tmux_session_name = tmux_session_name
-            .clone()
-            .filter(|_| prelaunch_runtime_kind.is_some());
-        turn.worktree_path = {
-            let data = shared.core.lock().await;
-            data.sessions
-                .get(&channel_id)
-                .and_then(|session| session.worktree.as_ref())
-                .map(|worktree| worktree.worktree_path.clone())
-        };
         turn.followup_reply_context = prepared_prompt.context.encode();
         turn.followup_has_reply_boundary = has_reply_boundary;
         turn.followup_merge_consecutive = merge_consecutive;
         turn.followup_pending_uploads = pending_uploads.clone();
         turn.followup_preserve_on_cancel = preserve_on_cancel;
-        super::turn_context::fill_thread(&mut turn, http, cache, final_thread_parent.as_ref())
-            .await;
-        turn.session_key = adk_session_key.clone();
-        let discard_refused = async |reason| {
-            if recorded_selected {
-                crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_current_if_attempt_matches(
-                    shared, http, channel_id, user_msg_id, _turn_start_attempt, reason,
-                ).await;
+        let context = PromptContext {
+            trigger: None,
+            reply: prepared_prompt.rendered,
+            thread_starter: !has_reply_boundary,
+            profiles: PromptProfiles::for_intake(session.dispatch, user_msg_id, verified_human_origin),
+        };
+        let mut start = TurnStart {
+            http,
+            cache,
+            shared,
+            token,
+            provider: &provider,
+            channel: channel_id,
+            author: (request_owner, request_owner_name),
+            text: user_text,
+            role: role_binding.as_ref(),
+            memory_scope: memory_scope_channel_id,
+            parent: final_thread_parent.as_ref(),
+            allowed_tools,
+            uploads: &pending_uploads,
+            session,
+            cancel: cancel_token.clone(),
+            owner,
+            #[cfg(unix)]
+            recorded: recorded_candidate,
+            headless: false,
+            compact: false,
+        };
+        let clear_view = async |reason| {
+            crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_current_if_attempt_matches(
+                shared, http, channel_id, user_msg_id, _turn_start_attempt, reason,
+            ).await;
+        };
+        let prepared = match start.prepare(context, turn, Some(&mut intake_latency)).await {
+            Ok(prepared) => prepared,
+            Err(refused) => {
+                use crate::services::discord::mailbox_finish::{release_unstarted_turn, unwind_unstarted_turn};
+                if _queued_drain && !owned {
+                    release_unstarted_turn(shared, channel_id, &cancel_token).await;
+                } else {
+                    unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
+                }
+                clear_view("attachment_prepare_failed").await;
+                return Err(match refused {
+                    Unprepared::Uploads(error) => error.into(),
+                    Unprepared::NoConversation => "agy has no conversation to compact".into(),
+                });
             }
         };
-        if let Err(stopped) = replay_start::check(shared, &provider, &turn, &cancel_token).await {
-            discard_refused("replay_start").await;
+        if let Err(stopped) = replay_start::check(shared, &provider, &prepared.turn, &cancel_token).await {
+            if recorded_selected {
+                clear_view("replay_start").await;
+            }
             return stopped;
         }
-        super::agy_claim::stamp_http(&mut turn);
-        let provider_execution_context = super::provider_isolation::execution_context(&provider, role_binding.as_ref(), channel_id.get(), adk_session_key.clone(), tmux_session_name.clone(), channel_name.clone());
-        let mode = crate::services::turn_host::ExecutionMode::for_request(&provider, channel_id.get(), tmux_session_name.as_deref());
-        let existing_host = || crate::services::turn_host::for_key(
-            shared.pg_pool.as_ref(), &provider, channel_id.get(), adk_session_key.as_deref(), mode,
-        );
-        #[cfg(not(unix))]
-        let turn_host = existing_host().await;
+        let running = match start.launch(prepared, wait_for_completion).await {
+            Ok(running) => running,
+            #[cfg(unix)]
+            Err(refused) => {
+                let deferred = replay_start::defer_unsettled_setup(
+                    http, shared, &refused.turn, &cancel_token, refused.elapsed, refused.error,
+                ).await;
+                if recorded_selected {
+                    clear_view("agy_recorded_preflight").await;
+                }
+                return deferred;
+            }
+            #[cfg(not(unix))]
+            Err(refused) => match refused {},
+        };
+        intake_latency.mark_input_written();
+        intake_latency.log(channel_id.get(), provider.as_str(), "submitted");
+        match running {
+            #[cfg(unix)]
+            Running::Recorded(turn) => {
+                Ok(agy_recorded::Start::intake(wait_for_completion, |entry| turn.run(entry)).await?)
+            }
+            Running::Streaming(completion) => {
+                if wait_for_completion {
+                    completion.await.map_err(|error| error.to_string())??;
+                }
+                Ok(IntakeExecution::Executed)
+            }
+        }
+        }).await
+    })
+    .await
+}
+
+pub(super) struct Selection {
+    pub path: String,
+    pub session_id: Option<String>,
+    pub memento_context_loaded: bool,
+    pub reason: &'static str,
+    pub generation: Option<u64>,
+    pub channel_name: Option<String>,
+    pub tmux: Option<String>,
+    pub key: Option<String>,
+    pub dispatch: DispatchProfile,
+    pub fast_mode_channel: ChannelId,
+    pub cleared: bool,
+    pub expired: bool,
+    pub prep_started: std::time::Instant,
+}
+
+impl Selection {
+    pub(super) async fn settle(
+        (http, shared, provider): (&Arc<serenity::Http>, &Arc<SharedData>, &ProviderKind),
+        (channel, parent): (ChannelId, Option<&(ChannelId, Option<String>)>),
+        (mut session_id, mut memento_context_loaded, mut path): (Option<String>, bool, String),
+        mut reason: &'static str,
+        pending_reset: Option<ResetStart<'_>>,
+    ) -> Self {
+        let channel_name = session_channel_name(shared, channel).await;
+        let isolation = ensure_provider_worktree_isolation(
+            shared,
+            channel,
+            &mut path,
+            provider,
+            channel_name.as_deref(),
+        )
+        .await;
+        reset_provider_session_after_worktree_isolation(
+            shared,
+            channel,
+            provider,
+            isolation,
+            &mut session_id,
+            &mut memento_context_loaded,
+            &mut reason,
+        )
+        .await;
+        let channel_name = session_channel_name(shared, channel).await;
+        let dispatch = settings::resolve_dispatch_profile(&settings::SettingsChannel::under(
+            channel,
+            channel_name.as_deref(),
+            parent,
+        ))
+        .unwrap_or(DispatchProfile::Full);
+        let fast_mode_channel = feature_key(shared, channel, parent).await;
+        if pending_reset.is_some() {
+            reset_provider_session_if_pending(
+                http,
+                shared,
+                provider,
+                channel,
+                fast_mode_channel,
+                pending_reset,
+            )
+            .await;
+        }
+        let mut selection = Self {
+            path,
+            session_id,
+            memento_context_loaded,
+            reason,
+            generation: None,
+            channel_name: None,
+            tmux: None,
+            key: None,
+            dispatch,
+            fast_mode_channel,
+            cleared: false,
+            expired: false,
+            prep_started: std::time::Instant::now(),
+        };
+        selection.refresh(shared, channel).await;
+        selection.channel_name = session_channel_name(shared, channel)
+            .await
+            .or_else(|| adk_session::registered_channel_fallback_name(channel, provider));
+        if provider.supports_tui_hosting()
+            && let Some(name) = selection.channel_name.as_deref()
+        {
+            let preferred = adk_session::build_namespaced_session_key(
+                &shared.token_hash,
+                provider,
+                &provider.build_tmux_session_name(name),
+            );
+            selection.tmux =
+                session_locator::channel_key(shared, provider, channel.get(), preferred)
+                    .await
+                    .as_deref()
+                    .and_then(session_identity::tmux_name_from_session_key);
+        }
+        selection.key = adk_session::turn_session_key(shared, channel, provider).await;
+        selection
+    }
+
+    pub(super) async fn refresh(&mut self, shared: &SharedData, channel: ChannelId) {
+        let mut data = shared.core.lock().await;
+        let Some(session) = data.sessions.get_mut(&channel) else {
+            self.generation = None;
+            return;
+        };
+        self.generation = Some(session.selector_generation);
+        let path = session_runtime::validated_path(session, channel);
+        if self.session_id.is_some() && session.session_id.is_none() {
+            self.session_id = None;
+            self.memento_context_loaded = session.memento_context_loaded;
+            self.reason = "explicit_provider_reset";
+        } else if let Some(path) = path
+            && (session.session_id != self.session_id
+                || session.memento_context_loaded != self.memento_context_loaded
+                || path != self.path)
+        {
+            self.path = path;
+            self.session_id = session.session_id.clone();
+            self.memento_context_loaded = session.memento_context_loaded;
+            self.reason = "runtime_session_rebound";
+        }
+    }
+
+    pub(super) fn mark_expired(&mut self) {
+        self.session_id = None;
+        self.memento_context_loaded = false;
+        self.reason = previous_provider_session::EXPIRED;
+    }
+
+    pub(super) async fn resume(
+        &mut self,
+        (shared, provider, channel): (&Arc<SharedData>, &ProviderKind, ChannelId),
+        transition: &tokio::sync::OwnedMutexGuard<()>,
+        claimed: Option<&Arc<CancelToken>>,
+        queued: Option<(MessageId, &[MessageId])>,
+    ) -> Result<(), &'static str> {
+        let mut restore = super::input_payload::SessionRestore {
+            selector_generation: self.generation,
+            session_id: &mut self.session_id,
+            memento_context_loaded: &mut self.memento_context_loaded,
+            reason: &mut self.reason,
+            cleared: self.cleared,
+            session_key: self.key.as_deref(),
+            tmux: self.tmux.as_deref(),
+        };
+        if claimed.is_some() {
+            session_preparation::restore_cached(shared, provider, channel, &mut restore).await;
+        } else {
+            super::input_payload::restore_session(shared, provider, channel, restore).await;
+        }
+        if !self.cleared {
+            let target = ExpiryTarget {
+                mode: ExecutionMode::for_request(provider, channel.get(), self.tmux.as_deref()),
+                cwd: &self.path,
+                key: self.key.as_deref(),
+                logical: self.tmux.as_deref(),
+                transition,
+                current: claimed,
+                queued,
+            };
+            let selected = (
+                &mut self.session_id,
+                &mut self.memento_context_loaded,
+                &mut self.reason,
+            );
+            let expire = previous_provider_session::expire_before_resume;
+            self.expired = Box::pin(expire(shared, provider, channel, target, selected)).await?;
+        }
+        if !self.expired {
+            let selected = unverified_thread_resume::Selected {
+                session_id: &mut self.session_id,
+                memento_context_loaded: &mut self.memento_context_loaded,
+                reason: &mut self.reason,
+            };
+            let target = (self.tmux.as_deref(), self.key.as_deref());
+            unverified_thread_resume::apply(shared, provider, channel, target, selected).await;
+        }
+        Ok(())
+    }
+}
+
+async fn session_channel_name(shared: &SharedData, channel: ChannelId) -> Option<String> {
+    let data = shared.core.lock().await;
+    let session = data.sessions.get(&channel)?;
+    session.channel_name.clone()
+}
+
+pub(super) struct TurnStart<'a> {
+    pub http: &'a Arc<serenity::Http>,
+    pub cache: Option<&'a Arc<serenity::cache::Cache>>,
+    pub shared: &'a Arc<SharedData>,
+    pub token: &'a str,
+    pub provider: &'a ProviderKind,
+    pub channel: ChannelId,
+    pub author: (UserId, &'a str),
+    pub text: &'a str,
+    pub role: Option<&'a settings::RoleBinding>,
+    pub memory_scope: ChannelId,
+    pub parent: Option<&'a (ChannelId, Option<String>)>,
+    pub allowed_tools: Vec<String>,
+    pub uploads: &'a [Upload],
+    pub session: Selection,
+    pub cancel: Arc<CancelToken>,
+    pub owner: Option<OwnerTurn>,
+    #[cfg(unix)]
+    pub recorded: Option<agy_recorded::Candidate>,
+    pub headless: bool,
+    pub compact: bool,
+}
+
+pub(super) struct PromptContext {
+    pub trigger: Option<String>,
+    pub reply: Option<String>,
+    pub thread_starter: bool,
+    pub profiles: PromptProfiles,
+}
+
+pub(super) struct Prepared {
+    pub turn: ExecutionContext,
+    prompt: String,
+    system: String,
+    uploads: materialize::MaterializedUploads,
+    model: Option<String>,
+    effort: Option<String>,
+    strategy: (Option<String>, &'static str, Option<usize>),
+}
+
+pub(super) enum Unprepared {
+    Uploads(String),
+    NoConversation,
+}
+
+pub(super) enum Running {
+    #[cfg(unix)]
+    Recorded(Box<RecordedTurn>),
+    Streaming(tokio::task::JoinHandle<Result<(), String>>),
+}
+
+#[cfg(unix)]
+pub(super) struct SetupRefused {
+    pub turn: ExecutionContext,
+    pub elapsed: std::time::Duration,
+    pub error: SetupError,
+}
+#[cfg(not(unix))]
+pub(super) enum SetupRefused {}
+
+#[cfg(unix)]
+pub(super) struct RecordedTurn {
+    channel: ChannelId,
+    handoff: agy_recorded::Handoff,
+    uploads: materialize::MaterializedUploads,
+    shared: Arc<SharedData>,
+}
+
+#[cfg(unix)]
+impl RecordedTurn {
+    pub(super) async fn run(
+        self,
+        entry: agy_recorded::Start,
+    ) -> Result<IntakeExecution, HeadlessTurnStartError> {
+        let _uploads = self.uploads;
+        let result = Box::pin(self.handoff.run(self.shared, entry)).await;
+        if let Err(error) = &result {
+            tracing::warn!(channel_id = self.channel.get(), %error, "agy recorded turn did not settle");
+        }
+        result
+    }
+}
+
+impl TurnStart<'_> {
+    pub(super) async fn prepare(
+        &mut self,
+        context: PromptContext,
+        mut turn: ExecutionContext,
+        latency: Option<&mut latency_spans::IntakeLatencySpans>,
+    ) -> Result<Prepared, Unprepared> {
+        let Self {
+            shared,
+            provider,
+            channel,
+            role,
+            ..
+        } = *self;
+        let session = &self.session;
+        let pool = shared.pg_pool.as_ref();
+        let message = MessageId::new(turn.user_msg_id);
+        let turn_id = crate::db::turns::discord_turn_id(channel.get(), message.get());
+        log_session_strategy_diagnostic(
+            channel,
+            provider,
+            session.dispatch,
+            session.reason,
+            session.session_id.as_deref(),
+            session.key.as_deref(),
+            session.tmux.as_deref(),
+            session.memento_context_loaded,
+        )
+        .await;
+        let memory = settings::memory_settings_for_binding(role);
+        let injection =
+            build_memory_injection_plan(provider, session.session_id.is_some(), session.dispatch);
         #[cfg(unix)]
-        let (recorded, turn_host) = if provider == ProviderKind::Antigravity {
+        let agy_resume = match self.recorded.as_mut() {
+            Some(candidate) if !session.expired && !session.cleared => {
+                candidate
+                    .prompt_selector(shared, session.key.as_deref())
+                    .await
+            }
+            _ => None,
+        };
+        #[cfg(not(unix))]
+        let agy_resume: Option<String> = None;
+        if self.compact && agy_resume.is_none() {
+            return Err(Unprepared::NoConversation);
+        }
+        let starter = match self.parent {
+            Some((parent, _))
+                if context.thread_starter
+                    && session.session_id.is_none()
+                    && agy_resume.is_none() =>
+            {
+                super::super::intake_gate::thread_starter_context(
+                    self.http, *parent, channel, message,
+                )
+                .await
+            }
+            _ => None,
+        };
+        let reply = match (context.reply, starter) {
+            (Some(reply), Some(starter)) => Some(format!("{reply}\n\n{starter}")),
+            (reply, starter) => reply.or(starter),
+        };
+        let restarts = self
+            .owner
+            .as_ref()
+            .is_some_and(|owner| owner.restart_operation().is_some());
+        let codex_fallback = *provider == ProviderKind::Codex
+            && (session.session_id.is_some() || restarts)
+            && !session.expired
+            && !session.cleared;
+        let recent = if self.compact {
+            None
+        } else {
+            load_channel_recent_context(
+                pool,
+                channel,
+                agy_resume.as_deref().or(session.session_id.as_deref()),
+                session.expired,
+                session.cleared,
+                false,
+                session.dispatch,
+                codex_fallback || agy_resume.is_some(),
+            )
+            .await
+        };
+        let strategy = turn_context::panel_strategy(
+            session.session_id.clone(),
+            session.reason,
+            recent.as_ref(),
+        );
+        let uploads = super::input_payload::prepare_uploads(self.uploads, pool)
+            .await
+            .map_err(Unprepared::Uploads)?;
+        let (prompt, system) = if self.compact {
+            ("/compact".to_owned(), String::new())
+        } else {
+            let prompt = TurnContext {
+                uploads: &uploads.records,
+                trigger: context.trigger,
+                reply: reply.as_deref(),
+                recent: recent.as_ref(),
+                knowledge: injection.shared_knowledge_for_context.as_deref(),
+                author_name: self.author.1,
+                author_id: self.author.0,
+                user_input: crate::services::discord::decision_drain::turn_input(self.text),
+            }
+            .build();
+            let discord_context = {
+                let data = shared.core.lock().await;
+                let live = data.sessions.get(&channel);
+                build_system_discord_context(
+                    live.and_then(|s| s.channel_name.as_deref()),
+                    live.and_then(|s| s.category_name.as_deref()),
+                    provider,
+                    false,
+                )
+            };
+            let sak = injection.sak_for_system_prompt();
+            let system = build_system_prompt_with_manifest(
+                discord_context,
+                &shared.channel_roster(channel, self.author.0, self.author.1),
+                &session.path,
+                channel,
+                self.memory_scope,
+                self.token,
+                role,
+                context
+                    .profiles
+                    .in_thread(pool, self.parent.map(|_| channel))
+                    .await,
+                sak,
+                None,
+                Some(&memory),
+                crate::services::mcp_config::provider_has_memento_mcp(provider),
+                matches!(provider, ProviderKind::Claude),
+                recent.as_ref(),
+                Some(&turn_id),
+            )
+            .with_session_anchors(crate::services::memory::SessionAnchorRequest {
+                settings: &memory,
+                provider,
+                current_path: &session.path,
+                channel_id: channel.get(),
+                memory_scope_channel_id: self.memory_scope.get(),
+                role_id: role.map(|binding| binding.role_id.as_str()),
+                session_id: session.session_id.as_deref(),
+                fresh: session.expired || session.cleared,
+            })
+            .await
+            .for_launch(
+                (shared, provider, channel, &turn_id),
+                Some((&self.cancel, sak)),
+                recent,
+            );
+            (prompt, system)
+        };
+        if let Some(latency) = latency {
+            latency.mark_prep_done();
+        }
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        tracing::info!(
+            "  [{ts}] [prompt-prep] headless={} channel={} provider={} dispatch={} memory_backend={} reused_session={} duration_ms={}",
+            self.headless,
+            channel.get(),
+            provider.as_str(),
+            dispatch_profile_label(session.dispatch),
+            memory.backend.as_str(),
+            session.session_id.is_some(),
+            session.prep_started.elapsed().as_millis()
+        );
+        crate::services::observability::metrics::record_session_entry(
+            channel.get(),
+            provider.as_str(),
+            session.session_id.is_some(),
+        );
+        let launch = turn_launch_settings(shared, channel, role).await;
+        let (model, effort) = launch.model_and_effort(provider).await;
+        let name = session.channel_name.as_deref();
+        #[cfg(unix)]
+        let recorded = self.recorded.is_some();
+        #[cfg(not(unix))]
+        let recorded = false;
+        post_adk_session_status_for_channel(
+            shared,
+            channel,
+            session.key.as_deref(),
+            name,
+            model.as_deref(),
+            provider,
+            &derive_adk_session_info(Some(self.text), name, Some(&session.path)),
+            &session.path,
+            if recorded { "idle" } else { "working" },
+            name.and_then(adk_session::parse_thread_channel_id_from_name)
+                .or_else(|| {
+                    self.parent
+                        .filter(|_| !self.headless)
+                        .map(|_| channel.get())
+                }),
+            role,
+        )
+        .await;
+        turn.turn_nonce = self.cancel.turn_nonce().map(str::to_owned);
+        #[cfg(unix)]
+        {
+            use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion;
+            turn.agent_id =
+                native_completion::turn_role(pool, channel, name, session.key.as_deref())
+                    .await
+                    .agent_id;
+        }
+        turn.channel_name = session.channel_name.clone();
+        turn.session_id = session.session_id.clone();
+        turn.session_key = session.key.clone();
+        turn.tmux_session_name = session.tmux.clone().filter(|name| {
+            prelaunch_runtime_kind(provider, channel.get(), Some(name.as_str())).is_some()
+        });
+        turn.worktree_path = {
+            let data = shared.core.lock().await;
+            data.sessions
+                .get(&channel)
+                .and_then(|session| session.worktree.as_ref())
+                .map(|worktree| worktree.worktree_path.clone())
+        };
+        turn_context::fill_thread(&mut turn, self.http, self.cache, self.parent).await;
+        Ok(Prepared {
+            turn,
+            prompt,
+            system,
+            uploads,
+            model,
+            effort,
+            strategy,
+        })
+    }
+
+    pub(super) async fn launch(
+        self,
+        prepared: Prepared,
+        wait_for_completion: bool,
+    ) -> Result<Running, SetupRefused> {
+        let Self {
+            http,
+            shared,
+            provider,
+            channel,
+            session,
+            cancel,
+            owner,
+            allowed_tools,
+            ..
+        } = self;
+        let Prepared {
+            mut turn,
+            prompt,
+            system,
+            uploads,
+            model,
+            effort,
+            strategy,
+        } = prepared;
+        let pool = shared.pg_pool.as_ref();
+        let key = session.key.as_deref();
+        let tmux = session.tmux.as_deref();
+        agy_claim::stamp_http(&mut turn);
+        let execution = provider_isolation::execution_context(
+            provider,
+            self.role,
+            channel.get(),
+            session.key.clone(),
+            session.tmux.clone(),
+            session.channel_name.clone(),
+        );
+        let mode = ExecutionMode::for_request(provider, channel.get(), tmux);
+        let existing =
+            || crate::services::turn_host::for_key(pool, provider, channel.get(), key, mode);
+        #[cfg(not(unix))]
+        let host: TurnHost = existing().await;
+        #[cfg(unix)]
+        let (recorded, host): (_, TurnHost) = if *provider == ProviderKind::Antigravity {
             let attempted = std::time::Instant::now();
-            let prepared = match recorded_candidate {
+            let handoff = match self.recorded {
                 Some(candidate) => {
                     candidate.stamp_target(&mut turn);
                     let input = agy_recorded::Input {
-                        prompt: &context_prompt, system: &system_prompt_owned, model: model_for_turn.as_deref(),
-                        effort: effort_for_turn.as_deref(), cwd: &current_path, allowed_tools: &allowed_tools, cancel: &cancel_token,
-                        context: &provider_execution_context,
+                        prompt: &prompt,
+                        system: &system,
+                        model: model.as_deref(),
+                        effort: effort.as_deref(),
+                        cwd: &session.path,
+                        allowed_tools: &allowed_tools,
+                        cancel: &cancel,
+                        context: &execution,
                     };
                     candidate.prepare(http, shared, &turn, input).await
                 }
                 None => Err("agy recorded writer is not ready".into()),
             };
-            match prepared {
+            match handoff {
                 Ok((handoff, host)) => (Some(handoff), host),
                 Err(error) => {
-                    tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded handoff refused before start");
-                    let deferred = replay_start::defer_unsettled_setup(http,shared,&turn,&cancel_token,attempted.elapsed(),error).await;
-                    discard_refused("agy_recorded_preflight").await;
-                    return deferred;
+                    tracing::warn!(channel_id = channel.get(), %error, "agy recorded handoff refused before start");
+                    return Err(SetupRefused {
+                        turn,
+                        elapsed: attempted.elapsed(),
+                        error,
+                    });
                 }
             }
         } else {
-            (None, existing_host().await)
+            (None, existing().await)
         };
+        #[cfg(unix)]
+        let announces = !(self.headless && recorded.is_some());
+        #[cfg(not(unix))]
+        let announces = true;
+        let turn_id = crate::db::turns::discord_turn_id(channel.get(), turn.user_msg_id);
         emit_planned_session_strategy(
             shared,
-            channel_id,
+            channel,
             &turn_id,
-            adk_session_key.as_deref(),
-            ((&selected_strategy, &cancel_token), &turn_host, &provider, tmux_session_name.as_deref()),
+            key,
+            ((&strategy, &cancel), &host, provider, tmux),
         )
         .await;
-        super::super::super::adk_session::record_turn_start_origin(
-            shared, turn.session_key.as_deref(), &provider, channel_id, turn.turn_nonce.as_deref(),
-        )
-        .await;
-        // Create channel for streaming
-        let (tx, rx) = mpsc::channel();
-        let session_id_clone = session_id.clone();
-        let current_path_clone = current_path.clone();
-        let cancel_token_clone = cancel_token.clone();
-        // Auto-sync worktree before sending message to session
-        {
-            let script = super::super::super::runtime_store::agentdesk_root()
-                .unwrap_or_default()
-                .join("scripts/worktree-autosync.sh");
-            if script.exists() {
-                let ws = current_path.clone();
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                match std::process::Command::new(&script)
-                    .arg(&ws)
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped())
-                    .output()
-                {
-                    Ok(out) => {
-                        let stdout = String::from_utf8_lossy(&out.stdout);
-                        let msg = stdout.trim();
-                        match out.status.code() {
-                            Some(0) => tracing::info!("  [{ts}] 🔄 worktree-autosync [{ws}]: {msg}"),
-                            Some(1) => {
-                                tracing::info!("  [{ts}] ⏭ worktree-autosync [{ws}]: skipped — {msg}")
-                            }
-                            _ => tracing::warn!("  [{ts}] ⚠ worktree-autosync [{ws}]: error — {msg}"),
-                        }
-                    }
-                    Err(e) => tracing::warn!("  [{ts}] ⚠ worktree-autosync: failed to run — {e}"),
-                }
-            }
+        if announces {
+            let nonce = turn.turn_nonce.as_deref();
+            adk_session::record_turn_start_origin(shared, key, provider, channel, nonce).await;
+            crate::logging::intake_stage::mark(turn.user_msg_id, "turn_start", None);
+            typing_indicator::start_launched_turn(shared, http.clone(), provider, &turn, &host);
         }
-
-        let native_fast_mode_override = native_fast_mode_override_for_turn(
-            &provider,
-            super::super::super::commands::channel_fast_mode_setting(shared, fast_mode_channel_id)
-                .await,
-        );
-
-        let compact_token_limit_for_codex =
-            super::super::super::adk_session::codex_compact_token_limit(
-                shared.pg_pool.as_ref(),
-                &provider,
-                model_for_turn.as_deref(),
-            )
-            .await;
-        // Run the provider in a blocking thread
-        let provider_for_blocking = provider.clone();
-        let execution_pool = shared.pg_pool.clone();
-        let turn_shared = shared.clone();
-        let execution_key = adk_session_key.clone();
-        let timing = crate::logging::intake_timing::carry();
-        crate::logging::intake_stage::mark(user_msg_id.get(), "turn_start", None);
-        super::typing_indicator::start_launched_turn(shared, http.clone(), &provider, &turn, &turn_host);
         #[cfg(unix)]
-        if let Some(recorded) = recorded {
-            intake_latency.mark_input_written();
-            intake_latency.log(channel_id.get(), provider_label, "submitted");
-            let shared = shared.clone();
-            return Ok(agy_recorded::Start::intake(wait_for_completion, move |entry| async move {
-                let materialized_uploads = materialized_uploads;
-                let result = Box::pin(recorded.run(shared, entry)).await;
-                drop(materialized_uploads);
-                if let Err(error) = &result {
-                    tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded turn did not settle");
-                }
-                result
-            }).await?);
+        if let Some(handoff) = recorded {
+            return Ok(Running::Recorded(Box::new(RecordedTurn {
+                channel,
+                handoff,
+                uploads,
+                shared: shared.clone(),
+            })));
         }
+        let fast_mode = native_fast_mode_override_for_turn(
+            provider,
+            channel_fast_mode_setting(shared, session.fast_mode_channel).await,
+        );
+        let compact_token_limit =
+            adk_session::codex_compact_token_limit(pool, provider, model.as_deref()).await;
+        let timing = crate::logging::intake_timing::carry();
         #[cfg(unix)]
         let native_context = turn.stored();
-        let writer = super::writer_turn::WriterTurn::new(owner.is_some(), selector_generation);
+        let writer = writer_turn::WriterTurn::new(owner.is_some(), session.generation);
+        let (tx, rx) = mpsc::channel();
+        let (producer_shared, provider, producer_cancel) =
+            (shared.clone(), provider.clone(), cancel.clone());
         let producer = tokio::task::spawn_blocking(move || {
-            let _upload_lifetime = materialized_uploads;
+            let _uploads = uploads;
             let _timing = timing.entered();
-            let prompt_capture = session_prompt::Scope::enter(&cancel_token_clone);
-            let result = crate::services::platform::with_provider_execution_context(
-                provider_execution_context,
-                || {
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        if expired_provider_session && owner.is_none()
-                            && !super::provider_dispatch::cold_dispatch_is_current(&turn_host, execution_pool.as_ref(), &provider_for_blocking, channel_id.get(), execution_key.as_deref())
-                        {
-                            return Err("NotSent(\"expired_session_host_changed\")".into());
-                        }
-                        super::provider_dispatch::execute(
-                            super::provider_dispatch::StreamingTurn {
-                                #[cfg(unix)]
-                                native_context: Some(native_context),
-                                pool: execution_pool.as_ref(),
-                                shared: Some(&turn_shared),
-                                provider: &provider_for_blocking,
-                                prompt: &context_prompt,
-                                session_id: session_id_clone.as_deref(),
-                                working_dir: &current_path_clone,
-                                system_prompt: Some(&system_prompt_owned),
-                                allowed_tools: &allowed_tools,
-                                cancel: cancel_token_clone,
-                                tmux_session_name: tmux_session_name.as_deref(),
-                                session_key: execution_key.as_deref(),
-                                host: &turn_host,
-                                channel_id: channel_id.get(),
-                                model: model_for_turn.as_deref(),
-                                native_fast_mode: native_fast_mode_override,
-                                effort: effort_for_turn.as_deref(),
-                                compact_token_limit: compact_token_limit_for_codex,
-                                force_fresh: expired_provider_session,
-                            },
-                            tx.clone(),
-                            owner,
-                        )
-                    }))
-                },
-            );
-
+            let capture = session_prompt::Scope::enter(&producer_cancel);
+            let pool = producer_shared.pg_pool.as_ref();
+            let key = session.key.as_deref();
+            let run = || {
+                if session.expired
+                    && owner.is_none()
+                    && !provider_dispatch::cold_dispatch_is_current(
+                        &host,
+                        pool,
+                        &provider,
+                        channel.get(),
+                        key,
+                    )
+                {
+                    return Err("NotSent(\"expired_session_host_changed\")".into());
+                }
+                let turn = provider_dispatch::StreamingTurn {
+                    #[cfg(unix)]
+                    native_context: Some(native_context),
+                    pool,
+                    shared: Some(&producer_shared),
+                    provider: &provider,
+                    prompt: &prompt,
+                    session_id: session.session_id.as_deref(),
+                    working_dir: &session.path,
+                    system_prompt: Some(&system),
+                    allowed_tools: &allowed_tools,
+                    cancel: producer_cancel.clone(),
+                    tmux_session_name: session.tmux.as_deref(),
+                    session_key: key,
+                    host: &host,
+                    channel_id: channel.get(),
+                    model: model.as_deref(),
+                    native_fast_mode: fast_mode,
+                    effort: effort.as_deref(),
+                    compact_token_limit,
+                    force_fresh: session.expired,
+                };
+                provider_dispatch::execute(turn, tx.clone(), owner)
+            };
+            let result =
+                crate::services::platform::with_provider_execution_context(execution, || {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+                });
             let succeeded = matches!(&result, Ok(Ok(())));
             match result {
-                Ok(Ok(())) => prompt_capture.success(),
-                Ok(Err(e)) => {
-                    tracing::warn!("  [streaming] Error: {}", e);
-                    let _ = tx.send(super::provider_dispatch::producer_error(e));
+                Ok(Ok(())) => capture.success(),
+                Ok(Err(error)) => {
+                    tracing::warn!("  [streaming] Error: {error}");
+                    let _ = tx.send(provider_dispatch::producer_error(error));
                 }
                 Err(info) => drop(tx.send(producer_panic("streaming", info))),
             }
             succeeded
         });
-
-        intake_latency.mark_input_written();
-        intake_latency.log(channel_id.get(), provider_label, "submitted");
-        let completion = writer.finish(shared.clone(), cancel_token.clone(), turn, rx, producer, wait_for_completion);
-        if wait_for_completion {
-            completion.await.map_err(|error| error.to_string())??;
-        }
-        Ok(IntakeExecution::Executed)
-        }).await
-    })
-    .await
+        Ok(Running::Streaming(writer.finish(
+            shared.clone(),
+            cancel,
+            turn,
+            rx,
+            producer,
+            wait_for_completion,
+        )))
+    }
 }
