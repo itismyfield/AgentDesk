@@ -5,6 +5,21 @@ pub(super) struct Pending {
     channels: std::sync::Mutex<HashMap<ChannelId, HashMap<MessageId, TurnViewIdentity>>>,
 }
 
+impl Pending {
+    pub(super) fn forget(&self, target: TurnViewTarget) {
+        let mut channels = self
+            .channels
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(messages) = channels.get_mut(&target.channel_id) {
+            messages.remove(&target.message_id);
+            if messages.is_empty() {
+                channels.remove(&target.channel_id);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::*;
@@ -182,10 +197,11 @@ impl TurnViewReconciler {
                 return delivery;
             }
         }
-        let observed = crate::services::discord::turn_presence::supervisor::observes(
-            provider,
-            target.channel_id.get(),
-        );
+        let observed = *provider == crate::services::provider::ProviderKind::Antigravity
+            || crate::services::discord::turn_presence::supervisor::observes(
+                provider,
+                target.channel_id.get(),
+            );
         self.note_busy_injected(shared, target, identity, observed)
             .await
     }
@@ -233,7 +249,7 @@ impl TurnViewReconciler {
         &self,
         shared: Arc<SharedData>,
         channel: ChannelId,
-        aborted: bool,
+        effect: Option<(char, bool, &'static str)>,
     ) {
         let messages = self
             .injected
@@ -242,10 +258,10 @@ impl TurnViewReconciler {
             .unwrap_or_else(|error| error.into_inner())
             .remove(&channel)
             .unwrap_or_default();
-        if aborted
-            || messages.is_empty()
-            || crate::services::tui_o::cutover::owns_output(channel.get())
-        {
+        let Some((emoji, add, source)) = effect else {
+            return;
+        };
+        if messages.is_empty() || crate::services::tui_o::cutover::owns_output(channel.get()) {
             return;
         }
         super::super::task_supervisor::spawn_observed("busy_inject_reaction_cleanup", async move {
@@ -256,9 +272,9 @@ impl TurnViewReconciler {
                         &shared,
                         target,
                         identity.clone(),
-                        '✅',
-                        true,
-                        "busy_inject_idle",
+                        emoji,
+                        add,
+                        source,
                     )
                 })
                 .await;

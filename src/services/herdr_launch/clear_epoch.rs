@@ -58,6 +58,23 @@ impl Epoch {
     }
 }
 
+#[cfg(unix)]
+pub(crate) fn admit_recorded<T>(channel: u64, action: impl FnOnce() -> T) -> std::io::Result<T> {
+    let cells = CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let related: Vec<_> = cells
+        .iter()
+        .filter(|((provider, _, id), _)| provider == "antigravity" && *id == channel)
+        .filter_map(|(_, cell)| cell.upgrade())
+        .collect();
+    let states: Vec<_> = related
+        .iter()
+        .map(|cell| cell.state.lock().unwrap_or_else(|e| e.into_inner()))
+        .collect();
+    (!states.iter().any(|state| state.clearing != 0))
+        .then(action)
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::WouldBlock))
+}
+
 pub struct ClearGuard(Arc<Cell>);
 
 pub fn begin_clear(provider: &str, token_hash: &str, channel: u64) -> ClearGuard {
