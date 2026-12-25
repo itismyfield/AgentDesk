@@ -2399,6 +2399,17 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
             .collect()
     }
 
+    async fn exit_process(node: &Node) {
+        let mailbox = node.shared.mailbox(channel());
+        let released = mailbox.v2_request(|slot| Ok(slot.take().is_some())).await;
+        assert_eq!(released, Ok(true));
+        wake_drive_for_test(&node.shared, channel());
+        until("the exited process lets go of its runtime", async || {
+            Arc::strong_count(&node.shared) == 1
+        })
+        .await;
+    }
+
     async fn adopt(node: &Node, root: &std::path::Path) {
         let managed = serde_json::from_value(raw(node).await).unwrap();
         let transcript = root.join("adopted.jsonl");
@@ -2664,6 +2675,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
         server.abort();
 
         node.registry = Arc::new(HealthRegistry::new());
+        exit_process(&node).await;
         node.shared = stored.restart(node.shared);
         node.shared.settings.write().await.provider = provider.clone();
         assert_ne!(runtime_store::allocate_process_generation(), 0);
