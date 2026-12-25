@@ -1,10 +1,11 @@
 import { lazy, Suspense, useState, type ReactNode } from "react";
-import { ChevronRight, MessageSquare } from "lucide-react";
+import { ChevronRight, FileText, MessageSquare } from "lucide-react";
 import type { RoutineRecord, RoutineRunRecord } from "../../api";
 import { Button } from "../../kit/free/button-clean";
 import { Loading, Skeleton } from "../../kit/free/skeleton-clean";
 import { StatusDot, toneText, type DotTone } from "../common/KitPrimitives";
 import type { TFunction } from "./model";
+import { normalizeDiscordMessageUrl } from "../agent-manager/discord-routing";
 import {
   compactResultText,
   describeRoutinePurpose,
@@ -138,6 +139,7 @@ export interface RoutineDetailBodyProps {
 }
 
 export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsError, t, localeTag, language, now, agentName, action }: RoutineDetailBodyProps) {
+  const sourceUrl = normalizeDiscordMessageUrl(routine.source_message_url);
   const lastResult = runInputQueued(routine.last_run) ? runSummaryLabel(routine.last_run, t) : routine.last_result?.trim();
   const due = parseTime(routine.next_due_at);
   const paused = routine.status !== "enabled";
@@ -154,7 +156,7 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
           <span className="text-[var(--fg-muted)]">· {describeRoutineSchedule(routine.schedule, language)}</span>
         </p>
         <p className="m-0 font-mono text-xs leading-5 text-[var(--fg-muted)] [overflow-wrap:anywhere]">{routine.name}</p>
-        {action || threadUrl ? (
+        {action || threadUrl || sourceUrl ? (
           <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2">
             {action}
             {threadUrl ? (
@@ -167,6 +169,18 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
               >
                 <MessageSquare size={14} aria-hidden />
                 {t({ ko: "디스코드 스레드 열기", en: "Open Discord thread", ja: "Discord スレッドを開く", zh: "打开 Discord 帖子" })}
+              </a>
+            ) : null}
+            {sourceUrl ? (
+              <a
+                href={sourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="routine-source-link"
+                className={cx("inline-flex min-h-11 w-fit max-w-full items-center gap-1.5 rounded-[var(--r-sm)] text-[13px] font-medium text-[var(--accent-fg)] hover:underline min-[900px]:min-h-7", focusRing)}
+              >
+                <FileText size={14} aria-hidden />
+                {t({ ko: "디스코드 원본 메시지 열기", en: "Open original Discord message", ja: "Discord 元メッセージを開く", zh: "打开 Discord 原始消息" })}
               </a>
             ) : null}
           </div>

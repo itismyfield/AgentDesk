@@ -106,6 +106,78 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.assertEqual(settings(), {**default, "enabled": True})
         self.assertEqual(settings()["dir"], str(root / "routines"))
 
+    def test_declared_secretary_and_general_control_keep_test_bindings(self):
+        from scripts.dev_instance.config import build_config, build_org
+
+        source = "tests/fixtures/dev_instance_roles/secretary.md"
+        fixture = self.worktree / source
+        fixture.parent.mkdir(parents=True)
+        fixture.write_text("Synthetic role for this run.\n")
+        self.git("add", source)
+        self.git("commit", "-qm", "role fixture")
+        selected = profile()
+        selected["features"].update(claude_agent={"kind": "secretary", "model": "sonnet", "role_file": source},
+                                    peer_agents=True)
+        declaration = self.home / "profile.json"
+        declaration.write_text(json.dumps(selected))
+        result = self.cli("prepare", self.worktree, "--profile", declaration, "--instance", self.instance_id)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        root = self.base / self.instance_id
+        manifest = read_json(root / "manifest.json")
+        config = read_json(root / "config/agentdesk.yaml")
+        default = build_config(root, profile(), manifest["api"]["port"], manifest["postgres"]["port"], self.instance_id)
+        expected = copy.deepcopy(default)
+        expected["agents"][0]["kind"] = "secretary"
+        expected["agents"][0]["channels"]["claude"]["model"] = "sonnet"
+        for agent in expected["agents"]:
+            agent["peer_directory"] = agent["channels"][agent["id"]]["peer_agents"] = True
+        self.assertEqual(config, expected)
+        org = read_json(root / "config/org.yaml")
+        expected_org = build_org(root, profile())
+        for binding in (*expected_org["agents"].values(), *expected_org["channels"]["by_id"].values()):
+            binding["peer_agents"] = True
+        self.assertEqual(org, expected_org)
+        prompt = Path(org["agents"]["claude"]["prompt_file"])
+        self.assertEqual(prompt, root / "config/agents/claude.md")
+        self.assertEqual(prompt.read_text(), fixture.read_text())
+        self.assertEqual((root / "config/agents/codex.md").read_text(), "Isolated test agent.\n")
+        self.assertEqual(self.cli("validate", "--instance", self.instance_id).returncode, 0)
+        prompt.write_text("Edited role.\n")
+        with self.assertRaises(InstanceError):
+            validate(self.base, self.instance_id, {})
+        prompt.write_text(fixture.read_text())
+        config["agents"][0]["channels"]["claude"]["model"] = "haiku"
+        (root / "config/agentdesk.yaml").write_text(json.dumps(config))
+        with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+            validate(self.base, self.instance_id, {})
+
+    def test_agent_options_keep_defaults_and_reject_undeclared_sources(self):
+        from scripts.dev_instance.config import build_config, build_org
+
+        root = self.base / self.instance_id
+        selected = profile()
+        selected["features"].update(claude_agent={"kind": "general", "model": "haiku"}, peer_agents=False)
+        validate_profile(selected)
+        for build in (lambda p: build_config(root, p, 18791, 25432, self.instance_id), lambda p: build_org(root, p)):
+            self.assertEqual(json.dumps(build(selected)), json.dumps(build(profile())))
+        for extra in ({"model": "opus"}, {"kind": "manager"}, {"kind": None}, {"channel": "other"},
+                      {"role_file": "roles/ordinary.md"}, {"role_file": "../outside.md"},
+                      {"role_file": "/outside/role.md"}, {"role_file": "tests/fixtures/dev_instance_roles/../other.md"}):
+            with self.subTest(extra=extra), self.assertRaises(InstanceError):
+                validate_profile({**selected, "features": {**selected["features"], "claude_agent": extra}})
+        with self.assertRaises(InstanceError):
+            validate_profile({**selected, "features": {**selected["features"], "peer_agents": 1}})
+        link = "tests/fixtures/dev_instance_roles/linked.md"
+        (self.worktree / link).parent.mkdir(parents=True)
+        (self.worktree / link).symlink_to(self.worktree / "fixture")
+        self.git("add", link)
+        self.git("commit", "-qm", "link fixture")
+        for path in (link, link.replace("linked", "missing")):
+            selected["features"]["claude_agent"] = {"role_file": path}
+            with self.subTest(path=path), self.assertRaises(InstanceError):
+                self.prepare(selected)
+            self.assertFalse(root.exists())
+
     def test_herdr_claude_binds_both_tui_channels(self):
         from scripts.dev_instance.config import build_config
 

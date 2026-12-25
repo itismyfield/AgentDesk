@@ -21,6 +21,7 @@ LIMIT = 4 * 1024 * 1024
 WAIT_S = 600
 GRACE_S = 2
 ADOPT_ORPHANS = 36
+REASON = "lane adapter: "
 
 
 class Unobserved(Exception):
@@ -133,9 +134,9 @@ def locked(path, block=True):
         os.close(fd)
 
 
-def event(folder, what, turn):
+def event(folder, what, turn, detail=""):
     with (folder / "run.log").open("a", encoding="utf-8") as log:
-        log.write(f"{timestamp(instant())} {what} turn={turn}\n")
+        log.write(f"{timestamp(instant())} {what} turn={turn}{detail}\n")
 
 
 def owns_group(group, lock):
@@ -190,10 +191,17 @@ def clear(groups):
         time.sleep(0.05)
 
 
-def attend(command, active, fds, groups):
+def refusal(folder, turn, said):
+    said.seek(0)
+    lines = said.read(LIMIT).decode("utf-8", "replace").splitlines()
+    for line in [line for line in lines if line.startswith(REASON)][-1:]:
+        event(folder, "refused", turn, " reason=" + line.removeprefix(REASON))
+
+
+def attend(command, active, fds, groups, said):
     adopts = sys.platform == "linux" and ctypes.CDLL(None).prctl(ADOPT_ORPHANS, 1, 0, 0, 0) == 0
     try:
-        child = subprocess.Popen(command, cwd=active, pass_fds=fds)
+        child = subprocess.Popen(command, cwd=active, pass_fds=fds, stderr=said)
     except OSError:
         return 126
     while True:
@@ -213,8 +221,11 @@ def supervise(folder, number, fds, command):
     signal.signal(signal.SIGTERM, interrupt)
     try:
         save(active / "owner.json", {"pgid": os.getpgrp()})
-        rc = -signal.SIGTERM if (folder / "cancel").exists() else attend(command, active, fds, groups)
-        clear(groups)
+        with tempfile.TemporaryFile() as said:
+            rc = -signal.SIGTERM if (folder / "cancel").exists() else attend(command, active, fds, groups, said)
+            clear(groups)
+            with suppress(OSError):
+                refusal(folder, number, said)
         save(folder / "exit.json", {"turn": number, "code": rc, "at": timestamp(instant())})
     except Stopped:
         clear(groups)

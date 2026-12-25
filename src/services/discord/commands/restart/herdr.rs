@@ -536,7 +536,11 @@ async fn resume_inner(
     if !epoch.unchanged() {
         return Err(HostedResumeError::TransitionBusy);
     }
+    use crate::domain::provider::SessionFile::*;
     let agy = *provider == ProviderKind::Antigravity;
+    let method = provider
+        .session_feature(|f| f.resume)
+        .map_err(|_| resume_refusal())?;
     let target = match select(&shared, provider, channel).await {
         Selected::Target(target) => target,
         Selected::Vacant if agy => return Err(HostedResumeError::NoPreviousSession),
@@ -571,8 +575,10 @@ async fn resume_inner(
     herdr_terminate::require_resume_idle(&shared, channel, &target.record.execution_nonce)
         .await
         .map_err(resume_close_error)?;
-    if agy {
-        return resume_agy(&shared, &target, &request, &epoch).await;
+    match (agy, method) {
+        (true, Conversations) => return resume_agy(&shared, &target, &request, &epoch).await,
+        (false, Projects | Rollouts) => (),
+        _ => return Err(resume_refusal()),
     }
     let logical = target.record.owner.logical_key.clone();
     let expected_logical = logical.clone();

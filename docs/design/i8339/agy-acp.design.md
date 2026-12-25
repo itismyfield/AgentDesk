@@ -172,7 +172,7 @@ Boot + NonCompleteJournal → ReopenAtStage
 | 정상 채널 실행 | `src/services/discord/router/message_handler/intake_turn.rs`에서 Discord 입력의 agy 실행 문맥을 만들고 `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs`의 `Start::intake`로 넘긴다. |
 | iMessage·HTTP 입력 | `src/server/routes/agents_turn_deliver.rs:259`의 선택을 거쳐 `src/services/discord/router/message_handler/headless_turn/replay_start.rs:72`에서 문맥을 만든다. 큐를 지난 입력은 `src/services/discord/router/intake_dispatch/queued.rs:311`에서 `src/services/imsg_reply/agy_input.rs:169`의 내구 바인딩을 확인한다. |
 | 저널 최초 실행과 재개 | `src/services/tui_o/writer/agy_delivery/mod.rs:98`의 `open`과 `:109`의 `recover`가 같은 `Journal::open`(`src/services/tui_o/store/agy_delivery.rs:108`)을 사용하고 `mod.rs:147`의 `advance`에서 저장 단계부터 진행한다. 현 호출은 시험에 한정된다. |
-| 큐 wake 진입 | `AgyProjection::wake_queue`가 `src/services/discord/queue_io/waiting_inputs.rs:83`으로 큐를 읽고 지연 요청을 넣는다. 기존 immediate 요청은 `src/services/discord/queue_io/backstop.rs:236`, 큐 등록·writer-ready 요청은 `src/services/discord/queue_io.rs:408,430`, 부팅 조정·turn completion은 `src/services/discord/queue_io/backstop.rs:635,657`로 진입한다. 지연 요청은 `backstop.rs`의 예약·작업을 지나 owner wake 또는 `queue_io.rs:488`의 유휴 kickoff에 닿는다. |
+| 큐 wake 진입 | `AgyProjection::wake_queue`가 `src/services/discord/queue_io/waiting_inputs.rs:83`으로 큐를 읽고 지연 요청을 넣는다. 기존 immediate 요청은 `src/services/discord/queue_io/backstop.rs`의 `schedule_deferred_idle_queue_kickoff_immediate`, 큐 등록·writer-ready 요청은 `src/services/discord/queue_io.rs:408,430`, 부팅 조정·turn completion은 `src/services/discord/queue_io/backstop.rs`의 `spawn_turn_completion_idle_queue_listener`로 진입한다. 지연 요청은 `backstop.rs`의 예약·작업을 지나 owner wake 또는 `queue_io.rs:488`의 유휴 kickoff에 닿는다. |
 | V1 큐 실행과 증거 판정 | `src/services/discord/queue_dispatch/kickoff.rs:137`에서 선두를 요청하고 `src/services/discord/mailbox_ops.rs:302`와 `src/services/turn_orchestrator.rs:2134`의 선두 재확인을 거쳐 `turn_orchestrator.rs:2158`에서 marker를 저장한다. agy의 읽기 전용 판정은 `src/services/turn_orchestrator/queued_head.rs:590`에서 `src/services/turn_orchestrator/queued_head/agy_queue.rs:41`로 전달한다. |
 | V2 큐 실행 | 기존 owner wake는 `src/services/discord/queue_io/input_owner/drive.rs:145`에서 시작하고 `:443,575`에서 선두를 판정한다. agy 저널은 이 경로의 grant나 RAM claim을 증거로 사용하지 않는다. |
 
@@ -180,7 +180,7 @@ Boot + NonCompleteJournal → ReopenAtStage
 |---|---|
 | `Discover`, `Attach` (릴레이 모델) | 릴레이 실행 경계 확인 `src/services/agy_acp/relay/launch.rs:171`, `src/services/agy_acp/relay/transport.rs:116` |
 | `Crash`, `Boot`, `Stabilize`, `ReopenAtStage` | 저장 쓰기 `src/services/tui_o/store/agy_delivery.rs:192`, 저장 단계로 열기 `src/services/tui_o/writer/agy_delivery/mod.rs:109,118`. 크래시는 저장 단계·marker를 보존하고 RAM 예약·wake를 잃는다. `Stabilize`는 재개 호출과 읽기가 가능한 환경을 나타낸다. |
-| `ScheduleWake`, `Backstop` | `AgyProjection::wake_queue`, `src/services/discord/queue_io/backstop.rs:90-93,489,792` |
+| `ScheduleWake`, `Backstop` | `AgyProjection::wake_queue`, `src/services/discord/queue_io/backstop.rs`의 `schedule_deferred_idle_queue_kickoff_inner`(예약), `spawn_turn_completion_idle_queue_listener`(60초 확인) |
 | `RestoreProviderFront`(Utility 제외), `PersistHandoff`, `RestoreHandoff`, `AcceptHandoff` | `src/services/turn_orchestrator/dispatch_reservation.rs:498,573`의 큐·marker 복구, `src/services/turn_orchestrator.rs:1943,1757`의 marker 게시·claim. |
 | `JudgeHead` → `CheckedEmpty` / `DurableHandoff` | `src/services/turn_orchestrator/queued_head/agy_queue.rs:41,63`, checked reader `src/services/turn_orchestrator/pending_queue_persistence.rs:751,847` |
 | `RefuseUnsettled` | `src/services/tui_o/writer/agy_delivery/producer.rs:336-341`에서 앞 실행이 미정산이면 인계를 거절한다. |
@@ -382,8 +382,7 @@ ACP 어댑터(`agy_acp::turn`)는 기존 runner와 같은 두 출구로만 내�
 #### 5.2 상주 규칙
 
 1. destination마다 actor 하나가 자식 하나와 세션 하나를 소유한다. 자식은 기존 `configure_child_process_group`(`src/services/process.rs:84-97`, Unix는 `process_group(0)`, Windows는 `CREATE_NEW_PROCESS_GROUP`)으로 띄운다. 지금 stream-json runner가 이미 이 방식이다(`src/services/stream_json_cli/runner.rs:104-106`). 종료는 새로 만들지 않고 기존 플랫폼 분기를 그대로 쓴다. Unix는 자식 PGID에만 신호를 보내고, Windows는 자식 PID 기준 `taskkill /PID <pid> /T /F`로 그 트리만 끝낸다(`process.rs:579-583`). 진입점별 호출은 13의 표다. AgentDesk 자신이나 다른 destination의 자식에는 닿지 않는다. `--process-per-session`은 쓰지 않는다.
-   - `agy_acp::child`는 자식을 `std::process::Child`로 띄우고 기존 `StreamChild`(`src/services/process/stream_child.rs:13-149`)에 맡긴다. 전용 blocking 스레드 하나가 `StreamChild::wait`(`:137-148`)를 돈다. stdin·stdout은 runner처럼 reader·writer 스레드와 채널로 actor에 잇는다.
-   - `StreamChild`에는 **자식 전용** `CancelToken::new()`(`src/services/provider.rs:269`)를 넘긴다. 턴의 CancelToken은 넘기지 않는다. 그 토큰을 취소하면 `wait`가 `terminate`를 부른다. 상주 자식은 턴보다 오래 살기 때문이다.
+   - 자식의 수명은 중계 프로세스가 맡는다. `src/services/agy_acp/relay/mod.rs`의 `reap`이 `UnreapedChild`(`src/services/process/child_group.rs`)로 종료를 기다리고 남은 그룹을 정리한다. 구현 전 계획이던 `StreamChild`와 자식 전용 `CancelToken` 조합은 채택하지 않았고, 호출부가 없던 `StreamChild`의 토큰 대기는 #8997에서 삭제했다.
    - 자식을 거두기 전까지 Unix PID는 재사용되지 않는다. 그래서 종료 시점의 identity 확인도 기존 함수에 맡긴다.
 2. spawn 명령은 `agy acp --dangerously-skip-permissions --app-data-dir <D> [--gemini-dir <P>]`이다(D1 = A, 10절). cwd는 채널 작업 폴더, env는 기존 auth overlay에 `AGY_CLI_DISABLE_AUTO_UPDATE=1`을 더한 것이다. 사설 `TMPDIR`을 쓴다.
 3. initialize에는 `protocolVersion: 1`, `clientInfo{name:"agentdesk"}`를 보낸다. 다른 클라이언트로 위장하지 않는다(T3 구버전의 `zed` 위장 금지). fs·terminal capability는 false로 둔다. 응답의 capability와 `agentInfo.version`은 기록한다.
@@ -396,7 +395,7 @@ ACP 어댑터(`agy_acp::turn`)는 기존 runner와 같은 두 출구로만 내�
 10. 부팅 때 자식을 미리 띄우지 않는다. 내구 기록이 있고 종료 기록이 없는 턴은, inflight `input_origin_ids`에 든 입력(steering된 입력 포함)을 모두 덮는 실패 안내로 닫는다. 다시 보내지 않는다. 종료 기록이 있는데 게시가 안 된 턴은 writer가 게시한다. 첫 spawn 전에 12의 옛 자식 정리를 끝낸다.
 11. incarnation 번호는 actor 메모리에만 둔다. 재시작하면 옛 리더 task가 없으므로 내구 기록이 필요 없다.
 12. **소유 자식 정리(크래시 뒤).** 부모가 죽을 때 자식이 같이 죽는지는 플랫폼마다 다르다.
-    - spawn 직후 `<runtime_root>/agy_acp/<destination>/child.json`에 `{pid, pgid, starttime, macos_lstart_hash}`를 원자적으로 쓴다(`crate::domain::atomic_write::prepare`→`publish`, `src/domain/atomic_write.rs:51,85`). identity 값은 기존 `ProcessIdentity::capture`(`process.rs:177`)의 `persisted_starttime`·`persisted_macos_lstart_hash`(`:269,273`)다. 13 표의 종료가 끝나 `StreamChild::wait`가 돌아오면 기록을 지운다.
+    - spawn 직후 `<runtime_root>/agy_acp/<destination>/child.json`에 `{pid, pgid, starttime, macos_lstart_hash}`를 원자적으로 쓴다(`crate::domain::atomic_write::prepare`→`publish`, `src/domain/atomic_write.rs:51,85`). identity 값은 기존 `ProcessIdentity::capture`(`process.rs:177`)의 `persisted_starttime`·`persisted_macos_lstart_hash`(`:269,273`)다. 13 표의 종료가 끝나 자식을 거두면 기록을 지운다.
     - **Windows:** dcserver는 자식을 띄우기 전에 자기 자신을 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` job에 넣는다(`src/services/platform/windows_job.rs:16-56`, 호출 `src/cli/dcserver.rs:881-885`). 크래시를 포함해 dcserver가 끝나면 OS가 자식 트리 전체를 닫는다. 그래서 부팅 때 남은 `child.json`은 신호 없이 지우기만 한다. Windows에는 PID 재사용을 가릴 identity가 없다(`ProcessIdentity::probe`·`process_group_probe`는 `cfg(unix)`). 기록된 PID에 `taskkill`을 보내면 남의 프로세스를 죽일 수 있어서 보내지 않는다.
     - **Unix:** 자식이 다른 그룹에 있으므로 고아로 남을 수 있다. 부팅은 그 destination의 첫 spawn 전에 `agy_acp::child::sweep_recorded`로 아래 표를 적용한다. 리더만 죽고 손자가 남은 그룹도 이 표가 정리한다.
 
@@ -411,17 +410,17 @@ ACP 어댑터(`agy_acp::turn`)는 기존 runner와 같은 두 출구로만 내�
     - `process.rs`(1,255줄)는 가시성만 바꾼다. `from_persisted`(`:260-261`)의 `#[cfg(test)]`를 떼고, private `unix_process_presence`(`:338-339`)를 `pub(crate)`로 연다. 새 책임은 얹지 않는다.
     - 정리가 끝나기 전에는 같은 destination에 새 자식을 띄우지 않는다. 옛 자식이 같은 세션을 계속 쓰는 상태에서 새 자식이 resume하는 일을 막기 위해서다(모델 `SweepOrphan`).
 13. **종료 진입점과 부르는 함수.** 모든 진입점은 아래 두 동작 중 하나로 모인다. 직접 신호를 보내는 새 함수는 만들지 않는다.
-    - **강제 종료:** 자식 전용 토큰 취소 → `StreamChild::wait`가 `StreamChild::terminate`(`stream_child.rs:125-135`) 호출 → `process::kill_child_tree`(`process.rs:588-595`) → `kill_pid_tree`(`:506-516`).
-    - **정상 종료:** stdin writer를 닫고 `StreamChild::wait`가 2초 안에 돌아오는지 본다. 돌아오지 않으면 강제 종료로 넘어간다. 2초는 [U14]로 정한다.
+    - **강제 종료:** 중계의 `reap`(`src/services/agy_acp/relay/mod.rs`)이 `wait_retirement`에서 깨어나 자식을 끝내고 거둔다. Unix는 `UnreapedChild::signal_group`, 200ms 뒤에도 살아 있으면 `RelayChild::kill`이고, Windows는 `RelayChild::kill`이다.
+    - **정상 종료:** stdin writer를 닫고 자식이 2초 안에 끝나는지 본다. 끝나지 않으면 강제 종료로 넘어간다. 2초는 [U14]로 정한다.
 
     | 진입점 | 동작 | Unix에서 실제로 일어나는 일 | Windows에서 실제로 일어나는 일 |
     |---|---|---|---|
     | Cancel(`!stop`·`/stop`·API cancel) | `session/cancel` 알림만 보낸다. 15초 안에 `cancelled`가 없으면 아래 "기한 초과" | 프로세스 동작 없음 | 같음 |
     | Terminate(hard stop) | 강제 종료 | `kill(-pgid, SIGTERM)` → 200ms → 리더 identity가 맞거나 리더가 없고 그룹이 남으면 `kill(-pgid, SIGKILL)`(`process.rs:545-576`) → `child.kill`·`wait` | `taskkill /PID <pid> /T /F`(`:579-583`) → `child.kill`·`wait` |
     | `/clear`·`!clear` | 열린 prompt가 있으면 강제 종료. 없으면 `session/close`(지원 시) 뒤 정상 종료 | 위 둘 중 하나 | 위 둘 중 하나 |
-    | stop(서비스 정지, 스위치 끄기, 유휴 만료) | 정상 종료 | stdin EOF로 끝나면 `observe_exit`가 남은 그룹을 SIGTERM→SIGKILL한다(`stream_child.rs:51-111`, WNOWAIT로 PID를 잡은 채). 2초를 넘기면 강제 종료 | stdin EOF로 끝나면 거두기만 한다. 2초를 넘기면 강제 종료 |
+    | stop(서비스 정지, 스위치 끄기, 유휴 만료) | 정상 종료 | stdin EOF로 끝나면 `reap`이 남은 그룹을 SIGTERM→SIGKILL한다(`UnreapedChild::signal_orphans`). 2초를 넘기면 강제 종료 | stdin EOF로 끝나면 거두기만 한다. 2초를 넘기면 강제 종료 |
     | 기한 초과(취소 15초, 무활동 15분) | 강제 종료 | Terminate와 같다 | Terminate와 같다 |
-    | 자식 스스로 종료(EOF) | 없음(`wait`가 돌아옴) | `observe_exit`가 남은 그룹을 정리한다 | 거두기만 한다. 손자가 남을 수 있고 dcserver가 끝날 때 job이 닫는다. 지금 `-p` 경로(`StreamChild`의 Windows 분기)와 같다. 넓히지 않고 후속 F3로 둔다 |
+    | 자식 스스로 종료(EOF) | 없음(`wait`가 돌아옴) | `reap`이 남은 그룹을 정리한다 | 거두기만 한다. 손자가 남을 수 있고 dcserver가 끝날 때 job이 닫는다. 지금 `-p` 경로(`StreamChild`의 Windows 분기)와 같다. 넓히지 않고 후속 F3로 둔다 |
     | AgentDesk 크래시 | 다음 부팅의 12 | 12의 표 | job이 이미 닫았다. 기록만 지운다 |
 
 #### 5.3 시스템 프롬프트와 저장소 분리

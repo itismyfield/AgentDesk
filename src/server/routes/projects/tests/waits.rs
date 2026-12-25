@@ -917,6 +917,39 @@ async fn a_judge_whose_model_changed_stops_until_it_is_evaluated_again_pg() {
 }
 
 #[tokio::test]
+async fn a_cancelled_sample_is_answered_and_stays_off_the_board_pg() {
+    let world = World::open().await;
+    let judged = |body: &mut Value| {
+        body["pipeline"]["roles"]["reviewer"] = json!([headless()]);
+        body["pipeline"]["stages"][1] = json!({
+            "id": "check", "name": "검사", "judges": "make", "criteria": "acceptance",
+            "run": {"agent": "reviewer", "brief": "제목의 말이 들어 있는지 본다"}});
+    };
+    world.shaped("code", thread(), judged).await;
+    let sample = json!({
+        "item": {"title": "제목", "acceptance": [{"id": "done", "text": "된다"}]},
+        "reports": {"make": {"status": "ok", "outputs": {"doc": {"text": "초안"}}}},
+        "expected": "fail"});
+    let asked = json!({"stage": "check", "candidate": headless(), "samples": [sample]});
+    let asked = world.site.done("POST", "/projects/code/evals", asked).await;
+    let id = format!("eval-{}-0", &asked["batch"].as_str().unwrap()[..8]);
+    let shown = world.site.get(&format!("/projects/code/items/{id}")).await;
+    assert_eq!(shown["item"]["id"], json!(id));
+    assert_eq!(shown["item"]["eval"], Value::Null);
+    let path = format!("/projects/code/items/{id}/actions");
+    let cancel = json!({"action": "cancel", "reason": "그만 잰다"});
+    let reply = world.site.send("POST", &path, cancel).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+    assert_eq!(reply.json()["item"]["status"], "cancelled");
+    assert_eq!(reply.json()["item"]["eval"], Value::Null);
+    let listed = world.site.get("/projects/code/items").await;
+    assert_eq!(listed["items"], json!([]));
+    let project = world.site.get("/projects/code").await;
+    assert_eq!(project["project"]["counts"]["total"], 0);
+    world.site.close().await;
+}
+
+#[tokio::test]
 async fn an_issue_is_a_good_sample_only_after_a_quiet_week_pg() {
     let world = World::open().await;
     let judged = |body: &mut Value| {

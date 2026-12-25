@@ -42,6 +42,12 @@ export function formatDiscordWebUrl(guildId: string, channelId: string): string 
   return `https://discord.com/channels/${guildId}/${channelId}`;
 }
 
+export function normalizeDiscordMessageUrl(value: string | null | undefined): string | null {
+  const match = value?.match(/^https:\/\/discord\.com\/channels\/([1-9][0-9]{0,19})\/([1-9][0-9]{0,19})\/([1-9][0-9]{0,19})$/);
+  if (!match || match[0] !== value || match.slice(1).some((id) => id.length === 20 && id > "18446744073709551615")) return null;
+  return match[0];
+}
+
 function formatDiscordDeepLink(guildId: string, channelId: string): string {
   return `discord://discord.com/channels/${guildId}/${channelId}`;
 }

@@ -895,6 +895,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                     discord_thread_id: None,
                     timeout_secs: None,
                     post_prompt: None,
+                    source_message_url: None,
                 })
                 .await
                 .unwrap();

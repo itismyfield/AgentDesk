@@ -44,6 +44,12 @@ fn slash_registration_help_and_risk_table_name_the_same_commands() {
         ProviderKind::Antigravity,
     ] {
         let messages = build_slash_help_messages(&provider, &commands);
+        assert!(
+            messages
+                .iter()
+                .flat_map(|message| message.lines())
+                .any(|line| line.starts_with("`/fast`") && line.contains("Claude·Codex만"))
+        );
         assert_eq!(
             help_command_names(&messages),
             registered_set,

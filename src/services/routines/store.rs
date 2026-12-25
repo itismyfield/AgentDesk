@@ -3,7 +3,7 @@ macro_rules! routine_columns {
         "id, agent_id, script_ref, name, status, execution_strategy, schedule, next_due_at,
          last_run_at, last_result, checkpoint, discord_thread_id, timeout_secs, fallback_agent_id,
          max_retries, in_flight_run_id, pause_reason, post_prompt, wake_on_check, one_shot,
-         expires_at, created_at, updated_at"
+         expires_at, created_at, updated_at, source_message_url"
     };
 }
 macro_rules! claim_columns {
@@ -135,6 +135,7 @@ pub struct NewRoutine {
     pub discord_thread_id: Option<String>,
     pub timeout_secs: Option<i32>,
     pub post_prompt: Option<bool>,
+    pub source_message_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -155,6 +156,33 @@ pub struct RoutinePatch {
     pub agent_id: Option<String>,
     #[serde(skip)]
     pub provider_choice: Option<ProviderChoice>,
+    #[serde(default, deserialize_with = "deserialize_source_message_url_patch")]
+    pub source_message_url: Option<Option<String>>,
+}
+
+fn deserialize_source_message_url_patch<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
+pub fn source_message_channel(url: &str) -> Result<&str> {
+    let parse = || {
+        let mut ids = url
+            .strip_prefix("https://discord.com/channels/")?
+            .split('/');
+        let parts = [ids.next()?, ids.next()?, ids.next()?];
+        let valid = parts.iter().all(|id| {
+            !id.starts_with('0')
+                && id.bytes().all(|byte| byte.is_ascii_digit())
+                && id.parse::<u64>().is_ok_and(|value| value > 0)
+        });
+        (valid && ids.next().is_none()).then_some(parts[1])
+    };
+    parse().ok_or_else(|| anyhow!("source_message_url must be a canonical Discord message URL"))
 }
 
 impl RoutineStore {

@@ -1,5 +1,6 @@
 //! Token usage receipt: JSONL log parsing, cost calculation, and HTML rendering.
 
+use crate::domain::provider::{SessionFile, provider_catalog};
 use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1220,34 +1221,31 @@ fn parse_antigravity_file(path: &Path) -> Vec<UsageRecord> {
     records
 }
 
-#[derive(Clone, Copy)]
-enum UsageFileKind {
-    Claude,
-    Codex,
-    Antigravity,
-}
-
 fn scan_usage_records(home: &Path, start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<UsageRecord> {
     let roots = [
         home.join(".claude").join("projects"),
         home.join(".codex").join("sessions"),
         home.join(".gemini"),
     ];
-    let files: Vec<(PathBuf, UsageFileKind)> = [
-        (find_jsonl(&roots[0]), UsageFileKind::Claude),
-        (find_jsonl(&roots[1]), UsageFileKind::Codex),
-        (
-            find_antigravity_transcripts(&roots[2]),
-            UsageFileKind::Antigravity,
-        ),
-    ]
-    .into_iter()
-    .flat_map(|(paths, kind)| paths.into_iter().map(move |path| (path, kind)))
-    .collect();
+    let kinds: std::collections::BTreeSet<_> = provider_catalog()
+        .iter()
+        .filter_map(|p| p.session_features.usage.ok())
+        .collect();
+    let files: Vec<_> = kinds
+        .into_iter()
+        .flat_map(|kind| {
+            let paths = match kind {
+                SessionFile::Projects => find_jsonl(&roots[0]),
+                SessionFile::Rollouts => find_jsonl(&roots[1]),
+                SessionFile::Conversations => find_antigravity_transcripts(&roots[2]),
+            };
+            paths.into_iter().map(move |path| (path, kind))
+        })
+        .collect();
     let active_files: HashSet<PathBuf> = files.iter().map(|(path, _)| path.clone()).collect();
 
     let start_sys = SystemTime::from(start);
-    let candidates: Vec<(PathBuf, UsageFileKind, Option<FileStamp>)> = files
+    let candidates: Vec<(PathBuf, SessionFile, Option<FileStamp>)> = files
         .into_iter()
         .map(|(path, kind)| {
             let stamp = file_stamp(&path);
@@ -1258,7 +1256,7 @@ fn scan_usage_records(home: &Path, start: DateTime<Utc>, end: DateTime<Utc>) -> 
 
     let mut resolved_files: Vec<(PathBuf, Arc<CachedParsedFile>)> =
         Vec::with_capacity(candidates.len());
-    let mut misses: Vec<(PathBuf, UsageFileKind, Option<FileStamp>)> = Vec::new();
+    let mut misses: Vec<(PathBuf, SessionFile, Option<FileStamp>)> = Vec::new();
 
     {
         let mut cache = USAGE_FILE_CACHE
@@ -1291,11 +1289,11 @@ fn scan_usage_records(home: &Path, start: DateTime<Utc>, end: DateTime<Utc>) -> 
             Vec::with_capacity(misses.len());
         for (path, kind, stamp) in misses {
             let parsed = match kind {
-                UsageFileKind::Claude => {
+                SessionFile::Projects => {
                     Arc::new(CachedParsedFile::Claude(parse_claude_file(&path)))
                 }
-                UsageFileKind::Codex => Arc::new(CachedParsedFile::Codex(parse_codex_file(&path))),
-                UsageFileKind::Antigravity => {
+                SessionFile::Rollouts => Arc::new(CachedParsedFile::Codex(parse_codex_file(&path))),
+                SessionFile::Conversations => {
                     Arc::new(CachedParsedFile::Antigravity(parse_antigravity_file(&path)))
                 }
             };
