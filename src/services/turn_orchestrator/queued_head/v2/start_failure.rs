@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) const PRIOR_DELIVERY: &str = "prior_delivery: ";
+const PRIOR_DELIVERY: &str = "prior_delivery: ";
 
 impl RetainedInput {
     pub(super) fn unattempted(
@@ -51,6 +51,13 @@ impl RetainedInput {
         kept.notice.kind = "unconfirmed".into();
         kept
     }
+
+    pub(super) fn delivery_unknown(&self) -> bool {
+        match &self.reason {
+            RetainedReason::Unconfirmed => true,
+            RetainedReason::Rejected { reason, .. } => reason.starts_with(PRIOR_DELIVERY),
+        }
+    }
 }
 
 impl Owner {
@@ -68,6 +75,12 @@ impl Owner {
         }
         let mut next = self.snapshot.clone();
         let kept = RetainedInput::prior_delivery(&next.items[0], reason);
+        next.owe_queued_with_reason(
+            0..1,
+            crate::db::turns::TerminalOutcome::Failed,
+            origin::now_ms(),
+            Some(reason),
+        );
         next.retained_inputs.push(kept);
         next.retain_unattempted(1);
         self.commit(next)?;

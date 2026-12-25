@@ -1,1 +1,3 @@
-ALTER TABLE agy_acp_steering ADD COLUMN origin_ids TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE agy_acp_steering
+    ADD COLUMN origin_ids TEXT[] NOT NULL DEFAULT '{}',
+    ADD COLUMN confirmed BOOLEAN NOT NULL DEFAULT TRUE;

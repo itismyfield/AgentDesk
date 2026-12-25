@@ -744,7 +744,7 @@ mod tests {
     }
 
     async fn joined(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
-        use crate::services::agy_acp::steering::owns_message;
+        use crate::services::agy_acp::steering::custody;
         let pool = shared.pg_pool.as_ref().unwrap();
         loop {
             let mailbox = shared.mailbox(channel);
@@ -756,7 +756,8 @@ mod tests {
                     .iter()
                     .any(|item| item.message_id == id))
             });
-            if owns_message(pool, channel.get(), id).await.unwrap() && holds.await == Ok(false) {
+            if custody(pool, channel.get(), id).await.unwrap().is_some() && holds.await == Ok(false)
+            {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1838,9 +1839,10 @@ mod tests {
         assert!(typing_ended(incoming));
         assert!(idle_clear(root.path(), channel.get(), unbound));
         assert!(
-            !crate::services::agy_acp::steering::owns_message(&pool, channel.get(), id)
+            crate::services::agy_acp::steering::custody(&pool, channel.get(), id)
                 .await
-                .unwrap(),
+                .unwrap()
+                .is_none(),
             "an unsent reservation must remain eligible for delivery"
         );
         assert_eq!(

@@ -13,7 +13,7 @@ use crate::services::agy_acp::relay::{
     Header, SteerRequest, Steered, fence_steering, observe_steering_at_barrier, steering_outcome,
     submit_steering,
 };
-use crate::services::agy_acp::steering::{Joined, join, owns_message, retract};
+use crate::services::agy_acp::steering::{Custody, Joined, confirm, custody, join, retract};
 use crate::services::provider::{CancelSource, CancelToken, cancel_requested};
 use crate::services::tui_o::{ownership, store::agy_delivery::TurnKey};
 
@@ -116,6 +116,15 @@ pub enum SteeringOffer {
     Unconfirmed,
 }
 
+impl From<Custody> for SteeringOffer {
+    fn from(known: Custody) -> Self {
+        match known {
+            Custody::Confirmed => Self::Joined,
+            Custody::Reserved => Self::Unconfirmed,
+        }
+    }
+}
+
 impl Active {
     pub(crate) fn recovered(&self, header: &Header, key: TurnKey) -> Option<watch::Receiver<()>> {
         (self.key == key && &self.header == header)
@@ -130,12 +139,27 @@ impl Active {
         }
     }
 
-    async fn judge(&self, pool: &PgPool, message: u64, wait: std::time::Duration) -> SteeringOffer {
+    async fn joined(&self, pool: &PgPool, message: u64) -> SteeringOffer {
+        match confirm(pool, self.key, &self.header, message).await {
+            Ok(true) => SteeringOffer::Joined,
+            Ok(false) | Err(_) => SteeringOffer::Unconfirmed,
+        }
+    }
+
+    async fn unoffered(&self, pool: &PgPool, message: u64) -> SteeringOffer {
+        match custody(pool, self.key.destination.get(), message).await {
+            Ok(None) => SteeringOffer::Queue,
+            Ok(Some(known)) => known.into(),
+            Err(_) => SteeringOffer::Held,
+        }
+    }
+
+    async fn judge(&self, pool: &PgPool, message: u64) -> SteeringOffer {
         let relay = (self.dir.as_path(), &self.header, self.key);
-        match steering_outcome(relay, message, wait).await {
+        match steering_outcome(relay, message, STEERING_REPLY).await {
             Ok(Steered::Declined) => self.withdraw(pool, message).await,
-            Ok(Steered::Absent | Steered::Joined | Steered::Refused) => SteeringOffer::Joined,
-            Ok(Steered::Silent) => SteeringOffer::Unconfirmed,
+            Ok(Steered::Joined | Steered::Refused) => self.joined(pool, message).await,
+            Ok(Steered::Absent | Steered::Silent) => SteeringOffer::Unconfirmed,
             Err(error) => {
                 tracing::warn!(channel = self.key.destination.get(), %error, "agy steering reply unreadable");
                 SteeringOffer::Unconfirmed
@@ -159,11 +183,7 @@ impl Active {
             || gate.current().epoch() != Some(self.gateway)
             || cancel_requested(self.cancel.as_deref())
         {
-            return match owns_message(pool, self.key.destination.get(), message).await {
-                Ok(true) => SteeringOffer::Joined,
-                Ok(false) => SteeringOffer::Queue,
-                Err(_) => SteeringOffer::Held,
-            };
+            return self.unoffered(pool, message).await;
         }
         let snapshot = {
             let (dir, header, key) = (self.dir.clone(), self.header.clone(), self.key);
@@ -174,22 +194,13 @@ impl Active {
         };
         match snapshot {
             Ok(Ok(Some(prompt))) if prompt.terminal.is_none() => {}
-            Ok(Ok(_)) => {
-                return match owns_message(pool, self.key.destination.get(), message).await {
-                    Ok(true) => SteeringOffer::Joined,
-                    Ok(false) => SteeringOffer::Queue,
-                    Err(_) => SteeringOffer::Held,
-                };
-            }
+            Ok(Ok(_)) => return self.unoffered(pool, message).await,
             _ => return SteeringOffer::Held,
         }
         let owner = (self.dialect.id(), token);
         let input = (original.as_str(), origins);
         match join(pool, self.key, &self.header, owner, message, input).await {
-            Ok(Joined::AlreadyOwned) if streams => {
-                return self.judge(pool, message, std::time::Duration::ZERO).await;
-            }
-            Ok(Joined::AlreadyOwned) => return SteeringOffer::Joined,
+            Ok(Joined::Known(known)) => return known.into(),
             Ok(Joined::Closed) => return SteeringOffer::Queue,
             Ok(Joined::New) => {}
             Err(error) => {
@@ -252,8 +263,8 @@ impl Active {
             result => result,
         };
         match result {
-            Ok(true) if streams => self.judge(pool, message, STEERING_REPLY).await,
-            Ok(true) => SteeringOffer::Joined,
+            Ok(true) if streams => self.judge(pool, message).await,
+            Ok(true) => self.joined(pool, message).await,
             Ok(false) => self.withdraw(pool, message).await,
             Err(error) => {
                 tracing::warn!(channel = self.key.destination.get(), %error, "agy steering prefix held");

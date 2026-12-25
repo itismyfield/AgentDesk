@@ -2,7 +2,7 @@ use super::*;
 use crate::domain::retry_wait::RetryCause;
 use crate::services::agents::origin_metadata::metadata_receipt_origins;
 use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
-use crate::services::agy_acp::steering::owns_message;
+use crate::services::agy_acp::steering::{Custody, custody, release_reserved};
 use crate::services::discord::queue_io::input_owner::origin::joins_acp_turn;
 use crate::services::discord::router::message_handler::intake_turn::replay_start::{
     OwnedEnd, OwnedInput,
@@ -60,11 +60,15 @@ pub(super) async fn settle_running(
     };
     let (id, message) = (channel.get(), front.1.message_id);
     let wait = |claim| hold(mailbox, front.clone(), claim);
-    match owns_message(pool, id, message).await {
-        Ok(false) => {}
-        Ok(true) => {
+    match custody(pool, id, message).await {
+        Ok(None) => {}
+        Ok(Some(known)) => {
             let claim = claim(mailbox, front).await?;
-            return joined(shared, mailbox, channel, &claim).await.map(Some);
+            return match known {
+                Custody::Confirmed => joined(shared, mailbox, channel, &claim).await,
+                Custody::Reserved => unconfirmed(shared, mailbox, channel, &claim).await,
+            }
+            .map(Some);
         }
         Err(_) => return wait(None).await.map(Some),
     }
@@ -143,6 +147,11 @@ async fn unconfirmed(
         })
         .await?
         .map_err(Failure::from)?;
+    if let Some(pool) = shared.pg_pool.as_ref()
+        && let Err(error) = release_reserved(pool, channel.get(), claim.front().1.message_id).await
+    {
+        tracing::warn!(channel_id = channel.get(), %error, "kept agy steering row not released");
+    }
     let result = Err(REASON.into());
     note(shared, channel, claim.front(), &result).await;
     result

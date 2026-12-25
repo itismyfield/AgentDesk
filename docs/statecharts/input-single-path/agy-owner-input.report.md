@@ -2,7 +2,7 @@
 
 Model: `AgyOwnerInput.tla`, written against `2096517a24` (V1 mailbox queue plus live steering) and this branch (one V2 owner).
 
-An agy turn is an ACP child kept in the delivery journal. The owner's front is settled only after the journal, or the steering row, holds the message. Both are keyed by message id, so a repeated hand-off after a crash joins what is already recorded.
+An agy turn is an ACP child kept in the delivery journal. The owner's front is settled as delivered only after the journal, or a confirmed steering row, holds the message. A steering row starts as a reservation (`confirmed = false`) before anything is sent and is confirmed only when the relay proves the message joined. Both are keyed by message id, so a repeated hand-off after a crash joins what is already recorded.
 
 | Config | Mode | Broken rules |
 |---|---|---|
@@ -26,7 +26,7 @@ An agy turn is an ACP child kept in the delivery journal. The owner's front is s
 | `Send` (idle) | `intake_turn/agy_recorded.rs` `Handoff::run`, prompt accepted by the relay |
 | `Send` (turn running) | `owner_input/acp_input.rs` `settle_running`, `SteeringOffer::Joined` |
 | `PreferJoiner` | `input_owner/drive.rs` `grant`, `queued_head/v2.rs` `Owner::prefer`, `origin.rs` `joins_acp_turn` |
-| `Send`, delivery unknown | `SteeringOffer::Unconfirmed`: `retain_claimed_unconfirmed` keeps the original out of the queue and owes one notice; it is never sent again |
+| `Send`, delivery unknown | `SteeringOffer::Unconfirmed`: `retain_claimed_unconfirmed` keeps the original out of the queue, owes one notice and a retained receipt for the caller's origin; it is never sent again. A reservation left by a crash settles the same way, and the host turn's receipt never covers it |
 | `Settle` | `queued_head/v2/control.rs` `hand_off_claimed`: the ticket and message id stay as delivered, so the same input asked again is a duplicate; the caller's origin moves to the steering row and then to the turn receipt |
 | `PrepareFails` | `intake_turn/replay_start.rs` `settle_owner_setup`, `queued_head/v2/retry_wait.rs` `enter_retry_wait_claimed`; a wake before the retry is due may try again without a charge; the sixth charged failure goes to `retain_host_retry_front` |
 | waiting for the previous turn | `OwnedEnd::NextTurn`, held without a retry record |
