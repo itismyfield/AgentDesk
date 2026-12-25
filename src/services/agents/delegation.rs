@@ -1240,7 +1240,7 @@ async fn publish_result_card_batch(
     waker: Option<&dyn RequesterWaker>,
 ) -> Result<(usize, usize), String> {
     let due: Vec<DueCard> = sqlx::query_as(
-        "SELECT t.turn_id, t.channel_id, t.agent_id, t.provider, t.terminal_outcome, t.terminal_confirmed_at, t.retained_reason,
+        "SELECT t.turn_id, COALESCE(t.thread_id, t.channel_id), t.agent_id, t.provider, t.terminal_outcome, t.terminal_confirmed_at, t.retained_reason,
                 COALESCE(route.value::JSONB->>'origin_id', o.origin),
                 target.action, target.detail, route.value::JSONB
                FROM turns t CROSS JOIN LATERAL unnest(t.consumed_origin_ids) AS o(origin)

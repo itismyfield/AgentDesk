@@ -21,6 +21,22 @@ impl TurnContext<'_> {
     }
 }
 
+pub(super) async fn fill_thread(
+    turn: &mut ExecutionContext,
+    http: &Arc<serenity::Http>,
+    cache: Option<&Arc<serenity::cache::Cache>>,
+    parent: Option<&(ChannelId, Option<String>)>,
+) {
+    let Some((parent, _)) = parent else {
+        return;
+    };
+    let title = resolve_channel_category(http, cache, ChannelId::new(turn.channel_id));
+    let (title, _) = session_runtime::scope_intake_reads(false, title).await;
+    turn.logical_channel_id = Some(parent.get());
+    turn.thread_id = Some(turn.channel_id);
+    turn.thread_title = title;
+}
+
 pub(super) fn panel_strategy(
     session: Option<String>,
     reason: &'static str,

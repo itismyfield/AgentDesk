@@ -222,13 +222,17 @@ pub(crate) async fn record_turn_receipt_pg(
     conn: &mut sqlx::PgConnection,
     receipt: &TurnReceipt<'_>,
 ) -> Result<()> {
-    record_turn_receipt_checked(conn, receipt, false, None).await
+    record_turn_receipt_checked(conn, receipt, false, None, None).await
 }
 
 #[cfg(unix)]
-pub async fn record_native_turn_receipt(pool: &PgPool, receipt: &TurnReceipt<'_>) -> Result<()> {
+pub async fn record_native_turn_receipt(
+    pool: &PgPool,
+    receipt: &TurnReceipt<'_>,
+    thread: Option<u64>,
+) -> Result<()> {
     let mut conn = pool.acquire().await?;
-    record_turn_receipt_checked(&mut conn, receipt, true, None).await
+    record_turn_receipt_checked(&mut conn, receipt, true, None, thread).await
 }
 
 pub(crate) async fn record_turn_receipt_checked(
@@ -236,6 +240,7 @@ pub(crate) async fn record_turn_receipt_checked(
     receipt: &TurnReceipt<'_>,
     exact: bool,
     usage: Option<TurnTokenUsage>,
+    thread: Option<u64>,
 ) -> Result<()> {
     let turn_id = receipt.turn_id.trim();
     let channel_id = receipt.channel_id.trim();
@@ -254,10 +259,11 @@ pub(crate) async fn record_turn_receipt_checked(
         "INSERT INTO turns (
             turn_id, session_key, channel_id, agent_id, provider, started_at, finished_at,
             consumed_origin_ids, terminal_outcome, terminal_confirmed_at,
-            input_tokens, cache_create_tokens, cache_read_tokens, output_tokens
+            input_tokens, cache_create_tokens, cache_read_tokens, output_tokens, thread_id
          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $7,
-                   COALESCE($11::bigint, 0), COALESCE($12::bigint, 0), COALESCE($13::bigint, 0), COALESCE($14::bigint, 0))
+                   COALESCE($11::bigint, 0), COALESCE($12::bigint, 0), COALESCE($13::bigint, 0), COALESCE($14::bigint, 0), $15)
          ON CONFLICT(turn_id) DO UPDATE SET
+            thread_id = COALESCE(turns.thread_id, EXCLUDED.thread_id),
             consumed_origin_ids = CASE WHEN $10
                 AND turns.terminal_outcome <> EXCLUDED.terminal_outcome
                 AND EXCLUDED.terminal_outcome <> 'completed'
@@ -296,6 +302,7 @@ pub(crate) async fn record_turn_receipt_checked(
     .bind(usage.map(|v| u64_to_i64(v.cache_create_tokens)))
     .bind(usage.map(|v| u64_to_i64(v.cache_read_tokens)))
     .bind(usage.map(|v| u64_to_i64(v.output_tokens)))
+    .bind(thread.map(|id| id.to_string()))
     .execute(conn)
     .await
     .map_err(|e| anyhow!("persist turn receipt failed: {e}"))?;
@@ -346,17 +353,17 @@ async fn origin_receipt(
     require_matching_scope: bool,
 ) -> Result<Option<OriginReceipt>> {
     sqlx::query_as(
-        "SELECT turn_id, channel_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason FROM (
-            SELECT turn_id, channel_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason, 0 AS tier
+        "SELECT turn_id, COALESCE(thread_id, channel_id) AS channel_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason FROM (
+            SELECT turn_id, channel_id, thread_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason, 0 AS tier
             FROM turns WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
             UNION ALL
-            SELECT turn_id, channel_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason, 1 AS tier
+            SELECT turn_id, channel_id, thread_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason, 1 AS tier
             FROM turns_archive WHERE consumed_origin_ids @> ARRAY[$1]::TEXT[]
          ) found
-         WHERE terminal_outcome IS NOT NULL AND (agent_id = NULLIF($2, '') OR channel_id = ANY($3))
+         WHERE terminal_outcome IS NOT NULL AND (agent_id = NULLIF($2, '') OR ARRAY[channel_id, thread_id] && $3::text[])
            AND (NOT $4 OR ((agent_id IS NULL OR $2 = '' OR agent_id = $2) AND
-                           (cardinality($3::text[]) = 0 OR channel_id = ANY($3))))
-         ORDER BY terminal_confirmed_at, tier
+                           (cardinality($3::text[]) = 0 OR ARRAY[channel_id, thread_id] && $3::text[])))
+         ORDER BY COALESCE(thread_id, channel_id) = ANY($3) DESC, terminal_confirmed_at, tier
          LIMIT 1",
     )
     .bind(origin_id)
