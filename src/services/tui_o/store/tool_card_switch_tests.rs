@@ -80,3 +80,38 @@ fn roots_are_isolated_and_old_config_shape_accepts_the_new_key() {
         serde_yaml::from_str("enabled: true\nfuture_option: true\n").unwrap();
     assert!(future.enabled);
 }
+
+#[test]
+fn a_thread_follows_its_parents_switch_until_it_has_its_own() {
+    use crate::services::channel_roles::config_projection::remember_thread_parent;
+
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let install = |inherit: bool| {
+        let yaml = format!(
+            "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channels:\n      codex: {{id: '10926001', thread_inherit: {inherit}}}\n"
+        );
+        crate::config_live_reload::install(serde_yaml::from_str(&yaml).unwrap());
+    };
+    let (parent, thread) = (10_926_001, 10_926_002);
+    remember_thread_parent(ChannelId::new(thread), ChannelId::new(parent));
+    for kind in [ToolCardSwitch::Tool, ToolCardSwitch::Thinking] {
+        let root = tempfile::tempdir().unwrap();
+        let live = kind.for_root(root.path(), thread, Arc::new(|| true));
+        let shown = || {
+            let status = effective(true, &kind.status(root.path(), thread));
+            assert_eq!(live(), status, "{kind:?}");
+            status
+        };
+        install(true);
+        assert!(shown());
+        kind.set(root.path(), parent, false, 456).unwrap();
+        assert!(!shown());
+        install(false);
+        assert!(shown());
+        install(true);
+        kind.set(root.path(), thread, true, 456).unwrap();
+        assert!(shown());
+    }
+}

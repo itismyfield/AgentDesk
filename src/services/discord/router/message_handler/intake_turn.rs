@@ -841,7 +841,7 @@ pub(super) async fn handle_text_message(
             prelaunch_runtime_kind(&provider, channel_id.get(), tmux_session_name.as_deref());
 
         let launch = super::super::super::commands::turn_launch_settings(
-            shared, channel_id, channel_id, role_binding.as_ref(),
+            shared, channel_id, role_binding.as_ref(),
         ).await;
         let (model_for_turn, effort_for_turn) = launch.model_and_effort(&provider).await;
         let adk_session_name = channel_name.clone();
