@@ -944,6 +944,7 @@ curl --cookie 'session='adjacent-four https://four.test"#,
                 "\"postgres://u:one@h/d\"",
                 "postgres://u:fixture-secret@h/d"
             ]),
+            serde_json::json!({"cmd": "psql \"postgres://u:fixture-secret@localhost:5432\""}),
         ];
         values.extend(["\"x\"", "\t", "\x1b[0m", "foo'"].map(
             |end| serde_json::json!({"a": format!("api_key: {end}"), "password": "fixture-secret"}),

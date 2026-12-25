@@ -420,25 +420,81 @@ mod assignment_redaction_tests {
             format_tool_input("mcp__notes__write", &input.to_string()),
             r#"write: {"content":"key below\n***\n\u001b[31m***"}"#
         );
-        let leaked: Vec<_> = [
-            serde_json::json!({"content": "auth mode:\nBearer mode\napi_key: fixture-secret"}),
-            serde_json::json!({"a": "auth mode:\nBearer mode", "b": "Bearer fixture-secret"}),
-            serde_json::json!({"content": "keys:\nBearer fixture-1\nBearer fixture-2"}),
-            serde_json::json!({"content": "keys:\nBearer \napi_key: fixture-secret"}),
-            serde_json::json!({"content": "api_key: fixture-1\npassword: fixture-2"}),
-            serde_json::json!({"a": "api_key: fixture-1", "b": "password: fixture-2"}),
-            serde_json::json!({"content": "keys:\nBearer Bearer fixture-1"}),
-            serde_json::json!({"content": "keys:\nBearer \nAuthorization: Bearer fixture-secret"}),
-            serde_json::json!({"content": "Bearer mode: Authorization: Bearer fixture-secret"}),
-            serde_json::json!({"content": "Bearer mode: password = 'two fixture-secret'"}),
-            serde_json::json!({"content": "Bearer \nfixture-secret"}),
-            serde_json::json!({"secret": "two words\nBearer fixture-secret"}),
-        ]
-        .iter()
-        .map(|value| format_tool_input("mcp__notes__write", &value.to_string()))
-        .filter(|shown| shown.contains("fixture-"))
-        .collect();
-        assert!(leaked.is_empty(), "{leaked:#?}");
+        let nested = ["Bearer\tfixture-1", "Bearer ***"]
+            .map(|text| serde_json::json!({"b": text}).to_string());
+        for (content, shown) in [
+            ("Bearer\tfixture-1", "Bearer ***"),
+            ("\x1b[31mBearer \x1b[1mfixture-1", "\x1b[31mBearer ***"),
+            ("api_key: \"fixture-1 fixture-2\"", "api_key: ***"),
+            ("api_key: \"fixture-1\"", "api_key: ***"),
+            ("api_key: fixture-1'", "api_key: ***"),
+            ("api_key: \x1b[0m", "api_key: ***"),
+            ("api_key: \t", "api_key: \t"),
+            ("password:\nfixture-1", "password:\n***"),
+            (
+                "api_key: fixture-1\npassword: fixture-2",
+                "api_key: ***\npassword: ***",
+            ),
+            (
+                "x\nBearer mode\napi_key: fixture-1",
+                "x\nBearer ***\napi_key: ***",
+            ),
+            (
+                "x\nBearer fixture-1\nBearer fixture-2",
+                "x\nBearer ***\nBearer ***",
+            ),
+            ("x\nBearer \nPASSWORD=fixture-1,fixture-2", "x\nBearer ***"),
+            (
+                "x\nBearer \napi_key: 'fixture-1 fixture-2'",
+                "x\nBearer *** ***",
+            ),
+            (
+                "x\nBearer \nAuthorization: Bearer fixture-1",
+                "x\nBearer *** Bearer ***",
+            ),
+            (
+                "Bearer mode: Authorization: Bearer fixture-1",
+                "Bearer *** Authorization: Bearer ***",
+            ),
+            (
+                "Bearer mode: password = 'fixture-1 fixture-2'",
+                "Bearer *** password = ***",
+            ),
+            (
+                "Bearer token1: client_secret = 'fixture-1 fixture-2'",
+                "Bearer *** ***",
+            ),
+            (nested[0].as_str(), nested[1].as_str()),
+        ] {
+            let input = serde_json::json!({"a": content, "note": "keep me", "password": "fixture-3 fixture-4"});
+            let expected = serde_json::json!({"a": shown, "note": "keep me", "password": "***"});
+            assert_eq!(
+                format_tool_input("mcp__notes__write", &input.to_string()),
+                format!("write: {expected}")
+            );
+            assert_eq!(
+                format_tool_input("Notes", &input.to_string()),
+                expected.to_string()
+            );
+        }
+        for secret in [
+            serde_json::json!(9731),
+            serde_json::json!(["x", "fixture-1"]),
+            serde_json::json!({"value": "fixture-1 fixture-2"}),
+        ] {
+            let input = serde_json::json!({"api_key_id": "public-id", "tokens": secret, "z": 1});
+            assert_eq!(
+                format_tool_input("mcp__notes__write", &input.to_string()),
+                r#"write: {"api_key_id":"public-id","tokens":"***","z":1}"#
+            );
+        }
+        assert_eq!(
+            format_tool_input(
+                "mcp__vault__set_secret",
+                r#"{"value":"fixture-1 fixture-2"}"#
+            ),
+            "set_secret: ***"
+        );
         assert_eq!(
             format_tool_input("mcp__notes__write", &format!(r#"{{"a": "\u001B[31m{key}"#)),
             r#"{"a": "\u001B[31m***"#
