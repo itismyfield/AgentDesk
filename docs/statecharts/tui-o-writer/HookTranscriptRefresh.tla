@@ -124,19 +124,21 @@ Fail == /\ scenario = "stopFailure" /\ native[turn] = "open" /\ turn \notin fail
 WriteError == /\ turn \in failed \ errorRow /\ errorRow' = errorRow \cup {turn}
               /\ UNCHANGED <<refreshVars, turn, failed, arrived, ends, reopened,
                              captureVars, settled, postVars>>
-Receive(t) == /\ FailureHook /\ t \in failed /\ hook = "accepted"
-              /\ arrived' = IF t = turn THEN arrived \cup {t} ELSE arrived
+ReceiveNamed(t, named) ==
+              /\ FailureHook /\ t \in failed /\ hook = "accepted"
+              /\ arrived' = IF t = turn /\ named THEN arrived \cup {t} ELSE arrived
               /\ ends' = IF /\ native[turn] = "open"
-                            /\ OwnTurnOnly => t = turn
+                            /\ OwnTurnOnly => (t = turn /\ named)
                             /\ KeepEarlyHook \/ turn \in errorRow
                             /\ KeepEarlyHook \/ t \notin arrived
                            THEN ends \cup {turn} ELSE ends
               /\ late' = IF ~CloseOnRow /\ ends' # ends /\ turn \in captured THEN late \cup {turn} ELSE late
               /\ UNCHANGED <<refreshVars, turn, failed, errorRow, reopened,
                              captured, native, closer, closedAt, settled, postVars>>
+Receive(t) == \E named \in BOOLEAN : ReceiveNamed(t, named)
 \* A prompt may also overtake the hook of a written error.
 NextPrompt == /\ scenario = "stopFailure" /\ turn + 1 \in Turns
-              /\ native[turn] # "open" \/ turn \in errorRow
+              /\ native[turn] # "open" \/ turn \in errorRow \/ turn \in ends
               /\ turn' = turn + 1
               /\ UNCHANGED <<refreshVars, failed, errorRow, arrived, ends, reopened,
                              captureVars, settled, postVars>>
