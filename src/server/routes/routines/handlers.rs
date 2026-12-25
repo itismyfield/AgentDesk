@@ -614,7 +614,7 @@ pub async fn run_routine_now(
         &routine_id,
         &routine,
         &headers,
-        ForwardRun::Manual(caller),
+        ForwardRun::Manual(caller.clone()),
     )
     .await?
     {

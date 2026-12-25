@@ -55,7 +55,7 @@ scripts/dev-instance.sh up "$PWD" --lane g8120 --build --profile tui-live
 binary hash, API/PG port, PG data dir/role, bots/channel IDs, tmux socket/prefix,
 Herdr endpoint/workspace, child PID·시작 identity를 기록한다.
 `env -i`에 준하는 allowlist로 PATH·locale·시험 HOME·API/label·독립 provider 인증·**명시 기능 프로필**을 만든다.
-`ADK_BUSY_INJECT_DISCORD_CHANNELS`는 시험 채널 allowlist로 선언한다. preferred node/capacity_aware와 tui_o 관련 기능도 시나리오가 요구하는 상태를 명시한다.
+`ADK_BUSY_INJECT_DISCORD_CHANNELS`는 시험 채널 allowlist로 선언한다. preferred node와 tui_o 관련 기능도 시나리오가 요구하는 상태를 명시한다.
 운영 파일은 읽지 않고 코드의 키·기본값과 비밀 없는 시험 선언을 대조한다. 기타 운영 ADK_* 키 보존은 자동 복사가 아니라 프로필 항목 추가로 수행한다.
 적용 플래그·host·실행 노드의 precondition witness가 없으면 `UNEVALUABLE(precondition)`이며 회귀 RED가 아니다.
 provider 인증은 독립 config home에 사전 준비하며 운영 credential 파일을 복사하지 않는다.
@@ -259,8 +259,8 @@ E-11은 두 provider 턴 동시 실행을 요구하므로 phase-1 활성 턴1 �
 선언값과 실제 적용값을 분리하고 instance/head/boot incarnation·관측 시각·channel/provider/host를 붙인다.
 busy 주입은 `ADK_BUSY_INJECT_DISCORD_CHANNELS`의 해당 시험 채널 게이트 열림·실제 busy turn·host를 확인한다
 (`src/services/discord/router/intake_gate/busy_inject.rs:24`, `:41`, `:59`).
-fresh thread는 preferred node 지정·ready·v1 slot 광고 없음 및 capacity_aware 경로 진입을 함께 확인한다
-(`src/services/cluster/intake_router_hook/placement.rs:24`, `:96`, `src/services/cluster/execution_capacity.rs:48`, `:56`).
+fresh thread는 preferred node 지정·ready·v1 slot 광고 부재를 함께 확인한다
+(`src/services/cluster/intake_router_hook/placement.rs:59`, `:70`).
 thread→parent binding과 O/Legacy의 evaluated output receipt도 필수다. `AGENTDESK_E2E_FEATURES`의 운영자 선언은 runtime witness가 아니다.
 전제 없음/미관측은 `UNEVALUABLE(precondition)`·coverage0이며 제품 회귀 RED로 집계하지 않는다.
 플래그를 뺀 음성 실행과 witness 검사를 제거한 원인 뮤턴트가 이 분류를 검증해야 한다.
@@ -430,7 +430,7 @@ E1 실행 join key는 scenario×cell×claim tuple×qualifiers×assertion operati
 | --- | --- | --- |
 | busy 반응 #8113 | tmux/Claude/channel/busy, managed 턴; 이후 herdr·Codex 통제군 | `src/services/discord/router/intake_gate.rs`는 기본 옵션, `src/services/discord/router/intake_queue_transaction.rs:96`은 QueueState 기본값. 새 이력 단언 필요 |
 | busy 주입 #8114 | herdr/Claude/channel/busy; tmux 및 Codex 대응군 | `src/services/discord/router/message_handler/intake_turn.rs:1109`, 에 Herdr 제외. **이미 있는** `src/services/discord/router/intake_gate/busy_inject.rs:90` queued_head_covers의 Herdr 포함은 재구현하지 않음 |
-| 새 스레드 #8115 | tmux/herdr × Claude × thread × idle/unowned, preferred node ready·v1 slots 없음 | `src/services/cluster/intake_router_hook/placement.rs:24`, `:96` → `src/services/cluster/execution_capacity.rs:56`의 필터. fresh start의 실제 node/session 확인 필요 |
+| 새 스레드 #8115 | tmux/herdr × Claude × thread × idle/unowned, preferred node ready·v1 slots 없음 | `src/services/cluster/intake_router_hook/placement.rs:59`, `:70`의 필터. fresh start의 실제 node/session 확인 필요 |
 | thread host·출력 #8118 | herdr/Claude/thread/idle와 busy; tmux 통제군, Codex 확대 | `src/services/herdr_launch.rs:59` → `src/config/session_hosts.rs:158` exact lookup; `src/services/tui_o/channel_policy.rs:74`에 parent 상속 없음. host뿐 아니라 source binding·tui_o·후속/취소까지 |
 
 #8118의 댓글에 있는 간헐 `source not bound`도 busy thread 계약의 반례로 넣는다.

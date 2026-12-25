@@ -43,8 +43,8 @@ pub mod observability {
     pub use adk_runtime::services::observability::{
         AgentQualityEvent, InvariantSeverity, InvariantViolation, RecordedTurnCompletion, emit,
         emit_agent_quality_event, emit_intake_latency_spans, emit_relay_delete,
-        emit_relay_delete_result, emit_turn_cancelled, emit_turn_finished_with_dispatch_kind,
-        events, init_observability, metrics, record_campaign_node_limit_near, record_cluster_event,
+        emit_relay_delete_result, emit_turn_cancelled, emit_turn_finished, events,
+        init_observability, metrics, record_campaign_node_limit_near, record_cluster_event,
         record_idle_cleanup_preserved, record_invariant_check,
         record_invariant_check_with_severity, record_turn_completion,
         report_relay_signal_threshold_crossings_pg, retention, session_inventory, turn_lifecycle,

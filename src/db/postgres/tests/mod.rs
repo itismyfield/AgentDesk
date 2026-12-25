@@ -22,14 +22,6 @@ use std::sync::{
 use std::time::Duration;
 use tokio::sync::{Mutex, Notify};
 
-/// Contract: the three fixtures wired through
-/// `postgres_test_database_url_base()` take the shared lifecycle lock for
-/// their create/connect/drop sequence. The `just test-postgres` recipe is
-/// the serial lane (`--test-threads=1`); the `test_fast` Terminal delivery
-/// evidence step has no skip flag, but its narrow positive filters do not
-/// select these guard tests. The lock plus lane selection makes this
-/// temporary process environment override effective; this guard is not a
-/// substitute for either prerequisite.
 struct RequirePgEnvGuard {
     _env_lock: crate::config::test_env_lock::SharedTestEnvLockGuard,
     _lifecycle: super::PostgresTestLifecycleGuard,
@@ -50,8 +42,6 @@ impl RequirePgEnvGuard {
             Some(value) => unsafe { std::env::set_var(AGENTDESK_REQUIRE_PG_ENV, value) },
             None => unsafe { std::env::remove_var(AGENTDESK_REQUIRE_PG_ENV) },
         }
-        // SQLx retries connection-refused errors until the pool's acquire
-        // timeout; keep this test-only failure mode bounded.
         unsafe { std::env::set_var(super::TEST_POSTGRES_ACQUIRE_TIMEOUT_ENV, "250") };
         Self {
             _env_lock: env_lock,
@@ -152,7 +142,6 @@ fn unreachable_postgres_config() -> crate::config::Config {
     let mut config = crate::config::Config::default();
     config.database.enabled = true;
     config.database.host = "127.0.0.1".to_string();
-    // The guard probes assume privileged loopback port 1 has no listener.
     config.database.port = 1;
     config.database.user = "postgres".to_string();
     config.database.dbname = "postgres".to_string();
@@ -162,9 +151,6 @@ fn unreachable_postgres_config() -> crate::config::Config {
 #[test]
 fn require_pg_guard_panics_for_all_entrypoints_on_unreachable_database() {
     let _env = RequirePgEnvGuard::set(Some("1"), Some(UNREACHABLE_POSTGRES_URL));
-    // Environment premise: CI runners and developer machines do not run a
-    // PostgreSQL listener on privileged loopback port 1. If that premise
-    // is violated, the assertions above must identify it as the cause.
     const UNREACHABLE_POSTGRES_URL: &str = "postgresql://postgres@127.0.0.1:1/postgres";
 
     assert_required_pg_panic(connect_test_pool_with_max_connections(
@@ -196,8 +182,6 @@ fn require_pg_guard_panics_for_all_entrypoints_on_unreachable_database() {
 #[test]
 fn require_pg_guard_preserves_errors_when_ci_lane_does_not_require_postgres() {
     let _env = RequirePgEnvGuard::set(None, Some(UNREACHABLE_POSTGRES_URL));
-    // Keep the same explicit no-listener premise as the required-lane
-    // probe; a live port-1 service would invalidate the timeout contract.
     const UNREACHABLE_POSTGRES_URL: &str = "postgresql://postgres@127.0.0.1:1/postgres";
 
     assert_soft_skip_error(connect_test_pool_with_max_connections(
@@ -240,7 +224,6 @@ fn require_pg_guard_leaves_success_untouched_when_ci_lane_requires_postgres() {
     ));
 }
 
-/// Fixtures skip when no base is configured; required lanes must turn that into a failure.
 #[test]
 fn missing_fixture_base_panics_only_when_the_lane_requires_postgres() {
     {
@@ -361,7 +344,6 @@ fn cleanup_test_database_from_drop(admin_url: String, database_name: String) -> 
             ))
         })
         .map_err(|error| format!("cleanup worker spawn failed: {error}"))?;
-    // Return join failures to Drop so a timeout can be reported during unwinding.
     let result = catch_unwind(AssertUnwindSafe(|| {
         join_within(handle, Duration::from_secs(120))
     }))
@@ -531,18 +513,8 @@ fn checksum_hex_formats_lowercase_byte_pairs() {
 
 #[test]
 fn checksum_resolution_filters_down_migrations_to_avoid_false_positive() {
-    // Regression for #1688: applied_migration_checksum_mismatches() builds
-    // a `version → expected_checksum` BTreeMap from POSTGRES_MIGRATOR.iter().
-    // sqlx yields ReversibleUp + ReversibleDown for the same version, and
-    // the applied checksum stored in `_sqlx_migrations` is the Up checksum
-    // (sqlx::run_direct skips Down when applying). Without filtering Down
-    // out, a Down checksum would shadow the Up in the BTreeMap and the
-    // helper would report a false-positive mismatch on every reversible
-    // migration in the tree.
     use sqlx::migrate::MigrationType;
 
-    // Identify any reversible pair currently in the tree. As of #1688 this
-    // is at least the agent-quality-daily migration (version 13).
     let mut reversible_versions: Vec<i64> = POSTGRES_MIGRATOR
         .iter()
         .filter(|m| matches!(m.migration_type, MigrationType::ReversibleUp))
@@ -557,8 +529,6 @@ fn checksum_resolution_filters_down_migrations_to_avoid_false_positive() {
              if all migrations became `Simple` the filter is no longer load-bearing — adjust this test"
     );
 
-    // Helper using the same filter as the production code (mirrors sqlx's
-    // own `Migrator::run_direct`).
     let filtered: BTreeMap<i64, &[u8]> = POSTGRES_MIGRATOR
         .iter()
         .filter(|migration| !migration.migration_type.is_down_migration())
@@ -893,18 +863,11 @@ fn background_backpressure_yields_only_at_or_past_budget() {
 
 #[test]
 fn clamp_foreground_reserve_always_leaves_a_background_slot() {
-    // Normal: a reserve comfortably below pool_max is unchanged.
     assert_eq!(clamp_foreground_reserve(6, 18), 6);
-    // reserve == pool_max → clamp to max-1 so the background budget stays >= 1.
     assert_eq!(clamp_foreground_reserve(6, 6), 5);
-    // reserve > pool_max (default 6 against a small pool_max: 4) → clamp to 3.
-    // This is the backward-compat regression case codex flagged.
     assert_eq!(clamp_foreground_reserve(6, 4), 3);
-    // pool_max 1 → no slot can be reserved → 0 (disables backpressure entirely).
     assert_eq!(clamp_foreground_reserve(6, 1), 0);
-    // pool_max 0 is normalised to 1 → reserve 0 (no panic, no infinite yield).
     assert_eq!(clamp_foreground_reserve(6, 0), 0);
-    // reserve 0 stays 0 (backpressure disabled / behaviour-preserving).
     assert_eq!(clamp_foreground_reserve(0, 18), 0);
 }
 
@@ -988,11 +951,9 @@ async fn postgres_migrations_and_startup_reseed_prepare_empty_database() {
 
 #[test]
 fn agent_roster_sync_gated_to_leader_or_single_node() {
-    // #3692: only a single-node deployment or the configured leader owns the
-    // destructive config→DB agent roster sync.
     let mut config = crate::config::Config::default();
 
-    config.cluster.enabled = false; // single-node: always owns the roster
+    config.cluster.enabled = false;
     config.cluster.role = crate::config::ClusterRole::Auto;
     assert!(shared_config_sync_enabled(&config));
 
@@ -1071,7 +1032,6 @@ async fn postgres_worker_reseed_preserves_all_leader_configuration_and_overrides
         );
     }
 
-    // A plain leader boot deletes the retired escalation routing row.
     startup_reseed(&pool, &leader).await.expect("leader reseed");
     let retired: i64 = sqlx::query_scalar("SELECT count(*) FROM kv_meta WHERE key = $1")
         .bind(RETIRED_ESCALATION_KEY)
@@ -1080,7 +1040,6 @@ async fn postgres_worker_reseed_preserves_all_leader_configuration_and_overrides
         .expect("retired row count");
     assert_eq!(retired, 0);
 
-    // The same reset flag remains effective for the configured owner.
     leader.runtime.reset_overrides_on_restart = true;
     leader.runtime.rate_limit_warning_pct = Some(85);
     startup_reseed(&pool, &leader).await.expect("leader reset");
@@ -1115,8 +1074,6 @@ async fn postgres_worker_first_boot_requires_leader_without_seeding_shared_confi
 
     let mut leader = config.clone();
     leader.cluster.role = crate::config::ClusterRole::Hub;
-    // Both paths use the same startup lock. A worker that wins the race may
-    // refuse startup, but it must never become the configuration writer.
     let (leader_result, worker_result) = tokio::join!(
         with_startup_advisory_lock(&pool, || startup_reseed(&pool, &leader)),
         with_startup_advisory_lock(&pool, || startup_reseed(&pool, &config)),
@@ -1136,11 +1093,6 @@ async fn postgres_worker_first_boot_requires_leader_without_seeding_shared_confi
 
 #[tokio::test]
 async fn sync_agents_writes_and_preserves_preferred_intake_node_labels() {
-    // #3667: config-declared node-affinity labels (`Option<Vec<String>>`)
-    // are synced to the agents.preferred_intake_node_labels JSONB column:
-    //   Some([...]) sets/overwrites, Some([]) clears, None preserves an
-    //   out-of-band value (the ch-td DB-only `["mac-book"]` case, absent
-    //   from yaml).
     let test_db = TestDatabase::create().await;
     let mut config = postgres_test_config(&test_db);
 
@@ -1163,7 +1115,6 @@ async fn sync_agents_writes_and_preserves_preferred_intake_node_labels() {
         }
     };
 
-    // 1. Config declares Some(["mac-mini"]) -> written verbatim on insert.
     config.agents[0].preferred_intake_node_labels = Some(vec!["mac-mini".to_string()]);
     sync_agents_from_config_pg(&pool, &config.agents)
         .await
@@ -1189,7 +1140,6 @@ async fn sync_agents_writes_and_preserves_preferred_intake_node_labels() {
         "absent field (None) must not wipe an out-of-band label"
     );
 
-    // 3. A non-empty config list is authoritative again on conflict/update.
     config.agents[0].preferred_intake_node_labels =
         Some(vec!["mac-mini".to_string(), "release".to_string()]);
     sync_agents_from_config_pg(&pool, &config.agents)
@@ -1200,7 +1150,6 @@ async fn sync_agents_writes_and_preserves_preferred_intake_node_labels() {
         serde_json::json!(["mac-mini", "release"])
     );
 
-    // 4. Some([]) is an explicit clear, distinct from None.
     config.agents[0].preferred_intake_node_labels = Some(Vec::new());
     sync_agents_from_config_pg(&pool, &config.agents)
         .await
@@ -1471,14 +1420,7 @@ async fn postgres_json_extract_0058_up_and_down_preserve_array_path_behavior() {
     .fetch_one(&pool)
     .await
     .expect("query 0058 json_extract down behavior");
-    // After `down`, json_extract is restored verbatim from
-    // 0002_sqlite_compat_functions.sql: literal-key navigation only
-    // (the path regex `^\$((\.[A-Za-z0-9_]+)*)$` rejects anything with
-    // brackets), no jsonpath operators, and IMMUTABLE volatility.
-    // Positive case: pure literal-key navigation still works (this is
-    // the legacy 0057-era contract we are restoring).
     assert_eq!(down_literal_value.as_deref(), Some("run-object"));
-    // Negative cases: bracket paths and lax auto-unwrapping are gone.
     assert_eq!(down_array_value, None);
     assert_eq!(down_lax_value, None);
     assert_eq!(down_malformed_path, None);
@@ -1490,18 +1432,6 @@ async fn postgres_json_extract_0058_up_and_down_preserve_array_path_behavior() {
     test_db.drop().await;
 }
 
-/// #2224 follow-up: the migration 0058 fix replaced `WHEN OTHERS` with
-/// an explicit list of jsonpath SQLSTATE classes so non-JSON failure
-/// modes (statement timeouts, cancellations, OOM) propagate to the
-/// caller instead of being swallowed into a silent NULL. Without a
-/// regression test the original concern — operators losing visibility
-/// into a timed-out json_extract query — could be silently reintroduced
-/// by a future "let's go back to WHEN OTHERS" refactor.
-///
-/// We can't easily simulate OOM, but `statement_timeout` is the
-/// canonical signal we care about and is cheap to trigger: a tight
-/// timeout + a jsonpath against a deeply-nested payload (or a
-/// pg_sleep wrapper) will exhaust the budget mid-evaluation.
 #[tokio::test]
 async fn postgres_json_extract_0058_propagates_statement_timeout_not_silent_null() {
     let test_db = TestDatabase::create().await;
@@ -1513,9 +1443,6 @@ async fn postgres_json_extract_0058_propagates_statement_timeout_not_silent_null
             .expect("connect and migrate postgres")
             .expect("postgres pool");
 
-    // Tight per-statement timeout. Run the timeout-bound query in a
-    // separate `query` call so the SET LOCAL stays scoped to the
-    // dedicated statement.
     let mut conn = pool.acquire().await.expect("acquire pg connection");
     sqlx::query("BEGIN")
         .execute(&mut *conn)
@@ -1526,13 +1453,6 @@ async fn postgres_json_extract_0058_propagates_statement_timeout_not_silent_null
         .await
         .expect("set short statement_timeout");
 
-    // Force a wait long enough to outlast the 5ms budget. We can't
-    // make `json_extract` itself slow in a deterministic way, but we
-    // can compose with `pg_sleep` inside the same statement so the
-    // post-fix code path observes the `query_canceled` SQLSTATE
-    // *during* the json_extract evaluation chain. If a future
-    // refactor reintroduces `WHEN OTHERS`, this errors becomes a
-    // silent NULL and the assertion below fails.
     let result: Result<Option<String>, sqlx::Error> = sqlx::query_scalar(
         "SELECT json_extract(
                 ('{\"x\":' || (SELECT pg_sleep(0.5)::text) || '}')::jsonb,
@@ -1542,16 +1462,10 @@ async fn postgres_json_extract_0058_propagates_statement_timeout_not_silent_null
     .fetch_one(&mut *conn)
     .await;
 
-    // Roll back the test tx whether or not the statement aborted so
-    // we don't leave a poisoned tx behind for `close_test_pool`.
     let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
 
     match result {
-        Err(sqlx::Error::Database(db_err)) if db_err.code().as_deref() == Some("57014") => {
-            // 57014 = `query_canceled` — the SQLSTATE PostgreSQL
-            // raises for statement_timeout. This is exactly the
-            // signal the WHEN OTHERS fix was meant to preserve.
-        }
+        Err(sqlx::Error::Database(db_err)) if db_err.code().as_deref() == Some("57014") => {}
         Err(sqlx::Error::Database(db_err)) => {
             panic!(
                 "expected statement_timeout (SQLSTATE 57014) to surface; got {:?} (code={:?})",
@@ -1578,8 +1492,6 @@ async fn postgres_json_extract_0058_propagates_statement_timeout_not_silent_null
 }
 #[tokio::test]
 async fn postgres_startup_reseed_clears_session_fk_for_removed_agent() {
-    // Regression: a sessions row on a stale agent used to fail startup with a
-    // `sessions_agent_id_fkey` violation, because the sync never cleared sessions.agent_id.
     let test_db = TestDatabase::create().await;
     let config = postgres_test_config(&test_db);
 
@@ -1977,23 +1889,6 @@ async fn postgres_test_sqlx_timeout_wrapper_fails_fast() {
     );
 }
 
-/// The `E -> P` hierarchy has to fail loudly from the wrong side.
-///
-/// `RequirePgEnvGuard::set` above shows the canonical order: env lock, then
-/// lifecycle lock. Reversed, the two mutexes form an ABBA cycle with any
-/// concurrently in-flight `E -> P` test, and because both are
-/// `std::sync::Mutex` the whole run parks with no timeout, no deadlock
-/// detection, and no frame naming the offender. This asserts the
-/// replacement behaviour: a P holder reaching for E panics immediately, and
-/// the panic names the offending thread — which under libtest is the
-/// offending test.
-///
-/// Runs on a spawned thread with a bounded wait for the same reason the
-/// sibling re-entry proof in `config.rs` does: if the tripwire ever stops
-/// firing, this test must go red rather than hang the suite it protects.
-/// Acquiring P itself is deliberately *not* on the short timer — a real
-/// `_pg` test may legitimately hold it right now, and that wait is not what
-/// is being measured.
 #[test]
 fn env_lock_after_lifecycle_lock_trips_the_order_tripwire() {
     let (armed_tx, armed_rx) = std::sync::mpsc::channel();
