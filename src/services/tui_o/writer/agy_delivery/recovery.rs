@@ -17,9 +17,7 @@ use crate::services::provider::CancelToken;
 use crate::services::session_host::HostRecovery;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::StoreError;
-use crate::services::tui_o::store::agy_delivery::{
-    Journal, SettlingTurn, TurnKey, journal_release, survey,
-};
+use crate::services::tui_o::store::agy_delivery::{Journal, TurnKey, survey};
 use crate::services::tui_o::writer::DeliveryLease;
 
 static CUSTODY_SCANNED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
@@ -461,45 +459,25 @@ pub(super) fn close_turn(
 }
 
 pub(super) struct LockRetry {
-    release: tokio::sync::watch::Receiver<Vec<SettlingTurn>>,
-    started: tokio::time::Instant,
+    release: tokio::sync::watch::Receiver<()>,
+    deadline: tokio::time::Instant,
 }
 
 impl LockRetry {
     pub(super) fn new() -> Self {
         Self {
-            release: journal_release(),
-            started: tokio::time::Instant::now(),
+            release: crate::services::tui_o::store::agy_delivery::journal_release(),
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_millis(200),
         }
     }
 
-    pub(super) async fn wait(
-        &mut self,
-        error: &StoreError,
-        clear: Option<(&Path, Unfinished)>,
-    ) -> bool {
-        use crate::services::discord::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT;
-        if !error.would_block() {
+    pub(super) async fn wait(&mut self, error: &StoreError) -> bool {
+        if !matches!(error, StoreError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock)
+            || tokio::time::Instant::now() >= self.deadline
+        {
             return false;
         }
-        if let Some((root, turn)) = clear {
-            let owner = (root.to_owned(), turn.lease, turn.execution);
-            let settling = self.release.borrow().contains(&owner);
-            if settling {
-                let deadline = self.started + SESSION_TRANSITION_LOCK_WAIT_TIMEOUT;
-                if tokio::time::Instant::now() >= deadline {
-                    return false;
-                }
-                let released = self.release.wait_for(|active| !active.contains(&owner));
-                let _ = tokio::time::timeout_at(deadline, released).await;
-                return true;
-            }
-        }
-        let deadline = self.started + std::time::Duration::from_millis(200);
-        if tokio::time::Instant::now() >= deadline {
-            return false;
-        }
-        let _ = tokio::time::timeout_at(deadline, self.release.changed()).await;
+        let _ = tokio::time::timeout_at(self.deadline, self.release.changed()).await;
         true
     }
 }
@@ -517,7 +495,7 @@ pub async fn close_for_clear(
     {
         let mut retry = LockRetry::new();
         while let Err(error) = close_turn(root, gate, epoch, turn, false) {
-            if !retry.wait(&error, Some((root, turn))).await {
+            if !retry.wait(&error).await {
                 return Err(error);
             }
         }
@@ -583,7 +561,6 @@ pub async fn finish_recorded(
     }
     let channel = plan.key.destination.get();
     for _ in 0..plan.body.len().saturating_mul(2).saturating_add(8) {
-        replay.journal.note_finishing(root);
         match replay.advance(port, delivery, projection).await {
             Ok(Progress::More) => continue,
             Ok(Progress::Complete) => {

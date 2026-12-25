@@ -605,7 +605,10 @@ pub mod projection {
                         return Err("agy mailbox release did not confirm the turn".into());
                     }
                     discord::saturating_decrement_global_active(shared);
-                    self.note_released(lease).await;
+                    let projection = AgyProjection(shared.clone());
+                    tokio::spawn(async move {
+                        projection.note_released(lease).await;
+                    });
                     Ok(())
                 }
             }
