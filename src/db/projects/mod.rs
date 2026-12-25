@@ -180,24 +180,37 @@ impl Project {
         Ok(())
     }
 
-    pub(super) async fn graph_editable(&self, conn: &mut PgConnection) -> Result<()> {
+    async fn edit_at(&self, conn: &mut PgConnection) -> Result<()> {
         self.editable()?;
-        let working: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM project_items i JOIN stage_runs r ON r.item_uid = i.uid
-             WHERE i.project_id = $1 AND r.kind = 'work' AND r.executor->>'type' = 'agent'
-               AND (r.state IN ('started', 'unknown') OR r.state = 'consumed' AND r.node_id IS NOT NULL
-                    AND r.check_after IS NULL AND r.evidence->>'error' IS NULL))",
-        )
-        .bind(&self.id)
-        .fetch_one(&mut *conn)
-        .await?;
-        if working || !sessions(conn, &self.id).await?.is_empty() {
-            return Err(conflict(
-                "project_session_live",
-                "작업이나 리뷰 세션을 끝낸 뒤에 의존 관계를 고치세요.",
-            ));
+        if self.control == Control::Stopped {
+            Activity::read(conn, &self.id).await?.quiet()?;
         }
         Ok(())
+    }
+
+    pub(super) async fn graph_editable(&self, conn: &mut PgConnection) -> Result<()> {
+        self.editable()?;
+        Activity::read(conn, &self.id).await?.graph(self)
+    }
+
+    fn check_version(&self, epoch: Option<i64>, definition: Option<i64>) -> Result<()> {
+        if epoch.is_some_and(|epoch| self.control_epoch != epoch) {
+            return Err(conflict(
+                "control_epoch_conflict",
+                "제어 세대가 바뀌었습니다.",
+            ));
+        }
+        if let Some(expected) = definition {
+            fresh("pipeline", expected, self.pipeline_revision)?;
+        }
+        Ok(())
+    }
+
+    fn allows_stop(&self, mode: StopMode) -> bool {
+        self.control == Control::Running
+            || (self.control == Control::Stopping
+                && self.stop_mode == Some(StopMode::Finish)
+                && mode == StopMode::Immediate)
     }
 
     pub fn live(&self) -> bool {
@@ -210,6 +223,56 @@ impl Project {
             item: None,
             run: None,
         }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct Activity {
+    sessions: i64,
+    unsettled: i64,
+    unknown: i64,
+    external: i64,
+    working: bool,
+}
+
+impl Activity {
+    async fn read(conn: &mut PgConnection, id: &str) -> Result<Self> {
+        let sessions = sessions(conn, id).await?.len() as i64;
+        Ok(sqlx::query_as(
+            "SELECT $2::bigint AS sessions, count(*) AS unsettled,
+                count(*) FILTER (WHERE r.state = 'unknown') AS unknown,
+                count(*) FILTER (WHERE r.executor->>'type' = 'tool' AND r.started_at IS NOT NULL
+                                 AND r.handle IS NOT NULL) AS external,
+                COALESCE(bool_or(r.kind = 'work' AND r.executor->>'type' = 'agent'
+                 AND (r.state IN ('started', 'unknown') OR r.state = 'consumed' AND r.node_id IS NOT NULL
+                    AND r.check_after IS NULL AND r.evidence->>'error' IS NULL)), false) AS working
+             FROM project_items i JOIN stage_runs r ON r.item_uid = i.uid
+             WHERE i.project_id = $1 AND r.state <> 'settled'",
+        ).bind(id).bind(sessions).fetch_one(conn).await?)
+    }
+
+    fn quiet(&self) -> Result<()> {
+        if self.sessions > 0 || self.unsettled > 0 {
+            return Err(conflict(
+                "project_busy",
+                "세션과 실행이 끝날 때까지 기다려 주세요.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn graph(&self, project: &Project) -> Result<()> {
+        project.editable()?;
+        if self.working || self.sessions > 0 {
+            return Err(conflict(
+                "project_session_live",
+                "작업이나 리뷰 세션을 끝낸 뒤에 의존 관계를 고치세요.",
+            ));
+        }
+        if project.control == Control::Stopped || self.external > 0 || self.unknown > 0 {
+            self.quiet()?;
+        }
+        Ok(())
     }
 }
 
@@ -428,12 +491,31 @@ pub async fn patch(
     pool: &PgPool,
     id: &str,
     expected: i64,
-    patch: Map<String, Value>,
+    mut patch: Map<String, Value>,
     actor: &str,
 ) -> Result<Project> {
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, id).await?;
-    project.editable()?;
+    project.edit_at(&mut tx).await?;
+    let mut version = |field| {
+        patch
+            .remove(field)
+            .map(|v| {
+                v.as_i64()
+                    .ok_or_else(|| invalid("invalid_body", "정수 버전이 필요합니다."))
+            })
+            .transpose()
+    };
+    project.check_version(
+        version("expected_control_epoch")?,
+        version("expected_pipeline_revision")?,
+    )?;
+    if patch.get("status") == Some(&json!("active")) && project.status == ProjectStatus::Planned {
+        if project.control != Control::Running {
+            return Err(conflict("not_running", "중단을 해제한 뒤 시작하세요."));
+        }
+        Activity::read(&mut tx, id).await?.quiet()?;
+    }
     fresh("project", expected, project.revision)?;
     let changes = json!(patch);
     let (input, mut next): (ProjectInput, Project) = overlaid(&project, patch)?;
