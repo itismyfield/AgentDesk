@@ -22,6 +22,7 @@ pub struct Desk<'a> {
     pub owners: &'a BTreeMap<String, Owner>,
     pub only: Option<(&'a str, &'a str)>,
     pub seat: bool,
+    pub files_available: bool,
     pub load: &'a dyn Fn(&Stage, &str, &Candidate) -> Result<usize, &'static str>,
 }
 
@@ -60,6 +61,7 @@ pub(super) struct Step {
     pub kind: Kind,
     pub ask: Option<Ask>,
     pub target: Option<Uuid>,
+    pub digest: Option<String>,
     pub people: bool,
 }
 
@@ -378,7 +380,9 @@ impl Case {
         let asks = |run: &Run| run.kind == Kind::Ask || run.ended(Outcome::NeedsDecision);
         let asked = history.iter().rev().find(|run| asks(run));
         if let Some(asked) = asked.filter(|run| !run.ended(Outcome::Granted)) {
-            return self.pace(place, &history, Kind::Ask, asked.input.ask.clone(), plan);
+            let step = self.pace(place, &history, Kind::Ask, asked.input.ask.clone(), plan);
+            let digest = Some(asked.input_digest.clone());
+            return step.map(|step| Step { digest, ..step });
         }
         let last = history.iter().rev().find(|run| run.worked());
         if judging && last.is_some_and(|run| run.ended(Outcome::Rejected)) {
@@ -443,6 +447,7 @@ impl Case {
             kind,
             ask,
             target,
+            digest: None,
             people: streak > RETRY_MINUTES.len(),
         })
     }
@@ -459,6 +464,9 @@ impl Case {
         let executor = match (step.kind, &stage.run, skip_if) {
             _ if step.ask.is_some() || step.people => Executor::Decision,
             _ if !desk.seat => return Err("seat"),
+            (Kind::Work, _, _) if stage.maker().is_some() && !desk.files_available => {
+                return Err("file_conflict");
+            }
             (Kind::Skip, _, Some(call)) => Executor::Tool(call.clone()),
             (Kind::Work, Work::Tool(call), _) => Executor::Tool(call.clone()),
             (Kind::Work, Work::Agent { agent, .. }, _) => {
@@ -474,7 +482,8 @@ impl Case {
             step.ask.get_or_insert_with(|| triage_ask(stage));
         }
         let input = slot.input.clone().unwrap_or_default();
-        let mut run = self.reserve((&stage.id, key), step, &slot.digest, input, executor);
+        let digest = step.digest.take().unwrap_or_else(|| slot.digest.clone());
+        let mut run = self.reserve((&stage.id, key), step, &digest, input, executor);
         run.owner = desk.owner;
         Ok(run)
     }

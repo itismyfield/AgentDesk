@@ -133,6 +133,46 @@ FinishStartsNothing == lane.finish => lane.turns = lane.turnsAtFinish
 NoLaunchAfterCancel == lane.cancel => lane.phase \in {"Stopping", "Unknown", "Cancelled"}
 CancelNeedsProof == lane.phase = "Cancelled" => lane.cancelProof /\ lane.live = 0
 TerminalReleasesSeat == lane.phase \in Terminal => ~lane.seat /\ lane.live = 0
+GateItems == {1, 2}
+GateConditions == {"after", "item_released", "deployment", "decision"}
+GateInit == \E overlap \in BOOLEAN :
+    lane = [overlap |-> overlap, held |-> [i \in GateItems |-> "none"],
+            ready |-> [i \in GateItems |-> FALSE],
+            open |-> [i \in GateItems |-> FALSE]]
+
+GateHold(i, condition) ==
+    /\ ~lane.open[i] /\ lane.held[i] = "none"
+    /\ lane' = [lane EXCEPT !.held[i] = condition, !.ready[i] = FALSE]
+
+GateProof(i) ==
+    /\ lane.held[i] \in GateConditions /\ ~lane.ready[i]
+    /\ lane' = [lane EXCEPT !.ready[i] = TRUE]
+
+GateRelease(i) ==
+    /\ lane.held[i] # "none" /\ lane.ready[i]
+    /\ lane' = [lane EXCEPT !.held[i] = "none", !.ready[i] = FALSE]
+
+GateManualClear(i) ==
+    /\ lane.held[i] # "none"
+    /\ lane' = [lane EXCEPT !.held[i] = "none", !.ready[i] = FALSE]
+
+GateReserve(i) ==
+    /\ ~lane.open[i] /\ (Mutation = "planner-no-hold" \/ lane.held[i] = "none")
+    /\ (Mutation = "planner-no-exclusion" \/ ~lane.overlap \/ ~lane.open[3-i])
+    /\ lane' = [lane EXCEPT !.open[i] = TRUE]
+
+GateSettle(i) ==
+    /\ lane.open[i]
+    /\ lane' = [lane EXCEPT !.open[i] = FALSE]
+
+GateNext == \E i \in GateItems :
+    (\E condition \in GateConditions : GateHold(i, condition))
+    \/ GateProof(i) \/ GateRelease(i) \/ GateManualClear(i)
+    \/ GateReserve(i) \/ GateSettle(i)
+
+GateOneWriter == lane.overlap => ~(lane.open[1] /\ lane.open[2])
+GateNoWorkDuringHold == \A i \in GateItems : lane.held[i] # "none" => ~lane.open[i]
+
 PauseItems == {1, 2}
 PauseInit == lane = [paused |-> TRUE, reserved |-> {}, accepted |-> {}]
 PauseResting == IF lane.paused THEN lane.reserved \cap {1} ELSE {}
