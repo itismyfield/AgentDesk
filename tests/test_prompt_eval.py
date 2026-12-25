@@ -1,5 +1,6 @@
 import base64
 from contextlib import redirect_stderr, redirect_stdout
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 import json
@@ -104,6 +105,47 @@ class PromptEvalTests(unittest.TestCase):
         self.assertEqual((rc, err), (1, ""))
         self.assertIn("Dataset rows: 2", md)
         self.assertFalse(any(x in md + out for x in ("case-b", EXAMPLES[1]["user_correction"], EXAMPLES[1]["input"], "unreported wrong answer", str(self.dataset))))
+
+    def test_weekly_correction_gates_ordinary_runs_and_preserves_the_original(self):
+        original = self.root / "project-agentdesk.prompt.md"
+        original.write_text("before", encoding="utf-8")
+        original_sha = sha256(original.read_bytes()).digest()
+        self.baseline.write_bytes(original.read_bytes())
+        self.candidate.write_bytes(original.read_bytes())
+        self.candidate.write_text("after", encoding="utf-8")
+        write_cases(self.dataset, EXAMPLES[:1])
+        uncertain = Mock(allows_uncertain=True, calls=None, retries=0, cost_usd=None,
+                         side_effect=lambda *, answer, **_: True if answer == "circle" else None)
+        for decide, exit_code, regressions, unjudged, rechecks in (
+            (judge, 1, [1], [], 1), (uncertain, 2, [], [1], 0),
+        ):
+            with self.subTest(exit_code=exit_code):
+                rc, out, err = self.cli("--run", "--confirm-regressions", generator=generate, judge=decide)
+                report = json.loads(out)
+                self.assertEqual((rc, err, report["mode"]), (exit_code, "", "evaluation"))
+                self.assertNotIn("control", report)
+                self.assertEqual((report["regression_rows"], report["uncertain_rows"],
+                                  report["regression_rechecks"]), (regressions, unjudged, rechecks))
+                self.assertEqual(sha256(original.read_bytes()).digest(), original_sha)
+
+        rc, out, err = self.cli("--run", "--confirm-regressions", generator=generate, judge=lambda **_: False)
+        report = json.loads(out)
+        self.assertEqual((rc, err, report["regression_count"], report["uncertain_count"],
+                          report["candidate"]["passed"]), (0, "", 0, 0, 0))
+        self.assertEqual(sha256(original.read_bytes()).digest(), original_sha)
+
+        readme = Path(run_eval.__file__).with_name("README.md").read_text(encoding="utf-8")
+        weekly = readme.partition("## Weekly correction")[2].partition("\n## ")[0]
+        self.assertTrue(weekly, "document the weekly correction procedure")
+        gate = {tuple(c.strip() for c in line.strip("|").split("|")) for line in weekly.splitlines()
+                if line.startswith("|")}
+        for condition in (("Mode", "Completed ordinary evaluation (no control)"),
+                          ("Exit", "0 for every comparison"),
+                          ("Target candidate", "PASS"), ("Confirmed regressions", "0"),
+                          ("Uncertain", "0"), ("Original SHA-256 before writing", "Matches the saved original"),
+                          ("Any failed or missing condition", "Do not write the original"),
+                          ("Original SHA-256 on rejection", "Verify unchanged; never overwrite a concurrent edit")):
+            self.assertIn(condition, gate)
 
     def test_missing_dataset_and_environment_fallback(self):
         with patch.dict(os.environ):

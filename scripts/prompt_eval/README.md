@@ -27,6 +27,33 @@ Run independent controls using the same command with `--positive-control` (basel
 
 JSON and Markdown report both pass counts/rates, regression rows, uncertainty, actual generation and judgment calls, retries, cache savings and estimated USD. Use `--decision-unit-cost-usd` or `ADK_PROMPT_EVAL_DECISION_COST_USD` to price one judgment, including retries. The CLI's `total_cost_usd` is preferred; when it is missing, usage of the default model is priced at the AgentDesk rates (`MODEL_PRICES`). The decision API supplies no token data: an unset price is **unknown**, not zero. Exit 0 means validated dry run, no confirmed regression/uncertainty or successful control; 1 means regression or a failed control (including a missed negative); 2 means invalid input, unavailable adapter or unresolved uncertainty without a confirmed regression. Trusted Python callers may instead inject `generator`/`judge` into `run_eval.main`; use `--confirm-regressions` for the same recheck policy.
 
+## Weekly correction
+
+Use the existing weekly agent task on the Mac. Do not start another watcher or run the hourly writer by hand.
+
+1. Read the last seven days of completed hourly Obsidian comparisons from the existing watch log, plus unresolved numbers from last week. Deduplicate the original dataset row numbers in `regression_rows` and `uncertain_rows`. Privately match each number to the case, dataset revision, correction and file that governs it; never treat a shard-local row or an uncertain verdict as a confirmed failure. Missing reports are not clean runs. Carry unresolved numbers forward.
+2. Choose one observed, still-unmet correction for which the applicable instructions give no direct rule. Check the scope of the project instructions (for `project-agentdesk.prompt.md`, check the passage around lines 19–20 in the current original). If no real case qualifies, record “no applicable case”; do not invent a correction. If evidence is unavailable, record “not verified” instead.
+3. Record the live original's SHA-256 privately. The hourly snapshots are the **last checked** inputs, not the live original or an approved baseline. Never edit them. Outside every checkout, create an owner-only temporary directory (`umask 077`, directory mode 0700). Copy the source to two independent regular files: before and candidate. Verify both match the original hash; edit only the candidate, with the smallest change that satisfies the correction. Freeze the candidate digest and its exact diff against before.
+4. Reproduce the hourly input assembly from `progress_sync.py` → `prompt_obsidian.py`: pin the same baseline template, scoped shared instructions, project instructions and each case's skill text. Assemble both sides from the same frozen inputs, substituting only the copied project text for its section; include the skill exactly once. Do not compare the bare Markdown alone. Retain all 21 approved rows and their original numbering, even though the hourly watcher can omit unaffected rows.
+5. Use the same approved generator model and effort, decision provider, masking terms, prices, spending authorization and regression recheck. If any cannot be verified, stop before a model call. Redaction at the decision endpoint does **not** redact what the generator receives. Keep temporary inputs, caches and detailed results private; do not point outputs or caches at operational files.
+6. In a separate disposable copy, repeat the authorized rule-17 polarity reversal from #8866. Run an **ordinary** comparison against the unchanged before copy; require a completed report, exit 1 and row 17 among the confirmed regressions. Verify the live SHA-256 still matches, discard the reversal, and never promote it. Dry-run success and positive-control success are not promotion evidence; the five-uncertain allowance applies only to a positive control.
+7. Evaluate the actual candidate with `run_eval.py --run --adapter claude-decision --confirm-regressions`, the assembled prompt directories and the external dataset as above. Do not set either control flag. To prove the target passed rather than merely failing on both sides, keep that case in its own ordinary comparison and the remaining 20 in disjoint comparisons with the same settings. Verify every original row was covered exactly once and the target's candidate passed 1/1. Keep the row map and capture each exit and JSON report.
+
+| Promotion gate | Required evidence |
+| --- | --- |
+| Mode | Completed ordinary evaluation (no control) |
+| Exit | 0 for every comparison |
+| Target candidate | PASS |
+| Confirmed regressions | 0 |
+| Uncertain | 0 |
+| Original SHA-256 before writing | Matches the saved original |
+| Any failed or missing condition | Do not write the original |
+| Original SHA-256 on rejection | Verify unchanged; never overwrite a concurrent edit |
+
+An adapter error, judge interruption or incomplete report is a hold. To apply, exclude concurrent writers, recheck the live SHA-256 and all frozen inputs, and verify the candidate digest. If anything changed or writer exclusion is unavailable, do not write; take fresh copies and repeat the comparison. Apply only the tested diff to its original file in that same editing window, preserve permissions, and verify the result matches the tested candidate.
+
+Leave the normal hourly task to check the change. Match its input revision and completion time to the applied file; confirm the target was covered with zero regressions and no unresolved verdict for that row. A skipped check, different revision or missing result is not proof. Carry the number until the follow-up succeeds. Public evidence is limited to row numbers, filenames, times, counts, hash **match status** and cost (unknown is not zero). Keep instruction and case text, answers, private paths, full hashes and caches out of comments, commits and artifacts.
+
 ## Draft candidate extraction
 
 ```sh
