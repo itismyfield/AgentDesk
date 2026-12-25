@@ -24,6 +24,7 @@ use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
 use crate::services::tui_prompt_dedupe::binding_events::HookSignal;
 use chrono::{DateTime, Utc};
 use evidence::{End, Stamp};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use source::Source;
 use std::collections::{HashMap, HashSet};
@@ -89,10 +90,48 @@ struct Ledger {
     published: HashMap<FileKey, DateTime<Utc>>,
     dialogs: HashMap<String, Dialog>,
 }
+#[derive(Serialize, Deserialize)]
 struct Dialog {
     nonce: String,
     at: DateTime<Utc>,
     open: bool,
+}
+impl Dialog {
+    fn path(session: &str) -> Option<PathBuf> {
+        let name = blake3::hash(session.as_bytes()).to_hex();
+        resume_record::runtime_file("claude_dialogs", &name)
+    }
+    fn persist(&self, session: &str) -> std::io::Result<()> {
+        let path = Self::path(session).ok_or(std::io::ErrorKind::NotFound)?;
+        if self.open {
+            let text = serde_json::to_string(self)?;
+            return crate::domain::atomic_write::prepare(&path, &text)
+                .and_then(|prepared| prepared.publish())
+                .map(drop)
+                .map_err(|failed| failed.error);
+        }
+        match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+    fn restore(session: &str, nonce: &str) -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(Self::path(session)?).ok()?)
+            .ok()
+            .filter(|dialog: &Self| dialog.open && dialog.nonce == nonce)
+    }
+}
+impl Ledger {
+    fn dialog(&mut self, session: &str, nonce: &str) -> Option<&Dialog> {
+        if !self.dialogs.contains_key(session)
+            && let Some(dialog) = Dialog::restore(session, nonce)
+        {
+            self.dialogs.insert(session.into(), dialog);
+        }
+        self.dialogs
+            .get(session)
+            .filter(|dialog| dialog.nonce == nonce)
+    }
 }
 pub(super) static STARTED: LazyLock<DateTime<Utc>> = LazyLock::new(Utc::now);
 pub fn initialize() {
@@ -621,9 +660,8 @@ pub(super) fn note_session_state(
     }
     let mut state = ledger();
     if state
-        .dialogs
-        .get(&ctx.tmux_session)
-        .is_some_and(|seen| seen.nonce == ctx.execution_nonce && seen.at >= at)
+        .dialog(&ctx.tmux_session, &ctx.execution_nonce)
+        .is_some_and(|seen| seen.at >= at)
     {
         return;
     }
@@ -632,16 +670,20 @@ pub(super) fn note_session_state(
         at,
         open: payload["waiting_for"] == "dialog open",
     };
+    if let Err(error) = dialog.persist(&ctx.tmux_session) {
+        tracing::warn!(session = %ctx.tmux_session, open = dialog.open, %error,
+            "Claude dialog state not kept on disk");
+    }
     state.dialogs.insert(ctx.tmux_session.clone(), dialog);
     changed(&mut state);
 }
 
 pub(crate) fn dialog_open(session: &str) -> bool {
-    let nonce = source::nonce(session).flatten();
-    ledger()
-        .dialogs
-        .get(session)
-        .is_some_and(|dialog| dialog.open && Some(&dialog.nonce) == nonce.as_ref())
+    source::nonce(session).flatten().is_some_and(|nonce| {
+        ledger()
+            .dialog(session, &nonce)
+            .is_some_and(|dialog| dialog.open)
+    })
 }
 
 /// Both root output blocking and feedback continuation use this same fence before replying.
