@@ -32,10 +32,8 @@ impl Owner {
                 return Held::InFlight;
             }
             return match &entry.reason {
-                RetainedReason::Rejected { reason, .. } if !entry.delivery_unknown() => {
-                    Held::NotSent(reason.clone())
-                }
-                _ => Held::Unconfirmed,
+                RetainedReason::Unconfirmed => Held::Unconfirmed,
+                RetainedReason::Rejected { reason, .. } => Held::NotSent(reason.clone()),
             };
         }
         if s.items.iter().any(names) {

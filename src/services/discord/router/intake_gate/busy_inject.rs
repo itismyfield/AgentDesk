@@ -1,16 +1,26 @@
 use std::collections::HashSet;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
 
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
-use crate::services::discord::SharedData;
 use crate::services::discord::inject_disposition;
+use crate::services::discord::turn_view_reconciler::{TurnViewIdentity, TurnViewTarget};
+use crate::services::discord::{Data, SharedData};
 use crate::services::provider::ProviderKind;
 
 /// `ADK_BUSY_INJECT_DISCORD_CHANNELS` opens busy-turn injection of admitted Discord text, read
 /// once per process: `*` or channel ids split by commas or spaces, threads of a listed channel too.
 const DISCORD_INJECT_ENV: &str = "ADK_BUSY_INJECT_DISCORD_CHANNELS";
+
+const UNCONFIRMED_NOTICE: &str =
+    "❓ 보낸 글이 전달됐는지 확인하지 못했습니다. 중복이면 무시하세요.";
+
+enum BusyOffer {
+    Joined,
+    Held,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum Gate {
@@ -144,6 +154,84 @@ pub(super) struct LiveText<'a> {
     pub(super) merge_consecutive: bool,
 }
 
+/// Admitted text and completed uploads outside recovery and restart drain may be offered.
+fn offerable(live: &LiveText<'_>, shared: &SharedData) -> bool {
+    let restart = &shared.restart;
+    (!live.text.trim().is_empty() || !live.uploads.is_empty())
+        && !crate::services::discord::catch_up::handled_command::is_text_command(live.text)
+        && !shared.channel_restart_recovery_pending(live.channel_id)
+        && !restart.restart_pending.load(Relaxed)
+        && !restart.shutting_down.load(Relaxed)
+}
+
+fn readiness(live: &LiveText<'_>) -> Option<&'static str> {
+    use crate::services::cluster::attachment_transfer::uploads::Upload;
+    let completed: u64 = live
+        .uploads
+        .iter()
+        .map(|upload| match upload {
+            Upload::Local(_) => 1,
+            Upload::Bundle(reference) => u64::from(reference.source_count),
+            Upload::Staged(reference) => u64::from(reference.source_count),
+        })
+        .sum();
+    (completed != live.message.attachments.len() as u64).then_some("uploads_not_ready")
+}
+
+fn body(live: &LiveText<'_>, uploads: &[String]) -> String {
+    let message = live.message;
+    let nick = message.member.as_ref().and_then(|m| m.nick.as_deref());
+    let name = crate::services::tui_input::human_frame::display_name(
+        nick,
+        message.author.global_name.as_deref(),
+        &message.author.name,
+    );
+    let body = super::super::message_handler::render_input_chunks(
+        uploads,
+        live.reply_context.map(str::to_string),
+        live.text.to_string(),
+    );
+    super::super::input_payload::steering_frame("discord", message.author.id.get(), name, &body)
+}
+
+pub(super) async fn offered(ctx: &serenity::Context, data: &Data, live: &LiveText<'_>) -> bool {
+    #[cfg(unix)]
+    if let Some(offer) = acp_steer::offer(data, live).await {
+        settle(ctx, data, live, offer).await;
+        return true;
+    }
+    false
+}
+
+async fn settle(ctx: &serenity::Context, data: &Data, live: &LiveText<'_>, offer: BusyOffer) {
+    let shared = &data.shared;
+    let (channel, message) = (live.channel_id, live.message.id);
+    match offer {
+        BusyOffer::Held => say(ctx, shared, channel, UNCONFIRMED_NOTICE).await,
+        BusyOffer::Joined => {
+            inject_disposition::record_observed(&data.provider, channel, message).await;
+            let advance = crate::services::discord::advance_last_message_checkpoint;
+            advance(shared, &data.provider, channel, message);
+            let target = TurnViewTarget::intake_user_message(channel, message);
+            let identity = TurnViewIdentity::IntakeHttp(ctx.http.clone());
+            shared
+                .turn_view_reconciler
+                .note_confirmed_injection(shared, &data.provider, target, identity)
+                .await;
+        }
+    }
+}
+
+async fn say(
+    ctx: &serenity::Context,
+    shared: &std::sync::Arc<SharedData>,
+    channel: ChannelId,
+    text: &str,
+) {
+    crate::services::discord::discord_io::rate_limit_wait(shared, channel).await;
+    let _ = crate::services::discord::http::send_channel_message(&ctx.http, channel, text).await;
+}
+
 #[cfg(any(test, feature = "test-support"))]
 #[path = "busy_inject_test_support.rs"]
 pub(crate) mod test_support;
@@ -199,3 +287,6 @@ mod tests {
 
 #[cfg(all(test, unix))]
 pub(in crate::services::discord::router) mod payload_tests;
+
+#[cfg(unix)]
+pub(in crate::services::discord::router) mod acp_steer;

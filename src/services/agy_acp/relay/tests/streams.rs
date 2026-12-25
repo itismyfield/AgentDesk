@@ -1217,7 +1217,7 @@ async fn prompt_required_keeps_the_input_at_the_front_pg() {
                 let prompt = agent.open().await;
                 written.notified().await;
                 let seat = active(CHANNEL).unwrap();
-                let mut offer = Box::pin(seat.offer(&pool, "fixture", 404, "steer".into(), &[]));
+                let mut offer = Box::pin(seat.offer(&pool, "fixture", 404, "steer".into()));
                 let frame = tokio::select! {
                     early = &mut offer => panic!("{answer} was not asked: {early:?}"),
                     frame = agent.frame() => frame,

@@ -881,15 +881,6 @@ pub mod steering_tests {
             end = controller.after(end).await.unwrap();
         }
         let epoch = controller.steering_epoch().unwrap();
-        fixture_seat(dir, header, key, (epoch, gateway))
-    }
-
-    pub fn fixture_seat(
-        dir: &Path,
-        header: &Header,
-        key: TurnKey,
-        (epoch, gateway): (u64, u64),
-    ) -> impl Drop + use<> {
         SteeringSeat::register(dir, header, key, epoch, (Dialect::Agy, gateway), None)
     }
 

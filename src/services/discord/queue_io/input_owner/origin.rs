@@ -161,38 +161,6 @@ impl Execution {
     }
 }
 
-#[cfg(unix)]
-pub fn channel_input(origin: InputOrigin, context: Option<&serde_json::Value>) -> bool {
-    !origin.requires_restart_boundary()
-        && origin != InputOrigin::Routine
-        && !context.is_some_and(|c| c["metadata"]["routine_id"].is_string())
-}
-
-#[cfg(unix)]
-pub fn joins_acp_turn(
-    item: &crate::services::turn_orchestrator::PendingQueueItem,
-    kept: Option<&serde_json::Value>,
-) -> bool {
-    use crate::domain::agent_handoff::InterruptPolicy;
-    use crate::services::agy_acp::plan::independent_task;
-    let metadata = kept.and_then(|context| context.get("metadata"));
-    let source = kept.and_then(|context| context["source"].as_str());
-    let owes_reply =
-        crate::services::imsg_reply::with_started_contract(None, source, metadata).is_some();
-    !owes_reply
-        && !independent_task(
-            &crate::services::provider::ProviderKind::Antigravity,
-            &item.text,
-        )
-        && channel_input(InputOrigin::from_context(kept), kept)
-        && !InterruptPolicy::waits_for_turn(metadata)
-        && !metadata.is_some_and(|fields| {
-            fields["silent"] == true
-                || !fields["delivery_bot"].is_null()
-                || !fields["routine_run_id"].is_null()
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

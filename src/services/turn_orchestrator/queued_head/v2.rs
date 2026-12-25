@@ -107,8 +107,6 @@ fn is_front(a: &Front, b: &Front) -> bool {
 
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
-pub type JoinsTurn = fn(&PendingQueueItem, Option<&serde_json::Value>) -> bool;
-
 impl ChannelMailboxHandle {
     /// An absent context is Discord; a stored headless iMessage or Decision input is also a person's.
     pub fn person_input(context: Option<&serde_json::Value>) -> bool {
@@ -167,7 +165,7 @@ impl Owner {
         Ok(stored)
     }
 
-    fn chosen_at(&self, index: usize, joins: JoinsTurn) -> bool {
+    fn person_at(&self, index: usize) -> bool {
         let Some(digest) = self.snapshot.queued_digest(index) else {
             return false;
         };
@@ -180,18 +178,7 @@ impl Owner {
                 }
                 _ => None,
             });
-        let item = &self.snapshot.items[index];
-        contexts.all(|context| joins(item, context))
-    }
-
-    fn person_at(&self, index: usize) -> bool {
-        self.chosen_at(index, |_, context| {
-            ChannelMailboxHandle::person_input(context)
-        })
-    }
-
-    pub fn front_joins(&self, joins: JoinsTurn) -> bool {
-        self.chosen_at(0, joins)
+        contexts.all(ChannelMailboxHandle::person_input)
     }
 
     pub fn is_for(&self, provider: &ProviderKind) -> bool {
@@ -202,22 +189,16 @@ impl Owner {
             .is_some_and(|(name, _)| name == provider.as_str())
     }
 
+    /// Moves the earliest person ahead of waiting machine starts, with every queued bind in one commit.
     pub fn prefer_person(&mut self, held: &Front) -> Result<bool, String> {
-        self.prefer(held, |_, context| {
-            ChannelMailboxHandle::person_input(context)
-        })
-    }
-
-    pub fn prefer(&mut self, held: &Front, joins: JoinsTurn) -> Result<bool, String> {
         if self.effort_blocks(None)
             || !self.front().is_some_and(|front| is_front(&front, held))
-            || self.chosen_at(0, joins)
+            || self.person_at(0)
             || self.seed_front()
         {
             return Ok(false);
         }
-        let Some(index) =
-            (1..self.snapshot.items.len()).find(|index| self.chosen_at(*index, joins))
+        let Some(index) = (1..self.snapshot.items.len()).find(|index| self.person_at(*index))
         else {
             return Ok(false);
         };

@@ -161,6 +161,8 @@ async fn start_reserved_headless_turn_admitted(
         channel: channel_id,
         text: prompt,
         owner: request_owner,
+        #[cfg(unix)]
+        owner_name: request_owner_name,
         source,
         metadata: metadata.as_ref(),
         reservation,
@@ -219,10 +221,10 @@ async fn start_reserved_headless_turn_admitted(
         )
     };
     let http_input = reservation.http_input;
-    let mut writer_wait = false;
+    let mut queue_only = false;
     if !prepared_herdr && let Some(refusal) = refusal().await {
         if http_input && refusal == crate::services::turn_host::HerdrRefusal::OWriterNotReady {
-            writer_wait = true;
+            queue_only = true;
         } else {
             #[cfg(unix)]
             if let Some(owner) = owner.as_ref() {
@@ -232,6 +234,24 @@ async fn start_reserved_headless_turn_admitted(
         }
     }
     shared.record_channel_speaker(channel_id, request_owner, request_owner_name, false);
+    #[cfg(unix)]
+    if http_input && recorded_ready && owner.is_none() && !queue_only {
+        use crate::services::agy_acp::recorded_steering::SteeringOffer;
+        match Box::pin(replay_request.steer()).await {
+            Some(SteeringOffer::Joined) => {
+                return Ok(HeadlessTurnStartOutcome::injected(
+                    reservation.turn_id(channel_id),
+                ));
+            }
+            Some(SteeringOffer::Held) => {
+                return Err(HeadlessTurnStartError::Internal(
+                    "ACP steering ownership unconfirmed".into(),
+                ));
+            }
+            Some(SteeringOffer::Queue) => queue_only = true,
+            None => {}
+        }
+    }
     #[cfg(unix)]
     if owner.is_none()
         && !reservation.agy_compact
@@ -249,7 +269,7 @@ async fn start_reserved_headless_turn_admitted(
     if prepared_herdr && let Some(refusal) = refusal().await {
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
-    if writer_wait {
+    if queue_only {
         return Box::pin(replay_request.enqueue()).await;
     }
     if owner.is_none() && !recorded_ready {

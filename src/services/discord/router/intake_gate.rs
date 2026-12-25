@@ -636,6 +636,9 @@ pub(in crate::services::discord) async fn handle_event(
                 Err(_) => "unreadable",
             });
             let owner_custody = adoption != Ok(false);
+            if busy_inject::offered(ctx, data, &live).await {
+                return Ok(());
+            }
 
             // Queue messages while AI is in progress (executed as next turn after current finishes)
             let direct = adoption == Ok(true)

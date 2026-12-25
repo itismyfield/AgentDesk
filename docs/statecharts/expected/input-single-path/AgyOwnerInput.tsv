@@ -3,6 +3,5 @@ input-single-path/AgyOwnerInputLegacyAfter.cfg	AgyOwnerInput	-	-
 input-single-path/AgyOwnerInputMutAdoptEarly.cfg	AgyOwnerInput	AcceptedInOrder,LegacyDrainsBeforeOwner	-
 input-single-path/AgyOwnerInputMutChargeWait.cfg	AgyOwnerInput	OnlyFailuresSpendBudget	-
 input-single-path/AgyOwnerInputMutIgnoreJournal.cfg	AgyOwnerInput	AcceptedOnce	-
+input-single-path/AgyOwnerInputMutQueueJoined.cfg	AgyOwnerInput	AcceptedOnce	-
 input-single-path/AgyOwnerInputMutSettleFirst.cfg	AgyOwnerInput	NothingLost	-
-input-single-path/AgyOwnerInputSteerBefore.cfg	AgyOwnerInput	AcceptedInOrder	-
-input-single-path/AgyOwnerInputWaiting.cfg	AgyOwnerInput	-	-

@@ -489,7 +489,7 @@ async fn commit_drop(
                    SELECT DISTINCT source FROM unnest($5::TEXT[]) AS source
                     WHERE $3 <> 'antigravity' OR (NOT EXISTS (
                        SELECT 1 FROM agy_acp_steering s
-                        WHERE s.channel_id=$2 AND s.confirmed AND source='discord:' || $2 || ':' || s.message_id
+                        WHERE s.channel_id=$2 AND source='discord:' || $2 || ':' || s.message_id
                     ) AND NOT EXISTS (
                        SELECT 1 FROM turns t WHERE t.turn_id<>$1
                         AND t.consumed_origin_ids @> ARRAY['dlg:' || source || '#delivered']::TEXT[]
@@ -501,7 +501,7 @@ async fn commit_drop(
                WHERE cardinality(kept.origins)>0 AND ($3 <> 'antigravity' OR (
                    NOT EXISTS (
                        SELECT 1 FROM agy_acp_steering s
-                        WHERE s.channel_id=$2 AND s.confirmed AND $1='discord:' || $2 || ':' || s.message_id
+                        WHERE s.channel_id=$2 AND $1='discord:' || $2 || ':' || s.message_id
                    ) AND NOT EXISTS (
                        SELECT 1 FROM turns WHERE turn_id<>$1
                         AND consumed_origin_ids @> ARRAY['dlg:' || $1 || '#delivered']::TEXT[]

@@ -20,9 +20,7 @@ use crate::services::discord::queue_io::input_owner::drive::{
 use crate::services::discord::queue_io::input_owner::effect::{
     self, BusyClaude, BusyCodexHerdr, Clock, CodexInput, PreparedPayload,
 };
-use crate::services::discord::queue_io::input_owner::origin::{
-    Execution, InputOrigin, channel_input,
-};
+use crate::services::discord::queue_io::input_owner::origin::{Execution, InputOrigin};
 use crate::services::discord::queue_io::input_owner::refusal::{
     Attempt, Cause, Failure, NoKey, Refusal,
 };
@@ -244,11 +242,7 @@ pub(in crate::services::discord) fn owner_drive(
                     if provider == ProviderKind::Antigravity
                         && let Some(shared) = shared
                     {
-                        let (id, kept) = (ChannelId::new(channel), kept.as_ref());
-                        let settle = acp_input::settle_running;
-                        if settle(shared, &mailbox, id, &front, kept).await?.is_some() {
-                            return Ok(());
-                        }
+                        acp_input::wait_for_turn(shared, &mailbox, channel, &front).await?;
                     }
                     idle(front).await
                 };
@@ -470,6 +464,12 @@ async fn busy_target(
         key,
         token: Some(token),
     })
+}
+
+fn channel_input(origin: InputOrigin, context: Option<&Value>) -> bool {
+    !origin.requires_restart_boundary()
+        && origin != InputOrigin::Routine
+        && !context.is_some_and(|c| c["metadata"]["routine_id"].is_string())
 }
 
 async fn hand_running(

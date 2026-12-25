@@ -318,7 +318,7 @@ d2는 2번으로만 풀었다. 그러면 사람 턴이 이름 없는 종료로 �
 | Enter 직전 자기 글 확인 | [당시 제출 게이트](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/tui_input/actor/gate.rs) `own_draft`, [당시 Enter 직전 검사](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/tui_input/submission.rs#L110-L116) | 지금처럼 `Indeterminate`로 끝낸다. Enter를 다시 보내지 않는다 |
 | Enter 뒤 확인·재전송·취소 정리(1.6) | `input.rs`· → , [T3 이전 submit](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/warm_followup/submit.rs#L48)~`:104`, `input.rs` | 자기 글이 **읽혔을 때만** 재전송·정리한다. 못 읽으면 `Unconfirmed`로 끝내고 Enter를 다시 보내지 않는다. 재전송을 위한 교체는 판정이 `Busy`면 하지 않는다(1.7) |
 | pane 크기 | `host_input.rs:524`~`:535` → [당시 Codex 제출 L83](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input/submission.rs#L83) | tmux `pane_size` 상태값. 그대로 |
-| Codex busy_inject 초안(31) | `busy_inject.rs`, `busy_inject/screen.rs` | 바꾸지 않음 |
+| Codex busy_inject 초안(31) | `busy_inject.rs:206`, `busy_inject/screen.rs` | 바꾸지 않음 |
 | 진단 표시(38) | `server/routes/agents.rs:360`·`:380`, `claude.rs` | 판정에 쓰지 않음 |
 
 ## 3. 삭제 목록

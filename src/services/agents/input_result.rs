@@ -144,11 +144,7 @@ pub async fn lookup(
     origin_id: &str,
     channels: &[OriginChannel],
 ) -> Result<Option<InputResult>, String> {
-    let held = match held(origin_id, channels) {
-        #[cfg(unix)]
-        Ok(None) => joined(pool, origin_id, channels).await,
-        held => held,
-    };
+    let held = held(origin_id, channels);
     let channel_ids: Vec<String> = channels
         .iter()
         .map(|channel| channel.channel_id.to_string())
@@ -189,30 +185,6 @@ fn held(origin_id: &str, channels: &[OriginChannel]) -> Result<Option<InputResul
         #[cfg(unix)]
         if let Some(message) = recorded_input(channel, origin_id)? {
             return Ok(Some(running(id, message.get())));
-        }
-    }
-    Ok(None)
-}
-
-#[cfg(unix)]
-async fn joined(
-    pool: &PgPool,
-    origin_id: &str,
-    channels: &[OriginChannel],
-) -> Result<Option<InputResult>, String> {
-    use crate::services::agy_acp::steering::turn_joined_by;
-    for channel in channels {
-        if channel.provider != ProviderKind::Antigravity.as_str() {
-            continue;
-        }
-        let id = channel.channel_id;
-        if let Some(turn) = (turn_joined_by(pool, id, origin_id).await)
-            .map_err(|error| format!("agy joined input unreadable: {error}"))?
-        {
-            return Ok(Some(InputResult::Running {
-                channel_id: id,
-                execution_id: format!("discord:{id}:{turn}"),
-            }));
         }
     }
     Ok(None)

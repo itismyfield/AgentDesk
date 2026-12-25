@@ -164,4 +164,5 @@ mod session_strategy_lifecycle_tests;
 
 mod turn_context;
 use input_payload::TurnContext;
+pub(super) use turn_context::render_input_chunks;
 pub(in crate::services::discord) use turn_context::retired_dm_target;

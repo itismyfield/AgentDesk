@@ -467,7 +467,7 @@ impl Owner {
                 continue;
             }
             retained.extend(entry.input.members().cloned());
-            if entry.delivery_unknown() {
+            if matches!(entry.reason, RetainedReason::Unconfirmed) {
                 uncertain += entry.input.members().count();
             }
             if owes_cancelled(entry) {

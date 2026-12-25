@@ -1,6 +1,10 @@
 use super::*;
 use crate::db::replay_disposition::write::CanonicalInput;
+#[cfg(unix)]
+use crate::domain::agent_handoff::InterruptPolicy;
 use crate::domain::human_input::ExternalHold;
+#[cfg(unix)]
+use crate::services::agy_acp::recorded_steering::SteeringOffer;
 use crate::services::discord::health::turn_deliver;
 use crate::services::discord::router::intake_dispatch::replay_admission::{
     self as admission, ReplayPreflight, StartStop,
@@ -13,6 +17,8 @@ pub(super) struct Request<'a> {
     pub channel: ChannelId,
     pub text: &'a str,
     pub owner: UserId,
+    #[cfg(unix)]
+    pub owner_name: &'a str,
     pub source: Option<&'a str>,
     pub metadata: Option<&'a serde_json::Value>,
     pub reservation: HeadlessTurnReservation,
@@ -26,6 +32,57 @@ impl Request<'_> {
             ));
         }
         Ok(())
+    }
+
+    #[cfg(unix)]
+    fn steering_context(&self) -> Option<String> {
+        let mut metadata = self.metadata.cloned();
+        if let Some(serde_json::Value::Object(fields)) = metadata.as_mut() {
+            fields.remove("human_input");
+        }
+        let metadata = metadata.filter(|value| value.as_object().is_none_or(|f| !f.is_empty()));
+        build_headless_trigger_context(self.source, metadata.as_ref())
+    }
+
+    #[cfg(unix)]
+    pub(super) async fn steer(&self) -> Option<SteeringOffer> {
+        use super::super::input_payload::steering_frame;
+        use crate::services::discord::router::intake_gate::busy_inject::acp_steer;
+        use crate::services::routines::discord_port::RoutineTurnStartRequest;
+        if !acp_steer::steerable(self.shared, self.channel.get()) {
+            return None;
+        }
+        if self.check_delivery_options().is_err()
+            || self.source == Some(RoutineTurnStartRequest::SOURCE)
+            || InterruptPolicy::waits_for_turn(self.metadata)
+            || self.metadata.is_some_and(|metadata| {
+                ["routine_id", "routine_run_id", "routine_run_mode"]
+                    .iter()
+                    .any(|key| metadata.get(*key).is_some())
+            })
+        {
+            return Some(SteeringOffer::Queue);
+        }
+        acp_steer::offer_body(
+            self.shared,
+            self.channel.get(),
+            self.reservation.user_msg_id().get(),
+            self.text,
+            async {
+                let body = render_input_chunks(
+                    &[],
+                    self.steering_context(),
+                    decision_drain::turn_input(self.text),
+                );
+                Some(steering_frame(
+                    "http_start",
+                    self.owner.get(),
+                    self.owner_name,
+                    &body,
+                ))
+            },
+        )
+        .await
     }
 
     pub(super) async fn offer_busy(
