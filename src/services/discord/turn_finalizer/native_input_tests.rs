@@ -590,8 +590,8 @@ mod native_redesign_red {
         turn_completion_events::subscribe_turn_completion_events,
         turn_finalizer::native_effects::port_for_tests,
     };
+    use crate::services::tui_input::human_frame::history::v2::Registry;
     use crate::services::tui_o::writer::binding::BindingEvent;
-    use crate::services::turn_orchestrator::pending_queue_file_path;
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     use serde_json::{Value, json};
     use std::path::Path;
@@ -646,15 +646,6 @@ mod native_redesign_red {
         )
         .await
         .unwrap()
-    }
-
-    fn published_bytes(watch: &Watch) -> usize {
-        watch
-            .events()
-            .iter()
-            .filter(|event| event.step == Step::ParentSync && event.ok)
-            .map(|event| event.target_bytes.as_ref().map_or(0, String::len))
-            .sum()
     }
 
     pub(super) async fn bound_fixture(
