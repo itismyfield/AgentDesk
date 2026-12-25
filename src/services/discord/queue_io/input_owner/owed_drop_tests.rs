@@ -449,7 +449,6 @@ async fn recover_retained_fronts(cases: &[(u64, bool, bool)]) {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn an_input_waiting_in_a_channel_is_not_answered_by_its_threads_receipt_pg() {
     use crate::db::turns::{TerminalOutcome, TurnReceipt, record_native_turn_receipt};
@@ -464,7 +463,7 @@ async fn an_input_waiting_in_a_channel_is_not_answered_by_its_threads_receipt_pg
         agent_id: None,
         provider: "claude",
         session_key: None,
-        started_at: None,
+        started_at: Some("2026-12-24T01:00:00Z"),
         consumed_origin_ids: &origins,
         outcome: TerminalOutcome::Completed,
         confirmed_at: Utc::now(),
