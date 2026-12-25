@@ -355,24 +355,32 @@ impl SourceCapture {
             return Err(invalid(detail));
         }
         let renumbered = dev != source.dev;
-        let verified_open = Fingerprint::of(&meta)?;
+        let mut before = Fingerprint::of(&meta)?;
         let mut opened = Self::opened_with_prefix(source, file, &meta, through, &mut consumer)?;
-        if opened.prefix_hash() != prefix_hash {
-            return Err(io::Error::new(
+        let changed = || {
+            io::Error::new(
                 io::ErrorKind::InvalidData,
                 "source bytes before the cursor changed",
-            ));
+            )
+        };
+        if opened.prefix_hash() != prefix_hash {
+            return Err(changed());
         }
-        let after = opened.fingerprint()?;
-        if (after.dev, after.ino) != opened.opened
-            || (after != verified_open && after.len <= verified_open.len)
-        {
+        let mut after = opened.fingerprint()?;
+        if after != before && (after.dev, after.ino) == opened.opened && after.len >= before.len {
+            before = after;
+            if !opened.verify_prefix()? {
+                return Err(changed());
+            }
+            after = opened.fingerprint()?;
+        }
+        if (after.dev, after.ino) != opened.opened || (after != before && after.len <= before.len) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "source metadata changed during prefix validation",
             ));
         }
-        opened.verified_open = (after == verified_open).then_some(verified_open);
+        opened.verified_open = (after == before && after.len == meta.len()).then_some(before);
         if renumbered {
             let (path, old_dev) = (opened.source.path.display(), opened.source.dev);
             tracing::info!(%path, old_dev, new_dev = dev, "[tui_o] source volume renumbered");
@@ -687,6 +695,66 @@ mod tests {
         assert_eq!(same_len_changed.len, end);
         assert_ne!(&same_len_changed, verified);
         assert!(reopened.reopened_eof(end, &hash).is_err());
+    }
+
+    struct TouchPrefix {
+        file: Option<File>,
+        rewrite: bool,
+    }
+
+    impl PrefixConsumer for TouchPrefix {
+        fn prefix_bytes(&mut self, _: &[u8]) {
+            use std::io::Write;
+
+            if let Some(mut file) = self.file.take() {
+                let modified = file.metadata().unwrap().modified().unwrap();
+                if self.rewrite {
+                    file.write_all(&[FIXTURE[0] ^ 1]).unwrap();
+                }
+                file.set_modified(modified - std::time::Duration::from_secs(1))
+                    .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn modified_during_prefix_read_allows_later_append_once() {
+        use std::io::Write;
+
+        let (_dir, path, original) = open_fixture(0);
+        let end = FIXTURE.len() as u64;
+        let hash = hex::encode(Sha256::digest(FIXTURE));
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        let touch = TouchPrefix {
+            file: Some(file.try_clone().unwrap()),
+            rewrite: false,
+        };
+        let (mut capture, _) =
+            SourceCapture::reopen_with_prefix(original.source, end, &hash, touch).unwrap();
+        file.write_all(b"tail\n").unwrap();
+        assert_eq!(capture.reopened_eof(end, &hash).unwrap(), None);
+        let records = poll(&mut capture, MAX).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].line, b"tail");
+        assert!(poll(&mut capture, MAX).unwrap().is_empty());
+    }
+
+    #[test]
+    fn same_length_rewrite_during_prefix_read_is_rejected() {
+        let (_dir, path, original) = open_fixture(0);
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        let hash = hex::encode(Sha256::digest(FIXTURE));
+        let rewrite = TouchPrefix {
+            file: Some(file),
+            rewrite: true,
+        };
+        let result = SourceCapture::reopen_with_prefix(
+            original.source,
+            FIXTURE.len() as u64,
+            &hash,
+            rewrite,
+        );
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::InvalidData));
     }
 
     #[test]
