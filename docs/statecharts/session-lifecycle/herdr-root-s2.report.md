@@ -61,8 +61,8 @@ S1의 `HerdrRootBefore.cfg`, `HerdrRootFixed.cfg`, `HerdrSameRoot.cfg`에는 S2 
 | 4 | reconciliation 완료 | `src/services/discord/herdr_terminate/root_replaced.rs:359`의 restart reconciliation guard |
 | 5 | 같은 Q 수락 | `src/services/discord/queue_io/input_owner/drive.rs:36`의 같은 front·claim 경로 |
 | 6 | front grant를 claim 권리로 이동, inflight는 아직 없음 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:522`, `src/services/turn_orchestrator/queued_head/v2.rs:300`; 이 권리 이동은 quiet를 막지 않음 |
-| 7 | 그 뒤 옛 binding 시작이 현재 generation inflight를 기록 | `src/services/discord/router/message_handler/intake_turn.rs:150`, `src/services/discord/router/message_handler/headless_turn.rs:917`의 create-new inflight |
-| 8 | pane 거절 뒤 Q Held, 현재 generation inflight 보존 | `src/services/discord/router/message_handler/intake_turn.rs:150` 및 `src/services/discord/router/message_handler/headless_turn.rs:917`의 create-new inflight, `src/services/session_host/herdr_gate.rs:973`의 PaneUnverified |
+| 7 | 그 뒤 옛 binding 시작이 현재 generation inflight를 기록 | `src/services/discord/router/message_handler/intake_turn.rs`의 `TurnStart::launch`가 시작하는 create-new inflight |
+| 8 | pane 거절 뒤 Q Held, 현재 generation inflight 보존 | `src/services/discord/router/message_handler/intake_turn.rs`의 `TurnStart::launch`가 시작하는 create-new inflight, `src/services/session_host/herdr_gate.rs:973`의 PaneUnverified |
 | 9 | 첫 reader pass가 exact candidate 관측 | `src/services/discord/recovery_engine/herdr_reader.rs:304`의 candidate 보존·관측 경로 |
 | 10 | 현재 서버 startup 증거 생산 | `src/services/discord/herdr_terminate/root_replaced.rs:387` → `src/services/session_host/herdr/launch_host.rs:322` → `src/services/session_host/herdr/policy/cache.rs:71` |
 | 11 | 관측 뒤 새 target | `src/services/discord/herdr_terminate/root_replaced.rs:405` |

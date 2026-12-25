@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use uuid::Uuid;
 
 use super::board::Case;
 use super::definition::{
@@ -63,6 +65,32 @@ fn known_risk_tier<'de, D: serde::Deserializer<'de>>(de: D) -> Result<(), D::Err
             "risk_tier must be risk-low or risk-mid",
         )),
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CiFailureEvidence {
+    complete: bool,
+    repo: String,
+    observations: Vec<CiObservation>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CiObservation {
+    test: String,
+    repo: String,
+    failed_at: DateTime<Utc>,
+    run_id: String,
+    source: CiSource,
+    item_uid: Option<Uuid>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CiSource {
+    Main,
+    Item,
 }
 
 #[derive(Debug, Deserialize)]
@@ -144,13 +172,92 @@ impl Case {
             _ => vec![report.reason.clone()],
         };
         if !missed.is_empty() {
-            run.failures = Some(self.failures(stage, run, &report.failures, &missed)?);
+            let mut failures = report.failures.clone();
+            let ci = stage.tool().is_some_and(|by| by.tool == "ci_status")
+                && stage.on_fail.get("common") == Some(&stage.id);
+            if ci {
+                let common = self.common_ci_retry(stage, run, report, &failures);
+                for failure in failures
+                    .iter_mut()
+                    .filter(|by| matches!(by.class.as_str(), "" | "common" | DEFAULT_CLASS))
+                {
+                    failure.class = if common { "common" } else { DEFAULT_CLASS }.to_owned();
+                }
+            }
+            run.failures = Some(self.failures(stage, run, &failures, &missed)?);
             return Ok(Outcome::Failed);
         }
         if !report.failures.is_empty() {
             return Err(Refusal::new("failures_without_miss", &stage.id));
         }
         Ok(Outcome::Passed)
+    }
+
+    fn common_ci_retry(
+        &self,
+        stage: &Stage,
+        run: &Run,
+        report: &Report,
+        failures: &[Failure],
+    ) -> bool {
+        let measures = &report.measures;
+        let failed = measures
+            .get("required_failed")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if report.status != Status::Ok
+            || failed == 0
+            || failures.is_empty()
+            || failures.iter().any(|by| {
+                !matches!(by.class.as_str(), "" | "common" | DEFAULT_CLASS) || by.tests.is_empty()
+            })
+            || !stage.judge().is_some_and(|judge| {
+                judge.pass.iter().all(|gate| {
+                    gate.measure == "required_failed"
+                        || measures
+                            .get(&gate.measure)
+                            .is_some_and(|value| gate.missed(value).is_none())
+                })
+            })
+            || self.runs.iter().any(|old| {
+                old.beside(run)
+                    && old.input_digest == run.input_digest
+                    && old.ended(Outcome::Failed)
+                    && old.failures.iter().flatten().any(|by| by.class == "common")
+            })
+        {
+            return false;
+        }
+        let evidence = measures
+            .get("ci_failure_evidence")
+            .and_then(|value| serde_json::from_value::<CiFailureEvidence>(value.clone()).ok());
+        let Some(evidence) = evidence.filter(|by| by.complete && !by.repo.trim().is_empty()) else {
+            return false;
+        };
+        let known: BTreeSet<_> = evidence
+            .observations
+            .iter()
+            .filter(|by| {
+                let recent =
+                    by.failed_at <= self.now && by.failed_at >= self.now - Duration::hours(24);
+                let other = match by.source {
+                    CiSource::Main => by.item_uid.is_none(),
+                    CiSource::Item => by
+                        .item_uid
+                        .is_some_and(|id| !id.is_nil() && id != self.item_uid),
+                };
+                recent
+                    && other
+                    && by.repo.eq_ignore_ascii_case(&evidence.repo)
+                    && !by.run_id.trim().is_empty()
+                    && !by.test.trim().is_empty()
+            })
+            .map(|by| by.test.as_str())
+            .collect();
+        failures
+            .iter()
+            .flat_map(|by| &by.tests)
+            .all(|name| known.contains(name.as_str()))
     }
 
     pub(super) fn drafts(

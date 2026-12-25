@@ -6,6 +6,7 @@ use anyhow::{Error, Result};
 use chrono::{DateTime, Utc};
 use futures::{Stream, StreamExt, stream};
 use serde_json::json;
+use uuid::Uuid;
 
 use super::tool::Runner;
 use super::{ACTOR, Engine, agent, cancel, decision, end, threaded, working};
@@ -38,6 +39,7 @@ struct Room {
     open: Vec<Run>,
     trusted: BTreeSet<String>,
     limited: BTreeSet<String>,
+    resting: BTreeSet<Uuid>,
 }
 
 pub async fn planner_loop(engine: Engine, wakeups: impl Stream<Item = ()> + Send, most: Duration) {
@@ -122,6 +124,7 @@ impl Room {
                 .and_then(|tool| tool.resource.as_ref());
             let taken = self.open.iter().filter(|run| {
                 run.resource.as_ref() == name
+                    && (stage.commits() || !self.resting.contains(&run.id))
                     && (run.resource_held
                         || run.state == State::Reserved
                         || run.check_after.is_none())
@@ -235,7 +238,15 @@ impl Engine {
         let providers = roles.flatten().map(|by| &by.provider);
         let limited = providers.filter(|name| snapshots::is_deferring(name, danger, now));
         let runs = opened.iter().flat_map(|open| &open.case.runs);
+        let paused = !config.projects.paused_build_nodes.is_empty();
+        let resting = opened.iter().filter(|_| paused).flat_map(|open| {
+            let case = &open.case;
+            let builds =
+                move |run: &&Run| run.state == State::Reserved && run.builds(&case.definition);
+            case.runs.iter().filter(builds).map(|run| run.id)
+        });
         Ok(Room {
+            resting: resting.collect(),
             limited: limited.cloned().collect(),
             open: runs.filter(|run| run.open()).cloned().collect(),
             trusted: evals::trusted(&self.pool, &config.projects.judge_eval).await?,

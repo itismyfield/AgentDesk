@@ -238,6 +238,7 @@ pub(super) async fn emit_planned_session_strategy(
     if selection.0.is_none()
         && let Some(pairs) = selection.2
     {
+        token.plan_recent_pairs(pairs);
         crate::services::turn_summary_line::recovery::publish(
             provider.as_str(),
             channel_id.get(),
@@ -394,28 +395,6 @@ pub(super) async fn log_session_strategy_diagnostic(
         tmux_label,
         memento_context_loaded
     );
-}
-
-pub(super) async fn refresh_session_strategy_after_pending_reset(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    session_id: &mut Option<String>,
-    memento_context_loaded: &mut bool,
-    session_strategy_reason: &mut &'static str,
-) {
-    let refreshed = {
-        let data = shared.core.lock().await;
-        data.sessions
-            .get(&channel_id)
-            .map(|session| (session.session_id.clone(), session.memento_context_loaded))
-    };
-    if let Some((refreshed_session_id, refreshed_memento_context_loaded)) = refreshed {
-        if session_id.is_some() && refreshed_session_id.is_none() {
-            *session_strategy_reason = "explicit_provider_reset";
-        }
-        *session_id = refreshed_session_id;
-        *memento_context_loaded = refreshed_memento_context_loaded;
-    }
 }
 
 pub(crate) struct IntakeRuntimeTransition {

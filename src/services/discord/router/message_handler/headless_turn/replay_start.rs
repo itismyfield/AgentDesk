@@ -9,7 +9,6 @@ use crate::services::discord::router::intake_dispatch::replay_admission::{
 use crate::services::turn_host::{ExecutionMode, HerdrRefusal};
 
 pub(super) struct Request<'a> {
-    pub ctx: &'a serenity::Context,
     pub shared: &'a Arc<SharedData>,
     pub provider: &'a ProviderKind,
     pub channel: ChannelId,
@@ -19,7 +18,6 @@ pub(super) struct Request<'a> {
     pub owner_name: &'a str,
     pub source: Option<&'a str>,
     pub metadata: Option<&'a serde_json::Value>,
-    pub channel_hint: Option<&'a str>,
     pub reservation: HeadlessTurnReservation,
 }
 
@@ -173,12 +171,6 @@ impl Request<'_> {
         .await
     }
 
-    pub(super) async fn register(&self, pane: &mut Option<String>) -> Option<String> {
-        let key = headless_session_key(self.shared, self.channel, self.provider).await;
-        crate::services::discord::session_locator::headless_registration(pane, key.as_deref());
-        key
-    }
-
     pub(super) fn host_refusal(
         &self,
         refusal: Option<HerdrRefusal>,
@@ -235,56 +227,6 @@ impl Request<'_> {
         Ok(candidate)
     }
 
-    #[cfg(unix)]
-    pub(super) async fn recorded(
-        &self,
-        http: &Arc<serenity::Http>,
-        state: &mut ExecutionContext,
-        input: super::super::agy_recorded::Input<'_>,
-        candidate: Option<super::super::agy_recorded::Candidate>,
-    ) -> Result<
-        Option<(
-            super::super::agy_recorded::Handoff,
-            crate::services::turn_host::TurnHost,
-        )>,
-        super::super::intake_turn::replay_start::SetupError,
-    > {
-        let Some(candidate) = candidate else {
-            return Ok(None);
-        };
-        super::super::agy_claim::stamp_http(state);
-        candidate.stamp_target(state);
-        let (recorded, host) = candidate
-            .prepare(http, self.shared, state, input)
-            .await
-            .inspect_err(|error| {
-                tracing::warn!(channel_id = self.channel.get(), %error, "agy recorded handoff refused before start");
-            })?;
-        Ok(Some((recorded, host)))
-    }
-
-    pub(super) async fn bind_turn(
-        &self,
-        state: &mut ExecutionContext,
-        token: &CancelToken,
-        session_key: Option<&str>,
-    ) {
-        state.turn_nonce = token.turn_nonce().map(str::to_owned);
-        state.worktree_path = {
-            let data = self.shared.core.lock().await;
-            data.sessions
-                .get(&self.channel)
-                .and_then(|session| session.worktree.as_ref())
-                .map(|worktree| worktree.worktree_path.clone())
-        };
-        state.session_key = session_key.map(str::to_owned);
-        state.delivery_bot = metadata_delivery_bot(self.metadata);
-        state.silent_turn = metadata_silent_flag(self.metadata);
-        state.input_origin_ids =
-            crate::services::agents::input_result::metadata_receipt_origins(self.metadata)
-                .collect();
-    }
-
     pub(super) async fn early(
         &self,
     ) -> Result<Option<HeadlessTurnStartOutcome>, HeadlessTurnStartError> {
@@ -294,73 +236,6 @@ impl Request<'_> {
                 self.reservation.turn_id(self.channel),
             ))),
             Err(StartStop::Deferred(reason)) => Err(HeadlessTurnStartError::Conflict(reason)),
-        }
-    }
-
-    pub(super) async fn isolate(
-        &self,
-        current_path: &mut String,
-        session_id: &mut Option<String>,
-        memento_context_loaded: &mut bool,
-        session_strategy_reason: &mut &'static str,
-    ) {
-        let channel_name_for_isolation = {
-            let data = self.shared.core.lock().await;
-            data.sessions
-                .get(&self.channel)
-                .and_then(|session| session.channel_name.clone())
-                .or_else(|| self.channel_hint.map(str::to_owned))
-        };
-        let isolation_outcome = ensure_provider_worktree_isolation(
-            self.shared,
-            self.channel,
-            current_path,
-            self.provider,
-            channel_name_for_isolation.as_deref(),
-        )
-        .await;
-        reset_provider_session_after_worktree_isolation(
-            self.shared,
-            self.channel,
-            self.provider,
-            isolation_outcome,
-            session_id,
-            memento_context_loaded,
-            session_strategy_reason,
-        )
-        .await;
-    }
-
-    pub(super) async fn pending_reset(
-        &self,
-        fast_mode_channel_id: ChannelId,
-        session_id: &mut Option<String>,
-        memento_context_loaded: &mut bool,
-        session_strategy_reason: &mut &'static str,
-        start: crate::services::discord::commands::ResetStart<'_>,
-    ) {
-        // The effort continuation resumes the session its restart already relaunched; a pending
-        // reset waits for the next input instead of starting it over.
-        let effort_continuation =
-            self.source == Some(crate::services::turn_orchestrator::effort_intent::SOURCE);
-        if !effort_continuation {
-            super::super::super::super::commands::reset_provider_session_if_pending(
-                &self.ctx.http,
-                self.shared,
-                self.provider,
-                self.channel,
-                fast_mode_channel_id,
-                Some(start),
-            )
-            .await;
-            refresh_session_strategy_after_pending_reset(
-                self.shared,
-                self.channel,
-                session_id,
-                memento_context_loaded,
-                session_strategy_reason,
-            )
-            .await;
         }
     }
 

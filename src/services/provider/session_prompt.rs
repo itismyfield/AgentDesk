@@ -30,6 +30,7 @@ pub(crate) struct Capture {
     anchors: Vec<AnchorRecord>,
     state: Mutex<State>,
     fallback: OnceLock<Fallback>,
+    planned_pairs: OnceLock<usize>,
 }
 
 thread_local! {
@@ -53,6 +54,7 @@ pub fn arm(
             anchors,
             state: Mutex::new(State::default()),
             fallback: OnceLock::new(),
+            planned_pairs: OnceLock::new(),
         }));
     }
 }
@@ -75,6 +77,16 @@ pub fn arm_fallback_with_pairs(
 }
 
 impl CancelToken {
+    pub fn plan_recent_pairs(&self, pairs: usize) {
+        if let Some(capture) = self.prompt_capture.get() {
+            let _ = capture.planned_pairs.set(pairs);
+        }
+    }
+
+    pub(crate) fn planned_recent_pairs(&self) -> Option<usize> {
+        self.prompt_capture.get()?.planned_pairs.get().copied()
+    }
+
     pub(crate) fn record_admitted_prompt(
         &self,
         session: &str,

@@ -411,6 +411,14 @@ pub(super) fn headless() -> Value {
     json!({"lane": "lane", "provider": "claude", "model": "claude-opus-5-6", "effort": "max"})
 }
 
+pub(super) fn commits(body: &mut Value) {
+    body["pipeline"]["stages"][0]["outputs"]["commit"] = json!("commit");
+}
+
+pub(super) fn built() -> Value {
+    json!({"status": "ok", "outputs": {"doc": {"text": "초안"}, "commit": "a".repeat(40)}})
+}
+
 pub(super) fn draft(id: &str, writer: Value) -> Value {
     let mut pipeline = serde_yaml::from_str::<Value>(LOOP).unwrap()["pipeline"].take();
     pipeline["roles"]["writer"] = json!([writer]);

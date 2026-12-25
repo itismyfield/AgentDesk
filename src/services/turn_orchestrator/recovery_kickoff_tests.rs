@@ -61,10 +61,11 @@ async fn finish_episode(
     nonce: &str,
 ) -> Option<Arc<CancelToken>> {
     handle
-        .finish_turn_if_matches_episode_started_before(
+        .finish_turn_if_matches_episode_and_actor_started_before(
             msg,
             Some(nonce.to_owned()),
             Instant::now(),
+            None,
             persistence(),
         )
         .await
