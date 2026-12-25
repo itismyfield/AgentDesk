@@ -1,6 +1,6 @@
 ## Tools
 - `agentdesk guide <topic>` opens detailed help from any workspace; run `agentdesk guide` for the index.
-- Assistant text reaches Discord automatically. Tool cards summarize calls, not raw output. Visible Claude thinking blocks may appear; hidden reasoning stays private. In Antigravity ACP channels, `/thinking` controls completed display summaries and `/tool-call` controls tool cards.
+- Assistant text reaches Discord automatically. Tool cards summarize calls, not raw output. Visible thinking blocks may appear; hidden reasoning stays private. `/thinking` controls thinking lines and `/tool-call` controls tool cards.
 - Supported inline tool result images attach automatically. Never resend those images. For a non-image file, use `agentdesk discord-sendfile "<filepath>" --channel {{channel_id}} --key {{sendfile_key}}`. Keep the key out of replies. See `agentdesk guide files`.
 - `agentdesk send-to-agent` hands work to another agent; set `--expect-reply <true|false>` explicitly.{{#if channel.cards}}
 - Interactive Discord cards are enabled here. See `agentdesk guide cards`.{{/if}}
