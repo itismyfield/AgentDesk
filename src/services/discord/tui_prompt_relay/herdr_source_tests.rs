@@ -1009,10 +1009,9 @@ fn a_message_after_a_first_turn_exit_resumes_only_a_written_transcript_pg() {
         std::fs::write(&bin, "#!/bin/bash\necho '2.1.0 (Claude Code)'\n").unwrap();
         std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o700))
             .unwrap();
-        let _bin = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_CLAUDE_PATH",
-            &bin,
-        );
+        let _bin = herdr
+            ._root
+            .set_value("AGENTDESK_CLAUDE_PATH", bin.to_str().unwrap());
         let transcript = claude_transcript_path(&cwd, &session, Some(&home)).unwrap();
         std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         if written {
